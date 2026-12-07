@@ -66,6 +66,63 @@ def _dedupe(values: list[str]) -> list[str]:
     return out
 
 
+# 旧版 MDCx 把条目字段以「标签名: 值」混写进 <genre>/<tag>; 这些不是标签, 拆回字段或丢弃.
+_LABEL_FIELDS: dict[str, str] = {
+    **dict.fromkeys(("片商", "制作商", "製作商", "制作", "製作", "厂商", "片廠"), "studio"),
+    **dict.fromkeys(("发行商", "發行商", "发行", "發行", "厂牌", "廠牌"), "publisher"),
+    **dict.fromkeys(("系列",), "series"),
+    **dict.fromkeys(("导演", "導演", "监督", "監督"), "directors"),
+    # 文件属性与演员另有来源, 标签里的副本直接丢弃.
+    **dict.fromkeys(("分辨率", "解析度", "清晰度", "演员", "演員", "女优", "女優"), "drop"),
+}
+_LABEL_RE = re.compile(r"^\s*([^\s:：]{1,4})\s*[:：]\s*(.*?)\s*$")
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+# 机翻工具追加的署名行.
+_CREDIT_RE = re.compile(r"^(由\s*\S+\s*提供翻译|Translated by .+)$", re.IGNORECASE)
+_JSON_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _split_labelled(tags: list[str], number: str) -> tuple[list[str], dict[str, list[str]]]:
+    """拆出「标签名: 值」形式的伪标签, 并去掉与番号前缀相同的标签 (旧工具按前缀打的标记)."""
+    prefix = re.match(r"[A-Za-z]+", number)
+    plain: list[str] = []
+    labelled: dict[str, list[str]] = {}
+    for tag in tags:
+        match = _LABEL_RE.match(tag)
+        field = _LABEL_FIELDS.get(match.group(1)) if match else None
+        if match and field:
+            if field != "drop" and match.group(2):
+                labelled.setdefault(field, []).append(match.group(2))
+            continue
+        if prefix is not None and tag.casefold() == prefix.group().casefold():
+            continue
+        plain.append(tag)
+    return plain, labelled
+
+
+def _clean_plot(plot: str | None) -> str | None:
+    """旧工具常写「译文 + 原文 + 翻译署名」, 段间用 ``<br>``: 去署名; 只有一段含假名时取那一段原文,
+    交给本程序按设置重新翻译, 机翻译文不进入比对."""
+    if plot is None:
+        return None
+    lines = [line.strip() for line in _BR_RE.sub("\n", plot).splitlines()]
+    paragraphs: list[str] = []
+    current: list[str] = []
+    for line in [*lines, ""]:
+        if line and not _CREDIT_RE.match(line):
+            current.append(line)
+        elif current:
+            paragraphs.append("\n".join(current))
+            current = []
+    if not paragraphs:
+        return None
+    original = [p for p in paragraphs if _KANA_RE.search(p)]
+    if len(paragraphs) > 1 and len(original) == 1:
+        return original[0]
+    return "\n\n".join(paragraphs)
+
+
 def _parse_int(value: str | None) -> int | None:
     if value is None:
         return None
@@ -98,24 +155,32 @@ def parse_nfo(content: bytes, number: str) -> MediaMetadata | None:
     title = _text(root, "title", "originaltitle")
     actors = [FilmActor(name=name) for name in _dedupe(_texts(root, "actor/name"))]
     # 媒体服务器把 <tag> 与 <genre> 当成两套, 旧工具常两边各写一份: 合并去重.
-    tags = _dedupe([*_texts(root, "tag"), *_texts(root, "genre")])
-    series = _text(root, "series", "set/name")
+    tags, labelled = _split_labelled(_dedupe([*_texts(root, "tag"), *_texts(root, "genre")]), number)
+    studio = _text(root, "studio", "maker") or next(iter(labelled.get("studio", [])), None)
+    publisher = _text(root, "publisher", "label") or next(iter(labelled.get("publisher", [])), None)
+    series = _text(root, "series") or next(iter(labelled.get("series", [])), None)
+    if series is None:
+        # <set> 只是媒体服务器的合集; 旧工具有时把发行商写进去, 与发行商相同时不当系列.
+        collection = _text(root, "set/name", "set")
+        series = collection if collection != publisher else None
+    source_url = _text(root, "website")
 
     return MediaMetadata(
         number=number,
         title=(_strip_number_prefix(number, title) or None) if title else None,
         actors=actors,
-        studio=_text(root, "studio", "maker"),
-        publisher=_text(root, "publisher", "label"),
+        studio=studio,
+        publisher=publisher,
         release=_text(root, "premiered", "releasedate", "release"),
         runtime=_parse_int(_text(root, "runtime")),
         tags=tags,
         series=series,
-        plot=_text(root, "plot", "outline"),
+        plot=_clean_plot(_text(root, "plot", "outline")),
         score=_parse_float(_text(root, "rating")),
         score_max=10,
-        source_url=_text(root, "website"),
-        directors=_dedupe(_texts(root, "director")),
+        # 旧工具把 URL 里的 & 写成了 JSON 转义的字面量 \u0026.
+        source_url=_JSON_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), source_url) if source_url else None,
+        directors=_dedupe([*_texts(root, "director"), *labelled.get("directors", [])]),
     )
 
 
