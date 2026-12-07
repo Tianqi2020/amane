@@ -10350,6 +10350,18 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "local_nfo": {
+                  "cookie": {},
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
                 "mgstage": {
                   "cookie": {},
                   "languages": [
@@ -15523,6 +15535,7 @@
                   "javdb",
                   "javlibrary",
                   "kin8",
+                  "local_nfo",
                   "mgstage",
                   "muramura",
                   "official",
@@ -15573,6 +15586,7 @@
                   "javdb",
                   "javlibrary",
                   "kin8",
+                  "local_nfo",
                   "mgstage",
                   "muramura",
                   "official",
@@ -15623,6 +15637,7 @@
                   "javdb",
                   "javlibrary",
                   "kin8",
+                  "local_nfo",
                   "mgstage",
                   "muramura",
                   "official",
@@ -16297,6 +16312,7 @@
           "javdb",
           "javlibrary",
           "kin8",
+          "local_nfo",
           "mgstage",
           "minnano",
           "muramura",

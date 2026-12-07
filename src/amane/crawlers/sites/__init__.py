@@ -26,6 +26,7 @@ from .javbus import JavBusCrawler
 from .javdb import JavDBCrawler
 from .javlibrary import JavLibraryCrawler
 from .kin8 import Kin8Crawler
+from .local_nfo import LocalNfoCrawler
 from .mgstage import MGStageCrawler
 from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
@@ -58,6 +59,7 @@ __all__ = [
     "JavDBCrawler",
     "JavLibraryCrawler",
     "Kin8Crawler",
+    "LocalNfoCrawler",
     "MGStageCrawler",
     "MuramuraCrawler",
     "OfficialCrawler",
