@@ -1,0 +1,66 @@
+"""整理覆盖 NFO 前的备份, 以及按视频还原备份. 只动 NFO 文件, 不碰数据库.
+
+备份只做一次: 备份已存在时说明原件早已保存, 现有 NFO 是 Amane 写的, 直接覆盖.
+"""
+
+from enum import StrEnum
+from pathlib import Path
+
+import structlog
+
+from ..parsing.nfo_files import NFO_SUFFIX, is_nfo_backup, nfo_backup_path
+from ..utils.threads import in_thread
+
+logger = structlog.get_logger()
+
+
+@in_thread
+def backup_existing_nfo(nfo_path: Path) -> bool:
+    """``nfo_path`` 已存在且尚无备份时改名为备份; 返回是否改名."""
+    backup = nfo_backup_path(nfo_path)
+    if not nfo_path.is_file() or backup.exists():
+        return False
+    nfo_path.rename(backup)
+    logger.info("nfo backed up", path=str(nfo_path), backup=str(backup))
+    return True
+
+
+class RestoreOutcome(StrEnum):
+    RESTORED = "restored"
+    NO_BACKUP = "no_backup"
+    AMBIGUOUS = "ambiguous"
+    """视频旁没有同名备份, 而其它备份不止一个, 无法确定该还原哪个."""
+    FAILED = "failed"
+
+
+def _find_backup(video_path: Path) -> Path | RestoreOutcome:
+    same_name = nfo_backup_path(video_path.with_suffix(NFO_SUFFIX))
+    if same_name.is_file():
+        return same_name
+    try:
+        others = [p for p in video_path.parent.iterdir() if p.is_file() and is_nfo_backup(p)]
+    except OSError:
+        return RestoreOutcome.NO_BACKUP
+    if len(others) > 1:
+        return RestoreOutcome.AMBIGUOUS
+    return others[0] if others else RestoreOutcome.NO_BACKUP
+
+
+@in_thread
+def restore_nfo_backup(video_path: Path) -> RestoreOutcome:
+    """把视频旁的备份改回 NFO, 先删去 Amane 写出的同名 NFO.
+
+    同名备份 (``{视频名}.nfo.bak``) 优先; 没有时取目录中唯一的备份, 覆盖 ``movie.nfo`` 一类非同名原件.
+    """
+    found = _find_backup(video_path)
+    if isinstance(found, RestoreOutcome):
+        return found
+    target = found.with_name(found.name[: -len(".bak")])
+    try:
+        target.unlink(missing_ok=True)
+        found.rename(target)
+    except OSError as exc:
+        logger.warning("nfo restore failed", backup=str(found), error=str(exc))
+        return RestoreOutcome.FAILED
+    logger.info("nfo restored", path=str(target))
+    return RestoreOutcome.RESTORED
