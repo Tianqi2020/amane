@@ -4,7 +4,7 @@
 
 ## 数据所有权
 
-**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata.
+**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值; 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`.
 
 实体边界:
 
