@@ -72,7 +72,7 @@ _COVER_FALLBACK_ORDER: tuple[CoverKind, ...] = (CoverKind.FRONT, CoverKind.NOT_J
 async def _acquire_cover(
     urls: list[str], store: ResourceStore, client: WebClient, *, poster_ratio: float
 ) -> tuple[str | None, Path | None, CoverKind | None]:
-    """按序找封套扫描图 (含拿不准的), 命中即停; 都不是时按 ``_COVER_FALLBACK_ORDER`` 退回.
+    """按序找封套扫描图, 命中即停; 都不是时按 ``_COVER_FALLBACK_ORDER`` 退回.
 
     来源偶尔把剧照或宣传图当封面给出, 首张能下载就收下会让 fanart 与裁出的海报一起出错.
     只有首张不合格才会继续下载后面的候选, 合格的封面不多花请求.
@@ -83,7 +83,7 @@ async def _acquire_cover(
         if local is None:
             continue
         kind = await asyncio.to_thread(assess_cover, local, poster_ratio=poster_ratio)
-        if kind in (CoverKind.JACKET, CoverKind.UNCERTAIN):
+        if kind is CoverKind.JACKET:
             if fallback is not None:
                 logger.info("cover replaced", rejected=fallback[0], rejected_kind=fallback[2], chosen=url, kind=kind)
             return url, local, kind
