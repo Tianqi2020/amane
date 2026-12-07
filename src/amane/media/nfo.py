@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 import aiofiles
 import structlog
 
+from ..config import NfoConfig
+from ..enums import NfoTagElement
 from ..utils.text import strip_illegal_xml_chars
 
 if TYPE_CHECKING:
@@ -50,7 +52,9 @@ def _title_with_number(number: str, title: str) -> str:
     return f"{number} {text}".strip()
 
 
-async def write_nfo(metadata: Metadata, nfo_path: Path) -> bool:
+async def write_nfo(metadata: Metadata, nfo_path: Path, options: NfoConfig | None = None) -> bool:
+    """``options`` 为 None 时按 ``NfoConfig`` 默认值写出."""
+    opts = options if options is not None else NfoConfig()
     try:
         nfo_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -79,7 +83,8 @@ async def write_nfo(metadata: Metadata, nfo_path: Path) -> bool:
             code.write(f"  <originaltitle>{title}</originaltitle>\n")
             code.write(f"  <sorttitle>{title}</sorttitle>\n")
 
-        code.write("  <mpaa>JP-18+</mpaa>\n")
+        if opts.mpaa:
+            code.write(f"  <mpaa>{_escape_xml(opts.mpaa)}</mpaa>\n")
 
         if metadata.actors:
             for actor in metadata.actors:
@@ -97,9 +102,10 @@ async def write_nfo(metadata: Metadata, nfo_path: Path) -> bool:
 
         if metadata.series:
             code.write(f"  <series>{_escape_xml(metadata.series)}</series>\n")
-            code.write("  <set>\n")
-            code.write(f"    <name>{_escape_xml(metadata.series)}</name>\n")
-            code.write("  </set>\n")
+            if opts.write_set:
+                code.write("  <set>\n")
+                code.write(f"    <name>{_escape_xml(metadata.series)}</name>\n")
+                code.write("  </set>\n")
 
         if metadata.studio:
             code.write(f"  <studio>{_escape_xml(metadata.studio)}</studio>\n")
@@ -110,10 +116,14 @@ async def write_nfo(metadata: Metadata, nfo_path: Path) -> bool:
             code.write(f"  <label>{_escape_xml(metadata.publisher)}</label>\n")
 
         if metadata.tags:
+            write_tag = opts.tag_elements in (NfoTagElement.BOTH, NfoTagElement.TAG)
+            write_genre = opts.tag_elements in (NfoTagElement.BOTH, NfoTagElement.GENRE)
             for tag in metadata.tags:
                 if tag:
-                    code.write(f"  <tag>{_escape_xml(tag)}</tag>\n")
-                    code.write(f"  <genre>{_escape_xml(tag)}</genre>\n")
+                    if write_tag:
+                        code.write(f"  <tag>{_escape_xml(tag)}</tag>\n")
+                    if write_genre:
+                        code.write(f"  <genre>{_escape_xml(tag)}</genre>\n")
 
         if metadata.poster_url:
             code.write(f"  <poster>{_escape_xml(metadata.poster_url)}</poster>\n")
@@ -132,6 +142,9 @@ async def write_nfo(metadata: Metadata, nfo_path: Path) -> bool:
             for site, ext_id in metadata.external_ids.items():
                 if ext_id:
                     code.write(f"  <{site}id>{_escape_xml(str(ext_id))}</{site}id>\n")
+
+        if opts.lockdata:
+            code.write("  <lockdata>true</lockdata>\n")
 
         code.write("</movie>\n")
 

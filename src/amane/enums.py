@@ -170,6 +170,14 @@ class WatermarkKind(StrEnum):
     DEFINITION = "definition"
 
 
+class NfoTagElement(StrEnum):
+    """标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份."""
+
+    BOTH = "both"
+    GENRE = "genre"
+    TAG = "tag"
+
+
 class WatermarkCorner(StrEnum):
     """角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐."""
 
