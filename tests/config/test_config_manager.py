@@ -483,6 +483,11 @@ class TestWatermarkConfig:
         with pytest.raises(ValidationError):
             WatermarkConfig(scale=scale)
 
+    def test_none_corner_accepted(self) -> None:
+        cfg = WatermarkConfig.model_validate({"corners": {"subtitle": "none"}})
+        assert cfg.corners[WatermarkKind.SUBTITLE] is WatermarkCorner.NONE
+        assert cfg.corners[WatermarkKind.DEFINITION] is WatermarkCorner.TOP_LEFT
+
     def test_invalid_corner_rejected(self) -> None:
         with pytest.raises(ValidationError):
             WatermarkConfig.model_validate({"corners": {"subtitle": "middle"}})
