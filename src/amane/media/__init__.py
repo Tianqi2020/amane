@@ -1,3 +1,4 @@
+from .cover_check import CoverKind, assess_cover
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -19,6 +20,7 @@ from .resource_store import AcquireResult, ResourceStore, UpscaleOutcome, derive
 
 __all__ = [
     "AcquireResult",
+    "CoverKind",
     "CropRotation",
     "MaterializedImages",
     "ResourceStore",
@@ -26,6 +28,7 @@ __all__ = [
     "allows_poster_crop",
     "apply_cover_watermarks",
     "apply_cover_watermarks_from_info",
+    "assess_cover",
     "crop_box",
     "crop_poster",
     "derived_locator",

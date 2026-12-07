@@ -12,7 +12,14 @@ from ..db.repo_types import MediaFileUpdates
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan, ancestor_dirs, prune_empty_dirs
 from ..library.rules import is_in_trash
-from ..media import ResourceStore, allows_poster_crop, apply_cover_watermarks_from_info, crop_poster
+from ..media import (
+    CoverKind,
+    ResourceStore,
+    allows_poster_crop,
+    apply_cover_watermarks_from_info,
+    assess_cover,
+    crop_poster,
+)
 from ..media import write_nfo as write_nfo_file
 from ..media.resource_store import internal_url_hash
 from ..net.http import WebClient
@@ -325,6 +332,20 @@ def _write_into_library(source: Path, target: Path) -> None:
         raise
 
 
+def _cover_croppable(cover: Path, config: HotSettings) -> bool:
+    """与刮削期同一口径 (``media/pipeline.py::materialize_images``): 不是封套扫描图的封面不裁切海报.
+
+    拿不准的照旧裁切: 跨书脊连续的画面同样找不到接缝.
+    """
+    if not config.scraping.verify_cover:
+        return True
+    kind = assess_cover(cover, poster_ratio=config.scraping.poster_ratio)
+    if kind is not CoverKind.NOT_JACKET:
+        return True
+    logger.warning("cover is not a jacket scan, poster not cropped", cover=str(cover))
+    return False
+
+
 @in_thread
 def _place_library_images(
     paths: ResolvedPaths,
@@ -356,6 +377,7 @@ def _place_library_images(
             and config is not None
             and config.scraping.crop_poster
             and allows_poster_crop(content_type)
+            and _cover_croppable(paths.thumb, config)
         ):
             paths.poster.parent.mkdir(parents=True, exist_ok=True)
             crop_poster(

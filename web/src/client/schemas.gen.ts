@@ -3268,6 +3268,7 @@ export const HotSettingsSchema = {
                     'extrafanart'
                 ],
                 crop_poster: true,
+                verify_cover: true,
                 poster_ratio: 0.7,
                 poster_crop_skip_ratio: 0.9,
                 jpeg_quality: 95,
@@ -8867,6 +8868,11 @@ export const ScrapingConfigSchema = {
         crop_poster: {
             type: 'boolean',
             title: 'Crop Poster',
+            default: true
+        },
+        verify_cover: {
+            type: 'boolean',
+            title: 'Verify Cover',
             default: true
         },
         poster_ratio: {
