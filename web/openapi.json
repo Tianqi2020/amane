@@ -1806,6 +1806,147 @@
         }
       }
     },
+    "/api/nfo-reviews": {
+      "get": {
+        "tags": [
+          "nfo-reviews"
+        ],
+        "summary": "List Nfo Reviews",
+        "operationId": "list_nfo_reviews",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/NfoReviewStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "metadata_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NfoReviewListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/nfo-reviews/{review_id}/resolve": {
+      "post": {
+        "tags": [
+          "nfo-reviews"
+        ],
+        "summary": "Resolve Nfo Review",
+        "description": "写入选定值 (手动写入, 字段随之锁定) 并记为人工判定.\n\n已判定过的记录也可以改判. 所在库开启自动整理时为该条目的文件入队整理, 以重写 NFO.",
+        "operationId": "resolve_nfo_review",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Review Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NfoReviewResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NfoReviewResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/network/browser": {
       "get": {
         "tags": [
@@ -13767,6 +13908,239 @@
         "type": "object",
         "title": "NfoImportConfig",
         "description": "旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核."
+      },
+      "NfoReviewChoice": {
+        "type": "string",
+        "enum": [
+          "nfo",
+          "online",
+          "union",
+          "custom"
+        ],
+        "title": "NfoReviewChoice"
+      },
+      "NfoReviewItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "field": {
+            "$ref": "#/components/schemas/MetadataField"
+          },
+          "status": {
+            "$ref": "#/components/schemas/NfoReviewStatus"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NfoReviewChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nfo_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nfo Value"
+          },
+          "online_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Online Value"
+          },
+          "evidence": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Evidence"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metadata_id",
+          "number",
+          "title",
+          "field",
+          "status",
+          "choice",
+          "nfo_value",
+          "online_value",
+          "evidence",
+          "confidence",
+          "reason",
+          "updated_at"
+        ],
+        "title": "NfoReviewItem"
+      },
+      "NfoReviewListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NfoReviewItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "NfoReviewListResponse"
+      },
+      "NfoReviewResolveRequest": {
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/NfoReviewChoice"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value",
+            "description": "仅 choice=custom 时给出, 类型须与字段一致"
+          }
+        },
+        "type": "object",
+        "required": [
+          "choice"
+        ],
+        "title": "NfoReviewResolveRequest"
+      },
+      "NfoReviewResolveResponse": {
+        "properties": {
+          "review": {
+            "$ref": "#/components/schemas/NfoReviewItem"
+          },
+          "organize_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Organize Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "review",
+          "organize_task_ids"
+        ],
+        "title": "NfoReviewResolveResponse"
+      },
+      "NfoReviewStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "llm",
+          "manual"
+        ],
+        "title": "NfoReviewStatus"
       },
       "NfoTagElement": {
         "type": "string",
