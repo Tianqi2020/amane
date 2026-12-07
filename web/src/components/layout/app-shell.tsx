@@ -20,6 +20,7 @@ import {
   IconBrandGithub,
   IconCategory,
   IconClock,
+  IconGitCompare,
   IconDeviceMobile,
   IconFileText,
   IconFolders,
@@ -98,6 +99,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/tasks", labelKey: "nav.tasks", icon: IconListDetails },
       { to: "/schedules", labelKey: "nav.schedules", icon: IconClock },
+      { to: "/nfo-reviews", labelKey: "nav.nfoReviews", icon: IconGitCompare },
       { to: "/logs", labelKey: "nav.logs", icon: IconFileText },
       { to: "/network", labelKey: "nav.networkCheck", icon: IconWorldSearch },
     ],
