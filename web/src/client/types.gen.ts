@@ -2204,6 +2204,32 @@ export type LlmConfig = {
 export type Language = 'zh_cn' | 'zh_tw' | 'jp' | 'en';
 
 /**
+ * LegacyNfoSummary
+ */
+export type LegacyNfoSummary = {
+    /**
+     * Nfo Path
+     */
+    nfo_path?: string | null;
+    /**
+     * Online Found
+     */
+    online_found?: boolean;
+    /**
+     * Filled From Nfo
+     */
+    filled_from_nfo?: Array<string>;
+    /**
+     * Decided By Llm
+     */
+    decided_by_llm?: Array<string>;
+    /**
+     * Pending Review
+     */
+    pending_review?: Array<string>;
+};
+
+/**
  * LibraryAutomation
  *
  * 媒体库自动化级别 (只控制发现侧). 含更低级别的行为; 自动整理由 `Library.auto_organize` 单独控制.
@@ -4660,6 +4686,7 @@ export type ScrapeResult = {
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
+    legacy_nfo?: LegacyNfoSummary | null;
 };
 
 /**
@@ -4686,6 +4713,12 @@ export type ScrapeSubmission = {
      * 启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新
      */
     use_cache?: Array<CacheKind>;
+    /**
+     * Legacy Nfo
+     *
+     * 同时读取视频旁的旧 NFO 与网上结果比对; 需要 media_id
+     */
+    legacy_nfo?: boolean;
     /**
      * Type
      */

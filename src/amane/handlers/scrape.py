@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from structlog.contextvars import bind_contextvars
@@ -12,24 +13,36 @@ from ..aggregate import (
     aggregate,
     compile_priority,
 )
-from ..crawlers.models import SearchQuery
+from ..aggregate.reconcile import Verdict, reconcile
+from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
+from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
-from ..db.models import TaskType
-from ..enums import ActorGender, MetadataField
+from ..db.models import NfoReviewStatus, TaskType
+from ..enums import ActorGender, MetadataField, SiteName
 from ..media import materialize_images
 from ..observability import current
 from ..observability.models import SiteOutcomeKind
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ._common import ensure_oshash, finalize_media_file
-from .models import ActorScrapePayload, CacheKind, OrganizePayload, ScrapePayload, ScrapeResult
+from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import
+from .models import (
+    ActorScrapePayload,
+    CacheKind,
+    LegacyNfoSummary,
+    OrganizePayload,
+    ScrapePayload,
+    ScrapeResult,
+)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
 if TYPE_CHECKING:
+    from ..aggregate import AggregateResult
     from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
     from ..llm import Translator
+    from ..llm.adjudicator import ConflictAdjudicator
     from ..media import ResourceStore
     from ..net.http import WebClient
 
@@ -53,8 +66,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         web_client: WebClient | None = None,
         translator: Translator | None = None,
         source_catalog: Sequence[SourceDescriptor] | None = None,
+        *,
+        adjudicator: ConflictAdjudicator | None = None,
     ):
         super().__init__(payload_t=ScrapePayload, result_t=ScrapeResult)
+        self._adjudicator = adjudicator
         self._repo = repo
         self._factory = factory
         self._config = pipeline_config
@@ -82,6 +98,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 校验 content_type 路由; 无资格站点则失败.
         route = self._config.scraping.content_routes.get(content_type)
+        if payload.legacy_nfo and route:
+            # 旧 NFO 导入时 NFO 不进字段链, 而是与网上结果逐字段比对.
+            route = [site for site in route if site != SiteName.LOCAL_NFO]
         if not route:
             rec.warning("no eligible crawlers for content type", content_type=content_type)
             return TaskResult(success=False, error=f"内容类型 {content_type} 没有可用来源")
@@ -96,6 +115,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         file = None
         if payload.media_file_id:
             file = await self._repo.get_media_file(media_id=payload.media_file_id)
+        if payload.legacy_nfo and file is None:
+            return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
 
         # 仅当本次可用来源声明需要指纹时计算 oshash.
         file_hash = file.oshash if file else None
@@ -135,6 +156,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
         rec.update_summary(sites_queried=list(result.sites_queried))
+
+        legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
+        if payload.legacy_nfo and file is not None:
+            legacy = await self._import_legacy_nfo(payload.number, file.path, result)
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
         if not result.raw:
@@ -211,6 +236,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             merge_raw=use_metadata_cache,
         )
 
+        assert meta.id is not None
+        if legacy is not None:
+            _, outcome = legacy
+            await self._repo.replace_nfo_reviews(meta.id, outcome.reviews)
+            if outcome.locked:
+                await self._repo.set_metadata_locks(
+                    meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
+                )
+
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
@@ -230,7 +264,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             organize_followups=len(organize_followups),
         )
 
-        assert meta.id is not None
         return TaskResult(
             success=True,
             result=ScrapeResult(
@@ -238,9 +271,57 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 field_sources=result.field_sources,
                 failed_sites=result.failed_sites,
                 outcomes=current().site_outcomes(),
+                legacy_nfo=legacy[0] if legacy is not None else None,
             ),
             followups=[*actor_followups, *organize_followups],
         )
+
+    async def _import_legacy_nfo(
+        self, number: str, video_path: str, result: AggregateResult
+    ) -> tuple[LegacyNfoSummary, ImportOutcome] | None:
+        """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
+
+        找不到或解析失败时返回 None, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
+        """
+        rec = current()
+        found = await find_legacy_nfo(Path(video_path), number)
+        if found is None:
+            rec.info("legacy nfo not found", video=video_path)
+            return None
+        nfo_path, content = found
+        nfo = parse_nfo(content, number)
+        if nfo is None:
+            rec.warning("legacy nfo unparsable", path=str(nfo_path))
+            return None
+
+        online_found = bool(result.raw)
+        site_results = {key: MediaMetadata.model_validate(value) for key, value in result.raw.items()}
+        comparisons = reconcile(nfo, result.metadata if online_found else None, site_results)
+        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
+        rulings = {}
+        if conflicts and self._adjudicator is not None:
+            rulings = await self._adjudicator.adjudicate(number, conflicts)
+        outcome = apply_import(
+            result.metadata, comparisons, rulings, min_confidence=self._config.nfo_import.min_confidence
+        )
+        result.raw[NFO_SOURCE] = nfo.model_dump()
+        result.field_sources.update(result.metadata.field_sources)
+
+        summary = LegacyNfoSummary(
+            nfo_path=str(nfo_path),
+            online_found=online_found,
+            filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
+            decided_by_llm=[str(r.field) for r in outcome.reviews if r.status is NfoReviewStatus.LLM],
+            pending_review=[str(r.field) for r in outcome.reviews if r.status is NfoReviewStatus.PENDING],
+        )
+        rec.info(
+            "legacy nfo imported",
+            path=str(nfo_path),
+            conflicts=len(conflicts),
+            pending=outcome.pending,
+            online_found=online_found,
+        )
+        return summary, outcome
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.

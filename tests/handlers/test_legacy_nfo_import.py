@@ -1,0 +1,229 @@
+"""旧 NFO 导入: 判定落到聚合结果, 以及经 ScrapeHandler 的完整写库."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.aggregate.models import AggregatedMetadata
+from amane.aggregate.reconcile import FieldComparison, compare_field
+from amane.config import HotSettings
+from amane.crawlers.models import FilmActor, MediaMetadata
+from amane.db.models import NfoReviewChoice, NfoReviewStatus
+from amane.enums import ActorGender, MetadataField
+from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.legacy_nfo import apply_import
+from amane.llm.adjudicator import Choice, Ruling
+from amane.parsing import ContentType
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+F = MetadataField
+
+
+def _ruling(choice: Choice, confidence: float = 0.9) -> Ruling:
+    return Ruling(choice=choice, confidence=confidence, reason="理由")
+
+
+@pytest.mark.parametrize(
+    ("ruling", "status", "choice", "title"),
+    [
+        (_ruling(Choice.NFO), NfoReviewStatus.LLM, NfoReviewChoice.NFO, "中文标题"),
+        (_ruling(Choice.ONLINE), NfoReviewStatus.LLM, NfoReviewChoice.ONLINE, "日本語"),
+        # 把握不足、无法判断、没有裁决 (未启用大模型): 转人工, 期间暂用 NFO.
+        (_ruling(Choice.ONLINE, 0.5), NfoReviewStatus.PENDING, None, "中文标题"),
+        (_ruling(Choice.UNDECIDED, 0), NfoReviewStatus.PENDING, None, "中文标题"),
+        (None, NfoReviewStatus.PENDING, None, "中文标题"),
+    ],
+)
+def test_apply_import_conflict(
+    ruling: Ruling | None, status: NfoReviewStatus, choice: NfoReviewChoice | None, title: str
+) -> None:
+    meta = AggregatedMetadata(number="ABC-123", title="日本語", field_sources={"title": "dmm"})
+    comparisons = [compare_field(F.TITLE, "中文标题", "日本語", {"dmm": "日本語"})]
+    rulings = {F.TITLE: ruling} if ruling is not None else {}
+
+    outcome = apply_import(meta, comparisons, rulings, min_confidence=0.8)
+
+    assert meta.title == title
+    assert meta.field_sources["title"] == ("dmm" if choice is NfoReviewChoice.ONLINE else "local_nfo")
+    assert outcome.locked == {F.TITLE}
+    [review] = outcome.reviews
+    assert (review.status, review.choice) == (status, choice)
+    assert review.nfo_value == "中文标题"
+    assert review.evidence == {"dmm": "日本語"}
+
+
+def test_apply_import_fills_and_unions() -> None:
+    meta = AggregatedMetadata(
+        number="ABC-123",
+        actors=[FilmActor(name="甲", gender=ActorGender.FEMALE)],
+        tags=["巨乳"],
+    )
+    comparisons: Sequence[FieldComparison] = [
+        compare_field(F.PLOT, "简介", None),
+        compare_field(F.ACTORS, ["乙", "甲"], ["甲"]),
+        compare_field(F.TAGS, ["中文字幕"], ["巨乳"]),
+        compare_field(F.STUDIO, None, None),
+    ]
+    rulings = {F.ACTORS: _ruling(Choice.NFO), F.TAGS: _ruling(Choice.UNION)}
+
+    outcome = apply_import(meta, comparisons, rulings, min_confidence=0.8)
+
+    assert meta.plot == "简介"
+    # 演员沿用网上同名项的性别.
+    assert [(a.name, a.gender) for a in meta.actors] == [("乙", ActorGender.UNKNOWN), ("甲", ActorGender.FEMALE)]
+    assert meta.tags == ["巨乳", "中文字幕"]
+    assert outcome.locked == {F.PLOT, F.ACTORS, F.TAGS}
+    # 网上缺值的字段不进判定记录.
+    assert {r.field for r in outcome.reviews} == {F.ACTORS, F.TAGS}
+
+
+NFO = """<?xml version="1.0" encoding="UTF-8"?>
+<movie>
+  <num>ABC-123</num>
+  <title>ABC-123 中文标题</title>
+  <plot>旧简介</plot>
+  <studio>片商</studio>
+  <actor><name>演员甲</name></actor>
+</movie>
+"""
+
+
+class OnlineCrawler:
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "日本語タイトル", "studio": "片商", "actors": ["演员甲"], "runtime": 120}
+        )
+
+
+class EmptyCrawler:
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return None
+
+
+class Factory:
+    def __init__(self, crawler: object) -> None:
+        self._crawler = crawler
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return {"javdb": self._crawler}
+
+
+class FakeAdjudicator:
+    def __init__(self, choice: Choice) -> None:
+        self.choice = choice
+        self.calls: list[list[MetadataField]] = []
+
+    async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+        self.calls.append([c.field for c in conflicts])
+        return {c.field: Ruling(choice=self.choice, confidence=0.95, reason="中文是译文") for c in conflicts}
+
+
+def _handler(
+    repo: Repository, resource_store: ResourceStore, crawler: object, adjudicator: FakeAdjudicator | None
+) -> ScrapeHandler:
+    return ScrapeHandler(
+        repo=repo,
+        factory=Factory(crawler),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(),
+        adjudicator=adjudicator,
+    )
+
+
+async def _media(repo: Repository, tmp_path: Path, *, with_nfo: bool = True) -> int:
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    if with_nfo:
+        (video.parent / "ABC-123.nfo").write_text(NFO, encoding="utf-8")
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    return media.id
+
+
+def _payload(media_id: int | None) -> ScrapePayload:
+    return ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, media_file_id=media_id, legacy_nfo=True)
+
+
+@pytest.mark.asyncio
+async def test_import_with_llm(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+    adjudicator = FakeAdjudicator(Choice.NFO)
+    handler = _handler(repo, resource_store, OnlineCrawler(), adjudicator)
+
+    result = await handler.handle(_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    assert (meta.title, meta.plot, meta.studio, meta.runtime) == ("中文标题", "旧简介", "片商", 120)
+    # 一致的字段不送大模型, 也不加锁.
+    assert adjudicator.calls == [[F.TITLE]]
+    assert set(meta.locked_fields) == {"title", "plot"}
+    assert meta.field_sources["title"] == "local_nfo"
+    assert "local_nfo" in meta.raw
+
+    rows, total = await repo.list_nfo_reviews(metadata_id=meta.id)
+    assert total == 1
+    assert rows[0].review.status is NfoReviewStatus.LLM
+
+    assert result.result is not None and result.result.legacy_nfo is not None
+    summary = result.result.legacy_nfo
+    assert summary.filled_from_nfo == ["plot"]
+    assert summary.decided_by_llm == ["title"]
+    assert summary.pending_review == []
+
+
+@pytest.mark.asyncio
+async def test_import_without_llm_goes_to_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    handler = _handler(repo, resource_store, OnlineCrawler(), None)
+    media_id = await _media(repo, tmp_path)
+
+    await handler.handle(_payload(media_id))
+    rows, total = await repo.list_nfo_reviews(status=NfoReviewStatus.PENDING)
+    assert total == 1
+    assert (rows[0].number, rows[0].review.field) == ("ABC-123", F.TITLE)
+
+    # 重新导入整体替换判定记录, 不累积.
+    await handler.handle(_payload(media_id))
+    _, total = await repo.list_nfo_reviews()
+    assert total == 1
+
+
+@pytest.mark.asyncio
+async def test_import_when_offline_takes_nfo(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+    """网上已搜不到: 不算失败, 全部字段取 NFO."""
+    handler = _handler(repo, resource_store, EmptyCrawler(), FakeAdjudicator(Choice.ONLINE))
+
+    result = await handler.handle(_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert (meta.title, meta.actors) == ("中文标题", ["演员甲"])
+    assert result.result is not None and result.result.legacy_nfo is not None
+    assert result.result.legacy_nfo.online_found is False
+
+
+@pytest.mark.asyncio
+async def test_import_edge_cases(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+    handler = _handler(repo, resource_store, EmptyCrawler(), None)
+
+    # 按番号导入没有视频, 无从找 NFO.
+    result = await handler.handle(_payload(None))
+    assert result.success is False
+    assert result.error == "旧 NFO 导入需要视频文件"
+
+    # 没有 NFO 时按普通刮削处理: 网上也没有, 照常失败.
+    result = await handler.handle(_payload(await _media(repo, tmp_path, with_nfo=False)))
+    assert result.success is False
+    assert await repo.get_metadata_by_number("ABC-123") is None

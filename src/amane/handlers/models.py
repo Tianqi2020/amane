@@ -105,6 +105,8 @@ class ScrapePayload(BaseModel):
     content_type: ContentType = ContentType.CENSORED
     media_file_id: int | None = None
     use_cache: set[CacheKind] = {CacheKind.metadata, CacheKind.trans}
+    legacy_nfo: bool = Field(default=False, exclude_if=lambda v: not v)
+    """未开启时不序列化, 普通刮削的任务载荷保持原样. 同时读取视频旁的旧 NFO, 与网上结果逐字段比对; 冲突经大模型裁决, 不能裁决的转人工审核."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -133,6 +135,19 @@ class ScrapeResult(BaseModel):
     failed_sites: list[str]
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
+    legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
+    """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
+
+
+class LegacyNfoSummary(BaseModel):
+    nfo_path: str | None = None
+    """读到的旧 NFO; None 表示没找到, 此时按普通刮削处理."""
+    online_found: bool = True
+    """False: 网上一个来源都没有结果, 全部字段取自旧 NFO."""
+    filled_from_nfo: list[str] = Field(default_factory=list)
+    """网上缺值、由旧 NFO 补上的字段."""
+    decided_by_llm: list[str] = Field(default_factory=list)
+    pending_review: list[str] = Field(default_factory=list)
 
 
 # --- ORGANIZE ---

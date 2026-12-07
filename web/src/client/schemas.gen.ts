@@ -4402,6 +4402,50 @@ export const LanguageSchema = {
     title: 'Language'
 } as const;
 
+export const LegacyNfoSummarySchema = {
+    properties: {
+        nfo_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Nfo Path'
+        },
+        online_found: {
+            type: 'boolean',
+            title: 'Online Found',
+            default: true
+        },
+        filled_from_nfo: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Filled From Nfo'
+        },
+        decided_by_llm: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Decided By Llm'
+        },
+        pending_review: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Pending Review'
+        }
+    },
+    type: 'object',
+    title: 'LegacyNfoSummary'
+} as const;
+
 export const LibraryAutomationSchema = {
     type: 'string',
     enum: [
@@ -8861,6 +8905,16 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Outcomes'
+        },
+        legacy_nfo: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LegacyNfoSummary'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -8915,6 +8969,12 @@ export const ScrapeSubmissionSchema = {
             uniqueItems: true,
             title: 'Use Cache',
             description: '启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新'
+        },
+        legacy_nfo: {
+            type: 'boolean',
+            title: 'Legacy Nfo',
+            description: '同时读取视频旁的旧 NFO 与网上结果比对; 需要 media_id',
+            default: false
         },
         type: {
             type: 'string',
