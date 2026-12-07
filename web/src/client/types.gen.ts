@@ -1936,6 +1936,7 @@ export type HealthResponse = {
 export type HotSettings = {
     scraping?: ScrapingConfig;
     media_server?: MediaServerConfig;
+    nfo?: NfoConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
     network?: NetworkConfig;
@@ -3472,6 +3473,43 @@ export type NetworkConfig = {
      */
     default_rate_limit?: number;
 };
+
+/**
+ * NfoConfig
+ *
+ * 整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整.
+ */
+export type NfoConfig = {
+    /**
+     * 标签写入的元素; Emby 同时显示两者, 只选一种可避免重复
+     */
+    tag_elements?: NfoTagElement;
+    /**
+     * Write Set
+     *
+     * 系列同时写为 <set>; Emby 会据此自动创建合集
+     */
+    write_set?: boolean;
+    /**
+     * Lockdata
+     *
+     * 写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖
+     */
+    lockdata?: boolean;
+    /**
+     * Mpaa
+     *
+     * 分级 <mpaa> 的取值; 留空不写
+     */
+    mpaa?: string;
+};
+
+/**
+ * NfoTagElement
+ *
+ * 标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份.
+ */
+export type NfoTagElement = 'both' | 'genre' | 'tag';
 
 /**
  * OptionalPathTemplateDefaults

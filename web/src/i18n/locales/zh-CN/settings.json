@@ -3,6 +3,7 @@
   "tabs": {
     "scraping": "影片刮削",
     "media_server": "媒体服务器",
+    "nfo": "NFO",
     "actor_scraping": "演员刮削",
     "agent": "智能体",
     "network": "网络",
@@ -550,6 +551,30 @@
       "verify_tls": {
         "label": "校验证书",
         "description": "校验 HTTPS 证书; 自签名证书可关闭"
+      }
+    },
+    "nfo": {
+      "label": "NFO",
+      "tag_elements": {
+        "label": "标签写入元素",
+        "description": "标签写入哪些 NFO 元素. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写时每个标签出现两次",
+        "options": {
+          "both": "<genre> 与 <tag>",
+          "genre": "仅 <genre>",
+          "tag": "仅 <tag>"
+        }
+      },
+      "write_set": {
+        "label": "系列写为 <set>",
+        "description": "Emby 会为每个 <set> 自动创建合集; 关闭后只写 <series>"
+      },
+      "lockdata": {
+        "label": "锁定元数据",
+        "description": "写入 <lockdata>true</lockdata>, Emby 刷新时不再用在线数据覆盖 NFO 中的元数据"
+      },
+      "mpaa": {
+        "label": "分级",
+        "description": "<mpaa> 的取值; 留空不写"
       }
     },
     "network": {
