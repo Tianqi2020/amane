@@ -4,6 +4,7 @@
     "scraping": "Movie Scraping",
     "media_server": "Media server",
     "nfo": "NFO",
+    "nfo_import": "Legacy NFO import",
     "actor_scraping": "Actor Scraping",
     "agent": "Agent",
     "network": "Network",
@@ -59,6 +60,10 @@
       "crop_poster": {
         "label": "Crop Poster",
         "description": "Auto-crop a poster from the cover image, censored and uncensored only"
+      },
+      "keep_existing_images": {
+        "label": "Keep existing images",
+        "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones"
       },
       "verify_cover": {
         "label": "Verify Cover",
@@ -120,6 +125,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "kin8": "kin8",
+            "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
             "official": "official",
@@ -159,6 +165,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "kin8": "kin8",
+              "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
               "official": "official",
@@ -221,6 +228,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "kin8": "kin8",
+            "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
             "official": "official",
@@ -260,6 +268,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "kin8": "kin8",
+              "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
               "official": "official",
@@ -332,6 +341,7 @@
           "javdb": "javdb",
           "javlibrary": "javlibrary",
           "kin8": "kin8",
+          "local_nfo": "Legacy NFO",
           "mgstage": "mgstage",
           "minnano": "minnano",
           "official": "official",
@@ -477,6 +487,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "kin8": "kin8",
+            "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
             "official": "official",
@@ -516,6 +527,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "kin8": "kin8",
+              "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
               "official": "official",
@@ -579,6 +591,42 @@
       "mpaa": {
         "label": "Content rating",
         "description": "Value of <mpaa>; leave empty to omit it"
+      },
+      "backup_existing": {
+        "label": "Back up existing NFO",
+        "description": "Rename an existing NFO to .nfo.bak before overwriting it (once per file); restore checked items from the media file list"
+      }
+    },
+    "nfo_import": {
+      "label": "Legacy NFO import",
+      "llm_enabled": {
+        "label": "Resolve conflicts with an LLM",
+        "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"
+      },
+      "api_key": {
+        "label": "API key",
+        "description": "Key for the upstream service; stored only in the local config"
+      },
+      "api_type": {
+        "label": "API type",
+        "options": {
+          "chat": "Chat",
+          "response": "Responses",
+          "anthropic": "Anthropic"
+        }
+      },
+      "base_url": {
+        "label": "API endpoint"
+      },
+      "model": {
+        "label": "Model"
+      },
+      "rate_limit": {
+        "label": "Requests per second"
+      },
+      "min_confidence": {
+        "label": "Confidence threshold",
+        "description": "Rulings below this confidence (0–1) go to manual review"
       }
     },
     "network": {

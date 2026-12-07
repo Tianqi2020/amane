@@ -3268,6 +3268,7 @@ export const HotSettingsSchema = {
                     'extrafanart'
                 ],
                 crop_poster: true,
+                keep_existing_images: true,
                 verify_cover: true,
                 poster_ratio: 0.7,
                 poster_crop_skip_ratio: 0.9,
@@ -3649,6 +3650,18 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    local_nfo: {
+                        cookie: {},
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     mgstage: {
                         cookie: {},
                         languages: [
@@ -3785,7 +3798,19 @@ export const HotSettingsSchema = {
                 tag_elements: 'both',
                 write_set: true,
                 lockdata: false,
-                mpaa: 'JP-18+'
+                mpaa: 'JP-18+',
+                backup_existing: true
+            }
+        },
+        nfo_import: {
+            $ref: '#/components/schemas/NfoImportConfig',
+            default: {
+                llm_enabled: false,
+                api_type: 'anthropic',
+                base_url: 'https://api.anthropic.com',
+                model: 'claude-opus-5-5',
+                rate_limit: 2,
+                min_confidence: 0.8
             }
         },
         actor_scraping: {
@@ -4378,6 +4403,50 @@ export const LanguageSchema = {
         'en'
     ],
     title: 'Language'
+} as const;
+
+export const LegacyNfoSummarySchema = {
+    properties: {
+        nfo_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Nfo Path'
+        },
+        online_found: {
+            type: 'boolean',
+            title: 'Online Found',
+            default: true
+        },
+        filled_from_nfo: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Filled From Nfo'
+        },
+        decided_by_llm: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Decided By Llm'
+        },
+        pending_review: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Pending Review'
+        }
+    },
+    type: 'object',
+    title: 'LegacyNfoSummary'
 } as const;
 
 export const LibraryAutomationSchema = {
@@ -5290,6 +5359,81 @@ export const MediaBatchDeleteResponseSchema = {
         'missing'
     ],
     title: 'MediaBatchDeleteResponse'
+} as const;
+
+export const MediaBatchRestoreNfoRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            minItems: 1,
+            title: 'Ids',
+            description: 'MediaFile ID 列表; 上限防 SQLite 绑定变量超限'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids'
+    ],
+    title: 'MediaBatchRestoreNfoRequest',
+    description: '把勾选视频旁的 .nfo.bak 改回 NFO; 不改数据库.'
+} as const;
+
+export const MediaBatchRestoreNfoResponseSchema = {
+    properties: {
+        restored: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Restored',
+            description: '已还原的 MediaFile ID'
+        },
+        no_backup: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'No Backup',
+            description: '视频旁没有备份'
+        },
+        ambiguous: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Ambiguous',
+            description: '没有同名备份且其它备份不止一个, 未还原'
+        },
+        failed: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Failed',
+            description: '改名失败'
+        },
+        missing: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Missing',
+            description: '不存在的 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'restored',
+        'no_backup',
+        'ambiguous',
+        'failed',
+        'missing'
+    ],
+    title: 'MediaBatchRestoreNfoResponse'
 } as const;
 
 export const MediaFileResponseSchema = {
@@ -6992,11 +7136,308 @@ export const NfoConfigSchema = {
             title: 'Mpaa',
             description: '分级 <mpaa> 的取值; 留空不写',
             default: 'JP-18+'
+        },
+        backup_existing: {
+            type: 'boolean',
+            title: 'Backup Existing',
+            description: '覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原',
+            default: true
         }
     },
     type: 'object',
     title: 'NfoConfig',
     description: '整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整.'
+} as const;
+
+export const NfoImportConfigSchema = {
+    properties: {
+        llm_enabled: {
+            type: 'boolean',
+            title: 'Llm Enabled',
+            default: false
+        },
+        api_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api Key'
+        },
+        api_type: {
+            $ref: '#/components/schemas/ApiType',
+            default: 'anthropic'
+        },
+        base_url: {
+            type: 'string',
+            title: 'Base Url',
+            default: 'https://api.anthropic.com'
+        },
+        model: {
+            type: 'string',
+            title: 'Model',
+            default: 'claude-opus-5-5'
+        },
+        rate_limit: {
+            type: 'number',
+            maximum: 100,
+            minimum: 0.1,
+            title: 'Rate Limit',
+            default: 2
+        },
+        min_confidence: {
+            type: 'number',
+            maximum: 1,
+            minimum: 0,
+            title: 'Min Confidence',
+            default: 0.8
+        }
+    },
+    type: 'object',
+    title: 'NfoImportConfig',
+    description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.'
+} as const;
+
+export const NfoReviewChoiceSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'online',
+        'union',
+        'custom'
+    ],
+    title: 'NfoReviewChoice'
+} as const;
+
+export const NfoReviewItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        field: {
+            $ref: '#/components/schemas/MetadataField'
+        },
+        status: {
+            $ref: '#/components/schemas/NfoReviewStatus'
+        },
+        choice: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/NfoReviewChoice'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        nfo_value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Nfo Value'
+        },
+        online_value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Online Value'
+        },
+        evidence: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Evidence'
+        },
+        confidence: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Confidence'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'metadata_id',
+        'number',
+        'title',
+        'field',
+        'status',
+        'choice',
+        'nfo_value',
+        'online_value',
+        'evidence',
+        'confidence',
+        'reason',
+        'updated_at'
+    ],
+    title: 'NfoReviewItem'
+} as const;
+
+export const NfoReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/NfoReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'NfoReviewListResponse'
+} as const;
+
+export const NfoReviewResolveRequestSchema = {
+    properties: {
+        choice: {
+            $ref: '#/components/schemas/NfoReviewChoice'
+        },
+        value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Value',
+            description: '仅 choice=custom 时给出, 类型须与字段一致'
+        }
+    },
+    type: 'object',
+    required: [
+        'choice'
+    ],
+    title: 'NfoReviewResolveRequest'
+} as const;
+
+export const NfoReviewResolveResponseSchema = {
+    properties: {
+        review: {
+            $ref: '#/components/schemas/NfoReviewItem'
+        },
+        organize_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Organize Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'review',
+        'organize_task_ids'
+    ],
+    title: 'NfoReviewResolveResponse'
+} as const;
+
+export const NfoReviewStatusSchema = {
+    type: 'string',
+    enum: [
+        'pending',
+        'llm',
+        'manual'
+    ],
+    title: 'NfoReviewStatus'
 } as const;
 
 export const NfoTagElementSchema = {
@@ -8787,6 +9228,16 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Outcomes'
+        },
+        legacy_nfo: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LegacyNfoSummary'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -8842,6 +9293,12 @@ export const ScrapeSubmissionSchema = {
             title: 'Use Cache',
             description: '启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新'
         },
+        legacy_nfo: {
+            type: 'boolean',
+            title: 'Legacy Nfo',
+            description: '同时读取视频旁的旧 NFO 与网上结果比对; 需要 media_id',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'scrape',
@@ -8868,6 +9325,12 @@ export const ScrapingConfigSchema = {
         crop_poster: {
             type: 'boolean',
             title: 'Crop Poster',
+            default: true
+        },
+        keep_existing_images: {
+            type: 'boolean',
+            title: 'Keep Existing Images',
+            description: '整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的',
             default: true
         },
         verify_cover: {
@@ -8927,6 +9390,7 @@ export const ScrapingConfigSchema = {
                         'javdb',
                         'javlibrary',
                         'kin8',
+                        'local_nfo',
                         'mgstage',
                         'muramura',
                         'official',
@@ -8977,6 +9441,7 @@ export const ScrapingConfigSchema = {
                         'javdb',
                         'javlibrary',
                         'kin8',
+                        'local_nfo',
                         'mgstage',
                         'muramura',
                         'official',
@@ -9027,6 +9492,7 @@ export const ScrapingConfigSchema = {
                         'javdb',
                         'javlibrary',
                         'kin8',
+                        'local_nfo',
                         'mgstage',
                         'muramura',
                         'official',
@@ -9715,6 +10181,7 @@ export const SiteNameSchema = {
         'javdb',
         'javlibrary',
         'kin8',
+        'local_nfo',
         'mgstage',
         'minnano',
         'muramura',

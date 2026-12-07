@@ -19,6 +19,7 @@ MARKERS: tuple[str, ...] = (
     "DSN-MARKER",
     "READ-PW-MARKER",
     "GLOBAL-PROXY-MARKER",
+    "NFO-IMPORT-MARKER",
 )
 
 
@@ -54,6 +55,7 @@ def secret_hot() -> HotSettings:
     hot.r18.dsn = f"postgresql://u:{MARKERS[6]}@host/db"
     hot.r18.read_password = MARKERS[7]
     hot.network.proxy = f"http://u:{MARKERS[8]}@host:1"
+    hot.nfo_import.api_key = MARKERS[9]
     return hot
 
 
@@ -65,6 +67,8 @@ def secret_hot() -> HotSettings:
         pytest.param({"scraping": {"site_config": {"javdb": {"cookie": {"a": "b"}}}}}, True, id="有 cookie"),
         pytest.param({"llm": {"api_key": "k"}}, True, id="llm 密钥"),
         pytest.param({"llm": {"api_key": None}}, False, id="llm 密钥为空"),
+        pytest.param({"nfo_import": {"api_key": "n"}}, True, id="旧 NFO 裁决密钥"),
+        pytest.param({"nfo_import": {"api_key": None}}, False, id="旧 NFO 裁决密钥为空"),
         pytest.param({"media_server": {"api_key": "m"}}, True, id="媒体服务器密钥"),
         pytest.param({"media_server": {"api_key": None}}, False, id="媒体服务器密钥为空"),
         pytest.param({"r18": {"dsn": "postgresql://u:p@h/db"}}, True, id="r18 dsn"),
@@ -82,8 +86,12 @@ def test_needs_secrets_file(dump: dict, expected: bool):
 @pytest.mark.parametrize(
     ("task_type", "expected"),
     [
-        pytest.param("scrape", {"scraping", "network", "llm", "r18", "plugins"}, id="刮削只留参与回放的段"),
-        pytest.param("organize", {"scraping", "network", "llm", "r18", "plugins"}, id="其余任务只剔噪声段"),
+        pytest.param(
+            "scrape", {"scraping", "network", "llm", "nfo_import", "r18", "plugins"}, id="刮削只留参与回放的段"
+        ),
+        pytest.param(
+            "organize", {"scraping", "network", "llm", "nfo_import", "r18", "plugins"}, id="其余任务只剔噪声段"
+        ),
     ],
 )
 def test_hot_slice_drops_noise(task_type: str, expected: set[str]):
@@ -91,6 +99,7 @@ def test_hot_slice_drops_noise(task_type: str, expected: set[str]):
         "scraping": {"a": 1},
         "network": {"b": 2},
         "llm": {},
+        "nfo_import": {},
         "r18": {},
         "plugins": {},
         "watcher": {"x": 1},
@@ -142,6 +151,9 @@ def test_hot_slice_drops_noise(task_type: str, expected: set[str]):
         pytest.param({"llm": {"api_key": "sk-live"}}, "llm.api_key", REDACTION_PLACEHOLDER, id="llm 密钥"),
         pytest.param({"llm": {"api_key": None}}, "llm.api_key", None, id="llm 密钥为空"),
         pytest.param({"llm": {"enabled": True}}, "llm.enabled", True, id="llm 开关不动"),
+        pytest.param(
+            {"nfo_import": {"api_key": "sk-nfo"}}, "nfo_import.api_key", REDACTION_PLACEHOLDER, id="旧 NFO 裁决密钥"
+        ),
         pytest.param(
             {"media_server": {"kind": "jellyfin", "url": "http://media.local", "api_key": "live"}},
             "media_server.api_key",

@@ -1,0 +1,59 @@
+{
+  "title": "冲突审核",
+  "empty": "没有待审核的冲突",
+  "status": {
+    "pending": "待审核",
+    "llm": "LLM 已判定",
+    "manual": "已人工选定"
+  },
+  "columns": {
+    "number": "番号",
+    "field": "字段",
+    "nfo": "NFO 值",
+    "online": "网上值",
+    "verdict": "判定",
+    "actions": "操作"
+  },
+  "fields": {
+    "title": "标题",
+    "plot": "简介",
+    "actors": "演员",
+    "directors": "导演",
+    "tags": "标签",
+    "series": "系列",
+    "release": "发行日期",
+    "runtime": "时长",
+    "publisher": "发行商",
+    "studio": "制作商",
+    "poster_urls": "海报链接",
+    "thumb_urls": "封面链接",
+    "trailer_urls": "预告片链接",
+    "extrafanart": "剧照",
+    "score": "评分"
+  },
+  "choice": {
+    "nfo": "NFO",
+    "online": "网上",
+    "union": "合并",
+    "custom": "自定义"
+  },
+  "actions": {
+    "useNfo": "用 NFO",
+    "useOnline": "用网上",
+    "union": "合并",
+    "custom": "自定义"
+  },
+  "custom": {
+    "title": "自定义取值",
+    "listHint": "每行一项, 或用逗号分隔",
+    "intHint": "请输入整数",
+    "numberHint": "请输入数字",
+    "invalid": "取值格式不正确",
+    "confirm": "确定"
+  },
+  "confidence": "置信度 {{value}}",
+  "empty_value": "空",
+  "resolved": "已选定",
+  "organizeQueued": "已提交 {{num}} 个整理任务",
+  "pageSize": "每页"
+}

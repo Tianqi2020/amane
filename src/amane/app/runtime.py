@@ -36,6 +36,7 @@ from ..handlers import (
 )
 from ..library import InventoryStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
+from ..llm.adjudicator import build_adjudicator
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
@@ -584,6 +585,7 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
+            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy),
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(repo, factory, resource_store, hot, web_client),
         TaskType.ACTOR_PUSH: ActorPushHandler(repo, resource_store, hot),

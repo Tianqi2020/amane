@@ -55,6 +55,8 @@ from .libraries import (
 from .media import (
     MediaBatchDeleteRequest,
     MediaBatchDeleteResponse,
+    MediaBatchRestoreNfoRequest,
+    MediaBatchRestoreNfoResponse,
     MediaFileResponse,
     MediaFileUpdateRequest,
     MediaListResponse,
@@ -188,6 +190,8 @@ __all__ = [
     "LibraryUpdateRequest",
     "MediaBatchDeleteRequest",
     "MediaBatchDeleteResponse",
+    "MediaBatchRestoreNfoRequest",
+    "MediaBatchRestoreNfoResponse",
     "MediaFileResponse",
     "MediaFileUpdateRequest",
     "MediaListResponse",

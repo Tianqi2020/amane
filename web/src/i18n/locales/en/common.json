@@ -59,7 +59,8 @@
       "browse": "Browse",
       "manage": "Manage",
       "ops": "Run"
-    }
+    },
+    "nfoReviews": "NFO conflict review"
   },
   "defaults": {
     "set": "Set as default",

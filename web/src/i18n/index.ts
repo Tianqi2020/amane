@@ -18,6 +18,7 @@ import enFileBrowser from "./locales/en/fileBrowser.json";
 import enLibrary from "./locales/en/library.json";
 import enLogs from "./locales/en/logs.json";
 import enMetadata from "./locales/en/metadata.json";
+import enNfoReviews from "./locales/en/nfoReviews.json";
 import enPlugins from "./locales/en/plugins.json";
 import enSavedQueries from "./locales/en/savedQueries.json";
 import enSchedules from "./locales/en/schedules.json";
@@ -33,6 +34,7 @@ import zhCNFileBrowser from "./locales/zh-CN/fileBrowser.json";
 import zhCNLibrary from "./locales/zh-CN/library.json";
 import zhCNLogs from "./locales/zh-CN/logs.json";
 import zhCNMetadata from "./locales/zh-CN/metadata.json";
+import zhCNNfoReviews from "./locales/zh-CN/nfoReviews.json";
 import zhCNPlugins from "./locales/zh-CN/plugins.json";
 import zhCNSavedQueries from "./locales/zh-CN/savedQueries.json";
 import zhCNSchedules from "./locales/zh-CN/schedules.json";
@@ -57,6 +59,7 @@ export const resources = {
     schedules: zhCNSchedules,
     savedQueries: zhCNSavedQueries,
     logs: zhCNLogs,
+    nfoReviews: zhCNNfoReviews,
     agent: zhCNAgent,
   },
   en: {
@@ -73,6 +76,7 @@ export const resources = {
     schedules: enSchedules,
     savedQueries: enSavedQueries,
     logs: enLogs,
+    nfoReviews: enNfoReviews,
     agent: enAgent,
   },
 } as const;

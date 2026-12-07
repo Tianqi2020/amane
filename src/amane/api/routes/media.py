@@ -1,16 +1,20 @@
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...db.models import MediaFile, MediaFileStatus, MediaSortField, SortOrder
+from ...media.nfo_backup import RestoreOutcome, restore_nfo_backup
 from ...parsing import ContentType, Mosaic
 from ...utils.path import nfc_path
 from ..deps import RepoDep
 from ..models import (
     MediaBatchDeleteRequest,
     MediaBatchDeleteResponse,
+    MediaBatchRestoreNfoRequest,
+    MediaBatchRestoreNfoResponse,
     MediaFileResponse,
     MediaFileUpdateRequest,
     MediaListResponse,
@@ -88,6 +92,38 @@ async def batch_delete_media(req: MediaBatchDeleteRequest, repo: RepoDep) -> Med
     deleted, missing = await repo.batch_delete_media_files(req.ids)
     logger.info("media files batch deleted", deleted=deleted, missing=missing)
     return MediaBatchDeleteResponse(deleted=deleted, missing=missing)
+
+
+@router.post("/batch/restore-nfo")
+async def batch_restore_nfo(req: MediaBatchRestoreNfoRequest, repo: RepoDep) -> MediaBatchRestoreNfoResponse:
+    """按视频当前路径找备份; 视频整理后搬离了原目录时备份留在原处, 这里找不到."""
+    files = await repo.list_media_files(ids=req.ids, limit=None)
+    found = {f.id for f in files}
+    result = MediaBatchRestoreNfoResponse(
+        restored=[],
+        no_backup=[],
+        ambiguous=[],
+        failed=[],
+        missing=[i for i in dict.fromkeys(req.ids) if i not in found],
+    )
+    buckets = {
+        RestoreOutcome.RESTORED: result.restored,
+        RestoreOutcome.NO_BACKUP: result.no_backup,
+        RestoreOutcome.AMBIGUOUS: result.ambiguous,
+        RestoreOutcome.FAILED: result.failed,
+    }
+    for media in files:
+        if media.id is None:
+            continue
+        buckets[await restore_nfo_backup(Path(media.path))].append(media.id)
+    logger.info(
+        "nfo backups restored",
+        restored=len(result.restored),
+        no_backup=len(result.no_backup),
+        ambiguous=len(result.ambiguous),
+        failed=len(result.failed),
+    )
+    return result
 
 
 @router.get("/{media_id}")
