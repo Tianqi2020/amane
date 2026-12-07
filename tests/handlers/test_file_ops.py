@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from PIL import Image
 
-from amane.config import HotSettings, NfoConfig, WatermarkConfig
+from amane.config import HotSettings, NfoConfig, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.enums import DownloadableResource
 from amane.handlers.file import _write_into_library, execute_file_operations
@@ -20,14 +20,17 @@ if TYPE_CHECKING:
 
 
 class FakeClient:
-    """download 写出小图/视频占位."""
+    """download 写出 ``image_size`` 的纯色图 / 视频占位."""
+
+    def __init__(self, image_size: tuple[int, int] = (800, 538)):
+        self.image_size = image_size
 
     async def download(self, url: str, dest: Path, **kwargs) -> bool:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if url.endswith(".mp4"):
             dest.write_bytes(b"video")
         else:
-            Image.new("RGB", (800, 538), "blue").save(dest)
+            Image.new("RGB", self.image_size, "blue").save(dest)
         return True
 
     async def get_filesize(self, url: str, **kwargs):
@@ -292,18 +295,27 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
 
 
 @pytest.mark.parametrize(
-    ("content_type", "expected", "desc"),
+    ("content_type", "cover_size", "verify_cover", "expected", "desc"),
     [
-        (ContentType.CENSORED, True, "有码回退裁剪"),
-        (ContentType.WESTERN, False, "欧美不裁剪"),
+        (ContentType.CENSORED, (800, 538), True, True, "有码回退裁剪"),
+        (ContentType.WESTERN, (800, 538), True, False, "欧美不裁剪"),
+        (ContentType.CENSORED, (1600, 900), True, False, "封面是 16:9 剧照, 不裁剪"),
+        (ContentType.CENSORED, (1600, 900), False, True, "关闭封面校验时照旧裁剪"),
+        (ContentType.CENSORED, (379, 538), True, True, "竖版封面只有正面, 照常裁剪"),
     ],
 )
 @pytest.mark.asyncio
-async def test_missing_internal_resource_crop_fallback_by_content_type(
-    resource_store: ResourceStore, tmp_path: Path, content_type: ContentType, expected: bool, desc: str
+async def test_missing_internal_resource_crop_fallback(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    content_type: ContentType,
+    cover_size: tuple[int, int],
+    verify_cover: bool,
+    expected: bool,
+    desc: str,
 ):
-    """poster 内部 URL 指向不存在资源 → 仅允许的类型回退从 thumb 裁剪."""
-    client = cast("WebClient", FakeClient())
+    """poster 内部 URL 指向不存在资源 → 仅允许的类型、且封面可裁切时回退从 thumb 裁剪."""
+    client = cast("WebClient", FakeClient(cover_size))
     src = tmp_path / "src" / "MIDV-123.mp4"
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
@@ -324,9 +336,10 @@ async def test_missing_internal_resource_crop_fallback_by_content_type(
         resource_store=resource_store,
         file_info=parse_file_info(src),
         web_client=client,
-        config=HotSettings(),
+        config=HotSettings(scraping=ScrapingConfig(verify_cover=verify_cover)),
     )
     assert result.outcome is PlaceOutcome.PLACED
+    assert paths.thumb.exists(), desc
     assert paths.poster.exists() == expected, desc
 
 

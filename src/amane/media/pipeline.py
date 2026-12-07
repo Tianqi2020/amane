@@ -3,6 +3,7 @@
 与整理到媒体库路径无关. 任一步失败不抛, 仅降级.
 """
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,6 +13,7 @@ import structlog
 from ..config import DownloadableResource
 from ..parsing import ContentType
 from ..sr import get_preset_meta, run_SR
+from .cover_check import CoverKind, assess_cover, is_front_shape
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -61,6 +63,57 @@ async def _acquire_first(urls: list[str], store: ResourceStore, client: WebClien
         if local:
             return url, local
     return None, None
+
+
+# 首选候选不是封套扫描图时的退路, 靠前的优先: 只有正面的还能当海报, 不是封套的至少还能当 fanart.
+_COVER_FALLBACK_ORDER: tuple[CoverKind, ...] = (CoverKind.FRONT, CoverKind.NOT_JACKET, CoverKind.UNREADABLE)
+
+
+async def _acquire_cover(
+    urls: list[str], store: ResourceStore, client: WebClient, *, poster_ratio: float
+) -> tuple[str | None, Path | None, CoverKind | None]:
+    """按序找封套扫描图 (含拿不准的), 命中即停; 都不是时按 ``_COVER_FALLBACK_ORDER`` 退回.
+
+    来源偶尔把剧照或宣传图当封面给出, 首张能下载就收下会让 fanart 与裁出的海报一起出错.
+    只有首张不合格才会继续下载后面的候选, 合格的封面不多花请求.
+    """
+    fallback: tuple[str, Path, CoverKind] | None = None
+    for url in urls:
+        local = await store.acquire(url, client)
+        if local is None:
+            continue
+        kind = await asyncio.to_thread(assess_cover, local, poster_ratio=poster_ratio)
+        if kind in (CoverKind.JACKET, CoverKind.UNCERTAIN):
+            if fallback is not None:
+                logger.info("cover replaced", rejected=fallback[0], rejected_kind=fallback[2], chosen=url, kind=kind)
+            return url, local, kind
+        logger.info("cover is not a jacket scan", url=url, kind=kind)
+        if fallback is None or _COVER_FALLBACK_ORDER.index(kind) < _COVER_FALLBACK_ORDER.index(fallback[2]):
+            fallback = (url, local, kind)
+    if fallback is None:
+        return None, None, None
+    return fallback
+
+
+async def _acquire_front(
+    urls: list[str], store: ResourceStore, client: WebClient, *, poster_ratio: float
+) -> tuple[str | None, Path | None]:
+    """按序找第一张竖版、可直接当海报的图; 横版的跳过."""
+    for url in urls:
+        local = await store.acquire(url, client)
+        if local is None:
+            continue
+        size = probe_oriented_size(local)
+        if size is not None and is_front_shape(size, poster_ratio=poster_ratio):
+            return url, local
+    return None, None
+
+
+def _first_samples(extrafanart_urls: dict[str, list[str]] | None) -> list[str]:
+    """各站剧照的第一张, 按站点优先级. 封面不规范的条目, 来源常把正面图放在剧照首位 (DMM 的 jp-1)."""
+    if not extrafanart_urls:
+        return []
+    return [urls[0] for urls in extrafanart_urls.values() if urls]
 
 
 def sr_args_dict(cfg: SrConfig) -> dict:
@@ -152,23 +205,38 @@ async def materialize_images(
 
     候选按序尝试, 命中即停; 未命中的候选保序留在尾部, 供来源恢复后重试.
     extrafanart 仅下载到 Resource, 站点分组结构不重排.
-    海报裁切只对 ``allows_poster_crop`` 放行的类型执行.
+    海报裁切只对 ``allows_poster_crop`` 放行的类型执行; 开启 ``verify_cover`` 时封面按
+    ``_acquire_cover`` 挑选, 选不出封套扫描图就不裁切, 海报改取剧照首张或来源海报中的竖版图.
     """
     kinds = set(config.scraping.download_resources)
     crop_enabled = config.scraping.crop_poster and allows_poster_crop(content_type)
+    verify_cover = config.scraping.verify_cover and allows_poster_crop(content_type)
+
+    async def acquire_thumb() -> tuple[str | None, Path | None, CoverKind | None]:
+        if verify_cover:
+            return await _acquire_cover(thumb_urls, store, client, poster_ratio=config.scraping.poster_ratio)
+        url, local = await _acquire_first(thumb_urls, store, client)
+        return url, local, None
 
     # 下载 thumb. 裁切判据用超分前的尺寸: 超分就地放大盘上字节, 拿放大后的高度比会把来源海报一概判矮.
     want_thumb = DownloadableResource.thumb in kinds
     thumb_winner: str | None = None
     thumb_src: str | None = None
     thumb_local: Path | None = None
+    thumb_kind: CoverKind | None = None
     if want_thumb:
-        thumb_src, thumb_local = await _acquire_first(thumb_urls, store, client)
+        thumb_src, thumb_local, thumb_kind = await acquire_thumb()
         thumb_winner = thumb_src
     # 裁剪需要 thumb 本地文件; 未选 thumb 下载时只为裁切临时 acquire. 判据要 poster 一起参与, 否则这一步
     # 下载的 thumb 没有任何消费者.
     if thumb_local is None and thumb_urls and crop_enabled and DownloadableResource.poster in kinds:
-        thumb_src, thumb_local = await _acquire_first(thumb_urls, store, client)
+        thumb_src, thumb_local, thumb_kind = await acquire_thumb()
+    # 封面不是封套扫描图时仍可当 fanart, 但从它右侧裁出的不是海报; 来源的海报候选多半也由它缩出.
+    # 读不出的封面无从判断形状, 照旧走原流程 (裁切会自行失败降级).
+    cover_rejected = thumb_kind is CoverKind.NOT_JACKET
+    if cover_rejected:
+        crop_enabled = False
+        logger.warning("no jacket scan among covers, poster not cropped", cover=thumb_src, kind=thumb_kind)
     thumb_size = await _sizes_unscaled(store, thumb_src, thumb_local)
 
     # 下载 poster; 候选偏矮则从 thumb 裁剪.
@@ -176,7 +244,14 @@ async def materialize_images(
     poster_candidate_local: Path | None = None
     result_poster_urls = list(poster_urls)
     cand_size: tuple[int, int] | None = None
-    if DownloadableResource.poster in kinds:
+    if DownloadableResource.poster in kinds and cover_rejected:
+        # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
+        poster_winner, _ = await _acquire_front(
+            _first_samples(extrafanart_urls) + poster_urls, store, client, poster_ratio=config.scraping.poster_ratio
+        )
+        if poster_winner is None:
+            logger.warning("no portrait poster found", cover=thumb_src)
+    elif DownloadableResource.poster in kinds:
         poster_winner, poster_candidate_local = await _acquire_first(poster_urls, store, client)
         cand_size = await _sizes_unscaled(store, poster_winner, poster_candidate_local)
         # 首位偏矮时按优先级继续找够高的候选: 字段优先级只决定尝试顺序, 不保证首位就是这批里最高的.
