@@ -1,0 +1,59 @@
+{
+  "title": "NFO conflict review",
+  "empty": "No conflicts to review",
+  "status": {
+    "pending": "Pending",
+    "llm": "Decided by LLM",
+    "manual": "Decided manually"
+  },
+  "columns": {
+    "number": "Number",
+    "field": "Field",
+    "nfo": "NFO value",
+    "online": "Online value",
+    "verdict": "Verdict",
+    "actions": "Actions"
+  },
+  "fields": {
+    "title": "Title",
+    "plot": "Plot",
+    "actors": "Actors",
+    "directors": "Directors",
+    "tags": "Tags",
+    "series": "Series",
+    "release": "Release date",
+    "runtime": "Runtime",
+    "publisher": "Publisher",
+    "studio": "Studio",
+    "poster_urls": "Poster URLs",
+    "thumb_urls": "Thumb URLs",
+    "trailer_urls": "Trailer URLs",
+    "extrafanart": "Extrafanart",
+    "score": "Score"
+  },
+  "choice": {
+    "nfo": "NFO",
+    "online": "Online",
+    "union": "Merged",
+    "custom": "Custom"
+  },
+  "actions": {
+    "useNfo": "Use NFO",
+    "useOnline": "Use online",
+    "union": "Merge",
+    "custom": "Custom"
+  },
+  "custom": {
+    "title": "Custom value",
+    "listHint": "One item per line, or comma separated",
+    "intHint": "Enter an integer",
+    "numberHint": "Enter a number",
+    "invalid": "Invalid value",
+    "confirm": "OK"
+  },
+  "confidence": "Confidence {{value}}",
+  "empty_value": "Empty",
+  "resolved": "Resolved",
+  "organizeQueued": "Queued {{num}} organize tasks",
+  "pageSize": "Per page"
+}

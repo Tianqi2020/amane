@@ -59,7 +59,8 @@
       "browse": "浏览",
       "manage": "管理",
       "ops": "运行"
-    }
+    },
+    "nfoReviews": "冲突审核"
   },
   "defaults": {
     "set": "设为默认",
