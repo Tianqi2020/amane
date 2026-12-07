@@ -61,6 +61,10 @@
         "label": "裁切海报",
         "description": "从封面自动裁切生成海报, 仅有码与无码生效"
       },
+      "keep_existing_images": {
+        "label": "保留已有图片",
+        "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的"
+      },
       "poster_crop_skip_ratio": {
         "label": "海报裁切跳过阈值比例",
         "description": "已有海报与封面高度之比超过此值则不裁切"
@@ -583,6 +587,10 @@
       "mpaa": {
         "label": "分级",
         "description": "<mpaa> 的取值; 留空不写"
+      },
+      "backup_existing": {
+        "label": "备份已有 NFO",
+        "description": "覆盖前把已有 NFO 改名为 .nfo.bak (每个只备份一次), 可在媒体文件列表勾选后一键还原"
       }
     },
     "nfo_import": {

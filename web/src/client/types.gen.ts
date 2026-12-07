@@ -2626,6 +2626,56 @@ export type MediaBatchDeleteResponse = {
 };
 
 /**
+ * MediaBatchRestoreNfoRequest
+ *
+ * 把勾选视频旁的 .nfo.bak 改回 NFO; 不改数据库.
+ */
+export type MediaBatchRestoreNfoRequest = {
+    /**
+     * Ids
+     *
+     * MediaFile ID 列表; 上限防 SQLite 绑定变量超限
+     */
+    ids: Array<number>;
+};
+
+/**
+ * MediaBatchRestoreNfoResponse
+ */
+export type MediaBatchRestoreNfoResponse = {
+    /**
+     * Restored
+     *
+     * 已还原的 MediaFile ID
+     */
+    restored: Array<number>;
+    /**
+     * No Backup
+     *
+     * 视频旁没有备份
+     */
+    no_backup: Array<number>;
+    /**
+     * Ambiguous
+     *
+     * 没有同名备份且其它备份不止一个, 未还原
+     */
+    ambiguous: Array<number>;
+    /**
+     * Failed
+     *
+     * 改名失败
+     */
+    failed: Array<number>;
+    /**
+     * Missing
+     *
+     * 不存在的 id
+     */
+    missing: Array<number>;
+};
+
+/**
  * MediaFileResponse
  */
 export type MediaFileResponse = {
@@ -3529,6 +3579,12 @@ export type NfoConfig = {
      * 分级 <mpaa> 的取值; 留空不写
      */
     mpaa?: string;
+    /**
+     * Backup Existing
+     *
+     * 覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原
+     */
+    backup_existing?: boolean;
 };
 
 /**
@@ -4838,6 +4894,12 @@ export type ScrapingConfig = {
      * Crop Poster
      */
     crop_poster?: boolean;
+    /**
+     * Keep Existing Images
+     *
+     * 整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的
+     */
+    keep_existing_images?: boolean;
     /**
      * Poster Ratio
      */
@@ -6721,6 +6783,31 @@ export type BatchDeleteMediaResponses = {
 };
 
 export type BatchDeleteMediaResponse = BatchDeleteMediaResponses[keyof BatchDeleteMediaResponses];
+
+export type BatchRestoreNfoData = {
+    body: MediaBatchRestoreNfoRequest;
+    path?: never;
+    query?: never;
+    url: '/api/media/batch/restore-nfo';
+};
+
+export type BatchRestoreNfoErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchRestoreNfoError = BatchRestoreNfoErrors[keyof BatchRestoreNfoErrors];
+
+export type BatchRestoreNfoResponses = {
+    /**
+     * Successful Response
+     */
+    200: MediaBatchRestoreNfoResponse;
+};
+
+export type BatchRestoreNfoResponse = BatchRestoreNfoResponses[keyof BatchRestoreNfoResponses];
 
 export type DeleteMediaData = {
     body?: never;

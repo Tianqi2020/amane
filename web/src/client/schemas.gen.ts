@@ -3268,6 +3268,7 @@ export const HotSettingsSchema = {
                     'extrafanart'
                 ],
                 crop_poster: true,
+                keep_existing_images: true,
                 poster_ratio: 0.7,
                 poster_crop_skip_ratio: 0.9,
                 jpeg_quality: 95,
@@ -3796,7 +3797,8 @@ export const HotSettingsSchema = {
                 tag_elements: 'both',
                 write_set: true,
                 lockdata: false,
-                mpaa: 'JP-18+'
+                mpaa: 'JP-18+',
+                backup_existing: true
             }
         },
         nfo_import: {
@@ -5356,6 +5358,81 @@ export const MediaBatchDeleteResponseSchema = {
         'missing'
     ],
     title: 'MediaBatchDeleteResponse'
+} as const;
+
+export const MediaBatchRestoreNfoRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            minItems: 1,
+            title: 'Ids',
+            description: 'MediaFile ID 列表; 上限防 SQLite 绑定变量超限'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids'
+    ],
+    title: 'MediaBatchRestoreNfoRequest',
+    description: '把勾选视频旁的 .nfo.bak 改回 NFO; 不改数据库.'
+} as const;
+
+export const MediaBatchRestoreNfoResponseSchema = {
+    properties: {
+        restored: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Restored',
+            description: '已还原的 MediaFile ID'
+        },
+        no_backup: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'No Backup',
+            description: '视频旁没有备份'
+        },
+        ambiguous: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Ambiguous',
+            description: '没有同名备份且其它备份不止一个, 未还原'
+        },
+        failed: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Failed',
+            description: '改名失败'
+        },
+        missing: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Missing',
+            description: '不存在的 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'restored',
+        'no_backup',
+        'ambiguous',
+        'failed',
+        'missing'
+    ],
+    title: 'MediaBatchRestoreNfoResponse'
 } as const;
 
 export const MediaFileResponseSchema = {
@@ -7058,6 +7135,12 @@ export const NfoConfigSchema = {
             title: 'Mpaa',
             description: '分级 <mpaa> 的取值; 留空不写',
             default: 'JP-18+'
+        },
+        backup_existing: {
+            type: 'boolean',
+            title: 'Backup Existing',
+            description: '覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原',
+            default: true
         }
     },
     type: 'object',
@@ -9241,6 +9324,12 @@ export const ScrapingConfigSchema = {
         crop_poster: {
             type: 'boolean',
             title: 'Crop Poster',
+            default: true
+        },
+        keep_existing_images: {
+            type: 'boolean',
+            title: 'Keep Existing Images',
+            description: '整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的',
             default: true
         },
         poster_ratio: {

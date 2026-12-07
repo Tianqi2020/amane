@@ -61,6 +61,10 @@
         "label": "Crop Poster",
         "description": "Auto-crop a poster from the cover image, censored and uncensored only"
       },
+      "keep_existing_images": {
+        "label": "Keep existing images",
+        "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones"
+      },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
         "description": "Skip cropping when the existing poster's height exceeds this fraction of the cover height"
@@ -583,6 +587,10 @@
       "mpaa": {
         "label": "Content rating",
         "description": "Value of <mpaa>; leave empty to omit it"
+      },
+      "backup_existing": {
+        "label": "Back up existing NFO",
+        "description": "Rename an existing NFO to .nfo.bak before overwriting it (once per file); restore checked items from the media file list"
       }
     },
     "nfo_import": {

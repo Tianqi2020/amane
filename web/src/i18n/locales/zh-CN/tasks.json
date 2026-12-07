@@ -238,6 +238,10 @@
           "hentai": "动漫"
         }
       },
+      "legacy_nfo": {
+        "label": "从旧 NFO 导入",
+        "description": "读取视频旁的旧 NFO 与网上数据逐字段核对; 需指定文件 ID"
+      },
       "use_cache": {
         "label": "使用缓存",
         "description": "勾选则使用对应缓存, 否则重新获取",

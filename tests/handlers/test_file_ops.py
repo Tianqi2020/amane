@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from PIL import Image
 
-from amane.config import HotSettings, NfoConfig, WatermarkConfig
+from amane.config import HotSettings, NfoConfig, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.enums import DownloadableResource
 from amane.handlers.file import _write_into_library, execute_file_operations
@@ -399,11 +399,12 @@ async def test_watermark_from_external_subtitle(resource_store: ResourceStore, t
     assert pixel[0] > 180 and pixel[2] < 80
 
 
+@pytest.mark.parametrize("keep", [False, True])
 @pytest.mark.asyncio
-async def test_in_place_rewrites_existing_artifacts(resource_store: ResourceStore, tmp_path: Path) -> None:
-    """源已在目标路径上时仍重写库路径上的旧产物: NFO 按本次元数据, 图片与预告片按本次资源.
+async def test_in_place_existing_artifacts(resource_store: ResourceStore, tmp_path: Path, keep: bool) -> None:
+    """源已在目标路径上时 NFO 总按本次元数据重写, 旧 NFO 先改名备份.
 
-    fanart 与 thumb 同源, 因此与 thumb 一同重写.
+    图片与预告片: 关闭 keep 时按本次资源重写 (fanart 与 thumb 同源, 一同重写); 开启时原样保留.
     """
     client = cast("WebClient", FakeClient())
 
@@ -435,15 +436,16 @@ async def test_in_place_rewrites_existing_artifacts(resource_store: ResourceStor
         resource_store=resource_store,
         file_info=parse_file_info(paths.video),
         web_client=client,
-        config=HotSettings(),
+        config=HotSettings(scraping=ScrapingConfig(keep_existing_images=keep)),
     )
 
     assert result.outcome is PlaceOutcome.PLACED
     assert result.dest == paths.video
     assert "新标题" in paths.nfo.read_text(encoding="utf-8")
+    assert (paths.nfo.parent / "MIDV-123.nfo.bak").read_text(encoding="utf-8") == "旧 NFO"
     for image in stale:
-        assert _pixel(image) != before[image]
-    assert paths.trailer.read_bytes() == b"video"
+        assert (_pixel(image) == before[image]) is keep
+    assert paths.trailer.read_bytes() == (b"old trailer" if keep else b"video")
 
 
 @pytest.mark.parametrize("pre_existing", [True, False])
@@ -585,9 +587,12 @@ async def test_extrafanart_names_follow_library_template(resource_store: Resourc
     assert names[-1] == "MIDV-123-10.jpg"
 
 
+@pytest.mark.parametrize(("keep", "expected"), [(False, ["1.jpg", "2.jpg", "99.jpg"]), (True, ["99.jpg"])])
 @pytest.mark.asyncio
-async def test_existing_stills_in_dir_are_left_alone(resource_store: ResourceStore, tmp_path: Path):
-    """换模板或张数跨位数后旧名字留在目录里: 本 PR 只写本次的写集, 不清理目录."""
+async def test_existing_stills_in_dir_are_left_alone(
+    resource_store: ResourceStore, tmp_path: Path, keep: bool, expected: list[str]
+):
+    """换模板或张数跨位数后旧名字留在目录里, 不清理目录. keep 时已有剧照视为一整套, 不混入新图."""
     client = cast("WebClient", FakeClient())
     root = tmp_path / "lib"
     root.mkdir()
@@ -611,13 +616,13 @@ async def test_existing_stills_in_dir_are_left_alone(resource_store: ResourceSto
         resource_store=resource_store,
         file_info=parse_file_info(src),
         web_client=client,
-        config=HotSettings(),
+        config=HotSettings(scraping=ScrapingConfig(keep_existing_images=keep)),
         library=lib,
     )
 
     assert result.outcome is PlaceOutcome.PLACED
     assert stale.exists()
-    assert sorted(p.name for p in paths.extrafanart_dir.iterdir()) == ["1.jpg", "2.jpg", "99.jpg"]
+    assert sorted(p.name for p in paths.extrafanart_dir.iterdir()) == expected
 
 
 @pytest.mark.asyncio
@@ -648,3 +653,49 @@ async def test_extrafanart_names_fall_back_without_library(resource_store: Resou
 
     assert result.outcome is PlaceOutcome.PLACED
     assert sorted(p.name for p in paths.extrafanart_dir.iterdir()) == ["1.jpg", "2.jpg"]
+
+
+@pytest.mark.parametrize(
+    ("backup_existing", "existing", "old_backup", "expected_backup"),
+    [
+        # 首次覆盖: 原件改名为备份.
+        (True, "原件", None, "原件"),
+        # 已有备份: 现有 NFO 是本程序写的, 直接覆盖, 备份保持最早的原件.
+        (True, "上次写出", "原件", "原件"),
+        # 没有旧 NFO 时不产生备份.
+        (True, None, None, None),
+        (False, "原件", None, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_nfo_backup_before_overwrite(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    backup_existing: bool,
+    existing: str | None,
+    old_backup: str | None,
+    expected_backup: str | None,
+) -> None:
+    paths = _paths(tmp_path / "out")
+    paths.video.parent.mkdir(parents=True)
+    paths.video.write_bytes(b"movie")
+    backup = paths.nfo.with_name("MIDV-123.nfo.bak")
+    if existing is not None:
+        paths.nfo.write_text(existing, encoding="utf-8")
+    if old_backup is not None:
+        backup.write_text(old_backup, encoding="utf-8")
+
+    result = await execute_file_operations(
+        media_file=MediaFile(path=str(paths.video), library_id=1),
+        metadata=Metadata(number="MIDV-123", title="新标题"),
+        paths=paths,
+        move_mode=MoveMode.MOVE,
+        resource_store=resource_store,
+        file_info=parse_file_info(paths.video),
+        download_images=False,
+        config=HotSettings(nfo=NfoConfig(backup_existing=backup_existing)),
+    )
+
+    assert result.outcome is PlaceOutcome.PLACED
+    assert "新标题" in paths.nfo.read_text(encoding="utf-8")
+    assert (backup.read_text(encoding="utf-8") if backup.exists() else None) == expected_backup
