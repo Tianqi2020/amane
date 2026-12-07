@@ -31,6 +31,7 @@ from ..enums import (
     DownloadableResource,
     Language,
     MetadataField,
+    NfoTagElement,
     SiteName,
     WatermarkCorner,
     WatermarkKind,
@@ -779,6 +780,22 @@ class AgentConfig(BaseModel):
         return data
 
 
+class NfoConfig(BaseModel):
+    """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
+
+    tag_elements: NfoTagElement = Field(
+        default=NfoTagElement.BOTH, description="标签写入的元素; Emby 同时显示两者, 只选一种可避免重复"
+    )
+    write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
+    lockdata: bool = Field(default=False, description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖")
+    mpaa: str = Field(default="JP-18+", description="分级 <mpaa> 的取值; 留空不写")
+
+    @field_validator("mpaa")
+    @classmethod
+    def _strip_mpaa(cls, value: str) -> str:
+        return value.strip()
+
+
 class MediaServerConfig(BaseModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
@@ -915,6 +932,7 @@ class HotSettings(BaseModel):
 
     scraping: ScrapingConfig = ScrapingConfig()
     media_server: MediaServerConfig = MediaServerConfig()
+    nfo: NfoConfig = NfoConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()
     network: NetworkConfig = NetworkConfig()

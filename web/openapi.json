@@ -10480,6 +10480,15 @@
               "verify_tls": true
             }
           },
+          "nfo": {
+            "$ref": "#/components/schemas/NfoConfig",
+            "default": {
+              "tag_elements": "both",
+              "write_set": true,
+              "lockdata": false,
+              "mpaa": "JP-18+"
+            }
+          },
           "actor_scraping": {
             "$ref": "#/components/schemas/ActorScrapingConfig",
             "default": {
@@ -13611,6 +13620,46 @@
         },
         "type": "object",
         "title": "NetworkConfig"
+      },
+      "NfoConfig": {
+        "properties": {
+          "tag_elements": {
+            "$ref": "#/components/schemas/NfoTagElement",
+            "description": "标签写入的元素; Emby 同时显示两者, 只选一种可避免重复",
+            "default": "both"
+          },
+          "write_set": {
+            "type": "boolean",
+            "title": "Write Set",
+            "description": "系列同时写为 <set>; Emby 会据此自动创建合集",
+            "default": true
+          },
+          "lockdata": {
+            "type": "boolean",
+            "title": "Lockdata",
+            "description": "写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖",
+            "default": false
+          },
+          "mpaa": {
+            "type": "string",
+            "title": "Mpaa",
+            "description": "分级 <mpaa> 的取值; 留空不写",
+            "default": "JP-18+"
+          }
+        },
+        "type": "object",
+        "title": "NfoConfig",
+        "description": "整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."
+      },
+      "NfoTagElement": {
+        "type": "string",
+        "enum": [
+          "both",
+          "genre",
+          "tag"
+        ],
+        "title": "NfoTagElement",
+        "description": "标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份."
       },
       "OptionalPathTemplateDefaults": {
         "properties": {
