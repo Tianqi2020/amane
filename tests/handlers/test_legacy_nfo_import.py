@@ -223,7 +223,16 @@ async def test_import_edge_cases(repo: Repository, resource_store: ResourceStore
     assert result.success is False
     assert result.error == "旧 NFO 导入需要视频文件"
 
-    # 没有 NFO 时按普通刮削处理: 网上也没有, 照常失败.
-    result = await handler.handle(_payload(await _media(repo, tmp_path, with_nfo=False)))
+    # 没有 NFO 时按普通刮削处理: 网上也没有, 照常失败, 错误说明缺的是旧 NFO.
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+    result = await handler.handle(_payload(media_id))
     assert result.success is False
+    assert result.error == "未找到 ABC-123 的元数据; 视频旁没有找到旧 NFO"
     assert await repo.get_metadata_by_number("ABC-123") is None
+
+    # NFO 无法解析时错误带上文件路径.
+    broken = tmp_path / "ABC-123" / "ABC-123.nfo"
+    broken.write_text("<movie><title>未闭合</movie>", encoding="utf-8")
+    result = await handler.handle(_payload(media_id))
+    assert result.success is False
+    assert result.error == f"未找到 ABC-123 的元数据; 旧 NFO 无法解析: {broken}"

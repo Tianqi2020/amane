@@ -115,6 +115,9 @@ def test_parse_title(body: str, expected_title: str | None) -> None:
         ("<plot><![CDATA[<br>由 Google 提供翻译]]></plot><outline>大纲</outline>", "plot", None),
         # 多段都含假名时无从分辨原文, 原样保留各段.
         ("<plot><![CDATA[あ<br><br>い]]></plot>", "plot", "あ\n\nい"),
+        # 未转义的 & 按字面字符读入, 已转义的实体照常解码.
+        ("<title>A & B &amp; C &#169;</title>", "title", "A & B & C ©"),
+        ("<website>https://example.com/?a=1&b=2</website>", "source_url", "https://example.com/?a=1&b=2"),
         (
             "<website>https://example.com/?a=1\\u0026b=2</website>",
             "source_url",

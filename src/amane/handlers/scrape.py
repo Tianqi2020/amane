@@ -158,8 +158,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         rec.update_summary(sites_queried=list(result.sites_queried))
 
         legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
+        legacy_failure: str | None = None
         if payload.legacy_nfo and file is not None:
-            legacy = await self._import_legacy_nfo(payload.number, file.path, result)
+            imported = await self._import_legacy_nfo(payload.number, file.path, result)
+            if isinstance(imported, str):
+                legacy_failure = imported
+            else:
+                legacy = imported
 
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
         if not result.raw:
@@ -167,7 +172,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
             return TaskResult(
                 success=False,
-                error=f"未找到 {payload.number} 的元数据",
+                error=f"未找到 {payload.number} 的元数据"
+                + (f"; {legacy_failure}" if legacy_failure is not None else ""),
                 result=ScrapeResult(
                     field_sources=result.field_sources,
                     failed_sites=list(result.failed_sites),
@@ -278,21 +284,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     async def _import_legacy_nfo(
         self, number: str, video_path: str, result: AggregateResult
-    ) -> tuple[LegacyNfoSummary, ImportOutcome] | None:
+    ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
         """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
 
-        找不到或解析失败时返回 None, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
+        找不到或解析失败时返回原因, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
         """
         rec = current()
         found = await find_legacy_nfo(Path(video_path), number)
         if found is None:
             rec.info("legacy nfo not found", video=video_path)
-            return None
+            return "视频旁没有找到旧 NFO"
         nfo_path, content = found
         nfo = parse_nfo(content, number)
         if nfo is None:
             rec.warning("legacy nfo unparsable", path=str(nfo_path))
-            return None
+            return f"旧 NFO 无法解析: {nfo_path}"
 
         online_found = bool(result.raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in result.raw.items()}
