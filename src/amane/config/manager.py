@@ -375,6 +375,9 @@ class ScrapingConfig(BaseModel):
     crop_poster: bool = True
     """仅有码与无码从封面自动裁切生成海报."""
 
+    verify_cover: bool = True
+    """有码与无码挑选封面时按宽高比检查是否为封套扫描图, 不是则换下一个来源, 都不是则不自动裁切海报."""
+
     poster_ratio: float = Field(default=0.7, ge=0.3, le=1.0)
     """海报裁剪宽高比 (w/h). 从封面右侧裁剪生成海报. 默认 0.7 (贴近常见 379x538 / 高清海报)."""
 
