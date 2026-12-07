@@ -3,6 +3,7 @@
   "tabs": {
     "scraping": "Movie Scraping",
     "media_server": "Media server",
+    "nfo": "NFO",
     "actor_scraping": "Actor Scraping",
     "agent": "Agent",
     "network": "Network",
@@ -550,6 +551,30 @@
       "verify_tls": {
         "label": "Verify certificate",
         "description": "Verify HTTPS certificates; disable for self-signed"
+      }
+    },
+    "nfo": {
+      "label": "NFO",
+      "tag_elements": {
+        "label": "Tag elements",
+        "description": "Which NFO elements tags are written to. Emby shows <genre> as genres and <tag> as tags, so writing both shows every tag twice",
+        "options": {
+          "both": "Both <genre> and <tag>",
+          "genre": "<genre> only",
+          "tag": "<tag> only"
+        }
+      },
+      "write_set": {
+        "label": "Write series as <set>",
+        "description": "Emby creates a collection for every <set>; turn off to keep only <series>"
+      },
+      "lockdata": {
+        "label": "Lock metadata",
+        "description": "Write <lockdata>true</lockdata> so Emby does not overwrite the NFO metadata with online data on refresh"
+      },
+      "mpaa": {
+        "label": "Content rating",
+        "description": "Value of <mpaa>; leave empty to omit it"
       }
     },
     "network": {
