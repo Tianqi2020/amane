@@ -295,7 +295,7 @@
     不能. 刮削不读取本地文件: 数据从站点流向 Amane 数据库, 再经整理输出到磁盘, 是单向过程; 编辑与刮削只修改数据库, 更新磁盘文件需要整理. 需要以本地数据为来源时, 把它实现为一个服务, 再通过自定义插件加入类型路由. 详见 [插件](plugins.md).
 
 ??? question "NFO 中的标题能否自定义"
-    NFO 内容固定, 不提供模板; `<title>` 与 `<originaltitle>` 为「番号 + 空格 + 标题」. 需要不同的显示标题时, 修改影片的标题字段. 详见 [对接 Emby / Jellyfin](media-server.md#nfo).
+    NFO 不提供模板, 只有「设置 → NFO」中的几项开关; `<title>` 与 `<originaltitle>` 固定为「番号 + 空格 + 标题」. 需要不同的显示标题时, 修改影片的标题字段. 详见 [对接 Emby / Jellyfin](media-server.md#nfo).
 
 ??? question "如何在 Amane 中播放视频"
     Amane 不内置播放源: 详情页的播放面板由播放源插件提供, 预告片可以直接播放; 本地视频的日常观看建议交给 Emby / Jellyfin. 详见 [播放](playback.md).
