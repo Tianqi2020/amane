@@ -11,6 +11,7 @@ from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import FieldComparison, FieldValue, Verdict
 from ..crawlers.models import FilmActor
 from ..db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from ..db.repo_types import MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, Ruling
 
@@ -139,3 +140,30 @@ def apply_import(
                     )
                 )
     return outcome
+
+
+def metadata_update(name: MetadataField, value: FieldValue) -> MetadataFields:
+    """人工审核选定的值转成 ``update_metadata`` 的入参; 类型与字段不符时抛 ``ValueError``."""
+    match name, value:
+        case MetadataField.TITLE, str():
+            return {"title": value}
+        case MetadataField.PLOT, str():
+            return {"plot": value}
+        case MetadataField.RELEASE, str():
+            return {"release": value}
+        case MetadataField.SERIES, str():
+            return {"series": value}
+        case MetadataField.STUDIO, str():
+            return {"studio": value}
+        case MetadataField.PUBLISHER, str():
+            return {"publisher": value}
+        case MetadataField.RUNTIME, int():
+            return {"runtime": value}
+        case MetadataField.TAGS, list():
+            return {"tags": list(value)}
+        case MetadataField.DIRECTORS, list():
+            return {"directors": list(value)}
+        case MetadataField.ACTORS, list():
+            return {"actors": list(value)}
+        case _:
+            raise ValueError(f"字段 {name} 不接受 {type(value).__name__} 类型的值")

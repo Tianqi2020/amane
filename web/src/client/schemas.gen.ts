@@ -7117,6 +7117,245 @@ export const NfoImportConfigSchema = {
     description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.'
 } as const;
 
+export const NfoReviewChoiceSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'online',
+        'union',
+        'custom'
+    ],
+    title: 'NfoReviewChoice'
+} as const;
+
+export const NfoReviewItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        field: {
+            $ref: '#/components/schemas/MetadataField'
+        },
+        status: {
+            $ref: '#/components/schemas/NfoReviewStatus'
+        },
+        choice: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/NfoReviewChoice'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        nfo_value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Nfo Value'
+        },
+        online_value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Online Value'
+        },
+        evidence: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Evidence'
+        },
+        confidence: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Confidence'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'metadata_id',
+        'number',
+        'title',
+        'field',
+        'status',
+        'choice',
+        'nfo_value',
+        'online_value',
+        'evidence',
+        'confidence',
+        'reason',
+        'updated_at'
+    ],
+    title: 'NfoReviewItem'
+} as const;
+
+export const NfoReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/NfoReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'NfoReviewListResponse'
+} as const;
+
+export const NfoReviewResolveRequestSchema = {
+    properties: {
+        choice: {
+            $ref: '#/components/schemas/NfoReviewChoice'
+        },
+        value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Value',
+            description: '仅 choice=custom 时给出, 类型须与字段一致'
+        }
+    },
+    type: 'object',
+    required: [
+        'choice'
+    ],
+    title: 'NfoReviewResolveRequest'
+} as const;
+
+export const NfoReviewResolveResponseSchema = {
+    properties: {
+        review: {
+            $ref: '#/components/schemas/NfoReviewItem'
+        },
+        organize_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Organize Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'review',
+        'organize_task_ids'
+    ],
+    title: 'NfoReviewResolveResponse'
+} as const;
+
+export const NfoReviewStatusSchema = {
+    type: 'string',
+    enum: [
+        'pending',
+        'llm',
+        'manual'
+    ],
+    title: 'NfoReviewStatus'
+} as const;
+
 export const NfoTagElementSchema = {
     type: 'string',
     enum: [
