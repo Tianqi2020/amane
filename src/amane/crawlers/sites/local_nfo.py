@@ -140,16 +140,29 @@ def _parse_float(value: str | None) -> float | None:
     return parsed if parsed > 0 else None
 
 
+# 手写或旧工具写出的 NFO 常带未转义的 &; 不是实体开头的 & 一律视为字面字符.
+_BARE_AMP_RE = re.compile(rb"&(?!(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9A-Fa-f]+);)")
+
+
+def _parse_xml(content: bytes) -> ET.Element | None:
+    """严格解析失败时转义裸 & 后重试一次; 其它语法错误仍判为无法解析."""
+    try:
+        return ET.fromstring(content)
+    except ET.ParseError:
+        pass
+    try:
+        return ET.fromstring(_BARE_AMP_RE.sub(b"&amp;", content))
+    except ET.ParseError:
+        return None
+
+
 def parse_nfo(content: bytes, number: str) -> MediaMetadata | None:
     """解析 ``<movie>`` NFO. 根元素不是 ``movie`` 或 XML 非法时返回 None.
 
     ``number`` 是本次查询的番号, 用于剥离标题前缀; NFO 自带的 ``<num>`` 由调用方校验.
     """
-    try:
-        root = ET.fromstring(content)
-    except ET.ParseError:
-        return None
-    if root.tag != "movie":
+    root = _parse_xml(content)
+    if root is None or root.tag != "movie":
         return None
 
     title = _text(root, "title", "originaltitle")
@@ -185,11 +198,8 @@ def parse_nfo(content: bytes, number: str) -> MediaMetadata | None:
 
 
 def nfo_number(content: bytes) -> str | None:
-    try:
-        root = ET.fromstring(content)
-    except ET.ParseError:
-        return None
-    return _text(root, "num")
+    root = _parse_xml(content)
+    return _text(root, "num") if root is not None else None
 
 
 def _read_limited(path: Path) -> bytes | None:
