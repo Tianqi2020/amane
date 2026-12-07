@@ -4,8 +4,11 @@ import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 
+from amane.config import NfoConfig
 from amane.db.models import Metadata
+from amane.enums import NfoTagElement
 from amane.media import write_nfo
 
 if TYPE_CHECKING:
@@ -93,3 +96,66 @@ async def test_write_nfo_title_keeps_number_once(tmp_path: Path, number: str, ti
 
     root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
     assert [root.findtext(tag) for tag in ("title", "originaltitle", "sorttitle")] == [expected] * 3
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_defaults_keep_kodi_layout(tmp_path: Path, metadata: Metadata) -> None:
+    """未传 options 时: 标签两种元素都写, 写 <set> 与 <mpaa>, 不写 <lockdata>."""
+    nfo_path = tmp_path / "MIDV-123.nfo"
+    assert await write_nfo(metadata, nfo_path) is True
+
+    root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
+    assert [e.text for e in root.findall("tag")] == ["Drama", "Romance"]
+    assert [e.text for e in root.findall("genre")] == ["Drama", "Romance"]
+    assert root.findtext("set/name") == "Series Y"
+    assert root.findtext("mpaa") == "JP-18+"
+    assert root.find("lockdata") is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "tags", "genres"),
+    [
+        (NfoTagElement.BOTH, ["Drama", "Romance"], ["Drama", "Romance"]),
+        (NfoTagElement.GENRE, [], ["Drama", "Romance"]),
+        (NfoTagElement.TAG, ["Drama", "Romance"], []),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_tag_elements(
+    tmp_path: Path, metadata: Metadata, mode: NfoTagElement, tags: list[str], genres: list[str]
+) -> None:
+    nfo_path = tmp_path / "MIDV-123.nfo"
+    assert await write_nfo(metadata, nfo_path, NfoConfig(tag_elements=mode)) is True
+
+    root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
+    assert [e.text for e in root.findall("tag")] == tags
+    assert [e.text for e in root.findall("genre")] == genres
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_emby_options(tmp_path: Path, metadata: Metadata) -> None:
+    """关闭 <set> 时保留 <series>; 打开 lockdata; mpaa 留空不写."""
+    nfo_path = tmp_path / "MIDV-123.nfo"
+    options = NfoConfig(write_set=False, lockdata=True, mpaa="  ")
+    assert await write_nfo(metadata, nfo_path, options) is True
+
+    root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
+    assert root.find("set") is None
+    assert root.findtext("series") == "Series Y"
+    assert root.findtext("lockdata") == "true"
+    assert root.find("mpaa") is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_custom_mpaa_is_escaped(tmp_path: Path, metadata: Metadata) -> None:
+    nfo_path = tmp_path / "MIDV-123.nfo"
+    assert await write_nfo(metadata, nfo_path, NfoConfig(mpaa="R18+ & XXX")) is True
+
+    root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
+    assert root.findtext("mpaa") == "R18+ & XXX"
+
+
+@pytest.mark.parametrize("payload", [{"tag_elements": "keywords"}, {"write_set": "maybe"}])
+def test_nfo_config_rejects_invalid_values(payload: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        NfoConfig.model_validate(payload)
