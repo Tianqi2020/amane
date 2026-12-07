@@ -87,6 +87,39 @@ def test_parse_title(body: str, expected_title: str | None) -> None:
         ("<runtime>未知</runtime>", "runtime", None),
         ("<releasedate>2020/1/2</releasedate>", "release", "2020-01-02"),
         ("<premiered>not a date</premiered>", "release", None),
+        # 「标签名: 值」伪标签拆回字段, 文件属性与番号前缀标记丢弃, 未知标签名原样保留.
+        (
+            "<genre>ABC</genre><genre>巨乳</genre><genre>片商: 某片商</genre><genre>发行商：某发行</genre>"
+            "<tag>分辨率:2160P</tag><tag>系列: 某系列</tag><tag>备注: 自定义</tag>",
+            "tags",
+            ["备注: 自定义", "巨乳"],
+        ),
+        ("<genre>片商: 某片商</genre>", "studio", "某片商"),
+        ("<studio>元素优先</studio><genre>片商: 某片商</genre>", "studio", "元素优先"),
+        ("<genre>发行: 某发行</genre>", "publisher", "某发行"),
+        ("<tag>导演: 某导演</tag><director>某导演</director>", "directors", ["某导演"]),
+        ("<genre>系列: 某系列</genre><set><name>合集</name></set>", "series", "某系列"),
+        # <set> 与发行商相同时只是被当作合集的发行商, 不是系列.
+        ("<genre>发行商: 某发行</genre><set><name>某发行</name></set>", "series", None),
+        ("<label>某发行</label><set><name>某合集</name></set>", "series", "某合集"),
+        # 标签名为空值时既不当字段也不留作标签.
+        ("<genre>片商: </genre>", "studio", None),
+        # 「机翻 + 原文 + 署名」: 取唯一含假名的原文段.
+        (
+            "<plot><![CDATA[机翻译文。<br>  <br>原文のあらすじです。<br>  <br>由 Google 提供翻译]]></plot>",
+            "plot",
+            "原文のあらすじです。",
+        ),
+        ("<plot>第一段&lt;br/&gt;第二段</plot>", "plot", "第一段\n第二段"),
+        ("<plot>中文一段&lt;br&gt;&lt;BR&gt;中文二段</plot>", "plot", "中文一段\n\n中文二段"),
+        ("<plot><![CDATA[<br>由 Google 提供翻译]]></plot><outline>大纲</outline>", "plot", None),
+        # 多段都含假名时无从分辨原文, 原样保留各段.
+        ("<plot><![CDATA[あ<br><br>い]]></plot>", "plot", "あ\n\nい"),
+        (
+            "<website>https://example.com/?a=1\\u0026b=2</website>",
+            "source_url",
+            "https://example.com/?a=1&b=2",
+        ),
     ],
 )
 def test_parse_fallbacks_and_invalid_values(body: str, field: str, expected: object) -> None:
@@ -106,6 +139,19 @@ def test_parse_fallbacks_and_invalid_values(body: str, field: str, expected: obj
 )
 def test_parse_rejects_invalid(content: bytes) -> None:
     assert parse_nfo(content, "ABC-123") is None
+
+
+def test_parse_emby_saved_nfo_with_bom() -> None:
+    """Emby 回写过的 NFO: 带 BOM、<lockdata>、空 <outline/> 与 <fileinfo>, 仍按条目字段读取."""
+    content = (
+        '\ufeff<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
+        "<movie><outline /><lockdata>true</lockdata><title>ABC-123 标题</title>"
+        "<fileinfo><streamdetails><video><duration>59</duration></video></streamdetails></fileinfo>"
+        "<runtime>60</runtime><num>ABC-123</num></movie>"
+    ).encode()
+    meta = parse_nfo(content, "ABC-123")
+    assert meta is not None
+    assert (meta.title, meta.runtime, meta.plot) == ("标题", 60, None)
 
 
 def _write(path: Path, num: str) -> None:
