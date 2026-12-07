@@ -6351,9 +6351,9 @@ export type WatermarkConfig = {
 /**
  * WatermarkCorner
  *
- * 角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐.
+ * 角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐. ``NONE`` 表示该类不加角标.
  */
-export type WatermarkCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+export type WatermarkCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right' | 'none';
 
 /**
  * WatermarkKind
