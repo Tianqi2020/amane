@@ -6,7 +6,15 @@ from sqlalchemy import Boolean, Column, Index, String, Text, UniqueConstraint, e
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import JSON, Field, SQLModel, col, select
 
-from ..enums import ActorGender, DownloadableResource, LibraryAutomation, LibraryIngest, LinkMode, MoveMode
+from ..enums import (
+    ActorGender,
+    DownloadableResource,
+    LibraryAutomation,
+    LibraryIngest,
+    LinkMode,
+    MetadataField,
+    MoveMode,
+)
 from ..library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
     DEFAULT_TRAILER_PATTERN,
@@ -732,6 +740,48 @@ class Comment(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
     body: str = Field(nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class NfoReviewStatus(StrEnum):
+    PENDING = "pending"
+    """大模型未启用、把握不足或调用失败, 等待人工; 期间条目暂用旧 NFO 的值."""
+    LLM = "llm"
+    MANUAL = "manual"
+
+
+class NfoReviewChoice(StrEnum):
+    NFO = "nfo"
+    ONLINE = "online"
+    UNION = "union"
+    """仅列表字段: 两边合并去重."""
+    CUSTOM = "custom"
+    """人工另填的值."""
+
+
+class NfoFieldReview(SQLModel, table=True):
+    """旧 NFO 导入时一个冲突字段的判定记录; 只记两边都有值且不一致的字段.
+
+    同一条目同一字段只有一行, 重新导入时整行替换. 规则层就能定的字段不入表.
+    """
+
+    __tablename__ = "nfo_field_reviews"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_nfo_field_reviews_metadata_field"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    field: MetadataField
+    status: NfoReviewStatus = Field(index=True)
+    choice: NfoReviewChoice | None = None
+    """``PENDING`` 时为 None."""
+    nfo_value: str | int | list[str] | None = Field(default=None, sa_column=Column(JSON))
+    online_value: str | int | list[str] | None = Field(default=None, sa_column=Column(JSON))
+    evidence: dict[str, str | int | list[str]] = Field(default_factory=dict, sa_column=Column(JSON))
+    """网上各站的原值, 按站点名."""
+    confidence: float | None = None
+    """大模型给出的把握程度; 未经大模型时为 None."""
+    reason: str = ""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

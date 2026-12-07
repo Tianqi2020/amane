@@ -1937,6 +1937,7 @@ export type HotSettings = {
     scraping?: ScrapingConfig;
     media_server?: MediaServerConfig;
     nfo?: NfoConfig;
+    nfo_import?: NfoImportConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
     network?: NetworkConfig;
@@ -2201,6 +2202,32 @@ export type LlmConfig = {
  * Language
  */
 export type Language = 'zh_cn' | 'zh_tw' | 'jp' | 'en';
+
+/**
+ * LegacyNfoSummary
+ */
+export type LegacyNfoSummary = {
+    /**
+     * Nfo Path
+     */
+    nfo_path?: string | null;
+    /**
+     * Online Found
+     */
+    online_found?: boolean;
+    /**
+     * Filled From Nfo
+     */
+    filled_from_nfo?: Array<string>;
+    /**
+     * Decided By Llm
+     */
+    decided_by_llm?: Array<string>;
+    /**
+     * Pending Review
+     */
+    pending_review?: Array<string>;
+};
 
 /**
  * LibraryAutomation
@@ -2596,6 +2623,56 @@ export type MediaBatchDeleteResponse = {
      * 不存在的 id 数量
      */
     missing: number;
+};
+
+/**
+ * MediaBatchRestoreNfoRequest
+ *
+ * 把勾选视频旁的 .nfo.bak 改回 NFO; 不改数据库.
+ */
+export type MediaBatchRestoreNfoRequest = {
+    /**
+     * Ids
+     *
+     * MediaFile ID 列表; 上限防 SQLite 绑定变量超限
+     */
+    ids: Array<number>;
+};
+
+/**
+ * MediaBatchRestoreNfoResponse
+ */
+export type MediaBatchRestoreNfoResponse = {
+    /**
+     * Restored
+     *
+     * 已还原的 MediaFile ID
+     */
+    restored: Array<number>;
+    /**
+     * No Backup
+     *
+     * 视频旁没有备份
+     */
+    no_backup: Array<number>;
+    /**
+     * Ambiguous
+     *
+     * 没有同名备份且其它备份不止一个, 未还原
+     */
+    ambiguous: Array<number>;
+    /**
+     * Failed
+     *
+     * 改名失败
+     */
+    failed: Array<number>;
+    /**
+     * Missing
+     *
+     * 不存在的 id
+     */
+    missing: Array<number>;
 };
 
 /**
@@ -3502,7 +3579,147 @@ export type NfoConfig = {
      * 分级 <mpaa> 的取值; 留空不写
      */
     mpaa?: string;
+    /**
+     * Backup Existing
+     *
+     * 覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原
+     */
+    backup_existing?: boolean;
 };
+
+/**
+ * NfoImportConfig
+ *
+ * 旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+ *
+ * 未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
+ */
+export type NfoImportConfig = {
+    /**
+     * Llm Enabled
+     */
+    llm_enabled?: boolean;
+    /**
+     * Api Key
+     */
+    api_key?: string | null;
+    api_type?: ApiType;
+    /**
+     * Base Url
+     */
+    base_url?: string;
+    /**
+     * Model
+     */
+    model?: string;
+    /**
+     * Rate Limit
+     */
+    rate_limit?: number;
+    /**
+     * Min Confidence
+     */
+    min_confidence?: number;
+};
+
+/**
+ * NfoReviewChoice
+ */
+export type NfoReviewChoice = 'nfo' | 'online' | 'union' | 'custom';
+
+/**
+ * NfoReviewItem
+ */
+export type NfoReviewItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    field: MetadataField;
+    status: NfoReviewStatus;
+    choice: NfoReviewChoice | null;
+    /**
+     * Nfo Value
+     */
+    nfo_value: string | number | Array<string> | null;
+    /**
+     * Online Value
+     */
+    online_value: string | number | Array<string> | null;
+    /**
+     * Evidence
+     */
+    evidence: {
+        [key: string]: string | number | Array<string>;
+    };
+    /**
+     * Confidence
+     */
+    confidence: number | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * NfoReviewListResponse
+ */
+export type NfoReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<NfoReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * NfoReviewResolveRequest
+ */
+export type NfoReviewResolveRequest = {
+    choice: NfoReviewChoice;
+    /**
+     * Value
+     *
+     * 仅 choice=custom 时给出, 类型须与字段一致
+     */
+    value?: string | number | Array<string> | null;
+};
+
+/**
+ * NfoReviewResolveResponse
+ */
+export type NfoReviewResolveResponse = {
+    review: NfoReviewItem;
+    /**
+     * Organize Task Ids
+     */
+    organize_task_ids: Array<number>;
+};
+
+/**
+ * NfoReviewStatus
+ */
+export type NfoReviewStatus = 'pending' | 'llm' | 'manual';
 
 /**
  * NfoTagElement
@@ -4624,6 +4841,7 @@ export type ScrapeResult = {
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
+    legacy_nfo?: LegacyNfoSummary | null;
 };
 
 /**
@@ -4651,6 +4869,12 @@ export type ScrapeSubmission = {
      */
     use_cache?: Array<CacheKind>;
     /**
+     * Legacy Nfo
+     *
+     * 同时读取视频旁的旧 NFO 与网上结果比对; 需要 media_id
+     */
+    legacy_nfo?: boolean;
+    /**
      * Type
      */
     type: 'scrape';
@@ -4671,6 +4895,12 @@ export type ScrapingConfig = {
      */
     crop_poster?: boolean;
     /**
+     * Keep Existing Images
+     *
+     * 整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的
+     */
+    keep_existing_images?: boolean;
+    /**
      * Verify Cover
      */
     verify_cover?: boolean;
@@ -4690,19 +4920,19 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
     };
     /**
      * Field Priority
      */
     field_priority?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
     };
     /**
      * Field Blacklist
      */
     field_blacklist?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
     };
     /**
      * Field Language
@@ -5111,7 +5341,7 @@ export type SiteConfig = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'mgstage' | 'minnano' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -6558,6 +6788,31 @@ export type BatchDeleteMediaResponses = {
 
 export type BatchDeleteMediaResponse = BatchDeleteMediaResponses[keyof BatchDeleteMediaResponses];
 
+export type BatchRestoreNfoData = {
+    body: MediaBatchRestoreNfoRequest;
+    path?: never;
+    query?: never;
+    url: '/api/media/batch/restore-nfo';
+};
+
+export type BatchRestoreNfoErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchRestoreNfoError = BatchRestoreNfoErrors[keyof BatchRestoreNfoErrors];
+
+export type BatchRestoreNfoResponses = {
+    /**
+     * Successful Response
+     */
+    200: MediaBatchRestoreNfoResponse;
+};
+
+export type BatchRestoreNfoResponse = BatchRestoreNfoResponses[keyof BatchRestoreNfoResponses];
+
 export type DeleteMediaData = {
     body?: never;
     path: {
@@ -7113,6 +7368,78 @@ export type MergeMetadataResponses = {
 };
 
 export type MergeMetadataResponse = MergeMetadataResponses[keyof MergeMetadataResponses];
+
+export type ListNfoReviewsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: NfoReviewStatus | null;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/nfo-reviews';
+};
+
+export type ListNfoReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListNfoReviewsError = ListNfoReviewsErrors[keyof ListNfoReviewsErrors];
+
+export type ListNfoReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoReviewListResponse;
+};
+
+export type ListNfoReviewsResponse = ListNfoReviewsResponses[keyof ListNfoReviewsResponses];
+
+export type ResolveNfoReviewData = {
+    body: NfoReviewResolveRequest;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/nfo-reviews/{review_id}/resolve';
+};
+
+export type ResolveNfoReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveNfoReviewError = ResolveNfoReviewErrors[keyof ResolveNfoReviewErrors];
+
+export type ResolveNfoReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoReviewResolveResponse;
+};
+
+export type ResolveNfoReviewResponse = ResolveNfoReviewResponses[keyof ResolveNfoReviewResponses];
 
 export type BrowserBackendsData = {
     body?: never;

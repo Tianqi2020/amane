@@ -1,0 +1,286 @@
+"""旧 NFO 来源: 读视频同目录里既有的 Kodi ``<movie>`` NFO (旧版 MDCx 等工具生成, 可能经手动修改).
+
+不经 HTTP, override ``fetch()``. 只在查询带视频路径时可用; 找不到、读不出或解析失败都返回 None,
+不中断多源聚合. 已备份的 ``.nfo.bak`` 优先于 ``.nfo``: 备份只做一次, 它才是最早的原件,
+而 ``.nfo`` 可能已是本程序写出的结果.
+图片字段不输出: 本地图片由整理时「只补缺」保留在原处, 不经 Resource 下载链路.
+"""
+
+import re
+import time
+import xml.etree.ElementTree as ET  # 本地用户文件; expat 不取外部实体, 且自带实体膨胀防护
+from pathlib import Path
+from typing import TYPE_CHECKING, override
+
+from ...enums import SiteName
+from ...net.connectivity import ConnectivityOutcome, SkipReason
+from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, nfo_backup_path
+from ...utils.threads import in_thread
+from ..base import Crawler, CrawlerProfile
+from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
+
+if TYPE_CHECKING:
+    from ...config import SiteConfig
+    from ..http import HttpClient
+
+# 单个 NFO 的读取上限; 正常文件只有几 KB, 超出视为异常文件不读.
+_MAX_NFO_BYTES = 4 * 1024 * 1024
+
+
+def _normalize_number(number: str) -> str:
+    return re.sub(r"[\s_-]", "", number).upper()
+
+
+def _strip_number_prefix(number: str, title: str) -> str:
+    """NFO 标题常是「番号 + 标题」; 去掉开头的番号, 不吞掉 ``ABF-062`` 这类更长番号的后缀."""
+    text = title.strip()
+    match = re.match(re.escape(number), text, re.IGNORECASE)
+    if match is None:
+        return text
+    rest = text[match.end() :]
+    if rest and rest[0].isalnum():
+        return text
+    return rest.strip(" \t-_:：")
+
+
+def _text(root: ET.Element, *tags: str) -> str | None:
+    """按顺序取第一个非空的直接子元素文本."""
+    for tag in tags:
+        for node in root.findall(tag):
+            if node.text and node.text.strip():
+                return node.text.strip()
+    return None
+
+
+def _texts(root: ET.Element, path: str) -> list[str]:
+    return [node.text.strip() for node in root.findall(path) if node.text and node.text.strip()]
+
+
+def _dedupe(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values:
+        if value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+# 旧版 MDCx 把条目字段以「标签名: 值」混写进 <genre>/<tag>; 这些不是标签, 拆回字段或丢弃.
+_LABEL_FIELDS: dict[str, str] = {
+    **dict.fromkeys(("片商", "制作商", "製作商", "制作", "製作", "厂商", "片廠"), "studio"),
+    **dict.fromkeys(("发行商", "發行商", "发行", "發行", "厂牌", "廠牌"), "publisher"),
+    **dict.fromkeys(("系列",), "series"),
+    **dict.fromkeys(("导演", "導演", "监督", "監督"), "directors"),
+    # 文件属性与演员另有来源, 标签里的副本直接丢弃.
+    **dict.fromkeys(("分辨率", "解析度", "清晰度", "演员", "演員", "女优", "女優"), "drop"),
+}
+_LABEL_RE = re.compile(r"^\s*([^\s:：]{1,4})\s*[:：]\s*(.*?)\s*$")
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+# 机翻工具追加的署名行.
+_CREDIT_RE = re.compile(r"^(由\s*\S+\s*提供翻译|Translated by .+)$", re.IGNORECASE)
+_JSON_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _split_labelled(tags: list[str], number: str) -> tuple[list[str], dict[str, list[str]]]:
+    """拆出「标签名: 值」形式的伪标签, 并去掉与番号前缀相同的标签 (旧工具按前缀打的标记)."""
+    prefix = re.match(r"[A-Za-z]+", number)
+    plain: list[str] = []
+    labelled: dict[str, list[str]] = {}
+    for tag in tags:
+        match = _LABEL_RE.match(tag)
+        field = _LABEL_FIELDS.get(match.group(1)) if match else None
+        if match and field:
+            if field != "drop" and match.group(2):
+                labelled.setdefault(field, []).append(match.group(2))
+            continue
+        if prefix is not None and tag.casefold() == prefix.group().casefold():
+            continue
+        plain.append(tag)
+    return plain, labelled
+
+
+def _clean_plot(plot: str | None) -> str | None:
+    """旧工具常写「译文 + 原文 + 翻译署名」, 段间用 ``<br>``: 去署名; 只有一段含假名时取那一段原文,
+    交给本程序按设置重新翻译, 机翻译文不进入比对."""
+    if plot is None:
+        return None
+    lines = [line.strip() for line in _BR_RE.sub("\n", plot).splitlines()]
+    paragraphs: list[str] = []
+    current: list[str] = []
+    for line in [*lines, ""]:
+        if line and not _CREDIT_RE.match(line):
+            current.append(line)
+        elif current:
+            paragraphs.append("\n".join(current))
+            current = []
+    if not paragraphs:
+        return None
+    original = [p for p in paragraphs if _KANA_RE.search(p)]
+    if len(paragraphs) > 1 and len(original) == 1:
+        return original[0]
+    return "\n\n".join(paragraphs)
+
+
+def _parse_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    match = re.match(r"\d+", value)
+    return int(match.group()) if match else None
+
+
+def _parse_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        parsed = float(value)
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
+# 手写或旧工具写出的 NFO 常带未转义的 &; 不是实体开头的 & 一律视为字面字符.
+_BARE_AMP_RE = re.compile(rb"&(?!(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9A-Fa-f]+);)")
+
+
+def _parse_xml(content: bytes) -> ET.Element | None:
+    """严格解析失败时转义裸 & 后重试一次; 其它语法错误仍判为无法解析."""
+    try:
+        return ET.fromstring(content)
+    except ET.ParseError:
+        pass
+    try:
+        return ET.fromstring(_BARE_AMP_RE.sub(b"&amp;", content))
+    except ET.ParseError:
+        return None
+
+
+def parse_nfo(content: bytes, number: str) -> MediaMetadata | None:
+    """解析 ``<movie>`` NFO. 根元素不是 ``movie`` 或 XML 非法时返回 None.
+
+    ``number`` 是本次查询的番号, 用于剥离标题前缀; NFO 自带的 ``<num>`` 由调用方校验.
+    """
+    root = _parse_xml(content)
+    if root is None or root.tag != "movie":
+        return None
+
+    title = _text(root, "title", "originaltitle")
+    actors = [FilmActor(name=name) for name in _dedupe(_texts(root, "actor/name"))]
+    # 媒体服务器把 <tag> 与 <genre> 当成两套, 旧工具常两边各写一份: 合并去重.
+    tags, labelled = _split_labelled(_dedupe([*_texts(root, "tag"), *_texts(root, "genre")]), number)
+    studio = _text(root, "studio", "maker") or next(iter(labelled.get("studio", [])), None)
+    publisher = _text(root, "publisher", "label") or next(iter(labelled.get("publisher", [])), None)
+    series = _text(root, "series") or next(iter(labelled.get("series", [])), None)
+    if series is None:
+        # <set> 只是媒体服务器的合集; 旧工具有时把发行商写进去, 与发行商相同时不当系列.
+        collection = _text(root, "set/name", "set")
+        series = collection if collection != publisher else None
+    source_url = _text(root, "website")
+
+    return MediaMetadata(
+        number=number,
+        title=(_strip_number_prefix(number, title) or None) if title else None,
+        actors=actors,
+        studio=studio,
+        publisher=publisher,
+        release=_text(root, "premiered", "releasedate", "release"),
+        runtime=_parse_int(_text(root, "runtime")),
+        tags=tags,
+        series=series,
+        plot=_clean_plot(_text(root, "plot", "outline")),
+        score=_parse_float(_text(root, "rating")),
+        score_max=10,
+        # 旧工具把 URL 里的 & 写成了 JSON 转义的字面量 \u0026.
+        source_url=_JSON_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), source_url) if source_url else None,
+        directors=_dedupe([*_texts(root, "director"), *labelled.get("directors", [])]),
+    )
+
+
+def nfo_number(content: bytes) -> str | None:
+    root = _parse_xml(content)
+    return _text(root, "num") if root is not None else None
+
+
+def _read_limited(path: Path) -> bytes | None:
+    try:
+        if path.stat().st_size > _MAX_NFO_BYTES:
+            return None
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+@in_thread
+def find_legacy_nfo(video_path: Path, number: str) -> tuple[Path, bytes] | None:
+    """定位视频对应的旧 NFO 并读出字节.
+
+    先找与视频同名的 ``.nfo.bak`` / ``.nfo``; 找不到时 (多分集共用一份 NFO 等) 在同目录里找 ``<num>``
+    与番号一致的那一份, 备份优先. 同名文件不校验 ``<num>``: 旧 NFO 的番号本身可能写错.
+    """
+    directory = video_path.parent
+    same_name = directory / f"{video_path.stem}{NFO_SUFFIX}"
+    for candidate in (nfo_backup_path(same_name), same_name):
+        if candidate.is_file():
+            content = _read_limited(candidate)
+            if content is not None:
+                return candidate, content
+
+    try:
+        entries = sorted(directory.iterdir(), key=lambda p: (not is_nfo_backup(p), p.name))
+    except OSError:
+        return None
+    wanted = _normalize_number(number)
+    for entry in entries:
+        name = entry.name.lower()
+        if not name.endswith((NFO_SUFFIX, NFO_SUFFIX + NFO_BACKUP_SUFFIX)):
+            continue
+        if not entry.is_file():
+            continue
+        content = _read_limited(entry)
+        if content is None:
+            continue
+        found = nfo_number(content)
+        if found is not None and _normalize_number(found) == wanted:
+            return entry, content
+    return None
+
+
+class LocalNfoCrawler(Crawler):
+    @classmethod
+    def profile(cls) -> CrawlerProfile:
+        # base_url 仅占位 (本源不发 HTTP); 保留以满足注册表 / 限速器构建约定.
+        return CrawlerProfile(name=SiteName.LOCAL_NFO, base_url="http://localhost")
+
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None):
+        super().__init__(client, config=config)
+
+    @override
+    async def check_connectivity(self) -> ConnectivityOutcome:
+        """数据来自视频旁的本地文件, 没有可探测的站点入口."""
+        return ConnectivityOutcome.skipped(SkipReason.NO_HTTP_UPSTREAM)
+
+    @override
+    async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        if not query.file_path:
+            self.logger.debug("no video path, skip")
+            return None
+        t0 = time.monotonic()
+        found = await find_legacy_nfo(Path(query.file_path), query.number)
+        elapsed = round(time.monotonic() - t0, 3)
+        if found is None:
+            self.logger.info("miss", duration_s=elapsed)
+            return None
+        path, content = found
+        result = parse_nfo(content, query.number)
+        if result is None:
+            self.logger.warning("nfo unparsable", path=str(path))
+            return None
+        self.logger.info("hit", path=str(path), title=result.title, duration_s=elapsed)
+        return result
+
+    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        return None
+
+    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return None

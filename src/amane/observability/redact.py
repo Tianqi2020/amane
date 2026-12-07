@@ -11,7 +11,7 @@ from sqlalchemy.engine.url import make_url
 from .models import REDACTION_PLACEHOLDER
 
 # scrape 回放只需这些 section; watcher/worker/logging/sr 对解析无贡献
-_SCRAPE_HOT_KEYS: tuple[str, ...] = ("scraping", "network", "llm", "r18", "plugins")
+_SCRAPE_HOT_KEYS: tuple[str, ...] = ("scraping", "network", "llm", "nfo_import", "r18", "plugins")
 
 
 def hot_slice_for_task(hot_dump: dict[str, Any], task_type: str) -> dict[str, Any]:
@@ -33,9 +33,10 @@ def needs_secrets_file(hot_dump: dict[str, Any]) -> bool:
                     continue
                 if site_cfg.get("cookie") or site_cfg.get("api_token"):
                     return True
-    llm = hot_dump.get("llm")
-    if isinstance(llm, dict) and llm.get("api_key"):
-        return True
+    for section in ("llm", "nfo_import"):
+        llm = hot_dump.get(section)
+        if isinstance(llm, dict) and llm.get("api_key"):
+            return True
     agent = hot_dump.get("agent")
     if isinstance(agent, dict) and agent.get("api_key"):
         return True
@@ -83,9 +84,10 @@ def redact_hot(data: dict[str, Any]) -> dict[str, Any]:
                 if site_cfg.get("proxy"):
                     site_cfg["proxy"] = redact_proxy(str(site_cfg["proxy"]))
 
-    llm = out.get("llm")
-    if isinstance(llm, dict) and llm.get("api_key"):
-        llm["api_key"] = REDACTION_PLACEHOLDER
+    for section in ("llm", "nfo_import"):
+        llm = out.get(section)
+        if isinstance(llm, dict) and llm.get("api_key"):
+            llm["api_key"] = REDACTION_PLACEHOLDER
 
     media_server = out.get("media_server")
     if isinstance(media_server, dict) and media_server.get("api_key"):

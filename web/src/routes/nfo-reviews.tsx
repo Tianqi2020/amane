@@ -1,0 +1,390 @@
+import {
+  Badge,
+  Box,
+  Button,
+  Group,
+  Modal,
+  SegmentedControl,
+  Stack,
+  Table,
+  Text,
+  Textarea,
+  Title,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import type { ParseKeys } from "i18next";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  listNfoReviewsOptions,
+  listNfoReviewsQueryKey,
+  resolveNfoReviewMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type {
+  MetadataField,
+  NfoReviewChoice,
+  NfoReviewItem,
+  NfoReviewStatus,
+} from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
+import { extractErrorMessage } from "@/lib/api-error";
+import { exhaustiveRecord } from "@/lib/exhaustive";
+
+export const Route = createFileRoute("/nfo-reviews")({ component: NfoReviewsPage });
+
+const PAGE_SIZE = 50;
+const STATUSES = ["pending", "llm", "manual"] as const satisfies readonly NfoReviewStatus[];
+
+type NfoValue = NfoReviewItem["nfo_value"];
+type FieldKind = "text" | "int" | "number" | "list";
+
+const FIELD_KIND = exhaustiveRecord<MetadataField>()({
+  title: "text",
+  plot: "text",
+  actors: "list",
+  directors: "list",
+  tags: "list",
+  series: "text",
+  release: "text",
+  runtime: "int",
+  publisher: "text",
+  studio: "text",
+  poster_urls: "list",
+  thumb_urls: "list",
+  trailer_urls: "list",
+  extrafanart: "list",
+  score: "number",
+} as const satisfies Record<MetadataField, FieldKind>);
+
+/** 仅这些字段可取并集. */
+const UNION_FIELDS: ReadonlySet<MetadataField> = new Set<MetadataField>([
+  "actors",
+  "directors",
+  "tags",
+]);
+
+const FIELD_I18N_KEY = exhaustiveRecord<MetadataField>()({
+  title: "fields.title",
+  plot: "fields.plot",
+  actors: "fields.actors",
+  directors: "fields.directors",
+  tags: "fields.tags",
+  series: "fields.series",
+  release: "fields.release",
+  runtime: "fields.runtime",
+  publisher: "fields.publisher",
+  studio: "fields.studio",
+  poster_urls: "fields.poster_urls",
+  thumb_urls: "fields.thumb_urls",
+  trailer_urls: "fields.trailer_urls",
+  extrafanart: "fields.extrafanart",
+  score: "fields.score",
+} as const satisfies Record<MetadataField, ParseKeys<"nfoReviews">>);
+
+const CHOICE_I18N_KEY = exhaustiveRecord<NfoReviewChoice>()({
+  nfo: "choice.nfo",
+  online: "choice.online",
+  union: "choice.union",
+  custom: "choice.custom",
+} as const satisfies Record<NfoReviewChoice, ParseKeys<"nfoReviews">>);
+
+const STATUS_I18N_KEY = exhaustiveRecord<NfoReviewStatus>()({
+  pending: "status.pending",
+  llm: "status.llm",
+  manual: "status.manual",
+} as const satisfies Record<NfoReviewStatus, ParseKeys<"nfoReviews">>);
+
+/** 解析自定义输入; 格式不符返回 undefined. 列表按行或逗号 (含全角) 拆分. */
+function parseCustomValue(kind: FieldKind, raw: string): NfoValue | undefined {
+  const text = raw.trim();
+  switch (kind) {
+    case "text":
+      return text === "" ? undefined : text;
+    case "int":
+      return /^-?\d+$/.test(text) ? Number(text) : undefined;
+    case "number": {
+      const n = Number(text);
+      return text !== "" && Number.isFinite(n) ? n : undefined;
+    }
+    case "list": {
+      const items = text
+        .split(/[\n,，]/)
+        .map((s) => s.trim())
+        .filter((s) => s !== "");
+      return items.length > 0 ? items : undefined;
+    }
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+function valueToDraft(value: NfoValue): string {
+  if (value == null) return "";
+  return Array.isArray(value) ? value.join("\n") : String(value);
+}
+
+function ValueView({ value }: { value: NfoValue }) {
+  const { t } = useTranslation("nfoReviews");
+  if (value == null || value === "" || (Array.isArray(value) && value.length === 0)) {
+    return (
+      <Text size="sm" c="dimmed">
+        {t("empty_value")}
+      </Text>
+    );
+  }
+  if (Array.isArray(value)) {
+    return (
+      <Group gap={4}>
+        {value.map((v, i) => (
+          <Badge key={`${i}:${v}`} variant="light" size="sm" tt="none">
+            {v}
+          </Badge>
+        ))}
+      </Group>
+    );
+  }
+  return (
+    <Text size="sm" style={{ wordBreak: "break-word" }}>
+      {String(value)}
+    </Text>
+  );
+}
+
+function CustomDialog({
+  item,
+  saving,
+  onClose,
+  onSubmit,
+}: {
+  item: NfoReviewItem;
+  saving: boolean;
+  onClose: () => void;
+  onSubmit: (value: NonNullable<NfoValue>) => void;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const kind = FIELD_KIND[item.field];
+  const [draft, setDraft] = useState(() => valueToDraft(item.online_value ?? item.nfo_value));
+  const [invalid, setInvalid] = useState(false);
+
+  const hint =
+    kind === "list" ? t("custom.listHint") : kind === "int" ? t("custom.intHint") : undefined;
+
+  function submit() {
+    const value = parseCustomValue(kind, draft);
+    if (value == null) {
+      setInvalid(true);
+      return;
+    }
+    onSubmit(value);
+  }
+
+  return (
+    <Modal
+      opened
+      onClose={onClose}
+      title={`${t("custom.title")}: ${t(FIELD_I18N_KEY[item.field])}`}
+    >
+      <Stack gap="sm">
+        <Textarea
+          autosize
+          minRows={kind === "list" || item.field === "plot" ? 4 : 1}
+          maxRows={12}
+          description={kind === "number" ? t("custom.numberHint") : hint}
+          value={draft}
+          error={invalid ? t("custom.invalid") : undefined}
+          onChange={(e) => {
+            setDraft(e.currentTarget.value);
+            setInvalid(false);
+          }}
+          data-autofocus
+        />
+        <Group justify="flex-end">
+          <Button loading={saving} onClick={submit}>
+            {t("custom.confirm")}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+function NfoReviewsPage() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const [status, setStatus] = useState<NfoReviewStatus>("pending");
+  const [page, setPage] = useState(1);
+  const [customTarget, setCustomTarget] = useState<NfoReviewItem | null>(null);
+
+  const { data, isLoading } = useQuery(
+    listNfoReviewsOptions({ query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE } }),
+  );
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+
+  const resolve = useMutation({
+    ...resolveNfoReviewMutation(),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: listNfoReviewsQueryKey() });
+      setCustomTarget(null);
+      notifications.show({ message: t("resolved"), color: "teal" });
+      if (res.organize_task_ids.length > 0) {
+        notifications.show({
+          message: t("organizeQueued", { num: res.organize_task_ids.length }),
+          color: "blue",
+        });
+      }
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+
+  function choose(item: NfoReviewItem, choice: NfoReviewChoice, value?: NonNullable<NfoValue>) {
+    resolve.mutate({
+      path: { review_id: item.id },
+      body: value === undefined ? { choice } : { choice, value },
+    });
+  }
+
+  return (
+    <Stack gap="md">
+      <Title order={2}>{t("title")}</Title>
+      <SegmentedControl
+        w="fit-content"
+        value={status}
+        onChange={(v) => {
+          const next = STATUSES.find((s) => s === v);
+          if (next == null) return;
+          setStatus(next);
+          setPage(1);
+        }}
+        data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
+      />
+      {items.length === 0 && !isLoading ? (
+        <Text c="dimmed" ta="center" py="xl">
+          {t("empty")}
+        </Text>
+      ) : (
+        <Box style={{ overflowX: "auto" }}>
+          <Table verticalSpacing="sm" highlightOnHover miw={900}>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th w={150}>{t("columns.number")}</Table.Th>
+                <Table.Th w={100}>{t("columns.field")}</Table.Th>
+                <Table.Th>{t("columns.nfo")}</Table.Th>
+                <Table.Th>{t("columns.online")}</Table.Th>
+                <Table.Th w={180}>{t("columns.verdict")}</Table.Th>
+                <Table.Th w={260}>{t("columns.actions")}</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {items.map((item) => (
+                <Table.Tr key={item.id}>
+                  <Table.Td>
+                    <Link
+                      to="/meta/$metadataId"
+                      params={{ metadataId: String(item.metadata_id) }}
+                      style={{
+                        color: "var(--mantine-color-anchor)",
+                        fontWeight: 600,
+                        fontSize: "var(--mantine-font-size-sm)",
+                      }}
+                    >
+                      {item.number}
+                    </Link>
+                    {item.title != null && (
+                      <Text size="xs" c="dimmed" lineClamp={2}>
+                        {item.title}
+                      </Text>
+                    )}
+                  </Table.Td>
+                  <Table.Td>
+                    <Text size="sm">{t(FIELD_I18N_KEY[item.field])}</Text>
+                  </Table.Td>
+                  <Table.Td>
+                    <ValueView value={item.nfo_value} />
+                  </Table.Td>
+                  <Table.Td>
+                    <ValueView value={item.online_value} />
+                  </Table.Td>
+                  <Table.Td>
+                    <Stack gap={2}>
+                      {item.choice != null && (
+                        <Badge size="sm" variant="light">
+                          {t(CHOICE_I18N_KEY[item.choice])}
+                        </Badge>
+                      )}
+                      {item.confidence != null && (
+                        <Text size="xs" c="dimmed">
+                          {t("confidence", { value: item.confidence.toFixed(2) })}
+                        </Text>
+                      )}
+                      {item.reason !== "" && (
+                        <Text size="xs" c="dimmed" style={{ wordBreak: "break-word" }}>
+                          {item.reason}
+                        </Text>
+                      )}
+                    </Stack>
+                  </Table.Td>
+                  <Table.Td>
+                    <Group gap={4}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => choose(item, "nfo")}
+                      >
+                        {t("actions.useNfo")}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => choose(item, "online")}
+                      >
+                        {t("actions.useOnline")}
+                      </Button>
+                      {UNION_FIELDS.has(item.field) && (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => choose(item, "union")}
+                        >
+                          {t("actions.union")}
+                        </Button>
+                      )}
+                      <Button
+                        size="compact-xs"
+                        variant="default"
+                        disabled={resolve.isPending}
+                        onClick={() => setCustomTarget(item)}
+                      >
+                        {t("actions.custom")}
+                      </Button>
+                    </Group>
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Box>
+      )}
+      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
+      {customTarget != null && (
+        <CustomDialog
+          item={customTarget}
+          saving={resolve.isPending}
+          onClose={() => setCustomTarget(null)}
+          onSubmit={(value) => choose(customTarget, "custom", value)}
+        />
+      )}
+    </Stack>
+  );
+}

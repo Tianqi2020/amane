@@ -4,6 +4,7 @@
     "scraping": "影片刮削",
     "media_server": "媒体服务器",
     "nfo": "NFO",
+    "nfo_import": "旧 NFO 导入",
     "actor_scraping": "演员刮削",
     "agent": "智能体",
     "network": "网络",
@@ -59,6 +60,10 @@
       "crop_poster": {
         "label": "裁切海报",
         "description": "从封面自动裁切生成海报, 仅有码与无码生效"
+      },
+      "keep_existing_images": {
+        "label": "保留已有图片",
+        "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的"
       },
       "verify_cover": {
         "label": "校验封面",
@@ -120,6 +125,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "kin8": "kin8",
+            "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
             "official": "official",
@@ -159,6 +165,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "kin8": "kin8",
+              "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
               "official": "official",
@@ -221,6 +228,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "kin8": "kin8",
+            "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
             "official": "official",
@@ -260,6 +268,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "kin8": "kin8",
+              "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
               "official": "official",
@@ -332,6 +341,7 @@
           "javdb": "javdb",
           "javlibrary": "javlibrary",
           "kin8": "kin8",
+          "local_nfo": "旧 NFO",
           "mgstage": "mgstage",
           "minnano": "minnano",
           "official": "official",
@@ -477,6 +487,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "kin8": "kin8",
+            "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
             "official": "official",
@@ -516,6 +527,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "kin8": "kin8",
+              "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
               "official": "official",
@@ -579,6 +591,42 @@
       "mpaa": {
         "label": "分级",
         "description": "<mpaa> 的取值; 留空不写"
+      },
+      "backup_existing": {
+        "label": "备份已有 NFO",
+        "description": "覆盖前把已有 NFO 改名为 .nfo.bak (每个只备份一次), 可在媒体文件列表勾选后一键还原"
+      }
+    },
+    "nfo_import": {
+      "label": "旧 NFO 导入",
+      "llm_enabled": {
+        "label": "大模型裁决冲突",
+        "description": "旧 NFO 与网上数据不一致时由大模型判断; 关闭或缺密钥时冲突全部转人工审核"
+      },
+      "api_key": {
+        "label": "API 密钥",
+        "description": "上游服务的密钥; 只保存在本机配置"
+      },
+      "api_type": {
+        "label": "API 类型",
+        "options": {
+          "chat": "Chat",
+          "response": "Responses",
+          "anthropic": "Anthropic"
+        }
+      },
+      "base_url": {
+        "label": "API 端点"
+      },
+      "model": {
+        "label": "模型"
+      },
+      "rate_limit": {
+        "label": "每秒请求上限"
+      },
+      "min_confidence": {
+        "label": "转人工的把握阈值",
+        "description": "大模型给出的把握程度 (0–1) 低于此值时转人工审核"
       }
     },
     "network": {
