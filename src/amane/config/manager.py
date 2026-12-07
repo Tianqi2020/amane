@@ -375,6 +375,10 @@ class ScrapingConfig(BaseModel):
     crop_poster: bool = True
     """仅有码与无码从封面自动裁切生成海报."""
 
+    keep_existing_images: bool = Field(
+        default=True, description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的"
+    )
+
     poster_ratio: float = Field(default=0.7, ge=0.3, le=1.0)
     """海报裁剪宽高比 (w/h). 从封面右侧裁剪生成海报. 默认 0.7 (贴近常见 379x538 / 高清海报)."""
 
@@ -789,6 +793,9 @@ class NfoConfig(BaseModel):
     write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
     lockdata: bool = Field(default=False, description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖")
     mpaa: str = Field(default="JP-18+", description="分级 <mpaa> 的取值; 留空不写")
+    backup_existing: bool = Field(
+        default=True, description="覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原"
+    )
 
     @field_validator("mpaa")
     @classmethod

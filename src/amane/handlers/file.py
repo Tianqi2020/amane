@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..config import HotSettings, WatermarkConfig
+from ..config import HotSettings, NfoConfig, WatermarkConfig
 from ..db.models import Library, MediaFile
 from ..db.repo_types import MediaFileUpdates
 from ..enums import ActorGender, DownloadableResource, LinkMode
@@ -14,6 +14,7 @@ from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan, ancestor_d
 from ..library.rules import is_in_trash
 from ..media import ResourceStore, allows_poster_crop, apply_cover_watermarks_from_info, crop_poster
 from ..media import write_nfo as write_nfo_file
+from ..media.nfo_backup import backup_existing_nfo
 from ..media.resource_store import internal_url_hash
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
@@ -165,7 +166,10 @@ async def execute_file_operations(
 
     # 写入 NFO.
     if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
-        await write_nfo_file(metadata, paths.nfo, config.nfo if config is not None else None)
+        nfo_options = config.nfo if config is not None else NfoConfig()
+        if nfo_options.backup_existing:
+            await backup_existing_nfo(paths.nfo)
+        await write_nfo_file(metadata, paths.nfo, nfo_options)
 
     # 字幕按模板落到 video_dest 侧.
     subtitle_conflicts: list[SubtitleConflict] = []
@@ -339,18 +343,26 @@ def _place_library_images(
     content_type: ContentType,
     watermark_dir: Path | None,
 ) -> None:
-    # 复制封面 / 海报 / 预告片 / extrafanart 到库路径, 不判断目标上是否已有产物.
+    # 复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上,
+    # 否则重跑整理会在旧图上叠加第二层水印.
     # fanart 没有刮削来源, 内容取 thumb, 随 thumb 一同重写.
-    if thumb_local is not None and DownloadableResource.thumb in kinds:
-        paths.thumb.parent.mkdir(parents=True, exist_ok=True)
-        _write_into_library(thumb_local, paths.thumb)
-        paths.fanart.parent.mkdir(parents=True, exist_ok=True)
-        _write_into_library(thumb_local, paths.fanart)
+    keep = config.scraping.keep_existing_images if config is not None else False
+    written: list[Path] = []
 
-    if DownloadableResource.poster in kinds:
+    def place(source: Path, target: Path) -> None:
+        if keep and target.exists():
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write_into_library(source, target)
+        written.append(target)
+
+    if thumb_local is not None and DownloadableResource.thumb in kinds:
+        place(thumb_local, paths.thumb)
+        place(thumb_local, paths.fanart)
+
+    if DownloadableResource.poster in kinds and not (keep and paths.poster.exists()):
         if poster_local is not None:
-            paths.poster.parent.mkdir(parents=True, exist_ok=True)
-            _write_into_library(poster_local, paths.poster)
+            place(poster_local, paths.poster)
         elif (
             thumb_local is not None
             and config is not None
@@ -364,40 +376,32 @@ def _place_library_images(
                 poster_ratio=config.scraping.poster_ratio,
                 jpeg_quality=config.scraping.jpeg_quality,
             )
+            written.append(paths.poster)
 
     if trailer_local is not None and DownloadableResource.trailer in kinds:
-        paths.trailer.parent.mkdir(parents=True, exist_ok=True)
-        _write_into_library(trailer_local, paths.trailer)
+        place(trailer_local, paths.trailer)
 
-    if extrafanart_targets and DownloadableResource.extrafanart in kinds:
-        paths.extrafanart_dir.mkdir(parents=True, exist_ok=True)
+    # 已有剧照目录视为一整套, 不往里混入命名规则不同的新图.
+    extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
+    if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
         for name, p in extrafanart_targets:
-            _write_into_library(p, paths.extrafanart_dir / name)
+            place(p, paths.extrafanart_dir / name)
 
     # 叠加水印 (thumb / poster). 无配置时按水印默认关闭处理.
     wm = config.watermark if config is not None else WatermarkConfig()
     if config is not None and wm.enabled and file_info is not None:
         jpeg_quality = config.scraping.jpeg_quality
-        if paths.thumb.exists():
-            apply_cover_watermarks_from_info(
-                paths.thumb,
-                file_info,
-                content_type,
-                jpeg_quality=jpeg_quality,
-                watermark_dir=watermark_dir,
-                scale=wm.scale,
-                corners=wm.corners,
-            )
-        if paths.poster.exists():
-            apply_cover_watermarks_from_info(
-                paths.poster,
-                file_info,
-                content_type,
-                jpeg_quality=jpeg_quality,
-                watermark_dir=watermark_dir,
-                scale=wm.scale,
-                corners=wm.corners,
-            )
+        for target in (paths.thumb, paths.poster):
+            if target in written and target.exists():
+                apply_cover_watermarks_from_info(
+                    target,
+                    file_info,
+                    content_type,
+                    jpeg_quality=jpeg_quality,
+                    watermark_dir=watermark_dir,
+                    scale=wm.scale,
+                    corners=wm.corners,
+                )
 
 
 async def _download_images_via_store(
