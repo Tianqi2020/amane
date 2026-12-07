@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from PIL import Image
 
-from amane.config import HotSettings, WatermarkConfig
+from amane.config import HotSettings, NfoConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.enums import DownloadableResource
 from amane.handlers.file import _write_into_library, execute_file_operations
@@ -263,6 +263,32 @@ async def test_write_nfo_false_skips_nfo(resource_store: ResourceStore, tmp_path
     )
     assert result.outcome is PlaceOutcome.PLACED
     assert not paths.nfo.exists()
+
+
+@pytest.mark.asyncio
+async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path):
+    """整理写出的 NFO 采用 HotSettings.nfo."""
+    src = tmp_path / "src" / "MIDV-123.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+
+    mf = MediaFile(path=str(src), library_id=1)
+    meta = Metadata(number="MIDV-123", title="T", series="S", tags=["A"])
+    paths = _paths(tmp_path / "out")
+    result = await execute_file_operations(
+        media_file=mf,
+        metadata=meta,
+        paths=paths,
+        move_mode=MoveMode.COPY,
+        resource_store=resource_store,
+        file_info=parse_file_info(src),
+        download_images=False,
+        config=HotSettings(nfo=NfoConfig(write_set=False, lockdata=True)),
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+    content = paths.nfo.read_text(encoding="utf-8")
+    assert "<set>" not in content
+    assert "<lockdata>true</lockdata>" in content
 
 
 @pytest.mark.parametrize(
