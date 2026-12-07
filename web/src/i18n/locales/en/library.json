@@ -35,7 +35,19 @@
     "scrape": "Scrape",
     "scrapeWithNumber": "Scrape with number",
     "batchScrape": "Batch Scrape",
-    "batchOrganize": "Batch Organize"
+    "batchOrganize": "Batch Organize",
+    "legacyImport": "Import from legacy NFO",
+    "legacyImportStarted": "Submitted {{num}} legacy NFO import tasks",
+    "restoreNfo": "Restore legacy NFO",
+    "restoreNfoTitle": "Restore legacy NFO",
+    "restoreNfoDesc": "This replaces the current NFO next to each of the {{num}} selected videos with its .nfo.bak backup. The database is unchanged. Continue?",
+    "restoreResult": {
+      "restored": "{{num}} restored",
+      "noBackup": "{{num}} without backup",
+      "ambiguous": "{{num}} with ambiguous backups",
+      "failed": "{{num}} failed",
+      "missing": "{{num}} missing"
+    }
   },
   "scrapeOverride": {
     "title": "Scrape with number",
