@@ -333,10 +333,7 @@ def _write_into_library(source: Path, target: Path) -> None:
 
 
 def _cover_croppable(cover: Path, config: HotSettings) -> bool:
-    """与刮削期同一口径 (``media/pipeline.py::materialize_images``): 不是封套扫描图的封面不裁切海报.
-
-    拿不准的照旧裁切: 跨书脊连续的画面同样找不到接缝.
-    """
+    """与刮削期同一口径 (``media/pipeline.py::materialize_images``): 不是封套扫描图的封面不裁切海报."""
     if not config.scraping.verify_cover:
         return True
     kind = assess_cover(cover, poster_ratio=config.scraping.poster_ratio)

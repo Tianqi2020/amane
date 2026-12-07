@@ -951,9 +951,9 @@ async def test_cover_check_skipped_for_types_without_jacket(resource_store: Reso
     [
         (
             {"dmm": ["https://s/jp-1.jpg", "https://s/jp-2.jpg"]},
-            {"https://s/ps.jpg": (147, 200)},
+            {"https://s/ps.jpg": (1500, 2126)},
             "https://s/jp-1.jpg",
-            "剧照首张是竖版 → 先于来源海报 (多半由不规范封面缩出)",
+            "AIAV-001: 剧照首张 jp-1 是竖版 → 先于来源海报",
         ),
         (
             {"dmm": ["https://s/still-1.jpg"], "javbus": ["https://s/front-1.jpg"]},
@@ -986,9 +986,9 @@ async def test_poster_from_samples_when_cover_rejected(
 ):
     """封面不是封套 (仍当 fanart) → 海报取剧照首张或来源海报中的竖版图."""
     sizes = {
-        "https://s/cover.jpg": (1600, 900),
-        "https://s/jp-1.jpg": (800, 1130),
-        "https://s/jp-2.jpg": (800, 1130),
+        "https://s/cover.jpg": (1920, 1080),
+        "https://s/jp-1.jpg": (564, 800),
+        "https://s/jp-2.jpg": (800, 450),
         "https://s/still-1.jpg": (800, 450),
         "https://s/front-1.jpg": (600, 860),
         **poster_sizes,
