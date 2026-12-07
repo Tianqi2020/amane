@@ -3799,6 +3799,17 @@ export const HotSettingsSchema = {
                 mpaa: 'JP-18+'
             }
         },
+        nfo_import: {
+            $ref: '#/components/schemas/NfoImportConfig',
+            default: {
+                llm_enabled: false,
+                api_type: 'anthropic',
+                base_url: 'https://api.anthropic.com',
+                model: 'claude-opus-5-5',
+                rate_limit: 2,
+                min_confidence: 0.8
+            }
+        },
         actor_scraping: {
             $ref: '#/components/schemas/ActorScrapingConfig',
             default: {
@@ -7008,6 +7019,58 @@ export const NfoConfigSchema = {
     type: 'object',
     title: 'NfoConfig',
     description: '整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整.'
+} as const;
+
+export const NfoImportConfigSchema = {
+    properties: {
+        llm_enabled: {
+            type: 'boolean',
+            title: 'Llm Enabled',
+            default: false
+        },
+        api_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api Key'
+        },
+        api_type: {
+            $ref: '#/components/schemas/ApiType',
+            default: 'anthropic'
+        },
+        base_url: {
+            type: 'string',
+            title: 'Base Url',
+            default: 'https://api.anthropic.com'
+        },
+        model: {
+            type: 'string',
+            title: 'Model',
+            default: 'claude-opus-5-5'
+        },
+        rate_limit: {
+            type: 'number',
+            maximum: 100,
+            minimum: 0.1,
+            title: 'Rate Limit',
+            default: 2
+        },
+        min_confidence: {
+            type: 'number',
+            maximum: 1,
+            minimum: 0,
+            title: 'Min Confidence',
+            default: 0.8
+        }
+    },
+    type: 'object',
+    title: 'NfoImportConfig',
+    description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.'
 } as const;
 
 export const NfoTagElementSchema = {

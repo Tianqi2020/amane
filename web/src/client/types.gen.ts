@@ -1937,6 +1937,7 @@ export type HotSettings = {
     scraping?: ScrapingConfig;
     media_server?: MediaServerConfig;
     nfo?: NfoConfig;
+    nfo_import?: NfoImportConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
     network?: NetworkConfig;
@@ -3502,6 +3503,41 @@ export type NfoConfig = {
      * 分级 <mpaa> 的取值; 留空不写
      */
     mpaa?: string;
+};
+
+/**
+ * NfoImportConfig
+ *
+ * 旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+ *
+ * 未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
+ */
+export type NfoImportConfig = {
+    /**
+     * Llm Enabled
+     */
+    llm_enabled?: boolean;
+    /**
+     * Api Key
+     */
+    api_key?: string | null;
+    api_type?: ApiType;
+    /**
+     * Base Url
+     */
+    base_url?: string;
+    /**
+     * Model
+     */
+    model?: string;
+    /**
+     * Rate Limit
+     */
+    rate_limit?: number;
+    /**
+     * Min Confidence
+     */
+    min_confidence?: number;
 };
 
 /**

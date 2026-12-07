@@ -4,6 +4,7 @@
     "scraping": "影片刮削",
     "media_server": "媒体服务器",
     "nfo": "NFO",
+    "nfo_import": "旧 NFO 导入",
     "actor_scraping": "演员刮削",
     "agent": "智能体",
     "network": "网络",
@@ -582,6 +583,38 @@
       "mpaa": {
         "label": "分级",
         "description": "<mpaa> 的取值; 留空不写"
+      }
+    },
+    "nfo_import": {
+      "label": "旧 NFO 导入",
+      "llm_enabled": {
+        "label": "大模型裁决冲突",
+        "description": "旧 NFO 与网上数据不一致时由大模型判断; 关闭或缺密钥时冲突全部转人工审核"
+      },
+      "api_key": {
+        "label": "API 密钥",
+        "description": "上游服务的密钥; 只保存在本机配置"
+      },
+      "api_type": {
+        "label": "API 类型",
+        "options": {
+          "chat": "Chat",
+          "response": "Responses",
+          "anthropic": "Anthropic"
+        }
+      },
+      "base_url": {
+        "label": "API 端点"
+      },
+      "model": {
+        "label": "模型"
+      },
+      "rate_limit": {
+        "label": "每秒请求上限"
+      },
+      "min_confidence": {
+        "label": "转人工的把握阈值",
+        "description": "大模型给出的把握程度 (0–1) 低于此值时转人工审核"
       }
     },
     "network": {
