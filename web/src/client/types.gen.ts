@@ -3567,6 +3567,105 @@ export type NfoImportConfig = {
 };
 
 /**
+ * NfoReviewChoice
+ */
+export type NfoReviewChoice = 'nfo' | 'online' | 'union' | 'custom';
+
+/**
+ * NfoReviewItem
+ */
+export type NfoReviewItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    field: MetadataField;
+    status: NfoReviewStatus;
+    choice: NfoReviewChoice | null;
+    /**
+     * Nfo Value
+     */
+    nfo_value: string | number | Array<string> | null;
+    /**
+     * Online Value
+     */
+    online_value: string | number | Array<string> | null;
+    /**
+     * Evidence
+     */
+    evidence: {
+        [key: string]: string | number | Array<string>;
+    };
+    /**
+     * Confidence
+     */
+    confidence: number | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * NfoReviewListResponse
+ */
+export type NfoReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<NfoReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * NfoReviewResolveRequest
+ */
+export type NfoReviewResolveRequest = {
+    choice: NfoReviewChoice;
+    /**
+     * Value
+     *
+     * 仅 choice=custom 时给出, 类型须与字段一致
+     */
+    value?: string | number | Array<string> | null;
+};
+
+/**
+ * NfoReviewResolveResponse
+ */
+export type NfoReviewResolveResponse = {
+    review: NfoReviewItem;
+    /**
+     * Organize Task Ids
+     */
+    organize_task_ids: Array<number>;
+};
+
+/**
+ * NfoReviewStatus
+ */
+export type NfoReviewStatus = 'pending' | 'llm' | 'manual';
+
+/**
  * NfoTagElement
  *
  * 标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份.
@@ -7178,6 +7277,78 @@ export type MergeMetadataResponses = {
 };
 
 export type MergeMetadataResponse = MergeMetadataResponses[keyof MergeMetadataResponses];
+
+export type ListNfoReviewsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: NfoReviewStatus | null;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/nfo-reviews';
+};
+
+export type ListNfoReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListNfoReviewsError = ListNfoReviewsErrors[keyof ListNfoReviewsErrors];
+
+export type ListNfoReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoReviewListResponse;
+};
+
+export type ListNfoReviewsResponse = ListNfoReviewsResponses[keyof ListNfoReviewsResponses];
+
+export type ResolveNfoReviewData = {
+    body: NfoReviewResolveRequest;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/nfo-reviews/{review_id}/resolve';
+};
+
+export type ResolveNfoReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveNfoReviewError = ResolveNfoReviewErrors[keyof ResolveNfoReviewErrors];
+
+export type ResolveNfoReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoReviewResolveResponse;
+};
+
+export type ResolveNfoReviewResponse = ResolveNfoReviewResponses[keyof ResolveNfoReviewResponses];
 
 export type BrowserBackendsData = {
     body?: never;
