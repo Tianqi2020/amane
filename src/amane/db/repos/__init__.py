@@ -7,6 +7,7 @@ from .feeds import FeedsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
+from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin
 from .schedules import SchedulesRepoMixin
 from .tasks import TasksRepoMixin
 
@@ -17,6 +18,8 @@ __all__ = [
     "LibrariesRepoMixin",
     "MediaRepoMixin",
     "MetadataRepoMixin",
+    "NfoReviewRow",
+    "NfoReviewsRepoMixin",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
     "TasksRepoMixin",

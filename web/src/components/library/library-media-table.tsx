@@ -12,13 +12,27 @@ import {
   type MantineBreakpoint,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconDots, IconFolderDown, IconForms, IconRefresh, IconTrash } from "@tabler/icons-react";
+import {
+  IconArrowBackUp,
+  IconDots,
+  IconFileImport,
+  IconFolderDown,
+  IconForms,
+  IconRefresh,
+  IconTrash,
+} from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listMediaQueryKey } from "@/client/@tanstack/react-query.gen";
-import { batchDeleteMedia, batchSubmitTasks, deleteMedia, submitTask } from "@/client/sdk.gen";
+import {
+  batchDeleteMedia,
+  batchRestoreNfo,
+  batchSubmitTasks,
+  deleteMedia,
+  submitTask,
+} from "@/client/sdk.gen";
 import type {
   ContentType,
   MediaFileResponse,
@@ -170,6 +184,8 @@ export function LibraryMediaTable({
   const [batchScraping, setBatchScraping] = useState(false);
   const [batchOrganizing, setBatchOrganizing] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchImporting, setBatchImporting] = useState(false);
+  const [batchRestoring, setBatchRestoring] = useState(false);
   const [deleteTargets, setDeleteTargets] = useState<{ ids: number[]; workDir: boolean } | null>(
     null,
   );
@@ -230,6 +246,85 @@ export function LibraryMediaTable({
     } finally {
       setBatchOrganizing(false);
     }
+  }
+
+  async function handleBatchLegacyImport() {
+    const ids = selectedIds;
+    setBatchImporting(true);
+    try {
+      const { data } = await batchSubmitTasks({
+        body: {
+          submissions: ids.map((id) => ({ type: "scrape", media_id: id, legacy_nfo: true })),
+        },
+        throwOnError: true,
+      });
+      if (data.submitted > 0) {
+        notifications.show({
+          message: t("actions.legacyImportStarted", { num: data.submitted }),
+          color: "blue",
+        });
+      }
+      if (data.missing > 0) {
+        notifications.show({
+          message: t("common:toast.batchScrapeFailed", { count: data.missing }),
+          color: "red",
+        });
+      }
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setBatchImporting(false);
+    }
+    clear();
+  }
+
+  async function handleBatchRestoreNfo() {
+    const ok = await confirm({
+      title: t("actions.restoreNfoTitle"),
+      message: t("actions.restoreNfoDesc", { num: selected.size }),
+      confirmLabel: t("actions.restoreNfo"),
+      danger: false,
+    });
+    if (!ok) return;
+    const ids = selectedIds;
+    setBatchRestoring(true);
+    try {
+      const { data } = await batchRestoreNfo({ body: { ids }, throwOnError: true });
+      const parts: string[] = [];
+      if (data.restored.length > 0) {
+        parts.push(t("actions.restoreResult.restored", { num: data.restored.length }));
+      }
+      if (data.no_backup.length > 0) {
+        parts.push(t("actions.restoreResult.noBackup", { num: data.no_backup.length }));
+      }
+      if (data.ambiguous.length > 0) {
+        parts.push(t("actions.restoreResult.ambiguous", { num: data.ambiguous.length }));
+      }
+      if (data.failed.length > 0) {
+        parts.push(t("actions.restoreResult.failed", { num: data.failed.length }));
+      }
+      if (data.missing.length > 0) {
+        parts.push(t("actions.restoreResult.missing", { num: data.missing.length }));
+      }
+      const problem =
+        data.no_backup.length + data.ambiguous.length + data.failed.length + data.missing.length >
+        0;
+      notifications.show({
+        message: parts.join(", "),
+        color: data.restored.length > 0 && !problem ? "teal" : "yellow",
+      });
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setBatchRestoring(false);
+    }
+    clear();
   }
 
   async function handleBatchDelete() {
@@ -309,7 +404,8 @@ export function LibraryMediaTable({
   const allSelected = isAllSelected(pageIds);
   const effectiveSortBy = sortBy ?? "updated_at";
   const effectiveOrder = order ?? "desc";
-  const busy = batchScraping || batchOrganizing || batchDeleting;
+  const busy =
+    batchScraping || batchOrganizing || batchDeleting || batchImporting || batchRestoring;
 
   function openMediaDelete(ids: number[], includeWorkDir: boolean) {
     setDeleteTargets({ ids, workDir: includeWorkDir });
@@ -348,6 +444,26 @@ export function LibraryMediaTable({
               onClick={() => void handleBatchOrganize()}
             >
               {t("actions.batchOrganize")}
+            </Button>
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconFileImport size={14} />}
+              loading={busy}
+              disabled={selected.size === 0}
+              onClick={() => void handleBatchLegacyImport()}
+            >
+              {t("actions.legacyImport")}
+            </Button>
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconArrowBackUp size={14} />}
+              loading={busy}
+              disabled={selected.size === 0}
+              onClick={() => void handleBatchRestoreNfo()}
+            >
+              {t("actions.restoreNfo")}
             </Button>
             <Menu position="bottom-end" withinPortal>
               <Menu.Target>
@@ -392,6 +508,20 @@ export function LibraryMediaTable({
                   onClick={() => void handleBatchOrganize()}
                 >
                   {t("actions.batchOrganize")}
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconFileImport size={14} />}
+                  disabled={busy}
+                  onClick={() => void handleBatchLegacyImport()}
+                >
+                  {t("actions.legacyImport")}
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconArrowBackUp size={14} />}
+                  disabled={busy}
+                  onClick={() => void handleBatchRestoreNfo()}
+                >
+                  {t("actions.restoreNfo")}
                 </Menu.Item>
                 <Menu.Divider />
                 <DeleteMenuItems

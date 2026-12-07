@@ -167,6 +167,7 @@ class ScrapeRequest(BaseModel):
         default_factory=lambda: {CacheKind.metadata, CacheKind.trans},
         description="启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新",
     )
+    legacy_nfo: bool = Field(default=False, description="同时读取视频旁的旧 NFO 与网上结果比对; 需要 media_id")
 
     @field_validator("number", mode="before")
     @classmethod
@@ -180,6 +181,8 @@ class ScrapeRequest(BaseModel):
     def _check_source(self) -> Self:
         if self.number is None and self.media_id is None:
             raise ValueError("Either 'number' or 'media_id' must be provided")
+        if self.legacy_nfo and self.media_id is None:
+            raise ValueError("'legacy_nfo' requires 'media_id'")
         return self
 
     async def resolve(self, repo: Repository) -> ScrapePayload:
@@ -201,6 +204,7 @@ class ScrapeRequest(BaseModel):
                     content_type=self.content_type or infer_content_type(self.number),
                     media_file_id=self.media_id,
                     use_cache=self.use_cache,
+                    legacy_nfo=self.legacy_nfo,
                 )
             parsed = parse_file_info(media.path)
             assert parsed.number is not None
@@ -209,6 +213,7 @@ class ScrapeRequest(BaseModel):
                 content_type=self.content_type or parsed.content_type,
                 media_file_id=self.media_id,
                 use_cache=self.use_cache,
+                legacy_nfo=self.legacy_nfo,
             )
         assert self.number is not None
         return ScrapePayload(

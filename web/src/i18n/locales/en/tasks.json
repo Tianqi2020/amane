@@ -270,6 +270,10 @@
           "hentai": "Hentai"
         }
       },
+      "legacy_nfo": {
+        "label": "Import from legacy NFO",
+        "description": "Cross-check the legacy NFO next to the video with scraped data field by field; requires a file ID"
+      },
       "use_cache": {
         "label": "Use Cache",
         "description": "Checked uses that cache; otherwise refetch",

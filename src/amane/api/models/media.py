@@ -59,6 +59,20 @@ class MediaBatchDeleteResponse(BaseModel):
     missing: int = Field(description="不存在的 id 数量")
 
 
+class MediaBatchRestoreNfoRequest(BaseModel):
+    """把勾选视频旁的 .nfo.bak 改回 NFO; 不改数据库."""
+
+    ids: list[int] = Field(min_length=1, max_length=1000, description="MediaFile ID 列表; 上限防 SQLite 绑定变量超限")
+
+
+class MediaBatchRestoreNfoResponse(BaseModel):
+    restored: list[int] = Field(description="已还原的 MediaFile ID")
+    no_backup: list[int] = Field(description="视频旁没有备份")
+    ambiguous: list[int] = Field(description="没有同名备份且其它备份不止一个, 未还原")
+    failed: list[int] = Field(description="改名失败")
+    missing: list[int] = Field(description="不存在的 id")
+
+
 if TYPE_CHECKING:
     type MediaFileUpdateRequest = MediaFile
 

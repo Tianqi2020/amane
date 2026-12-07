@@ -375,6 +375,10 @@ class ScrapingConfig(BaseModel):
     crop_poster: bool = True
     """仅有码与无码从封面自动裁切生成海报."""
 
+    keep_existing_images: bool = Field(
+        default=True, description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的"
+    )
+
     verify_cover: bool = True
     """有码与无码挑选封面时按宽高比检查是否为封套扫描图, 不是则换下一个来源, 都不是则不自动裁切海报."""
 
@@ -792,11 +796,31 @@ class NfoConfig(BaseModel):
     write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
     lockdata: bool = Field(default=False, description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖")
     mpaa: str = Field(default="JP-18+", description="分级 <mpaa> 的取值; 留空不写")
+    backup_existing: bool = Field(
+        default=True, description="覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原"
+    )
 
     @field_validator("mpaa")
     @classmethod
     def _strip_mpaa(cls, value: str) -> str:
         return value.strip()
+
+
+class NfoImportConfig(BaseModel):
+    """旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+
+    未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
+    """
+
+    llm_enabled: bool = False
+    api_key: str | None = None
+    api_type: ApiType = ApiType.ANTHROPIC
+    base_url: str = "https://api.anthropic.com"
+    model: str = "claude-opus-5-5"
+    rate_limit: float = Field(default=2.0, ge=0.1, le=100)
+    """与站点限速隔离."""
+    min_confidence: float = Field(default=0.8, ge=0, le=1)
+    """大模型给出的把握程度低于此值时转人工审核."""
 
 
 class MediaServerConfig(BaseModel):
@@ -936,6 +960,7 @@ class HotSettings(BaseModel):
     scraping: ScrapingConfig = ScrapingConfig()
     media_server: MediaServerConfig = MediaServerConfig()
     nfo: NfoConfig = NfoConfig()
+    nfo_import: NfoImportConfig = NfoImportConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()
     network: NetworkConfig = NetworkConfig()

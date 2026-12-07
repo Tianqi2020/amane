@@ -35,7 +35,19 @@
     "scrape": "刮削",
     "scrapeWithNumber": "指定番号刮削",
     "batchScrape": "批量刮削",
-    "batchOrganize": "批量整理"
+    "batchOrganize": "批量整理",
+    "legacyImport": "从旧 NFO 导入",
+    "legacyImportStarted": "已提交 {{num}} 个旧 NFO 导入任务",
+    "restoreNfo": "还原旧 NFO",
+    "restoreNfoTitle": "还原旧 NFO",
+    "restoreNfoDesc": "将用 .nfo.bak 备份替换所选 {{num}} 个视频旁的当前 NFO, 数据库不变. 确定继续吗？",
+    "restoreResult": {
+      "restored": "已还原 {{num}} 个",
+      "noBackup": "{{num}} 个无备份",
+      "ambiguous": "{{num}} 个备份不唯一",
+      "failed": "{{num}} 个失败",
+      "missing": "{{num}} 个不存在"
+    }
   },
   "scrapeOverride": {
     "title": "指定番号刮削",

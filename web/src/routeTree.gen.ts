@@ -19,6 +19,7 @@ import { Route as LogsRouteImport } from './routes/logs'
 import { Route as ManualRouteImport } from './routes/manual'
 import { Route as MetaRouteImport } from './routes/meta'
 import { Route as NetworkRouteImport } from './routes/network'
+import { Route as NfoReviewsRouteImport } from './routes/nfo-reviews'
 import { Route as PluginsRouteImport } from './routes/plugins'
 import { Route as SavedQueriesRouteImport } from './routes/saved-queries'
 import { Route as SchedulesRouteImport } from './routes/schedules'
@@ -86,6 +87,11 @@ const MetaRoute = MetaRouteImport.update({
 const NetworkRoute = NetworkRouteImport.update({
   id: '/network',
   path: '/network',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NfoReviewsRoute = NfoReviewsRouteImport.update({
+  id: '/nfo-reviews',
+  path: '/nfo-reviews',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PluginsRoute = PluginsRouteImport.update({
@@ -190,6 +196,7 @@ export interface FileRoutesByFullPath {
   '/manual': typeof ManualRoute
   '/meta': typeof MetaRouteWithChildren
   '/network': typeof NetworkRoute
+  '/nfo-reviews': typeof NfoReviewsRoute
   '/plugins': typeof PluginsRoute
   '/saved-queries': typeof SavedQueriesRouteWithChildren
   '/schedules': typeof SchedulesRoute
@@ -215,6 +222,7 @@ export interface FileRoutesByTo {
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
   '/network': typeof NetworkRoute
+  '/nfo-reviews': typeof NfoReviewsRoute
   '/plugins': typeof PluginsRoute
   '/schedules': typeof SchedulesRoute
   '/settings': typeof SettingsRoute
@@ -245,6 +253,7 @@ export interface FileRoutesById {
   '/manual': typeof ManualRoute
   '/meta': typeof MetaRouteWithChildren
   '/network': typeof NetworkRoute
+  '/nfo-reviews': typeof NfoReviewsRoute
   '/plugins': typeof PluginsRoute
   '/saved-queries': typeof SavedQueriesRouteWithChildren
   '/schedules': typeof SchedulesRoute
@@ -277,6 +286,7 @@ export interface FileRouteTypes {
     | '/manual'
     | '/meta'
     | '/network'
+    | '/nfo-reviews'
     | '/plugins'
     | '/saved-queries'
     | '/schedules'
@@ -302,6 +312,7 @@ export interface FileRouteTypes {
     | '/logs'
     | '/manual'
     | '/network'
+    | '/nfo-reviews'
     | '/plugins'
     | '/schedules'
     | '/settings'
@@ -331,6 +342,7 @@ export interface FileRouteTypes {
     | '/manual'
     | '/meta'
     | '/network'
+    | '/nfo-reviews'
     | '/plugins'
     | '/saved-queries'
     | '/schedules'
@@ -362,6 +374,7 @@ export interface RootRouteChildren {
   ManualRoute: typeof ManualRoute
   MetaRoute: typeof MetaRouteWithChildren
   NetworkRoute: typeof NetworkRoute
+  NfoReviewsRoute: typeof NfoReviewsRoute
   PluginsRoute: typeof PluginsRoute
   SavedQueriesRoute: typeof SavedQueriesRouteWithChildren
   SchedulesRoute: typeof SchedulesRoute
@@ -439,6 +452,13 @@ declare module '@tanstack/react-router' {
       path: '/network'
       fullPath: '/network'
       preLoaderRoute: typeof NetworkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/nfo-reviews': {
+      id: '/nfo-reviews'
+      path: '/nfo-reviews'
+      fullPath: '/nfo-reviews'
+      preLoaderRoute: typeof NfoReviewsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/plugins': {
@@ -661,6 +681,7 @@ const rootRouteChildren: RootRouteChildren = {
   ManualRoute: ManualRoute,
   MetaRoute: MetaRouteWithChildren,
   NetworkRoute: NetworkRoute,
+  NfoReviewsRoute: NfoReviewsRoute,
   PluginsRoute: PluginsRoute,
   SavedQueriesRoute: SavedQueriesRouteWithChildren,
   SchedulesRoute: SchedulesRoute,
