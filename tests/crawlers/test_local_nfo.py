@@ -1,0 +1,166 @@
+"""旧 NFO 来源: 解析 MDCx 风格 NFO, 以及按视频路径定位旧 NFO (备份优先 / 多分集共用)."""
+
+from pathlib import Path
+
+import pytest
+
+from amane.crawlers.http import HttpClient
+from amane.crawlers.models import SearchQuery
+from amane.crawlers.sites.local_nfo import LocalNfoCrawler, find_legacy_nfo, parse_nfo
+
+MDCX_NFO = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <plot><![CDATA[手动修改过的简介 & 第二句]]></plot>
+  <outline>大纲</outline>
+  <originalplot>原始简介</originalplot>
+  <premiered>2021-03-05</premiered>
+  <releasedate>2021-03-06</releasedate>
+  <num>ABC-123</num>
+  <title>ABC-123 中文标题</title>
+  <originaltitle>ABC-123 日本語タイトル</originaltitle>
+  <rating>8.6</rating>
+  <criticrating>86</criticrating>
+  <actor><name>演员甲</name><type>Actor</type><thumb>https://example.com/a.jpg</thumb></actor>
+  <actor><name>演员乙</name><type>Actor</type></actor>
+  <actor><name>演员甲</name><type>Actor</type></actor>
+  <runtime>120分钟</runtime>
+  <set><name>系列名</name></set>
+  <maker>片商</maker>
+  <label>厂牌</label>
+  <tag>中文字幕</tag>
+  <tag>巨乳</tag>
+  <genre>巨乳</genre>
+  <genre>单体作品</genre>
+  <director>导演</director>
+  <website>https://example.com/abc-123</website>
+  <poster>ABC-123-poster.jpg</poster>
+</movie>
+"""
+
+
+def test_parse_mdcx_nfo() -> None:
+    meta = parse_nfo(MDCX_NFO.encode(), "ABC-123")
+    assert meta is not None
+    assert meta.title == "中文标题"
+    assert meta.plot == "手动修改过的简介 & 第二句"
+    assert meta.release == "2021-03-05"
+    assert meta.runtime == 120
+    assert [a.name for a in meta.actors] == ["演员甲", "演员乙"]
+    assert meta.tags == ["中文字幕", "巨乳", "单体作品"]
+    assert meta.series == "系列名"
+    assert meta.studio == "片商"
+    assert meta.publisher == "厂牌"
+    assert meta.directors == ["导演"]
+    assert meta.score == 8.6
+    assert meta.source_url == "https://example.com/abc-123"
+    # 图片由整理时只补缺保留在原处, 来源不输出本地文件名.
+    assert meta.poster_urls == []
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_title"),
+    [
+        # 番号与标题之间的分隔符一并去掉.
+        ("<title>abc-123 - 标题</title>", "标题"),
+        # 更长番号的前缀不是本番号.
+        ("<title>ABC-1234 标题</title>", "ABC-1234 标题"),
+        ("<title>没有番号的标题</title>", "没有番号的标题"),
+        # 只有番号时视为无标题, 改取 originaltitle.
+        ("<title>ABC-123</title>", None),
+        ("<title>  </title><originaltitle>原标题</originaltitle>", "原标题"),
+        ("", None),
+    ],
+)
+def test_parse_title(body: str, expected_title: str | None) -> None:
+    meta = parse_nfo(f"<movie>{body}</movie>".encode(), "ABC-123")
+    assert meta is not None
+    assert meta.title == expected_title
+
+
+@pytest.mark.parametrize(
+    ("body", "field", "expected"),
+    [
+        ("<series>系列</series><set><name>合集</name></set>", "series", "系列"),
+        ("<studio>制作商</studio><maker>片商</maker>", "studio", "制作商"),
+        ("<rating>abc</rating>", "score", None),
+        ("<rating>0</rating>", "score", None),
+        ("<runtime>未知</runtime>", "runtime", None),
+        ("<releasedate>2020/1/2</releasedate>", "release", "2020-01-02"),
+        ("<premiered>not a date</premiered>", "release", None),
+    ],
+)
+def test_parse_fallbacks_and_invalid_values(body: str, field: str, expected: object) -> None:
+    meta = parse_nfo(f"<movie>{body}</movie>".encode(), "ABC-123")
+    assert meta is not None
+    assert meta.model_dump()[field] == expected
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b"not xml",
+        b"<movie><title>unclosed</movie>",
+        b"<tvshow><title>x</title></tvshow>",
+    ],
+)
+def test_parse_rejects_invalid(content: bytes) -> None:
+    assert parse_nfo(content, "ABC-123") is None
+
+
+def _write(path: Path, num: str) -> None:
+    path.write_text(f"<movie><num>{num}</num><title>标题</title></movie>", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("files", "video", "expected"),
+    [
+        # 同名备份优先于同名 NFO: 备份才是最早的原件.
+        ({"ABC-123.nfo": "ABC-123", "ABC-123.nfo.bak": "ABC-123"}, "ABC-123.mp4", "ABC-123.nfo.bak"),
+        ({"ABC-123.nfo": "ABC-123"}, "ABC-123.mp4", "ABC-123.nfo"),
+        # 同名文件不校验 <num>: 旧 NFO 的番号本身可能写错.
+        ({"ABC-123.nfo": "ABC-999"}, "ABC-123.mp4", "ABC-123.nfo"),
+        # 多分集共用一份 NFO: 按 <num> 在同目录里找 (忽略大小写与分隔符), 备份优先.
+        ({"ABC-123.nfo": "abc123"}, "ABC-123-CD1.mp4", "ABC-123.nfo"),
+        ({"ABC-123.nfo": "ABC-123", "ABC-123.nfo.bak": "ABC-123"}, "ABC-123-cd2.mp4", "ABC-123.nfo.bak"),
+        # 同目录里别的番号、没有 <num> 的都不算.
+        ({"XYZ-999.nfo": "XYZ-999", "movie.nfo": ""}, "ABC-123-CD1.mp4", None),
+        ({}, "ABC-123.mp4", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_find_legacy_nfo(tmp_path: Path, files: dict[str, str], video: str, expected: str | None) -> None:
+    for name, num in files.items():
+        _write(tmp_path / name, num)
+    (tmp_path / video).write_bytes(b"")
+
+    found = await find_legacy_nfo(tmp_path / video, "ABC-123")
+
+    if expected is None:
+        assert found is None
+    else:
+        assert found is not None
+        assert found[0].name == expected
+
+
+@pytest.mark.asyncio
+async def test_find_legacy_nfo_missing_directory(tmp_path: Path) -> None:
+    assert await find_legacy_nfo(tmp_path / "gone" / "ABC-123.mp4", "ABC-123") is None
+
+
+@pytest.mark.asyncio
+async def test_crawler_fetch(tmp_path: Path, http_client: HttpClient) -> None:
+    crawler = LocalNfoCrawler(client=http_client)
+    video = tmp_path / "ABC-123.mp4"
+    video.write_bytes(b"")
+    (tmp_path / "ABC-123.nfo").write_text(MDCX_NFO, encoding="utf-8")
+
+    # 无视频路径 (按番号刮削) 时本源不可用.
+    assert await crawler.fetch(SearchQuery("ABC-123")) is None
+
+    meta = await crawler.fetch(SearchQuery("ABC-123", str(video)))
+    assert meta is not None
+    assert meta.title == "中文标题"
+
+    (tmp_path / "ABC-123.nfo").write_text("<movie><title>broken", encoding="utf-8")
+    assert await crawler.fetch(SearchQuery("ABC-123", str(video))) is None

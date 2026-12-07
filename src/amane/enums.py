@@ -30,6 +30,7 @@ class SiteName(StrEnum):
     JAVDB = "javdb"
     JAVLIBRARY = "javlibrary"
     KIN8 = "kin8"
+    LOCAL_NFO = "local_nfo"
     MGSTAGE = "mgstage"
     MINNANO = "minnano"
     MURAMURA = "muramura"
