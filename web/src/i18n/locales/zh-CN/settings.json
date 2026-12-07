@@ -65,6 +65,10 @@
         "label": "保留已有图片",
         "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的"
       },
+      "verify_cover": {
+        "label": "校验封面",
+        "description": "挑选封面时检查是否为 DVD 封套扫描图, 不是则换其它来源; 都不是时不自动裁切海报"
+      },
       "poster_crop_skip_ratio": {
         "label": "海报裁切跳过阈值比例",
         "description": "已有海报与封面高度之比超过此值则不裁切"

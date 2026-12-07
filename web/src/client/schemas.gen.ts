@@ -3269,6 +3269,7 @@ export const HotSettingsSchema = {
                 ],
                 crop_poster: true,
                 keep_existing_images: true,
+                verify_cover: true,
                 poster_ratio: 0.7,
                 poster_crop_skip_ratio: 0.9,
                 jpeg_quality: 95,
@@ -9330,6 +9331,11 @@ export const ScrapingConfigSchema = {
             type: 'boolean',
             title: 'Keep Existing Images',
             description: '整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的',
+            default: true
+        },
+        verify_cover: {
+            type: 'boolean',
+            title: 'Verify Cover',
             default: true
         },
         poster_ratio: {
