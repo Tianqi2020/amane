@@ -826,3 +826,191 @@ async def test_cache_hit_counts_as_success(resource_store: ResourceStore, tmp_pa
     assert out.poster_urls == ["https://s/live.jpg", "https://s/dead.jpg"]
     assert "https://s/live.jpg" not in client.downloaded  # 缓存命中, 无网络请求
     assert "https://s/dead.jpg" in client.downloaded
+
+
+@pytest.mark.parametrize(
+    ("thumb_sizes", "poster_sizes", "verify_cover", "expect_thumbs", "expect_poster", "expect_downloaded", "desc"),
+    [
+        (
+            {"https://s/still.jpg": (1600, 900), "https://s/jacket.jpg": (800, 538)},
+            {},
+            True,
+            ["https://s/jacket.jpg", "https://s/still.jpg"],
+            "crop",
+            ["https://s/still.jpg", "https://s/jacket.jpg"],
+            "首张是剧照 → 换下一张封套当封面并从它裁切",
+        ),
+        (
+            {"https://s/jacket.jpg": (800, 538), "https://s/still.jpg": (1600, 900)},
+            {},
+            True,
+            ["https://s/jacket.jpg", "https://s/still.jpg"],
+            "crop",
+            ["https://s/jacket.jpg"],
+            "首张合格 → 不下载后面的候选",
+        ),
+        (
+            {"https://s/still.jpg": (1600, 900), "https://s/front.jpg": (379, 538)},
+            {},
+            True,
+            ["https://s/front.jpg", "https://s/still.jpg"],
+            "crop",
+            ["https://s/still.jpg", "https://s/front.jpg"],
+            "都不是封套 → 只有正面的优先, 仍可当海报",
+        ),
+        (
+            {"https://s/still.jpg": (1600, 900), "https://s/banner.jpg": (1200, 300)},
+            {},
+            True,
+            ["https://s/still.jpg", "https://s/banner.jpg"],
+            None,
+            ["https://s/still.jpg", "https://s/banner.jpg"],
+            "都不是封套又无海报候选 → 封面退回首张, 不裁切",
+        ),
+        (
+            {"https://s/still.jpg": (1600, 900)},
+            {"https://s/p.jpg": (147, 200)},
+            True,
+            ["https://s/still.jpg"],
+            "https://s/p.jpg",
+            ["https://s/still.jpg", "https://s/p.jpg"],
+            "封面不是封套 → 用来源海报, 再矮也不从剧照裁",
+        ),
+        (
+            {"https://s/still.jpg": (1600, 900), "https://s/jacket.jpg": (800, 538)},
+            {},
+            False,
+            ["https://s/still.jpg", "https://s/jacket.jpg"],
+            "crop",
+            ["https://s/still.jpg"],
+            "关闭封面校验 → 首张能下载即用, 照旧裁切",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_cover_verified_before_crop(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    thumb_sizes: dict[str, tuple[int, int]],
+    poster_sizes: dict[str, tuple[int, int]],
+    verify_cover: bool,
+    expect_thumbs: list[str],
+    expect_poster: str | None,
+    expect_downloaded: list[str],
+    desc: str,
+):
+    """封面要先判是不是封套扫描图: 不是的换下一个来源, 都不是就不从它裁海报."""
+    client = FakeClient({**thumb_sizes, **poster_sizes})
+    cfg = HotSettings(scraping=ScrapingConfig(verify_cover=verify_cover))
+    out = await materialize_images(
+        list(poster_sizes),
+        list(thumb_sizes),
+        [],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+    )
+    assert out.thumb_urls == expect_thumbs, desc
+    assert client.downloaded == expect_downloaded, desc
+    if expect_poster is None:
+        assert out.poster_urls == [], desc
+    elif expect_poster == "crop":
+        assert len(out.poster_urls) == 1, desc
+        assert out.poster_urls[0].startswith(pipeline_mod.RESOURCE_URL_PREFIX), desc
+        url_hash = out.poster_urls[0].rsplit("/", 1)[-1]
+        got = await resource_store.get_by_url_hash(url_hash)
+        assert got is not None, desc
+        crop_res, _ = got
+        assert crop_res.meta is not None and crop_res.meta.get("src") == expect_thumbs[0], desc  # 从选中的封面裁
+    else:
+        assert out.poster_urls == [expect_poster], desc
+
+
+@pytest.mark.asyncio
+async def test_cover_check_skipped_for_types_without_jacket(resource_store: ResourceStore, tmp_path: Path):
+    """欧美等类型的封面本就是横版剧照: 不校验, 首张能下载即用."""
+    client = FakeClient({"https://s/still.jpg": (1600, 900), "https://s/other.jpg": (800, 538)})
+    out = await materialize_images(
+        [],
+        ["https://s/still.jpg", "https://s/other.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.WESTERN,
+    )
+    assert out.thumb_urls == ["https://s/still.jpg", "https://s/other.jpg"]
+    assert client.downloaded == ["https://s/still.jpg"]
+
+
+@pytest.mark.parametrize(
+    ("samples", "poster_sizes", "expect_poster", "desc"),
+    [
+        (
+            {"dmm": ["https://s/jp-1.jpg", "https://s/jp-2.jpg"]},
+            {"https://s/ps.jpg": (1500, 2126)},
+            "https://s/jp-1.jpg",
+            "AIAV-001: 剧照首张 jp-1 是竖版 → 先于来源海报",
+        ),
+        (
+            {"dmm": ["https://s/still-1.jpg"], "javbus": ["https://s/front-1.jpg"]},
+            {},
+            "https://s/front-1.jpg",
+            "高优先级站的剧照首张是横版 → 看下一站的首张",
+        ),
+        (
+            {"dmm": ["https://s/still-1.jpg"]},
+            {"https://s/ps.jpg": (147, 200)},
+            "https://s/ps.jpg",
+            "剧照首张都是横版 → 退回来源海报",
+        ),
+        (
+            {"dmm": ["https://s/still-1.jpg"]},
+            {},
+            None,
+            "没有竖版图 → 海报留空, 不从横版图裁",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_poster_from_samples_when_cover_rejected(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    samples: dict[str, list[str]],
+    poster_sizes: dict[str, tuple[int, int]],
+    expect_poster: str | None,
+    desc: str,
+):
+    """封面不是封套 (仍当 fanart) → 海报取剧照首张或来源海报中的竖版图."""
+    sizes = {
+        "https://s/cover.jpg": (1920, 1080),
+        "https://s/jp-1.jpg": (564, 800),
+        "https://s/jp-2.jpg": (800, 450),
+        "https://s/still-1.jpg": (800, 450),
+        "https://s/front-1.jpg": (600, 860),
+        **poster_sizes,
+    }
+    client = FakeClient(sizes)
+    out = await materialize_images(
+        list(poster_sizes),
+        ["https://s/cover.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        # 不下载剧照, 才能看出海报只取了各站首张.
+        HotSettings(
+            scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb, DownloadableResource.poster])
+        ),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        extrafanart_urls=samples,
+    )
+    assert out.thumb_urls == ["https://s/cover.jpg"], desc  # 不规范封面仍当 fanart
+    if expect_poster is None:
+        assert out.poster_urls == list(poster_sizes), desc
+    else:
+        assert out.poster_urls[0] == expect_poster, desc
+    assert "https://s/jp-2.jpg" not in client.downloaded, desc  # 只看各站首张

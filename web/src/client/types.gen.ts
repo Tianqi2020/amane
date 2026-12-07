@@ -4671,6 +4671,10 @@ export type ScrapingConfig = {
      */
     crop_poster?: boolean;
     /**
+     * Verify Cover
+     */
+    verify_cover?: boolean;
+    /**
      * Poster Ratio
      */
     poster_ratio?: number;
