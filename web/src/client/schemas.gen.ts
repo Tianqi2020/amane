@@ -3648,6 +3648,18 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    local_nfo: {
+                        cookie: {},
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     mgstage: {
                         cookie: {},
                         languages: [
@@ -8921,6 +8933,7 @@ export const ScrapingConfigSchema = {
                         'javdb',
                         'javlibrary',
                         'kin8',
+                        'local_nfo',
                         'mgstage',
                         'muramura',
                         'official',
@@ -8971,6 +8984,7 @@ export const ScrapingConfigSchema = {
                         'javdb',
                         'javlibrary',
                         'kin8',
+                        'local_nfo',
                         'mgstage',
                         'muramura',
                         'official',
@@ -9021,6 +9035,7 @@ export const ScrapingConfigSchema = {
                         'javdb',
                         'javlibrary',
                         'kin8',
+                        'local_nfo',
                         'mgstage',
                         'muramura',
                         'official',
@@ -9709,6 +9724,7 @@ export const SiteNameSchema = {
         'javdb',
         'javlibrary',
         'kin8',
+        'local_nfo',
         'mgstage',
         'minnano',
         'muramura',

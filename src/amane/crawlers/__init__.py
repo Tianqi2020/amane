@@ -38,6 +38,7 @@ from .sites import (
     JavDBCrawler,
     JavLibraryCrawler,
     Kin8Crawler,
+    LocalNfoCrawler,
     MGStageCrawler,
     MuramuraCrawler,
     OfficialCrawler,
@@ -78,6 +79,7 @@ registry.register(IqqtvCrawler)
 registry.register(PrestigeCrawler)
 registry.register(R18DevCrawler)
 registry.register(ThePornDBCrawler)
+registry.register(LocalNfoCrawler)
 registry.register(OfficialCrawler)
 registry.register(H4610Crawler)
 registry.register(HeyzoCrawler)
