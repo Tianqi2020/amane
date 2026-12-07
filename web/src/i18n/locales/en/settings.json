@@ -4,6 +4,7 @@
     "scraping": "Movie Scraping",
     "media_server": "Media server",
     "nfo": "NFO",
+    "nfo_import": "Legacy NFO import",
     "actor_scraping": "Actor Scraping",
     "agent": "Agent",
     "network": "Network",
@@ -582,6 +583,38 @@
       "mpaa": {
         "label": "Content rating",
         "description": "Value of <mpaa>; leave empty to omit it"
+      }
+    },
+    "nfo_import": {
+      "label": "Legacy NFO import",
+      "llm_enabled": {
+        "label": "Resolve conflicts with an LLM",
+        "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"
+      },
+      "api_key": {
+        "label": "API key",
+        "description": "Key for the upstream service; stored only in the local config"
+      },
+      "api_type": {
+        "label": "API type",
+        "options": {
+          "chat": "Chat",
+          "response": "Responses",
+          "anthropic": "Anthropic"
+        }
+      },
+      "base_url": {
+        "label": "API endpoint"
+      },
+      "model": {
+        "label": "Model"
+      },
+      "rate_limit": {
+        "label": "Requests per second"
+      },
+      "min_confidence": {
+        "label": "Confidence threshold",
+        "description": "Rulings below this confidence (0–1) go to manual review"
       }
     },
     "network": {

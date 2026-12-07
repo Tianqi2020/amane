@@ -14,15 +14,21 @@ from typing import Protocol
 
 import structlog
 from aiolimiter import AsyncLimiter
+from httpx2 import AsyncClient, Timeout
 from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
+from ..config import NfoImportConfig
 from ..enums import MetadataField
+from .model import build_model
 
 logger = structlog.get_logger()
+
+_TIMEOUT = 120.0
+"""一次请求含一部片的全部冲突字段, 比单字段翻译长; 重试由 SDK 承担."""
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
@@ -166,3 +172,14 @@ class LLMAdjudicator:
                 logger.warning("adjudicator request failed", number=number, error=str(e))
                 return parse_rulings(None, conflicts)
         return parse_rulings(response.text, conflicts)
+
+
+def build_adjudicator(config: NfoImportConfig, *, proxy: str | None = None) -> LLMAdjudicator | None:
+    """未启用或缺密钥时返回 ``None``: 调用方把冲突全部转人工."""
+    if not config.llm_enabled or not config.api_key:
+        return None
+    http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
+    model = build_model(
+        config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
+    )
+    return LLMAdjudicator(model, rate_limit=config.rate_limit)
