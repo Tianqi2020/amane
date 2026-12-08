@@ -304,19 +304,21 @@ async def commit_organized_media_file(
             await repo.delete_media_file(media.id)
         return
 
+    # 先记后做: 数据库路径只回退这一处, 撤回时把路径改回原处; 其余元数据不退回.
+    journal = get_journal()
+    seq = None
+    if journal.active and str(placed) != media.path:
+        seq = journal.begin(
+            JournalOp.MEDIA_PATH,
+            path=media.path,
+            dest=str(placed),
+            library_root=library_root,
+            media_file_id=media.id,
+        )
     write = await repo.update_media_file_path(media.id, str(placed))
+    if seq is not None:
+        journal.done(seq, ok=write.updated is not None)
     if write.updated is not None:
-        journal = get_journal()
-        if journal.active and write.updated.path != media.path:
-            # 数据库只回退这一处: 撤回时把路径改回原处; 其余元数据不退回.
-            seq = journal.begin(
-                JournalOp.MEDIA_PATH,
-                path=media.path,
-                dest=write.updated.path,
-                library_root=library_root,
-                media_file_id=media.id,
-            )
-            journal.done(seq)
         if library is not None:
             await refresh_external_subtitle(repo, write.updated, library)
         return

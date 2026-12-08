@@ -75,8 +75,8 @@ async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommit
         for lib_id in sorted(lib.id for lib in libraries if lib.id is not None):
             await stack.enter_async_context(await runtime.library_locks.get(lib_id))
         try:
-            removed = await asyncio.to_thread(commit_journal, get_journal())
+            result = await asyncio.to_thread(commit_journal, get_journal())
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"清空失败, 记录已保留: {exc}") from exc
-    logger.info("test mode committed", removed_stores=removed)
-    return TestModeCommitResponse(removed_stores=removed)
+    logger.info("test mode committed", removed_stores=result.removed_stores, orphans=len(result.orphans))
+    return TestModeCommitResponse(removed_stores=result.removed_stores, orphans=result.orphans)
