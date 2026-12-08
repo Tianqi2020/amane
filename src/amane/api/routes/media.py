@@ -1,6 +1,6 @@
 from collections import Counter
-from collections.abc import Sequence
-from contextlib import AsyncExitStack
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
@@ -9,8 +9,9 @@ from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...db.models import MediaFile, MediaFileStatus, MediaSortField, SortOrder
 from ...handlers.file_marks import FileMarksImageOutcome, update_file_marks
+from ...handlers.nfo_rating import update_nfo_rating
 from ...media.nfo_backup import RestoreOutcome, restore_nfo_backup
-from ...media.nfo_marks import FileMarksNfoOutcome
+from ...media.nfo_marks import FileMarksNfoOutcome, NfoRatingOutcome
 from ...media.watermarks import user_watermark_dir
 from ...parsing import ContentType, Mosaic
 from ...utils.path import nfc_path
@@ -26,14 +27,18 @@ from ..models import (
     MediaBatchStereoFormatResponse,
     MediaBatchUpdateFileMarksRequest,
     MediaBatchUpdateFileMarksResponse,
+    MediaBatchUpdateNfoRatingRequest,
+    MediaBatchUpdateNfoRatingResponse,
     MediaFileResponse,
     MediaFileUpdateRequest,
     MediaListResponse,
+    NfoRatingCounts,
     to_media_file_response,
 )
 from ..support.metadata_filters import require_known_definition
 
 if TYPE_CHECKING:
+    from ...app.runtime import AppRuntime
     from ...db.repo_types import MediaFileUpdates
     from ...db.repository import Repository
 
@@ -158,16 +163,16 @@ async def batch_restore_nfo(
     return result
 
 
-@router.post("/batch/update-file-marks")
-async def batch_update_file_marks(
-    req: MediaBatchUpdateFileMarksRequest, repo: RepoDep, runtime: RuntimeDep
-) -> MediaBatchUpdateFileMarksResponse:
-    """重新检测字幕与实测视频信息, 就地更新 NFO 的文件相关标签与 poster / thumb 水印; 旧图进可还原的回收批次.
+@asynccontextmanager
+async def _locked_media_files(
+    repo: Repository, runtime: AppRuntime, ids: Sequence[int]
+) -> AsyncGenerator[tuple[list[MediaFile], list[int]]]:
+    """持有涉及的各库的任务锁, 产出 (按请求顺序的存在文件, 不存在的 id).
 
-    与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.
+    任一库有任务持锁时返回 409, 不排队等待.
     """
     # 先只为确定要取哪些库的锁而读一次; 文件行本身取到锁之后再读, 免得等锁期间别的任务改了路径或相位.
-    owners = await repo.list_media_files(ids=req.ids, limit=None)
+    owners = await repo.list_media_files(ids=ids, limit=None)
     library_ids = sorted({f.library_id for f in owners})
     locks = [await runtime.library_locks.get(library_id) for library_id in library_ids]
     if any(lock.locked() for lock in locks):
@@ -176,10 +181,22 @@ async def batch_update_file_marks(
         # 按库 id 升序持有, 与别处同时取多把锁时顺序一致.
         for lock in locks:
             await stack.enter_async_context(lock)
-        files = await repo.list_media_files(ids=req.ids, limit=None)
+        files = await repo.list_media_files(ids=ids, limit=None)
         by_id = {f.id: f for f in files}
-        ordered = [by_id[i] for i in dict.fromkeys(req.ids) if i in by_id]
-        missing = [i for i in dict.fromkeys(req.ids) if i not in by_id]
+        ordered = [by_id[i] for i in dict.fromkeys(ids) if i in by_id]
+        missing = [i for i in dict.fromkeys(ids) if i not in by_id]
+        yield ordered, missing
+
+
+@router.post("/batch/update-file-marks")
+async def batch_update_file_marks(
+    req: MediaBatchUpdateFileMarksRequest, repo: RepoDep, runtime: RuntimeDep
+) -> MediaBatchUpdateFileMarksResponse:
+    """重新检测字幕与实测视频信息, 就地更新 NFO 的文件相关标签与 poster / thumb 水印; 旧图进可还原的回收批次.
+
+    与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.
+    """
+    async with _locked_media_files(repo, runtime, req.ids) as (ordered, missing):
         results = await update_file_marks(
             repo,
             ordered,
@@ -199,6 +216,22 @@ async def batch_update_file_marks(
     return MediaBatchUpdateFileMarksResponse(
         results=results, nfo_counts=nfo_counts, image_counts=image_counts, missing=missing
     )
+
+
+@router.post("/batch/update-nfo-rating")
+async def batch_update_nfo_rating(
+    req: MediaBatchUpdateNfoRatingRequest, repo: RepoDep, runtime: RuntimeDep
+) -> MediaBatchUpdateNfoRatingResponse:
+    """就地把 NFO 的 ``<rating>`` 校正为所属条目的生效分; 只改该元素, 不改数据库与图片.
+
+    与涉及的库的整理 / 删除任务互斥, 并发规则同更新文件标记.
+    """
+    async with _locked_media_files(repo, runtime, req.ids) as (ordered, missing):
+        results = await update_nfo_rating(repo, ordered, config=runtime.config.hot, safe_dirs=runtime.safe_dirs)
+    outcomes = Counter(item.nfo for item in results)
+    counts = NfoRatingCounts(**{k.value: outcomes[k] for k in NfoRatingOutcome})
+    logger.info("nfo rating updated", counts=counts.model_dump(), missing=len(missing))
+    return MediaBatchUpdateNfoRatingResponse(results=results, counts=counts, missing=missing)
 
 
 @router.post("/batch/stereo-format")
