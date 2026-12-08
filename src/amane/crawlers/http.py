@@ -78,7 +78,7 @@ class HttpClient:
         self._policy = RenderPolicy(
             mode=browser_mode,
             switched=browser_required if browser_required is not None else set(),
-            available=lambda: browser is not None and browser.resolve(browser_backend) is not None,
+            available=lambda: browser is not None and bool(browser.resolve(browser_backend)),
         )
 
     @property

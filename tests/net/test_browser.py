@@ -117,9 +117,10 @@ class _RecordingBackend:
         self.closed = True
 
 
-def _make_pool(backend: BrowserBackendName, *, timeout_ms: float = 1000) -> BrowserPool:
+def _make_pool(backend: BrowserBackendName | Sequence[BrowserBackendName], *, timeout_ms: float = 1000) -> BrowserPool:
+    backends = [backend] if isinstance(backend, BrowserBackendName) else list(backend)
     return BrowserPool(
-        default_backend=backend,
+        default_backends=backends,
         solver_url="http://solver.test:8191",
         proxy=None,
         web_client=_FakeWeb([]),  # type: ignore[arg-type]
@@ -127,35 +128,152 @@ def _make_pool(backend: BrowserBackendName, *, timeout_ms: float = 1000) -> Brow
     )
 
 
-_BACKEND_CASES: list[tuple[BrowserBackendName, BrowserBackendName | None, BrowserBackendName | None]] = [
-    # 全局 off: 无覆盖时不可解析, 覆盖可启用.
-    (BrowserBackendName.OFF, None, None),
-    (BrowserBackendName.OFF, BrowserBackendName.CAMOUFOX, BrowserBackendName.CAMOUFOX),
-    # 全局启用: 覆盖优先; 来源显式 off 表示禁用.
-    (BrowserBackendName.PATCHRIGHT, None, BrowserBackendName.PATCHRIGHT),
-    (BrowserBackendName.PATCHRIGHT, BrowserBackendName.SOLVER, BrowserBackendName.SOLVER),
-    (BrowserBackendName.PATCHRIGHT, BrowserBackendName.OFF, None),
+_P = BrowserBackendName.PATCHRIGHT
+_C = BrowserBackendName.CAMOUFOX
+_S = BrowserBackendName.SOLVER
+
+_BACKEND_CASES: list[tuple[list[BrowserBackendName], BrowserBackendName | None, tuple[BrowserBackendName, ...]]] = [
+    # 全局空列表 (或只有 off): 无覆盖时不可解析, 覆盖可启用.
+    ([], None, ()),
+    ([BrowserBackendName.OFF], None, ()),
+    ([], _C, (_C,)),
+    # 全局启用: 按顺序给出; 覆盖优先且只用那一个; 来源显式 off 表示禁用.
+    ([_P], None, (_P,)),
+    ([_P, _C, _S], None, (_P, _C, _S)),
+    ([_P, _C, _P], None, (_P, _C)),
+    ([_P, _C], _S, (_S,)),
+    ([_P, _C], BrowserBackendName.OFF, ()),
 ]
 
 
 @pytest.mark.parametrize(("default", "override", "expected"), _BACKEND_CASES)
 def test_pool_resolve(
-    default: BrowserBackendName, override: BrowserBackendName | None, expected: BrowserBackendName | None
+    default: list[BrowserBackendName],
+    override: BrowserBackendName | None,
+    expected: tuple[BrowserBackendName, ...],
 ):
     pool = _make_pool(default)
 
-    assert pool.resolve(override) is expected
+    assert pool.resolve(override) == expected
 
 
-_POOL_UNAVAILABLE_CASES: list[tuple[BrowserBackendName, bool, str]] = [
+class _ScriptedBackend:
+    """按编程结果应答的后端: 记录被调用的次数."""
+
+    def __init__(self, results: list[BrowserPageResult]) -> None:
+        self._results = list(results)
+        self.calls = 0
+        self.closed = False
+
+    async def get_page(self, url: str, **kwargs: Any) -> BrowserPageResult:
+        self.calls += 1
+        return self._results.pop(0) if len(self._results) > 1 else self._results[0]
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+_CHALLENGE_HTML = "<html><title>Just a moment...</title><script>window._cf_chl_opt={}</script></html>"
+_TIMEOUT = RequestFailure(kind=FailureKind.TIMEOUT, message="browser timeout")
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, pool: BrowserPool, backends: dict[BrowserBackendName, Any]) -> None:
+    monkeypatch.setattr(pool, "_create", lambda name: backends[name])
+
+
+@pytest.mark.asyncio
+async def test_pool_fails_over_in_order(monkeypatch: pytest.MonkeyPatch):
+    """前一个后端失败 (超时 / 拿到挑战页) 就换下一个, 直到拿到正常正文."""
+    pool = _make_pool([_P, _C, _S])
+    patchright = _ScriptedBackend([(None, _TIMEOUT)])
+    camoufox = _ScriptedBackend([(_CHALLENGE_HTML, None)])
+    solver = _ScriptedBackend([("<html>ok</html>", None)])
+    _install(monkeypatch, pool, {_P: patchright, _C: camoufox, _S: solver})
+
+    result = await pool.get_page("https://a.example/", scope="site-a")
+
+    assert result == ("<html>ok</html>", None)
+    assert (patchright.calls, camoufox.calls, solver.calls) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_pool_remembers_working_backend_per_scope(monkeypatch: pytest.MonkeyPatch):
+    """来源记住上次成功的后端, 下次从它开始; 别的来源仍从头试."""
+    pool = _make_pool([_P, _S])
+    patchright = _ScriptedBackend([(None, _TIMEOUT)])
+    solver = _ScriptedBackend([("<html>ok</html>", None)])
+    _install(monkeypatch, pool, {_P: patchright, _S: solver})
+
+    await pool.get_page("https://a.example/1", scope="site-a")
+    await pool.get_page("https://a.example/2", scope="site-a")
+    await pool.get_page("https://b.example/1", scope="site-b")
+
+    assert patchright.calls == 2  # site-a 第一次 + site-b 第一次
+    assert solver.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_pool_falls_back_when_preferred_backend_breaks(monkeypatch: pytest.MonkeyPatch):
+    """记住的后端失效后照顺序继续往下试, 并改记新成功的后端."""
+    pool = _make_pool([_P, _S])
+    patchright = _ScriptedBackend([(None, _TIMEOUT), ("<html>p</html>", None)])
+    solver = _ScriptedBackend([("<html>s</html>", None), (None, _TIMEOUT)])
+    _install(monkeypatch, pool, {_P: patchright, _S: solver})
+
+    first = await pool.get_page("https://a.example/1", scope="site-a")
+    second = await pool.get_page("https://a.example/2", scope="site-a")
+    third = await pool.get_page("https://a.example/3", scope="site-a")
+
+    assert [first[0], second[0], third[0]] == ["<html>s</html>", "<html>p</html>", "<html>p</html>"]
+
+
+@pytest.mark.asyncio
+async def test_pool_does_not_fail_over_on_engine_independent_block(monkeypatch: pytest.MonkeyPatch):
+    """登录页等与引擎无关的拦截不切换后端: 交还正文由上层归类."""
+    pool = _make_pool([_P, _S])
+    login = "<html>お住まいの地域からはご利用になれません</html>"
+    patchright = _ScriptedBackend([(login, None)])
+    solver = _ScriptedBackend([("<html>ok</html>", None)])
+    _install(monkeypatch, pool, {_P: patchright, _S: solver})
+
+    result = await pool.get_page("https://a.example/", scope="site-a")
+
+    assert result == (login, None)
+    assert solver.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_pool_returns_last_outcome_when_all_fail(monkeypatch: pytest.MonkeyPatch):
+    """全部失败: 拿到过挑战页就交还挑战页正文, 否则交还最后一个失败."""
+    pool = _make_pool([_P, _C])
+    _install(
+        monkeypatch,
+        pool,
+        {_P: _ScriptedBackend([(None, _TIMEOUT)]), _C: _ScriptedBackend([(_CHALLENGE_HTML, None)])},
+    )
+    assert await pool.get_page("https://a.example/", scope="site-a") == (_CHALLENGE_HTML, None)
+
+    other = _make_pool([_C, _P])
+    _install(
+        monkeypatch,
+        other,
+        {_P: _ScriptedBackend([(None, _TIMEOUT)]), _C: _ScriptedBackend([(_CHALLENGE_HTML, None)])},
+    )
+    assert await other.get_page("https://a.example/", scope="site-a") == (None, _TIMEOUT)
+
+
+_POOL_UNAVAILABLE_CASES: list[tuple[BrowserBackendName | list[BrowserBackendName], bool, str]] = [
     (BrowserBackendName.OFF, False, "browser backend disabled"),
+    ([], False, "browser backend disabled"),
     (BrowserBackendName.CAMOUFOX, True, "browser pool closed"),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("backend", "closed", "message"), _POOL_UNAVAILABLE_CASES)
-async def test_pool_unavailable_returns_structured_failure(backend: BrowserBackendName, closed: bool, message: str):
+async def test_pool_unavailable_returns_structured_failure(
+    backend: BrowserBackendName | list[BrowserBackendName], closed: bool, message: str
+):
     pool = _make_pool(backend)
     if closed:
         await pool.close()
@@ -716,8 +834,9 @@ async def test_solver_serializes_requests_within_scope(requests: tuple[tuple[str
 
 @pytest.mark.asyncio
 async def test_solver_releases_scope_lock_on_session_failure():
-    """会话建立失败也释放互斥: 已在排队的同来源请求随后恢复, 而不是永久等待."""
-    responses: list[object] = [{"status": "error", "message": "boom"}, {"status": "ok"}, _SOLVER_OK]
+    """会话建立失败 (连不上服务) 也释放互斥: 已在排队的同来源请求随后恢复, 而不是永久等待."""
+    unreachable = RequestError("http://solver.test:8191/v1", RequestFailure(kind=FailureKind.CURL, message="boom"))
+    responses: list[object] = [unreachable, {"status": "ok"}, _SOLVER_OK]
     web = _SolverWeb(lambda payload: responses.pop(0))
     solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
 
@@ -734,3 +853,38 @@ async def test_solver_releases_scope_lock_on_session_failure():
     assert failed[1].message == "boom"
     assert recovered == ("<html>ok</html>", None)
     assert [call["cmd"] for call in web.calls] == ["sessions.create", "sessions.create", "request.get"]
+
+
+@pytest.mark.asyncio
+async def test_solver_requests_without_session_when_service_refuses_sessions():
+    """服务不支持会话命令 (trawl 1.x 回 400 信封): 该来源改为不带会话请求, 且不再尝试建会话."""
+    unsupported = {"status": "error", "message": "url must be a non-empty string", "version": "2.0.0"}
+
+    def handler(payload: dict[str, Any]) -> object:
+        return unsupported if payload["cmd"] == "sessions.create" else _SOLVER_OK
+
+    web = _SolverWeb(handler)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
+
+    first = await solver.get_page("https://a.example/1", scope="site-a")
+    second = await solver.get_page("https://a.example/2", scope="site-a")
+
+    assert first == second == ("<html>ok</html>", None)
+    assert [call["cmd"] for call in web.calls] == ["sessions.create", "request.get", "request.get"]
+    assert all("session" not in call for call in web.calls if call["cmd"] == "request.get")
+
+    await solver.close()
+    assert [call["cmd"] for call in web.calls].count("sessions.destroy") == 0
+
+
+@pytest.mark.asyncio
+async def test_solver_reads_error_envelope_on_http_error_status():
+    """solver 的 4xx / 5xx 也是 JSON 信封: 请求时放行这些状态码, 由信封给出失败原因."""
+    web = _FakeWeb([{"status": "ok"}, _SOLVER_BAD])
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
+
+    html, failure = await solver.get_page("https://a.example/", scope="site-a")
+
+    assert html is None
+    assert failure is not None and failure.reason is FailureReason.CLOUDFLARE_CHALLENGE
+    assert all(400 in call[2]["ok_statuses"] and 599 in call[2]["ok_statuses"] for call in web.calls)

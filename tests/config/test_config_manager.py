@@ -274,17 +274,41 @@ class TestBrowserConfigValidation:
 
 
 class TestBrowserBackendAvailability:
-    def test_default_is_off(self):
-        assert BrowserConfig().backend is BrowserBackendName.OFF
+    def test_default_is_empty(self):
+        assert BrowserConfig().backend == []
 
-    @pytest.mark.parametrize("backend", [BrowserBackendName.OFF, BrowserBackendName.SOLVER])
-    def test_off_and_solver_skip_engine_import(self, monkeypatch: pytest.MonkeyPatch, backend: BrowserBackendName):
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("off", []),
+            ("solver", [BrowserBackendName.SOLVER]),
+            (["off"], []),
+            (["solver", "off", "solver"], [BrowserBackendName.SOLVER]),
+        ],
+    )
+    def test_off_and_solver_skip_engine_import(
+        self, monkeypatch: pytest.MonkeyPatch, raw: object, expected: list[BrowserBackendName]
+    ):
+        """旧单选值迁移为列表; off 丢弃, 重复去掉; solver 不需要本地引擎."""
+
         def _raise(name: str) -> None:
             raise ImportError(name)
 
         monkeypatch.setattr("amane.config.manager.importlib.import_module", _raise)
 
-        assert BrowserConfig(backend=backend).backend is backend
+        assert BrowserConfig.model_validate({"backend": raw}).backend == expected
+
+    def test_keeps_order(self):
+        config = BrowserConfig.model_validate({"backend": ["camoufox", "patchright", "solver"]})
+
+        assert config.backend == [BrowserBackendName.CAMOUFOX, BrowserBackendName.PATCHRIGHT, BrowserBackendName.SOLVER]
+
+    def test_schema_offers_ordered_backends_without_off(self):
+        schema = BrowserConfig.model_json_schema()["properties"]["backend"]
+
+        assert schema["x-ordered"] is True
+        assert "off" not in schema["items"]["enum"]
+        assert schema["items"]["enum"][0] == "patchright"
 
     def test_unavailable_engine_rejected(self, monkeypatch: pytest.MonkeyPatch):
         def _raise(name: str) -> None:
@@ -293,7 +317,9 @@ class TestBrowserBackendAvailability:
         monkeypatch.setattr("amane.config.manager.importlib.import_module", _raise)
 
         with pytest.raises(ValidationError, match="请改用 solver"):
-            BrowserConfig(backend=BrowserBackendName.CAMOUFOX)
+            BrowserConfig(backend=[BrowserBackendName.CAMOUFOX])
+        with pytest.raises(ValidationError, match="请改用 solver"):
+            BrowserConfig(backend=[BrowserBackendName.SOLVER, BrowserBackendName.CAMOUFOX])
         with pytest.raises(ValidationError, match="请改用 solver"):
             SiteConfig(browser_backend=BrowserBackendName.PATCHRIGHT)
 
@@ -738,7 +764,7 @@ class TestBskBackendAvailability:
         monkeypatch.setattr("amane.net.bsk.shutil.which", lambda name: None)
 
         with pytest.raises(ValidationError, match="未找到 bsk CLI"):
-            BrowserConfig(backend=BrowserBackendName.BSK)
+            BrowserConfig(backend=[BrowserBackendName.BSK])
         # 来源级覆盖看不到全局 bsk_path, 只在这一层放行, 运行期再报.
         assert SiteConfig(browser_backend=BrowserBackendName.BSK).browser_backend is BrowserBackendName.BSK
 
@@ -747,12 +773,12 @@ class TestBskBackendAvailability:
         fake.write_text("", encoding="utf-8")
         monkeypatch.setattr("amane.net.bsk.shutil.which", lambda name: None)
 
-        config = BrowserConfig(bsk_path=str(fake), backend=BrowserBackendName.BSK)
+        config = BrowserConfig(bsk_path=str(fake), backend=[BrowserBackendName.BSK])
 
-        assert config.backend is BrowserBackendName.BSK
+        assert config.backend == [BrowserBackendName.BSK]
 
     def test_declared_path_must_exist_even_if_path_has_bsk(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
         monkeypatch.setattr("amane.net.bsk.shutil.which", lambda name: "/usr/bin/bsk")
 
         with pytest.raises(ValidationError, match="未找到 bsk CLI"):
-            BrowserConfig(bsk_path=str(tmp_path / "absent"), backend=BrowserBackendName.BSK)
+            BrowserConfig(bsk_path=str(tmp_path / "absent"), backend=[BrowserBackendName.BSK])

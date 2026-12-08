@@ -49,11 +49,11 @@
   "emptyValue": "—",
   "backend": {
     "title": "Browser backends",
-    "description": "Protected sites are rendered through these backends; a backend whose local engine is missing from this build is rejected when saving settings.",
+    "description": "Protected sites try these backends in the configured order, moving to the next one when a backend fails; a backend whose local engine is missing from this build is rejected when saving settings.",
     "refresh": "Check again",
     "available": "Available",
     "unavailable": "Unavailable",
-    "selected": "Selected",
+    "selected": "#{{order}} in order",
     "version": "version {{version}}",
     "browsers": "connected {{names}}",
     "loadError": "Failed to read backend status",

@@ -309,9 +309,9 @@ class SiteConfig(BaseModel):
     proxy: str | None = None
     """该站点的专用代理; 留空使用 ``network.proxy``."""
     use_browser: BrowserMode = BrowserMode.AUTO
-    """``auto`` 先直连, 首次命中 Cloudflare 挑战后该来源改用浏览器; 后端由 ``network.browser.backend`` 决定."""
+    """``auto`` 先直连, 首次命中 Cloudflare 挑战后该来源改用浏览器; 后端按 ``network.browser.backend`` 的顺序尝试."""
     browser_backend: BrowserBackendName | None = Field(default=None, json_schema_extra={"x-hidden": True})
-    """覆盖 ``network.browser.backend``; 仅在改用浏览器后生效, ``off`` 表示该来源禁用浏览器."""
+    """覆盖 ``network.browser.backend`` (只用这一个, 不再按顺序切换); 仅在改用浏览器后生效, ``off`` 表示该来源禁用浏览器."""
     cookie: dict[str, str] = {}
 
     @field_validator("proxy")
@@ -603,8 +603,18 @@ def _require_browser_engine(
     return backend
 
 
+def _backend_chain_schema(schema: dict[str, Any]) -> None:
+    """有顺序的后端列表: 可选项不含 ``off`` (空列表即不使用浏览器)."""
+    schema["items"] = {
+        "type": "string",
+        "enum": [str(b) for b in BrowserBackendName if b is not BrowserBackendName.OFF],
+    }
+    schema["x-ordered"] = True
+
+
 class BrowserConfig(BaseModel):
-    backend: BrowserBackendName = BrowserBackendName.OFF
+    backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
+    """按顺序尝试的渲染后端: 前一个失败 (超时、挑战未过、引擎出错) 换下一个; 空表示不使用浏览器."""
     bsk_path: str | None = Field(
         default=None,
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
@@ -615,9 +625,24 @@ class BrowserConfig(BaseModel):
     solver_url: str = Field(default="http://127.0.0.1:8191", pattern=r"^https?://.+")
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
 
+    @field_validator("backend", mode="before")
+    @classmethod
+    def _migrate_single_backend(cls, v: object) -> object:
+        """旧单选值: ``off`` → 空列表, 其余 → 只含它的列表."""
+        if isinstance(v, str):
+            return [] if v == BrowserBackendName.OFF else [v]
+        return v
+
+    @field_validator("backend")
+    @classmethod
+    def _normalize_backends(cls, v: list[BrowserBackendName]) -> list[BrowserBackendName]:
+        """去重并丢弃 ``off``, 保持顺序."""
+        return [b for b in dict.fromkeys(v) if b is not BrowserBackendName.OFF]
+
     @model_validator(mode="after")
     def _engine_available(self) -> BrowserConfig:
-        _require_browser_engine(self.backend, bsk_path=self.bsk_path)
+        for backend in self.backend:
+            _require_browser_engine(backend, bsk_path=self.bsk_path)
         return self
 
 
