@@ -694,6 +694,24 @@ class LoggingConfig(BaseModel):
     """打开时每个任务始终落盘 HTTP 响应 body; 关闭时仅任务失败才落盘."""
 
 
+def _test_mode_default() -> bool:
+    """开发版 (环境变量 ``AMANE_DEV=1``) 默认开启, 其余默认关闭.
+
+    每次构造时读取: 持久化只写与默认值不同的字段, 因此开发版里用户关掉后重启仍是关,
+    正式版里打开后重启仍是开.
+    """
+    return os.environ.get("AMANE_DEV") == "1"
+
+
+class TestModeConfig(BaseModel):
+    __test__ = False
+
+    enabled: bool = Field(
+        default_factory=_test_mode_default,
+        description="对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键全部撤回或确认后清空记录. 数据库不退回",
+    )
+
+
 class SrConfig(BaseModel):
     enabled: bool = False
 
@@ -1000,6 +1018,7 @@ class HotSettings(BaseModel):
     watcher: WatcherConfig = WatcherConfig()
     worker: WorkerConfig = WorkerConfig()
     logging: LoggingConfig = LoggingConfig()
+    test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
 
