@@ -43,6 +43,7 @@
     "failedTitle": "{{num}} files failed to restore",
     "kinds": {
       "organize": "Organize",
+      "file_marks": "Update file marks",
       "restore": "Restore",
       "unknown": "Other"
     }
@@ -72,7 +73,10 @@
       "ambiguous": "{{num}} with ambiguous backups",
       "failed": "{{num}} failed",
       "missing": "{{num}} missing"
-    }
+    },
+    "updateFileMarks": "Update file marks",
+    "updateFileMarksTitle": "Update file marks",
+    "updateFileMarksDesc": "This re-detects subtitles, mosaic marks, resolution and frame rate of the {{num}} selected videos, and updates only the file-related tags in the NFO (Chinese subtitles, resolution, frame rate, 3D format) and the badge watermarks on poster / thumb. File names are not changed, nothing is scraped online, and replaced images go to the trash and can be restored. Continue?"
   },
   "scrapeOverride": {
     "title": "Scrape with number",
@@ -312,6 +316,30 @@
       "FTAB": "Full TAB",
       "HTAB": "Half TAB",
       "MVC": "MVC"
+    }
+  },
+  "fileMarks": {
+    "nfoLine": "NFO: {{text}}",
+    "imageLine": "Images: {{text}}",
+    "missing": "{{num}} videos not found",
+    "nothing": "Nothing to process",
+    "moreFailures": "and {{num}} more",
+    "nfo": {
+      "changed": "{{num}} updated",
+      "unchanged": "{{num}} unchanged",
+      "no_nfo": "{{num}} without NFO",
+      "ambiguous": "{{num}} with ambiguous NFO",
+      "failed": "{{num}} failed"
+    },
+    "image": {
+      "updated": "{{num}} updated",
+      "unchanged": "{{num}} unchanged",
+      "skipped_no_source": "{{num}} no source image",
+      "skipped_no_target": "{{num}} image not in library",
+      "skipped_watermark_off": "{{num}} watermark off",
+      "skipped_link": "{{num}} skipped (link library)",
+      "skipped_unbound": "{{num}} unbound",
+      "failed": "{{num}} failed"
     }
   }
 }
