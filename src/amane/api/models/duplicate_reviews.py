@@ -62,6 +62,8 @@ class DuplicateAction(StrEnum):
     """被拦下的文件移入回收目录."""
     KEEP_BOTH = "keep_both"
     """两个都留, 被拦下的文件继续整理."""
+    DIFFERENT_FILMS = "different_films"
+    """两部都是真的, 分别录入: 被拦下的文件绑到同号的另一个条目 (没有就新建), 两个文件都重新刮削."""
 
 
 class DuplicateResolveRequest(BaseModel):
@@ -71,7 +73,10 @@ class DuplicateResolveRequest(BaseModel):
 class DuplicateResolveResponse(BaseModel):
     review: DuplicateReviewItem
     organize_task_ids: list[int]
-    """放行后为被拦下的文件入队的整理任务; ``keep_old`` 时为空."""
+    """放行后为被拦下的文件入队的整理任务; ``keep_old`` 与 ``different_films`` 时为空
+    (后者的整理由刮削成功后的自动整理接上)."""
+    scrape_task_ids: list[int] = []
+    """``different_films`` 为两个文件入队的刮削任务; 其余动作为空."""
 
 
 class DuplicateMismatchResponse(BaseModel):
