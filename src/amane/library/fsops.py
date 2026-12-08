@@ -23,8 +23,12 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+import structlog
+
 from .journal import JournalOp, fingerprint_of, get_journal
 from .rules import UNDO_DIRNAME
+
+logger = structlog.get_logger()
 
 type Mover = Callable[[Path, Path], None]
 
@@ -196,14 +200,16 @@ def create(path: Path, make: Callable[[], object], *, library_root: Path | None 
     """新建 ``path`` (复制 / 硬链 / 符号链接 / 写文件由 ``make`` 完成).
 
     开启记账时, 目标已存在则先按 ``remove`` 保全, 再新建; 完成后记指纹.
-    ``make`` 失败时清理自己留下的半成品 (目标被他人抢先创建的 ``FileExistsError`` 除外).
+    ``make`` 失败时清理自己留下的半成品 (目标被他人抢先创建的 ``FileExistsError`` 除外), 并把本次保全的原件放回原位,
+    失败语义与关闭时一致 (原件原样; 放回时的那条 PRESERVE 撤回时自然是 NOOP).
     """
     journal = get_journal()
     if not journal.active:
         make()
         return
+    stored: Path | None = None
     if os.path.lexists(path):
-        remove(path, library_root=library_root)
+        stored = _remove(path, library_root=library_root, missing_ok=False, tree=False)
     seq = journal.begin(JournalOp.CREATE, path=path, library_root=library_root)
     try:
         make()
@@ -213,8 +219,35 @@ def create(path: Path, make: Callable[[], object], *, library_root: Path | None 
     except Exception:
         _discard_partial(path)
         journal.done(seq, ok=False)
+        if stored is not None:
+            _put_back(stored, path)
         raise
     journal.done(seq, fingerprint=fingerprint_of(path))
+
+
+def prune_undo_dirs(start: Path, undo_root: Path | None) -> None:
+    """从存放位置的目录向上删除已空的目录, 到存放处根目录 (含) 为止."""
+    if undo_root is None:
+        return
+    current = start
+    while current.name and current != undo_root.parent:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        if current.name == UNDO_DIRNAME:
+            return
+        current = current.parent
+
+
+def _put_back(stored: Path, path: Path) -> None:
+    """``create`` 失败后把保全的原件放回; 放不回 (原位又被占了等) 也不掩盖原始错误, 原件仍在存放处."""
+    try:
+        if not os.path.lexists(path):
+            raw_move(stored, path)
+            prune_undo_dirs(stored.parent, next((p for p in stored.parents if p.name == UNDO_DIRNAME), None))
+    except OSError:
+        logger.warning("original left in undo store", stored=str(stored), path=str(path), exc_info=True)
 
 
 def _discard_partial(path: Path) -> None:
@@ -236,17 +269,18 @@ def remove_tree(path: Path, *, library_root: Path | None = None) -> None:
     _remove(path, library_root=library_root, missing_ok=False, tree=True)
 
 
-def _remove(path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool) -> None:
+def _remove(path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool) -> Path | None:
+    """返回开启记账时原件被挪到的存放位置 (其余情形 None)."""
     journal = get_journal()
     if not journal.active:
         if tree:
             shutil.rmtree(path)
         else:
             path.unlink(missing_ok=missing_ok)
-        return
+        return None
     if not os.path.lexists(path):
         if missing_ok:
-            return
+            return None
         raise FileNotFoundError(path)
     path = actual_path(path)
     is_dir = path.is_dir() and not path.is_symlink()
@@ -273,6 +307,7 @@ def _remove(path: Path, *, library_root: Path | None, missing_ok: bool, tree: bo
             journal.done(seq, ok=False)
         raise
     journal.done(seq)
+    return stored
 
 
 def preserve_existing(path: Path, *, library_root: Path | None = None) -> bool:
