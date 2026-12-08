@@ -50,8 +50,8 @@ import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_SHELL_HEADER_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
-import { useTestModeStatus } from "@/hooks/use-test-mode";
 import { VersionMenu } from "@/components/layout/version-menu";
+import { useConfig } from "@/hooks/use-config";
 import { APP_NAME, GITHUB_URL } from "@/lib/app";
 import { navItemClick } from "@/lib/nav-defaults";
 import { shellEnvironment } from "@/lib/shell";
@@ -361,8 +361,9 @@ function HeaderBrand() {
 function TestModeBadge() {
   const { t } = useTranslation("common");
   const navigate = useNavigate();
-  const { data } = useTestModeStatus();
-  if (!data?.enabled) return null;
+  // 只读已有的配置查询: 状态接口要读账本并扫描存放处, 不该由常驻的顶栏轮询.
+  const { data: config } = useConfig();
+  if (!config?.test_mode?.enabled) return null;
   return (
     <Tooltip label={t("testMode.hint")}>
       <Badge
