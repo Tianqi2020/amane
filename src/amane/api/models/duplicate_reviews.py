@@ -1,0 +1,74 @@
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import BaseModel
+
+from ...db.models import DuplicateResolution, DuplicateReviewStatus
+from ...parsing import MosaicNature
+
+
+class DuplicateFileInfo(BaseModel):
+    """重复审核里一份文件的详情, 取自文件行的当前值."""
+
+    media_file_id: int
+    path: str
+    library_id: int
+    library_name: str | None
+    size: int | None
+    definition: str | None
+    video_width: int | None
+    video_height: int | None
+    duration: float | None
+    has_subtitle: bool
+    mosaic_nature: MosaicNature | None
+    cd: int | None
+    created_at: datetime
+
+
+class DuplicateReviewItem(BaseModel):
+    id: int
+    metadata_id: int
+    number: str
+    title: str | None
+    status: DuplicateReviewStatus
+    resolution: DuplicateResolution | None
+    path: str
+    other_path: str
+    """两份文件的路径快照; 文件行已删除时 (处理后移走) 仍可显示."""
+    file: DuplicateFileInfo | None
+    """本次整理被拦下的文件; 文件行已不在库里时为空."""
+    other: DuplicateFileInfo | None
+    """库里已有的文件; 文件行已不在库里时为空."""
+    created_at: datetime
+    updated_at: datetime
+
+
+class DuplicateReviewListResponse(BaseModel):
+    items: list[DuplicateReviewItem]
+    total: int
+
+
+class DuplicateAction(StrEnum):
+    REPLACE = "replace"
+    """库里已有的文件移入回收目录, 被拦下的文件继续整理."""
+    KEEP_OLD = "keep_old"
+    """被拦下的文件移入回收目录."""
+    KEEP_BOTH = "keep_both"
+    """两个都留, 被拦下的文件继续整理."""
+
+
+class DuplicateResolveRequest(BaseModel):
+    action: DuplicateAction
+
+
+class DuplicateResolveResponse(BaseModel):
+    review: DuplicateReviewItem
+    organize_task_ids: list[int]
+    """放行后为被拦下的文件入队的整理任务; ``keep_old`` 时为空."""
+
+
+class DuplicateMismatchResponse(BaseModel):
+    """409 的响应体: 原因与刷新后的待确认项."""
+
+    detail: str
+    review: DuplicateReviewItem
