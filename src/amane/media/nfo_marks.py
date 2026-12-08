@@ -389,12 +389,13 @@ def _failed(path: Path | None, reason: str) -> FileMarksNfoResult:
 
 
 def _locate_nfo(video_path: Path, nfo_path: Path | None) -> Path | NfoLookup:
-    """已绑定条目按整理模板算出的 NFO 路径定位 (不存在即没有); 未绑定时按视频旁的口径找, 且目录里还有别的视频时只认同名文件.
+    """已绑定条目优先用整理模板算出的 NFO 路径; 该文件不存在 (或未绑定) 时按视频旁的口径找, 兼容 MDCx 时代的命名.
 
+    视频旁口径: 同名 ``{视频名}.nfo`` 优先, 否则取目录里唯一的 ``.nfo``; 目录里还有别的视频时只认同名文件.
     平铺目录里 ``A.mp4`` 与 ``B.mp4`` 共用目录, 唯一的 ``A.nfo`` 不能当作 ``B`` 的 NFO.
     """
-    if nfo_path is not None:
-        return nfo_path if nfo_path.is_file() else NfoLookup.NONE
+    if nfo_path is not None and nfo_path.is_file():
+        return nfo_path
     found = find_nfo(video_path)
     if isinstance(found, Path) and found != video_path.with_suffix(NFO_SUFFIX) and _has_other_video(video_path):
         return NfoLookup.AMBIGUOUS
@@ -444,7 +445,7 @@ def patch_nfo_file_marks(
     """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式, 校正视频旁 NFO.
 
     分辨率 / 帧率为 None 表示读不出、``format3d`` 为 None 表示未知, 这几类不碰已有标签; ``format3d`` 为 "NONE" 才删.
-    ``nfo_path`` 是整理模板算出的 NFO 路径 (已绑定条目); 缺省按视频旁的口径找.
+    ``nfo_path`` 是整理模板算出的 NFO 路径 (已绑定条目), 存在则用它, 不存在则退回视频旁的口径找; 缺省直接按视频旁的口径找.
     不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
     写入先落临时文件再改名顶替, 失败不会截断原文件.
     """

@@ -656,7 +656,7 @@ async def test_batch_counts_missing_and_order(client: AsyncClient, make_case: Ca
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_bound_nfo_follows_template_not_neighbours(client: AsyncClient, make_case: Callable[..., Any]) -> None:
-    """已绑定: NFO 取整理模板算出的路径. 平铺目录里别的视频的 NFO 不会被改, 自己的 NFO 不存在就是 no_nfo."""
+    """已绑定: 优先取整理模板算出的路径. 平铺目录里别的视频的 NFO 不会被改, 模板路径的 NFO 不存在时退回视频旁口径, 只剩别人的 NFO 就是 ambiguous."""
     case = await make_case("ABC-123-C.mp4")
     other_video = case.folder / "OTHER-1.mp4"
     other_video.write_bytes(b"v")
@@ -670,7 +670,7 @@ async def test_bound_nfo_follows_template_not_neighbours(client: AsyncClient, ma
 
     case.nfo.unlink()
     (item,) = (await _run(client, case.media_id))["results"]
-    assert item["nfo"] == "no_nfo"
+    assert item["nfo"] == "ambiguous"
     assert other_nfo.read_text(encoding="utf-8") == NFO
 
 
