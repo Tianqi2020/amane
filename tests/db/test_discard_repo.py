@@ -91,3 +91,15 @@ async def test_discarded_entries_cannot_be_merged(repo: Repository) -> None:
         await repo.merge_metadata_entries(gone.id, [kept.id])
 
     assert await repo.get_metadata(gone.id) is not None  # 没有被合并删掉
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_discarded_video_dirs(repo: Repository) -> None:
+    kept = await repo.upsert_metadata(number="ABC-123")
+    plain = await repo.upsert_metadata(number="ABC-124")
+    assert kept.id is not None and plain.id is not None
+    await repo.apply_metadata_discard(kept.id, _record(), [])
+
+    folders = await repo.list_discarded_video_dirs()
+
+    assert [folder.replace("\\", "/") for folder in folders] == ["/lib/A"]

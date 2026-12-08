@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,7 +13,15 @@ import pytest
 from amane.config import DiscardConfig, HotSettings
 from amane.db.discard import DiscardRecord
 from amane.db.models import Library, MediaFileStatus, Metadata
-from amane.handlers import DiscardHandler, DiscardPayload, DiscardRestoreHandler, DiscardRestorePayload
+from amane.handlers import (
+    DiscardHandler,
+    DiscardPayload,
+    DiscardRestoreHandler,
+    DiscardRestorePayload,
+    ScanInvalidHandler,
+    ScanInvalidPayload,
+)
+from amane.library import InventoryStore
 from amane.library.journal import ChangeJournal
 
 if TYPE_CHECKING:
@@ -30,6 +39,7 @@ class _Case:
     metadata: Metadata
     folder: Path
     root: Path
+    library_root: Path
     videos: list[Path]
     subs: list[Path]
 
@@ -89,7 +99,7 @@ async def _make(
             '<?xml version="1.0" encoding="utf-8"?>\n<movie><title>T</title></movie>\n', encoding="utf-8"
         )
     hot = HotSettings(discard=DiscardConfig(rar_path=rar, archive_root=str(root), recovery_percent=0))
-    return _Case(repo, hot, library, metadata, folder, root, videos, subs)
+    return _Case(repo, hot, library, metadata, folder, root, lib_root, videos, subs)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -189,7 +199,8 @@ async def test_discard_refuses_existing_archive(repo: Repository, tmp_path: Path
 
     result = await case.discard().handle(case.payload())
 
-    assert result.success is False and "已存在" in (result.error or "")
+    assert result.success is False
+    assert str(target) in (result.error or "") and "移走或删除" in (result.error or "")
     case.untouched()
     assert target.read_bytes() == b"older archive"
 
@@ -451,3 +462,29 @@ async def test_restore_not_discarded_or_unknown(repo: Repository, tmp_path: Path
 
     assert not_discarded.success is False and "不是弃置" in (not_discarded.error or "")
     assert unknown.success is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discarded_folder_is_not_reported_as_orphan(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """弃置后番号文件夹只剩 NFO: 清理清单不把它当残留, 没有视频的普通文件夹照旧进清单."""
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    plain = case.library_root / "OLD-001"
+    plain.mkdir()
+    (plain / "OLD-001.nfo").write_text("<movie/>")
+    for folder in (case.folder, plain):
+        for item in (*folder.iterdir(), folder):
+            os.utime(item, (1_000_000_000, 1_000_000_000))
+    store = InventoryStore()
+    assert case.library.id is not None
+
+    payload = ScanInvalidPayload(library_id=case.library.id)
+    await payload.resolve(repo)
+    result = await ScanInvalidHandler(repo, case.hot, store).handle(payload)
+
+    assert result.success is True and result.result is not None
+    inventory = store.get(result.result.inventory_id)
+    assert inventory is not None
+    paths = {entry.path.name for entry in inventory.entries}
+    assert "OLD-001" in paths
+    assert "ABC-123" not in paths and "ABC-123.nfo" not in paths

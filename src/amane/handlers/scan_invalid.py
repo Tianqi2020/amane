@@ -67,6 +67,7 @@ class ScanInvalidHandler(TaskHandler[ScanInvalidPayload, ScanInvalidResult]):
                 trailer_pattern=library.trailer_pattern,
                 patterns=payload.patterns or [],
                 media_extensions=media_extensions,
+                protected_dirs=[Path(p) for p in await self._repo.list_discarded_video_dirs()],
             ),
         )
         self._inventory_store.put(inventory)
