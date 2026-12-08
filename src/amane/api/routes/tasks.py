@@ -178,7 +178,13 @@ async def get_task_children(
 @router.post("", status_code=202)
 async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep) -> TaskResponse:
     task_type, payload = await resolve_submission(req, repo)
-    task = await repo.create_task(task_type=task_type, payload=payload)
+    if task_type is TaskType.SCRAPE:
+        # 同一文件已有排队中的刮削任务时覆盖其载荷而不新建.
+        [(task, overwritten)] = await repo.submit_scrape_tasks([payload])
+        if overwritten:
+            logger.info("queued scrape task overwritten", task_id=task.id)
+    else:
+        task = await repo.create_task(task_type=task_type, payload=payload)
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)
@@ -270,6 +276,7 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep) -> Task
     """批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
 
     ``missing`` 只覆盖目标实体不存在 (404); 路径越界 / 参数互斥等仍是整批中断.
+    同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 该任务 id 照常出现在 ``task_ids``, 并计入 ``overwritten``.
     """
     submissions = req.submissions
     media_ids = {s.media_id for s in submissions if isinstance(s, ScrapeSubmission) and s.media_id is not None}
@@ -311,19 +318,29 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep) -> Task
         if entry is not None:
             grouped.setdefault(entry[0], []).append(entry[1])
 
-    created: dict[TaskType, Iterator[Task]] = {
-        task_type: iter(await repo.create_tasks(task_type, payloads)) for task_type, payloads in grouped.items()
-    }
+    # 刮削: 同一文件已有排队中的任务时覆盖其载荷 (task_ids 里放被覆盖的那条), 其余类型照常入队.
+    created: dict[TaskType, Iterator[tuple[Task, bool]]] = {}
+    for task_type, payloads in grouped.items():
+        if task_type is TaskType.SCRAPE:
+            created[task_type] = iter(await repo.submit_scrape_tasks(payloads))
+        else:
+            created[task_type] = iter((task, False) for task in await repo.create_tasks(task_type, payloads))
     task_ids: list[int] = []
+    overwritten = 0
     for entry in entries:
         if entry is None:
             continue
-        task = next(created[entry[0]])
+        task, was_overwritten = next(created[entry[0]])
+        overwritten += was_overwritten
         if task.id is not None:
             task_ids.append(task.id)
 
-    logger.info("tasks batch submitted", submitted=len(task_ids), missing=missing, skipped=skipped)
-    return TaskBatchSubmitResponse(submitted=len(task_ids), missing=missing, skipped=skipped, task_ids=task_ids)
+    logger.info(
+        "tasks batch submitted", submitted=len(task_ids), overwritten=overwritten, missing=missing, skipped=skipped
+    )
+    return TaskBatchSubmitResponse(
+        submitted=len(task_ids), overwritten=overwritten, missing=missing, skipped=skipped, task_ids=task_ids
+    )
 
 
 @router.get("/{task_id}")

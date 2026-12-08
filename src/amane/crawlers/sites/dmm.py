@@ -81,19 +81,25 @@ def _parse_category(url: str) -> Category:
 _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PRIME, Category.MONTHLY})
 
 
+#: 同号配信候选最多抓几个 (含排在最前的那个), 控制每次刮削多出的请求数.
+_MAX_PRIMARY_CANDIDATES = 3
+
+
 def _norm_text(value: str | None) -> str:
     text = unicodedata.normalize("NFKC", value or "").casefold()
     return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
 
 
 def _same_film(digital: MediaMetadata, mono: MediaMetadata) -> bool:
-    """两页是同一部片: 标题相似度 >= 0.5、演员有交集、片商相同, 满足其一."""
+    """两页是同一部片: 标题相似度 >= 0.5, 或演员有交集; 片商相同只作辅助 (同时标题相似度 >= 0.3)."""
     a, b = _norm_text(digital.title), _norm_text(mono.title)
-    if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.5:
+    ratio = difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+    if ratio >= 0.5:
         return True
     if {_norm_text(x.name) for x in digital.actors} & {_norm_text(x.name) for x in mono.actors} - {""}:
         return True
-    return bool(_norm_text(digital.studio)) and _norm_text(digital.studio) == _norm_text(mono.studio)
+    studio = _norm_text(digital.studio)
+    return ratio >= 0.3 and bool(studio) and studio == _norm_text(mono.studio)
 
 
 def _dedupe(urls: Sequence[str]) -> list[str]:
@@ -235,20 +241,61 @@ class DmmCrawler(Crawler):
         primary = urls[0]
         self.logger.info("search hit", number=query.number, url=primary)
 
-        partner = self._mono_partner(primary, urls, self._exact_ids(query.number))
+        exact_ids = self._exact_ids(query.number)
+        partner = self._mono_partner(primary, urls, exact_ids)
         if partner is None:
             result = await self._scrape(primary, options)
         else:
-            primary_result, partner_result = await asyncio.gather(
-                self._scrape(primary, options), self._scrape(partner, options), return_exceptions=True
+            candidates = self._primary_candidates(primary, urls, exact_ids)
+            fetched = await asyncio.gather(
+                *(self._scrape(url, options) for url in [*candidates, partner]), return_exceptions=True
             )
-            result = self._combine(primary, partner, primary_result, partner_result)
+            partner_result = fetched[-1]
+            primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
+            result = self._combine(primary_url, partner, primary_result, partner_result)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
+
+    def _primary_candidates(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> list[str]:
+        """与主来源同分类、cid 去前缀后与检索番号精确相等的候选 (含主来源本身, 保持搜索排序), 最多 3 个;
+        主来源自己就是原样精确命中时只有它.
+
+        同一番号在配信柜台可能有多个互不相干的作品 (``1moon00026`` 与 2011 年的 ``414moon00026``),
+        排在最前的不一定是用户要的那一部.
+        """
+        category = _parse_category(primary)
+        out = [primary]
+        # 排在最前的候选 cid 已与番号原样精确相等时就是它, 带前缀的 (414moon00026 一类) 是别片, 不再抓.
+        if self._url_content_id(primary) in exact_ids:
+            return out
+        for url in urls:
+            if url == primary or _parse_category(url) is not category:
+                continue
+            content_id = self._url_content_id(url)
+            if content_id is not None and self._strip_store_prefix(content_id) in exact_ids:
+                out.append(url)
+            if len(out) == _MAX_PRIMARY_CANDIDATES:
+                break
+        return out
+
+    def _pick_primary(
+        self,
+        candidates: Sequence[str],
+        results: Sequence[MediaMetadata | BaseException | None],
+        partner: MediaMetadata | BaseException | None,
+    ) -> tuple[str, MediaMetadata | BaseException | None]:
+        """多个候选时优先选与通販页核对为同一部片的那个; 都不是 (或通販页不可用) 时按原排序取第一个."""
+        if len(candidates) > 1 and isinstance(partner, MediaMetadata):
+            for url, result in zip(candidates, results, strict=True):
+                if isinstance(result, MediaMetadata) and _same_film(result, partner):
+                    if url != candidates[0]:
+                        self.logger.info("primary candidate chosen by mono partner", url=url, first=candidates[0])
+                    return url, result
+        return candidates[0], results[0]
 
     def _combine(
         self,

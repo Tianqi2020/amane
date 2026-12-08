@@ -1032,6 +1032,7 @@ export const batchTasks = <ThrowOnError extends boolean = false>(options: Option
  * 批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
  *
  * ``missing`` 只覆盖目标实体不存在 (404); 路径越界 / 参数互斥等仍是整批中断.
+ * 同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 该任务 id 照常出现在 ``task_ids``, 并计入 ``overwritten``.
  */
 export const batchSubmitTasks = <ThrowOnError extends boolean = false>(options: Options<BatchSubmitTasksData, ThrowOnError>): RequestResult<BatchSubmitTasksResponses, BatchSubmitTasksErrors, ThrowOnError> => (options.client ?? client).post<BatchSubmitTasksResponses, BatchSubmitTasksErrors, ThrowOnError>({
     url: '/api/tasks/batch/submit',
