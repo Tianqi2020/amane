@@ -583,6 +583,7 @@
           "subtitle": "中文字幕"
         },
         "$": {
+          "label": "类别",
           "element": {
             "label": "写入位置",
             "options": {
@@ -593,9 +594,11 @@
             }
           },
           "template": {
-            "label": "写法",
-            "description": "{value} 代表该类的值; 中文字幕没有值, 原样写入; 留空不写"
+            "label": "写法"
           }
+        },
+        "hints": {
+          "subtitle": "中文字幕没有 {value}, 写法按字面写入; 留空不写"
         }
       },
       "write_set": {
