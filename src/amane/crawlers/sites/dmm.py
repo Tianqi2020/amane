@@ -1,7 +1,9 @@
 """按 URL 分类路由到 digital / mono / rental / Fanza TV / DMM TV 解析器."""
 
+import asyncio
 import json
 import re
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
@@ -70,6 +72,46 @@ def _parse_category(url: str) -> Category:
     if "/rental/" in url:
         return Category.RENTAL
     return Category.OTHER
+
+
+#: 与配信页同号时值得合并通販 (mono) 页的主来源分类; DMM TV 页没有番号, 不参与.
+_MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PRIME, Category.MONTHLY})
+
+
+def _dedupe(urls: Sequence[str]) -> list[str]:
+    return list(dict.fromkeys(urls))
+
+
+def merge_digital_mono(digital: MediaMetadata, mono: MediaMetadata) -> MediaMetadata:
+    """同号配信页与通販页合并为一条.
+
+    实体发售日取通販页, 配信日取配信页, ``release`` 实体优先; 封面与海报通販的排前 (实体版的竖版 / 横版更贴近
+    实物), 配信的接后兜底; 其余字段以配信为主, 配信缺的用通販补 (通販页没有预告片).
+    """
+    release_digital = digital.release_digital or digital.release
+    release_physical = mono.release_physical or mono.release
+    return digital.model_copy(
+        update={
+            "release": release_physical or release_digital,
+            "release_physical": release_physical,
+            "release_digital": release_digital,
+            "thumb_urls": _dedupe([*mono.thumb_urls, *digital.thumb_urls]),
+            "poster_urls": _dedupe([*mono.poster_urls, *digital.poster_urls]),
+            "title": digital.title or mono.title,
+            "actors": digital.actors or mono.actors,
+            "studio": digital.studio or mono.studio,
+            "publisher": digital.publisher or mono.publisher,
+            "runtime": digital.runtime or mono.runtime,
+            "tags": digital.tags or mono.tags,
+            "series": digital.series or mono.series,
+            "plot": digital.plot or mono.plot,
+            "directors": digital.directors or mono.directors,
+            "extrafanart": digital.extrafanart or mono.extrafanart,
+            "trailer_urls": digital.trailer_urls or mono.trailer_urls,
+            "score": digital.score if digital.score is not None else mono.score,
+            "score_max": digital.score_max if digital.score is not None else mono.score_max,
+        }
+    )
 
 
 def _dmm_release_date(value: str) -> str | None:
@@ -144,13 +186,75 @@ class DmmCrawler(Crawler):
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        urls = await self._search_urls(query)
+        return urls[0] if urls else None
+
+    @staticmethod
+    def _exact_ids(number: str) -> frozenset[str]:
+        """检索番号规范化后的 cid 两种形态 (五位零填充与去填充); 与 ``_search_urls`` 同一口径."""
+        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
+        if not match:
+            return frozenset()
+        prefix, digits = match.group(1), match.group(2)
+        if len(digits) >= 5 and digits.startswith("00"):
+            digits = digits[2:]
+        return frozenset({f"{prefix}{digits:0>5}", f"{prefix}{digits}"})
+
+    async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        """配信页优先作主来源; 同号通販页存在时一并抓取合并, 实体发售日与实体封面优先.
+
+        通販页只补充, 抓取失败不影响配信页结果. 邻号不合并: 通販页的 cid 去掉厂商前缀后必须与检索番号精确相等.
+        """
+        t0 = time.monotonic()
+        urls = await self._search_urls(query)
+        if not urls:
+            self.logger.warning("search miss", number=query.number)
+            return None
+        primary = urls[0]
+        self.logger.info("search hit", number=query.number, url=primary)
+
+        partner = self._mono_partner(primary, urls, self._exact_ids(query.number))
+        if partner is None:
+            result = await self._scrape(primary, options)
+        else:
+            primary_result, partner_result = await asyncio.gather(
+                self._scrape(primary, options), self._scrape(partner, options), return_exceptions=True
+            )
+            if isinstance(primary_result, BaseException):
+                raise primary_result
+            result = primary_result
+            if isinstance(partner_result, BaseException):
+                self.logger.warning("mono page failed, digital only", url=partner, error=str(partner_result))
+            elif partner_result is not None and result is not None:
+                result = merge_digital_mono(result, partner_result)
+        elapsed = round(time.monotonic() - t0, 2)
+        if result is None:
+            self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
+        else:
+            self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
+        return result
+
+    def _mono_partner(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> str | None:
+        """主来源之外与检索番号精确同号的通販页; 主来源本身是通販页或不适合合并时没有."""
+        if _parse_category(primary) not in _MERGEABLE_PRIMARY:
+            return None
+        for url in urls:
+            if _parse_category(url) is not Category.MONO:
+                continue
+            content_id = self._url_content_id(url)
+            if content_id is not None and self._strip_store_prefix(content_id) in exact_ids:
+                return url
+        return None
+
+    async def _search_urls(self, query: SearchQuery) -> list[str]:
+        """按选择键从高到低排序的全部同号候选详情地址."""
         number = query.number
         number_lower = number.lower()
 
         # 拆出前缀与数字.
         match = re.search(r"([a-z]+)-?(\d+)", number_lower)
         if not match:
-            return None
+            return []
         prefix = match.group(1)
         digits = match.group(2)
 
@@ -186,12 +290,11 @@ class DmmCrawler(Crawler):
         if not all_urls:
             if not any_ok and last_error is not None:
                 raise last_error
-            return None
+            return []
 
         # 选择键依次为分类优先级、与规范化检索番号完全相等、URL 字典序, 末位键消除 set 迭代顺序的影响.
         exact_ids = frozenset({number_00, number_no_00})
-        sorted_urls = sorted(all_urls, key=lambda u: self._selection_key(u, exact_ids), reverse=True)
-        return sorted_urls[0] if sorted_urls else None
+        return sorted(all_urls, key=lambda u: self._selection_key(u, exact_ids), reverse=True)
 
     def _parse_search_results(self, html: Selector, prefix: str, digits: str) -> list[str]:
         # 详情 URL 嵌在 script 里, 同时试转义与非转义两种 JSON 写法.
@@ -284,6 +387,7 @@ class DmmCrawler(Crawler):
         poster_urls = [package_image.mediumUrl] if package_image and package_image.mediumUrl else []
 
         number = self._cid_to_number(cid, retail=False)
+        release = _dmm_release_date(data.deliveryStartDate)
 
         return MediaMetadata(
             number=number,
@@ -291,7 +395,8 @@ class DmmCrawler(Crawler):
             actors=film_actors(a.name for a in data.actresses if a.name),
             studio=data.maker.name if data.maker else None,
             publisher=data.label.name if data.label else None,
-            release=_dmm_release_date(data.deliveryStartDate),
+            release=release,
+            release_digital=release,
             runtime=runtime,
             tags=[g.name for g in data.genres if g.name],
             series=data.series.name if data.series else None,
@@ -340,17 +445,27 @@ class DmmCrawler(Crawler):
                 except KeyError, TypeError, ValueError:
                     pass
 
-        release_raw = extract_text(
+        # 通販柜台的「発売日」是实体版发售日; 月額 / プレミアム 页的「配信開始日」是配信日.
+        digital_raw = extract_text(
             html,
             f"{_multi}//dt[contains(text(),'配信開始日')]/{_dd_span}",
             f"{_single}//dt[contains(text(),'配信開始日')]/{_dd_span}",
+            "//td[contains(text(),'配信開始日')]/following-sibling::td/text()",
+        )
+        sale_raw = extract_text(
+            html,
             f"{_multi}//dt[contains(text(),'発売日')]/{_dd_span}",
             f"{_single}//dt[contains(text(),'発売日')]/{_dd_span}",
             "//td[contains(text(),'発売日')]/following-sibling::td/text()",
             "//th[contains(text(),'発売日')]/following-sibling::td/text()",
-            "//td[contains(text(),'配信開始日')]/following-sibling::td/text()",
         )
-        release = self._parse_release(release_raw)
+        digital = self._parse_release(digital_raw)
+        sale = self._parse_release(sale_raw)
+        if _parse_category(url) is Category.MONO:
+            release_physical, release_digital = sale, digital
+        else:
+            release_physical, release_digital = None, digital or sale
+        release = release_physical or release_digital
 
         runtime = self._parse_runtime(
             extract_text(
@@ -447,6 +562,8 @@ class DmmCrawler(Crawler):
             studio=studio or None,
             publisher=publisher or None,
             release=release,
+            release_physical=release_physical,
+            release_digital=release_digital,
             runtime=runtime,
             tags=tags,
             series=series or None,
@@ -539,6 +656,7 @@ class DmmCrawler(Crawler):
         if data is None or not data.title:
             return None
 
+        release = _dmm_release_date(data.startDeliveryAt)
         sample_movie = data.sampleMovie
         trailer_url = self._derive_fanza_trailer(sample_movie.url) if sample_movie else None
 
@@ -553,7 +671,8 @@ class DmmCrawler(Crawler):
             actors=film_actors(a.name for a in data.actresses if a.name),
             studio=data.maker.name if data.maker else None,
             publisher=data.label.name if data.label else None,
-            release=_dmm_release_date(data.startDeliveryAt),
+            release=release,
+            release_digital=release,
             runtime=runtime,
             tags=[g.name for g in data.genres if g.name],
             series=data.series.name if data.series else None,
@@ -587,6 +706,7 @@ class DmmCrawler(Crawler):
         if data is None or not data.titleName:
             return None
 
+        release = _dmm_release_date(data.startPublicAt)
         directors = [s.staffName for s in data.staffs if s.roleName == "監督"]
         studio_candidates = [
             s.staffName for s in data.staffs if s.roleName in ("制作プロダクション", "制作", "制作著作")
@@ -599,7 +719,8 @@ class DmmCrawler(Crawler):
             actors=film_actors((c.actorName for c in data.casts if c.actorName), gender=ActorGender.UNKNOWN),
             studio=studio,
             publisher=studio,
-            release=_dmm_release_date(data.startPublicAt),
+            release=release,
+            release_digital=release,
             runtime=None,
             tags=[g.name for g in data.genres if g.name],
             plot=data.description or None,

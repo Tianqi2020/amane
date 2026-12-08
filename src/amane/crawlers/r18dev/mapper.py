@@ -12,7 +12,7 @@ from ..models import FilmActor, MediaMetadata
 from ..sites.dmm_cdn import PICS_CDN, image_candidates
 
 if TYPE_CHECKING:
-    from .models import R18VideoDetail
+    from .models import R18Video, R18VideoDetail
 
 
 _GALLERY_NUM_RE = re.compile(r"-(\d+)$")
@@ -41,6 +41,21 @@ def _generate_gallery(first: str | None, last: str | None) -> list[str]:
     return [f"{PICS_CDN}/{base}-{n}.jpg" for n in range(first_num, last_num + 1)]
 
 
+def _covers(v: R18Video) -> tuple[list[str], list[str]]:
+    """(封面候选, 海报候选): jacket_full 作封面, jacket_thumb 作海报; dump 不存域名与扩展名, 这里补全."""
+    poster_urls = image_candidates(f"{PICS_CDN}/{v.jacket_thumb_url}.jpg") if v.jacket_thumb_url else []
+    jacket_path = v.jacket_full_url or v.jacket_thumb_url
+    thumb_urls = image_candidates(f"{PICS_CDN}/{jacket_path}.jpg") if jacket_path else []
+    return thumb_urls, poster_urls
+
+
+def _gallery(v: R18Video) -> list[str]:
+    """剧照: gallery_full 优先, 再回退 gallery_thumb."""
+    return _generate_gallery(v.gallery_full_first, v.gallery_full_last) or _generate_gallery(
+        v.gallery_thumb_first, v.gallery_thumb_last
+    )
+
+
 def to_metadata(detail: R18VideoDetail, number: str, language: Language | None = None) -> MediaMetadata:
     # number 用调用方传入的规范化番号, 不用 content_id.
     v = detail.video
@@ -67,17 +82,20 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
     publisher = detail.label.best(language) if detail.label else None
     series = detail.series.best(language) if detail.series else None
 
-    # jacket_full 作 thumb, jacket_thumb 作 poster; dump 不存域名与扩展名, 这里补全.
-    poster_urls = image_candidates(f"{PICS_CDN}/{v.jacket_thumb_url}.jpg") if v.jacket_thumb_url else []
-    jacket_path = v.jacket_full_url or v.jacket_thumb_url
-    thumb_urls = image_candidates(f"{PICS_CDN}/{jacket_path}.jpg") if jacket_path else []
+    # 同号的配信行与通販行都取: 主行 (配信优先) 给文字与关联表, 通販行给实体发售日, 封面通販的排前.
+    mono = v if v.service_code == "mono" else detail.mono_video
+    digital = v if v.service_code == "digital" else None
+    release_physical = mono.release_date.isoformat() if mono and mono.release_date else None
+    release_digital = digital.release_date.isoformat() if digital and digital.release_date else None
+    # 两种都不是 (レンタル / 旧快照缺 service_code) 时没有日期种类, 只给 release.
+    release = release_physical or release_digital or (v.release_date.isoformat() if v.release_date else None)
 
-    # 剧照: gallery_full 优先, 再回退 gallery_thumb.
-    extrafanart = _generate_gallery(v.gallery_full_first, v.gallery_full_last)
-    if not extrafanart:
-        extrafanart = _generate_gallery(v.gallery_thumb_first, v.gallery_thumb_last)
-
-    release = v.release_date.isoformat() if v.release_date else None
+    thumb_urls, poster_urls = _covers(v)
+    if mono is not None and mono is not v:
+        mono_thumbs, mono_posters = _covers(mono)
+        thumb_urls = list(dict.fromkeys([*mono_thumbs, *thumb_urls]))
+        poster_urls = list(dict.fromkeys([*mono_posters, *poster_urls]))
+    extrafanart = _gallery(v) or (_gallery(mono) if mono is not None else [])
     score = None
 
     return MediaMetadata(
@@ -87,7 +105,9 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         studio=studio,
         publisher=publisher,
         release=release,
-        runtime=v.runtime_mins,
+        release_physical=release_physical,
+        release_digital=release_digital,
+        runtime=v.runtime_mins or (mono.runtime_mins if mono is not None else None),
         tags=tags,
         series=series,
         plot=plot or None,
