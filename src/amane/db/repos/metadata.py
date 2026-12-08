@@ -16,6 +16,7 @@ from ...enums import ActorGender, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
+from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
 from ..models import (
     Comment,
@@ -200,6 +201,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         library_ids: Sequence[int] | None = None,
         has_files: bool | None = None,
         has_subtitle: bool | None = None,
+        discarded: bool | None = None,
         vr: bool | None = None,
         mosaic: Mosaic | None = None,
         uncensored: bool | None = None,
@@ -272,6 +274,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
             conditions.append(_metadata_linked_file_exists(has_subtitle_predicate()))
         elif has_subtitle is False:
             conditions.append(~_metadata_linked_file_exists(has_subtitle_predicate()))
+        if discarded is True:
+            conditions.append(col(Metadata.discarded_at).is_not(None))
+        elif discarded is False:
+            conditions.append(col(Metadata.discarded_at).is_(None))
         if mosaic is not None:
             conditions.append(_metadata_linked_file_exists(col(MediaFile.mosaic) == mosaic))
         if uncensored is not None:
@@ -302,6 +308,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         library_ids: Sequence[int] | None = None,
         has_files: bool | None = None,
         has_subtitle: bool | None = None,
+        discarded: bool | None = None,
         vr: bool | None = None,
         mosaic: Mosaic | None = None,
         uncensored: bool | None = None,
@@ -330,6 +337,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 library_ids=library_ids,
                 has_files=has_files,
                 has_subtitle=has_subtitle,
+                discarded=discarded,
                 vr=vr,
                 mosaic=mosaic,
                 uncensored=uncensored,
@@ -373,6 +381,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         library_ids: Sequence[int] | None = None,
         has_files: bool | None = None,
         has_subtitle: bool | None = None,
+        discarded: bool | None = None,
         vr: bool | None = None,
         mosaic: Mosaic | None = None,
         uncensored: bool | None = None,
@@ -398,6 +407,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 library_ids=library_ids,
                 has_files=has_files,
                 has_subtitle=has_subtitle,
+                discarded=discarded,
                 vr=vr,
                 mosaic=mosaic,
                 uncensored=uncensored,
@@ -673,6 +683,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 if source is None:
                     raise ValueError(f"影片 {source_id} 不存在")
                 sources.append(source)
+            # 弃置状态跟着条目的压缩包位置走, 合并会把它丢掉; 先撤销弃置再合并.
+            if target.discarded_at is not None or any(source.discarded_at is not None for source in sources):
+                raise ValueError("已弃置的影片不能合并, 请先撤销弃置")
 
             target.raw = _merge_raw_snapshots(target.raw or {}, [source.raw or {} for source in sources])
             target.updated_at = _utcnow()
@@ -719,6 +732,50 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.refresh(target)
         await self._drop_embeddings(source_id_list)
         return target
+
+    async def apply_metadata_discard(
+        self, metadata_id: int, record: DiscardRecord, media_file_ids: Sequence[int]
+    ) -> Metadata | None:
+        """弃置落库: 同一事务里写弃置状态并删除已被移走的视频的文件行.
+
+        条目不存在或已处于弃置状态返回 None, 什么也不写; 这两种情形调用方先于动文件检查过,
+        走到这里只可能是并发改动, 此时文件已移走, 由调用方放回.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None or metadata.discarded_at is not None:
+                return None
+            now = _utcnow()
+            metadata.discarded_at = now
+            metadata.discard = record.model_dump(mode="json")
+            metadata.updated_at = now
+            session.add(metadata)
+            for chunk in chunks(list(media_file_ids)):
+                await session.exec(
+                    sqla_delete(MediaFile).where(
+                        col(MediaFile.id).in_(chunk), col(MediaFile.metadata_id) == metadata_id
+                    )
+                )
+            await session.commit()
+            await session.refresh(metadata)
+            return metadata
+
+    async def clear_metadata_discard(self, metadata_id: int) -> Metadata | None:
+        """清除弃置状态. 条目不存在返回 None; 本来就不是弃置状态时原样返回."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None:
+                return None
+            if metadata.discarded_at is not None:
+                metadata.discarded_at = None
+                metadata.discard = None
+                metadata.updated_at = _utcnow()
+                session.add(metadata)
+                await session.commit()
+                await session.refresh(metadata)
+            return metadata
 
     async def set_metadata_locks(self, metadata_id: int, fields: Collection[MetadataField]) -> Metadata | None:
         """整体替换锁定字段集合, 不修改 ``updated_at``. 不存在返回 None."""
