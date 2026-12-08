@@ -727,7 +727,13 @@ class WatcherConfig(BaseModel):
 class LoggingConfig(BaseModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(default="INFO")
     debug_capture: bool = False
-    """打开时每个任务始终落盘 HTTP 响应 body; 关闭时仅任务失败才落盘."""
+    """打开时每个任务始终落盘 HTTP 请求/响应日志与文本类正文; 关闭时仅任务失败才落盘.
+
+    图片 / 视频以外的二进制 (音频、压缩包、未知 octet-stream) 一律只记元信息."""
+    debug_capture_images: bool = False
+    """同时保存图片正文 (image/*); 对失败任务的抓包同样生效."""
+    debug_capture_videos: bool = False
+    """同时保存视频正文 (video/*、mp4 / m3u8 分片等); 对失败任务的抓包同样生效."""
 
 
 def _test_mode_default() -> bool:
