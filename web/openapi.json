@@ -9464,6 +9464,17 @@
         "title": "ConnectivityStatus",
         "description": "一次探测的结论. ``SKIPPED`` 是该来源本次不探测, 不是失败."
       },
+      "ContentDifference": {
+        "type": "string",
+        "enum": [
+          "actors",
+          "year",
+          "duration",
+          "studio"
+        ],
+        "title": "ContentDifference",
+        "description": "两个文件内容上不符的项."
+      },
       "ContentType": {
         "type": "string",
         "enum": [
@@ -9826,6 +9837,16 @@
             ],
             "title": "Cd"
           },
+          "nfo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NfoSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -9847,6 +9868,7 @@
           "version",
           "version_source",
           "cd",
+          "nfo",
           "created_at"
         ],
         "title": "DuplicateFileInfo",
@@ -9978,6 +10000,17 @@
               }
             ]
           },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/ContentDifference"
+            },
+            "type": "array",
+            "title": "Differences"
+          },
+          "looks_different": {
+            "type": "boolean",
+            "title": "Looks Different"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -10001,6 +10034,8 @@
           "other_path",
           "file",
           "other",
+          "differences",
+          "looks_different",
           "created_at",
           "updated_at"
         ],
@@ -16435,6 +16470,76 @@
           "manual"
         ],
         "title": "NfoReviewStatus"
+      },
+      "NfoSummary": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "actors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Actors",
+            "default": []
+          },
+          "studio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Studio"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime"
+          }
+        },
+        "type": "object",
+        "title": "NfoSummary",
+        "description": "一个文件旁 NFO 的摘要, 缺项为空."
       },
       "NfoTagCategory": {
         "type": "string",

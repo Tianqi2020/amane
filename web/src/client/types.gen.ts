@@ -1081,6 +1081,13 @@ export type ConnectivityReportResponse = {
 export type ConnectivityStatus = 'ok' | 'failed' | 'skipped';
 
 /**
+ * ContentDifference
+ *
+ * 两个文件内容上不符的项.
+ */
+export type ContentDifference = 'actors' | 'year' | 'duration' | 'studio';
+
+/**
  * ContentType
  */
 export type ContentType = 'censored' | 'uncensored' | 'chinese' | 'western' | 'fc2' | 'amateur' | 'hentai';
@@ -1329,6 +1336,7 @@ export type DuplicateFileInfo = {
      * Cd
      */
     cd: number | null;
+    nfo: NfoSummary | null;
     /**
      * Created At
      */
@@ -1403,6 +1411,14 @@ export type DuplicateReviewItem = {
     other_path: string;
     file: DuplicateFileInfo | null;
     other: DuplicateFileInfo | null;
+    /**
+     * Differences
+     */
+    differences: Array<ContentDifference>;
+    /**
+     * Looks Different
+     */
+    looks_different: boolean;
     /**
      * Created At
      */
@@ -4494,6 +4510,38 @@ export type NfoReviewResolveResponse = {
  * NfoReviewStatus
  */
 export type NfoReviewStatus = 'pending' | 'llm' | 'manual';
+
+/**
+ * NfoSummary
+ *
+ * 一个文件旁 NFO 的摘要, 缺项为空.
+ */
+export type NfoSummary = {
+    /**
+     * Title
+     */
+    title?: string | null;
+    /**
+     * Year
+     */
+    year?: number | null;
+    /**
+     * Actors
+     */
+    actors?: Array<string>;
+    /**
+     * Studio
+     */
+    studio?: string | null;
+    /**
+     * Publisher
+     */
+    publisher?: string | null;
+    /**
+     * Runtime
+     */
+    runtime?: number | null;
+};
 
 /**
  * NfoTagCategory

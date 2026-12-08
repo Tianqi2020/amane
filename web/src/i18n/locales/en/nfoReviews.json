@@ -109,7 +109,11 @@
     "actions": {
       "replace": "Replace with new",
       "keepOld": "Keep old",
-      "keepBoth": "Keep both"
+      "keepBoth": "Keep both",
+      "groupCopies": "Copies of the same film",
+      "groupMistake": "One of them was added by mistake",
+      "onlyExisting": "Keep only the existing one",
+      "onlyNew": "Keep only the new one"
     },
     "file": {
       "new": "File being organized",
@@ -126,7 +130,11 @@
       "duration": "Duration",
       "subtitle": "Subtitle",
       "version": "Version",
-      "cd": "Part"
+      "cd": "Part",
+      "nfoTitle": "NFO title",
+      "year": "Year",
+      "actors": "Actors",
+      "studio": "Studio"
     },
     "version": {
       "normal": "Normal",
@@ -139,7 +147,8 @@
       "filename": "File name",
       "content_type": "Item type",
       "none": "untagged"
-    }
+    },
+    "looksDifferent": "The two files look clearly different; they may be two different films with the same number"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",

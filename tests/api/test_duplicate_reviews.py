@@ -326,3 +326,33 @@ async def test_resolve_rejects_invalid(
     review = await repo.get_duplicate_review(seed.review_id)
     assert review is not None and review.status is DuplicateReviewStatus.PENDING
     await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_compares_content(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    """NFO 摘要随文件给出; 不符的项与「内容明显不同」按两边比对."""
+    seed = await _seed(repo, tmp_path)
+    item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
+    assert (item["file"]["nfo"], item["other"]["nfo"]) == (None, None)
+    assert (item["differences"], item["looks_different"]) == ([], False)
+
+    seed.new.with_suffix(".nfo").write_text(
+        "<movie><title>新</title><premiered>2021-01-02</premiered><studio>S1</studio>"
+        "<actor><name>甲</name></actor></movie>",
+        encoding="utf-8",
+    )
+    seed.old.with_suffix(".nfo").write_text(
+        "<movie><premiered>2019-05-06</premiered><studio>S2</studio><actor><name>甲</name></actor></movie>",
+        encoding="utf-8",
+    )
+    item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
+    assert item["file"]["nfo"] == {
+        "title": "新",
+        "year": 2021,
+        "actors": ["甲"],
+        "studio": "S1",
+        "publisher": None,
+        "runtime": None,
+    }
+    assert item["other"]["nfo"]["year"] == 2019
+    assert (item["differences"], item["looks_different"]) == (["year", "studio"], True)
