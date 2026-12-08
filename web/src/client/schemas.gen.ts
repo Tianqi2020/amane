@@ -3795,7 +3795,32 @@ export const HotSettingsSchema = {
         nfo: {
             $ref: '#/components/schemas/NfoConfig',
             default: {
-                tag_elements: 'both',
+                tags: {
+                    definition: {
+                        element: 'tag',
+                        template: '分辨率:{value}'
+                    },
+                    frame_rate: {
+                        element: 'tag',
+                        template: '帧率:{value}'
+                    },
+                    genres: {
+                        element: 'both',
+                        template: '{value}'
+                    },
+                    publisher: {
+                        element: 'tag',
+                        template: '发行商:{value}'
+                    },
+                    studio: {
+                        element: 'tag',
+                        template: '片商:{value}'
+                    },
+                    subtitle: {
+                        element: 'tag',
+                        template: '中文字幕'
+                    }
+                },
                 write_set: true,
                 lockdata: false,
                 mpaa: 'JP-18+',
@@ -5510,6 +5535,66 @@ export const MediaBatchRestoreNfoResponseSchema = {
     title: 'MediaBatchRestoreNfoResponse'
 } as const;
 
+export const MediaBatchStereoFormatRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            minItems: 1,
+            title: 'Ids',
+            description: 'MediaFile ID 列表; 上限防 SQLite 绑定变量超限'
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '手动值; NONE 为明确设为非立体, 空为清除'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids',
+        'stereo_format'
+    ],
+    title: 'MediaBatchStereoFormatRequest',
+    description: '批量设定手动立体排布; ``stereo_format`` 为空表示清除手动值 (恢复自动推导).'
+} as const;
+
+export const MediaBatchStereoFormatResponseSchema = {
+    properties: {
+        updated: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Updated',
+            description: '已更新的 MediaFile ID'
+        },
+        missing: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Missing',
+            description: '不存在的 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'updated',
+        'missing'
+    ],
+    title: 'MediaBatchStereoFormatResponse'
+} as const;
+
 export const MediaFileResponseSchema = {
     properties: {
         id: {
@@ -5618,6 +5703,59 @@ export const MediaFileResponseSchema = {
             ],
             title: 'Definition'
         },
+        video_width: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Width',
+            description: '实测画面宽度 (像素), 读不出为空'
+        },
+        video_height: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Height',
+            description: '实测画面高度 (像素), 读不出为空'
+        },
+        video_frame_rate: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Frame Rate',
+            description: '实测帧率 (fps, 容器原值), 读不出为空'
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '有效立体排布: 手动值优先, 否则 VR 条目按宽高比猜测; 空为无 / 未知'
+        },
+        stereo_format_manual: {
+            type: 'boolean',
+            title: 'Stereo Format Manual',
+            description: '立体排布是否为手动设定',
+            default: false
+        },
         metadata_id: {
             anyOf: [
                 {
@@ -5703,6 +5841,16 @@ export const MediaFileUpdateRequestSchema = {
             anyOf: [
                 {
                     $ref: '#/components/schemas/MediaFileStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
                 },
                 {
                     type: 'null'
@@ -7188,10 +7336,17 @@ export const NetworkConfigSchema = {
 
 export const NfoConfigSchema = {
     properties: {
-        tag_elements: {
-            $ref: '#/components/schemas/NfoTagElement',
-            description: '标签写入的元素; Emby 同时显示两者, 只选一种可避免重复',
-            default: 'both'
+        tags: {
+            additionalProperties: {
+                $ref: '#/components/schemas/NfoTagRule'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/NfoTagCategory'
+            },
+            type: 'object',
+            title: 'Tags',
+            description: '各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; 写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写',
+            'x-frozen-keys': true
         },
         write_set: {
             type: 'boolean',
@@ -7514,15 +7669,49 @@ export const NfoReviewStatusSchema = {
     title: 'NfoReviewStatus'
 } as const;
 
+export const NfoTagCategorySchema = {
+    type: 'string',
+    enum: [
+        'genres',
+        'studio',
+        'publisher',
+        'definition',
+        'frame_rate',
+        'subtitle'
+    ],
+    title: 'NfoTagCategory',
+    description: 'NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``).'
+} as const;
+
 export const NfoTagElementSchema = {
     type: 'string',
     enum: [
         'both',
         'genre',
-        'tag'
+        'tag',
+        'none'
     ],
     title: 'NfoTagElement',
     description: '标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份.'
+} as const;
+
+export const NfoTagRuleSchema = {
+    properties: {
+        element: {
+            $ref: '#/components/schemas/NfoTagElement'
+        },
+        template: {
+            type: 'string',
+            title: 'Template',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'element'
+    ],
+    title: 'NfoTagRule',
+    description: '一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).\n\n元素为 ``none`` 或模板为空都表示该类不写.'
 } as const;
 
 export const OptionalPathTemplateDefaultsSchema = {
@@ -10587,6 +10776,20 @@ export const SrPresetSchema = {
         'waifu-photo-2x'
     ],
     title: 'SrPreset'
+} as const;
+
+export const StereoFormatSchema = {
+    type: 'string',
+    enum: [
+        'NONE',
+        'FSBS',
+        'HSBS',
+        'FTAB',
+        'HTAB',
+        'MVC'
+    ],
+    title: 'StereoFormat',
+    description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
 } as const;
 
 export const TaskBatchActionSchema = {

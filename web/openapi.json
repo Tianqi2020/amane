@@ -10818,7 +10818,32 @@
           "nfo": {
             "$ref": "#/components/schemas/NfoConfig",
             "default": {
-              "tag_elements": "both",
+              "tags": {
+                "definition": {
+                  "element": "tag",
+                  "template": "分辨率:{value}"
+                },
+                "frame_rate": {
+                  "element": "tag",
+                  "template": "帧率:{value}"
+                },
+                "genres": {
+                  "element": "both",
+                  "template": "{value}"
+                },
+                "publisher": {
+                  "element": "tag",
+                  "template": "发行商:{value}"
+                },
+                "studio": {
+                  "element": "tag",
+                  "template": "片商:{value}"
+                },
+                "subtitle": {
+                  "element": "tag",
+                  "template": "中文字幕"
+                }
+              },
               "write_set": true,
               "lockdata": false,
               "mpaa": "JP-18+",
@@ -14278,10 +14303,17 @@
       },
       "NfoConfig": {
         "properties": {
-          "tag_elements": {
-            "$ref": "#/components/schemas/NfoTagElement",
-            "description": "标签写入的元素; Emby 同时显示两者, 只选一种可避免重复",
-            "default": "both"
+          "tags": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NfoTagRule"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/NfoTagCategory"
+            },
+            "type": "object",
+            "title": "Tags",
+            "description": "各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; 写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写",
+            "x-frozen-keys": true
           },
           "write_set": {
             "type": "boolean",
@@ -14596,15 +14628,47 @@
         ],
         "title": "NfoReviewStatus"
       },
+      "NfoTagCategory": {
+        "type": "string",
+        "enum": [
+          "genres",
+          "studio",
+          "publisher",
+          "definition",
+          "frame_rate",
+          "subtitle"
+        ],
+        "title": "NfoTagCategory",
+        "description": "NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``)."
+      },
       "NfoTagElement": {
         "type": "string",
         "enum": [
           "both",
           "genre",
-          "tag"
+          "tag",
+          "none"
         ],
         "title": "NfoTagElement",
         "description": "标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份."
+      },
+      "NfoTagRule": {
+        "properties": {
+          "element": {
+            "$ref": "#/components/schemas/NfoTagElement"
+          },
+          "template": {
+            "type": "string",
+            "title": "Template",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "element"
+        ],
+        "title": "NfoTagRule",
+        "description": "一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).\n\n元素为 ``none`` 或模板为空都表示该类不写."
       },
       "OptionalPathTemplateDefaults": {
         "properties": {
