@@ -139,3 +139,21 @@ async def test_restore_image_trash_conflicts_with_running_task(
     assert resp.status_code == 409
     assert not (root / "a.jpg").exists()
     assert (root / TRASH_DIRNAME / "b1" / "a.jpg").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_image_trash_duplicate_original_path(client: AsyncClient, safe_path: Path) -> None:
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    _batch(root, "b1", **{"a.jpg": b"v1"})
+    _batch(root, "b2", **{"a.jpg": b"v2"})
+
+    resp = await client.post(
+        f"libraries/{library_id}/image-trash/restore",
+        json={"items": [{"batch": "b2", "path": "a.jpg"}, {"batch": "b1", "path": "a.jpg"}]},
+    )
+
+    body = resp.json()
+    assert [r["outcome"] for r in body["results"]] == ["restored", "failed"]
+    assert (body["restored"], body["failed"]) == (1, 1)
+    assert (root / "a.jpg").read_bytes() == b"v2"

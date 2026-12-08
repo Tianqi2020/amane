@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 import structlog
 from pydantic import BaseModel, ValidationError
 
-from ..utils.path import is_descendant
+from ..utils.path import is_descendant, path_key
 from ..utils.threads import in_thread
 from .rules import TRASH_DIRNAME
 
@@ -382,12 +382,28 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
 def restore_from_trash(library_root: Path, items: Sequence[RestoreItem], batch: TrashBatch) -> list[RestoreResult]:
     """逐条还原. 原位置已有文件时先挪进 ``batch`` (类型应为还原), 因此还原可撤销.
 
-    还原后只剩清单的批次目录一并删除. 逐条独立, 单条失败不影响其余.
+    还原后只剩清单的批次目录一并删除. 逐条独立, 单条失败不影响其余; 原位置重复的条目只还原第一条.
     """
     results: list[RestoreResult] = []
     restored_dirs: list[tuple[Path, Path]] = []
     trash_dir = library_root / TRASH_DIRNAME
+    claimed: set[str] = set()
     for item in items:
+        try:
+            _source, dest, _parts = _resolve_restore(library_root, item)
+        except ValueError:
+            pass
+        else:
+            # 同一请求里多个批次的同一原位置只还原第一条: 后一条会把前一条刚还原的文件当作「原位置已有文件」挪走.
+            key = path_key(dest)
+            if key in claimed:
+                results.append(
+                    RestoreResult(
+                        batch=item.batch, path=item.path, outcome=RestoreOutcome.FAILED, error="本次请求中原位置重复"
+                    )
+                )
+                continue
+            claimed.add(key)
         outcome, source = _restore_one(library_root, item, batch)
         results.append(outcome)
         if source is not None:
