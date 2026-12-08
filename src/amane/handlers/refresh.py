@@ -7,7 +7,8 @@ import structlog
 from ..db import TaskType
 from ..library import MEDIA_EXTENSIONS, InventoryStore, LibraryHit, LibraryScan, OrphanScan, scan_inventory
 from ..library.rules import POINTER_EXTENSIONS
-from ..parsing import parse_file_info
+from ..media.video_probe import probe_video_size
+from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
 from ..utils.threads import path_exists, path_is_dir
 from ._common import register_media_file
@@ -172,8 +173,16 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             updates["has_external_subtitle"] = hit.has_companion_subtitle
         if media.size != hit.size and (hit.size is not None or hit.path.suffix.lower() in POINTER_EXTENSIONS):
             updates["size"] = hit.size
-        if media.definition is not None:
-            definition = parse_file_info(hit.path).definition
+        if media.video_height is None or "size" in updates:
+            # 补读尚无实测值的行, 并在文件大小变了 (内容换了) 时重读; 读不出时保持原值, 下次扫描再试一次, 不另做失败缓存.
+            video_size = await probe_video_size(hit.path)
+            if video_size is not None:
+                updates["video_width"] = video_size.width
+                updates["video_height"] = video_size.height
+                updates["video_frame_rate"] = video_size.frame_rate
+        if "video_height" not in updates and media.video_height is None and media.definition is not None:
+            # 无实测值时有效分辨率取文件名标记, 文件名变化后复核; 有实测值的行不随文件名变化.
+            definition = effective_definition(None, parse_file_info(hit.path).definition)
             if definition != media.definition:
                 updates["definition"] = definition
         if not updates:

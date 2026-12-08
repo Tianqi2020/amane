@@ -64,6 +64,7 @@ from ..repo_types import (
     _utcnow,
 )
 from .base import chunks
+from .media import sync_definition
 
 
 def select_facet_link_ids(
@@ -1009,7 +1010,7 @@ def _replace_names_in_list(values: list[str], old_names: set[str], new_name: str
 
 async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> None:
     """不提交事务. 必须 nullify MediaFile.metadata_id 并回 PENDING, 否则留下悬空 FK;
-    文件记录本身保留. 分类关联 / 评论 / 用户 tag 须显式删除 (不依赖 FK pragma);
+    文件记录本身保留, 有效分辨率随之重算. 分类关联 / 评论 / 用户 tag 须显式删除 (不依赖 FK pragma);
     Actor/Director 等目录实体本身保留.
     """
     assert metadata.id is not None
@@ -1020,6 +1021,7 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
         mf.metadata_id = None
         mf.status = MediaFileStatus.PENDING
         mf.updated_at = _utcnow()
+        await sync_definition(session, mf)  # 不再属于 VR 条目, 有效分辨率按 2D 重算
         session.add(mf)
     await session.exec(sqla_delete(MetadataActor).where(col(MetadataActor.metadata_id) == metadata_id))
     await session.exec(sqla_delete(MetadataDirector).where(col(MetadataDirector.metadata_id) == metadata_id))

@@ -43,6 +43,7 @@
     "failedTitle": "{{num}} 个文件还原失败",
     "kinds": {
       "organize": "整理",
+      "file_marks": "更新文件标记",
       "restore": "还原",
       "unknown": "其它"
     }
@@ -72,7 +73,10 @@
       "ambiguous": "{{num}} 个备份不唯一",
       "failed": "{{num}} 个失败",
       "missing": "{{num}} 个不存在"
-    }
+    },
+    "updateFileMarks": "更新文件标记",
+    "updateFileMarksTitle": "更新文件标记",
+    "updateFileMarksDesc": "将重新检测所选 {{num}} 个视频的字幕、马赛克标记、分辨率与帧率, 只更新 NFO 里文件相关的标签 (中文字幕、分辨率、帧率、3D 格式) 与 poster / thumb 的角标水印. 不改文件名, 不联网刮削, 被替换的旧图进回收站, 可还原. 确定继续吗？"
   },
   "scrapeOverride": {
     "title": "指定番号刮削",
@@ -284,5 +288,47 @@
     "noise": "系统文件",
     "noiseHint": "操作系统或同步工具生成的产物, 会随目录一起删除",
     "showNoise": "显示系统文件"
+  },
+  "stereo": {
+    "set": "设置 3D 格式",
+    "batch": "设置 3D 格式",
+    "manualHint": "手动设置",
+    "autoHint": "按画面宽高比自动判断",
+    "batchResult": "已更新 {{num}} 个",
+    "batchResultMissing": "已更新 {{num}} 个, {{missing}} 个不存在",
+    "options": {
+      "auto": "自动",
+      "NONE": "无",
+      "FSBS": "左右全宽",
+      "HSBS": "左右半宽",
+      "FTAB": "上下全高",
+      "HTAB": "上下半高",
+      "MVC": "MVC"
+    }
+  },
+  "fileMarks": {
+    "nfoLine": "NFO: {{text}}",
+    "imageLine": "图片: {{text}}",
+    "missing": "{{num}} 个视频不存在",
+    "nothing": "没有可处理的视频",
+    "moreFailures": "等 {{num}} 条",
+    "nfo": {
+      "changed": "已更新 {{num}}",
+      "unchanged": "未变 {{num}}",
+      "no_nfo": "没有 NFO {{num}}",
+      "ambiguous": "NFO 不唯一 {{num}}",
+      "skipped_link": "链接库跳过 {{num}}",
+      "failed": "失败 {{num}}"
+    },
+    "image": {
+      "updated": "已更新 {{num}}",
+      "unchanged": "未变 {{num}}",
+      "skipped_no_source": "无源图 {{num}}",
+      "skipped_no_target": "库里没有该图 {{num}}",
+      "skipped_watermark_off": "水印已关 {{num}}",
+      "skipped_link": "链接库跳过 {{num}}",
+      "skipped_unbound": "未绑定条目 {{num}}",
+      "failed": "失败 {{num}}"
+    }
   }
 }

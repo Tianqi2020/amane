@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 import unicodedata
 from collections.abc import Collection, Iterable
@@ -17,6 +18,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TypedDict
+
+from pydantic import BaseModel
 
 # ---------------------------------------------------------------------------
 # Types
@@ -196,6 +199,8 @@ _ESCAPE_MARKERS = (
     "4K",
     "4KS",
     "8K",
+    "6K",
+    "5K",
     # 数字分辨率须逐个列出. 未被剥除时其数字片段会被番号规则当作番号
     # (120115_318-mura-1080p → MURA-1080). 匹配要求两侧为分隔符, 故 1080p60 不受影响.
     "4320P",
@@ -258,6 +263,8 @@ _DEFINITION_FPS_SUFFIX = r"(?:23|24|25|29|30|48|50|59|60|100|120|144|240)?"
 _DEFINITION_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("8K", re.compile(rf"\b8K{_DEFINITION_FPS_SUFFIX}\b")),
     ("8K", re.compile(rf"\b4320P{_DEFINITION_FPS_SUFFIX}\b")),
+    ("6K", re.compile(rf"\b6K{_DEFINITION_FPS_SUFFIX}\b")),
+    ("5K", re.compile(rf"\b5K{_DEFINITION_FPS_SUFFIX}\b")),
     ("4K", re.compile(rf"\b4K{_DEFINITION_FPS_SUFFIX}\b")),
     ("4K", re.compile(rf"\b2160P{_DEFINITION_FPS_SUFFIX}\b")),
     ("1440p", re.compile(rf"\b1440P{_DEFINITION_FPS_SUFFIX}\b")),
@@ -281,6 +288,157 @@ _DEFINITION_BY_CASEFOLD: dict[str, str] = {value.casefold(): value for value in 
 def canonical_definition(value: str) -> str | None:
     """大小写不敏感地归一到现档位; 未知值返回 None."""
     return _DEFINITION_BY_CASEFOLD.get(value.casefold())
+
+
+_NFO_DEFINITION_LABELS: dict[str, str] = {
+    "8K": "2160P",
+    "6K": "2160P",
+    "5K": "2160P",
+    "4K": "2160P",
+    "1440p": "1080P",
+    "1080p": "1080P",
+    "720p": "720P",
+    "480p": "480P",
+}
+_NFO_VR_KEEP_K = frozenset({"8K", "6K", "5K", "4K"})
+NFO_DEFINITION_LABELS = frozenset(_NFO_DEFINITION_LABELS.values()) | _NFO_VR_KEEP_K
+"""``nfo_definition_label`` 可能输出的全部值."""
+
+
+def nfo_definition_label(definition: str | None, *, is_vr: bool) -> str | None:
+    """NFO 分辨率标签用的显示档位; 旧别名先归一, 未知值与 None 返回 None.
+
+    VR 视频的 K 档位原样输出 (单眼分辨率不能按 2160P 折算), 其余档位两者相同.
+    """
+    canonical = definition and (canonical_definition(definition) or definition)
+    if canonical is None or not canonical:
+        return None
+    if is_vr and canonical in _NFO_VR_KEEP_K:
+        return canonical
+    return _NFO_DEFINITION_LABELS.get(canonical)
+
+
+class VideoSize(BaseModel, frozen=True):
+    """首条视频轨的编码画面宽高 (像素), 不计旋转元数据."""
+
+    width: int
+    height: int
+    #: 容器给出的帧率 (fps); 可变帧率等没有标称值时为空.
+    frame_rate: float | None = None
+
+
+class StereoFormat(StrEnum):
+    """3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体."""
+
+    NONE = "NONE"
+    FSBS = "FSBS"  # 左右, 全宽
+    HSBS = "HSBS"  # 左右, 半宽
+    FTAB = "FTAB"  # 上下, 全高
+    HTAB = "HTAB"  # 上下, 半高
+    MVC = "MVC"
+
+
+_TOP_BOTTOM = frozenset({StereoFormat.FTAB, StereoFormat.HTAB})
+
+
+def guess_stereo_format(width: int, height: int) -> StereoFormat | None:
+    """按画面宽高比猜测立体排布: 宽高比不小于 1.9 为左右全宽, 不大于 1.1 为上下全高, 其余无法判断.
+
+    半宽 / 半高与 MVC 无法从比例区分, 只能由用户设定. 宽或高不为正返回 None.
+    """
+    if width <= 0 or height <= 0:
+        return None
+    ratio = width / height
+    if ratio >= 1.9:
+        return StereoFormat.FSBS
+    if ratio <= 1.1:
+        return StereoFormat.FTAB
+    return None
+
+
+def effective_stereo_format(manual: StereoFormat | None, size: VideoSize | None, is_vr: bool) -> StereoFormat | None:
+    """有手动值取手动值 (``NONE`` 也是手动值, 不会被猜测覆盖); 否则仅 VR 条目且有实测宽高时按比例猜测.
+
+    猜测结果不落库, 每次按条目当前的 VR 状态推导.
+    """
+    if manual is not None:
+        return manual
+    if is_vr and size is not None:
+        return guess_stereo_format(size.width, size.height)
+    return None
+
+
+def _tier_by_short_side(short_side: int) -> str:
+    if short_side >= 2000:
+        return "4K"
+    if short_side >= 1000:
+        return "1080p"
+    if short_side >= 700:
+        return "720p"
+    return "480p"
+
+
+def definition_from_size(width: int, height: int) -> str | None:
+    """2D 视频分档, 只产出 4K / 1080p / 720p / 480p 四档.
+
+    依据 ``max(短边, 长边 * 9 / 16)``: 宽银幕片源裁掉了上下黑边 (3840x1600 仍是 4K, 1920x800 仍是 1080p),
+    竖屏同样按长边折算. 依据值不小于 2000 为 4K (8K 及以上同归 4K), 不小于 1000 为 1080p (1440p 同归此档),
+    不小于 700 为 720p, 其余为 480p. 宽或高不为正返回 None.
+    """
+    if width <= 0 or height <= 0:
+        return None
+    short, long = sorted((width, height))
+    return _tier_by_short_side(max(short, long * 9 // 16))
+
+
+def definition_from_vr_size(width: int, height: int, stereo_format: StereoFormat | None) -> str | None:
+    """VR 视频按整幅画面宽度分档: 不小于 7000 为 8K, 5500 为 6K, 4800 为 5K, 3600 为 4K.
+
+    低于 3600 时按单眼高度套 2D 四档: 上下排布 (FTAB / HTAB) 取画面高度的一半, 其余 (含格式未知) 取画面高度.
+    宽或高不为正返回 None.
+    """
+    if width <= 0 or height <= 0:
+        return None
+    for floor, tier in ((7000, "8K"), (5500, "6K"), (4800, "5K"), (3600, "4K")):
+        if width >= floor:
+            return tier
+    eye_height = height // 2 if stereo_format in _TOP_BOTTOM else height
+    return _tier_by_short_side(eye_height)
+
+
+def nominal_frame_rate(fps: float | None) -> int | None:
+    """实测帧率的标称整数值: 23.976 为 24, 29.97 为 30, 59.94 为 60, 其余四舍五入; 空、非正、NaN 与无穷返回 None."""
+    if fps is None or not math.isfinite(fps) or fps <= 0:
+        return None
+    return int(fps + 0.5)
+
+
+def frame_rate_label(fps: float | None) -> str | None:
+    """帧率的显示值, 如 ``60fps``; 标称值不可得返回 None."""
+    nominal = nominal_frame_rate(fps)
+    return None if nominal is None else f"{nominal}fps"
+
+
+def effective_definition(
+    size: VideoSize | None,
+    name_definition: str | None,
+    *,
+    is_vr: bool = False,
+    manual_stereo_format: StereoFormat | None = None,
+) -> str | None:
+    """有效分辨率: 有实测宽高取分档结果 (VR 与 2D 分档不同), 否则取文件名标记 (``FileInfo.definition``).
+
+    ``MediaFile.definition`` 的唯一口径, 创建 / 改 path / 写入实测值 / 绑定条目 / 设定立体排布都经此函数.
+    """
+    if size is not None:
+        if is_vr:
+            stereo = effective_stereo_format(manual_stereo_format, size, is_vr)
+            measured = definition_from_vr_size(size.width, size.height, stereo)
+        else:
+            measured = definition_from_size(size.width, size.height)
+        if measured is not None:
+            return measured
+    return name_definition
 
 
 # ---------------------------------------------------------------------------
