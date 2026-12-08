@@ -159,3 +159,35 @@ async def test_write_nfo_custom_mpaa_is_escaped(tmp_path: Path, metadata: Metada
 def test_nfo_config_rejects_invalid_values(payload: dict[str, str]) -> None:
     with pytest.raises(ValidationError):
         NfoConfig.model_validate(payload)
+
+
+EXTERNAL_ID_CASES: list[tuple[dict[str, str], dict[str, str], list[str]]] = [
+    # (external_ids, 期望写出的 元素名 -> 值, 不应出现的元素名)
+    ({"dmm": "abc00001"}, {"dmmid": "abc00001"}, []),
+    # 多语言来源的键带语言后缀: 元素名只取来源名, 不得出现未声明的命名空间前缀
+    ({"r18dev:zh_cn": "1aiav001"}, {"r18devid": "1aiav001"}, ["r18dev:zh_cnid"]),
+    # 同一来源多个语言: 只写第一个
+    ({"r18dev:zh_cn": "a", "r18dev:en": "b"}, {"r18devid": "a"}, []),
+    # 插件来源名含 XML 名称不允许的字符或以数字开头: 替换为下划线
+    ({"my plugin/x": "v1", "1src": "v2"}, {"my_plugin_xid": "v1", "_1srcid": "v2"}, []),
+    # 空来源名、空值: 不写
+    ({"": "v", ":zh_cn": "v", "javbus": ""}, {}, ["id", "javbusid"]),
+    # 值需要转义
+    ({"javdb": "a&b<c>"}, {"javdbid": "a&b<c>"}, []),
+]
+
+
+@pytest.mark.parametrize(("external_ids", "expected", "absent"), EXTERNAL_ID_CASES)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_external_ids_are_valid_xml(
+    tmp_path: Path, external_ids: dict[str, str], expected: dict[str, str], absent: list[str]
+) -> None:
+    nfo_path = tmp_path / "EXT-1.nfo"
+    assert await write_nfo(Metadata(number="EXT-1", title="T", external_ids=external_ids), nfo_path) is True
+
+    # ElementTree 按命名空间解析, 与 Emby 的 XmlReader 一样拒绝未声明的前缀.
+    root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
+    written = {child.tag: child.text for child in root if child.tag.endswith("id")}
+    assert written == expected
+    for tag in absent:
+        assert root.find(tag) is None
