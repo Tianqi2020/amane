@@ -411,6 +411,9 @@ class LibraryUpdates(TypedDict, total=False):
     series_kind: LibrarySeriesKind
     organize_target_id: int | None
     misfit_target_id: int | None
+    organize_target_path: str | None
+    """只写: 文件夹正好是某库的根就指向它, 否则自动建去向库; 空串或 null 清空."""
+    misfit_target_path: str | None
 
 
 class ScheduleUpdates(TypedDict, total=False):
