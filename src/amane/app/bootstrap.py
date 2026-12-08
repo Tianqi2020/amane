@@ -142,7 +142,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 向量 sidecar, 不纳入 Alembic; 删除该文件即清空索引. 惰性建立连接, 未使用语义检索时不创建文件.
     embeddings = EmbeddingStore(cold.data_dir / "embeddings.db")
     write_lock = asyncio.Lock()
-    repo = Repository(engine, embeddings=embeddings, write_lock=write_lock)
+    repo = Repository(engine, embeddings=embeddings, write_lock=write_lock, rating_config=lambda: config.hot.rating)
 
     # 会话级只读引擎, 不纳入 Alembic; dsn 变更经 _rebuild() 重建
     r18_db = build_r18_db(hot.r18)
@@ -213,6 +213,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     requeued, failed = await repo.recover_interrupted_tasks()
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
+
+    # 评分是派生列: 升级迁移只回填旧口径, 这里按当前配置重算一次; 须先于 worker, 避免与抓取写入交错.
+    try:
+        rating_changed = await repo.recompute_ratings(hot.rating)
+    except Exception:
+        logger.warning("rating recompute failed", exc_info=True)
+    else:
+        logger.info("ratings recomputed", changed=rating_changed)
 
     worker = AsyncWorker(
         repo=repo,
