@@ -4,7 +4,7 @@ from enum import StrEnum
 from pydantic import BaseModel
 
 from ...db.models import DuplicateResolution, DuplicateReviewStatus
-from ...organize.duplicates import DuplicateVersion, VersionSource
+from ...organize.duplicates import ContentDifference, DuplicateVersion, NfoSummary, VersionSource
 
 
 class DuplicateFileInfo(BaseModel):
@@ -23,6 +23,8 @@ class DuplicateFileInfo(BaseModel):
     version: DuplicateVersion
     version_source: VersionSource
     cd: int | None
+    nfo: NfoSummary | None
+    """文件旁 NFO 的摘要; 没有或读不到为空."""
     created_at: datetime
 
 
@@ -40,6 +42,10 @@ class DuplicateReviewItem(BaseModel):
     """本次整理被拦下的文件; 文件行已不在库里时为空."""
     other: DuplicateFileInfo | None
     """库里已有的文件; 文件行已不在库里时为空."""
+    differences: list[ContentDifference]
+    """两个文件内容上不符的项; 任一侧文件行已不在库里时为空."""
+    looks_different: bool
+    """内容明显不同, 可能是同番号的两部片."""
     created_at: datetime
     updated_at: datetime
 
