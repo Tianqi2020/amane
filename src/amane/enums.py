@@ -180,9 +180,10 @@ class NfoTagElement(StrEnum):
 
 
 class WatermarkCorner(StrEnum):
-    """角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐."""
+    """角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐. ``NONE`` 表示该类不加角标."""
 
     TOP_LEFT = "top_left"
     TOP_RIGHT = "top_right"
     BOTTOM_LEFT = "bottom_left"
     BOTTOM_RIGHT = "bottom_right"
+    NONE = "none"
