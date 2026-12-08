@@ -18,6 +18,8 @@ class AggregatedMetadata:
     studio: str | None = None
     publisher: str | None = None
     release: str | None = None
+    release_physical: str | None = None
+    release_digital: str | None = None
     runtime: int | None = None
     series: str | None = None
     plot: str | None = None
