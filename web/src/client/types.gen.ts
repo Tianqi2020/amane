@@ -789,7 +789,7 @@ export type BrowserBackendName = 'off' | 'patchright' | 'camoufox' | 'bsk' | 'so
 /**
  * BrowserBackendReportResponse
  *
- * ``selected`` 是当前生效的后端, 按尝试顺序排列; 供界面标出顺位与「已选但不可用」.
+ * ``selected`` 是当前生效的全局后端, 按尝试顺序排列 (全局留空时即内置默认顺序); 供界面标出顺位与「已选但不可用」.
  */
 export type BrowserBackendReportResponse = {
     /**
@@ -5797,7 +5797,10 @@ export type SiteConfig = {
      */
     proxy?: string | null;
     use_browser?: BrowserMode;
-    browser_backend?: BrowserBackendName | null;
+    /**
+     * Browser Backend
+     */
+    browser_backend?: Array<'patchright' | 'camoufox' | 'bsk' | 'solver'>;
     /**
      * Cookie
      */
