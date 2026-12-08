@@ -354,3 +354,107 @@ class TestAutoOrganize:
         stored = await repo.get_library(created.json()["id"])
         assert stored is not None
         assert stored.auto_organize is True
+
+
+class TestOrganizeTargets:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_validation_and_cleanup(self, client: AsyncClient, repo: Repository, safe_path: Path) -> None:
+        async def make(name: str, **extra: object) -> int:
+            path = safe_path / name
+            path.mkdir(parents=True, exist_ok=True)
+            resp = await client.post("libraries", json={"path": str(path), "scan": False, **extra})
+            assert resp.status_code == 201, resp.text
+            return resp.json()["id"]
+
+        staged = await make("staged")
+        pending = await make("pending")
+        outer = await make("outer")
+        (safe_path / "outer" / "inner").mkdir()
+        inner = await make("outer/inner")
+
+        creates: list[tuple[dict[str, object], str]] = [
+            ({"series_kind": "single"}, "必须设置「纠错到」"),
+            ({"series_kind": "series"}, "必须设置「纠错到」"),
+            ({"misfit_target_id": pending}, "不能设置「纠错到」"),
+            ({"series_kind": "single", "misfit_target_id": 9999}, "不存在"),
+            ({"organize_target_id": 9999}, "不存在"),
+            ({"organize_target_id": staged, "move_mode": "copy"}, "必须是「移动」"),
+            ({"series_kind": "single", "misfit_target_id": pending, "move_mode": "hardlink"}, "必须是「移动」"),
+        ]
+        for i, (extra, detail) in enumerate(creates):
+            path = safe_path / f"bad{i}"
+            path.mkdir()
+            resp = await client.post("libraries", json={"path": str(path), "scan": False, **extra})
+            assert resp.status_code == 422, extra
+            assert detail in resp.text, (extra, resp.text)
+
+        # 目录互相嵌套: 目标在本库之内, 或本库在目标之内.
+        nested = [
+            (safe_path / "outer" / "inner" / "deeper", {"organize_target_id": outer}),
+            (safe_path / "outer", {"series_kind": "single", "misfit_target_id": inner}),
+        ]
+        for path, extra in nested:
+            path.mkdir(exist_ok=True)
+            resp = await client.post("libraries", json={"path": str(path), "scan": False, **extra})
+            assert resp.status_code == 422, extra
+            assert "互相嵌套" in resp.text
+
+        (safe_path / "main").mkdir()
+        created = await client.post(
+            "libraries",
+            json={
+                "path": str(safe_path / "main"),
+                "scan": False,
+                "series_kind": "single",
+                "organize_target_id": staged,
+                "misfit_target_id": pending,
+            },
+        )
+        assert created.status_code == 201, created.text
+        main = created.json()
+        assert (main["series_kind"], main["organize_target_id"], main["misfit_target_id"]) == (
+            "single",
+            staged,
+            pending,
+        )
+        assert (await client.get(f"libraries/{main['id']}")).json()["misfit_target_id"] == pending
+
+        patches: list[tuple[dict[str, object], str]] = [
+            ({"organize_target_id": main["id"]}, "不能是本库自己"),
+            ({"misfit_target_id": main["id"]}, "不能是本库自己"),
+            ({"move_mode": "copy"}, "必须是「移动」"),
+            ({"series_kind": "none"}, "不能设置「纠错到」"),
+            ({"misfit_target_id": None}, "必须设置「纠错到」"),
+            ({"organize_target_id": 9999}, "不存在"),
+        ]
+        for patch, detail in patches:
+            resp = await client.patch(f"libraries/{main['id']}", json=patch)
+            assert resp.status_code == 422, patch
+            assert detail in resp.text, (patch, resp.text)
+
+        # 不涉及整理去向的修改不受影响; 同时清掉去向则合法.
+        assert (await client.patch(f"libraries/{main['id']}", json={"name": "改名"})).status_code == 200
+        cleared = await client.patch(
+            f"libraries/{main['id']}",
+            json={"series_kind": "none", "misfit_target_id": None, "organize_target_id": None, "move_mode": "copy"},
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert (cleared.json()["series_kind"], cleared.json()["organize_target_id"]) == ("none", None)
+
+        # 删去向库后, 指向它的两列置空 (不是 409).
+        assert (
+            await client.patch(
+                f"libraries/{main['id']}",
+                json={
+                    "move_mode": "move",
+                    "organize_target_id": staged,
+                    "series_kind": "series",
+                    "misfit_target_id": pending,
+                },
+            )
+        ).status_code == 200
+        assert (await client.delete(f"libraries/{staged}")).status_code == 204
+        assert (await client.delete(f"libraries/{pending}")).status_code == 204
+        stored = await repo.get_library(main["id"])
+        assert stored is not None
+        assert (stored.organize_target_id, stored.misfit_target_id) == (None, None)
