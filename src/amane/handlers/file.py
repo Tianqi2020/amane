@@ -55,11 +55,11 @@ from ..organize import (
     video_dest,
 )
 from ..organize.link import create_video_link
-from ..parsing import ContentType, FileInfo, is_vr, nfo_definition_label, parse_file_info
+from ..parsing import ContentType, FileInfo, frame_rate_label, nfo_definition_label, parse_file_info
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
-from ._common import LibraryTaskLocks, refresh_external_subtitle
+from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
     CleanupPayload,
@@ -198,9 +198,9 @@ async def execute_file_operations(
             paths.nfo,
             nfo_options,
             has_subtitle=file_info.has_subtitle,
-            definition_label=nfo_definition_label(file_info.definition, is_vr=is_vr(metadata.tags or [])),
-            frame_rate_label=None,
-            format3d=None,
+            definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
+            frame_rate_label=frame_rate_label(media_file.video_frame_rate),
+            format3d=effective_format3d(media_file, is_vr=metadata.vr),
         )
 
     # 字幕按模板落到 video_dest 侧.

@@ -8,6 +8,7 @@ from ..db import Library, MediaFileStatus
 from ..library import LibraryHit, LibraryScan, has_companion_subtitle
 from ..library.rules import media_file_size
 from ..media.video_probe import VideoSize, probe_video_size
+from ..parsing import StereoFormat, effective_stereo_format
 from ..utils.oshash import compute_oshash
 from ..utils.threads import existing_disk_path, in_thread
 
@@ -73,6 +74,17 @@ async def register_media_file(
         video_height=video_size.height if video_size is not None else None,
         video_frame_rate=video_size.frame_rate if video_size is not None else None,
     )
+
+
+def effective_format3d(media: MediaFile, *, is_vr: bool) -> str | None:
+    """写进 NFO 的 3D 格式: 有效立体排布的值; 没有或明确为 NONE 时为 None."""
+    size = (
+        VideoSize(width=media.video_width, height=media.video_height)
+        if media.video_width is not None and media.video_height is not None
+        else None
+    )
+    effective = effective_stereo_format(media.stereo_format, size, is_vr)
+    return None if effective is None or effective is StereoFormat.NONE else effective.value
 
 
 async def refresh_video_info(repo: Repository, media: MediaFile) -> VideoSize | None:
