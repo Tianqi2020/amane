@@ -6,6 +6,7 @@ NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BO
 import contextlib
 import re
 import shutil
+import stat
 import uuid
 from collections.abc import Callable
 from enum import StrEnum
@@ -391,7 +392,7 @@ def _failed(path: Path | None, reason: str) -> FileMarksNfoResult:
 def _locate_nfo(video_path: Path, nfo_path: Path | None) -> Path | NfoLookup:
     """已绑定条目优先用整理模板算出的 NFO 路径; 该文件不存在 (或未绑定) 时按视频旁的口径找, 兼容 MDCx 时代的命名.
 
-    视频旁口径: 同名 ``{视频名}.nfo`` 优先, 否则取目录里唯一的 ``.nfo``; 目录里还有别的视频时只认同名文件.
+    视频旁口径: 同名 ``{视频名}.nfo`` 优先, 否则取目录里唯一的 ``.nfo``; 目录里还有别的视频 时只认同名文件.
     平铺目录里 ``A.mp4`` 与 ``B.mp4`` 共用目录, 唯一的 ``A.nfo`` 不能当作 ``B`` 的 NFO.
     """
     if nfo_path is not None and nfo_path.is_file():
@@ -409,24 +410,39 @@ def _has_other_video(video_path: Path) -> bool:
         return False
 
 
+def _discard_tmp(tmp: Path) -> None:
+    """尽力删临时文件: 先去只读位 (原文件只读时 ``copymode`` 会带过来), 删不掉只记日志, 不影响调用方的错误."""
+    with contextlib.suppress(OSError):
+        tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("nfo temp file cleanup failed", path=str(tmp), error=str(exc))
+
+
 def _write_atomic(nfo: Path, data: bytes, *, backup: bool) -> bool:
-    """先写同目录临时文件, 再改名顶替原文件; 失败时临时文件删去, 原文件保持原样 (已做过的备份也还原). 返回是否做了备份."""
+    """先写同目录临时文件, 再改名顶替原文件; 失败时先还原已做过的备份, 再尽力删临时文件, 抛出原始错误. 返回是否做了备份."""
     tmp = nfo.with_name(f"{nfo.name}.{uuid.uuid4().hex[:8]}.tmp")
     backed_up = False
     try:
         tmp.write_bytes(data)
         with contextlib.suppress(OSError):
             shutil.copymode(nfo, tmp)
+        # 临时文件必须可写可删: 原文件只读本就应在顶替时失败, 但不能因此残留.
+        with contextlib.suppress(OSError):
+            tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
         if backup:
             backed_up = backup_existing_nfo.sync(nfo)
         tmp.replace(nfo)
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
-        if backed_up:
-            try:
-                nfo_backup_path(nfo).replace(nfo)
-            except OSError as restore_exc:
-                raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
+        try:
+            if backed_up:
+                try:
+                    nfo_backup_path(nfo).replace(nfo)
+                except OSError as restore_exc:
+                    raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
+        finally:
+            _discard_tmp(tmp)
         raise
     return backed_up
 
