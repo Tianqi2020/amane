@@ -305,8 +305,12 @@ async def commit_organized_media_file(
     media: MediaFile,
     placed: Path,
     library_root: Path,
+    dest_library: Library | None = None,
 ) -> None:
-    """整理后的路径仍在本库内才改 path; 已离开本库且源路径不在磁盘上则删行.
+    """整理后的路径仍在 ``library_root`` 内才改 path; 已离开且源路径不在磁盘上则删行.
+
+    整理到别的库时 ``library_root`` 是去向库的根, ``dest_library`` 是去向库, ``library_id``
+    与 path 在同一事务里一并改. 不传 ``dest_library`` 时按本库处理, ``library_id`` 不动.
 
     目标路径已被另一行占用时删本行, 占用行缺少刮削字段则从本行补上. 占用判定经
     ``update_media_file_path`` 与写入同处一个事务: 同一批里的两行落到同一目标时, 后一行
@@ -314,24 +318,26 @@ async def commit_organized_media_file(
     """
     if media.id is None:
         return
-    library = await repo.get_library(media.library_id)
+    library = dest_library if dest_library is not None else await repo.get_library(media.library_id)
     if not is_descendant(placed, library_root):
         if await existing_disk_path(Path(media.path), follow_symlinks=False) is None:
             await repo.delete_media_file(media.id)
         return
 
-    # 先记后做: 数据库路径只回退这一处, 撤回时把路径改回原处; 其余元数据不退回.
+    # 先记后做: 数据库路径只回退这一处, 撤回时把路径 (与所属库) 改回; 其余元数据不退回.
     journal = get_journal()
     seq = None
-    if journal.active and str(placed) != media.path:
+    new_library_id = dest_library.id if dest_library is not None and dest_library.id != media.library_id else None
+    if journal.active and (str(placed) != media.path or new_library_id is not None):
         seq = journal.begin(
             JournalOp.MEDIA_PATH,
             path=media.path,
             dest=str(placed),
             library_root=library_root,
             media_file_id=media.id,
+            library_id=media.library_id,
         )
-    write = await repo.update_media_file_path(media.id, str(placed))
+    write = await repo.update_media_file_path(media.id, str(placed), new_library_id)
     if seq is not None:
         journal.done(seq, ok=write.updated is not None)
     if write.updated is not None:
