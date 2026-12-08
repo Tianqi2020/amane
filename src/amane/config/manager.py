@@ -641,8 +641,9 @@ class BrowserConfig(BaseModel):
 
     @model_validator(mode="after")
     def _engine_available(self) -> BrowserConfig:
-        for backend in self.backend:
-            _require_browser_engine(backend, bsk_path=self.bsk_path)
+        # 只严格校验首选后端; 其余后端运行期启动失败会被当作该后端失败并切到下一个.
+        if self.backend:
+            _require_browser_engine(self.backend[0], bsk_path=self.bsk_path)
         return self
 
 
