@@ -10,7 +10,7 @@ from PIL import Image
 from amane.config import HotSettings, NfoConfig, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.enums import DownloadableResource
-from amane.handlers.file import _write_into_library, execute_file_operations
+from amane.handlers.file import LibraryImagePlacer, PlaceResult, _write_into_library, execute_file_operations
 from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME, TrashBatch, TrashBatchKind, TrashBatchManifest
 from amane.media import ResourceStore
 from amane.organize import MoveMode, PlaceOutcome, ResolvedPaths, resolve_paths
@@ -1068,3 +1068,66 @@ async def test_nfo_has_frame_rate_and_format3d(
     content = paths.nfo.read_text(encoding="utf-8")
     assert (f"<tag>{expect_fps}</tag>" in content) if expect_fps else ("<tag>帧率:" not in content)
     assert (f"<format3d>{expect_3d}</format3d>" in content) if expect_3d else ("<format3d>" not in content)
+
+
+def _placer(tmp_path: Path, *, keep: bool = False, content_type: ContentType = ContentType.CENSORED, **scraping):
+    return LibraryImagePlacer(
+        config=HotSettings(scraping=ScrapingConfig(verify_cover=False, **scraping)),
+        file_info=None,
+        content_type=content_type,
+        watermark_dir=None,
+        library_root=tmp_path / "lib",
+        trash_batch=TrashBatch.start(TrashBatchKind.UNKNOWN),
+        keep=keep,
+    )
+
+
+def test_placer_place_results(tmp_path: Path) -> None:
+    """place: 新目标写入; 相同不动; 不同则旧图进回收批次; keep 时已存在的原样保留."""
+    (tmp_path / "lib").mkdir()
+    blue, red = tmp_path / "blue.jpg", tmp_path / "red.jpg"
+    Image.new("RGB", (40, 30), "blue").save(blue)
+    Image.new("RGB", (40, 30), "red").save(red)
+    target = tmp_path / "lib" / "a" / "thumb.jpg"
+    with _placer(tmp_path) as placer:
+        assert placer.place(blue, target) is PlaceResult.WRITTEN
+        assert placer.place(blue, target) is PlaceResult.UNCHANGED
+        assert placer.place(red, target) is PlaceResult.WRITTEN
+    assert target.read_bytes() == red.read_bytes()
+    with _placer(tmp_path, keep=True) as placer:
+        assert placer.place(blue, target) is PlaceResult.KEPT
+    assert target.read_bytes() == red.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("content_type", "crop_poster_on", "cover_size", "expected"),
+    [
+        (ContentType.CENSORED, True, (800, 538), PlaceResult.WRITTEN),
+        (ContentType.CENSORED, False, (800, 538), PlaceResult.NOT_CROPPABLE),
+        (ContentType.WESTERN, True, (800, 538), PlaceResult.NOT_CROPPABLE),
+    ],
+)
+def test_placer_cropped_poster_results(
+    tmp_path: Path, content_type: ContentType, crop_poster_on: bool, cover_size: tuple[int, int], expected: PlaceResult
+) -> None:
+    (tmp_path / "lib").mkdir()
+    thumb = tmp_path / "thumb.jpg"
+    Image.new("RGB", cover_size, "blue").save(thumb)
+    target = tmp_path / "lib" / "poster.jpg"
+    with _placer(tmp_path, content_type=content_type, crop_poster=crop_poster_on) as placer:
+        assert placer.place_cropped_poster(thumb, target) is expected
+        if expected is PlaceResult.WRITTEN:
+            assert placer.place_cropped_poster(thumb, target) is PlaceResult.UNCHANGED
+    assert target.exists() is (expected is PlaceResult.WRITTEN)
+
+
+def test_placer_cropped_poster_failure_keeps_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "lib").mkdir()
+    thumb = tmp_path / "thumb.jpg"
+    Image.new("RGB", (800, 538), "blue").save(thumb)
+    target = tmp_path / "lib" / "poster.jpg"
+    target.write_bytes(b"old")
+    monkeypatch.setattr("amane.handlers.file.crop_poster", lambda *args, **kwargs: False)
+    with _placer(tmp_path) as placer:
+        assert placer.place_cropped_poster(thumb, target) is PlaceResult.CROP_FAILED
+    assert target.read_bytes() == b"old"
