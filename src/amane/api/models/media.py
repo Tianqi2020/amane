@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from ...db import MediaFile, MediaFileStatus
+from ...handlers.file_marks import FileMarksItem
 from ...parsing import (
     ContentType,
     Mosaic,
@@ -96,6 +97,41 @@ class MediaBatchRestoreNfoResponse(BaseModel):
     no_backup: list[int] = Field(description="视频旁没有备份")
     ambiguous: list[int] = Field(description="没有同名备份且其它备份不止一个, 未还原")
     failed: list[int] = Field(description="改名失败")
+    missing: list[int] = Field(description="不存在的 id")
+
+
+class MediaBatchUpdateFileMarksRequest(BaseModel):
+    """重新检测勾选视频的字幕、分辨率等文件相位, 就地更新 NFO 的文件相关标签与 poster / thumb 角标水印."""
+
+    ids: list[int] = Field(min_length=1, max_length=1000, description="MediaFile ID 列表; 上限防 SQLite 绑定变量超限")
+
+
+class FileMarksNfoCounts(BaseModel):
+    """各 NFO 结果的视频数."""
+
+    changed: int = 0
+    unchanged: int = 0
+    no_nfo: int = 0
+    ambiguous: int = 0
+    failed: int = 0
+
+
+class FileMarksImageCounts(BaseModel):
+    """各图片结果的视频数."""
+
+    updated: int = 0
+    unchanged: int = 0
+    skipped_no_source: int = 0
+    skipped_watermark_off: int = 0
+    skipped_link: int = 0
+    skipped_unbound: int = 0
+    failed: int = 0
+
+
+class MediaBatchUpdateFileMarksResponse(BaseModel):
+    results: list[FileMarksItem] = Field(description="每个存在的视频一项, 按请求顺序")
+    nfo_counts: FileMarksNfoCounts
+    image_counts: FileMarksImageCounts
     missing: list[int] = Field(description="不存在的 id")
 
 
