@@ -76,6 +76,7 @@ from .trash import (
     list_image_trash,
     move_to_trash,
     restore_from_trash,
+    undo_trash,
 )
 
 __all__ = [
@@ -148,6 +149,7 @@ __all__ = [
     "scan_inventory",
     "scan_trash",
     "to_local_path",
+    "undo_trash",
     "validate_blacklist_pattern",
     "validate_min_file_size",
     "validate_trailer_pattern",
