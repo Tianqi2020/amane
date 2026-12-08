@@ -10,10 +10,13 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 from abc import ABC, abstractmethod
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
 from urllib.parse import urlsplit
 
@@ -48,6 +51,9 @@ _SOLVER_SESSION_TIMEOUT_S = 15.0
 _CLEARANCE_TIMEOUT_CAP_S = 15.0
 # 同一来源连续这么多次「刚记下就复用失败」后停用复用 (直到池重建): 说明出口 / 指纹对不上, 复用只是白费一次直连.
 _CLEARANCE_BREAKER_LIMIT = 3
+# 直连复用遇 429: 无 Retry-After 时等这么久 (秒), 最长不超过上限; 之后经限速器重试一次.
+_CLEARANCE_429_DEFAULT_WAIT_S = 5.0
+_CLEARANCE_429_MAX_WAIT_S = 30.0
 # solver 的错误应答也是 JSON 信封 (FlareSolverr 用 500, trawl 用 400 / 429), 一律读信封里的 message.
 _SOLVER_ENVELOPE_STATUSES = frozenset(range(400, 600))
 # 建会话命令回这些状态码表示服务不认该命令 (如 trawl 1.x 回 400): 永久不带会话. 其余拒绝只影响本次.
@@ -94,9 +100,28 @@ def filter_clearance_cookies(cookies: object, host: str) -> list[dict[str, str]]
     return kept
 
 
+def parse_retry_after(value: str | None, *, default: float = _CLEARANCE_429_DEFAULT_WAIT_S) -> float:
+    """``Retry-After`` (秒数或 HTTP 日期) 转等待秒数, 夹到 [0, 上限]; 缺失 / 无法解析用默认值."""
+    wait = default
+    if value:
+        text = value.strip()
+        try:
+            wait = float(text)
+        except ValueError:
+            try:
+                moment = parsedate_to_datetime(text)
+                wait = (moment - datetime.now(moment.tzinfo or UTC)).total_seconds()
+            except TypeError, ValueError, IndexError:
+                wait = default
+    if not math.isfinite(wait):
+        wait = default
+    return min(max(wait, 0.0), _CLEARANCE_429_MAX_WAIT_S)
+
+
 async def _curl_clearance_fetch(
     url: str, user_agent: str, cookies: Mapping[str, str], impersonate: str, proxy: str | None, timeout_s: float
-) -> tuple[int, str]:
+) -> tuple[int, str, str | None]:
+    """返回 (状态码, 正文, Retry-After 头原文)."""
     from curl_cffi.requests import AsyncSession
 
     async with AsyncSession() as session:
@@ -109,7 +134,7 @@ async def _curl_clearance_fetch(
             timeout=timeout_s,
             allow_redirects=True,
         )
-        return resp.status_code, resp.text
+        return resp.status_code, resp.text, resp.headers.get("Retry-After")
 
 
 class _Clearance:
@@ -311,6 +336,8 @@ class BrowserPool:
                     concurrency=self._solver_concurrency,
                     reuse_clearance=self._solver_reuse_clearance,
                     reuse_proxy=self._solver_reuse_proxy,
+                    # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新.
+                    acquire=lambda url: self._web.acquire(url),
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -686,9 +713,16 @@ class SolverBackend:
         concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
         reuse_clearance: bool = False,
         reuse_proxy: str | None = None,
-        clearance_fetcher: Callable[[str, str, Mapping[str, str], str, str | None, float], Awaitable[tuple[int, str]]]
+        clearance_fetcher: Callable[
+            [str, str, Mapping[str, str], str, str | None, float],
+            Awaitable[tuple[int, str] | tuple[int, str, str | None]],
+        ]
         | None = None,
+        acquire: Callable[[str], Awaitable[None]] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        self._acquire = acquire
+        self._sleep = sleep
         self._reuse_clearance = reuse_clearance
         self._reuse_proxy = reuse_proxy or None
         self._clearance_fetcher = clearance_fetcher or _curl_clearance_fetch
@@ -814,23 +848,37 @@ class SolverBackend:
         if impersonate is None or not cookies:
             return None, None
         cookies.update(extra_cookies or {})
-        try:
-            status, text = await self._clearance_fetcher(
-                url,
-                clearance.user_agent,
-                cookies,
-                impersonate,
-                self._reuse_proxy,
-                min(timeout_ms / 1000, _CLEARANCE_TIMEOUT_CAP_S),
-            )
-        except Exception as exc:
-            self._drop_clearance(
-                scope,
-                clearance,
-                f"{type(exc).__name__}: {exc}",
-                expected=isinstance(exc, CurlError | OSError | TimeoutError),
-            )
-            return None, clearance
+        timeout_s = min(timeout_ms / 1000, _CLEARANCE_TIMEOUT_CAP_S)
+        status = 0
+        text = ""
+        for attempt in range(2):
+            try:
+                # 直连不经 WebClient.request, 须自己按 host 取限速许可 (与 WebClient 同一个 RateLimiters).
+                if self._acquire is not None:
+                    await self._acquire(url)
+                status, text, retry_after = _normalize_fetch(
+                    await self._clearance_fetcher(
+                        url, clearance.user_agent, cookies, impersonate, self._reuse_proxy, timeout_s
+                    )
+                )
+            except Exception as exc:
+                self._drop_clearance(
+                    scope,
+                    clearance,
+                    f"{type(exc).__name__}: {exc}",
+                    expected=isinstance(exc, CurlError | OSError | TimeoutError),
+                )
+                return None, clearance
+            if status != 429:
+                break
+            # 限流不代表 clearance 失效: 保留记录、不计熔断; 按 Retry-After 等一下, 经限速器重试一次.
+            if attempt == 0:
+                wait = parse_retry_after(retry_after)
+                logger.debug("solver clearance reuse rate limited; retrying once", scope=scope, wait=wait)
+                await self._sleep(wait)
+                continue
+            logger.debug("solver clearance reuse still rate limited; falling back to solver", scope=scope)
+            return None, None
         block = classify_block(text) if status == 200 else None
         if status != 200 or block in _FAILOVER_BLOCKS:
             self._drop_clearance(scope, clearance, f"status {status}" + (f", {block}" if block is not None else ""))
@@ -985,6 +1033,12 @@ class SolverBackend:
             await self._post({"cmd": "sessions.destroy", "session": scope}, timeout_s=_SOLVER_SESSION_TIMEOUT_S)
         except Exception as exc:
             logger.debug("solver session destroy failed (ignored)", session=scope, error=str(exc))
+
+
+def _normalize_fetch(result: tuple[int, str] | tuple[int, str, str | None]) -> tuple[int, str, str | None]:
+    if len(result) == 2:
+        return result[0], result[1], None
+    return result
 
 
 def _solver_ok(data: dict[str, Any]) -> bool:
