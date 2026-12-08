@@ -14,6 +14,8 @@ default:
 
 host := env("AMANE_HOST", "127.0.0.1")
 port := env("AMANE_PORT", "8000")
+# 后端热重载参数; 设为空串则不重载 (跑真实库时用, 免得别处改 .venv / 源码让后端自己重启打断任务).
+reload_args := env("AMANE_RELOAD_ARGS", "--reload --reload-dir src")
 
 # Sync Python + web deps; pull test fixtures; enable Git hooks
 # --replace-all 收敛 core.hooksPath 的多值残留: 普通 set 在该键已有多个取值时报错退出
@@ -132,7 +134,7 @@ dev: generate _dev-servers
 _dev-servers: _dev-uvicorn _dev-web
 
 _dev-uvicorn:
-    uv run uvicorn amane.api.app:create_app --factory --reload --host {{ host }} --port {{ port }}
+    uv run uvicorn amane.api.app:create_app --factory {{ reload_args }} --host {{ host }} --port {{ port }}
 
 # 代理目标由 vite.config.ts 从 AMANE_PORT 读出, 因此端口可任意改; 前端代码不读 API 地址.
 [env('AMANE_PORT', port)]
