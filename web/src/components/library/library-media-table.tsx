@@ -20,6 +20,7 @@ import {
   IconCube3dSphere,
   IconForms,
   IconRefresh,
+  IconStar,
   IconTag,
   IconTrash,
 } from "@tabler/icons-react";
@@ -34,6 +35,7 @@ import {
   batchSetStereoFormat,
   batchSubmitTasks,
   batchUpdateFileMarks,
+  batchUpdateNfoRating,
   deleteMedia,
   submitTask,
   updateMedia,
@@ -60,6 +62,7 @@ import { formatFileSize } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui";
 import { formatVideoSpec, StereoCell, StereoMenuItems, type StereoChoice } from "./stereo-format";
 import { buildFileMarksNotice } from "./file-marks-result";
+import { buildNfoRatingNotice } from "./nfo-rating-result";
 import classes from "./library-media-table.module.css";
 
 function statusColor(status: MediaFileStatus): string {
@@ -194,6 +197,7 @@ export function LibraryMediaTable({
   const [batchImporting, setBatchImporting] = useState(false);
   const [batchRestoring, setBatchRestoring] = useState(false);
   const [batchMarks, setBatchMarks] = useState(false);
+  const [batchRating, setBatchRating] = useState(false);
   const [batchStereo, setBatchStereo] = useState(false);
   const [stereoSavingId, setStereoSavingId] = useState<number | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<{ ids: number[]; workDir: boolean } | null>(
@@ -368,6 +372,37 @@ export function LibraryMediaTable({
     clear();
   }
 
+  /** 把 NFO 的 <rating> 校正为条目当前的生效分 (个人评分优先); 库忙时后端返回 409 与说明. */
+  async function handleBatchUpdateNfoRating() {
+    const ok = await confirm({
+      title: t("actions.updateNfoRatingTitle"),
+      message: t("actions.updateNfoRatingDesc", { num: selected.size }),
+      confirmLabel: t("actions.updateNfoRating"),
+      danger: false,
+    });
+    if (!ok) return;
+    const ids = selectedIds;
+    setBatchRating(true);
+    try {
+      const { data } = await batchUpdateNfoRating({ body: { ids }, throwOnError: true });
+      const { message, warn } = buildNfoRatingNotice(data, t);
+      notifications.show({
+        message,
+        color: warn ? "yellow" : "teal",
+        autoClose: warn ? 15000 : 6000,
+      });
+      invalidate();
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setBatchRating(false);
+    }
+    clear();
+  }
+
   /** 批量设定 3D 格式; `null` = 清除手动值, 恢复自动. 一次请求, 完成后刷新列表. */
   async function handleBatchStereo(choice: StereoChoice) {
     const ids = selectedIds;
@@ -503,6 +538,7 @@ export function LibraryMediaTable({
     batchImporting ||
     batchRestoring ||
     batchMarks ||
+    batchRating ||
     batchStereo;
 
   function openMediaDelete(ids: number[], includeWorkDir: boolean) {
@@ -572,6 +608,16 @@ export function LibraryMediaTable({
               onClick={() => void handleBatchUpdateFileMarks()}
             >
               {t("actions.updateFileMarks")}
+            </Button>
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconStar size={14} />}
+              loading={batchRating}
+              disabled={selected.size === 0}
+              onClick={() => void handleBatchUpdateNfoRating()}
+            >
+              {t("actions.updateNfoRating")}
             </Button>
             <Menu position="bottom-end" withinPortal>
               <Menu.Target>
@@ -653,6 +699,13 @@ export function LibraryMediaTable({
                   onClick={() => void handleBatchUpdateFileMarks()}
                 >
                   {t("actions.updateFileMarks")}
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconStar size={14} />}
+                  disabled={busy}
+                  onClick={() => void handleBatchUpdateNfoRating()}
+                >
+                  {t("actions.updateNfoRating")}
                 </Menu.Item>
                 <Menu.Sub>
                   <Menu.Sub.Target>
