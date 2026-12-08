@@ -82,17 +82,25 @@ class BrowserBackend(Protocol):
     async def close(self) -> None: ...
 
 
+DEFAULT_BACKEND_ORDER: tuple[BrowserBackendName, ...] = (
+    BrowserBackendName.SOLVER,
+    BrowserBackendName.PATCHRIGHT,
+    BrowserBackendName.CAMOUFOX,
+)
+"""全局与网站都没设后端顺序时的内置顺序."""
+
+
 class BrowserClient(Protocol):
     """``HttpClient`` 依赖的浏览器通道: 按后端名解析实际引擎, 调用方不感知实现."""
 
-    def resolve(self, override: BrowserBackendName | None) -> tuple[BrowserBackendName, ...]: ...
+    def resolve(self, site_backends: Sequence[BrowserBackendName] | None) -> tuple[BrowserBackendName, ...]: ...
 
     async def get_page(
         self,
         url: str,
         *,
         scope: str,
-        backend: BrowserBackendName | None = None,
+        backend: Sequence[BrowserBackendName] | None = None,
         cookies: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
         wait_for: str | None = None,
@@ -104,8 +112,8 @@ class BrowserClient(Protocol):
 class BrowserPool:
     """按配置解析并缓存后端实例; 引擎惰性启动, 空列表不产生任何实例.
 
-    全局配置是有顺序的后端列表, 逐个尝试直到拿到可用正文. 来源覆盖优先于全局且只用那一个:
-    ``SiteConfig.browser_backend`` 为 ``off`` 表示该来源显式禁用浏览器.
+    后端是有顺序的列表, 逐个尝试直到拿到可用正文. 顺序的解析: 全局列表非空则所有网站用全局;
+    全局为空用网站自己的列表; 网站也没设用 ``DEFAULT_BACKEND_ORDER``. 不用浏览器由网站的 ``use_browser=off`` 表达.
     solver 经注入的 HTTP 通道出站, 因此复用本实例的调用方在热重建后须调用 ``rebind_web_client``.
     """
 
@@ -130,11 +138,12 @@ class BrowserPool:
         self._preferred: dict[str, BrowserBackendName] = {}
         self._closed = False
 
-    def resolve(self, override: BrowserBackendName | None) -> tuple[BrowserBackendName, ...]:
-        """按尝试顺序给出后端; 空元组表示不使用浏览器. 来源覆盖优先, 覆盖为 ``off`` 表示显式禁用."""
-        if override is not None:
-            return () if override is BrowserBackendName.OFF else (override,)
-        return self._default
+    def resolve(self, site_backends: Sequence[BrowserBackendName] | None = None) -> tuple[BrowserBackendName, ...]:
+        """按尝试顺序给出后端: 全局非空用全局, 否则用网站自己的, 都没有用默认顺序."""
+        if self._default:
+            return self._default
+        site = tuple(b for b in dict.fromkeys(site_backends or ()) if b is not BrowserBackendName.OFF)
+        return site or DEFAULT_BACKEND_ORDER
 
     def rebind_web_client(self, web_client: WebClient) -> None:
         """热重建复用本实例时同步新的 HTTP 通道 (solver 经它出站)."""
@@ -145,7 +154,7 @@ class BrowserPool:
         url: str,
         *,
         scope: str,
-        backend: BrowserBackendName | None = None,
+        backend: Sequence[BrowserBackendName] | None = None,
         cookies: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
         wait_for: str | None = None,

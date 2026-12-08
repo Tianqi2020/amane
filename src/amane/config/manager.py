@@ -304,6 +304,15 @@ def _validate_proxy_url(value: str | None) -> str | None:
     return value
 
 
+def _backend_chain_schema(schema: dict[str, Any]) -> None:
+    """有顺序的后端列表: 可选项不含 ``off`` (空列表即不使用浏览器)."""
+    schema["items"] = {
+        "type": "string",
+        "enum": [str(b) for b in BrowserBackendName if b is not BrowserBackendName.OFF],
+    }
+    schema["x-ordered"] = True
+
+
 class SiteConfig(BaseModel):
     base_url: str | None = None
     use_proxy: bool = True
@@ -312,8 +321,9 @@ class SiteConfig(BaseModel):
     """该站点的专用代理; 留空使用 ``network.proxy``."""
     use_browser: BrowserMode = BrowserMode.AUTO
     """``auto`` 先直连, 首次命中 Cloudflare 挑战后该来源改用浏览器; 后端按 ``network.browser.backend`` 的顺序尝试."""
-    browser_backend: BrowserBackendName | None = Field(default=None, json_schema_extra={"x-hidden": True})
-    """覆盖 ``network.browser.backend`` (只用这一个, 不再按顺序切换); 仅在改用浏览器后生效, ``off`` 表示该来源禁用浏览器."""
+    browser_backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
+    """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
+    要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
     cookie: dict[str, str] = {}
 
     @field_validator("proxy")
@@ -331,10 +341,30 @@ class SiteConfig(BaseModel):
             return BrowserMode.OFF
         return v
 
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_single_browser_backend(cls, data: Any) -> Any:
+        """旧单值: ``None`` → 空列表; ``off`` → 空列表并把 ``use_browser`` 设为 ``off``; 其余 → 只含它的列表."""
+        if not isinstance(data, dict) or "browser_backend" not in data:
+            return data
+        old = data["browser_backend"]
+        if old is not None and not isinstance(old, str):
+            return data
+        data = dict(data)
+        if old is None:
+            data["browser_backend"] = []
+        elif old == BrowserBackendName.OFF:
+            data["browser_backend"] = []
+            data["use_browser"] = BrowserMode.OFF
+        else:
+            data["browser_backend"] = [old]
+        return data
+
     @field_validator("browser_backend")
     @classmethod
-    def _override_engine_available(cls, v: BrowserBackendName | None) -> BrowserBackendName | None:
-        return None if v is None else _require_browser_engine(v, strict=False)
+    def _normalize_site_backends(cls, v: list[BrowserBackendName]) -> list[BrowserBackendName]:
+        """去重并丢弃 ``off``; 不可用的引擎不拒绝, 运行期失败会切到下一个."""
+        return [_require_browser_engine(b, strict=False) for b in dict.fromkeys(v) if b is not BrowserBackendName.OFF]
 
     api_token: str | None = Field(default=None, json_schema_extra={"x-visible-keys": _SITES_WITH_API_TOKEN})
     official_routes: dict[str, Manufacturer] = Field(
@@ -605,24 +635,17 @@ def _require_browser_engine(
     return backend
 
 
-def _backend_chain_schema(schema: dict[str, Any]) -> None:
-    """有顺序的后端列表: 可选项不含 ``off`` (空列表即不使用浏览器)."""
-    schema["items"] = {
-        "type": "string",
-        "enum": [str(b) for b in BrowserBackendName if b is not BrowserBackendName.OFF],
-    }
-    schema["x-ordered"] = True
-
-
 class BrowserConfig(BaseModel):
     backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
-    """按顺序尝试的渲染后端: 前一个失败 (超时、挑战未过、引擎出错) 换下一个; 空表示不使用浏览器."""
+    """按顺序尝试的渲染后端: 前一个失败 (超时、挑战未过、引擎出错) 换下一个.
+    填了则所有网站按此顺序; 留空则按各网站自己的 ``browser_backend``, 网站也没设时按内置默认顺序 solver → patchright → camoufox.
+    不用浏览器请把网站的 ``use_browser`` 设为 ``off``; ``/api/network/browser`` 的 ``selected`` 返回生效的全局顺序 (留空时即默认顺序)."""
     bsk_path: str | None = Field(
         default=None,
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
     )
     """``bsk`` CLI 的路径; 桌面壳的 PATH 不含登录 shell 条目, 留空时从 PATH 查找."""
-    timeout: int = Field(default=30000, ge=5000, le=120000)
+    timeout: int = Field(default=60000, ge=5000, le=120000)
     """页面导航默认超时 (毫秒); 单次渲染可覆盖."""
     solver_url: str = Field(default="http://127.0.0.1:8191", pattern=r"^https?://.+")
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
@@ -651,7 +674,7 @@ class BrowserConfig(BaseModel):
 
 class NetworkConfig(BaseModel):
     proxy: str | None = None
-    timeout: float = Field(default=10.0, ge=5.0, le=300.0)
+    timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
     max_clients: int = Field(default=50, ge=5, le=500, json_schema_extra={"x-hidden": True})

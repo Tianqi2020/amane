@@ -17,7 +17,7 @@ from ..crawlers.factory import CrawlerFactory
 from ..crawlers.http import HttpClient
 from ..crawlers.r18dev import R18Database
 from ..db.models import TaskType
-from ..enums import BrowserBackendName, BrowserMode, SiteName
+from ..enums import SiteName
 from ..handlers import (
     ActorPushHandler,
     ActorScrapeHandler,
@@ -157,7 +157,6 @@ def build_network_stack(
         )
     else:
         browser.rebind_web_client(web_client)
-    _warn_disabled_browser_sources(hot, browser)
     http_client = HttpClient(web=web_client, browser=browser, browser_timeout=hot.network.browser.timeout)
     factory = CrawlerFactory(
         http_client,
@@ -170,18 +169,6 @@ def build_network_stack(
     )
 
     return NetworkStack(web_client=web_client, http_client=http_client, factory=factory, browser=browser)
-
-
-def _warn_disabled_browser_sources(hot: HotSettings, browser: BrowserPool) -> None:
-    """一律使用浏览器却没有可用后端的来源: 获取时必然失败, 在构造期给出一次明确告警.
-
-    ``auto`` 在无后端时退化为直连, ``browser_backend=off`` 是显式禁用, 均不在此告警.
-    """
-    for site, config in hot.scraping.site_config.items():
-        if config.use_browser is not BrowserMode.ALWAYS or config.browser_backend is BrowserBackendName.OFF:
-            continue
-        if not browser.resolve(config.browser_backend):
-            logger.warning("browser rendering enabled without backend", site=str(site))
 
 
 def build_r18_db(r18: R18Config) -> R18Database | None:

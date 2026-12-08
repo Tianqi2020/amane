@@ -1409,7 +1409,7 @@ export const BrowserBackendReportResponseSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'BrowserBackendReportResponse',
-    description: '``selected`` 是当前生效的后端, 按尝试顺序排列; 供界面标出顺位与「已选但不可用」.'
+    description: '``selected`` 是当前生效的全局后端, 按尝试顺序排列 (全局留空时即内置默认顺序); 供界面标出顺位与「已选但不可用」.'
 } as const;
 
 export const BrowserConfigSchema = {
@@ -1446,7 +1446,7 @@ export const BrowserConfigSchema = {
             maximum: 120000,
             minimum: 5000,
             title: 'Timeout',
-            default: 30000
+            default: 60000
         },
         solver_url: {
             type: 'string',
@@ -3567,6 +3567,7 @@ export const HotSettingsSchema = {
                 },
                 site_config: {
                     '10musume': {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3579,6 +3580,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     '1pondo': {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3591,6 +3593,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     airav: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3603,6 +3606,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     avbase: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3615,6 +3619,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     avsox: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3627,6 +3632,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     c0930: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3639,6 +3645,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     caribbeancom: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3651,6 +3658,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     dahlia: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3663,6 +3671,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     dmm: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3675,6 +3684,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     faleno: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3687,6 +3697,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     fc2: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3699,6 +3710,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     fc2club: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3711,6 +3723,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     fc2ppvdb: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3723,6 +3736,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     freejavbt: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3735,6 +3749,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     getchu: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3747,6 +3762,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     gfriends: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3759,6 +3775,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     giga: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3771,6 +3788,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     h0930: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3783,6 +3801,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     h4610: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3795,6 +3814,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     heyzo: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3807,6 +3827,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     iqqtv: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3819,6 +3840,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     jav321: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3831,6 +3853,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     javbus: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3843,6 +3866,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     javdb: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3855,6 +3879,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     javlibrary: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3867,6 +3892,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     kin8: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3879,6 +3905,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     local_nfo: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3891,6 +3918,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     mgstage: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3903,6 +3931,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     minnano: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3915,6 +3944,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     muramura: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3927,6 +3957,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     official: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3939,6 +3970,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     pacopacomama: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3951,6 +3983,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     prestige: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3963,6 +3996,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     r18dev: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3975,6 +4009,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     theporndb: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3987,6 +4022,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     wikipedia: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -3999,6 +4035,7 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     xcity: {
+                        browser_backend: [],
                         cookie: {},
                         languages: [
                             'zh',
@@ -4106,13 +4143,13 @@ export const HotSettingsSchema = {
         network: {
             $ref: '#/components/schemas/NetworkConfig',
             default: {
-                timeout: 10,
+                timeout: 20,
                 max_retries: 2,
                 max_clients: 50,
                 browser: {
                     backend: [],
                     solver_url: 'http://127.0.0.1:8191',
-                    timeout: 30000
+                    timeout: 60000
                 },
                 chunked_threshold: 2097152,
                 chunk_size: 1048576,
@@ -7562,7 +7599,7 @@ export const NetworkConfigSchema = {
             maximum: 300,
             minimum: 5,
             title: 'Timeout',
-            default: 10
+            default: 20
         },
         max_retries: {
             type: 'integer',
@@ -10938,15 +10975,18 @@ export const SiteConfigSchema = {
             default: 'auto'
         },
         browser_backend: {
-            anyOf: [
-                {
-                    $ref: '#/components/schemas/BrowserBackendName'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            'x-hidden': true
+            items: {
+                type: 'string',
+                enum: [
+                    'patchright',
+                    'camoufox',
+                    'bsk',
+                    'solver'
+                ]
+            },
+            type: 'array',
+            title: 'Browser Backend',
+            'x-ordered': true
         },
         cookie: {
             additionalProperties: {

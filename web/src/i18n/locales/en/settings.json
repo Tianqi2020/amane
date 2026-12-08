@@ -381,13 +381,21 @@
           },
           "browser_backend": {
             "label": "Browser Backend",
-            "description": "Overrides the global backend; \"off\" disables the browser for this source",
+            "description": "Browser backends tried in this order when this site hits a Cloudflare challenge; only used when the global browser backend is empty; leave empty for the default order Solver → Patchright → Camoufox",
             "options": {
               "off": "Off",
               "patchright": "Patchright",
               "camoufox": "Camoufox",
               "bsk": "BrowserSkill",
               "solver": "Solver"
+            },
+            "$": {
+              "options": {
+                "patchright": "Patchright",
+                "camoufox": "Camoufox",
+                "bsk": "BrowserSkill",
+                "solver": "Solver"
+              }
             }
           },
           "cookie": {
@@ -680,7 +688,7 @@
         },
         "backend": {
           "label": "Browser backend",
-          "description": "Tried in order; when one fails (timeout, challenge not solved, browser error) the next one is used, and each site remembers the backend that last worked. Leave empty to disable browser rendering",
+          "description": "Tried in order; when one fails (timeout, challenge not solved, browser error) the next one is used, and each site remembers the backend that last worked. If set, every site uses this order; if empty, each site uses its own order, and sites without one use Solver → Patchright → Camoufox",
           "options": {
             "off": "Off",
             "patchright": "Patchright",

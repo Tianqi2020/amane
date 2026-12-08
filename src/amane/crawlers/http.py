@@ -19,7 +19,7 @@ from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from ..config import SiteConfig
@@ -66,14 +66,14 @@ class HttpClient:
         *,
         source: str | None = None,
         browser_mode: BrowserMode = BrowserMode.AUTO,
-        browser_backend: BrowserBackendName | None = None,
+        browser_backend: Sequence[BrowserBackendName] | None = None,
         browser_timeout: float = 30000.0,
         browser_required: set[str] | None = None,
     ):
         self._web = web
         self._browser = browser
         self._source = source
-        self._browser_backend = browser_backend
+        self._browser_backend = tuple(browser_backend) if browser_backend else None
         self._browser_timeout = browser_timeout
         self._policy = RenderPolicy(
             mode=browser_mode,
