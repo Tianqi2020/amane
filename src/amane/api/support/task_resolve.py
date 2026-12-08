@@ -16,6 +16,7 @@ from ...handlers import (
     ScrapePayload,
     SemanticBenchmarkPayload,
     SemanticIndexPayload,
+    SeriesRefreshPayload,
     UpscalePayload,
 )
 from ..models import (
@@ -31,6 +32,7 @@ from ..models import (
     ScrapeSubmission,
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
+    SeriesRefreshSubmission,
     TaskSubmission,
     UpscaleSubmission,
 )
@@ -52,6 +54,7 @@ ResolvedPayload = (
     | RescrapePayload
     | SemanticIndexPayload
     | SemanticBenchmarkPayload
+    | SeriesRefreshPayload
 )
 
 
@@ -93,5 +96,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.SEMANTIC_INDEX, SemanticIndexPayload(limit=req.limit, force=req.force, kinds=req.kinds)
         case SemanticBenchmarkSubmission():
             return TaskType.SEMANTIC_BENCHMARK, SemanticBenchmarkPayload()
+        case SeriesRefreshSubmission():
+            return TaskType.SERIES_REFRESH, SeriesRefreshPayload(series_id=req.series_id, catalog_id=req.catalog_id)
         case _:
             assert_never(req)

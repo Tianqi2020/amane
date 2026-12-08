@@ -110,6 +110,7 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         runtime=v.runtime_mins or (mono.runtime_mins if mono is not None else None),
         tags=tags,
         series=series,
+        series_id=str(detail.series.id) if detail.series and detail.series.id is not None else None,
         plot=plot or None,
         poster_urls=poster_urls,
         thumb_urls=thumb_urls,

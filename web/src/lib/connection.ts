@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import {
   getTaskResumeQueryKey,
   listMediaQueryKey,
+  listSeriesCatalogsQueryKey,
   listTasksQueryKey,
 } from "@/client/@tanstack/react-query.gen";
 import { assertNever, exhaustiveTuple, isOneOf } from "@/lib/exhaustive";
@@ -197,6 +198,9 @@ function handleEvent(queryClient: QueryClient, event: WSEvent) {
       useProgressStore.getState().clearProgress(numField(event.data, "task_id", -1));
       invalidateTaskQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: listMediaQueryKey() });
+      // 系列刷新与刮削都会改清单状态 (番号现算), 总览与系列详情的清单一并失效.
+      queryClient.invalidateQueries({ queryKey: listSeriesCatalogsQueryKey() });
+      queryClient.invalidateQueries({ queryKey: [{ _id: "getSeriesCatalogBySeries" }] });
       break;
     case "task.failed":
       useProgressStore.getState().clearProgress(numField(event.data, "task_id", -1));

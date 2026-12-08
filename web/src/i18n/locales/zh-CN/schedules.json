@@ -76,6 +76,11 @@
       "force": "全部重新编码",
       "limit": "最多 {{limit}} 条",
       "kinds": "索引范围 {{kinds}}"
+    },
+    "series_refresh": {
+      "all": "全部系列",
+      "series": "系列 #{{id}}",
+      "catalog": "清单 #{{id}}"
     }
   },
   "labels": {

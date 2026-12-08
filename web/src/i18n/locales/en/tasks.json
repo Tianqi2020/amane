@@ -84,7 +84,8 @@
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
-    "test_mode_undo": "Undo test mode"
+    "test_mode_undo": "Undo test mode",
+    "series_refresh": "Series works"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -200,7 +201,12 @@
       "skipped_other": "result.testModeUndo.skipped",
       "failed_one": "result.testModeUndo.failed",
       "failed_other": "result.testModeUndo.failed"
-    }
+    },
+    "seriesRefreshed": "Refreshed {{value}}",
+    "seriesNewWorks": "New works {{value}}",
+    "seriesResolved": "Series linked {{value}}",
+    "seriesUnresolved": "No series ID {{value}}",
+    "seriesFailed": "Failed {{value}}"
   },
   "status": {
     "queued": "Queued",
@@ -225,7 +231,8 @@
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",
-      "test_mode_undo": "Undo test mode"
+      "test_mode_undo": "Undo test mode",
+      "series_refresh": "Series works"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -483,6 +490,16 @@
       "force": {
         "label": "Force overwrite",
         "description": "Overwrite existing images and person fields on the media server"
+      }
+    },
+    "series_refresh": {
+      "series_id": {
+        "label": "Series",
+        "description": "Local series ID; use either this or the catalog ID, leave both empty for all series"
+      },
+      "catalog_id": {
+        "label": "Catalog",
+        "description": "Series catalog ID; use either this or the series ID, leave both empty for all series"
       }
     }
   },

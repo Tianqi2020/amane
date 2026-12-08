@@ -72,7 +72,8 @@
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
-    "test_mode_undo": "撤回测试模式"
+    "test_mode_undo": "撤回测试模式",
+    "series_refresh": "系列作品"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -159,7 +160,12 @@
         "skipped": "跳过",
         "failed": "失败"
       }
-    }
+    },
+    "seriesRefreshed": "已刷新 {{value}}",
+    "seriesNewWorks": "新作品 {{value}}",
+    "seriesResolved": "新增系列 {{value}}",
+    "seriesUnresolved": "未找到系列 ID {{value}}",
+    "seriesFailed": "失败 {{value}}"
   },
   "status": {
     "queued": "排队中",
@@ -183,7 +189,8 @@
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",
-      "test_mode_undo": "撤回测试模式"
+      "test_mode_undo": "撤回测试模式",
+      "series_refresh": "系列作品"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -442,6 +449,16 @@
       "force": {
         "label": "强制覆盖",
         "description": "覆盖媒体服务器上已有的头像与人物字段"
+      }
+    },
+    "series_refresh": {
+      "series_id": {
+        "label": "系列",
+        "description": "本地系列的编号; 与清单二选一, 都留空表示全部系列"
+      },
+      "catalog_id": {
+        "label": "清单",
+        "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
       }
     }
   },

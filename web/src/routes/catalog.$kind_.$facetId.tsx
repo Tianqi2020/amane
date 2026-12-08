@@ -25,6 +25,7 @@ import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sent
 import { ActorCardGrid } from "@/components/media/actor-grid";
 import { FacetFavoriteStar } from "@/components/media/facet-favorite-star";
 import { PosterGrid } from "@/components/media/poster-grid";
+import { SeriesWorksSection } from "@/components/series/series-works-section";
 import { isOneOf } from "@/lib/exhaustive";
 import { CATALOG_FACET_KINDS, FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_FILTER_PARAM, metaSearchForFacet } from "@/lib/facets";
@@ -151,6 +152,8 @@ function FacetDetailPage() {
           )}
         </Stack>
       )}
+
+      {kind === "series" && <SeriesWorksSection seriesId={id} />}
 
       {showActors && (
         <Stack gap="xs">

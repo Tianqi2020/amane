@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import R18Named, R18Person, R18Video, R18VideoDetail
+from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
 
 _TITLE_SIMILARITY = 0.5
 
@@ -109,6 +109,29 @@ class R18Repository:
         )
         result = await self.session.execute(stmt, {"number": number, "cids": candidates})
         return [dict(row) for row in result.mappings().all()]
+
+    async def find_series(self, number: str) -> R18Named | None:
+        """番号所在的系列; 配信与通販两种行任一带 ``series_id`` 即可, 都没有 (或系列表缺行) 返回 None."""
+        candidates = content_id_candidates(number)
+        stmt = text(
+            "SELECT series_id FROM derived_video "
+            "WHERE (upper(dvd_id) = upper(:number) OR content_id = ANY(:cids)) AND series_id IS NOT NULL "
+            "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 1"
+        )
+        row = (await self.session.execute(stmt, {"number": number, "cids": candidates})).first()
+        if row is None:
+            return None
+        return await self._get_named("derived_series", row[0]) or R18Named(id=row[0])
+
+    async def list_series_works(self, series_id: int, limit: int = 2000) -> list[R18SeriesWork]:
+        """系列下的全部行 (配信与通販); 同一部片的多行由调用方按番号合并."""
+        stmt = text(
+            "SELECT content_id, service_code, dvd_id, title_ja, release_date, jacket_thumb_url, jacket_full_url "
+            "FROM derived_video WHERE series_id = :series_id "
+            "ORDER BY release_date ASC NULLS LAST, content_id LIMIT :limit"
+        )
+        rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
+        return [R18SeriesWork.model_validate(dict(row)) for row in rows]
 
     async def get_detail(self, number: str) -> R18VideoDetail | None:
         rows = await self.find_video_rows(number)

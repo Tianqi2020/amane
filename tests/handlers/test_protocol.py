@@ -26,6 +26,7 @@ from amane.handlers.models import (
     ScrapeResult,
     SemanticBenchmarkResult,
     SemanticIndexResult,
+    SeriesRefreshResult,
     TestModeUndoResult,
     UndoReportItem,
     UpscaleResult,
@@ -104,6 +105,9 @@ RESULT_CASES = [
     pytest.param(SemanticIndexResult(scanned=10, indexed=8, skipped=1, missing=1, failed=0), id="semantic_index"),
     pytest.param(R18ImportResult(imported=True, etag=None), id="r18_import"),
     pytest.param(RescrapeResult(submitted=5, metadata=3, actors=2), id="rescrape"),
+    pytest.param(
+        SeriesRefreshResult(resolved=1, unresolved=2, refreshed=3, failed=0, new_works=4), id="series_refresh"
+    ),
     pytest.param(
         ScanInvalidResult(
             inventory_id="abc123",

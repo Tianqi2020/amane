@@ -11,6 +11,14 @@ from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin
 from .schedules import SchedulesRepoMixin
+from .series_catalogs import (
+    SeriesCatalogDetail,
+    SeriesCatalogsRepoMixin,
+    SeriesCatalogSummary,
+    SeriesRef,
+    SeriesWorkRow,
+    UnresolvedSeries,
+)
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
 from .tasks import TasksRepoMixin
 
@@ -29,7 +37,13 @@ __all__ = [
     "NfoReviewsRepoMixin",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
+    "SeriesCatalogDetail",
+    "SeriesCatalogSummary",
+    "SeriesCatalogsRepoMixin",
     "SeriesFolderReviewRow",
     "SeriesFolderReviewsRepoMixin",
+    "SeriesRef",
+    "SeriesWorkRow",
     "TasksRepoMixin",
+    "UnresolvedSeries",
 ]

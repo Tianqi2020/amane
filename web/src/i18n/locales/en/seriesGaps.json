@@ -1,0 +1,50 @@
+{
+  "title": "Series gaps",
+  "description": "Compare DMM series listings against the local library to find works still missing.",
+  "refreshAll": "Refresh all",
+  "refreshQueued": "Refresh task submitted",
+  "markSeen": "Mark as seen",
+  "markSeenDone": "Marked as seen",
+  "colSeries": "Series",
+  "colRefreshed": "Last refreshed",
+  "colError": "Status",
+  "colActions": "Actions",
+  "refreshedAt": "Refreshed {{time}}",
+  "neverRefreshed": "Not refreshed yet",
+  "empty": "No series listings yet. Use Refresh all to build them.",
+  "unresolvedTitle": "Series ID not found",
+  "unresolvedHint": "These series have films but no DMM series ID could be determined; every Refresh all retries them.",
+  "status": {
+    "owned": "Have video",
+    "metadata_only": "Metadata only",
+    "missing": "Missing"
+  },
+  "new": "New",
+  "notInSource": "Gone from source",
+  "counts": {
+    "owned_one": "{{count}} owned",
+    "owned_other": "{{count}} owned",
+    "metadata_only": "{{count}} metadata only",
+    "missing_one": "counts.missing",
+    "missing_other": "counts.missing",
+    "new_one": "counts.new",
+    "new_other": "counts.new",
+    "total": "{{count}} total"
+  },
+  "section": {
+    "title": "All works",
+    "refresh": "Refresh listing",
+    "scrape": "Scrape as metadata",
+    "scrapeAll_one": "section.scrapeAll",
+    "scrapeAll_other": "section.scrapeAll",
+    "scrapeQueued_one": "Submitted {{count}} scrape task",
+    "scrapeQueued_other": "section.scrapeQueued",
+    "noCatalog": "No work listing for this series yet.",
+    "empty": "The listing has no works.",
+    "unresolved": "Series ID not found: {{reason}}",
+    "refreshError": "Last refresh failed: {{reason}}",
+    "showLimited_one": "Show limited editions ({{count}})",
+    "showLimited_other": "Show limited editions ({{count}})"
+  },
+  "limited": "Limited"
+}
