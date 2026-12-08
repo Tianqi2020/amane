@@ -2709,6 +2709,14 @@ export type LibraryCreateRequest = {
      */
     misfit_target_id?: number | null;
     /**
+     * Organize Target Path
+     */
+    organize_target_path?: string | null;
+    /**
+     * Misfit Target Path
+     */
+    misfit_target_path?: string | null;
+    /**
      * Scan
      */
     scan?: boolean;
@@ -2906,6 +2914,14 @@ export type LibraryResponse = {
      * Misfit Target Id
      */
     misfit_target_id?: number | null;
+    /**
+     * Organize Target Path
+     */
+    organize_target_path?: string | null;
+    /**
+     * Misfit Target Path
+     */
+    misfit_target_path?: string | null;
 };
 
 /**
@@ -3024,6 +3040,18 @@ export type LibraryUpdateRequest = {
      * Misfit Target Id
      */
     misfit_target_id?: number | null;
+    /**
+     * Organize Target Path
+     *
+     * 只写: 整理到的文件夹, 规则同创建请求; 空串或 null 清空.
+     */
+    organize_target_path?: string | null;
+    /**
+     * Misfit Target Path
+     *
+     * 只写: 纠错到的文件夹, 规则同创建请求; 空串或 null 清空.
+     */
+    misfit_target_path?: string | null;
 };
 
 /**
