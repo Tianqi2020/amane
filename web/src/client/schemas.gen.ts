@@ -4665,7 +4665,9 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/LoggingConfig',
             default: {
                 level: 'INFO',
-                debug_capture: false
+                debug_capture: false,
+                debug_capture_images: false,
+                debug_capture_videos: false
             }
         },
         test_mode: {
@@ -6609,6 +6611,16 @@ export const LoggingConfigSchema = {
         debug_capture: {
             type: 'boolean',
             title: 'Debug Capture',
+            default: false
+        },
+        debug_capture_images: {
+            type: 'boolean',
+            title: 'Debug Capture Images',
+            default: false
+        },
+        debug_capture_videos: {
+            type: 'boolean',
+            title: 'Debug Capture Videos',
             default: false
         }
     },

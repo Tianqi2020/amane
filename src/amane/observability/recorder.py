@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import structlog
 
@@ -201,6 +202,7 @@ class Recorder:
         seq = self._seq
         body_file: str | None = None
         stored: bytes | None = None
+        body_size = len(body) if body is not None else None
         if capture_body and body is not None and not skip_http_body():
             ext = _guess_ext(content_type, body)
             body_file = f"bodies/{seq:04d}{ext}"
@@ -216,6 +218,7 @@ class Recorder:
                     error=error,
                     content_type=content_type,
                     body_file=body_file,
+                    body_size=body_size,
                     elapsed_ms=elapsed_ms,
                 ),
                 body=stored,
@@ -301,6 +304,8 @@ class Recorder:
         success: bool,
         error: str | None,
         debug_capture: bool,
+        capture_images: bool = False,
+        capture_videos: bool = False,
     ) -> None:
         try:
             self._close_log_handler()
@@ -310,7 +315,7 @@ class Recorder:
 
             keep_http = (not success) or debug_capture
             if keep_http and self._exchanges:
-                self._flush_http(self.root / "http")
+                self._flush_http(self.root / "http", capture_images=capture_images, capture_videos=capture_videos)
                 self._http_captured = True
                 self._capture_reason = CaptureReason.DEBUG_FLAG if debug_capture and success else CaptureReason.FAILURE
             else:
@@ -368,11 +373,20 @@ class Recorder:
         root_logger.removeHandler(handler)
         handler.close()
 
-    def _flush_http(self, http_dir: Path) -> None:
+    def _flush_http(self, http_dir: Path, *, capture_images: bool = False, capture_videos: bool = False) -> None:
         http_dir.mkdir(parents=True, exist_ok=True)
         (http_dir / "bodies").mkdir(parents=True, exist_ok=True)
         with (http_dir / "index.jsonl").open("w", encoding="utf-8") as f:
             for item in self._exchanges:
+                if item.body is not None and item.meta.body_file:
+                    kind = classify_body(item.meta.content_type, item.meta.url, item.body)
+                    allowed = (
+                        kind == "text" or (kind == "image" and capture_images) or (kind == "video" and capture_videos)
+                    )
+                    if not allowed:
+                        item.meta.body_file = None
+                        item.meta.body_note = "正文未保存（二进制）"
+                        item.body = None
                 if item.body is not None and item.meta.body_file:
                     (http_dir / item.meta.body_file).write_bytes(item.body)
                 f.write(item.meta.model_dump_json() + "\n")
@@ -429,6 +443,48 @@ def _site_from_context() -> str | None:
         return str(site) if site is not None else None
     except Exception:
         return None
+
+
+_TEXT_CT_MARKERS = ("json", "xml", "html", "javascript", "ecmascript", "yaml", "x-www-form-urlencoded", "graphql")
+_VIDEO_CT_MARKERS = ("mpegurl", "mp2t", "mp4", "matroska", "webm", "dash+xml")
+_VIDEO_SUFFIXES = (".mp4", ".m4s", ".m4v", ".m3u8", ".ts", ".mkv", ".webm", ".mov", ".flv", ".avi", ".wmv", ".mpd")
+_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".ico", ".svg")
+_IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"BM", b"RIFF")
+
+
+def classify_body(content_type: str | None, url: str, body: bytes) -> str:
+    """把响应正文归为 text / image / video / other; 优先看 content-type, 缺失或笼统时看 URL 后缀与前若干字节."""
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if ct.startswith("image/"):
+        return "text" if ct == "image/svg+xml" else "image"
+    if ct.startswith("video/") or (any(m in ct for m in _VIDEO_CT_MARKERS) and not ct.startswith("text/")):
+        return "video"
+    if ct.startswith("text/") or any(m in ct for m in _TEXT_CT_MARKERS):
+        return "text"
+    if ct.startswith("audio/"):
+        return "other"
+    path = urlsplit(url).path.lower()
+    if ct in ("", "application/octet-stream", "binary/octet-stream", "application/binary"):
+        if path.endswith(_VIDEO_SUFFIXES):
+            return "video"
+        if path.endswith(_IMAGE_SUFFIXES) or body.startswith(_IMAGE_MAGIC):
+            return "image"
+        if not ct and _looks_like_text(body):
+            return "text"
+    return "other"
+
+
+def _looks_like_text(body: bytes) -> bool:
+    head = body[:2048]
+    if b"\x00" in head:
+        return False
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as e:
+        # 只是截断在多字节字符中间, 不算二进制
+        if e.start < len(head) - 4:
+            return False
+    return True
 
 
 def _guess_ext(content_type: str | None, body: bytes) -> str:
