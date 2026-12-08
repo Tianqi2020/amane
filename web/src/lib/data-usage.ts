@@ -1,0 +1,59 @@
+import type { DataUsageItem, DataUsageLevel, DataUsageLocation } from "@/client/types.gen";
+import { exhaustiveRecord } from "@/lib/exhaustive";
+
+export type UsageView = "location" | "type";
+
+/** 级别徽标颜色: 绿 = 放心清, 黄 = 需重新下载, 红 = 会丢数据, 灰 = 不可清. */
+export const LEVEL_COLOR = exhaustiveRecord<DataUsageLevel>()({
+  safe: "green",
+  redownload: "yellow",
+  lossy: "red",
+  protected: "gray",
+});
+
+/** 类型视角下组的排列顺序: 越安全越靠前. */
+const LEVEL_ORDER: readonly DataUsageLevel[] = ["safe", "redownload", "lossy", "protected"];
+
+export interface UsageGroup {
+  /** 稳定标识: 位置视角是 location, 类型视角是 type. */
+  id: string;
+  items: DataUsageItem[];
+  /** 位置视角下对应的位置汇总 (类型视角为空). */
+  location?: DataUsageLocation;
+}
+
+export function sumBytes(items: readonly DataUsageItem[]): number {
+  return items.reduce((sum, item) => sum + item.size_bytes, 0);
+}
+
+export function groupByLocation(
+  items: readonly DataUsageItem[],
+  locations: readonly DataUsageLocation[],
+): UsageGroup[] {
+  return locations.map((location) => ({
+    id: location.location,
+    location,
+    items: items.filter((item) => item.location === location.location),
+  }));
+}
+
+export function groupByType(items: readonly DataUsageItem[]): UsageGroup[] {
+  const byType = new Map<string, DataUsageItem[]>();
+  for (const item of items) {
+    const bucket = byType.get(item.type);
+    if (bucket) bucket.push(item);
+    else byType.set(item.type, [item]);
+  }
+  return [...byType.entries()]
+    .map(([id, group]) => ({ id, items: group }))
+    .toSorted((a, b) => {
+      const levelA = LEVEL_ORDER.indexOf(a.items[0]?.level ?? "protected");
+      const levelB = LEVEL_ORDER.indexOf(b.items[0]?.level ?? "protected");
+      return levelA - levelB || sumBytes(b.items) - sumBytes(a.items);
+    });
+}
+
+/** 条目此刻能否被勾选: 协议级可清, 且没有被「有任务在执行」挡住. */
+export function isSelectable(item: DataUsageItem, runningTasks: number): boolean {
+  return item.clearable && !(item.needs_idle_worker === true && runningTasks > 0);
+}
