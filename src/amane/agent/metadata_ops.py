@@ -7,7 +7,7 @@ from pydantic_ai.capabilities import Capability
 
 from ..aggregate import compute_merge_updates
 from ..db.models import TaskType
-from ..db.repo_types import MetadataFields, WriteMode
+from ..db.repo_types import MetadataFields, WriteMode, check_user_rating
 from ..enums import MetadataField
 from ..handlers.models import CacheKind, ScrapePayload
 from ..parsing import ContentType
@@ -30,6 +30,7 @@ _AGENT_PATCH_KEYS = frozenset(
         "trailer_urls",
         "extrafanart_urls",
         "scores",
+        "user_rating",
         "external_ids",
         "source_urls",
     }
@@ -51,6 +52,10 @@ def build_metadata_ops_capability() -> Capability[AgentDeps]:
         unknown = sorted(set(patch) - _AGENT_PATCH_KEYS)
         if unknown:
             return unknown_field_error(unknown, _AGENT_PATCH_KEYS)
+        try:
+            check_user_rating(patch.get("user_rating"))
+        except ValueError as exc:
+            return {"error": str(exc)}
         row = await ctx.deps.repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, **cast(MetadataFields, patch))
         if row is None:
             return {"error": f"metadata {metadata_id} 不存在"}
