@@ -147,7 +147,7 @@ async def test_always_source_routes_get_html_through_browser(mock_web, mock_brow
     client = HttpClient(web=mock_web, browser=mock_browser, browser_timeout=12345)
     view = client.for_source(
         "minnano",
-        SiteConfig(use_browser=BrowserMode.ALWAYS, browser_backend=BrowserBackendName.CAMOUFOX),
+        SiteConfig(use_browser=BrowserMode.ALWAYS, browser_backend=[BrowserBackendName.CAMOUFOX]),
     )
     mock_browser.get_page.return_value = ("<html><body>ok</body></html>", None)
 
@@ -158,7 +158,7 @@ async def test_always_source_routes_get_html_through_browser(mock_web, mock_brow
     call = mock_browser.get_page.await_args
     assert call.args[0] == "https://www.minnano-av.com/search_result.php"
     assert call.kwargs["scope"] == "minnano"
-    assert call.kwargs["backend"] is BrowserBackendName.CAMOUFOX
+    assert call.kwargs["backend"] == (BrowserBackendName.CAMOUFOX,)
     assert call.kwargs["cookies"] == {"a": "b"}
     assert call.kwargs["timeout"] == 12345
     assert call.kwargs["network_idle_timeout"] == 3000.0

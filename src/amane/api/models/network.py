@@ -75,7 +75,7 @@ class BrowserBackendItemResponse(BaseModel):
 
 
 class BrowserBackendReportResponse(BaseModel):
-    """``selected`` 是当前生效的后端, 按尝试顺序排列; 供界面标出顺位与「已选但不可用」."""
+    """``selected`` 是当前生效的全局后端, 按尝试顺序排列 (全局留空时即内置默认顺序); 供界面标出顺位与「已选但不可用」."""
 
     model_config = ConfigDict(extra="forbid")
 

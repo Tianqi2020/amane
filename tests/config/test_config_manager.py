@@ -17,6 +17,7 @@ from amane.config import (
     DownloadableResource,
     HotSettings,
     MediaServerConfig,
+    NetworkConfig,
     NfoConfig,
     ScrapingConfig,
     SiteConfig,
@@ -252,7 +253,7 @@ class TestBrowserTimeoutMigration:
             ({"network": {"browser_timeout": 45000}}, 45000),
             ({"network": {"browser": {"backend": "camoufox", "timeout": 60000}}}, 60000),
             ({"network": {"browser_timeout": 45000, "browser": {"timeout": 60000}}}, 60000),
-            ({"network": {"browser": {"backend": "solver"}}}, 30000),
+            ({"network": {"browser": {"backend": "solver"}}}, 60000),
         ],
     )
     def test_browser_timeout_moves_into_browser_config(self, payload: dict, expected: int):
@@ -311,6 +312,34 @@ class TestBrowserBackendAvailability:
         assert "off" not in schema["items"]["enum"]
         assert schema["items"]["enum"][0] == "patchright"
 
+    def test_default_timeouts(self):
+        assert BrowserConfig().timeout == 60000
+        assert NetworkConfig().timeout == 20.0
+
+    def test_site_schema_is_visible_and_ordered(self):
+        schema = SiteConfig.model_json_schema()["properties"]["browser_backend"]
+
+        assert "x-hidden" not in schema
+        assert schema["x-ordered"] is True
+        assert "off" not in schema["items"]["enum"]
+
+    @pytest.mark.parametrize(
+        ("raw", "backend", "mode"),
+        [
+            (None, [], BrowserMode.AUTO),
+            ("off", [], BrowserMode.OFF),
+            ("patchright", [BrowserBackendName.PATCHRIGHT], BrowserMode.AUTO),
+            (["solver", "solver", "off", "bsk"], [BrowserBackendName.SOLVER, BrowserBackendName.BSK], BrowserMode.AUTO),
+        ],
+    )
+    def test_site_backend_migration(self, raw: object, backend: list[BrowserBackendName], mode: BrowserMode):
+        site = SiteConfig.model_validate({"browser_backend": raw})
+
+        assert (site.browser_backend, site.use_browser) == (backend, mode)
+
+    def test_site_backend_default_is_empty(self):
+        assert SiteConfig().browser_backend == []
+
     def test_unavailable_engine_rejected(self, monkeypatch: pytest.MonkeyPatch):
         def _raise(name: str) -> None:
             raise ImportError(name)
@@ -325,7 +354,7 @@ class TestBrowserBackendAvailability:
         config = BrowserConfig(backend=[BrowserBackendName.SOLVER, BrowserBackendName.CAMOUFOX])
         assert config.backend == [BrowserBackendName.SOLVER, BrowserBackendName.CAMOUFOX]
         with pytest.raises(ValidationError, match="请改用 solver"):
-            SiteConfig(browser_backend=BrowserBackendName.PATCHRIGHT)
+            SiteConfig(browser_backend=[BrowserBackendName.PATCHRIGHT])
 
 
 class TestSiteBrowserMode:
@@ -770,7 +799,7 @@ class TestBskBackendAvailability:
         with pytest.raises(ValidationError, match="未找到 bsk CLI"):
             BrowserConfig(backend=[BrowserBackendName.BSK])
         # 来源级覆盖看不到全局 bsk_path, 只在这一层放行, 运行期再报.
-        assert SiteConfig(browser_backend=BrowserBackendName.BSK).browser_backend is BrowserBackendName.BSK
+        assert SiteConfig(browser_backend=[BrowserBackendName.BSK]).browser_backend == [BrowserBackendName.BSK]
 
     def test_declared_path_is_enough(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
         fake = tmp_path / "bsk"
