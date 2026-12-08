@@ -10,11 +10,12 @@ _SCORE_MIN = 0.0
 _SCORE_MAX = 10.0
 
 
-def score_counts_from_raw(raw: Mapping[str, Mapping[str, object]]) -> dict[str, int | None]:
+def score_counts_from_raw(raw: Mapping[str, object]) -> dict[str, int | None]:
     """从各站 raw 快照取评分人数; 缺失、非整数与非正数一律为 None (旧快照没有该键)."""
     counts: dict[str, int | None] = {}
     for site, snapshot in raw.items():
-        value = snapshot.get("score_count")
+        # 存量 raw 可能有非字典快照; 不能让一行坏数据中断全库重算.
+        value = snapshot.get("score_count") if isinstance(snapshot, Mapping) else None
         counts[site] = value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
     return counts
 
