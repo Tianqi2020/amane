@@ -1,8 +1,8 @@
 """测试模式: 账本状态、全部撤回、保留改动并清空. 记账与撤回的实现见 ``library/journal.py`` / ``library/undo.py``."""
 
 import asyncio
-from pathlib import Path
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 import structlog
 from fastapi import APIRouter, HTTPException
