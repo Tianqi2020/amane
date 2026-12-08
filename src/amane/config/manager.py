@@ -801,9 +801,14 @@ class NfoConfig(BaseModel):
         default=True, description="覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原"
     )
 
-    @field_validator("mpaa")
+    subtitle_tag: str = Field(
+        default="中文字幕",
+        description="有字幕的影片在 NFO 里额外写入的标签 (按「标签写入元素」写 <genre> / <tag>); 留空不写",
+    )
+
+    @field_validator("mpaa", "subtitle_tag")
     @classmethod
-    def _strip_mpaa(cls, value: str) -> str:
+    def _strip_text(cls, value: str) -> str:
         return value.strip()
 
 
