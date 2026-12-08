@@ -7,16 +7,19 @@
 - ``remove`` / ``remove_tree`` 不删, 挪进存放处 (``.amane_undo``) 并记下位置.
 - ``mkdir`` 逐级记下本次新建的目录; ``rmdir`` 记下被剪掉的目录.
 
-存放处: 目标在 ``library_root`` 内 → ``{库根}/.amane_undo/{seq}/{相对库根的路径}``;
-否则 (链接树等) → ``{目标所在目录}/.amane_undo/{seq}/{文件名}``. 按 seq 分目录以避免重名.
+存放处: 目标在 ``library_root`` 内 → ``{库根}/.amane_undo/{seq}-{随机后缀}/{相对库根的路径}``;
+否则 (链接树等) → ``{目标所在目录}/.amane_undo/{seq}-{随机后缀}/{文件名}``. 每条一个独占创建的目录, 不会重名.
 
 撤回的实现见 ``undo.py``, 账本格式见 ``journal.py``.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
+import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -26,25 +29,67 @@ from .rules import UNDO_DIRNAME
 type Mover = Callable[[Path, Path], None]
 
 
+_WIN_NOT_SAME_DEVICE = 17
+
+
+def is_cross_device(exc: OSError) -> bool:
+    """改名因源与目标不在同一设备而失败 (POSIX 的 EXDEV, Windows 的 ERROR_NOT_SAME_DEVICE)."""
+    if exc.errno == errno.EXDEV:
+        return True
+    return sys.platform == "win32" and getattr(exc, "winerror", None) == _WIN_NOT_SAME_DEVICE
+
+
 def raw_move(source: Path, dest: Path) -> None:
-    """不记账的挪动: 同盘改名, 跨设备时回退为复制再删源 (目录用 ``shutil.move``)."""
+    """不记账的挪动, 绝不覆盖: 目标已存在一律抛 ``FileExistsError``.
+
+    同盘改名; 只有跨设备时才退回别的办法, 其它 ``OSError`` (权限、占用等) 原样抛出:
+    文件复制 (独占创建目标) 后删源, 符号链接重建链接, 目录不支持跨设备 (抛 ``OSError``, 不删一半).
+    """
+    if os.path.lexists(dest):
+        raise FileExistsError(errno.EEXIST, "目标已存在", str(dest))
     try:
         source.rename(dest)
-    except OSError:
-        if source.is_dir() and not source.is_symlink():
-            shutil.move(source, dest)
-            return
-        # 文件: 独占创建目标, 目标已存在时失败而不是覆盖.
-        try:
-            with source.open("rb") as reader, dest.open("xb") as writer:
-                shutil.copyfileobj(reader, writer)
-        except FileExistsError:
+    except OSError as exc:
+        if not is_cross_device(exc):
             raise
-        except OSError:
-            dest.unlink(missing_ok=True)
-            raise
-        shutil.copystat(source, dest)
+    else:
+        return
+    if source.is_symlink():
+        dest.symlink_to(source.readlink())
         source.unlink()
+        return
+    if source.is_dir():
+        raise OSError(errno.EXDEV, "不支持跨设备移动目录", str(source))
+    try:
+        with source.open("rb") as reader, dest.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+    except FileExistsError:
+        raise
+    except OSError:
+        # 复制中途失败: 删除自己创建的半成品, 源保持不动.
+        dest.unlink(missing_ok=True)
+        raise
+    shutil.copystat(source, dest)
+    source.unlink()
+
+
+def actual_path(path: Path) -> Path:
+    """``path`` 在磁盘上的真实写法 (只校正最后一级的大小写); 不存在或无法列目录时原样返回.
+
+    大小写不敏感的文件系统上, 调用方给的名字可能与磁盘上的不同; 账本要记磁盘上的名字, 撤回才不会改名.
+    """
+    try:
+        with os.scandir(path.parent) as it:
+            names = [entry.name for entry in it]
+    except OSError:
+        return path
+    if path.name in names:
+        return path
+    folded = os.path.normcase(path.name)
+    for name in names:
+        if os.path.normcase(name) == folded:
+            return path.with_name(name)
+    return path
 
 
 def _path_move(source: Path, dest: Path) -> None:
@@ -56,6 +101,11 @@ def rename(source: Path, dest: Path) -> None:
     source.rename(dest)
 
 
+def _slot_name(seq: int) -> str:
+    """存放目录名: seq 加随机后缀, 不会撞上以前残留的目录."""
+    return f"{seq}-{uuid.uuid4().hex[:8]}"
+
+
 def undo_store(path: Path, seq: int, library_root: Path | None) -> tuple[Path, Path]:
     """返回 (存放处根目录, 条目的存放位置)."""
     if library_root is not None:
@@ -65,9 +115,9 @@ def undo_store(path: Path, seq: int, library_root: Path | None) -> tuple[Path, P
             pass
         else:
             root = library_root / UNDO_DIRNAME
-            return root, root / str(seq) / relative
+            return root, root / _slot_name(seq) / relative
     root = path.parent / UNDO_DIRNAME
-    return root, root / str(seq) / path.name
+    return root, root / _slot_name(seq) / path.name
 
 
 def mkdir(path: Path, *, parents: bool = True, exist_ok: bool = True, library_root: Path | None = None) -> None:
@@ -130,7 +180,7 @@ def move(
     if not journal.active:
         do(source, dest)
         return
-    seq = journal.begin(JournalOp.MOVE, path=source, dest=dest, library_root=library_root)
+    seq = journal.begin(JournalOp.MOVE, path=actual_path(source), dest=dest, library_root=library_root)
     before = (os.path.lexists(source), os.path.lexists(dest))
     try:
         do(source, dest)
@@ -198,14 +248,21 @@ def _remove(path: Path, *, library_root: Path | None, missing_ok: bool, tree: bo
         if missing_ok:
             return
         raise FileNotFoundError(path)
+    path = actual_path(path)
     is_dir = path.is_dir() and not path.is_symlink()
-    seq, stored = journal.begin_preserve(
-        path,
-        library_root=library_root,
-        is_dir=is_dir,
-        store=lambda n: undo_store(path, n, library_root),
-    )
+    roots: list[Path] = []
+
+    def store(n: int) -> tuple[Path, Path]:
+        root, stored_at = undo_store(path, n, library_root)
+        roots.append(root)
+        return root, stored_at
+
+    seq, stored = journal.begin_preserve(path, library_root=library_root, is_dir=is_dir, store=store)
     try:
+        # 存放目录 (按 seq 分的那一级) 独占创建, 撞上残留目录就失败而不是混进去.
+        slot = roots[0] / stored.relative_to(roots[0]).parts[0]
+        roots[0].mkdir(parents=True, exist_ok=True)
+        slot.mkdir()
         stored.parent.mkdir(parents=True, exist_ok=True)
         if is_dir:
             path.rename(stored)
