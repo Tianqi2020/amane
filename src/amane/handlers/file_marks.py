@@ -272,6 +272,7 @@ async def _update_one(
             format3d=effective_format3d(media, is_vr=is_vr),
             options=config.nfo,
             nfo_path=paths.nfo if paths is not None else None,
+            trailer_pattern=library.trailer_pattern,
         )
         nfo_outcome, nfo_added, nfo_removed = nfo.outcome, nfo.added, nfo.removed
         notes = [nfo.reason] if nfo.reason else []

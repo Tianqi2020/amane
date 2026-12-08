@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..config import NfoConfig
 from ..enums import NfoTagCategory, NfoTagElement
-from ..library.rules import is_video_media
+from ..library.rules import DEFAULT_TRAILER_PATTERN, is_skipped_media, is_video_media
 from ..parsing import NFO_DEFINITION_LABELS
 from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.threads import in_thread
@@ -389,23 +389,31 @@ def _failed(path: Path | None, reason: str) -> FileMarksNfoResult:
     return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED, path=path, reason=reason)
 
 
-def _locate_nfo(video_path: Path, nfo_path: Path | None) -> Path | NfoLookup:
+def _locate_nfo(video_path: Path, nfo_path: Path | None, trailer_pattern: str | None) -> Path | NfoLookup:
     """已绑定条目优先用整理模板算出的 NFO 路径; 该文件不存在 (或未绑定) 时按视频旁的口径找, 兼容 MDCx 时代的命名.
 
-    视频旁口径: 同名 ``{视频名}.nfo`` 优先, 否则取目录里唯一的 ``.nfo``; 目录里还有别的视频 时只认同名文件.
+    视频旁口径: 同名 ``{视频名}.nfo`` 优先, 否则取目录里唯一的 ``.nfo``; 目录里还有别的视频 (预告片不算) 时只认同名文件.
     平铺目录里 ``A.mp4`` 与 ``B.mp4`` 共用目录, 唯一的 ``A.nfo`` 不能当作 ``B`` 的 NFO.
     """
     if nfo_path is not None and nfo_path.is_file():
         return nfo_path
     found = find_nfo(video_path)
-    if isinstance(found, Path) and found != video_path.with_suffix(NFO_SUFFIX) and _has_other_video(video_path):
+    if (
+        isinstance(found, Path)
+        and found != video_path.with_suffix(NFO_SUFFIX)
+        and _has_other_video(video_path, trailer_pattern)
+    ):
         return NfoLookup.AMBIGUOUS
     return found
 
 
-def _has_other_video(video_path: Path) -> bool:
+def _has_other_video(video_path: Path, trailer_pattern: str | None) -> bool:
+    """目录里是否还有别的影片视频; 命中库预告片规则的文件是预告片, 不算."""
     try:
-        return any(p != video_path and p.is_file() and is_video_media(p) for p in video_path.parent.iterdir())
+        return any(
+            p != video_path and p.is_file() and is_video_media(p) and not is_skipped_media(p, trailer_pattern)
+            for p in video_path.parent.iterdir()
+        )
     except OSError:
         return False
 
@@ -457,18 +465,20 @@ def patch_nfo_file_marks(
     format3d: str | None,
     options: NfoConfig,
     nfo_path: Path | None = None,
+    trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
 ) -> FileMarksNfoResult:
     """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式, 校正视频旁 NFO.
 
     分辨率 / 帧率为 None 表示读不出、``format3d`` 为 None 表示未知, 这几类不碰已有标签; ``format3d`` 为 "NONE" 才删.
     ``nfo_path`` 是整理模板算出的 NFO 路径 (已绑定条目), 存在则用它, 不存在则退回视频旁的口径找; 缺省直接按视频旁的口径找.
+    ``trailer_pattern`` 是库的预告片规则 (文件名正则, 空表示关闭), 命中的视频不算「别的视频」.
     不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
     写入先落临时文件再改名顶替, 失败不会截断原文件.
     """
     rules = build_rules(
         options, has_subtitle=has_subtitle, definition_label=definition_label, frame_rate_label=frame_rate_label
     )
-    found = _locate_nfo(video_path, nfo_path)
+    found = _locate_nfo(video_path, nfo_path, trailer_pattern)
     if found is NfoLookup.NONE:
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.NO_NFO)
     if found is NfoLookup.AMBIGUOUS:
