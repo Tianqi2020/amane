@@ -1,0 +1,31 @@
+"""弃置影片的落库记录: ``Metadata.discard`` JSON 列的形状."""
+
+from pydantic import BaseModel, Field
+
+
+class DiscardedMember(BaseModel):
+    """压缩包里的一个文件: 原路径 (弃置前在媒体库里的位置) 与字节数."""
+
+    path: str
+    size: int
+
+
+class DiscardedArchive(BaseModel):
+    """一个视频连同它的外挂字幕打成的 rar."""
+
+    library_id: int
+    archive_path: str
+    video: DiscardedMember
+    subtitles: list[DiscardedMember] = Field(default_factory=list)
+
+    @property
+    def members(self) -> list[DiscardedMember]:
+        return [self.video, *self.subtitles]
+
+
+class DiscardRecord(BaseModel):
+    """弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``."""
+
+    reasons: list[str] = Field(default_factory=list)
+    comment: str = ""
+    archives: list[DiscardedArchive] = Field(default_factory=list)
