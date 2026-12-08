@@ -7,7 +7,7 @@ import tomllib
 from copy import copy
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 import tomli_w
@@ -1196,19 +1196,29 @@ class HotSettings(BaseModel):
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
 
-def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    """仅两层. patch 中有而 base 中没有的 key 一并纳入."""
-    result = {}
-    for key in base:
-        if key in patch and isinstance(base[key], dict) and isinstance(patch[key], dict):
-            result[key] = {**base[key], **patch[key]}
-        elif key in patch:
-            result[key] = patch[key]
+def _model_type(annotation: Any) -> type[BaseModel] | None:
+    """字段注解是 (可选的) pydantic 子模型时返回该模型; dict / list / 标量等返回 None."""
+    if isinstance(annotation, type):
+        return annotation if issubclass(annotation, BaseModel) else None
+    models = [m for arg in get_args(annotation) if (m := _model_type(arg)) is not None]
+    return models[0] if len(models) == 1 else None
+
+
+def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseModel] | None = None) -> dict[str, Any]:
+    """按配置模型递归合并: 只对「字段类型是 pydantic 子模型」的段逐键合并, 任意深度不丢同段其他键.
+
+    其余字段 (标量 / list / ``dict[str, ...]`` 如 ``network.rate_limits``、``scraping.site_config``、``plugins``)
+    整体替换, 这样补丁里省略的条目就是被删除. 没给 model 时 (顶层以外的未知段) 同样整体替换.
+    patch 中有而 base 中没有的 key 一并纳入.
+    """
+    result = dict(base)
+    fields = model.model_fields if model is not None else {}
+    for key, value in patch.items():
+        sub = _model_type(fields[key].annotation) if key in fields else None
+        if sub is not None and isinstance(base.get(key), dict) and isinstance(value, dict):
+            result[key] = _deep_merge(base[key], value, sub)
         else:
-            result[key] = base[key]
-    for key in patch:
-        if key not in result:
-            result[key] = patch[key]
+            result[key] = value
     return result
 
 
@@ -1267,7 +1277,7 @@ class ConfigManager:
         if not patch:
             return self._hot.model_copy(deep=True)
         current = self._hot.model_dump()
-        merged = _deep_merge(current, patch)
+        merged = _deep_merge(current, patch, HotSettings)
         return HotSettings(**merged)
 
     def _persist(self, hot: HotSettings) -> None:
