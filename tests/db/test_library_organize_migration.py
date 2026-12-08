@@ -282,3 +282,28 @@ def test_library_mosaic_placeholders_gain_censored_mapping(tmp_path: Path) -> No
         assert rows["b"].nfo_template == "{mosaic?|censored=有码}/{number}.nfo"
 
     engine.dispose()
+
+
+def test_library_subtitle_template_legacy_default_follows_video(tmp_path: Path) -> None:
+    """恰为旧默认的字幕模板改成新默认; 自定义与 NULL 不动."""
+    db_path = tmp_path / "migrate.db"
+    cfg = alembic_config(db_path)
+    command.upgrade(cfg, "b550255e252f")
+
+    old = "{link_dir}/{raw_srt_name}.{ext}"
+    custom = "{mosaic?}/{raw_srt_name}.{ext}"
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.begin() as conn:
+        for name, value in (("old", old), ("custom", custom), ("none", None)):
+            row = {**_LIBRARY_ROW, "name": name, "path": f"/{name}", "subtitle_template": value}
+            conn.execute(
+                text(f"INSERT INTO libraries ({', '.join(row)}) VALUES ({', '.join(f':{key}' for key in row)})"), row
+            )
+
+    command.upgrade(cfg, "head")
+
+    with engine.connect() as conn:
+        rows = dict(conn.execute(text("SELECT name, subtitle_template FROM libraries")).all())
+    assert rows == {"old": "{link_dir}/{video_name}{srt_suffix}.{ext}", "custom": custom, "none": None}
+
+    engine.dispose()

@@ -237,3 +237,35 @@ def test_discover_subtitles(case: _Case, tmp_path: Path) -> None:
     video = folder / case.video
     found = discover_subtitles.sync(video, case.extensions)
     assert [p.name for p in found] == list(case.expected)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_place_subtitles_follow_renamed_video_without_collision(tmp_path: Path) -> None:
+    """视频带 -C 改名: 各字幕跟随新视频名并保留各自语言后缀, 互不撞名."""
+    from amane.db.models import Library, Metadata
+    from amane.enums import MoveMode
+    from amane.organize import place_subtitles
+    from amane.parsing import parse_file_info
+
+    lib_root = tmp_path / "lib"
+    src_dir = tmp_path / "in"
+    src_dir.mkdir()
+    video = _touch(src_dir / "XVSR-807.mp4")
+    subs = [_touch(src_dir / name) for name in ("XVSR-807.chs.srt", "XVSR-807.cht.srt", "XVSR-807.srt")]
+    dest_dir = lib_root / "XVSR-807"
+    dest = dest_dir / "XVSR-807-C.mp4"
+    library = Library(name="t", path=str(lib_root), video_template="{number}/{number}[-{sub?}].{ext}")
+
+    conflicts = await place_subtitles(
+        subs,
+        video,
+        dest,
+        library,
+        Metadata(number="XVSR-807"),
+        parse_file_info(path=video, has_external_subtitle=True),
+        MoveMode.COPY,
+        (),
+    )
+
+    assert conflicts == []
+    assert sorted(p.name for p in dest_dir.iterdir()) == ["XVSR-807-C.chs.srt", "XVSR-807-C.cht.srt", "XVSR-807-C.srt"]

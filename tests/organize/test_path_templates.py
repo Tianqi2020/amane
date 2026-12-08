@@ -484,12 +484,19 @@ class TestResolvePathsDefaults:
 
         assert result.trailer == media / "StudioX" / "ABC-123" / "trailer.mp4"
 
-    def test_subtitle_default_keeps_raw_name(self, media: Path):
+    def test_subtitle_default_follows_video_name(self, media: Path):
         wp = Library(name="t", path=str(media), video_template="{studio}/{number}/{number}.{ext}")
         meta = _meta()
         video = resolve_paths(wp, meta, ext="mp4")
-        sub = resolve_subtitle_path(wp, meta, Path("/inbox/MIDV-123.zh.srt"), video_dir=video.video.parent)
-        assert sub == media / "StudioX" / "ABC-123" / "MIDV-123.zh.srt"
+        sub = resolve_subtitle_path(
+            wp,
+            meta,
+            Path("/inbox/MIDV-123.zh.srt"),
+            video_dir=video.video.parent,
+            video_name=video.video.stem,
+            source_path=Path("/inbox/MIDV-123.mp4"),
+        )
+        assert sub == media / "StudioX" / "ABC-123" / "ABC-123.zh.srt"
 
 
 class TestResolvePathsCustomTemplates:
@@ -956,9 +963,11 @@ class TestResolvePathsLink:
             Path("/inbox/MIDV-123.zh.srt"),
             video_dir=video.video.parent,
             link_dir=video.link.parent,
+            video_name=video.video.stem,
+            source_path=Path("/inbox/MIDV-123.mp4"),
             safe_dirs=[other],
         )
-        assert sub == other / "StudioX" / "ABC-123" / "MIDV-123.zh.srt"
+        assert sub == other / "StudioX" / "ABC-123" / "ABC-123.zh.srt"
 
 
 class TestRenderedNamePlaceholders:
@@ -1046,6 +1055,53 @@ class TestRenderedNamePlaceholders:
             video_name=video.video.stem,
         )
         assert sub == media / "ABC-123" / "ABC-123-CD2.srt"
+
+    @pytest.mark.parametrize(
+        ("video_source", "subtitle", "expected"),
+        [
+            # 视频带 -C 改名, 字幕跟随
+            ("/inbox/XVSR-807.mp4", "/inbox/XVSR-807.chs.srt", "XVSR-807-C.chs.srt"),
+            ("/inbox/XVSR-807.mp4", "/inbox/XVSR-807.srt", "XVSR-807-C.srt"),
+            # 多个字幕不撞名
+            ("/inbox/XVSR-807.mp4", "/inbox/XVSR-807.cht.srt", "XVSR-807-C.cht.srt"),
+            # 未传源视频: 取尾部标记
+            (None, "/inbox/XVSR-807.chs.srt", "XVSR-807-C.chs.srt"),
+        ],
+    )
+    def test_default_subtitle_template_follows_video(
+        self, media: Path, video_source: str | None, subtitle: str, expected: str
+    ):
+        wp = Library(name="t", path=str(media), video_template="{number}/{number}[-{sub?}].{ext}")
+        video = media / "ABC-123" / "ABC-123-C.mp4"
+        sub = resolve_subtitle_path(
+            wp,
+            _meta(),
+            Path(subtitle),
+            video_dir=video.parent,
+            video_name=video.stem,
+            video_dest=video,
+            source_path=Path(video_source) if video_source else None,
+        )
+        assert sub == media / "ABC-123" / expected.replace("XVSR-807", "ABC-123")
+
+    def test_srt_suffix_unknown_outside_subtitle_template(self, media: Path):
+        wp = Library(name="t", path=str(media), video_template="{number}/{number}{srt_suffix}.{ext}")
+        result = resolve_paths(wp, _meta(), ext="mp4")
+        assert result.video == media / "ABC-123" / "ABC-123Unknown.mp4"
+
+    def test_legacy_default_subtitle_template_keeps_source_name(self, media: Path):
+        wp = Library(name="t", path=str(media), subtitle_template="{link_dir}/{raw_srt_name}.{ext}")
+        video = media / "ABC-123" / "ABC-123-C.mp4"
+        sub = resolve_subtitle_path(
+            wp,
+            _meta(),
+            Path("/inbox/XVSR-807.chs.srt"),
+            video_dir=video.parent,
+            video_name=video.stem,
+            video_dest=video,
+            source_path=Path("/inbox/XVSR-807.mp4"),
+        )
+        assert sub == media / "ABC-123" / "XVSR-807.chs.srt"
 
 
 # あ = 3 字节. 66 字 = 198 字节 (不超过上限). 超限时预留 … (3 字节) → 65 字 + ….
