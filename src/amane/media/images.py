@@ -308,7 +308,11 @@ def apply_cover_watermarks(
     corners: Mapping[WatermarkKind, WatermarkCorner] | None = None,
 ) -> bool:
     """叠到库路径封面/海报. 无标记或无图则不动. 不修改 Resource 原图."""
-    stems = _stamp_stems(has_subtitle=has_subtitle, uncensored=uncensored, mosaic=mosaic, definition=definition)
+    stems = [
+        stem
+        for stem in _stamp_stems(has_subtitle=has_subtitle, uncensored=uncensored, mosaic=mosaic, definition=definition)
+        if _corner_for(stem, corners) is not WatermarkCorner.NONE
+    ]
     if not stems:
         return False
     try:
