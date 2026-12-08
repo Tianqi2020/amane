@@ -253,35 +253,28 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             catalogs = list((await session.exec(select(SeriesCatalog))).all())
             ids = [c.id for c in catalogs if c.id is not None]
             series = await self._catalog_series(session, ids)
-            stmt = (
-                select(
-                    col(SeriesCatalogWork.catalog_id),
-                    _status_expr(),
-                    col(SeriesCatalogWork.in_source),
-                    col(SeriesCatalogWork.is_new),
-                    col(SeriesCatalogWork.number),
-                )
-                .select_from(SeriesCatalogWork)
-                .outerjoin(Metadata, metadata_number_matches(col(SeriesCatalogWork.number)))
+            stmt = select(SeriesCatalogWork, _status_expr()).outerjoin(
+                Metadata, metadata_number_matches(col(SeriesCatalogWork.number))
             )
             rows = (await session.exec(stmt)).all()
             numbers: dict[int, list[str]] = {i: [] for i in ids}
-            for catalog_id, _status, _in_source, _is_new, number in rows:
-                numbers[catalog_id].append(number)
+            for work, _status in rows:
+                numbers[work.catalog_id].append(work.number)
             limited_by_catalog = {i: limited_edition_numbers(n) for i, n in numbers.items()}
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
             limited: Counter[int] = Counter()
-            for catalog_id, raw_status, in_source, is_new, number in rows:
-                if canonical_number(number) in limited_by_catalog[catalog_id]:
+            for work, raw_status in rows:
+                catalog_id = work.catalog_id
+                if canonical_number(work.number) in limited_by_catalog[catalog_id]:
                     limited[catalog_id] += 1
                     continue
                 status = SeriesWorkStatus(raw_status)
                 total[catalog_id] += 1
-                if status is not SeriesWorkStatus.MISSING or in_source:
+                if status is not SeriesWorkStatus.MISSING or work.in_source:
                     counts[catalog_id][status] += 1
-                if is_new:
+                if work.is_new:
                     new[catalog_id] += 1
         summaries = [
             SeriesCatalogSummary(
