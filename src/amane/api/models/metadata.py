@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from ...db import Metadata
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
+from ...db.repo_types import USER_RATING_MAX
 from ...enums import ActorGender, MetadataField
 from ...handlers import CacheKind
 from ...parsing import ContentType, Mosaic
@@ -120,6 +121,7 @@ PartialMetadata = create_partial_model(
     ),
     json_schema_extras={
         "extrafanart_urls": anyof_extras(kv({"v-x-long": True})),
+        "user_rating": anyof_extras({"minimum": 0, "maximum": USER_RATING_MAX}),
         "release": anyof_extras(
             {
                 "description": "发行日 (YYYY-MM-DD); 也可输入带时刻的 ISO 串, 服务端只保留日期",
