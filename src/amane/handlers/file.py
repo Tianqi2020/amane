@@ -279,7 +279,7 @@ async def apply_file_operations(
     file_info = replace(
         parse_file_info(media_file.path, has_external_subtitle=media_file.has_external_subtitle), definition=definition
     )
-    actor_genders = {a.name: a.gender for a in await repo.get_actors_by_names(metadata.actors)}
+    actor_genders = await repo.get_actor_genders(metadata.actors)
     paths = resolve_paths(
         target_library,
         metadata,
