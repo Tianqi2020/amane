@@ -63,14 +63,18 @@ def _undo_move(entry: JournalEntry) -> UndoOutcome:
     return UndoOutcome(UndoStatus.SKIPPED, f"原位置与新位置都不存在: {source}")
 
 
-def _undo_create(entry: JournalEntry, blocked: str | None = None) -> UndoOutcome:
+def _undo_create(entry: JournalEntry, original_at: str | None = None) -> UndoOutcome:
     assert entry.path is not None
-    if blocked is not None:
-        return UndoOutcome(UndoStatus.SKIPPED, blocked)
     path = Path(entry.path)
     current = fingerprint_of(path)
     if current is None:
         return UndoOutcome(UndoStatus.NOOP)
+    if original_at is not None and not os.path.lexists(original_at):
+        # 倒序撤回到这里时更晚的条目都已处理完, 原件理应已回到 original_at. 仍不在, 说明它被清掉了, 或因更晚的条目
+        # 没能倒回 (被跳过、上次撤回中断) 而仍在 path 上: 此时删 path 可能删掉原件.
+        return UndoOutcome(
+            UndoStatus.SKIPPED, f"此前被换下的原文件已不在 {original_at}, 为免两份都丢失未删除新文件: {path}"
+        )
     if entry.done:
         if entry.fingerprint is None or not same_print(current, entry.fingerprint):
             return UndoOutcome(UndoStatus.SKIPPED, f"文件在整理后被改动过, 未删除: {path}")
@@ -119,52 +123,34 @@ def _undo_rmdir(entry: JournalEntry) -> UndoOutcome:
     return UndoOutcome(UndoStatus.UNDONE)
 
 
-def _original_lost(entry: JournalEntry, moved_away: dict[str, int]) -> str | None:
-    """较早的条目把 ``path`` 上的原件挪走 / 保全过, 而挪去的地方现在已经没有它且不是被后来的操作挪走的: 返回原因, 否则 None.
-
-    后来的有效 MOVE / PRESERVE 以 ``dest`` 为原位置 (``moved_away``: 路径 → 最大 seq), 说明原件是被合法地再挪走
-    (例如备份还原把 ``.bak`` 挪回原名), 这时 ``dest`` 空着是正常链条, 不算丢失.
-    """
-    if not entry.done or entry.dest is None or os.path.lexists(entry.dest):
-        return None
-    if moved_away.get(os.path.normcase(entry.dest), 0) > entry.seq:
-        return None
-    if entry.op is JournalOp.PRESERVE:
-        return "存放处里被换下的原文件丢失, 为免两份都丢失未删除新文件"
-    if entry.op is JournalOp.MOVE:
-        return "回收目录里被换下的原文件已不在, 为免两份都丢失未删除新文件"
-    return None
-
-
 def plan_undo(entries: list[JournalEntry]) -> dict[int, str]:
-    """按整张账本 (含已撤回标记的条目) 预判哪些条目不能撤回 (seq → 原因), 交给 ``undo_fs_entry`` 的 ``blocked``.
+    """CREATE 的 seq → 同一路径上紧挨在它之前的 PRESERVE / MOVE 把原件挪去的位置, 交给 ``undo_fs_entry``.
 
-    撤回是倒序的: 同一路径上先被删掉的是后建的产物, 之后才轮到更早的 PRESERVE / MOVE 把原件放回.
-    若那份原件已经不在去处, 且没有更晚的操作把它挪走 (见 ``_original_lost``), 说明它被清掉了, 或上次撤回
-    中途崩溃时已被放回; 此时原位上的东西可能就是原件, 删掉产物会让原件与产物都没了, 所以跳过这条 CREATE.
+    按整张账本 (含已撤回标记的条目) 配对, 但这里不看磁盘: 原件此刻可能正被更晚的条目 (备份还原、回收站还原、
+    删除回收目录等) 挪在别处, 要等倒序撤回到这条 CREATE、更晚的条目都已倒回之后, 才能判断原件还在不在
+    (见 ``_undo_create``).
     """
-    blocked: dict[int, str] = {}
-    ordered = sorted((e for e in entries if e.effective), key=lambda e: e.seq)
-    moved_away: dict[str, int] = {}
-    for entry in ordered:
-        if entry.op in (JournalOp.MOVE, JournalOp.PRESERVE) and entry.path is not None:
-            moved_away[os.path.normcase(entry.path)] = entry.seq
+    original_at: dict[int, str] = {}
     last_on_path: dict[str, JournalEntry] = {}
-    for entry in ordered:
+    for entry in sorted((e for e in entries if e.effective), key=lambda e: e.seq):
         if entry.op not in (JournalOp.CREATE, JournalOp.PRESERVE, JournalOp.MOVE) or entry.path is None:
             continue
         key = os.path.normcase(entry.path)
         earlier = last_on_path.get(key)
-        if entry.op is JournalOp.CREATE and earlier is not None:
-            reason = _original_lost(earlier, moved_away)
-            if reason is not None:
-                blocked[entry.seq] = f"{reason}: {entry.path}"
+        if (
+            entry.op is JournalOp.CREATE
+            and earlier is not None
+            and earlier.op is not JournalOp.CREATE
+            and earlier.done
+            and earlier.dest is not None
+        ):
+            original_at[entry.seq] = earlier.dest
         last_on_path[key] = entry
-    return blocked
+    return original_at
 
 
-def undo_fs_entry(entry: JournalEntry, blocked: str | None = None) -> UndoOutcome:
-    """撤回一条文件系统条目; 任何异常都折成 FAILED, 不外抛. ``blocked`` 来自 ``plan_undo``."""
+def undo_fs_entry(entry: JournalEntry, original_at: str | None = None) -> UndoOutcome:
+    """撤回一条文件系统条目; 任何异常都折成 FAILED, 不外抛. ``original_at`` 来自 ``plan_undo``, 须按倒序逐条调用."""
     if entry.done and not entry.ok:
         return UndoOutcome(UndoStatus.NOOP)
     try:
@@ -172,7 +158,7 @@ def undo_fs_entry(entry: JournalEntry, blocked: str | None = None) -> UndoOutcom
             case JournalOp.MOVE:
                 return _undo_move(entry)
             case JournalOp.CREATE:
-                return _undo_create(entry, blocked)
+                return _undo_create(entry, original_at)
             case JournalOp.PRESERVE:
                 return _undo_preserve(entry)
             case JournalOp.MKDIR:

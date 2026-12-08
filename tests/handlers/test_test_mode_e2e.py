@@ -20,7 +20,8 @@ from amane.handlers import (
 )
 from amane.handlers.protocol import TaskResult
 from amane.library import InventoryStore, LibraryScan, TrashBatch, TrashBatchKind, fsops, scan_inventory
-from amane.library.journal import ChangeJournal, set_journal
+from amane.library.delete import delete_target
+from amane.library.journal import ChangeJournal, JournalOp, set_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.library.trash import RestoreItem, move_to_trash, restore_from_trash
 from amane.media.nfo_backup import RestoreOutcome, backup_existing_nfo, restore_nfo_backup
@@ -449,3 +450,68 @@ async def test_image_replace_then_trash_restore_then_undo_restores_in_one_pass(
 
     assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
     assert tree_snapshot(root) == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_intent_only_create_does_not_delete_original_left_by_skipped_backup_restore(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """备份 NFO → 写新 NFO 时进程被杀 (只有意图行) → 还原备份 → 用户再编辑: 还原那步倒不回去, 原件仍在原位, 不能删."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    video = root / "X.mp4"
+    video.write_bytes(b"v")
+    nfo = root / "X.nfo"
+    nfo.write_text("user nfo")
+    assert backup_existing_nfo.sync(nfo, library_root=root) is True
+    test_mode_journal.begin(JournalOp.CREATE, path=nfo, library_root=root)
+    nfo.write_text("half")
+    assert await restore_nfo_backup(video, library_root=root) is RestoreOutcome.RESTORED
+    nfo.write_text("user nfo, edited")
+
+    await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert nfo.read_text() == "user nfo, edited"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_image_replace_then_delete_trash_batch_then_undo_restores_in_one_pass(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """图片替换 (旧图进回收目录) → 清理面板删掉整个回收批次目录 → 撤回: 原件随批次目录放回后才判断, 一次复原."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    poster = root / "poster.jpg"
+    poster.write_bytes(b"old image")
+    before = tree_snapshot(root)
+    trashed = move_to_trash(poster, TrashBatch.start(TrashBatchKind.UNKNOWN), root)
+    fsops.create(poster, lambda: poster.write_bytes(b"new image"), library_root=root)
+    batch_dir = next(p for p in trashed.parents if p.parent.name == TRASH_DIRNAME)
+    assert delete_target.sync(batch_dir, library_root=root).status == "deleted"
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert tree_snapshot(root) == before
+    assert test_mode_journal.entries() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_new_image_kept_when_trashed_original_cannot_be_put_back(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """图片替换 → 清理面板删掉回收目录里的旧图 → 存放处的旧图又被清掉: 旧图放不回来, 新图不能跟着被删."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    poster = root / "poster.jpg"
+    poster.write_bytes(b"old image")
+    trashed = move_to_trash(poster, TrashBatch.start(TrashBatchKind.UNKNOWN), root)
+    fsops.create(poster, lambda: poster.write_bytes(b"new image"), library_root=root)
+    assert delete_target.sync(trashed, library_root=root).status == "deleted"
+    for stored in [p for p in (root / UNDO_DIRNAME).rglob("*") if p.is_file()]:
+        stored.unlink()
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and undo.result.failed >= 1
+    assert poster.read_bytes() == b"new image"
