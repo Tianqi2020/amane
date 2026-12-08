@@ -5,6 +5,7 @@ from .base import RepositoryMixinBase
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
+from .identity_reviews import IdentityReviewRow, IdentityReviewsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
@@ -19,6 +20,8 @@ __all__ = [
     "DuplicateReviewsRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
+    "IdentityReviewRow",
+    "IdentityReviewsRepoMixin",
     "LibrariesRepoMixin",
     "MediaRepoMixin",
     "MetadataRepoMixin",

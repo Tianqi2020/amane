@@ -148,6 +148,8 @@ class LegacyNfoSummary(BaseModel):
     """网上缺值、由旧 NFO 补上的字段."""
     decided_by_llm: list[str] = Field(default_factory=list)
     pending_review: list[str] = Field(default_factory=list)
+    identity_held: bool = False
+    """旧 NFO 与网上差别很大, 且没能确认视频就是这部片: 该文件暂不整理, 待人工在审核页确认."""
 
 
 # --- ORGANIZE ---

@@ -1,0 +1,97 @@
+"""身份审核: 列出旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被搁置整理的文件, 人工确认."""
+
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+
+from ...db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, TaskType
+from ...db.repos import IdentityReviewRow
+from ...handlers.models import OrganizePayload
+from ..deps import RepoDep
+from ..models.identity_reviews import (
+    IdentityAction,
+    IdentityDifference,
+    IdentityResolveRequest,
+    IdentityResolveResponse,
+    IdentityReviewItem,
+    IdentityReviewListResponse,
+)
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/identity-reviews", tags=["identity-reviews"])
+
+
+def _item(review: IdentityReview, *, number: str, title: str | None, path: str) -> IdentityReviewItem:
+    assert review.id is not None
+    return IdentityReviewItem(
+        id=review.id,
+        media_file_id=review.media_file_id,
+        metadata_id=review.metadata_id,
+        number=number,
+        title=title,
+        path=path,
+        status=review.status,
+        resolution=review.resolution,
+        verdict=review.verdict,
+        confidence=review.confidence,
+        reason=review.reason,
+        file_duration=review.file_duration,
+        difference_reasons=list(review.difference_reasons),
+        differences=[IdentityDifference.model_validate(d) for d in review.differences],
+        updated_at=review.updated_at,
+    )
+
+
+def _row_item(row: IdentityReviewRow) -> IdentityReviewItem:
+    return _item(row.review, number=row.number, title=row.title, path=row.path)
+
+
+@router.get("")
+async def list_identity_reviews(
+    repo: RepoDep,
+    status: IdentityReviewStatus | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> IdentityReviewListResponse:
+    rows, total = await repo.list_identity_reviews(status=status, offset=offset, limit=limit)
+    return IdentityReviewListResponse(items=[_row_item(row) for row in rows], total=total)
+
+
+@router.post("/{review_id}/resolve")
+async def resolve_identity_review(
+    review_id: int, req: IdentityResolveRequest, repo: RepoDep
+) -> IdentityResolveResponse:
+    """确认视频就是这部片: 清掉待审; 该文件所在的库开了自动整理时, 提交这一个文件的整理任务.
+
+    「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
+    已处理的项返回 409.
+    """
+    review = await repo.get_identity_review(review_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    media = await repo.get_media_file(review.media_file_id)
+    metadata = await repo.get_metadata(review.metadata_id)
+    if media is None or media.id is None or metadata is None:
+        raise HTTPException(status_code=404, detail="影片或文件不存在")
+    if review.status is not IdentityReviewStatus.PENDING:
+        raise HTTPException(status_code=409, detail="该项已处理")
+    assert req.action is IdentityAction.SAME
+    resolved = await repo.resolve_identity(review_id, IdentityResolution.CONFIRMED)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+
+    task_ids: list[int] = []
+    library = await repo.get_library(media.library_id)
+    if library is not None and library.auto_organize:
+        task = await repo.create_task(
+            TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
+        )
+        assert task.id is not None
+        task_ids.append(task.id)
+    logger.info("identity review resolved", review_id=review_id, action=str(req.action), organize_tasks=task_ids)
+    return IdentityResolveResponse(
+        review=_item(resolved, number=metadata.number, title=metadata.title, path=media.path),
+        organize_task_ids=task_ids,
+    )

@@ -12,6 +12,7 @@ from .facets import router as facets_router
 from .feeds import router as feeds_router
 from .files import router as files_router
 from .health import router as health_router
+from .identity_reviews import router as identity_reviews_router
 from .libraries import router as libraries_router
 from .media import router as media_router
 from .metadata import router as metadata_router
@@ -44,6 +45,7 @@ router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)
 router.include_router(series_folder_reviews_router)
 router.include_router(duplicate_reviews_router)
+router.include_router(identity_reviews_router)
 router.include_router(network_router)
 router.include_router(playback_router)
 router.include_router(plugins_router)

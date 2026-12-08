@@ -31,9 +31,16 @@ def _normalize_number(number: str) -> str:
     return re.sub(r"[\s_-]", "", number).upper()
 
 
+_TRAILING_MARKS = " \t\u3000\u32a5"
+"""标题末尾的字幕标记 ``\u32a5`` (CIRCLED IDEOGRAPH CENTRE) 与其前后的空白."""
+
+
 def _strip_number_prefix(number: str, title: str) -> str:
-    """NFO 标题常是「番号 + 标题」; 去掉开头的番号, 不吞掉 ``ABF-062`` 这类更长番号的后缀."""
-    text = title.strip()
+    """NFO 标题常是「番号 + 标题」, 旧工具还会在末尾加 ``㊥``: 去掉开头的番号与结尾的标记.
+
+    番号后须为非字母数字, 不吞掉 ``ABF-062`` 这类更长番号的后缀.
+    """
+    text = title.strip().rstrip(_TRAILING_MARKS)
     match = re.match(re.escape(number), text, re.IGNORECASE)
     if match is None:
         return text

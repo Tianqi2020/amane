@@ -885,6 +885,56 @@ class DuplicateReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class IdentityReviewStatus(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+
+
+class IdentityVerdict(StrEnum):
+    """为什么旧 NFO 导入没能确认「视频就是刮到的这部片」."""
+
+    NO = "no"
+    """大模型判定不是同一部."""
+    UNDECIDED = "undecided"
+    """大模型无法判断, 或请求失败 / 答复无法解析."""
+    LOW_CONFIDENCE = "low_confidence"
+    """大模型判定是同一部, 但把握低于 ``nfo_import.min_confidence``."""
+    UNAVAILABLE = "unavailable"
+    """没有可用的大模型裁决器."""
+
+
+class IdentityResolution(StrEnum):
+    CONFIRMED = "confirmed"
+    """人工确认是同一部片."""
+    RECHECKED = "recheck_passed"
+    """重新刮削后判定是同一部 (或已无明显差别)."""
+
+
+class IdentityReview(SQLModel, table=True):
+    """旧 NFO 与网上数据差别很大, 且没能确认视频是刮到的这部片: 暂不整理, 待人工确认; 每个文件只有一行."""
+
+    __tablename__ = "identity_reviews"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    media_file_id: int = Field(foreign_key="media_files.id", unique=True, ondelete="CASCADE")
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    verdict: IdentityVerdict
+    confidence: float | None = None
+    """大模型给出的把握程度; 没有判断时为 None."""
+    reason: str = ""
+    """大模型的理由."""
+    file_duration: float | None = None
+    """判定时视频文件的实际时长 (秒)."""
+    difference_reasons: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """触发身份核对的差别规则 (``DifferenceReason`` 的值)."""
+    differences: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """差异摘要: 每项 ``{"field", "nfo", "online"}``."""
+    status: IdentityReviewStatus = Field(index=True)
+    resolution: IdentityResolution | None = None
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class AgentSessionStatus(StrEnum):
     ACTIVE = "active"
     AWAITING_APPROVAL = "awaiting_approval"
