@@ -1073,6 +1073,20 @@ class FeatureTagsConfig(BaseModel):
         return name
 
 
+class LibraryDefaultsConfig(BaseModel):
+    """新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库."""
+
+    video_template: str | None = Field(default=None, description="视频路径模板")
+    thumb_template: str | None = Field(default=None, description="缩略图路径模板")
+    poster_template: str | None = Field(default=None, description="海报路径模板")
+    fanart_template: str | None = Field(default=None, description="背景图路径模板")
+    extrafanart_template: str | None = Field(default=None, description="剧照目录模板")
+    extrafanart_name_template: str | None = Field(default=None, description="剧照文件名模板")
+    nfo_template: str | None = Field(default=None, description="NFO 路径模板")
+    trailer_template: str | None = Field(default=None, description="预告片路径模板")
+    subtitle_template: str | None = Field(default=None, description="字幕路径模板")
+
+
 class HotSettings(BaseModel):
     """运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败."""
 
@@ -1130,6 +1144,7 @@ class HotSettings(BaseModel):
     sr: SrConfig = SrConfig()
     semantic: SemanticConfig = SemanticConfig()
     feature_tags: FeatureTagsConfig = FeatureTagsConfig()
+    library_defaults: LibraryDefaultsConfig = LibraryDefaultsConfig()
     watermark: WatermarkConfig = WatermarkConfig()
     llm: LLMConfig = LLMConfig()
     r18: R18Config = R18Config()

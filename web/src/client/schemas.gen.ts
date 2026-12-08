@@ -4181,6 +4181,10 @@ export const HotSettingsSchema = {
                 favorite: '收藏'
             }
         },
+        library_defaults: {
+            $ref: '#/components/schemas/LibraryDefaultsConfig',
+            default: {}
+        },
         watermark: {
             $ref: '#/components/schemas/WatermarkConfig',
             default: {
@@ -5053,6 +5057,122 @@ export const LibraryCreateRequestSchema = {
         'path'
     ],
     title: 'LibraryCreateRequest'
+} as const;
+
+export const LibraryDefaultsConfigSchema = {
+    properties: {
+        video_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Template',
+            description: '视频路径模板'
+        },
+        thumb_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Thumb Template',
+            description: '缩略图路径模板'
+        },
+        poster_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Poster Template',
+            description: '海报路径模板'
+        },
+        fanart_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fanart Template',
+            description: '背景图路径模板'
+        },
+        extrafanart_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extrafanart Template',
+            description: '剧照目录模板'
+        },
+        extrafanart_name_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extrafanart Name Template',
+            description: '剧照文件名模板'
+        },
+        nfo_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Nfo Template',
+            description: 'NFO 路径模板'
+        },
+        trailer_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Trailer Template',
+            description: '预告片路径模板'
+        },
+        subtitle_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Subtitle Template',
+            description: '字幕路径模板'
+        }
+    },
+    type: 'object',
+    title: 'LibraryDefaultsConfig',
+    description: '新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库.'
 } as const;
 
 export const LibraryIngestSchema = {
