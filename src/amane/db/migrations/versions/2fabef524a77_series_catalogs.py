@@ -1,7 +1,7 @@
 """series catalogs
 
 Revision ID: 2fabef524a77
-Revises: c8a631dd9286
+Revises: aaeaf5996ffa
 Create Date: 2026-12-08 18:30:53.515078
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "2fabef524a77"
-down_revision: str | None = "c8a631dd9286"
+down_revision: str | None = "aaeaf5996ffa"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
