@@ -1,6 +1,7 @@
 """测试模式的账本与写盘原语: 关闭时直通, 开启时记账、保全、可撤回."""
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -425,3 +426,18 @@ def test_journal_file_is_valid_jsonl(test_mode_journal: ChangeJournal, tmp_path:
     assert [json.loads(line)["t"] for line in lines] == ["begin", "done", "begin", "done"]
     assert test_mode_journal.path.stat().st_size > 0
     assert get_journal() is test_mode_journal
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要大小写不敏感的文件系统")
+def test_create_failure_puts_original_back_with_its_real_name(test_mode_journal: ChangeJournal, tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    (root / "Movie.NFO").write_text("original")
+
+    def broken() -> None:
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        fsops.create(root / "movie.nfo", broken, library_root=root)
+
+    assert [p.name for p in root.iterdir()] == ["Movie.NFO"]
