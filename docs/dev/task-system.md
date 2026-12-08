@@ -175,7 +175,9 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 关闭
 
-`AppRuntime.stop_workers()` 顺序: 对全部 worker (当前与退役中的) `retire()` → 逐个有界等待主循环退出 (超时 `MAIN_LOOP_STOP_TIMEOUT` 后取消主循环) → 统一 `shutdown_active()` (`worker.shutdown_timeout` 是等待活跃任务自然完成的秒数, `0` 表示立即超时并 cancel) → 单次 `recover_interrupted_tasks()` (`REQUEUE_ON_SHUTDOWN` 类型放回 QUEUED, 其余标失败; 这些类型被关停取消时 worker 不写终态, 保持 RUNNING 供清扫放回) → await 后台释放任务. 
+`AppRuntime.stop_workers()` 顺序: 对全部 worker (当前与退役中的) `retire()` → 逐个有界等待主循环退出 (超时 `MAIN_LOOP_STOP_TIMEOUT` 后取消主循环) → 统一 `shutdown_active()` (`worker.shutdown_timeout` 是等待活跃任务自然完成的秒数, `0` 表示立即超时并 cancel) → 单次 `recover_interrupted_tasks()` (`REQUEUE_ON_SHUTDOWN` 类型放回 QUEUED, 其余标失败; 这些类型被关停取消时 worker 不写终态, 保持 RUNNING 供清扫放回) → await 后台释放任务.
+
+`REQUEUE_ON_SHUTDOWN` 含 SCRAPE / ACTOR_SCRAPE / ORGANIZE. ORGANIZE 对取消的处理见 `OrganizeHandler._place_and_commit`: 一个文件的「挪动 → 附属文件 → 提交路径」被 shield, 取消到来时等它做完 (上限 `ORGANIZE_SHUTDOWN_GRACE`); 挪动前写 `organize_intents` 意图记录, 启动时 `reconcile_organize_intents` 对账补提交; 库监控 / 库刷新不按旧路径删有意图记录的行. 重建 worker 时退役 worker 仍在跑的任务计入新 worker 的并发上限 (`external_active`), `PATCH /api/config` 只改即时生效的分区 (`REBUILD_INERT_SECTIONS`) 或提交相同值时不重建. 
 
 清扫必须只在全部 worker 处置完成后执行一次: `recover_interrupted_tasks` 是全库操作, 逐个 worker 清扫会把其它 worker 的运行中任务标为失败, 其完成事务随后因状态不再是 RUNNING 而静默丢弃. 等待主循环退出须在清扫之前, 否则认领尚未提交的行可能晚于清扫提交而永久 RUNNING; 该行也可能因取消落在事务提交等待中而无法被清扫覆盖, 由人工取消处置. `stop_workers(closing=False)` 供测试夹具使用: 不置关闭态, 其余步骤相同.
 
