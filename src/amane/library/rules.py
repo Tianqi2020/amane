@@ -41,6 +41,10 @@ _SUBTITLE_EXT_RE = re.compile(r"^\.[a-z0-9]+$")
 # 固定保留名. 路径任一深度含此目录名则不入库.
 TRASH_DIRNAME = ".amane_trash"
 
+# 测试模式的存放处: 被「删除」的原文件挪进这里, 撤回时放回. 与回收目录同为保留目录, 内容不入库、不整理、不清理.
+UNDO_DIRNAME = ".amane_undo"
+RESERVED_DIRNAMES = frozenset({TRASH_DIRNAME, UNDO_DIRNAME})
+
 POINTER_EXTENSIONS = frozenset({".strm"})
 """路径指针: 在扫描扩展名里 (当正片入口), 但内容是地址而不是视频字节, 大小过滤不按它算."""
 
@@ -162,9 +166,9 @@ def is_skipped_media(path: Path, pattern: str | None) -> bool:
     return any(r.search(path.name) for r in compiled)
 
 
-def is_in_trash(path: Path) -> bool:
-    """路径任一深度组件为 `.amane_trash` 则视为回收目录内容: 不入库、不触发监控事件."""
-    return any(part == TRASH_DIRNAME for part in path.parts)
+def is_in_reserved_dir(path: Path) -> bool:
+    """路径任一深度组件为保留目录 (`.amane_trash` / `.amane_undo`) 则视为其内容: 不入库、不触发监控事件."""
+    return any(part in RESERVED_DIRNAMES for part in path.parts)
 
 
 @in_thread
