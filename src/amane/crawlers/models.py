@@ -87,6 +87,9 @@ class MediaMetadata(BaseModel):
     studio: str | None = None
     publisher: str | None = None
     release: str | None = None
+    # 实体版 (DVD / 蓝光) 发售日与配信开始日; 来源按自己的日期含义声明, 无从区分的来源只填 ``release``.
+    release_physical: str | None = None
+    release_digital: str | None = None
     # 分钟. 外部 API 多以秒计时, 爬虫负责换算.
     runtime: int | None = None
     tags: list[str] = Field(default_factory=list)
@@ -117,7 +120,7 @@ class MediaMetadata(BaseModel):
                 out.append(item)
         return out
 
-    @field_validator("release", mode="before")
+    @field_validator("release", "release_physical", "release_digital", mode="before")
     @classmethod
     def _normalize_release(cls, value: object) -> str | None:
         # 存库为 YYYY-MM-DD; ISO 日期时间只取日; 无法解析视为缺省.

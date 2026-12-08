@@ -546,6 +546,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 metadata.publisher = updates["publisher"]
             if "release" in updates:
                 metadata.release = updates["release"]
+            if "release_physical" in updates:
+                metadata.release_physical = updates["release_physical"]
+            if "release_digital" in updates:
+                metadata.release_digital = updates["release_digital"]
             if "runtime" in updates:
                 metadata.runtime = updates["runtime"]
             if "tags" in updates:

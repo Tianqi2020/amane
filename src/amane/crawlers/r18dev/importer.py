@@ -122,6 +122,8 @@ class R18Importer:
                     return False, f"schema 校验失败, 已回滚: {verr}", None
                 logger.debug("r18 import schema validated", db=temp_db)
 
+                await self._ensure_indexes(temp_db)
+
                 # 校验通过后原子换名.
                 logger.debug("r18 import swapping db", old=temp_db, new=self.config.db_name)
                 async with admin_template.connect() as conn:
@@ -192,6 +194,18 @@ class R18Importer:
                     except Exception as e:
                         return False, f"探针失败 [{probe[:60]}...]: {e}"
             return True, ""
+        finally:
+            await engine.dispose()
+
+    async def _ensure_indexes(self, db_name: str) -> None:
+        """补建查询依赖的索引; 失败只影响查询速度, 不拒绝导入."""
+        engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                for statement in R18Repository.index_statements():
+                    await conn.execute(text(statement))
+        except Exception:
+            logger.warning("r18 import ensure indexes failed", db=db_name, exc_info=True)
         finally:
             await engine.dispose()
 

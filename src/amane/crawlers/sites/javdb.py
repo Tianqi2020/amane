@@ -152,6 +152,7 @@ class JavDBCrawler(Crawler):
             studio=studio or None,
             publisher=publisher or None,
             release=release or None,
+            release_physical=release or None,
             runtime=runtime,
             tags=tags,
             series=series or None,
