@@ -5387,6 +5387,32 @@ export const LibraryCreateRequestSchema = {
             title: 'Min File Size',
             default: 0
         },
+        series_kind: {
+            $ref: '#/components/schemas/LibrarySeriesKind',
+            default: 'none'
+        },
+        organize_target_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Organize Target Id'
+        },
+        misfit_target_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Misfit Target Id'
+        },
         scan: {
             type: 'boolean',
             title: 'Scan',
@@ -5742,6 +5768,31 @@ export const LibraryResponseSchema = {
         min_file_size: {
             type: 'integer',
             title: 'Min File Size'
+        },
+        series_kind: {
+            $ref: '#/components/schemas/LibrarySeriesKind'
+        },
+        organize_target_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Organize Target Id'
+        },
+        misfit_target_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Misfit Target Id'
         }
     },
     type: 'object',
@@ -5761,9 +5812,21 @@ export const LibraryResponseSchema = {
         'copy_resources',
         'trailer_pattern',
         'blacklist_patterns',
-        'min_file_size'
+        'min_file_size',
+        'series_kind'
     ],
     title: 'LibraryResponse'
+} as const;
+
+export const LibrarySeriesKindSchema = {
+    type: 'string',
+    enum: [
+        'none',
+        'single',
+        'series'
+    ],
+    title: 'LibrarySeriesKind',
+    description: '库对「系列」的口径, 供 ORGANIZE 判定影片放错库.'
 } as const;
 
 export const LibraryUpdateRequestSchema = {
@@ -6072,6 +6135,38 @@ export const LibraryUpdateRequestSchema = {
                 }
             ],
             title: 'Min File Size'
+        },
+        series_kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LibrarySeriesKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        organize_target_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Organize Target Id'
+        },
+        misfit_target_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Misfit Target Id'
         }
     },
     type: 'object',
@@ -8609,6 +8704,11 @@ export const OrganizeResultSchema = {
         organized: {
             type: 'integer',
             title: 'Organized'
+        },
+        misfit: {
+            type: 'integer',
+            title: 'Misfit',
+            default: 0
         },
         skipped: {
             type: 'integer',

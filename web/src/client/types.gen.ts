@@ -2699,6 +2699,15 @@ export type LibraryCreateRequest = {
      * Min File Size
      */
     min_file_size?: number;
+    series_kind?: LibrarySeriesKind;
+    /**
+     * Organize Target Id
+     */
+    organize_target_id?: number | null;
+    /**
+     * Misfit Target Id
+     */
+    misfit_target_id?: number | null;
     /**
      * Scan
      */
@@ -2888,7 +2897,23 @@ export type LibraryResponse = {
      * Min File Size
      */
     min_file_size: number;
+    series_kind: LibrarySeriesKind;
+    /**
+     * Organize Target Id
+     */
+    organize_target_id?: number | null;
+    /**
+     * Misfit Target Id
+     */
+    misfit_target_id?: number | null;
 };
+
+/**
+ * LibrarySeriesKind
+ *
+ * 库对「系列」的口径, 供 ORGANIZE 判定影片放错库.
+ */
+export type LibrarySeriesKind = 'none' | 'single' | 'series';
 
 /**
  * LibraryUpdateRequest
@@ -2990,6 +3015,15 @@ export type LibraryUpdateRequest = {
      * Min File Size
      */
     min_file_size?: number | null;
+    series_kind?: LibrarySeriesKind | null;
+    /**
+     * Organize Target Id
+     */
+    organize_target_id?: number | null;
+    /**
+     * Misfit Target Id
+     */
+    misfit_target_id?: number | null;
 };
 
 /**
@@ -4366,6 +4400,10 @@ export type OrganizeResult = {
      * Organized
      */
     organized: number;
+    /**
+     * Misfit
+     */
+    misfit?: number;
     /**
      * Skipped
      */
