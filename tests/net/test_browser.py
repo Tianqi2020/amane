@@ -11,6 +11,7 @@ import pytest
 
 from amane.enums import BrowserBackendName
 from amane.net.browser import (
+    DEFAULT_BACKEND_ORDER,
     BrowserPageResult,
     BrowserPool,
     SolverBackend,
@@ -147,29 +148,42 @@ _P = BrowserBackendName.PATCHRIGHT
 _C = BrowserBackendName.CAMOUFOX
 _S = BrowserBackendName.SOLVER
 
-_BACKEND_CASES: list[tuple[list[BrowserBackendName], BrowserBackendName | None, tuple[BrowserBackendName, ...]]] = [
-    # 全局空列表 (或只有 off): 无覆盖时不可解析, 覆盖可启用.
-    ([], None, ()),
-    ([BrowserBackendName.OFF], None, ()),
-    ([], _C, (_C,)),
-    # 全局启用: 按顺序给出; 覆盖优先且只用那一个; 来源显式 off 表示禁用.
+_D = DEFAULT_BACKEND_ORDER
+_BACKEND_CASES: list[
+    tuple[list[BrowserBackendName], list[BrowserBackendName] | None, tuple[BrowserBackendName, ...]]
+] = [
+    # 全局非空: 所有网站用全局顺序, 网站自己的被忽略.
     ([_P], None, (_P,)),
     ([_P, _C, _S], None, (_P, _C, _S)),
-    ([_P, _C, _P], None, (_P, _C)),
-    ([_P, _C], _S, (_S,)),
-    ([_P, _C], BrowserBackendName.OFF, ()),
+    ([_P, _C, _P], [_S], (_P, _C)),
+    ([_P, _C], [], (_P, _C)),
+    # 全局为空 (或只有 off): 用网站自己的顺序.
+    ([], [_C, _S], (_C, _S)),
+    ([BrowserBackendName.OFF], [_C], (_C,)),
+    ([], [_C, _C, BrowserBackendName.OFF], (_C,)),
+    # 网站也没设: 内置默认顺序.
+    ([], None, _D),
+    ([], [], _D),
 ]
 
 
-@pytest.mark.parametrize(("default", "override", "expected"), _BACKEND_CASES)
+def test_default_backend_order():
+    assert DEFAULT_BACKEND_ORDER == (
+        BrowserBackendName.SOLVER,
+        BrowserBackendName.PATCHRIGHT,
+        BrowserBackendName.CAMOUFOX,
+    )
+
+
+@pytest.mark.parametrize(("default", "site", "expected"), _BACKEND_CASES)
 def test_pool_resolve(
     default: list[BrowserBackendName],
-    override: BrowserBackendName | None,
+    site: list[BrowserBackendName] | None,
     expected: tuple[BrowserBackendName, ...],
 ):
     pool = _make_pool(default)
 
-    assert pool.resolve(override) == expected
+    assert pool.resolve(site) == expected
 
 
 class _ScriptedBackend:
@@ -331,8 +345,6 @@ async def test_local_backend_selector_timeout_is_marked():
 
 
 _POOL_UNAVAILABLE_CASES: list[tuple[BrowserBackendName | list[BrowserBackendName], bool, str]] = [
-    (BrowserBackendName.OFF, False, "browser backend disabled"),
-    ([], False, "browser backend disabled"),
     (BrowserBackendName.CAMOUFOX, True, "browser pool closed"),
 ]
 
