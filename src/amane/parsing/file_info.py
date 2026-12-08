@@ -301,6 +301,8 @@ _NFO_DEFINITION_LABELS: dict[str, str] = {
     "480p": "480P",
 }
 _NFO_VR_KEEP_K = frozenset({"8K", "6K", "5K", "4K"})
+NFO_DEFINITION_LABELS = frozenset(_NFO_DEFINITION_LABELS.values()) | _NFO_VR_KEEP_K
+"""``nfo_definition_label`` 可能输出的全部值."""
 
 
 def nfo_definition_label(definition: str | None, *, is_vr: bool) -> str | None:
@@ -377,14 +379,16 @@ def _tier_by_short_side(short_side: int) -> str:
 
 
 def definition_from_size(width: int, height: int) -> str | None:
-    """2D 视频按画面短边 (竖屏同样适用) 分档, 只产出 4K / 1080p / 720p / 480p 四档.
+    """2D 视频分档, 只产出 4K / 1080p / 720p / 480p 四档.
 
-    短边不小于 2000 为 4K (8K 及以上同归 4K), 不小于 1000 为 1080p (1440p 同归此档), 不小于 700 为 720p,
-    其余为 480p. 宽或高不为正返回 None.
+    依据 ``max(短边, 长边 * 9 / 16)``: 宽银幕片源裁掉了上下黑边 (3840x1600 仍是 4K, 1920x800 仍是 1080p),
+    竖屏同样按长边折算. 依据值不小于 2000 为 4K (8K 及以上同归 4K), 不小于 1000 为 1080p (1440p 同归此档),
+    不小于 700 为 720p, 其余为 480p. 宽或高不为正返回 None.
     """
     if width <= 0 or height <= 0:
         return None
-    return _tier_by_short_side(min(width, height))
+    short, long = sorted((width, height))
+    return _tier_by_short_side(max(short, long * 9 // 16))
 
 
 def definition_from_vr_size(width: int, height: int, stereo_format: StereoFormat | None) -> str | None:
