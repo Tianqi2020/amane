@@ -132,6 +132,10 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         if not still_there:
                             missing.append(f)
                 if missing:
+                    # 整理正在挪动的文件 (已有意图记录) 不按旧路径删行, 路径由整理提交.
+                    in_flight = await self._repo.organize_intent_media_ids()
+                    missing = [f for f in missing if f.id not in in_flight]
+                if missing:
                     logger.info("remove invalid db entries", count=len(missing))
                     for media in missing:
                         assert media.id is not None

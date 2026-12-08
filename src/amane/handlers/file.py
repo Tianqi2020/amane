@@ -1,13 +1,14 @@
+import asyncio
 import filecmp
 import hashlib
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -89,6 +90,73 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 
+ORGANIZE_SHUTDOWN_GRACE = 120.0
+"""取消 (关停 / 用户取消) 到来时, 等正在挪动的那个文件做完的上限 (秒)."""
+
+
+class _MoveGate:
+    """标记一个文件是否已走到「意图已记录、视频即将挪动」: 之后的取消必须等它做完."""
+
+    def __init__(self) -> None:
+        self.started = False
+
+    def mark(self) -> None:
+        self.started = True
+
+
+def _consume_exception(task: asyncio.Task[Any]) -> None:
+    """被丢下继续跑的收尾任务出错时取走异常, 避免「异常从未被取走」的噪声; 出错已在内部记过日志."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def reconcile_organize_intents(repo: Repository) -> tuple[int, int]:
+    """启动对账: 把被打断在「文件已挪、数据库路径未提交」的整理补提交, 返回 (补提交数, 清除数).
+
+    只在目标存在而源已不在时补提交 (移动方式才会出现这种状态); 数据库已指向目标、目标不存在、
+    源仍在 (没挪或复制 / 链接方式) 一律只清掉记录. 库内行已不存在时只能记错误.
+    """
+    committed = cleared = 0
+    for intent in await repo.list_organize_intents():
+        media = await repo.get_media_file(intent.media_file_id)
+        dest = Path(intent.dest_path)
+        resolved = False
+        if media is None:
+            logger.error(
+                "organize intent has no database row", media_file_id=intent.media_file_id, dest=intent.dest_path
+            )
+        elif nfc_path(media.path) == nfc_path(intent.dest_path):
+            pass
+        elif (
+            await existing_disk_path(dest, follow_symlinks=False) is not None
+            and await existing_disk_path(Path(intent.source_path), follow_symlinks=False) is None
+        ):
+            dest_library = (
+                await repo.get_library(intent.dest_library_id) if intent.dest_library_id is not None else None
+            )
+            try:
+                resolved = await commit_organized_media_file(repo, media, dest, Path(intent.library_root), dest_library)
+            except Exception as exc:
+                logger.error(
+                    "organize intent reconcile failed, kept for the next start",
+                    media_file_id=intent.media_file_id,
+                    error=str(exc),
+                    exc_info=exc,
+                )
+                continue
+            if resolved:
+                committed += 1
+                logger.warning(
+                    "organize interrupted after move, path committed on startup",
+                    media_file_id=intent.media_file_id,
+                    source=intent.source_path,
+                    dest=intent.dest_path,
+                )
+        await repo.clear_organize_intent(intent.media_file_id)
+        cleared += 1
+    return committed, cleared
+
+
 @dataclass
 class FileOperationsResult:
     outcome: PlaceOutcome
@@ -117,6 +185,7 @@ async def execute_file_operations(
     watermark_dir: Path | None = None,
     actor_genders: dict[str, ActorGender] | None = None,
     trash_batch: TrashBatch | None = None,
+    before_move: Callable[[Path, Path], Awaitable[None]] | None = None,
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_external_subtitle``.
 
@@ -124,6 +193,10 @@ async def execute_file_operations(
 
     ``trash_batch`` 是本次任务的回收批次: 关闭「保留已有图片」时被替换的旧图挪进其中.
     未传入时按调用时刻生成一个类型为 unknown 的批次.
+
+    ``before_move(source, dest)`` 在真正挪动视频之前调用 (整理用它写「先记后做」的意图记录).
+    挪动成功之后的步骤 (链接 / NFO / 字幕) 出任何错都不向外抛, 而是返回带 ``dest`` 的 FAILED:
+    视频已经落到新位置, 调用方必须据此把数据库路径提交过去.
     """
     source_path = await existing_disk_path(Path(media_file.path))
     if source_path is None:
@@ -167,6 +240,8 @@ async def execute_file_operations(
         subtitles = await discover_subtitles(source_path, library.subtitle_extensions)
 
     library_root = Path(library.path) if library is not None else None
+    if before_move is not None:
+        await before_move(source_path, dest)
     org_result = await execute_organize(
         source=source_path,
         target_dir=paths.video.parent,
@@ -178,60 +253,75 @@ async def execute_file_operations(
     if org_result.outcome is PlaceOutcome.CONFLICT:
         return FileOperationsResult(outcome=PlaceOutcome.CONFLICT, conflict_target=org_result.dest)
 
-    # 写链接; 失败仍带 dest, 以便回写 MediaFile.path.
-    if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and paths.link is not None:
-        mode = LinkMode(library.link_mode) if library is not None else LinkMode.STRM
-        strm_content: str | None = None
-        if mode == LinkMode.STRM and library is not None:
-            try:
-                strm_content = render_strm_content(
-                    library.strm_content_template,
-                    org_result.dest,
-                    Path(library.path),
-                    metadata,
-                    source_path=source_path,
-                    file_info=file_info,
-                    link=paths.link,
-                    actor_genders=actor_genders,
-                )
-            except ValueError as e:
-                return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=str(e))
-        link_result = await create_video_link(org_result.dest, paths.link, mode, content=strm_content)
-        if link_result.outcome is not PlaceOutcome.PLACED:
-            return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=link_result.error)
-
-    # 写入 NFO.
-    if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
-        nfo_options = config.nfo if config is not None else NfoConfig()
-        if nfo_options.backup_existing:
-            await backup_existing_nfo(paths.nfo, library_root=library_root)
-        await write_nfo_file(
-            metadata,
-            paths.nfo,
-            nfo_options,
-            has_subtitle=file_info.has_subtitle,
-            definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
-            frame_rate_label=frame_rate_label(media_file.video_frame_rate),
-            format3d=effective_format3d(media_file, is_vr=metadata.vr),
-            library_root=library_root,
-            actor_genders=actor_genders,
-        )
-
-    # 字幕按模板落到 video_dest 侧.
     subtitle_conflicts: list[SubtitleConflict] = []
-    if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and library is not None and subtitles:
-        subtitle_conflicts = await place_subtitles(
-            subtitles,
-            video_source=source_path,
-            video_dest=org_result.dest,
-            library=library,
-            metadata=metadata,
-            file_info=file_info,
-            mode=move_mode,
-            safe_dirs=safe_dirs,
-            link_dir=paths.link.parent if paths.link is not None else None,
-            link_name=paths.link.stem if paths.link is not None else None,
-            actor_genders=actor_genders,
+    try:
+        # 写链接; 失败仍带 dest, 以便回写 MediaFile.path.
+        if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and paths.link is not None:
+            mode = LinkMode(library.link_mode) if library is not None else LinkMode.STRM
+            strm_content: str | None = None
+            if mode == LinkMode.STRM and library is not None:
+                try:
+                    strm_content = render_strm_content(
+                        library.strm_content_template,
+                        org_result.dest,
+                        Path(library.path),
+                        metadata,
+                        source_path=source_path,
+                        file_info=file_info,
+                        link=paths.link,
+                        actor_genders=actor_genders,
+                    )
+                except ValueError as e:
+                    return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=str(e))
+            link_result = await create_video_link(org_result.dest, paths.link, mode, content=strm_content)
+            if link_result.outcome is not PlaceOutcome.PLACED:
+                return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=link_result.error)
+
+        # 写入 NFO.
+        if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
+            nfo_options = config.nfo if config is not None else NfoConfig()
+            if nfo_options.backup_existing:
+                await backup_existing_nfo(paths.nfo, library_root=library_root)
+            await write_nfo_file(
+                metadata,
+                paths.nfo,
+                nfo_options,
+                has_subtitle=file_info.has_subtitle,
+                definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
+                frame_rate_label=frame_rate_label(media_file.video_frame_rate),
+                format3d=effective_format3d(media_file, is_vr=metadata.vr),
+                library_root=library_root,
+                actor_genders=actor_genders,
+            )
+
+        # 字幕按模板落到 video_dest 侧.
+        if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and library is not None and subtitles:
+            subtitle_conflicts = await place_subtitles(
+                subtitles,
+                video_source=source_path,
+                video_dest=org_result.dest,
+                library=library,
+                metadata=metadata,
+                file_info=file_info,
+                mode=move_mode,
+                safe_dirs=safe_dirs,
+                link_dir=paths.link.parent if paths.link is not None else None,
+                link_name=paths.link.stem if paths.link is not None else None,
+                actor_genders=actor_genders,
+            )
+    except Exception as exc:
+        # 视频已挪走: 不能让异常跳过调用方的路径提交; 失败带 dest 交回, 由调用方提交路径并上报.
+        if org_result.outcome is not PlaceOutcome.PLACED or org_result.dest is None:
+            raise
+        logger.error(
+            "organize post-move step failed",
+            source=str(source_path),
+            dest=str(org_result.dest),
+            error=str(exc),
+            exc_info=exc,
+        )
+        return FileOperationsResult(
+            outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=f"{type(exc).__name__}: {exc}"
         )
 
     if org_result.outcome is PlaceOutcome.PLACED:
@@ -257,11 +347,15 @@ async def apply_file_operations(
     watermark_dir: Path | None = None,
     trash_batch: TrashBatch | None = None,
     dest_library: Library | None = None,
+    on_move_start: Callable[[], None] | None = None,
 ) -> FileOperationsResult | None:
     """缺少 media_file_id 或对应记录时返回 None (跳过, 不视为失败).
 
     Library 由 MediaFile.library_id 派生. 整理到别的库时传 ``dest_library``: 路径模板、库根、
     NFO 与字幕设置取去向库, ``move_mode`` 仍取本库 (挪动的是本库的文件).
+
+    挪动视频前先写一条 ``OrganizeIntent``: 之后即便进程在「文件已挪、路径未提交」时被打断, 启动对账
+    (``reconcile_organize_intents``) 也能补上. 记录由调用方在路径提交后清除 (``on_move_start`` 在写完记录后调用).
     """
     if media_file_id is None:
         return None
@@ -290,6 +384,18 @@ async def apply_file_operations(
         safe_dirs=safe_dirs,
         actor_genders=actor_genders,
     )
+
+    async def _record_intent(source: Path, dest: Path) -> None:
+        await repo.begin_organize_intent(
+            media_file_id,
+            source_path=str(source),
+            dest_path=str(dest),
+            library_root=str(target_library.path),
+            dest_library_id=dest_library.id if dest_library is not None else None,
+        )
+        if on_move_start is not None:
+            on_move_start()
+
     return await execute_file_operations(
         media_file,
         metadata,
@@ -307,6 +413,7 @@ async def apply_file_operations(
         watermark_dir=watermark_dir,
         actor_genders=actor_genders,
         trash_batch=trash_batch,
+        before_move=_record_intent,
     )
 
 
@@ -316,7 +423,7 @@ async def commit_organized_media_file(
     placed: Path,
     library_root: Path,
     dest_library: Library | None = None,
-) -> None:
+) -> bool:
     """整理后的路径仍在 ``library_root`` 内才改 path; 已离开且源路径不在磁盘上则删行.
 
     整理到别的库时 ``library_root`` 是去向库的根, ``dest_library`` 是去向库, ``library_id``
@@ -325,14 +432,16 @@ async def commit_organized_media_file(
     目标路径已被另一行占用时删本行, 占用行缺少刮削字段则从本行补上. 占用判定经
     ``update_media_file_path`` 与写入同处一个事务: 同一批里的两行落到同一目标时, 后一行
     拿到占用行而不是 UNIQUE 失败, 整理不会整体中断.
+
+    返回 False 表示库内已找不到这一行 (文件在磁盘上已挪走, 记录却没了): 调用方须记错误, 不能当成已整理.
     """
     if media.id is None:
-        return
+        return True
     library = dest_library if dest_library is not None else await repo.get_library(media.library_id)
     if not is_descendant(placed, library_root):
         if await existing_disk_path(Path(media.path), follow_symlinks=False) is None:
             await repo.delete_media_file(media.id)
-        return
+        return True
 
     # 先记后做: 数据库路径只回退这一处, 撤回时把路径 (与所属库) 改回; 其余元数据不退回.
     journal = get_journal()
@@ -353,10 +462,10 @@ async def commit_organized_media_file(
     if write.updated is not None:
         if library is not None:
             await refresh_external_subtitle(repo, write.updated, library)
-        return
+        return True
     occupant = write.occupant
     if occupant is None or occupant.id is None:
-        return
+        return False
     occupant_updates: MediaFileUpdates = {}
     if occupant.metadata_id is None and media.metadata_id is not None:
         occupant_updates["metadata_id"] = media.metadata_id
@@ -370,6 +479,7 @@ async def commit_organized_media_file(
     await repo.delete_media_file(media.id)
     if library is not None:
         await refresh_external_subtitle(repo, occupant, library)
+    return True
 
 
 async def _resolve_local(url: str, store: ResourceStore, client: WebClient) -> Path | None:
@@ -970,19 +1080,14 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     copy_resources = (
                         target_library.copy_resources if payload.copy_resources is None else payload.copy_resources
                     )
-                    fop_result = await apply_file_operations(
-                        self._repo,
-                        media_file.id,
+                    fop_result = await self._place_and_commit(
+                        media_file,
                         metadata,
-                        self._config,
-                        self._resource_store,
                         write_nfo=write_nfo,
                         copy_resources=copy_resources,
-                        web_client=self._web_client,
-                        safe_dirs=self._safe_dirs,
-                        watermark_dir=self._watermark_dir,
                         trash_batch=trash_batch,
                         dest_library=dest_library,
+                        target_library=target_library,
                     )
                     if fop_result is None:
                         skipped += 1
@@ -996,10 +1101,6 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    if fop_result.dest and media_file.id is not None:
-                        await commit_organized_media_file(
-                            self._repo, media_file, fop_result.dest, Path(target_library.path), dest_library
-                        )
                     match fop_result.outcome:
                         case PlaceOutcome.PLACED:
                             if is_misplaced:
@@ -1092,6 +1193,119 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 conflicts=conflicts,
             ),
         )
+
+    async def _place_and_commit(
+        self,
+        media_file: MediaFile,
+        metadata: Metadata,
+        *,
+        write_nfo: bool,
+        copy_resources: Sequence[DownloadableResource] | None,
+        trash_batch: TrashBatch,
+        dest_library: Library | None,
+        target_library: Library,
+    ) -> FileOperationsResult | None:
+        """一个文件的「挪动 -> 附属文件 -> 提交数据库路径」: 取消到来时不会停在中间.
+
+        挪动之前被取消照常中止; 一旦意图记录写下、视频即将 / 已经挪走, 取消只让外层等这一个文件做完
+        (最多 ``ORGANIZE_SHUTDOWN_GRACE`` 秒) 再传播. 超时仍未完成时意图记录留在库里, 由启动对账补提交.
+        """
+        gate = _MoveGate()
+        work = asyncio.create_task(
+            self._place_and_commit_inner(
+                media_file, metadata, gate, write_nfo, copy_resources, trash_batch, dest_library, target_library
+            )
+        )
+        work.add_done_callback(_consume_exception)
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            if not gate.started:
+                work.cancel()
+                await asyncio.wait({work})
+            else:
+                done, _ = await asyncio.wait({work}, timeout=ORGANIZE_SHUTDOWN_GRACE)
+                if not done:
+                    logger.error(
+                        "organize file did not settle before the shutdown grace ran out; intent kept for reconcile",
+                        media_file_id=media_file.id,
+                        grace=ORGANIZE_SHUTDOWN_GRACE,
+                    )
+            raise
+
+    async def _place_and_commit_inner(
+        self,
+        media_file: MediaFile,
+        metadata: Metadata,
+        gate: _MoveGate,
+        write_nfo: bool,
+        copy_resources: Sequence[DownloadableResource] | None,
+        trash_batch: TrashBatch,
+        dest_library: Library | None,
+        target_library: Library,
+    ) -> FileOperationsResult | None:
+        fop = await apply_file_operations(
+            self._repo,
+            media_file.id,
+            metadata,
+            self._config,
+            self._resource_store,
+            write_nfo=write_nfo,
+            copy_resources=copy_resources,
+            web_client=self._web_client,
+            safe_dirs=self._safe_dirs,
+            watermark_dir=self._watermark_dir,
+            trash_batch=trash_batch,
+            dest_library=dest_library,
+            on_move_start=gate.mark,
+        )
+        media_id = media_file.id
+        if media_id is None:
+            return fop
+        if fop is None or fop.dest is None:
+            # 没有挪动 (冲突 / 失败 / 记录已消失): 意图作废.
+            if gate.started:
+                await self._clear_intent(media_id)
+            return fop
+        try:
+            found = await commit_organized_media_file(
+                self._repo, media_file, fop.dest, Path(target_library.path), dest_library
+            )
+        except Exception as exc:
+            # 视频已在新位置而路径没提交: 意图记录留着, 启动对账会补上; 这里如实记为失败.
+            logger.error(
+                "organize commit failed after the file was moved; intent kept for reconcile",
+                media_file_id=media_id,
+                source=media_file.path,
+                dest=str(fop.dest),
+                error=str(exc),
+                exc_info=exc,
+            )
+            return FileOperationsResult(
+                outcome=PlaceOutcome.FAILED,
+                dest=fop.dest,
+                error=f"文件已移动到 {fop.dest}, 但数据库路径提交失败 ({exc}); 重启时会按意图记录补提交",
+            )
+        await self._clear_intent(media_id)
+        if not found:
+            logger.error(
+                "organize commit found no database row for a moved file",
+                media_file_id=media_id,
+                source=media_file.path,
+                dest=str(fop.dest),
+            )
+            return FileOperationsResult(
+                outcome=PlaceOutcome.FAILED,
+                dest=fop.dest,
+                error=f"文件已移动到 {fop.dest}, 但库内记录已不存在, 未能提交路径",
+            )
+        return fop
+
+    async def _clear_intent(self, media_file_id: int) -> None:
+        try:
+            await self._repo.clear_organize_intent(media_file_id)
+        except Exception as exc:
+            logger.warning("organize intent clear failed", media_file_id=media_file_id, error=str(exc))
 
     async def _remaining(self, library: Library) -> list[RemainingFile]:
         """本库仍有记录的文件 (没整理完的), 按路径排序."""
