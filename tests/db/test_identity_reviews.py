@@ -42,11 +42,52 @@ async def test_hold_upserts_and_resolve_then_hold_returns_to_pending(repo: Repos
     assert (await repo.list_identity_reviews())[1] == 1
 
     assert first.id is not None
-    resolved = await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    resolved = await repo.resolve_identity(first.id, IdentityResolution.RECHECKED)
     assert resolved is not None and resolved.status is IdentityReviewStatus.RESOLVED
     held = await _hold(repo, media_id, meta_id)
     assert (held.status, held.resolution) == (IdentityReviewStatus.PENDING, None)
     assert held.differences == [{"field": "actors", "nfo": ["甲"], "online": ["乙"]}]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_stays_resolved_on_same_differences(repo: Repository) -> None:
+    """人工确认过「是同一部」: 同一文件重刮得到同样 (或更少) 的差别, 不再回到待审."""
+    media_id, meta_id = await _seed(repo)
+    first = await _hold(repo, media_id, meta_id)
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    again = await _hold(repo, media_id, meta_id, IdentityVerdict.UNDECIDED)
+    assert (again.status, again.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.CONFIRMED)
+    assert (await repo.list_identity_reviews(status=IdentityReviewStatus.PENDING))[1] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_reopens_on_new_difference_or_other_metadata(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    first = await _hold(repo, media_id, meta_id)
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    # 出现确认时没有的差别字段: 重新待审.
+    held = await repo.hold_identity(
+        media_id,
+        meta_id,
+        verdict=IdentityVerdict.NO,
+        confidence=0.9,
+        reason="理由",
+        file_duration=6000,
+        difference_reasons=["actors_disjoint", "title"],
+        differences=[
+            {"field": "actors", "nfo": ["甲"], "online": ["乙"]},
+            {"field": "title", "nfo": "a", "online": "b"},
+        ],
+    )
+    assert held.status is IdentityReviewStatus.PENDING
+    # 确认之后条目换成另一部: 也重新待审.
+    await repo.resolve_identity(held.id or 0, IdentityResolution.CONFIRMED)
+    other = await repo.upsert_metadata("AIAV-002", title="别的")
+    assert other.id is not None
+    moved = await _hold(repo, media_id, other.id)
+    assert moved.status is IdentityReviewStatus.PENDING
 
 
 @pytest.mark.asyncio(loop_scope="function")
