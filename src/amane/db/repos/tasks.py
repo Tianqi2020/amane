@@ -1,3 +1,4 @@
+import json
 from collections.abc import Iterable, Sequence
 from typing import NamedTuple
 
@@ -618,6 +619,48 @@ class TasksRepoMixin(RepositoryMixinBase):
             result = await session.exec(stmt)
             await session.commit()
             return result.rowcount
+
+    async def queued_task_overview(
+        self, task_types: Iterable[TaskType] | None = None
+    ) -> tuple[dict[TaskType, int], list[int]]:
+        """排队中任务的各类型数量, 与它们所属链根的 id (升序, 裸任务取自身). 启动时问「继续还是重来」用."""
+        async with self._session() as session:
+            scope = [TaskStatus.QUEUED]
+            counts_stmt = select(col(Task.type), count()).where(col(Task.status).in_(scope)).group_by(col(Task.type))
+            if task_types:
+                counts_stmt = counts_stmt.where(col(Task.type).in_(list(task_types)))
+            counts = {TaskType(kind): int(n) for kind, n in (await session.exec(counts_stmt)).all()}
+            roots_stmt = _matching_root_ids(scope, task_types).order_by(coalesce(col(Task.root_task_id), col(Task.id)))
+            roots = [int(root) for root in (await session.exec(roots_stmt)).all()]
+            return counts, roots
+
+    async def organized_media_file_ids(self, media_file_ids: Iterable[int]) -> set[int]:
+        """已有 DONE 的 ORGANIZE 真正把文件整理落盘 (``organized`` + ``misfit`` 计数) 的 MediaFile id 子集.
+
+        ORGANIZE 只在文件被放到目标位置时累加这两个计数 (冲突 / 失败 / 搁置待审都不计), 所以它是
+        「文件已按模板落盘」最可靠的现成记录. 单文件范围 (自动整理与各审核页的提交) 计数 ≥ 1 即该文件已落盘;
+        多文件快照分不清是哪几个, 须计数 ≥ 快照长度才全部算数. 无文件范围 (按目录 / 整库) 的任务不计入.
+        """
+        wanted = set(media_file_ids)
+        if not wanted:
+            return set()
+        placed = coalesce(func.json_extract(col(Task.result), "$.organized"), 0) + coalesce(
+            func.json_extract(col(Task.result), "$.misfit"), 0
+        )
+        stmt = select(func.json_extract(col(Task.payload), "$.media_file_ids"), placed).where(
+            col(Task.type) == TaskType.ORGANIZE,
+            col(Task.status) == TaskStatus.DONE,
+            func.json_type(col(Task.payload), "$.media_file_ids") == "array",
+            placed > 0,
+        )
+        done: set[int] = set()
+        async with self._session() as session:
+            for raw_ids, placed_n in (await session.exec(stmt)).all():
+                ids = json.loads(raw_ids) if isinstance(raw_ids, str) else raw_ids
+                if not isinstance(ids, list) or not ids or placed_n < len(ids):
+                    continue
+                done.update(i for i in ids if isinstance(i, int) and i in wanted)
+        return done
 
     async def retry_tasks(self, tasks: Sequence[Task]) -> list[Task]:
         """克隆为无根裸任务, 一批提交. 不保留原链归属, 否则会与原有后继冲突."""

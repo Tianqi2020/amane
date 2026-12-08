@@ -235,6 +235,8 @@ class AppRuntime:
     semantic: SemanticService | None = None
     browser: BrowserPool | None = None
     r18_handle: R18Handle | None = None
+    resume_pending: bool = False
+    """启动时发现上次没做完的任务且策略为 ask: worker 暂停等用户决定. 决定 (或普通恢复 worker) 后清除."""
 
     _r18_config: R18Config | None = field(default=None, repr=False)
     _rating_config: RatingConfig | None = field(default=None, repr=False)

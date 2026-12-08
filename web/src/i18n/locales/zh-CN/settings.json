@@ -772,6 +772,15 @@
         "label": "轮询间隔",
         "description": "任务队列检查间隔 (秒)"
       },
+      "resume_on_start": {
+        "label": "启动时的未完成任务",
+        "description": "启动时队列里还有上次没做完的刮削 / 整理任务怎么办",
+        "options": {
+          "ask": "先问我（worker 暂停，在任务页决定）",
+          "continue": "直接继续",
+          "restart": "重新开始（取消它们，未整理的影片重新刮削）"
+        }
+      },
       "start_interval": {
         "label": "启动间隔",
         "description": "认领并启动一个任务后, 等待此秒数再认领下一个, 0 表示不等"
