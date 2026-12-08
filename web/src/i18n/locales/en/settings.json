@@ -726,6 +726,10 @@
         "solver_url": {
           "label": "Solver URL",
           "description": "FlareSolverr-compatible service URL; used by the solver backend only"
+        },
+        "solver_concurrency": {
+          "label": "Solver Concurrency",
+          "description": "Maximum simultaneous page requests sent to the solver (all sites combined); sites are parallel only when the solver does not support sessions"
         }
       },
       "chunked_threshold": {
