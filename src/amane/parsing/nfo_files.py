@@ -13,3 +13,8 @@ def nfo_backup_path(nfo_path: Path) -> Path:
 
 def is_nfo_backup(path: Path) -> bool:
     return path.name.lower().endswith(NFO_SUFFIX + NFO_BACKUP_SUFFIX)
+
+
+def is_nfo(path: Path) -> bool:
+    """``.nfo`` 文件; ``.nfo.bak`` 备份不算."""
+    return path.name.lower().endswith(NFO_SUFFIX)

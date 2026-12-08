@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import ValidationError
 
-from amane.config import NfoConfig
+from amane.config import NfoConfig, NfoTagRule
 from amane.db.models import Metadata
-from amane.enums import NfoTagElement
+from amane.enums import NfoTagCategory, NfoTagElement
 from amane.media import write_nfo
 
 if TYPE_CHECKING:
@@ -100,36 +100,129 @@ async def test_write_nfo_title_keeps_number_once(tmp_path: Path, number: str, ti
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_write_nfo_defaults_keep_kodi_layout(tmp_path: Path, metadata: Metadata) -> None:
-    """未传 options 时: 标签两种元素都写, 写 <set> 与 <mpaa>, 不写 <lockdata>."""
+    """未传 options 时: 影片类型两种元素都写, 片商额外写成 <tag>, 写 <set> 与 <mpaa>, 不写 <lockdata>."""
     nfo_path = tmp_path / "MIDV-123.nfo"
     assert await write_nfo(metadata, nfo_path) is True
 
     root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
-    assert [e.text for e in root.findall("tag")] == ["Drama", "Romance"]
+    assert [e.text for e in root.findall("tag")] == ["Drama", "Romance", "片商:Studio X"]
     assert [e.text for e in root.findall("genre")] == ["Drama", "Romance"]
+    assert root.findtext("studio") == "Studio X"
     assert root.findtext("set/name") == "Series Y"
     assert root.findtext("mpaa") == "JP-18+"
     assert root.find("lockdata") is None
 
 
-@pytest.mark.parametrize(
-    ("mode", "tags", "genres"),
-    [
-        (NfoTagElement.BOTH, ["Drama", "Romance"], ["Drama", "Romance"]),
-        (NfoTagElement.GENRE, [], ["Drama", "Romance"]),
-        (NfoTagElement.TAG, ["Drama", "Romance"], []),
-    ],
-)
+ELEMENTS = [NfoTagElement.BOTH, NfoTagElement.GENRE, NfoTagElement.TAG, NfoTagElement.NONE]
+# 各类别的写入参数与默认写法下的标签文本 (类别, write_nfo 的关键字入参, 期望文本)
+CATEGORY_CASES: list[tuple[NfoTagCategory, dict[str, object], str]] = [
+    (NfoTagCategory.GENRES, {}, "Drama"),
+    (NfoTagCategory.STUDIO, {}, "片商:Studio X"),
+    (NfoTagCategory.PUBLISHER, {}, "发行商:Pub Z"),
+    (NfoTagCategory.DEFINITION, {"definition_label": "1080P"}, "分辨率:1080P"),
+    (NfoTagCategory.FRAME_RATE, {"frame_rate_label": "60fps"}, "帧率:60fps"),
+    (NfoTagCategory.SUBTITLE, {"has_subtitle": True}, "中文字幕"),
+]
+
+
+def _only(category: NfoTagCategory, element: NfoTagElement, template: str | None = None) -> NfoConfig:
+    """只有 ``category`` 写入 (其余类别都不写)."""
+    tags = {c: {"element": "none", "template": r.template} for c, r in NfoConfig().tags.items()}
+    tags[category] = {"element": element.value, "template": template or NfoConfig().tags[category].template}
+    return NfoConfig.model_validate({"tags": tags})
+
+
+@pytest.mark.parametrize("element", ELEMENTS)
+@pytest.mark.parametrize(("category", "kwargs", "text"), CATEGORY_CASES, ids=[c[0].value for c in CATEGORY_CASES])
 @pytest.mark.asyncio(loop_scope="function")
-async def test_write_nfo_tag_elements(
-    tmp_path: Path, metadata: Metadata, mode: NfoTagElement, tags: list[str], genres: list[str]
+async def test_write_nfo_tag_category_by_element(
+    tmp_path: Path, category: NfoTagCategory, kwargs: dict[str, object], text: str, element: NfoTagElement
 ) -> None:
-    nfo_path = tmp_path / "MIDV-123.nfo"
-    assert await write_nfo(metadata, nfo_path, NfoConfig(tag_elements=mode)) is True
+    meta = Metadata(number="A-1", title="T", tags=["Drama"], studio="Studio X", publisher="Pub Z")
+    nfo_path = tmp_path / "A-1.nfo"
+    assert await write_nfo(meta, nfo_path, _only(category, element), **kwargs) is True  # type: ignore[arg-type]
 
     root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
-    assert [e.text for e in root.findall("tag")] == tags
-    assert [e.text for e in root.findall("genre")] == genres
+    assert [e.text for e in root.findall("tag")] == (
+        [text] if element in (NfoTagElement.BOTH, NfoTagElement.TAG) else []
+    )
+    assert [e.text for e in root.findall("genre")] == (
+        [text] if element in (NfoTagElement.BOTH, NfoTagElement.GENRE) else []
+    )
+    # 原有的 <studio> / <publisher> 元素与写入位置无关
+    assert root.findtext("studio") == "Studio X"
+    assert root.findtext("publisher") == "Pub Z"
+
+
+# (名称, 配置, write_nfo 入参, metadata.tags, 期望 <tag>, 期望 <genre>)
+TAG_CASES: list[tuple[str, NfoConfig, dict[str, object], list[str], list[str], list[str]]] = [
+    ("无字幕不写字幕标签", NfoConfig(), {}, ["A"], ["A", "片商:S"], ["A"]),
+    ("有字幕追加在片商之后", NfoConfig(), {"has_subtitle": True}, ["A"], ["A", "片商:S", "中文字幕"], ["A"]),
+    (
+        "metadata.tags 已含同文本: 同一元素内只写一次",
+        NfoConfig(),
+        {"has_subtitle": True},
+        ["中文字幕", "A"],
+        ["中文字幕", "A", "片商:S"],
+        ["中文字幕", "A"],
+    ),
+    ("没有值的类别不写", NfoConfig(), {"definition_label": None, "frame_rate_label": None}, [], ["片商:S"], []),
+    (
+        "分辨率与帧率都写",
+        NfoConfig(),
+        {"definition_label": "2160P", "frame_rate_label": "30fps"},
+        [],
+        ["片商:S", "分辨率:2160P", "帧率:30fps"],
+        [],
+    ),
+    (
+        "模板为空不写",
+        NfoConfig.model_validate({"tags": {"studio": {"element": "tag", "template": "  "}}}),
+        {},
+        ["A"],
+        ["A"],
+        ["A"],
+    ),
+    (
+        "自定义写法按 XML 转义",
+        NfoConfig.model_validate({"tags": {"studio": {"element": "genre", "template": "厂 & {value}"}}}),
+        {},
+        [],
+        [],
+        ["厂 & S"],
+    ),
+    (
+        "影片类型改写法",
+        NfoConfig.model_validate({"tags": {"genres": {"element": "genre", "template": "类型:{value}"}}}),
+        {},
+        ["A"],
+        ["片商:S"],
+        ["类型:A"],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "options", "kwargs", "tags", "want_tags", "want_genres"), TAG_CASES, ids=[c[0] for c in TAG_CASES]
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_tags(
+    tmp_path: Path,
+    name: str,
+    options: NfoConfig,
+    kwargs: dict[str, object],
+    tags: list[str],
+    want_tags: list[str],
+    want_genres: list[str],
+) -> None:
+    nfo_path = tmp_path / "A-1.nfo"
+    meta = Metadata(number="A-1", title="T", tags=tags, studio="S")
+    assert await write_nfo(meta, nfo_path, options, **kwargs) is True  # type: ignore[arg-type]
+
+    root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
+    assert [e.text for e in root.findall("tag")] == want_tags
+    assert [e.text for e in root.findall("genre")] == want_genres
+    assert meta.tags == tags  # 不改条目里的标签
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -155,10 +248,87 @@ async def test_write_nfo_custom_mpaa_is_escaped(tmp_path: Path, metadata: Metada
     assert root.findtext("mpaa") == "R18+ & XXX"
 
 
-@pytest.mark.parametrize("payload", [{"tag_elements": "keywords"}, {"write_set": "maybe"}])
-def test_nfo_config_rejects_invalid_values(payload: dict[str, str]) -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"write_set": "maybe"},
+        {"tag_elements": "keywords"},
+        {"tags": {"genres": {"element": "keywords", "template": "{value}"}}},
+        {"tags": {"genres": {"template": "{value}"}}},
+        {"tags": {"studio": {"element": "tag", "template": "片商"}}},
+        {"tags": {"studio": {"element": "tag", "template": "{value}{value}"}}},
+        {"tags": {"definition": {"element": "tag", "template": "分辨率:"}}},
+        {"tags": {"subtitle": {"element": "tag", "template": "{definition}"}}},
+        {"tags": "genre"},
+    ],
+)
+def test_nfo_config_rejects_invalid_values(payload: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         NfoConfig.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("payload", "category"),
+    [
+        ({"tags": {"studio": {"element": "tag", "template": "片商"}}}, "studio"),
+        ({"tags": {"frame_rate": {"element": "none", "template": "{value}{value}"}}}, "frame_rate"),
+        ({"tags": {"subtitle": {"element": "tag", "template": "字幕 {lang}"}}}, "subtitle"),
+    ],
+)
+def test_nfo_config_template_errors_name_the_category(payload: dict[str, object], category: str) -> None:
+    with pytest.raises(ValidationError, match=category):
+        NfoConfig.model_validate(payload)
+
+
+def test_nfo_config_tags_complete_defaults_and_drop_unknown() -> None:
+    config = NfoConfig.model_validate(
+        {"tags": {"studio": {"element": "genre", "template": "厂:{value}"}, "unknown": {"element": "tag"}}}
+    )
+    assert list(config.tags) == list(NfoTagCategory)
+    assert config.tags[NfoTagCategory.STUDIO].element is NfoTagElement.GENRE
+    assert config.tags[NfoTagCategory.STUDIO].template == "厂:{value}"
+    assert config.tags[NfoTagCategory.PUBLISHER].template == "发行商:{value}"
+    # 模板两侧空白被去掉; 空模板与 none 都表示不写
+    assert (
+        NfoConfig.model_validate({"tags": {"studio": {"element": "tag", "template": " a{value} "}}})
+        .tags[NfoTagCategory.STUDIO]
+        .template
+        == "a{value}"
+    )
+    assert not NfoTagRule(element=NfoTagElement.TAG, template="  ").active
+    assert not NfoTagRule(element=NfoTagElement.NONE, template="{value}").active
+    assert NfoTagRule(element=NfoTagElement.GENRE, template="{value}").active
+
+
+@pytest.mark.parametrize(
+    ("payload", "genres_element", "genres_template"),
+    [
+        ({"tag_elements": "genre"}, NfoTagElement.GENRE, "{value}"),
+        ({"tag_elements": "none"}, NfoTagElement.NONE, "{value}"),
+        # tags 里已显式给出 genres: 以它为准, 旧键丢弃
+        (
+            {"tag_elements": "genre", "tags": {"genres": {"element": "tag", "template": "类型:{value}"}}},
+            NfoTagElement.TAG,
+            "类型:{value}",
+        ),
+        # tags 里没有 genres: 旧值补进去, 其它类别不受影响
+        (
+            {"tag_elements": "tag", "tags": {"studio": {"element": "none", "template": "{value}"}}},
+            NfoTagElement.TAG,
+            "{value}",
+        ),
+    ],
+)
+def test_nfo_config_migrates_legacy_tag_elements(
+    payload: dict[str, object], genres_element: NfoTagElement, genres_template: str
+) -> None:
+    config = NfoConfig.model_validate(payload)
+    assert config.tags[NfoTagCategory.GENRES] == NfoTagRule(element=genres_element, template=genres_template)
+    assert "tag_elements" not in config.model_dump(mode="json")
+    # 保存后再读: 结果不变, 旧键不再出现
+    assert NfoConfig.model_validate(config.model_dump(mode="json")) == config
+    if "tags" in payload and "studio" in payload["tags"]:  # type: ignore[operator]
+        assert config.tags[NfoTagCategory.STUDIO].element is NfoTagElement.NONE
 
 
 EXTERNAL_ID_CASES: list[tuple[dict[str, str], dict[str, str], list[str]]] = [
