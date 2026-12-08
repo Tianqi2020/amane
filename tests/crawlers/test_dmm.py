@@ -10,7 +10,7 @@ import pytest
 from parsel import Selector
 
 from amane.crawlers.http import HttpClient, RequestError
-from amane.crawlers.models import SearchQuery
+from amane.crawlers.models import SearchHint, SearchQuery
 from amane.crawlers.sites import dmm_api
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
@@ -643,3 +643,48 @@ async def test_merge_score_count_follows_selected_score() -> None:
     meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
     assert meta is not None
     assert (meta.score, meta.score_count) == (4.0, 33)
+
+
+# --- 同号有兄弟条目时按 hint 选页 ---
+
+_OLD_URL = "https://video.dmm.co.jp/av/content/?id=start00331&i3_ref=search"
+_NEW_URL = "https://video.dmm.co.jp/av/content/?id=1start00331&i3_ref=search"
+
+
+def _two_films_client() -> AsyncMock:
+    """搜索命中两个配信页: 排第一的是 2025 年的片, 排第二的是 2009 年的另一部片."""
+    client = _dmm_client((_OLD_URL, _NEW_URL), mono_html="")
+    older = {
+        "data": {
+            "ppvContent": {
+                **_DIGITAL_RESPONSE["data"]["ppvContent"],
+                "title": "旧作",
+                "deliveryStartDate": "2009-03-01T00:00:00Z",
+            }
+        }
+    }
+
+    async def post_json(_: str, json: dict[str, object], **__: object) -> dict[str, object]:
+        variables = json["variables"]
+        assert isinstance(variables, dict)
+        return older if variables["id"] == "1start00331" else _DIGITAL_RESPONSE
+
+    client.post_json.side_effect = post_json
+    return client
+
+
+@pytest.mark.asyncio
+async def test_fetch_with_hint_picks_matching_page() -> None:
+    meta = await DmmCrawler(_two_films_client()).fetch(SearchQuery("START-331", hint=SearchHint(year=2009)))
+    assert meta is not None and meta.title == "旧作"
+
+
+@pytest.mark.asyncio
+async def test_fetch_without_hint_or_unmatched_hint_keeps_first_page() -> None:
+    assert (await DmmCrawler(_two_films_client()).fetch(SearchQuery("START-331"))).title == _DIGITAL_RESPONSE["data"][
+        "ppvContent"
+    ]["title"]  # type: ignore[union-attr]
+    unmatched = SearchQuery("START-331", hint=SearchHint(year=1999))
+    assert (await DmmCrawler(_two_films_client()).fetch(unmatched)).title == _DIGITAL_RESPONSE["data"]["ppvContent"][
+        "title"
+    ]  # type: ignore[union-attr]

@@ -296,6 +296,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 number=metadata.number,
                 content_type=req.content_type if req.content_type is not None else metadata.content_type,
                 use_cache=req.use_cache,
+                variant=metadata.variant,
             )
         )
     # 批量提交动辄数百条, 逐条提交会重复付出事务开销
@@ -345,7 +346,7 @@ async def merge_metadata_entries(req: MetadataMergeEntriesRequest, repo: RepoDep
     if req.rescrape:
         task = await repo.create_task(
             TaskType.SCRAPE,
-            ScrapePayload(number=metadata.number, content_type=metadata.content_type),
+            ScrapePayload(number=metadata.number, content_type=metadata.content_type, variant=metadata.variant),
         )
         rescrape_task_id = task.id
     logger.info(

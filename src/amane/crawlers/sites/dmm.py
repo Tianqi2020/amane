@@ -19,8 +19,9 @@ from ...net.errors import FailureReason, SourceError, parse_detail
 from ...observability import current
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
+from ..hint import hint_matches
 from ..http import RequestError
-from ..models import FetchOptions, MediaMetadata, SearchQuery, SeriesRef, SeriesWork, film_actors
+from ..models import FetchOptions, MediaMetadata, SearchHint, SearchQuery, SeriesRef, SeriesWork, film_actors
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from .dmm_api import (
     SERIES_PAGE_SIZE,
@@ -37,6 +38,9 @@ from .dmm_api import (
     series_works_payload,
 )
 from .dmm_cdn import image_candidates, poster_candidates
+
+#: 同号有兄弟条目时, 为找到与 hint 吻合的页面最多抓取的候选页数.
+_HINT_PROBE_LIMIT = 4
 
 #: 各分类页面与接口给出的评分都是五分制.
 _SCORE_MAX = 5.0
@@ -244,21 +248,36 @@ class DmmCrawler(Crawler):
         if not urls:
             self.logger.warning("search miss", number=query.number)
             return None
-        primary = urls[0]
-        self.logger.info("search hit", number=query.number, url=primary)
-
         exact_ids = self._exact_ids(query.number)
-        partner = self._mono_partner(primary, urls, exact_ids)
-        if partner is None:
-            result = await self._scrape(primary, options)
+        picked = await self._pick_by_hint(urls, query.hint, options) if query.hint is not None else None
+        if picked is not None:
+            # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
+            primary, primary_page = picked
+            self.logger.info("search hit by hint", number=query.number, url=primary)
+            result = primary_page
+            for partner in self._mono_partners(primary, urls, exact_ids):
+                partner_page = (await asyncio.gather(self._scrape(partner, options), return_exceptions=True))[0]
+                if isinstance(partner_page, BaseException):
+                    self._note_partial("mono page failed, digital only", partner, partner_page)
+                    continue
+                if isinstance(partner_page, MediaMetadata) and _same_film(primary_page, partner_page):
+                    result = merge_digital_mono(primary_page, partner_page)
+                    break
         else:
-            candidates = self._primary_candidates(primary, urls, exact_ids)
-            fetched = await asyncio.gather(
-                *(self._scrape(url, options) for url in [*candidates, partner]), return_exceptions=True
-            )
-            partner_result = fetched[-1]
-            primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
-            result = self._combine(primary_url, partner, primary_result, partner_result)
+            primary = urls[0]
+            self.logger.info("search hit", number=query.number, url=primary)
+
+            partner = self._mono_partner(primary, urls, exact_ids)
+            if partner is None:
+                result = await self._scrape(primary, options)
+            else:
+                candidates = self._primary_candidates(primary, urls, exact_ids)
+                fetched = await asyncio.gather(
+                    *(self._scrape(url, options) for url in [*candidates, partner]), return_exceptions=True
+                )
+                partner_result = fetched[-1]
+                primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
+                result = self._combine(primary_url, partner, primary_result, partner_result)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
@@ -303,6 +322,23 @@ class DmmCrawler(Crawler):
                     return url, result
         return candidates[0], results[0]
 
+    async def _pick_by_hint(
+        self, urls: Sequence[str], hint: SearchHint, options: FetchOptions | None
+    ) -> tuple[str, MediaMetadata] | None:
+        """按搜索优先序逐页抓取 (至多 ``_HINT_PROBE_LIMIT`` 页), 返回第一个与 hint 吻合的页.
+
+        同号会有多部片的页面; 都不吻合 (或页面抓不下来) 返回 None, 由调用方按原规则取第一页,
+        再由聚合层的通用兜底判定要不要丢弃.
+        """
+        for url in urls[:_HINT_PROBE_LIMIT]:
+            try:
+                page = await self._scrape(url, options)
+            except RequestError, SourceError:
+                continue
+            if page is not None and hint_matches(page, hint):
+                return url, page
+        return None
+
     def _combine(
         self,
         primary_url: str,
@@ -336,8 +372,13 @@ class DmmCrawler(Crawler):
 
     def _mono_partner(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> str | None:
         """主来源之外与检索番号精确同号的通販页; 主来源本身是通販页或不适合合并时没有."""
+        partners = self._mono_partners(primary, urls, exact_ids)
+        return partners[0] if partners else None
+
+    def _mono_partners(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> list[str]:
+        """``_mono_partner`` 的全部候选, 同一排序."""
         if _parse_category(primary) not in _MERGEABLE_PRIMARY:
-            return None
+            return []
         matches: list[str] = []
         for url in urls:
             if _parse_category(url) is not Category.MONO:
@@ -347,7 +388,7 @@ class DmmCrawler(Crawler):
                 matches.append(url)
         # 普通版优先于 d\d+ 前缀的限定版; 同类保持搜索排序.
         matches.sort(key=lambda url: 1 if re.match(r"d\d+", self._url_content_id(url) or "") else 0)
-        return matches[0] if matches else None
+        return matches
 
     async def _search_urls(self, query: SearchQuery) -> list[str]:
         """按选择键从高到低排序的全部同号候选详情地址."""

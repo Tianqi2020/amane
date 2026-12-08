@@ -3,6 +3,7 @@
 导入期用同款 SELECT 做 schema 探针; 列被删除或改名则拒绝换名.
 """
 
+import datetime
 import difflib
 import re
 import unicodedata
@@ -59,16 +60,34 @@ def _same_film(main: dict, other: dict) -> bool:
     return a[:6] == b[:6] or difflib.SequenceMatcher(None, a, b).ratio() >= _TITLE_SIMILARITY
 
 
-def pick_rows(rows: list[dict], content_ids: Sequence[str] = ()) -> tuple[dict, dict | None] | None:
+def _row_year(row: dict) -> int | None:
+    released = row.get("release_date")
+    return released.year if isinstance(released, datetime.date) else None
+
+
+def pick_rows(
+    rows: list[dict], content_ids: Sequence[str] = (), year: int | None = None
+) -> tuple[dict, dict | None] | None:
     """同号多行中选主行与通販行: 配信 (digital) 行为主, 通販 (mono) 行只在与主行是同一部片时补实体日与封面.
 
     ``content_ids`` 是番号的 content_id 候选: 同类多行里 content_id 精确命中的排在只靠 dvd_id 命中的前面,
     其余保持 ``rows`` 顺序 (最早发行在前). 多条配信行时优先选能配上通販行的; 只有一种时它就是主行; 两种都没有 (レンタル / 电子书等) 时取第一行.
+
+    ``year`` 给出且有发行年份相符的行时, 主行只在这些行里选 (同号可能是不同年的两部片); 通販行仍在全部行里
+    按 ``_same_film`` 配对 (配信与实体版可以跨年). 没有相符的行时与不给 ``year`` 一样.
     """
     if not rows:
         return None
     exact = frozenset(content_ids)
     ordered = sorted(rows, key=lambda row: 0 if row.get("content_id") in exact else 1)
+    in_year = [row for row in ordered if year is not None and _row_year(row) == year]
+    if in_year:
+        digital = next((row for row in in_year if row.get("service_code") == "digital"), None)
+        if digital is not None:
+            monos = [row for row in ordered if row.get("service_code") == "mono"]
+            return digital, next((row for row in monos if _same_film(digital, row)), None)
+        mono_main = next((row for row in in_year if row.get("service_code") == "mono"), None)
+        return (mono_main if mono_main is not None else in_year[0]), None
     digitals = [row for row in ordered if row.get("service_code") == "digital"]
     monos = [row for row in ordered if row.get("service_code") == "mono"]
     if digitals:
@@ -133,9 +152,9 @@ class R18Repository:
         rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
         return [R18SeriesWork.model_validate(dict(row)) for row in rows]
 
-    async def get_detail(self, number: str) -> R18VideoDetail | None:
+    async def get_detail(self, number: str, year: int | None = None) -> R18VideoDetail | None:
         rows = await self.find_video_rows(number)
-        picked = pick_rows(rows, content_id_candidates(number))
+        picked = pick_rows(rows, content_id_candidates(number), year)
         if picked is None:
             return None
         row, mono_row = picked
