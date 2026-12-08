@@ -119,31 +119,46 @@ def _undo_rmdir(entry: JournalEntry) -> UndoOutcome:
     return UndoOutcome(UndoStatus.UNDONE)
 
 
-def _displaced(entry: JournalEntry) -> bool:
-    """较早的条目把 ``path`` 上的原件挪走 / 保全过, 而挪去的地方现在已经没有它 (已被撤回放回, 或被用户清掉)."""
-    if entry.dest is None or os.path.lexists(entry.dest):
-        return False
+def _original_lost(entry: JournalEntry, moved_away: dict[str, int]) -> str | None:
+    """较早的条目把 ``path`` 上的原件挪走 / 保全过, 而挪去的地方现在已经没有它且不是被后来的操作挪走的: 返回原因, 否则 None.
+
+    后来的有效 MOVE / PRESERVE 以 ``dest`` 为原位置 (``moved_away``: 路径 → 最大 seq), 说明原件是被合法地再挪走
+    (例如备份还原把 ``.bak`` 挪回原名), 这时 ``dest`` 空着是正常链条, 不算丢失.
+    """
+    if not entry.done or entry.dest is None or os.path.lexists(entry.dest):
+        return None
+    if moved_away.get(os.path.normcase(entry.dest), 0) > entry.seq:
+        return None
     if entry.op is JournalOp.PRESERVE:
-        return entry.done
-    return entry.op is JournalOp.MOVE and entry.done
+        return "存放处里被换下的原文件丢失, 为免两份都丢失未删除新文件"
+    if entry.op is JournalOp.MOVE:
+        return "回收目录里被换下的原文件已不在, 为免两份都丢失未删除新文件"
+    return None
 
 
 def plan_undo(entries: list[JournalEntry]) -> dict[int, str]:
     """按整张账本 (含已撤回标记的条目) 预判哪些条目不能撤回 (seq → 原因), 交给 ``undo_fs_entry`` 的 ``blocked``.
 
     撤回是倒序的: 同一路径上先被删掉的是后建的产物, 之后才轮到更早的 PRESERVE / MOVE 把原件放回.
-    若那份原件已经不在存放处, 说明它已被放回 (上次撤回中途崩溃) 或被清掉, 此时原位上的东西可能就是原件,
-    删掉产物会让原件与产物都没了, 所以跳过这条 CREATE.
+    若那份原件已经不在去处, 且没有更晚的操作把它挪走 (见 ``_original_lost``), 说明它被清掉了, 或上次撤回
+    中途崩溃时已被放回; 此时原位上的东西可能就是原件, 删掉产物会让原件与产物都没了, 所以跳过这条 CREATE.
     """
     blocked: dict[int, str] = {}
+    ordered = sorted((e for e in entries if e.effective), key=lambda e: e.seq)
+    moved_away: dict[str, int] = {}
+    for entry in ordered:
+        if entry.op in (JournalOp.MOVE, JournalOp.PRESERVE) and entry.path is not None:
+            moved_away[os.path.normcase(entry.path)] = entry.seq
     last_on_path: dict[str, JournalEntry] = {}
-    for entry in sorted((e for e in entries if e.effective), key=lambda e: e.seq):
+    for entry in ordered:
         if entry.op not in (JournalOp.CREATE, JournalOp.PRESERVE, JournalOp.MOVE) or entry.path is None:
             continue
         key = os.path.normcase(entry.path)
         earlier = last_on_path.get(key)
-        if entry.op is JournalOp.CREATE and earlier is not None and _displaced(earlier):
-            blocked[entry.seq] = f"此前被换下的原文件已不在存放处, 为免两份都丢失未删除新文件: {entry.path}"
+        if entry.op is JournalOp.CREATE and earlier is not None:
+            reason = _original_lost(earlier, moved_away)
+            if reason is not None:
+                blocked[entry.seq] = f"{reason}: {entry.path}"
         last_on_path[key] = entry
     return blocked
 
