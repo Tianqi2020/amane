@@ -9,6 +9,7 @@ from .models import SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.models import R18SeriesWork
 from .sites.dmm import DmmCrawler
+from .sites.dmm_cdn import PICS_CDN
 from .work_number import canonical_number
 
 logger = structlog.get_logger()
@@ -75,8 +76,15 @@ def _r18_work(row: R18SeriesWork) -> SeriesWork:
         content_id=row.content_id,
         title=row.title_ja,
         release=row.release_date.isoformat() if row.release_date else None,
-        cover_url=row.jacket_full_url or row.jacket_thumb_url,
+        cover_url=_r18_cover(row.jacket_full_url or row.jacket_thumb_url),
     )
+
+
+def _r18_cover(path: str | None) -> str | None:
+    """dump 的封面不存域名与扩展名, 补全成可直接加载的地址 (与 ``r18dev/mapper.py`` 同规则)."""
+    if not path:
+        return None
+    return path if path.startswith(("http://", "https://")) else f"{PICS_CDN}/{path}.jpg"
 
 
 def _fill_gaps(primary: SeriesWork, other: SeriesWork) -> SeriesWork:

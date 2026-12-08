@@ -13,6 +13,7 @@ from amane.crawlers.r18dev import R18Database
 from amane.crawlers.r18dev.models import R18Named, R18SeriesWork
 from amane.crawlers.series import SeriesCatalogSource
 from amane.crawlers.sites.dmm import DmmCrawler
+from amane.crawlers.sites.dmm_cdn import PICS_CDN
 from amane.crawlers.work_number import canonical_number, limited_edition_numbers
 
 
@@ -62,7 +63,12 @@ async def test_list_works_unions_by_number_and_dmm_wins(monkeypatch: pytest.Monk
         monkeypatch,
         works=[
             # 同一部片的配信行与通販行 (无 dvd_id 靠 cid 换算) 合并为一条, 通販的 cid 去掉厂商前缀.
-            R18SeriesWork(content_id="1ymdd454", service_code="mono", title_ja="通販标题", jacket_thumb_url="mono.jpg"),
+            R18SeriesWork(
+                content_id="1ymdd454",
+                service_code="mono",
+                title_ja="通販标题",
+                jacket_thumb_url="mono/movie/1ymdd454/1ymdd454pl",
+            ),
             R18SeriesWork(content_id="ymdd00454", service_code="digital", dvd_id="ymdd-454", title_ja="r18 标题"),
             # 只有 DVD 版的作品: DMM 配信没有.
             R18SeriesWork(
@@ -71,7 +77,7 @@ async def test_list_works_unions_by_number_and_dmm_wins(monkeypatch: pytest.Monk
                 dvd_id="YMDS-100",
                 title_ja="只有 DVD",
                 release_date=date(2020, 1, 2),
-                jacket_full_url="full.jpg",
+                jacket_full_url="https://example.test/full.jpg",
             ),
         ],
     )
@@ -82,9 +88,13 @@ async def test_list_works_unions_by_number_and_dmm_wins(monkeypatch: pytest.Monk
     assert sorted(works) == ["YMDD-454", "YMDS-100"]
     both = works["YMDD-454"]
     assert (both.title, both.release, both.content_id) == ("DMM 标题", "2026-10-23", "ymdd00454")
-    assert both.cover_url == "mono.jpg"  # DMM 没给封面, 取 r18 补
+    assert both.cover_url == f"{PICS_CDN}/mono/movie/1ymdd454/1ymdd454pl.jpg"  # DMM 没给封面, 取 r18 补
     only_dvd = works["YMDS-100"]
-    assert (only_dvd.title, only_dvd.release, only_dvd.cover_url) == ("只有 DVD", "2020-01-02", "full.jpg")
+    assert (only_dvd.title, only_dvd.release, only_dvd.cover_url) == (
+        "只有 DVD",
+        "2020-01-02",
+        "https://example.test/full.jpg",
+    )
 
 
 @pytest.mark.asyncio
