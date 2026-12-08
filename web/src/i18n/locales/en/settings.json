@@ -758,6 +758,10 @@
         "label": "Poll Interval",
         "description": "Task queue check interval (seconds)"
       },
+      "start_interval": {
+        "label": "Start interval",
+        "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait"
+      },
       "shutdown_timeout": {
         "label": "Shutdown Timeout",
         "description": "Maximum time to wait for active tasks on shutdown (seconds)"
@@ -806,6 +810,10 @@
           "png": "PNG",
           "webp": "WebP"
         }
+      },
+      "concurrency": {
+        "label": "Concurrency",
+        "description": "Maximum number of super-resolution processes running at once; too high may compete for GPU memory with other local programs"
       },
       "tta": {
         "label": "Enable TTA (test-time augmentation)",
