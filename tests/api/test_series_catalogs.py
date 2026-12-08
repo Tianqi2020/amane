@@ -47,7 +47,7 @@ async def test_overview_and_by_series(client: AsyncClient, repo: Repository) -> 
     assert (item["dmm_series_id"], item["name"]) == ("100", "甲 (日文)")
     assert item["series"] == [{"id": series_id, "name": "甲"}]
     # A-1 有视频, A-2 只有资料, A-3 / A-5 没有 (A-5 是第二次刷新新出现的), A-4 来源已无不算缺口.
-    assert item["counts"] == {"owned": 1, "metadata_only": 1, "missing": 2, "new": 1, "total": 5}
+    assert item["counts"] == {"owned": 1, "metadata_only": 1, "missing": 2, "new": 1, "total": 5, "limited": 0}
     assert item["error"] is None and item["refreshed_at"] is not None
     assert [(u["series"]["name"], u["error"]) for u in overview["unresolved"]] == [("乙", "没有线索")]
     assert overview["unresolved"][0]["series"]["id"] == unresolved_id
@@ -111,3 +111,30 @@ async def test_refresh_is_submitted_through_tasks(client: AsyncClient, repo: Rep
 
     both = await client.post("tasks", json={"type": "series_refresh", "series_id": 1, "catalog_id": 1})
     assert both.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_limited_editions_are_flagged_and_not_counted(client: AsyncClient, repo: Repository) -> None:
+    await repo.upsert_metadata("XVSR-886", series="甲")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    catalog = await repo.link_series_catalog(refs["甲"], "100", "甲")
+    assert catalog.id is not None
+    # DKXVSR-886 / TKXVSR-886 的主作品在清单里 → 限定版; DKABC-1 的主作品不在 → 独立作品.
+    numbers = ["XVSR-886", "DKXVSR-886", "TKXVSR-886", "DKABC-001", "XVSR-887"]
+    await repo.apply_series_works(catalog.id, [SeriesWork(number=n) for n in numbers])
+    await repo.apply_series_works(catalog.id, [SeriesWork(number=n) for n in [*numbers, "XVSR-888"]])
+
+    body = (await client.get(f"series-catalogs/by-series/{refs['甲']}")).json()["catalog"]
+    flags = {w["number"]: w["limited"] for w in body["works"]}
+    assert flags == {
+        "XVSR-886": False,
+        "DKXVSR-886": True,
+        "TKXVSR-886": True,
+        "DKABC-001": False,
+        "XVSR-887": False,
+        "XVSR-888": False,
+    }
+    # 限定版不进有视频 / 只有资料 / 没有 / 新 / 总数.
+    assert body["counts"] == {"owned": 0, "metadata_only": 1, "missing": 3, "new": 1, "total": 4, "limited": 2}
+    item = (await client.get("series-catalogs")).json()["items"][0]
+    assert item["counts"] == body["counts"]

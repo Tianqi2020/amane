@@ -37,6 +37,8 @@
     "noCatalog": "还没有这个系列的作品清单。",
     "empty": "清单里没有作品。",
     "unresolved": "未找到系列 ID：{{reason}}",
-    "refreshError": "上次刷新失败：{{reason}}"
-  }
+    "refreshError": "上次刷新失败：{{reason}}",
+    "showLimited": "显示限定版 ({{count}})"
+  },
+  "limited": "限定版"
 }

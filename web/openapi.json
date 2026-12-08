@@ -19376,6 +19376,10 @@
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "limited": {
+            "type": "integer",
+            "title": "Limited"
           }
         },
         "type": "object",
@@ -19384,7 +19388,8 @@
           "metadata_only",
           "missing",
           "new",
-          "total"
+          "total",
+          "limited"
         ],
         "title": "SeriesCatalogCounts"
       },
@@ -20005,6 +20010,10 @@
           "in_source": {
             "type": "boolean",
             "title": "In Source"
+          },
+          "limited": {
+            "type": "boolean",
+            "title": "Limited"
           }
         },
         "type": "object",
@@ -20017,7 +20026,8 @@
           "actors",
           "status",
           "is_new",
-          "in_source"
+          "in_source",
+          "limited"
         ],
         "title": "SeriesWorkItem"
       },

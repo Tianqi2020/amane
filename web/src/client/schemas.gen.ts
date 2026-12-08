@@ -11885,6 +11885,10 @@ export const SeriesCatalogCountsSchema = {
         total: {
             type: 'integer',
             title: 'Total'
+        },
+        limited: {
+            type: 'integer',
+            title: 'Limited'
         }
     },
     type: 'object',
@@ -11893,7 +11897,8 @@ export const SeriesCatalogCountsSchema = {
         'metadata_only',
         'missing',
         'new',
-        'total'
+        'total',
+        'limited'
     ],
     title: 'SeriesCatalogCounts'
 } as const;
@@ -12532,6 +12537,10 @@ export const SeriesWorkItemSchema = {
         in_source: {
             type: 'boolean',
             title: 'In Source'
+        },
+        limited: {
+            type: 'boolean',
+            title: 'Limited'
         }
     },
     type: 'object',
@@ -12544,7 +12553,8 @@ export const SeriesWorkItemSchema = {
         'actors',
         'status',
         'is_new',
-        'in_source'
+        'in_source',
+        'limited'
     ],
     title: 'SeriesWorkItem'
 } as const;

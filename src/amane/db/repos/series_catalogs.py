@@ -11,6 +11,7 @@ from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...crawlers.models import SeriesWork
+from ...crawlers.work_number import canonical_number, limited_edition_numbers
 from ..models import (
     MediaFile,
     Metadata,
@@ -35,6 +36,8 @@ class SeriesRef:
 class SeriesWorkRow:
     work: SeriesCatalogWork
     status: SeriesWorkStatus
+    limited: bool = False
+    """FANZA 限定版 (见 ``limited_edition_numbers``): 不计入各类计数."""
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,7 @@ class SeriesCatalogSummary:
     """``MISSING`` 不含来源已无的作品: 它们没法再刮削, 不算缺口."""
     new: int
     total: int
+    limited: int = 0
 
 
 @dataclass(frozen=True)
@@ -255,14 +259,24 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     _status_expr(),
                     col(SeriesCatalogWork.in_source),
                     col(SeriesCatalogWork.is_new),
+                    col(SeriesCatalogWork.number),
                 )
                 .select_from(SeriesCatalogWork)
                 .outerjoin(Metadata, metadata_number_matches(col(SeriesCatalogWork.number)))
             )
+            rows = (await session.exec(stmt)).all()
+            numbers: dict[int, list[str]] = {i: [] for i in ids}
+            for catalog_id, _status, _in_source, _is_new, number in rows:
+                numbers[catalog_id].append(number)
+            limited_by_catalog = {i: limited_edition_numbers(n) for i, n in numbers.items()}
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
-            for catalog_id, raw_status, in_source, is_new in (await session.exec(stmt)).all():
+            limited: Counter[int] = Counter()
+            for catalog_id, raw_status, in_source, is_new, number in rows:
+                if canonical_number(number) in limited_by_catalog[catalog_id]:
+                    limited[catalog_id] += 1
+                    continue
                 status = SeriesWorkStatus(raw_status)
                 total[catalog_id] += 1
                 if status is not SeriesWorkStatus.MISSING or in_source:
@@ -276,6 +290,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 counts=counts[catalog.id],
                 new=new[catalog.id],
                 total=total[catalog.id],
+                limited=limited[catalog.id],
             )
             for catalog in catalogs
             if catalog.id is not None
@@ -313,7 +328,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 .where(col(SeriesCatalogWork.catalog_id) == catalog_id)
                 .order_by(col(SeriesCatalogWork.release).desc(), col(SeriesCatalogWork.number))
             )
-            works = [SeriesWorkRow(work=w, status=SeriesWorkStatus(s)) for w, s in (await session.exec(stmt)).all()]
+            found = (await session.exec(stmt)).all()
+            limited = limited_edition_numbers(w.number for w, _ in found)
+            works = [
+                SeriesWorkRow(work=w, status=SeriesWorkStatus(s), limited=canonical_number(w.number) in limited)
+                for w, s in found
+            ]
         return SeriesCatalogDetail(catalog=catalog, series=series, works=works)
 
     async def get_series_link_error(self, series_id: int) -> str | None:

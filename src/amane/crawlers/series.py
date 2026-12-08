@@ -9,6 +9,7 @@ from .models import SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.models import R18SeriesWork
 from .sites.dmm import DmmCrawler
+from .work_number import canonical_number
 
 logger = structlog.get_logger()
 
@@ -38,13 +39,10 @@ class SeriesCatalogSource:
 
     async def list_works(self, series_id: str) -> list[SeriesWork]:
         """系列全部作品. DMM 失败抛 ``SourceError``; r18 只补充, 失败不影响结果. 同番号以 DMM 的行为准."""
-        works = {work.number.upper(): work for work in await self._dmm.series_works(series_id)}
+        works = _merge(await self._dmm.series_works(series_id))
         for extra in await self._r18_works(series_id):
-            known = works.get(extra.number.upper())
-            if known is None:
-                works[extra.number.upper()] = extra
-            else:
-                works[extra.number.upper()] = _fill_gaps(known, extra)
+            known = works.get(extra.number)
+            works[extra.number] = extra if known is None else _fill_gaps(known, extra)
         return list(works.values())
 
     async def _r18_works(self, series_id: str) -> list[SeriesWork]:
@@ -56,18 +54,24 @@ class SeriesCatalogSource:
         except Exception:
             logger.warning("r18 series works failed", series_id=series_id, exc_info=True)
             return []
-        merged: dict[str, SeriesWork] = {}
-        for row in rows:
-            work = _r18_work(row)
-            known = merged.get(work.number.upper())
-            merged[work.number.upper()] = work if known is None else _fill_gaps(known, work)
-        return list(merged.values())
+        return list(_merge([_r18_work(row) for row in rows]).values())
+
+
+def _merge(works: list[SeriesWork]) -> dict[str, SeriesWork]:
+    """番号规范化后去重; 同番号先出现的行为准, 缺的字段由后出现的补."""
+    merged: dict[str, SeriesWork] = {}
+    for work in works:
+        number = canonical_number(work.number)
+        work = work.model_copy(update={"number": number})
+        known = merged.get(number)
+        merged[number] = work if known is None else _fill_gaps(known, work)
+    return merged
 
 
 def _r18_work(row: R18SeriesWork) -> SeriesWork:
     number = row.dvd_id or DmmCrawler.content_number(row.content_id, retail=row.service_code == "mono")
     return SeriesWork(
-        number=number.upper(),
+        number=canonical_number(number),
         content_id=row.content_id,
         title=row.title_ja,
         release=row.release_date.isoformat() if row.release_date else None,

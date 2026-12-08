@@ -8,6 +8,7 @@ import {
   Loader,
   SimpleGrid,
   Stack,
+  Switch,
   Text,
   Title,
 } from "@mantine/core";
@@ -44,9 +45,9 @@ const STATUS_I18N_KEY = exhaustiveRecord<SeriesWorkStatus>()({
 
 const COVER_RATIO = 3 / 2;
 
-/** 缺片且来源仍给出的作品才允许刮削; 来源已无的不计入「缺的全部」. */
+/** 缺片且来源仍给出的作品才允许刮削; 来源已无的与限定版不计入「缺的全部」. */
 function isScrapable(work: SeriesWorkItem): boolean {
-  return work.status === "missing" && work.in_source;
+  return work.status === "missing" && work.in_source && !work.limited;
 }
 
 function WorkCard({
@@ -87,6 +88,11 @@ function WorkCard({
           <Badge size="sm" color={STATUS_COLOR[work.status]} variant="filled">
             {t(STATUS_I18N_KEY[work.status])}
           </Badge>
+          {work.limited && (
+            <Badge size="sm" color="grape" variant="filled">
+              {t("limited")}
+            </Badge>
+          )}
           {work.is_new && (
             <Badge size="sm" color="orange" variant="filled">
               {t("new")}
@@ -143,6 +149,7 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
   const query = getSeriesCatalogBySeriesOptions({ path: { series_id: seriesId } });
   const { data, isLoading } = useQuery(query);
   const catalog = data?.catalog ?? null;
+  const [showLimited, setShowLimited] = useState(false);
 
   const onError = (err: unknown) =>
     notifications.show({
@@ -180,8 +187,9 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
     });
   }
 
-  const works = catalog?.works ?? [];
-  const scrapable = works.filter(isScrapable);
+  const allWorks = catalog?.works ?? [];
+  const works = showLimited ? allWorks : allWorks.filter((work) => !work.limited);
+  const scrapable = allWorks.filter(isScrapable);
 
   return (
     <Stack gap="xs">
@@ -238,6 +246,15 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
         </Text>
       )}
 
+      {catalog && catalog.counts.limited > 0 && (
+        <Switch
+          size="xs"
+          checked={showLimited}
+          onChange={(event) => setShowLimited(event.currentTarget.checked)}
+          label={t("section.showLimited", { count: catalog.counts.limited })}
+        />
+      )}
+
       {isLoading && <Loader size="sm" />}
       {!isLoading && catalog == null && (
         <Text size="sm" c="dimmed">
@@ -246,7 +263,7 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
             : t("section.noCatalog")}
         </Text>
       )}
-      {catalog && works.length === 0 && (
+      {catalog && allWorks.length === 0 && (
         <Text size="sm" c="dimmed">
           {t("section.empty")}
         </Text>
