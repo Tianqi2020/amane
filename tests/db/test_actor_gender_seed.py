@@ -57,3 +57,21 @@ async def test_upsert_seeds_actor_gender(
     actor = (await repo.get_actors_by_names([lookup]))[0]
     assert actor.name == expect_name, desc
     assert actor.gender is expect_gender, desc
+
+
+async def test_get_actor_genders_uses_display_name_then_alias(repo: Repository) -> None:
+    """写 NFO 的性别表: 展示名已知取该值; 未知的展示名可借别名确定为男; 别名命中女 / 无命中不出现."""
+    await repo.upsert_metadata(
+        number="GG-1",
+        actors=["MaleDisplay(MaleAlias)", "FemaleDisplay(FemaleAlias)", "Plain"],
+        actor_genders={"MaleDisplay(MaleAlias)": ActorGender.MALE, "FemaleDisplay(FemaleAlias)": ActorGender.FEMALE},
+    )
+    genders = await repo.get_actor_genders(
+        ["MaleAlias", "MaleDisplay", "FemaleAlias", "FemaleDisplay", "Plain", "Nobody"]
+    )
+    assert genders["MaleAlias"] is ActorGender.MALE
+    assert genders["MaleDisplay"] is ActorGender.MALE
+    assert "FemaleAlias" not in genders  # 别名命中的不是男, 不能确定, 保持缺失 (照旧保留).
+    assert genders["FemaleDisplay"] is ActorGender.FEMALE
+    assert genders["Plain"] is ActorGender.UNKNOWN
+    assert "Nobody" not in genders

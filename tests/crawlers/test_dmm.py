@@ -241,7 +241,7 @@ _MONO_URL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/"
 _DIGITAL_RESPONSE = {
     "data": {
         "ppvContent": {
-            "title": "配信タイトル",
+            "title": "スワッピング趣味の変態夫婦にNTR性癖を植えつけられる！配信版",
             "maker": {"name": "SODクリエイト"},
             "deliveryStartDate": "2025-06-16T15:00:00Z",
             "duration": 7200,
@@ -289,7 +289,7 @@ async def test_fetch_merges_digital_and_mono() -> None:
     assert (meta.release, meta.release_physical, meta.release_digital) == ("2025-07-24", "2025-07-24", "2025-06-17")
     assert meta.number == "START-331"
     # 配信为主: 标题 / 简介 / 预告片取配信页.
-    assert meta.title == "配信タイトル"
+    assert meta.title == "スワッピング趣味の変態夫婦にNTR性癖を植えつけられる！配信版"
     assert meta.plot == "配信の紹介文"
     assert meta.trailer_urls == ["https://cc3001.dmm.co.jp/start00331.mp4"]
     # 配信页没有的字段由通販页补.
@@ -357,12 +357,15 @@ async def test_fetch_digital_failure_falls_back_to_mono_or_raises() -> None:
     [
         # 标题不像、演员无交集、片商不同: 通販页是别的片, 只用配信页.
         ({"title": "全く別の作品名", "maker": {"name": "別メーカー"}}, False),
-        # 只要片商相同就认定同一部.
-        ({"title": "全く別の作品名", "maker": {"name": "SODクリエイト"}}, True),
+        # 只有片商相同不够: 同一厂商每月出很多片.
+        ({"title": "全く別の作品名", "maker": {"name": "SODクリエイト"}}, False),
+        # 片商相同加标题有一定相似 (>= 0.3) 才算同一部; 标题同样相似但片商不同不算.
+        ({"title": "スワッピング趣味の変態夫婦と庶民妻", "maker": {"name": "SODクリエイト"}}, True),
+        ({"title": "スワッピング趣味の変態夫婦と庶民妻", "maker": {"name": "別メーカー"}}, False),
         # 演员有交集.
         ({"title": "全く別の作品名", "maker": {"name": "別メーカー"}, "actresses": [{"name": "__ACTOR__"}]}, True),
     ],
-    ids=["different_film", "same_maker", "actor_overlap"],
+    ids=["different_film", "same_maker_only", "same_maker_similar_title", "similar_title_other_maker", "actor_overlap"],
 )
 async def test_fetch_requires_same_film_to_merge(digital_fields: dict[str, object], merged: bool) -> None:
     mono = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))

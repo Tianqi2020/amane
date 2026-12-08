@@ -319,6 +319,28 @@ class FacetsRepoMixin(RepositoryMixinBase):
             stmt = select(Actor).where(col(Actor.name).in_(unique))
             return list((await session.exec(stmt)).all())
 
+    async def get_actor_genders(self, names: Sequence[str]) -> dict[str, ActorGender]:
+        """写 NFO 用的名字 → 性别: 展示名命中且性别已知取该值; 否则按别名找, 命中的实体性别全是男才记为男.
+
+        只给「能确定」的结果 (别名重名且性别不一致、没有命中时不出现), 调用方对缺失的名字照旧保留.
+        """
+        unique = list(dict.fromkeys(n for n in names if n))
+        if not unique:
+            return {}
+        out: dict[str, ActorGender] = {}
+        async with self._session() as session:
+            for name in unique:
+                found = await lookup_actors_by_name(session, name)
+                if not found:
+                    continue
+                if found[0].name == name and found[0].gender != ActorGender.UNKNOWN:
+                    out[name] = found[0].gender
+                elif found[0].name == name and len(found) == 1:
+                    out[name] = ActorGender.UNKNOWN
+                elif all(actor.gender == ActorGender.MALE for actor in found):
+                    out[name] = ActorGender.MALE
+        return out
+
     async def get_actor_lookup_names(self, actor_id: int) -> list[str] | None:
         """展示名加别名行. Actor 不存在返回 None."""
         async with self._session() as session:

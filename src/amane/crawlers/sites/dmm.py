@@ -87,13 +87,15 @@ def _norm_text(value: str | None) -> str:
 
 
 def _same_film(digital: MediaMetadata, mono: MediaMetadata) -> bool:
-    """两页是同一部片: 标题相似度 >= 0.5、演员有交集、片商相同, 满足其一."""
+    """两页是同一部片: 标题相似度 >= 0.5, 或演员有交集; 片商相同只作辅助 (同时标题相似度 >= 0.3)."""
     a, b = _norm_text(digital.title), _norm_text(mono.title)
-    if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.5:
+    ratio = difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+    if ratio >= 0.5:
         return True
     if {_norm_text(x.name) for x in digital.actors} & {_norm_text(x.name) for x in mono.actors} - {""}:
         return True
-    return bool(_norm_text(digital.studio)) and _norm_text(digital.studio) == _norm_text(mono.studio)
+    studio = _norm_text(digital.studio)
+    return ratio >= 0.3 and bool(studio) and studio == _norm_text(mono.studio)
 
 
 def _dedupe(urls: Sequence[str]) -> list[str]:

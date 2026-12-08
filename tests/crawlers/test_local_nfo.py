@@ -264,3 +264,30 @@ def test_clean_plot_is_idempotent(plot: str) -> None:
     assert first is not None
     second = parse_nfo(f"<movie><plot><![CDATA[{first.plot}]]></plot></movie>".encode(), "ABC-123")
     assert second is not None and second.plot == first.plot
+
+
+@pytest.mark.parametrize(
+    ("plot", "expected"),
+    [
+        # 日文在前、中文在后: 只留中文, 署名去掉.
+        ("日本語の原文のあらすじです。<br>  <br>中文译文。<br>  <br>由 Google 提供翻译", "中文译文。"),
+        # 中文夹在两段日文之间.
+        ("日本語の一段目です。<br><br>中文译文。<br><br>日本語の二段目です。", "中文译文。"),
+        # 多段中文都保留, 顺序不变.
+        ("日本語の原文です。<br><br>中文一段<br><br>中文二段", "中文一段\n\n中文二段"),
+        # 真实旧 NFO (SAME-113): 中文 + 配信声明在前, 日文在后; 声明由 strip_promo_boilerplate 去掉.
+        (
+            "在职业生涯中期加入公司。然而，经理介入了…！ *根据分发方式，内容可能会有所不同。 特辑 点击这里查看《ATTACKERS》，"
+            "这里充满了最新作品和促销商品等精彩信息！<br>  <br>中途入社で男ばかりの部署に配属されたひまりは、先輩に恋をした。"
+            "※ 配信方法によって収録内容が異なる場合があります。<br>  <br>由 Google 提供翻译",
+            "在职业生涯中期加入公司。然而，经理介入了…！",
+        ),
+        # 全是日文: 一段取原文, 多段原样保留.
+        ("日本語の原文です。<br>  <br>由 Google 提供翻译", "日本語の原文です。"),
+        ("あ<br><br>い", "あ\n\nい"),
+    ],
+)
+def test_clean_plot_keeps_only_non_japanese_paragraphs(plot: str, expected: str) -> None:
+    meta = parse_nfo(f"<movie><plot><![CDATA[{plot}]]></plot></movie>".encode(), "ABC-123")
+    assert meta is not None
+    assert meta.plot == expected
