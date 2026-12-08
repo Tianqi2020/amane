@@ -338,7 +338,7 @@ class Metadata(SQLModel, table=True):
     def vr(self) -> bool:
         """判定口径与词表见 `parsing.is_vr`; 不物化列.
 
-        ``MediaFile.definition`` 依赖它: 合并条目与解绑时由仓库重算; 标签手动编辑与分类规则改名合并不重算, 整理与更新文件标记按当前值现算.
+        ``MediaFile.definition`` 依赖它: 合并条目与解绑时由仓库重算; 标签手动编辑、分类规则改名合并与重新刮削改了标签都不重算, 整理与更新文件标记按当前值现算兜底.
         """
         return is_vr(self.tags or [])
 

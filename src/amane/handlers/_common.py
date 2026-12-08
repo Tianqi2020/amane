@@ -98,7 +98,7 @@ def effective_format3d(media: MediaFile, *, is_vr: bool) -> str | None:
 async def sync_effective_definition(repo: Repository, media: MediaFile, *, is_vr: bool) -> str | None:
     """按条目当前的 VR 状态与实测宽高现算有效分辨率; 与存的列不同时顺手写回, 并返回现算值.
 
-    VR 标签可在手动编辑、分类规则改名合并后变化, 那些路径不重算列, 要用到分辨率的整理与更新文件标记在这里兜底.
+    VR 标签可在手动编辑、分类规则改名合并、重新刮削改了标签后变化, 那些路径不重算列, 要用到分辨率的整理与更新文件标记在这里兜底.
     """
     size = (
         VideoSize(width=media.video_width, height=media.video_height)
