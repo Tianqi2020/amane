@@ -8,6 +8,7 @@ import pytest
 
 from amane.enums import BrowserBackendName
 from amane.net.backends import BackendProbe, ConnectedBrowser
+from amane.net.browser import DEFAULT_BACKEND_ORDER
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 
 if TYPE_CHECKING:
@@ -150,7 +151,7 @@ async def test_browser_backend_report(client: HttpxClient, app: FastAPI, monkeyp
     assert resp.status_code == 200
     body = resp.json()
     browser = app.state.runtime.config.hot.network.browser
-    assert body["selected"] == [backend.value for backend in browser.backend]
+    assert body["selected"] == [backend.value for backend in browser.backend or DEFAULT_BACKEND_ORDER]
     assert seen["args"] == (browser.solver_url, browser.bsk_path)
     assert [item["backend"] for item in body["items"]] == ["bsk", "solver"]
     bsk, solver = body["items"]
