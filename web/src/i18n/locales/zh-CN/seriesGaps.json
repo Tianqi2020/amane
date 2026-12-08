@@ -1,0 +1,42 @@
+{
+  "title": "系列补全",
+  "description": "按 DMM 系列清单对照本地片库，找出还缺的作品。",
+  "refreshAll": "刷新全部",
+  "refreshQueued": "已提交刷新任务",
+  "markSeen": "标为已看",
+  "markSeenDone": "已标为已看",
+  "colSeries": "系列",
+  "colRefreshed": "最近刷新",
+  "colError": "状态",
+  "colActions": "操作",
+  "refreshedAt": "刷新于 {{time}}",
+  "neverRefreshed": "尚未刷新",
+  "empty": "还没有系列清单，点「刷新全部」生成。",
+  "unresolvedTitle": "未找到系列 ID",
+  "unresolvedHint": "这些系列名下有影片，但没能确定 DMM 系列 ID；每次刷新全部都会重新尝试。",
+  "status": {
+    "owned": "有视频",
+    "metadata_only": "只有资料",
+    "missing": "没有"
+  },
+  "new": "新",
+  "notInSource": "来源已无",
+  "counts": {
+    "owned": "有视频 {{count}}",
+    "metadata_only": "只有资料 {{count}}",
+    "missing": "没有 {{count}}",
+    "new": "新 {{count}}",
+    "total": "共 {{count}} 部"
+  },
+  "section": {
+    "title": "全部作品",
+    "refresh": "刷新清单",
+    "scrape": "刮削成资料",
+    "scrapeAll": "刮削缺的全部 ({{count}})",
+    "scrapeQueued": "已提交 {{count}} 个刮削任务",
+    "noCatalog": "还没有这个系列的作品清单。",
+    "empty": "清单里没有作品。",
+    "unresolved": "未找到系列 ID：{{reason}}",
+    "refreshError": "上次刷新失败：{{reason}}"
+  }
+}
