@@ -4204,6 +4204,12 @@ export type NfoConfig = {
  */
 export type NfoImportConfig = {
     /**
+     * Auto On Scrape
+     *
+     * 刮削媒体库里的文件时自动读取旁边的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削
+     */
+    auto_on_scrape?: boolean;
+    /**
      * Llm Enabled
      */
     llm_enabled?: boolean;

@@ -643,6 +643,10 @@
     },
     "nfo_import": {
       "label": "Legacy NFO import",
+      "auto_on_scrape": {
+        "label": "Read legacy NFO when scraping",
+        "description": "When scraping a file in a library, also read the legacy NFO next to the video and compare it with online data (same as the bulk \"import legacy NFO\"); without an NFO the scrape proceeds as usual"
+      },
       "llm_enabled": {
         "label": "Resolve conflicts with an LLM",
         "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"
