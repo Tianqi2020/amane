@@ -194,7 +194,9 @@ def precheck_sources(sources: Sequence[SourceFile], archive_root: Path, recovery
             raise DiscardError(f"两个视频会打成同一个压缩包 ({archive}), 请先处理同名文件: {source.video}")
         seen[key] = source.video
         if os.path.lexists(archive):
-            raise DiscardError(f"压缩包已存在, 不覆盖: {archive}")
+            raise DiscardError(
+                f"压缩包已存在, 不覆盖: {archive}. 可能是上次弃置后撤销留下的, 请先把它移走或删除, 再重新弃置"
+            )
         partial = archive.with_name(f".{archive.stem}.{uuid.uuid4().hex[:8]}.partial{RAR_SUFFIX}")
         plans.append(PackPlan(source=source, archive=archive, partial=partial, snapshots=snapshots))
     total = sum(plan.total_size for plan in plans)

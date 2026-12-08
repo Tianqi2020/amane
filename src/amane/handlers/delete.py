@@ -115,6 +115,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         targets = [entry for entry in targets if not entry.expandable]
         orphan_scan = self._orphan_scan(
             library,
+            protected_dirs=[Path(p) for p in await self._repo.list_discarded_video_dirs()],
             library_root=library_root,
             scope_dir=inventory.scope_path or library_root,
             patterns=inventory.patterns,
@@ -187,6 +188,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         self,
         library: Library,
         *,
+        protected_dirs: Sequence[Path],
         library_root: Path,
         scope_dir: Path,
         patterns: Sequence[str],
@@ -207,6 +209,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             trailer_pattern=library.trailer_pattern,
             patterns=patterns,
             media_extensions=media_extensions,
+            protected_dirs=protected_dirs,
         )
 
     async def _delete_index_rows(self, library_id: int, targets: Sequence[Path]) -> int:

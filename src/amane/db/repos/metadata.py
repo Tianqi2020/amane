@@ -1,5 +1,6 @@
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
+from pathlib import PurePath
 from typing import Unpack, cast
 
 import structlog
@@ -732,6 +733,23 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.refresh(target)
         await self._drop_embeddings(source_id_list)
         return target
+
+    async def list_discarded_video_dirs(self) -> list[str]:
+        """全部已弃置条目记录的原视频所在目录 (去重); 弃置记录损坏的条目跳过.
+
+        清理清单据此不把这些目录判为残留: 弃置后它们只剩 NFO 与图片, 用户要留着, 以后放回视频即可播放.
+        """
+        async with self._session() as session:
+            rows = (await session.exec(select(Metadata.discard).where(col(Metadata.discarded_at).is_not(None)))).all()
+        folders: dict[str, None] = {}
+        for raw in rows:
+            try:
+                record = DiscardRecord.model_validate(raw or {})
+            except ValueError:
+                continue
+            for archive in record.archives:
+                folders[str(PurePath(archive.video.path).parent)] = None
+        return list(folders)
 
     async def apply_metadata_discard(
         self, metadata_id: int, record: DiscardRecord, media_file_ids: Sequence[int]
