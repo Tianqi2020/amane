@@ -58,7 +58,8 @@
   "pageSize": "每页",
   "tabs": {
     "nfo": "NFO 冲突",
-    "series": "系列文件夹"
+    "series": "系列文件夹",
+    "duplicates": "重复影片"
   },
   "series": {
     "empty": "没有待确认的系列文件夹",
@@ -84,6 +85,53 @@
       "changeSource": "换源",
       "keepFolder": "以文件夹为准",
       "acceptNew": "以新系列为准"
+    }
+  },
+  "duplicates": {
+    "empty": "没有待确认的重复影片",
+    "resolved": "已处理",
+    "confirmReplace": "库里已有的文件「{{path}}」会被挪进它所在库的 .amane_trash 回收目录 (可手动还原), 本次整理的文件继续整理. 确定?",
+    "confirmKeepOld": "本次整理的文件「{{path}}」会被挪进它所在库的 .amane_trash 回收目录 (可手动还原). 确定?",
+    "gone": "已不在库中",
+    "yes": "有",
+    "no": "无",
+    "status": {
+      "pending": "待确认",
+      "resolved": "已处理"
+    },
+    "resolution": {
+      "replace": "已用新的替换",
+      "keep_old": "已保留旧的",
+      "keep_both": "两个都留",
+      "source_changed": "情况已变化"
+    },
+    "actions": {
+      "replace": "用新的替换",
+      "keepOld": "保留旧的",
+      "keepBoth": "两个都留"
+    },
+    "file": {
+      "new": "本次整理的文件",
+      "existing": "库里已有的文件"
+    },
+    "badge": {
+      "higherResolution": "分辨率更高",
+      "larger": "更大"
+    },
+    "field": {
+      "library": "媒体库",
+      "size": "大小",
+      "resolution": "分辨率",
+      "duration": "时长",
+      "subtitle": "中字",
+      "version": "版本",
+      "cd": "分段"
+    },
+    "mosaic": {
+      "censored": "有码",
+      "uncensored": "无码",
+      "cracked": "破解",
+      "leaked": "流出"
     }
   }
 }
