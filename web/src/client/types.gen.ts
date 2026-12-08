@@ -822,6 +822,10 @@ export type BrowserConfig = {
      * Solver Url
      */
     solver_url?: string;
+    /**
+     * Solver Concurrency
+     */
+    solver_concurrency?: number;
 };
 
 /**

@@ -154,6 +154,7 @@ def build_network_stack(
             web_client=web_client,
             timeout_ms=hot.network.browser.timeout,
             bsk_path=hot.network.browser.bsk_path,
+            solver_concurrency=hot.network.browser.solver_concurrency,
         )
     else:
         browser.rebind_web_client(web_client)

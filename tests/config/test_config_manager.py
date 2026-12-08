@@ -271,6 +271,13 @@ class TestBrowserConfigValidation:
         with pytest.raises(ValidationError):
             BrowserConfig(solver_url=url)
 
+    def test_solver_concurrency_default_and_range(self):
+        assert BrowserConfig().solver_concurrency == 2
+        for bad in (0, 17):
+            with pytest.raises(ValidationError):
+                BrowserConfig(solver_concurrency=bad)
+        assert BrowserConfig(solver_concurrency=16).solver_concurrency == 16
+
     def test_solver_url_accepts_https(self):
         assert BrowserConfig(solver_url="https://solver.local:8191").solver_url == "https://solver.local:8191"
 

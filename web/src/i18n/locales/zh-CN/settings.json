@@ -726,6 +726,10 @@
         "solver_url": {
           "label": "Solver 地址",
           "description": "FlareSolverr 兼容服务地址, 仅 solver 后端使用"
+        },
+        "solver_concurrency": {
+          "label": "Solver 并发数",
+          "description": "同时发给 solver 的页面请求数上限(所有网站合计); 仅在 solver 不支持会话时同一网站才会并行"
         }
       },
       "chunked_threshold": {
