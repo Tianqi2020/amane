@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from ...crawlers.connectivity import ConnectivityChecker, SourceCheck
 from ...net.backends import BackendProbe, probe_backends
+from ...net.browser import DEFAULT_BACKEND_ORDER
 from ..deps import RuntimeDep
 from ..models import (
     BrowserBackendItemResponse,
@@ -62,7 +63,7 @@ async def browser_backends(runtime: RuntimeDep) -> BrowserBackendReportResponse:
     browser = runtime.config.hot.network.browser
     probes = await probe_backends(solver_url=browser.solver_url, bsk_path=browser.bsk_path)
     return BrowserBackendReportResponse(
-        selected=list(browser.backend),
+        selected=list(browser.backend or DEFAULT_BACKEND_ORDER),
         items=[_backend_item(probe) for probe in probes],
     )
 

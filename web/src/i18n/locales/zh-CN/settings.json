@@ -381,13 +381,21 @@
           },
           "browser_backend": {
             "label": "浏览器后端",
-            "description": "覆盖全局后端; 关闭表示该来源禁用浏览器",
+            "description": "该网站遇到 Cloudflare 验证时按此顺序尝试浏览器后端; 全局浏览器后端留空时才生效; 留空用默认顺序 Solver → Patchright → Camoufox",
             "options": {
               "off": "关闭",
               "patchright": "Patchright",
               "camoufox": "Camoufox",
               "bsk": "BrowserSkill",
               "solver": "Solver 服务"
+            },
+            "$": {
+              "options": {
+                "patchright": "Patchright",
+                "camoufox": "Camoufox",
+                "bsk": "BrowserSkill",
+                "solver": "Solver 服务"
+              }
             }
           },
           "cookie": {
@@ -680,7 +688,7 @@
         },
         "backend": {
           "label": "浏览器后端",
-          "description": "按顺序尝试, 前一个失败 (超时、验证没过、浏览器出错) 就换下一个; 每个站点记住上次成功的后端. 留空表示不使用浏览器",
+          "description": "按顺序尝试, 前一个失败 (超时、验证没过、浏览器出错) 就换下一个; 每个站点记住上次成功的后端. 填了则所有网站按此顺序; 留空则按各网站自己的顺序, 网站也没设时按 Solver → Patchright → Camoufox",
           "options": {
             "off": "关闭",
             "patchright": "Patchright",
