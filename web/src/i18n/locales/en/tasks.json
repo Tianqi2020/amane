@@ -515,10 +515,9 @@
     "restartHint": "Cancel these tasks and re-scrape every film that has not been organized, without the old web cache (translation cache is kept). Films already organized are left alone",
     "discard": "Discard all",
     "discardTitle": "Discard all unfinished tasks?",
-    "discardMessage": "Every queued task will be cancelled and will not run automatically. Files already organized are not affected.",
+    "discardMessage": "All unfinished scrape, organize, actor scrape and refresh tasks will be cancelled and will not run automatically (other task types are left alone). Files already organized are not affected.",
     "doneContinue": "Queue resumed",
-    "doneRestart": "Started over: cancelled {{cancelled}} tasks, resubmitted {{scrapes}} scrapes",
-    "doneRestartDropped": " ({{n}} directory- or library-wide organize tasks were cancelled and not resubmitted)",
+    "doneRestart": "Started over: cancelled {{cancelled}} tasks, resubmitted {{scrapes}} scrapes, {{kept}} already organized and left alone",
     "doneDiscard": "Discarded {{cancelled}} tasks",
     "badge": "Needs decision"
   },

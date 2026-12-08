@@ -15,9 +15,9 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { invalidateTaskQueries } from "@/lib/connection";
 
-/** 启动时发现上次没做完的任务 (worker 暂停等决定); 只在进程启动后读一次, 决定后失效. */
+/** 启动时发现上次没做完的任务 (worker 暂停等决定); 决定、普通恢复与重连后失效重读. */
 function useTaskResume() {
-  return useQuery({ ...getTaskResumeOptions(), staleTime: Infinity });
+  return useQuery(getTaskResumeOptions());
 }
 
 /** 顶栏标记: 有待决定的恢复时显示, 点击跳到任务页. */
@@ -50,12 +50,11 @@ export function ResumeBanner() {
   const doneMessage = (action: TaskResumeRequest["action"], res: TaskResumeResponse): string => {
     if (action === "continue") return t("resume.doneContinue");
     if (action === "discard") return t("resume.doneDiscard", { cancelled: res.cancelled ?? 0 });
-    const base = t("resume.doneRestart", {
+    return t("resume.doneRestart", {
       cancelled: res.cancelled ?? 0,
       scrapes: res.resubmitted_scrapes ?? 0,
+      kept: res.kept_organized ?? 0,
     });
-    const dropped = res.dropped_organize ?? 0;
-    return dropped > 0 ? base + t("resume.doneRestartDropped", { n: dropped }) : base;
   };
 
   const mutation = useMutation({
