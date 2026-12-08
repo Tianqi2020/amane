@@ -2135,6 +2135,242 @@ export const DesktopResponseSchema = {
     title: 'DesktopResponse'
 } as const;
 
+export const DiscardArchiveStatusSchema = {
+    properties: {
+        archive_path: {
+            type: 'string',
+            title: 'Archive Path'
+        },
+        video_path: {
+            type: 'string',
+            title: 'Video Path'
+        },
+        exists: {
+            type: 'boolean',
+            title: 'Exists'
+        }
+    },
+    type: 'object',
+    required: [
+        'archive_path',
+        'video_path',
+        'exists'
+    ],
+    title: 'DiscardArchiveStatus'
+} as const;
+
+export const DiscardConfigSchema = {
+    properties: {
+        rar_path: {
+            type: 'string',
+            title: 'Rar Path',
+            description: 'rar 命令行程序 (Rar.exe, 不是 WinRAR.exe); 只写程序名时到 PATH 里找',
+            'x-path-type': 'file',
+            'x-widget': 'PathPicker'
+        },
+        archive_root: {
+            type: 'string',
+            title: 'Archive Root',
+            description: '等待上传文件夹: 弃置影片的 rar 放在这里. 必须是已存在的目录的绝对路径, 不能在任何媒体库之内, 也不能把媒体库包在里面; 留空时弃置功能不可用',
+            default: '',
+            'x-path-type': 'directory',
+            'x-widget': 'PathPicker'
+        },
+        password: {
+            type: 'string',
+            title: 'Password',
+            description: 'rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它',
+            default: ''
+        },
+        recovery_percent: {
+            type: 'integer',
+            maximum: 10,
+            minimum: 0,
+            title: 'Recovery Percent',
+            description: 'rar 恢复记录占比 (-rr), 抵御压缩包局部损坏; 0 关闭',
+            default: 3
+        },
+        preset_reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Preset Reasons',
+            description: '弃置对话框里可选的原因; 填写新原因时会自动加入这里'
+        }
+    },
+    type: 'object',
+    title: 'DiscardConfig',
+    description: '弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走.'
+} as const;
+
+export const DiscardRecordSchema = {
+    properties: {
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons'
+        },
+        comment: {
+            type: 'string',
+            title: 'Comment',
+            default: ''
+        },
+        archives: {
+            items: {
+                $ref: '#/components/schemas/DiscardedArchive'
+            },
+            type: 'array',
+            title: 'Archives'
+        }
+    },
+    type: 'object',
+    title: 'DiscardRecord',
+    description: '弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``.'
+} as const;
+
+export const DiscardRestoreResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'discard_restore',
+            title: 'Type',
+            default: 'discard_restore'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        restored: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Restored',
+            description: '放回媒体库的文件'
+        },
+        cleared_only: {
+            type: 'boolean',
+            title: 'Cleared Only',
+            default: false
+        },
+        nfo: {
+            type: 'string',
+            title: 'Nfo',
+            default: 'no_nfo'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id'
+    ],
+    title: 'DiscardRestoreResult'
+} as const;
+
+export const DiscardResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'discard',
+            title: 'Type',
+            default: 'discard'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        archives: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Archives',
+            description: '生成的 rar 路径'
+        },
+        moved_files: {
+            type: 'integer',
+            title: 'Moved Files',
+            default: 0
+        },
+        bytes_moved: {
+            type: 'integer',
+            title: 'Bytes Moved',
+            default: 0
+        },
+        nfo: {
+            type: 'string',
+            title: 'Nfo',
+            default: 'no_nfo'
+        },
+        leftovers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Leftovers',
+            description: '已打包但没能删掉的暂存文件'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id'
+    ],
+    title: 'DiscardResult'
+} as const;
+
+export const DiscardedArchiveSchema = {
+    properties: {
+        library_id: {
+            type: 'integer',
+            title: 'Library Id'
+        },
+        archive_path: {
+            type: 'string',
+            title: 'Archive Path'
+        },
+        video: {
+            $ref: '#/components/schemas/DiscardedMember'
+        },
+        subtitles: {
+            items: {
+                $ref: '#/components/schemas/DiscardedMember'
+            },
+            type: 'array',
+            title: 'Subtitles'
+        }
+    },
+    type: 'object',
+    required: [
+        'library_id',
+        'archive_path',
+        'video'
+    ],
+    title: 'DiscardedArchive',
+    description: '一个视频连同它的外挂字幕打成的 rar.'
+} as const;
+
+export const DiscardedMemberSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'size'
+    ],
+    title: 'DiscardedMember',
+    description: '压缩包里的一个文件: 原路径 (弃置前在媒体库里的位置) 与字节数.'
+} as const;
+
 export const DownloadableResourceSchema = {
     type: 'string',
     enum: [
@@ -4468,6 +4704,10 @@ export const HotSettingsSchema = {
                         element: 'tag',
                         template: '分辨率:{value}'
                     },
+                    discarded: {
+                        element: 'tag',
+                        template: '弃置'
+                    },
                     frame_rate: {
                         element: 'tag',
                         template: '帧率:{value}'
@@ -4672,6 +4912,9 @@ export const HotSettingsSchema = {
         },
         test_mode: {
             $ref: '#/components/schemas/TestModeConfig'
+        },
+        discard: {
+            $ref: '#/components/schemas/DiscardConfig'
         },
         plugins: {
             additionalProperties: {
@@ -7524,6 +7767,75 @@ export const MetadataDetailResponseSchema = {
     title: 'MetadataDetailResponse'
 } as const;
 
+export const MetadataDiscardArchivesResponseSchema = {
+    properties: {
+        archives: {
+            items: {
+                $ref: '#/components/schemas/DiscardArchiveStatus'
+            },
+            type: 'array',
+            title: 'Archives'
+        }
+    },
+    type: 'object',
+    required: [
+        'archives'
+    ],
+    title: 'MetadataDiscardArchivesResponse',
+    description: '弃置记录里每个压缩包现在是否还在原位置, 撤销前用来决定能否解压放回.'
+} as const;
+
+export const MetadataDiscardRequestSchema = {
+    properties: {
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            maxItems: 20,
+            title: 'Reasons',
+            description: '弃置原因; 去首尾空白、去空、去重'
+        },
+        comment: {
+            type: 'string',
+            maxLength: 2000,
+            title: 'Comment',
+            description: '文字评价, 可空',
+            default: ''
+        }
+    },
+    type: 'object',
+    title: 'MetadataDiscardRequest',
+    description: '弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.'
+} as const;
+
+export const MetadataDiscardRestoreRequestSchema = {
+    properties: {
+        clear_only: {
+            type: 'boolean',
+            title: 'Clear Only',
+            description: '只清除弃置状态, 不解压放回; 压缩包已不在时由用户确认后使用 (不带它而压缩包缺失会被拒绝)',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'MetadataDiscardRestoreRequest'
+} as const;
+
+export const MetadataDiscardTaskResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'MetadataDiscardTaskResponse'
+} as const;
+
 export const MetadataFieldSchema = {
     type: 'string',
     enum: [
@@ -7815,6 +8127,18 @@ export const MetadataListItemSchema = {
                 }
             ],
             title: 'Is Favorite'
+        },
+        discarded_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Discarded At'
         },
         created_at: {
             anyOf: [
@@ -8441,6 +8765,18 @@ export const MetadataResponseSchema = {
             ],
             title: 'Is Favorite'
         },
+        discarded_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Discarded At'
+        },
         created_at: {
             anyOf: [
                 {
@@ -8476,6 +8812,16 @@ export const MetadataResponseSchema = {
             type: 'object',
             title: 'Raw',
             default: {}
+        },
+        discard: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/DiscardRecord'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -8485,7 +8831,7 @@ export const MetadataResponseSchema = {
         'content_type'
     ],
     title: 'MetadataResponse',
-    description: '详情与单条写接口的全量条目: 在列表项之上补 raw / field_sources.'
+    description: '详情与单条写接口的全量条目: 在列表项之上补 raw / field_sources / 弃置记录.'
 } as const;
 
 export const MetadataSortFieldSchema = {
@@ -9118,7 +9464,8 @@ export const NfoTagCategorySchema = {
         'publisher',
         'definition',
         'frame_rate',
-        'subtitle'
+        'subtitle',
+        'discarded'
     ],
     title: 'NfoTagCategory',
     description: 'NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``).'
@@ -13809,6 +14156,12 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/TestModeUndoResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/DiscardResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/DiscardRestoreResult'
                         }
                     ],
                     discriminator: {
@@ -13818,6 +14171,8 @@ export const TaskResponseSchema = {
                             actor_scrape: '#/components/schemas/ActorScrapeResult',
                             cleanup: '#/components/schemas/CleanupResult',
                             delete: '#/components/schemas/DeleteResult',
+                            discard: '#/components/schemas/DiscardResult',
+                            discard_restore: '#/components/schemas/DiscardRestoreResult',
                             organize: '#/components/schemas/OrganizeResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
@@ -13890,7 +14245,9 @@ export const TaskTypeSchema = {
         'semantic_benchmark',
         'actor_push',
         'test_mode_undo',
-        'series_refresh'
+        'series_refresh',
+        'discard',
+        'discard_restore'
     ],
     title: 'TaskType'
 } as const;
