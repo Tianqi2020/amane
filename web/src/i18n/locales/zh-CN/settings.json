@@ -594,7 +594,8 @@
           "publisher": "发行商",
           "definition": "分辨率",
           "frame_rate": "帧率",
-          "subtitle": "中文字幕"
+          "subtitle": "中文字幕",
+          "discarded": "弃置"
         },
         "$": {
           "label": "类别",

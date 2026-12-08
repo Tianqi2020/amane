@@ -34,6 +34,7 @@
     "hasFilesAny": "不限",
     "hasFilesYes": "有文件",
     "hasFilesNo": "无文件",
+    "discarded": "弃置",
     "hasSubtitle": "中字",
     "vr": "VR",
     "uncensored": "无码",
@@ -432,5 +433,30 @@
     "unlocked": "未锁定",
     "toggleLocked": "解锁字段",
     "toggleUnlocked": "锁定字段"
+  },
+  "discard": {
+    "action": "弃置",
+    "title": "弃置影片",
+    "notice": "视频与外挂字幕会打成 rar 放进等待上传文件夹, 校验无误后才从媒体库移走; 影片的元数据与预告片保留.",
+    "reasons": "原因 (预设)",
+    "customReasons": "其他原因",
+    "customReasonsHint": "输入后回车; 新原因会自动加入预设",
+    "comment": "评价 (可选)",
+    "confirm": "弃置",
+    "submitted": "已提交弃置任务",
+    "done": "弃置完成",
+    "failed": "弃置失败",
+    "state": "已弃置",
+    "trailerOnly": "视频已移出媒体库, 这里只保留元数据与预告片",
+    "archiveMissing": "压缩包不在原位置",
+    "restore": "撤销弃置",
+    "restoreSubmitted": "已提交撤销任务",
+    "restored": "已撤销弃置",
+    "restoreFailed": "撤销弃置失败",
+    "clearOnly": "只清除弃置状态",
+    "confirmRestore": "将从压缩包解压并放回原位置, 压缩包本身保留. 继续?",
+    "confirmClearOnly": "压缩包已不在原位置, 无法放回视频. 只清除弃置状态 (不会恢复视频文件)?",
+    "badge": "弃置",
+    "filter": "弃置"
   }
 }
