@@ -6133,7 +6133,7 @@ export type ToolSummary = {
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'scrape' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'restore' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -6157,10 +6157,6 @@ export type TrashBatchListing = {
  */
 export type TrashBatchManifest = {
     kind: TrashBatchKind;
-    /**
-     * Task Id
-     */
-    task_id?: number | null;
     /**
      * Started At
      */
