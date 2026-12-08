@@ -183,3 +183,22 @@ async def test_clear_residues_refuses_symlinks_and_is_blocked_by_running_undo(
     fsops.remove(video, library_root=root)
     assert (await client.post("test-mode/undo")).status_code == 202
     assert (await client.post("test-mode/clear-residues")).status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_status_and_clear_agree_on_stores_of_failed_preserve(client: AsyncClient, safe_path: Path) -> None:
+    """明确失败的 PRESERVE 留下的空存放目录: 状态不列为残留, 清除接口也不删, 两边范围一致."""
+    root = safe_path / "lib"
+    await _library_with_video(client, root)
+    journal = get_journal()
+    journal.set_active(True)
+    target = root / "a" / "ABC-001.mp4"
+    seq, stored = journal.begin_preserve(
+        target, library_root=root, is_dir=False, store=lambda n: fsops.undo_store(target, n, root)
+    )
+    stored.parent.mkdir(parents=True)
+    journal.done(seq, ok=False)
+
+    assert (await client.get("test-mode")).json()["residues"] == []
+    assert (await client.post("test-mode/clear-residues")).json() == {"removed": 0, "failed": []}
+    assert stored.parent.is_dir()
