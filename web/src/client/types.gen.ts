@@ -1870,6 +1870,142 @@ export type FileListResponse = {
 };
 
 /**
+ * FileMarksImageCounts
+ *
+ * 各图片结果的视频数.
+ */
+export type FileMarksImageCounts = {
+    /**
+     * Updated
+     */
+    updated?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Skipped No Source
+     */
+    skipped_no_source?: number;
+    /**
+     * Skipped No Target
+     */
+    skipped_no_target?: number;
+    /**
+     * Skipped Watermark Off
+     */
+    skipped_watermark_off?: number;
+    /**
+     * Skipped Link
+     */
+    skipped_link?: number;
+    /**
+     * Skipped Unbound
+     */
+    skipped_unbound?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+};
+
+/**
+ * FileMarksImageOutcome
+ */
+export type FileMarksImageOutcome = 'updated' | 'unchanged' | 'skipped_no_source' | 'skipped_no_target' | 'skipped_watermark_off' | 'skipped_link' | 'skipped_unbound' | 'failed';
+
+/**
+ * FileMarksItem
+ *
+ * 一个视频的处理结果.
+ */
+export type FileMarksItem = {
+    /**
+     * Id
+     */
+    id: number | null;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Has Subtitle
+     *
+     * 重新检测后的中字相位 (文件名标记或同目录外挂字幕)
+     */
+    has_subtitle: boolean;
+    /**
+     * Definition
+     *
+     * 有效分辨率档位 (实测优先, 否则文件名标记)
+     */
+    definition: string | null;
+    /**
+     * Frame Rate
+     *
+     * 标称帧率 (整数 fps), 读不出为空
+     */
+    frame_rate: number | null;
+    /**
+     * 有效立体排布, 无 / 未知为空
+     */
+    stereo_format: StereoFormat | null;
+    nfo: FileMarksNfoOutcome;
+    /**
+     * Nfo Added
+     *
+     * NFO 新增的标签值
+     */
+    nfo_added?: Array<string>;
+    /**
+     * Nfo Removed
+     *
+     * NFO 删除的标签值
+     */
+    nfo_removed?: Array<string>;
+    images: FileMarksImageOutcome;
+    /**
+     * Notes
+     *
+     * 失败或跳过的原因
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * FileMarksNfoCounts
+ *
+ * 各 NFO 结果的视频数.
+ */
+export type FileMarksNfoCounts = {
+    /**
+     * Changed
+     */
+    changed?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * No Nfo
+     */
+    no_nfo?: number;
+    /**
+     * Ambiguous
+     */
+    ambiguous?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+};
+
+/**
+ * FileMarksNfoOutcome
+ */
+export type FileMarksNfoOutcome = 'changed' | 'unchanged' | 'no_nfo' | 'ambiguous' | 'failed';
+
+/**
  * FilePhaseSummary
  *
  * 条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.
@@ -2751,6 +2887,40 @@ export type MediaBatchStereoFormatResponse = {
      * 已更新的 MediaFile ID
      */
     updated: Array<number>;
+    /**
+     * Missing
+     *
+     * 不存在的 id
+     */
+    missing: Array<number>;
+};
+
+/**
+ * MediaBatchUpdateFileMarksRequest
+ *
+ * 重新检测勾选视频的字幕、分辨率等文件相位, 就地更新 NFO 的文件相关标签与 poster / thumb 角标水印.
+ */
+export type MediaBatchUpdateFileMarksRequest = {
+    /**
+     * Ids
+     *
+     * MediaFile ID 列表; 上限防 SQLite 绑定变量超限
+     */
+    ids: Array<number>;
+};
+
+/**
+ * MediaBatchUpdateFileMarksResponse
+ */
+export type MediaBatchUpdateFileMarksResponse = {
+    /**
+     * Results
+     *
+     * 每个存在的视频一项, 按请求顺序
+     */
+    results: Array<FileMarksItem>;
+    nfo_counts: FileMarksNfoCounts;
+    image_counts: FileMarksImageCounts;
     /**
      * Missing
      *
@@ -6231,7 +6401,7 @@ export type ToolSummary = {
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'restore' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -7107,6 +7277,31 @@ export type BatchRestoreNfoResponses = {
 };
 
 export type BatchRestoreNfoResponse = BatchRestoreNfoResponses[keyof BatchRestoreNfoResponses];
+
+export type BatchUpdateFileMarksData = {
+    body: MediaBatchUpdateFileMarksRequest;
+    path?: never;
+    query?: never;
+    url: '/api/media/batch/update-file-marks';
+};
+
+export type BatchUpdateFileMarksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchUpdateFileMarksError = BatchUpdateFileMarksErrors[keyof BatchUpdateFileMarksErrors];
+
+export type BatchUpdateFileMarksResponses = {
+    /**
+     * Successful Response
+     */
+    200: MediaBatchUpdateFileMarksResponse;
+};
+
+export type BatchUpdateFileMarksResponse = BatchUpdateFileMarksResponses[keyof BatchUpdateFileMarksResponses];
 
 export type BatchSetStereoFormatData = {
     body: MediaBatchStereoFormatRequest;
