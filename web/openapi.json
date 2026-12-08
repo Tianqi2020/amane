@@ -1989,6 +1989,141 @@
         }
       }
     },
+    "/api/series-folder-reviews": {
+      "get": {
+        "tags": [
+          "series-folder-reviews"
+        ],
+        "summary": "List Series Folder Reviews",
+        "operationId": "list_series_folder_reviews",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SeriesFolderReviewStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesFolderReviewListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/series-folder-reviews/{review_id}/resolve": {
+      "post": {
+        "tags": [
+          "series-folder-reviews"
+        ],
+        "summary": "Resolve Series Folder Review",
+        "description": "放行被拦下的文件并为它入队整理 (不看库的自动整理开关: 这条本来就是整理时被拦下的).\n\n``keep_folder`` 把系列写为文件夹名; ``accept_new`` 记下批准的系列值;\n``recheck`` 按当前元数据重算, 一致才放行, 否则 409.",
+        "operationId": "resolve_series_folder_review",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Review Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesFolderResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesFolderResolveResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "系列仍与文件夹不一致, 或新系列为空",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesFolderMismatchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/network/browser": {
       "get": {
         "tags": [
@@ -10682,6 +10817,7 @@
             "default": {
               "tag_elements": "both",
               "write_set": true,
+              "series_folder_check": false,
               "lockdata": false,
               "mpaa": "JP-18+",
               "backup_existing": true
@@ -13959,6 +14095,12 @@
             "description": "系列同时写为 <set>; Emby 会据此自动创建合集",
             "default": true
           },
+          "series_folder_check": {
+            "type": "boolean",
+            "title": "Series Folder Check",
+            "description": "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或片商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查",
+            "default": false
+          },
           "lockdata": {
             "type": "boolean",
             "title": "Lockdata",
@@ -14352,7 +14494,8 @@
         "type": "string",
         "enum": [
           "target_exists",
-          "subtitle_target_exists"
+          "subtitle_target_exists",
+          "series_mismatch"
         ],
         "title": "OrganizeConflictReason",
         "description": "整理未处理的原因."
@@ -16802,6 +16945,230 @@
         "title": "SemanticStatusResponse",
         "description": "语义检索的轻量状态: 页面据此决定入口与提示, 不读取存储统计."
       },
+      "SeriesFolderAction": {
+        "type": "string",
+        "enum": [
+          "keep_folder",
+          "accept_new",
+          "recheck"
+        ],
+        "title": "SeriesFolderAction"
+      },
+      "SeriesFolderMismatchResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "review": {
+            "$ref": "#/components/schemas/SeriesFolderReviewItem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "review"
+        ],
+        "title": "SeriesFolderMismatchResponse",
+        "description": "recheck 后仍不一致 (409) 的响应体."
+      },
+      "SeriesFolderResolution": {
+        "type": "string",
+        "enum": [
+          "source_changed",
+          "keep_folder",
+          "accept_new"
+        ],
+        "title": "SeriesFolderResolution"
+      },
+      "SeriesFolderResolveRequest": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/SeriesFolderAction"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "SeriesFolderResolveRequest"
+      },
+      "SeriesFolderResolveResponse": {
+        "properties": {
+          "review": {
+            "$ref": "#/components/schemas/SeriesFolderReviewItem"
+          },
+          "organize_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Organize Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "review",
+          "organize_task_ids"
+        ],
+        "title": "SeriesFolderResolveResponse"
+      },
+      "SeriesFolderReviewItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "media_file_id": {
+            "type": "integer",
+            "title": "Media File Id"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "folder_name": {
+            "type": "string",
+            "title": "Folder Name"
+          },
+          "series": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series"
+          },
+          "studio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Studio"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SeriesFolderReviewStatus"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SeriesFolderResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approved_series": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Series"
+          },
+          "sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SourceSeriesInfo"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "media_file_id",
+          "metadata_id",
+          "number",
+          "title",
+          "path",
+          "folder_name",
+          "series",
+          "studio",
+          "publisher",
+          "status",
+          "resolution",
+          "approved_series",
+          "sources",
+          "updated_at"
+        ],
+        "title": "SeriesFolderReviewItem"
+      },
+      "SeriesFolderReviewListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesFolderReviewItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "SeriesFolderReviewListResponse"
+      },
+      "SeriesFolderReviewStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "resolved"
+        ],
+        "title": "SeriesFolderReviewStatus"
+      },
       "SiteConfig": {
         "properties": {
           "base_url": {
@@ -17150,6 +17517,63 @@
         ],
         "title": "SourceKind",
         "description": "来源类别, 供展示分组用. 插件来源的 ID 由插件命名空间决定, 不能从名字反推."
+      },
+      "SourceSeriesInfo": {
+        "properties": {
+          "series": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series"
+          },
+          "studio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Studio"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "series",
+          "studio",
+          "publisher",
+          "title"
+        ],
+        "title": "SourceSeriesInfo",
+        "description": "一个来源 (站点或 local_nfo) 的原始数据里与系列校验有关的字段."
       },
       "SrConfig": {
         "properties": {
