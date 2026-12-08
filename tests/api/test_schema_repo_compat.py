@@ -355,6 +355,8 @@ _DISCIPLINE = [
         {"id", "entity", "session_id", "persisted", "created_at", "updated_at"},
     ),
 ]
+# 只写字段: 不是 DB 列, 由 repo 在写事务里解析成列 (整理去向的文件夹 → 库 id).
+_WRITE_ONLY_FIELDS = frozenset({"organize_target_path", "misfit_target_path"})
 _DISCIPLINE_IDS = ["media", "library", "schedule", "metadata", "feed", "saved_query"]
 
 
@@ -383,7 +385,7 @@ class TestFieldDiscipline:
         """repo 入参字段必须都是真实 DB 列, 否则去反射后的显式赋值无法静态通过 (此处再校验)."""
         td_fields = set(get_type_hints(typed_dict))
         db_fields = set(db.model_fields)
-        unknown = td_fields - db_fields
+        unknown = td_fields - db_fields - _WRITE_ONLY_FIELDS
         assert not unknown, f"{typed_dict.__name__} 含 {db.__name__} 不存在的列: {unknown}"
 
     @pytest.mark.parametrize(("req", "typed_dict", "db", "forbidden"), _DISCIPLINE, ids=_DISCIPLINE_IDS)
@@ -475,6 +477,8 @@ _ROUNDTRIP = [
                 "series_kind",
                 "organize_target_id",
                 "misfit_target_id",
+                "organize_target_path",
+                "misfit_target_path",
                 # path 解析为真实路径 (符号链接解析后), 与写入值不再逐字相同
                 "path",
             }

@@ -1,4 +1,6 @@
+import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Unpack
 
 from sqlalchemy import or_
@@ -10,6 +12,7 @@ from ...library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
     DEFAULT_TRAILER_PATTERN,
     cloud_paths_overlap,
+    fsops,
     normalize_subtitle_extensions,
     resolve_ingest_cloud_path,
     validate_blacklist_pattern,
@@ -23,7 +26,14 @@ from ...organize.path_templates import (
     validate_path_template,
 )
 from ...organize.strm_content import normalize_strm_content_template, validate_strm_content_template
-from ...utils.path import path_is_under, resolved_path
+from ...organize.target_library import (
+    ORGANIZE_NAME_SUFFIX,
+    misfit_name_suffix,
+    opposite_kind,
+    rewrite_video_template,
+    unique_library_name,
+)
+from ...utils.path import path_is_under, path_key, resolved_path
 from ..models import Library, MediaFile
 from ..repo_types import LibraryUpdates
 from .base import RepositoryMixinBase
@@ -91,6 +101,114 @@ async def _validate_organize_targets(
         raise ValueError("设置了整理去向的媒体库, 整理方式必须是「移动」")
 
 
+_ORGANIZE_TARGET_FIELDS = frozenset(
+    {
+        "path",
+        "move_mode",
+        "series_kind",
+        "organize_target_id",
+        "misfit_target_id",
+        "organize_target_path",
+        "misfit_target_path",
+    }
+)
+
+
+def _reject_id_and_path(label: str, target_id: int | None, target_path: str | None) -> None:
+    if target_id is not None and target_path is not None:
+        raise ValueError(f"「{label}」不能同时指定媒体库 id 与文件夹路径")
+
+
+def _path_update(updates: LibraryUpdates, *, misfit: bool) -> str | None:
+    """更新里的去向路径: 没给 (不改) 为 ``None``, 显式 null 与空串同为清空."""
+    if misfit:
+        return updates["misfit_target_path"] or "" if "misfit_target_path" in updates else None
+    return updates["organize_target_path"] or "" if "organize_target_path" in updates else None
+
+
+async def _find_library_by_root(session: AsyncSession, path: str) -> Library | None:
+    """库根与 ``path`` (已解析为真实路径) 相同的库; 比较口径同 ``path_is_under``."""
+    key = path_key(path)
+    for lib in (await session.exec(select(Library))).all():
+        if path_key(lib.path) == key:
+            return lib
+    return None
+
+
+def _target_library_for(base: Library, *, name: str, path: str, layout: LibrarySeriesKind) -> Library:
+    """按 ``base`` 的配置建去向库: 只整理、不监控、不再有自己的去向与链接树."""
+    data = base.model_dump(exclude={"id"})
+    data.update(
+        name=name,
+        path=path,
+        automation=LibraryAutomation.NONE,
+        auto_organize=False,
+        ingest=LibraryIngest.NATIVE,
+        cloud_path=None,
+        series_kind=LibrarySeriesKind.NONE,
+        organize_target_id=None,
+        misfit_target_id=None,
+        link_template=None,
+        video_template=rewrite_video_template(base.video_template, layout),
+    )
+    return Library(**data)
+
+
+async def _resolve_target_paths(
+    session: AsyncSession,
+    lib: Library,
+    *,
+    organize_target_path: str | None,
+    misfit_target_path: str | None,
+) -> list[Path]:
+    """把填写的去向文件夹解析为库 id 写进 ``lib``: 正好是已有库的根就复用, 否则新建去向库 (已 flush).
+
+    ``None`` 不处理, 空白串清空. 返回待创建的目录; 目录要等其余校验通过后再建, 失败时数据库随事务回滚.
+    """
+    if misfit_target_path is not None and misfit_target_path.strip() and lib.series_kind is LibrarySeriesKind.NONE:
+        raise ValueError("库类型为「不检查」时不能设置「纠错到」")
+    own_root = lib.path
+    names = {row.name for row in (await session.exec(select(Library))).all()}
+    to_make: list[Path] = []
+    plans = (
+        ("整理到", organize_target_path, ORGANIZE_NAME_SUFFIX, lib.series_kind),
+        ("纠错到", misfit_target_path, misfit_name_suffix(lib.series_kind), opposite_kind(lib.series_kind)),
+    )
+    for label, raw, suffix, layout in plans:
+        if raw is None:
+            continue
+        stripped = raw.strip()
+        target_id: int | None = None
+        if stripped:
+            path = str(resolved_path(stripped))
+            existing = await _find_library_by_root(session, path)
+            if existing is not None:
+                target_id = existing.id
+            else:
+                if path_is_under(path, own_root) or path_is_under(own_root, path):
+                    raise ValueError(f"「{label}」的文件夹与本库的目录互相嵌套")
+                name = unique_library_name(lib.name + suffix, names)
+                names.add(name)
+                created = _target_library_for(lib, name=name, path=path, layout=layout)
+                session.add(created)
+                await session.flush()
+                target_id = created.id
+                to_make.append(Path(path))
+        if label == "整理到":
+            lib.organize_target_id = target_id
+        else:
+            lib.misfit_target_id = target_id
+    return to_make
+
+
+async def _make_target_dirs(paths: list[Path]) -> None:
+    for path in paths:
+        try:
+            await asyncio.to_thread(fsops.mkdir, path)
+        except OSError as exc:
+            raise ValueError(f"无法创建去向文件夹 {path}: {exc}") from exc
+
+
 class LibrariesRepoMixin(RepositoryMixinBase):
     async def create_library(
         self,
@@ -124,7 +242,11 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         series_kind: LibrarySeriesKind = LibrarySeriesKind.NONE,
         organize_target_id: int | None = None,
         misfit_target_id: int | None = None,
+        organize_target_path: str | None = None,
+        misfit_target_path: str | None = None,
     ) -> Library:
+        _reject_id_and_path("整理到", organize_target_id, organize_target_path)
+        _reject_id_and_path("纠错到", misfit_target_id, misfit_target_path)
         min_file_size = validate_min_file_size(min_file_size)
         cloud_path = resolve_ingest_cloud_path(ingest, cloud_path)
         video_template = validate_path_template(video_template)
@@ -142,15 +264,6 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             if cloud_path is not None:
                 await _reject_overlapping_cloud_path(session, cloud_path)
-            await _validate_organize_targets(
-                session,
-                library_id=None,
-                path=path,
-                move_mode=move_mode,
-                series_kind=series_kind,
-                organize_target_id=organize_target_id,
-                misfit_target_id=misfit_target_id,
-            )
             lib = Library(
                 name=name,
                 path=path,
@@ -187,6 +300,22 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 organize_target_id=organize_target_id,
                 misfit_target_id=misfit_target_id,
             )
+            to_make = await _resolve_target_paths(
+                session,
+                lib,
+                organize_target_path=organize_target_path,
+                misfit_target_path=misfit_target_path,
+            )
+            await _validate_organize_targets(
+                session,
+                library_id=None,
+                path=path,
+                move_mode=move_mode,
+                series_kind=series_kind,
+                organize_target_id=lib.organize_target_id,
+                misfit_target_id=lib.misfit_target_id,
+            )
+            await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()
             await session.refresh(lib)
@@ -254,6 +383,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
             return len(media_files)
 
     async def update_library(self, library_id: int, **updates: Unpack[LibraryUpdates]) -> Library | None:
+        _reject_id_and_path("整理到", updates.get("organize_target_id"), updates.get("organize_target_path"))
+        _reject_id_and_path("纠错到", updates.get("misfit_target_id"), updates.get("misfit_target_path"))
         path = updates.get("path")
         canonical_path = str(resolved_path(path)) if path is not None else None
         async with self._write_session() as session:
@@ -332,8 +463,16 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 lib.organize_target_id = updates["organize_target_id"]
             if "misfit_target_id" in updates:
                 lib.misfit_target_id = updates["misfit_target_id"]
+            to_make: list[Path] = []
+            if updates.keys() & {"organize_target_path", "misfit_target_path"}:
+                to_make = await _resolve_target_paths(
+                    session,
+                    lib,
+                    organize_target_path=_path_update(updates, misfit=False),
+                    misfit_target_path=_path_update(updates, misfit=True),
+                )
             # 只有动到这几项时才复核: 其它字段的修改不应被旧状态的组合问题卡住.
-            if updates.keys() & {"path", "move_mode", "series_kind", "organize_target_id", "misfit_target_id"}:
+            if updates.keys() & _ORGANIZE_TARGET_FIELDS:
                 await _validate_organize_targets(
                     session,
                     library_id=library_id,
@@ -343,6 +482,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     organize_target_id=lib.organize_target_id,
                     misfit_target_id=lib.misfit_target_id,
                 )
+            await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()
             await session.refresh(lib)

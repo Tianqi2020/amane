@@ -1,2 +1,2 @@
 export { FileBrowser } from "./file-browser";
-export { PathPicker } from "./path-picker";
+export { PathPicker, type PathSuggestion } from "./path-picker";

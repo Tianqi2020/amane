@@ -28,7 +28,7 @@ class PathMissing(PathValidationError):
     status_code = status.HTTP_404_NOT_FOUND
 
 
-def _resolve_under_safe_dirs(raw_path: str, safe_dirs: list[Path] | None) -> Path:
+def _resolve_under_safe_dirs(raw_path: str, safe_dirs: list[Path] | None, *, must_exist: bool = True) -> Path:
     """``safe_dirs is None`` 表示无限制; 空列表表示未配置可用根, 无法校验."""
     if not raw_path or not raw_path.strip():
         raise PathValidationError("路径不能为空")
@@ -46,7 +46,7 @@ def _resolve_under_safe_dirs(raw_path: str, safe_dirs: list[Path] | None) -> Pat
         if not is_any_descendant(resolved, *safe_dirs):
             raise OutsideSafeDirs(f"路径 {raw_path} 不在允许的安全目录内")
 
-    if not resolved.exists():
+    if must_exist and not resolved.exists():
         raise PathMissing(f"路径不存在: {raw_path}")
 
     return resolved
@@ -57,6 +57,15 @@ def check_directory_path(raw_path: str, safe_dirs: list[Path] | None) -> Path:
     """失败抛 ``ValueError``."""
     resolved = _resolve_under_safe_dirs(raw_path, safe_dirs)
     if not resolved.is_dir():
+        raise PathValidationError(f"不是目录: {raw_path}")
+    return resolved
+
+
+@in_thread
+def check_creatable_directory_path(raw_path: str, safe_dirs: list[Path] | None) -> Path:
+    """在安全目录内, 且不存在或是目录 (不存在的由调用方创建); 失败抛 ``ValueError``."""
+    resolved = _resolve_under_safe_dirs(raw_path, safe_dirs, must_exist=False)
+    if resolved.exists() and not resolved.is_dir():
         raise PathValidationError(f"不是目录: {raw_path}")
     return resolved
 

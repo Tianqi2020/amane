@@ -1,8 +1,15 @@
-import { Button, Group, Input, Modal, Stack } from "@mantine/core";
+import { Autocomplete, Button, Group, Input, Modal, Stack, Text } from "@mantine/core";
 import { IconFolder } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileBrowser } from "./file-browser";
+
+export interface PathSuggestion {
+  /** 选中后填入文本框的路径. */
+  path: string;
+  /** 下拉里显示在路径前面的名字. */
+  name: string;
+}
 
 interface PathPickerProps {
   /** Current path value. */
@@ -19,6 +26,10 @@ interface PathPickerProps {
   disabled?: boolean;
   /** Placeholder text. */
   placeholder?: string;
+  /** Helper text under the label. */
+  description?: string;
+  /** 给了就把文本框变成可输入的下拉: 选一项填入它的路径, 手动输入与「浏览」照旧. */
+  suggestions?: PathSuggestion[];
 }
 
 export function PathPicker({
@@ -29,6 +40,8 @@ export function PathPicker({
   label,
   disabled = false,
   placeholder = "/path/to/directory",
+  description,
+  suggestions,
 }: PathPickerProps) {
   const { t } = useTranslation("common");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -40,6 +53,7 @@ export function PathPicker({
         ? t("actions.selectDirectory", { defaultValue: "Select Directory" })
         : t("actions.selectPath", { defaultValue: "Select Path" });
 
+  const nameByPath = new Map((suggestions ?? []).map((s) => [s.path, s.name]));
   const inputId = label ? `path-picker-${label}` : undefined;
 
   return (
@@ -49,15 +63,34 @@ export function PathPicker({
           {label}
         </Input.Label>
       )}
+      {description && <Input.Description>{description}</Input.Description>}
       <Group gap="xs" wrap="nowrap">
-        <Input
-          id={inputId}
-          value={value}
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
-          placeholder={placeholder}
-          disabled={disabled}
-          style={{ flex: 1 }}
-        />
+        {suggestions ? (
+          <Autocomplete
+            id={inputId}
+            data={suggestions.map((s) => s.path)}
+            value={value}
+            onChange={onChange}
+            placeholder={placeholder}
+            disabled={disabled}
+            renderOption={({ option }) => (
+              <Text size="sm">
+                {nameByPath.get(option.value)} — {option.value}
+              </Text>
+            )}
+            comboboxProps={{ withinPortal: true }}
+            style={{ flex: 1 }}
+          />
+        ) : (
+          <Input
+            id={inputId}
+            value={value}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
+            placeholder={placeholder}
+            disabled={disabled}
+            style={{ flex: 1 }}
+          />
+        )}
         {!disabled && (
           <Button
             type="button"
