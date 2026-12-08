@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -198,7 +198,7 @@ def _add_products(
             metadata,
             ext=source.suffix.lstrip("."),
             source_path=source,
-            file_info=parse_file_info(item.path),
+            file_info=replace(parse_file_info(item.path), definition=item.definition),
             safe_dirs=None,
         )
     except ValueError as exc:
