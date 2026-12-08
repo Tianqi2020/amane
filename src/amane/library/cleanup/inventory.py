@@ -23,7 +23,7 @@ import structlog
 from ...parsing.file_info import SubtitleIndex
 from ...utils.path import is_name_surrogate, path_key
 from ...utils.threads import in_thread
-from ..rules import TRASH_DIRNAME, media_file_size
+from ..rules import RESERVED_DIRNAMES, media_file_size
 from ..scan import LibraryFileKind, LibraryHit, LibraryScan, UnwantedKind
 from .orphan import (
     ORPHAN_COOLDOWN_SECONDS,
@@ -413,8 +413,8 @@ def _walk(
     for child in children:
         total += 1
         path = Path(child.path)
-        if child.name == TRASH_DIRNAME:
-            # 回收目录: 不进清单, 也不计作会消失的子项.
+        if child.name in RESERVED_DIRNAMES:
+            # 保留目录 (回收目录 / 测试模式存放处): 不进清单, 也不计作会消失的子项.
             undeletable = True
             continue
         try:

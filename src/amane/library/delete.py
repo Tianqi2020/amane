@@ -23,7 +23,9 @@ import structlog
 
 from ..utils.path import existing_disk_path, path_is_under, resolved_path
 from ..utils.threads import in_thread
-from .rules import TRASH_DIRNAME
+from . import fsops
+from .journal import get_journal
+from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME, UNDO_DIRNAME
 
 logger = structlog.get_logger()
 
@@ -100,7 +102,9 @@ class PruneResult:
 def delete_target(path: Path, *, library_root: Path) -> DeleteOutcome:
     """删除一个目标 (文件、符号链接或目录).
 
-    库根外的一切一律拒绝, 没有例外; 库根自身与 ``.amane_trash`` 自身同样拒绝.
+    库根外的一切一律拒绝, 没有例外; 库根自身与保留目录 (``.amane_trash`` / ``.amane_undo``) 自身同样拒绝.
+
+    测试模式开启时不真删: 目标整个挪进存放处 (见 ``fsops``), 结果的释放空间恒为 0.
     """
     disk_path = existing_disk_path(path, follow_symlinks=False)
     if disk_path is None:
@@ -123,9 +127,15 @@ def delete_target(path: Path, *, library_root: Path) -> DeleteOutcome:
     try:
         # 先判符号链接: 断链链接正是要删除的对象, 而 is_dir 会跟随目标.
         if is_link:
-            disk_path.unlink()
+            fsops.remove(disk_path, library_root=library_root)
         elif disk_path.is_dir():
-            _remove_tree(disk_path, files)
+            if get_journal().active:
+                _check_tree(disk_path)
+                fsops.remove_tree(disk_path, library_root=library_root)
+            else:
+                _remove_tree(disk_path, files)
+        elif get_journal().active:
+            fsops.remove(disk_path, library_root=library_root)
         else:
             _remove_file(disk_path, files)
     except (OSError, _BoundaryRefusal) as exc:
@@ -141,17 +151,17 @@ def _links(item: DeletedFile) -> int:
 def ancestor_dirs(path: Path, *, library_root: Path) -> list[Path]:
     """``path`` 到库根之间的祖先目录, 由深到浅.
 
-    不含库根与 ``.amane_trash``; 传入路径不在库内时返回空列表 —
+    不含库根与保留目录; 传入路径不在库内时返回空列表 —
     剪枝只在库内进行, 库外目录不在清单的授权范围内.
     """
     if not path_is_under(path, library_root):
         return []
-    trash_root = library_root / TRASH_DIRNAME
+    reserved_roots = [library_root / name for name in RESERVED_DIRNAMES]
     out: list[Path] = []
     for parent in Path(path).parents:
         if not path_is_under(parent, library_root):
             break
-        if same_path(parent, library_root) or same_path(parent, trash_root):
+        if same_path(parent, library_root) or any(same_path(parent, root) for root in reserved_roots):
             break
         out.append(parent)
     return out
@@ -166,15 +176,15 @@ def prune_empty_dirs(directories: Iterable[Path], *, library_root: Path) -> Prun
     """
     removed = 0
     failed = 0
-    trash_root = library_root / TRASH_DIRNAME
+    reserved_roots = [library_root / name for name in RESERVED_DIRNAMES]
     candidates = sorted({Path(directory) for directory in directories}, key=_depth, reverse=True)
     for directory in candidates:
-        if same_path(directory, library_root) or same_path(directory, trash_root):
+        if same_path(directory, library_root) or any(same_path(directory, root) for root in reserved_roots):
             continue
         if not path_is_under(directory, library_root):
             continue
         try:
-            directory.rmdir()
+            fsops.rmdir(directory, library_root=library_root)
         except OSError as exc:
             if exc.errno in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
                 continue
@@ -205,6 +215,29 @@ def _remove_tree(target: Path, files: list[DeletedFile]) -> None:
     target.rmdir()
 
 
+def _check_tree(target: Path) -> None:
+    """``_remove_tree`` 的只读版: 同样的边界判定, 不删任何东西 (测试模式整目录改名前先过一遍)."""
+    target_stat = target.lstat()
+    parent_stat = target.parent.lstat()
+    if _crosses_boundary(target_stat, dev=parent_stat.st_dev):
+        raise _BoundaryRefusal(f"target is a mount point: {target}")
+    _check_contents(target, dev=target_stat.st_dev)
+
+
+def _check_contents(directory: Path, *, dev: int) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            path = Path(entry.path)
+            entry_stat = path.lstat()
+            if not stat.S_ISDIR(entry_stat.st_mode):
+                continue
+            if entry.name in RESERVED_DIRNAMES:
+                raise _BoundaryRefusal(f"refuse to delete reserved subtree: {path}")
+            if _crosses_boundary(entry_stat, dev=dev):
+                raise _BoundaryRefusal(f"mount boundary crossed: {path}")
+            _check_contents(path, dev=dev)
+
+
 def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> None:
     with os.scandir(directory) as entries:
         for entry in entries:
@@ -215,8 +248,8 @@ def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> 
                 path.unlink()
                 continue
             if stat.S_ISDIR(entry_stat.st_mode):
-                if entry.name == TRASH_DIRNAME:
-                    raise _BoundaryRefusal(f"refuse to delete trash subtree: {path}")
+                if entry.name in RESERVED_DIRNAMES:
+                    raise _BoundaryRefusal(f"refuse to delete reserved subtree: {path}")
                 if _crosses_boundary(entry_stat, dev=dev):
                     raise _BoundaryRefusal(f"mount boundary crossed: {path}")
                 _remove_contents(path, dev=dev, files=files)
@@ -248,6 +281,8 @@ def _refuse_reason(target: Path, *, library_root: Path) -> str | None:
         return f"refuse to delete library root: {target}"
     if same_path(target, library_root / TRASH_DIRNAME):
         return f"refuse to delete trash root: {target}"
+    if same_path(target, library_root / UNDO_DIRNAME):
+        return f"refuse to delete undo root: {target}"
     if path_is_under(target, library_root):
         return None
     return f"outside library root: {target}"

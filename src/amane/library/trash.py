@@ -22,6 +22,7 @@ from pydantic import BaseModel, ValidationError
 
 from ..utils.path import is_descendant, path_key
 from ..utils.threads import in_thread
+from . import fsops
 from .rules import TRASH_DIRNAME
 
 logger = structlog.get_logger()
@@ -77,13 +78,16 @@ class TrashBatch:
                 suffix = 0
                 while True:
                     try:
-                        (trash_dir / name).mkdir(parents=True)
+                        fsops.mkdir(trash_dir / name, parents=True, exist_ok=False)
                         break
                     except FileExistsError:
                         suffix += 1
                         name = f"{base}-{suffix}"
                 manifest = TrashBatchManifest(kind=self.kind, started_at=self.started_at)
-                (trash_dir / name / BATCH_MANIFEST_NAME).write_text(manifest.model_dump_json(), encoding="utf-8")
+                manifest_path = trash_dir / name / BATCH_MANIFEST_NAME
+                fsops.create(
+                    manifest_path, lambda: manifest_path.write_text(manifest.model_dump_json(), encoding="utf-8")
+                )
                 self._names[key] = name
             return trash_dir / name
 
@@ -151,17 +155,17 @@ def move_to_trash(target: Path, batch: TrashBatch, library_root: Path | None) ->
     """把已存在的 ``target`` 挪进回收目录并返回新位置. 失败抛 ``OSError``, ``target`` 保持原样."""
     trash_dir, relative = _trash_location(target, library_root)
     dest = _unique(batch.directory(trash_dir) / relative)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    _move(target, dest)
+    fsops.mkdir(dest.parent, library_root=library_root)
+    fsops.move(target, dest, library_root=library_root, mover=_move)
     logger.info("moved to trash", source=str(target), dest=str(dest))
     return dest
 
 
-def undo_trash(trashed: Path, original: Path) -> None:
+def undo_trash(trashed: Path, original: Path, *, library_root: Path | None = None) -> None:
     """把 ``move_to_trash`` 挪走的文件放回原位; 原位残留的半成品先删除. 放回失败只记日志, 文件仍在回收目录."""
     try:
-        original.unlink(missing_ok=True)
-        _move(trashed, original)
+        fsops.remove(original, library_root=library_root, missing_ok=True)
+        fsops.move(trashed, original, library_root=library_root, mover=_move)
     except OSError as exc:
         logger.error("undo trash failed", trashed=str(trashed), original=str(original), error=str(exc))
 
@@ -303,7 +307,7 @@ def _resolve_restore(library_root: Path, item: RestoreItem) -> tuple[Path, Path,
     return source, dest, parts
 
 
-def _prune_after_restore(restored_dir: Path, batch_dir: Path) -> None:
+def _prune_after_restore(restored_dir: Path, batch_dir: Path, library_root: Path) -> None:
     """从本次还原的回收文件所在目录逐级向上删除已空的目录, 到批次目录为止 (不含); 随后批次里只剩清单时删除批次目录.
 
     不遍历批次目录树: 只触碰刚腾空的一条路径, 目录链接与其它残留内容不受影响.
@@ -313,7 +317,7 @@ def _prune_after_restore(restored_dir: Path, batch_dir: Path) -> None:
     current = restored_dir
     while current != batch_dir and batch_dir in current.parents:
         try:
-            current.rmdir()
+            fsops.rmdir(current, library_root=library_root)
         except OSError:
             break
         current = current.parent
@@ -323,8 +327,8 @@ def _prune_after_restore(restored_dir: Path, batch_dir: Path) -> None:
         return
     if remaining == [BATCH_MANIFEST_NAME]:
         try:
-            (batch_dir / BATCH_MANIFEST_NAME).unlink()
-            batch_dir.rmdir()
+            fsops.remove(batch_dir / BATCH_MANIFEST_NAME, library_root=library_root)
+            fsops.rmdir(batch_dir, library_root=library_root)
         except OSError as exc:
             logger.warning("trash batch cleanup failed", batch=str(batch_dir), error=str(exc))
 
@@ -363,12 +367,12 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
     try:
         if os.path.lexists(dest):
             displaced = move_to_trash(dest, batch, library_root)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        _move(source, dest)
+        fsops.mkdir(dest.parent, library_root=library_root)
+        fsops.move(source, dest, library_root=library_root, mover=_move)
     except OSError as exc:
         if displaced is not None and not os.path.lexists(dest):
             try:
-                _move(displaced, dest)
+                fsops.move(displaced, dest, library_root=library_root, mover=_move)
             except OSError as undo_exc:
                 logger.error("restore rollback failed", dest=str(dest), displaced=str(displaced), error=str(undo_exc))
         return result(RestoreOutcome.FAILED, str(exc))
@@ -406,5 +410,5 @@ def restore_from_trash(library_root: Path, items: Sequence[RestoreItem], batch: 
         if source is not None:
             restored_dirs.append((source.parent, trash_dir / item.batch))
     for restored_dir, batch_dir in restored_dirs:
-        _prune_after_restore(restored_dir, batch_dir)
+        _prune_after_restore(restored_dir, batch_dir, library_root)
     return results

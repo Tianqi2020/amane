@@ -945,7 +945,7 @@ async def test_write_failure_restores_replaced_file(
     Image.new("RGB", (800, 538), "red").save(paths.thumb)
     old = paths.thumb.read_bytes()
 
-    def broken(source: Path, target: Path) -> None:
+    def broken(source: Path, target: Path, library_root: Path | None = None) -> None:
         target.unlink(missing_ok=True)
         target.write_bytes(b"partial")
         raise OSError("disk full")
