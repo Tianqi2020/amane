@@ -71,7 +71,7 @@ async def test_scan_probes_only_rows_without_measurement(
     for name in ("NEW-1.mp4", "OLD-2.mp4", "DONE-3.mp4", "BAD-4.mp4"):
         (tmp_path / name).write_bytes(b"\x00" * 10)
     done = await repo.create_media_file(
-        library_id=lib.id, path=str(tmp_path / "DONE-3.mp4"), video_width=640, video_height=480
+        library_id=lib.id, path=str(tmp_path / "DONE-3.mp4"), size=10, video_width=640, video_height=480
     )
     stale = await repo.create_media_file(library_id=lib.id, path=str(tmp_path / "OLD-2.mp4"))
     bad = await repo.create_media_file(library_id=lib.id, path=str(tmp_path / "BAD-4.mp4"))
@@ -142,3 +142,75 @@ async def test_organize_uses_effective_definition(
     await apply_file_operations(repo, media.id, meta, HotSettings(), MagicMock(spec=ResourceStore))
 
     assert [info.definition for info in captured] == ["4K"]
+
+
+@pytest.mark.asyncio
+async def test_scan_rereads_measurement_when_size_changed(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """文件内容换了 (大小变了) 时, 已有实测值的行也重读; 读不出时保持原值, 不阻止大小更新."""
+    probe = _Probe({"SAME-1.mp4": VideoSize(width=1920, height=1080), "CHG-2.mp4": VideoSize(width=1920, height=1080)})
+    _patch(monkeypatch, probe)
+    lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False)
+    assert lib.id is not None
+    for name in ("SAME-1.mp4", "CHG-2.mp4"):
+        (tmp_path / name).write_bytes(b"\x00" * 10)
+    same = await repo.create_media_file(
+        library_id=lib.id, path=str(tmp_path / "SAME-1.mp4"), size=10, video_width=640, video_height=480
+    )
+    changed = await repo.create_media_file(
+        library_id=lib.id, path=str(tmp_path / "CHG-2.mp4"), size=5, video_width=640, video_height=480
+    )
+    assert same.id is not None and changed.id is not None
+    probe.calls.clear()
+
+    handler = RefreshHandler(repo=repo)
+    await handler.handle(RefreshPayload(library_id=lib.id, path=str(tmp_path), scrape=set()))
+
+    assert probe.calls == ["CHG-2.mp4"]
+    stored_same = await repo.get_media_file(same.id)
+    stored_changed = await repo.get_media_file(changed.id)
+    assert stored_same is not None and stored_changed is not None
+    assert (stored_same.video_height, stored_same.definition) == (480, "480p")
+    assert (stored_changed.video_height, stored_changed.definition, stored_changed.size) == (1080, "1080p", 10)
+
+    # 再换一次内容但读不出: 保持上次的实测值, 大小仍更新.
+    await repo.update_media_file(changed.id, size=7)
+    probe.sizes.clear()
+    await handler.handle(RefreshPayload(library_id=lib.id, path=str(tmp_path), scrape=set()))
+    kept = await repo.get_media_file(changed.id)
+    assert kept is not None
+    assert (kept.video_height, kept.size) == (1080, 10)
+
+
+@pytest.mark.asyncio
+async def test_organize_recomputes_definition_after_vr_tag_change(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """标签编辑不重算 definition 列: 整理按条目当前的 VR 状态现算, 并把列同步."""
+    captured: list[FileInfo] = []
+
+    async def fake_execute(*args: object, **_kwargs: object) -> FileOperationsResult:
+        captured.extend(arg for arg in args if isinstance(arg, FileInfo))
+        return FileOperationsResult(outcome=PlaceOutcome.FAILED, error="stub")
+
+    monkeypatch.setattr("amane.handlers.file.execute_file_operations", fake_execute)
+    lib = await repo.create_library(name="t", path=str(tmp_path))
+    assert lib.id is not None
+    vr = await repo.upsert_metadata(number="ABC-001", tags=["VR"])
+    assert vr.id is not None
+    media = await repo.create_media_file(
+        library_id=lib.id, path=str(tmp_path / "ABC-001.mp4"), video_width=7680, video_height=3840, metadata_id=vr.id
+    )
+    assert media.id is not None and media.definition == "8K"
+
+    edited = await repo.update_metadata(vr.id, tags=[])
+    assert edited is not None and edited.vr is False
+    stale = await repo.get_media_file(media.id)
+    assert stale is not None and stale.definition == "8K"
+
+    await apply_file_operations(repo, media.id, edited, HotSettings(), MagicMock(spec=ResourceStore))
+
+    assert [info.definition for info in captured] == ["4K"]
+    fresh = await repo.get_media_file(media.id)
+    assert fresh is not None and fresh.definition == "4K"
