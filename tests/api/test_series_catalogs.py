@@ -1,0 +1,113 @@
+"""/series-catalogs: 清单总览、按系列取清单 (含按番号现算的状态)、标为已看; 刷新经 /tasks 提交."""
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.crawlers.models import SeriesWork
+from amane.db.models import TaskType
+
+if TYPE_CHECKING:
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+
+
+async def _seed(repo: Repository) -> tuple[int, int]:
+    """系列「甲」有影片并挂了清单 (4 部: 有视频 / 只有资料 / 没有 / 来源已无), 系列「乙」解析失败. 返回 (甲, 乙) 的实体 id."""
+    owned = await repo.upsert_metadata("A-1", series="甲")
+    await repo.upsert_metadata("A-2")
+    await repo.upsert_metadata("B-1", series="乙")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    catalog = await repo.link_series_catalog(refs["甲"], "100", "甲 (日文)")
+    assert catalog.id is not None and owned.id is not None
+    await repo.apply_series_works(
+        catalog.id, [SeriesWork(number=n, title=f"T-{n}") for n in ("A-1", "A-2", "A-3", "A-4")]
+    )
+    await repo.apply_series_works(
+        catalog.id, [SeriesWork(number=n, title=f"T-{n}") for n in ("A-1", "A-2", "A-3", "A-5")]
+    )
+    library = await repo.create_library(name="lib", path="/lib")
+    assert library.id is not None
+    await repo.create_media_file(library.id, path="/lib/A-1.mp4", metadata_id=owned.id)
+    await repo.mark_series_unresolved(refs["乙"], "没有线索")
+    return refs["甲"], refs["乙"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_overview_and_by_series(client: AsyncClient, repo: Repository) -> None:
+    empty = (await client.get("series-catalogs")).json()
+    assert empty == {"items": [], "unresolved": []}
+
+    series_id, unresolved_id = await _seed(repo)
+
+    overview = (await client.get("series-catalogs")).json()
+    assert len(overview["items"]) == 1
+    item = overview["items"][0]
+    assert (item["dmm_series_id"], item["name"]) == ("100", "甲 (日文)")
+    assert item["series"] == [{"id": series_id, "name": "甲"}]
+    # A-1 有视频, A-2 只有资料, A-3 / A-5 没有 (A-5 是第二次刷新新出现的), A-4 来源已无不算缺口.
+    assert item["counts"] == {"owned": 1, "metadata_only": 1, "missing": 2, "new": 1, "total": 5}
+    assert item["error"] is None and item["refreshed_at"] is not None
+    assert [(u["series"]["name"], u["error"]) for u in overview["unresolved"]] == [("乙", "没有线索")]
+    assert overview["unresolved"][0]["series"]["id"] == unresolved_id
+
+    body = (await client.get(f"series-catalogs/by-series/{series_id}")).json()
+    assert body["unresolved_reason"] is None
+    works = {w["number"]: w for w in body["catalog"]["works"]}
+    assert {n: (w["status"], w["is_new"], w["in_source"]) for n, w in works.items()} == {
+        "A-1": ("owned", False, True),
+        "A-2": ("metadata_only", False, True),
+        "A-3": ("missing", False, True),
+        "A-4": ("missing", False, False),
+        "A-5": ("missing", True, True),
+    }
+    assert works["A-3"]["title"] == "T-A-3"
+    assert body["catalog"]["counts"] == item["counts"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_by_series_without_catalog(client: AsyncClient, repo: Repository) -> None:
+    _, unresolved_id = await _seed(repo)
+    await repo.upsert_metadata("C-1", series="丙")
+    untried = next(ref.id for ref in await repo.list_series_without_catalog() if ref.name == "丙")
+
+    failed = (await client.get(f"series-catalogs/by-series/{unresolved_id}")).json()
+    assert failed == {"catalog": None, "unresolved_reason": "没有线索"}
+    never = (await client.get(f"series-catalogs/by-series/{untried}")).json()
+    assert never == {"catalog": None, "unresolved_reason": None}
+    assert (await client.get("series-catalogs/by-series/99999")).status_code == 404
+    assert (await client.get("series-catalogs/by-series/abc")).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mark_seen(client: AsyncClient, repo: Repository) -> None:
+    series_id, _ = await _seed(repo)
+    catalog_id = (await repo.list_series_catalog_ids())[0]
+
+    assert (await client.post("series-catalogs/seen", json={"catalog_ids": [catalog_id + 100]})).json() == {
+        "cleared": 0
+    }
+    assert (await client.post("series-catalogs/seen", json={"catalog_ids": [catalog_id]})).json() == {"cleared": 1}
+    assert (await client.post("series-catalogs/seen", json={})).json() == {"cleared": 0}
+    assert (await client.post("series-catalogs/seen", json={"catalog_ids": []})).status_code == 422
+
+    works = (await client.get(f"series-catalogs/by-series/{series_id}")).json()["catalog"]["works"]
+    assert not any(w["is_new"] for w in works)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_is_submitted_through_tasks(client: AsyncClient, repo: Repository) -> None:
+    for body, payload in [
+        ({"type": "series_refresh"}, {"series_id": None, "catalog_id": None}),
+        ({"type": "series_refresh", "series_id": 7}, {"series_id": 7, "catalog_id": None}),
+        ({"type": "series_refresh", "catalog_id": 3}, {"series_id": None, "catalog_id": 3}),
+    ]:
+        response = await client.post("tasks", json=body)
+        assert response.status_code == 202
+        task = await repo.get_task(response.json()["id"])
+        assert task is not None and task.type is TaskType.SERIES_REFRESH
+        assert task.payload == payload
+
+    both = await client.post("tasks", json={"type": "series_refresh", "series_id": 1, "catalog_id": 1})
+    assert both.status_code == 422
