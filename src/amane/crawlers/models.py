@@ -101,6 +101,8 @@ class MediaMetadata(BaseModel):
     score: float | None = None
     # 评分满分: 来源量表不同 (5 / 10), 聚合据此归一为十分制. 缺省按 10 计.
     score_max: float | None = None
+    # 评分人数: None 表示来源不提供; 非正数视为没有, 聚合据此给各站加权.
+    score_count: int | None = None
     external_id: str | None = None
     source_url: str | None = None
     directors: list[str] = Field(default_factory=list)
@@ -119,6 +121,11 @@ class MediaMetadata(BaseModel):
             else:
                 out.append(item)
         return out
+
+    @field_validator("score_count", mode="after")
+    @classmethod
+    def _drop_non_positive_count(cls, value: int | None) -> int | None:
+        return value if value is not None and value > 0 else None
 
     @field_validator("release", "release_physical", "release_digital", mode="before")
     @classmethod

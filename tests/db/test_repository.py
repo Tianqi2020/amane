@@ -60,10 +60,9 @@ def test_sort_field_map_exhaustive(sort_map, field_enum):
 
 
 def test_metadata_sort_field_map_covers_columns():
-    """FILE_COUNT / SCORE / RANDOM 走计算表达式, 不进列映射; 其余排序字段必须有列."""
+    """FILE_COUNT / RANDOM 走计算表达式, 不进列映射; 其余排序字段必须有列."""
     assert set(_METADATA_SORT_COLUMNS) == set(MetadataSortField) - {
         MetadataSortField.FILE_COUNT,
-        MetadataSortField.SCORE,
         MetadataSortField.RANDOM,
     }
 
@@ -2160,7 +2159,7 @@ class TestListSorting:
         expected_numbers: list[str],
         expected_scores: list[float | None],
     ):
-        """排序键取 scores 首值而非最大值, 与 `Metadata.score` 同值; 无评分的行按可空列语义参与排序, 不被排除."""
+        """未注入评分配置时 rating 取 scores 首值而非最大值, 排序键与 `Metadata.score` 同值; 无评分的行按可空列语义参与排序, 不被排除."""
         await repo.upsert_metadata(number="HIGH", title="High", scores={"a": 4.5})
         await repo.upsert_metadata(number="MULTI", title="Multi", scores={"a": 2.0, "b": 9.0})
         await repo.upsert_metadata(number="LOW", title="Low", scores={"a": 1.0})

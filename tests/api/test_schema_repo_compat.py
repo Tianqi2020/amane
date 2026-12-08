@@ -340,7 +340,7 @@ _DISCIPLINE = [
         PartialMetadata,
         MetadataFields,
         Metadata,
-        {"id", "number", "content_type", "created_at", "updated_at", "raw", "field_sources"},
+        {"id", "number", "content_type", "created_at", "updated_at", "raw", "field_sources", "rating"},
     ),
     (
         FeedUpdateRequest,
