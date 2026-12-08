@@ -1,7 +1,7 @@
 """TEST_MODE_UNDO: 把测试模式账本里的改动倒序全部撤回.
 
 文件系统条目的撤回规则见 ``library/undo.py``; 这里负责库锁、数据库路径的回退、进度与后继.
-数据库只回退被挪动视频的 ``MediaFile.path``; 被删掉的索引行不恢复, 涉及的库随后排一次 REFRESH 让文件重新入库.
+数据库只回退被挪动视频的 ``MediaFile.path`` (整理到别的库时含 ``library_id``); 被删掉的索引行不恢复, 涉及的库随后排一次 REFRESH 让文件重新入库.
 撤回自己的操作不进账本: 撤回只用不记账的底层操作.
 """
 
@@ -172,7 +172,8 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         )
         if not old_there or new_there:
             return UndoOutcome(UndoStatus.SKIPPED, f"文件没有回到原位置, 数据库路径未改回: {entry.path}")
-        write = await self._repo.update_media_file_path(entry.media_file_id, entry.path)
+        # 整理到别的库时所属库一并改回.
+        write = await self._repo.update_media_file_path(entry.media_file_id, entry.path, entry.library_id)
         if write.updated is not None:
             return UndoOutcome(UndoStatus.UNDONE)
         return UndoOutcome(UndoStatus.SKIPPED, f"原路径已被另一条记录占用, 未改回: {entry.path}")

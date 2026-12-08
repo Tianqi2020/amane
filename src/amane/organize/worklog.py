@@ -1,0 +1,152 @@
+"""整理到别的库时写在库根的工作文件: 每部影片一行的记录 (CSV) 与任务结束时重写的进度 (TXT).
+
+它们是给人看的日志, 不经 ``library.fsops``: 测试模式撤回时不删. 写出同样受 safe_dirs 约束, 失败只记警告,
+不让整理失败. 文件名由 ``library/rules.py`` 登记, 扫描与清理清单据此忽略它们.
+"""
+
+import csv
+from collections import Counter
+from collections.abc import Sequence
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+
+import structlog
+from pydantic import BaseModel
+
+from ..library.rules import WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME
+from ..utils.path import is_any_descendant
+from ..utils.threads import in_thread
+
+logger = structlog.get_logger()
+
+PROGRESS_LIST_LIMIT = 2000
+"""进度文件最多逐行列出的剩余记录数; 超出的只写总数."""
+
+CSV_HEADER = ("时间", "来源库", "番号", "原路径", "结果", "新路径", "说明")
+
+
+class WorkResult(StrEnum):
+    """记录里「结果」列的取值."""
+
+    ORGANIZED = "已整理"
+    MISFIT = "纠错移出"
+    DUPLICATE = "重复待审"
+    SERIES_FOLDER = "系列文件夹待审"
+    TARGET_EXISTS = "目标已存在"
+    UNSCRAPED = "未刮削跳过"
+    RULE_SKIPPED = "规则跳过"
+    FAILED = "失败"
+
+
+class RemainingFile(BaseModel):
+    path: str
+    scraped: bool
+
+
+def _now() -> str:
+    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _writable(path: Path, base: Path, safe_dirs: Sequence[Path] | None) -> bool:
+    """与整理写出同一套边界: 在写入目录或 safe_dirs 之下; ``safe_dirs is None`` 不限制."""
+    return safe_dirs is None or is_any_descendant(path, base, *safe_dirs)
+
+
+@in_thread
+def _append_row(directory: Path, safe_dirs: Sequence[Path] | None, row: Sequence[str]) -> None:
+    target = directory / WORK_LOG_FILENAME
+    if not _writable(target, directory, safe_dirs):
+        logger.warning("organize worklog outside safe dirs", path=str(target))
+        return
+    fresh = not target.exists() or target.stat().st_size == 0
+    # 带 BOM 只在新建时写一次, Excel 直接打开不乱码; 追加时用无 BOM 的编码.
+    with target.open("w" if fresh else "a", encoding="utf-8-sig" if fresh else "utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        if fresh:
+            writer.writerow(CSV_HEADER)
+        writer.writerow(row)
+        handle.flush()
+
+
+@in_thread
+def _write_progress(
+    directory: Path,
+    safe_dirs: Sequence[Path] | None,
+    *,
+    source_name: str,
+    source_path: str,
+    counts: Counter[WorkResult],
+    remaining: Sequence[RemainingFile],
+) -> None:
+    target = directory / WORK_PROGRESS_FILENAME
+    if not _writable(target, directory, safe_dirs):
+        logger.warning("organize progress outside safe dirs", path=str(target))
+        return
+    lines = [
+        "amane 整理进度",
+        f"更新时间: {_now()}",
+        f"来源库: {source_name} ({source_path})",
+        "",
+        "本次结果:",
+        *(f"  {result.value}: {counts[result]}" for result in WorkResult),
+        "",
+        f"本库还剩 {len(remaining)} 条记录 (还在本库, 即没有整理完)",
+    ]
+    if len(remaining) > PROGRESS_LIST_LIMIT:
+        lines.append(f"只列出前 {PROGRESS_LIST_LIMIT} 条, 共 {len(remaining)} 条")
+    lines.append("")
+    lines.extend(
+        f"{'已刮削待处理' if item.scraped else '未刮削'}\t{item.path}" for item in remaining[:PROGRESS_LIST_LIMIT]
+    )
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class OrganizeWorklog:
+    """一次 ORGANIZE 任务的工作文件写入; 写入位置是 ``directory`` (去向库根, 未设则本库根)."""
+
+    def __init__(self, directory: Path, safe_dirs: Sequence[Path] | None, source_name: str, source_path: str) -> None:
+        self._directory = directory
+        self._safe_dirs = safe_dirs
+        self._source_name = source_name
+        self._source_path = source_path
+        self.counts: Counter[WorkResult] = Counter()
+
+    async def record(
+        self,
+        result: WorkResult,
+        *,
+        number: str | None,
+        source: str,
+        dest: str | Path | None = None,
+        note: str = "",
+    ) -> None:
+        """追加一行并立即落盘; 写失败只记警告."""
+        self.counts[result] += 1
+        row = (
+            _now(),
+            self._source_name,
+            number or "",
+            source,
+            result.value,
+            "" if dest is None else str(dest),
+            note,
+        )
+        try:
+            await _append_row(self._directory, self._safe_dirs, row)
+        except OSError as exc:
+            logger.warning("organize worklog write failed", path=str(self._directory), error=str(exc))
+
+    async def finish(self, remaining: Sequence[RemainingFile]) -> None:
+        """整份重写进度文件; 写失败只记警告."""
+        try:
+            await _write_progress(
+                self._directory,
+                self._safe_dirs,
+                source_name=self._source_name,
+                source_path=self._source_path,
+                counts=self.counts,
+                remaining=remaining,
+            )
+        except OSError as exc:
+            logger.warning("organize progress write failed", path=str(self._directory), error=str(exc))

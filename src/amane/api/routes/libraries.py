@@ -74,6 +74,9 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
             trailer_pattern=req.trailer_pattern,
             blacklist_patterns=req.blacklist_patterns,
             min_file_size=req.min_file_size,
+            series_kind=req.series_kind,
+            organize_target_id=req.organize_target_id,
+            misfit_target_id=req.misfit_target_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

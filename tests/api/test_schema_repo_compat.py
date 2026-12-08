@@ -471,6 +471,10 @@ _ROUNDTRIP = [
                 "strm_content_template",
                 "ingest",
                 "cloud_path",
+                # 整理去向的组合约束 (目标库存在、目录不嵌套、移动方式) 属校验层职责, 由 tests/api/test_libraries.py 覆盖
+                "series_kind",
+                "organize_target_id",
+                "misfit_target_id",
                 # path 解析为真实路径 (符号链接解析后), 与写入值不再逐字相同
                 "path",
             }

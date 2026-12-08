@@ -2,6 +2,7 @@ import filecmp
 import shutil
 import tempfile
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -58,6 +59,8 @@ from ..organize import (
     video_dest,
 )
 from ..organize.link import create_video_link
+from ..organize.misfit import is_misfit
+from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, frame_rate_label, nfo_definition_label, parse_file_info
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
@@ -250,9 +253,12 @@ async def apply_file_operations(
     safe_dirs: Sequence[Path] | None = (),
     watermark_dir: Path | None = None,
     trash_batch: TrashBatch | None = None,
+    dest_library: Library | None = None,
 ) -> FileOperationsResult | None:
     """缺少 media_file_id 或对应记录时返回 None (跳过, 不视为失败).
-    Library 由 MediaFile.library_id 派生.
+
+    Library 由 MediaFile.library_id 派生. 整理到别的库时传 ``dest_library``: 路径模板、库根、
+    NFO 与字幕设置取去向库, ``move_mode`` 仍取本库 (挪动的是本库的文件).
     """
     if media_file_id is None:
         return None
@@ -262,6 +268,7 @@ async def apply_file_operations(
     library = await repo.get_library(media_file.library_id)
     if library is None:
         return None
+    target_library = dest_library if dest_library is not None else library
 
     # 渲染路径后执行落盘.
     ext = Path(media_file.path).suffix.lstrip(".")
@@ -272,7 +279,7 @@ async def apply_file_operations(
     )
     actor_genders = {a.name: a.gender for a in await repo.get_actors_by_names(metadata.actors)}
     paths = resolve_paths(
-        library,
+        target_library,
         metadata,
         ext=ext,
         file_info=file_info,
@@ -292,7 +299,7 @@ async def apply_file_operations(
         copy_resources=copy_resources,
         web_client=web_client,
         config=config,
-        library=library,
+        library=target_library,
         safe_dirs=safe_dirs,
         watermark_dir=watermark_dir,
         actor_genders=actor_genders,
@@ -305,8 +312,12 @@ async def commit_organized_media_file(
     media: MediaFile,
     placed: Path,
     library_root: Path,
+    dest_library: Library | None = None,
 ) -> None:
-    """整理后的路径仍在本库内才改 path; 已离开本库且源路径不在磁盘上则删行.
+    """整理后的路径仍在 ``library_root`` 内才改 path; 已离开且源路径不在磁盘上则删行.
+
+    整理到别的库时 ``library_root`` 是去向库的根, ``dest_library`` 是去向库, ``library_id``
+    与 path 在同一事务里一并改. 不传 ``dest_library`` 时按本库处理, ``library_id`` 不动.
 
     目标路径已被另一行占用时删本行, 占用行缺少刮削字段则从本行补上. 占用判定经
     ``update_media_file_path`` 与写入同处一个事务: 同一批里的两行落到同一目标时, 后一行
@@ -314,24 +325,26 @@ async def commit_organized_media_file(
     """
     if media.id is None:
         return
-    library = await repo.get_library(media.library_id)
+    library = dest_library if dest_library is not None else await repo.get_library(media.library_id)
     if not is_descendant(placed, library_root):
         if await existing_disk_path(Path(media.path), follow_symlinks=False) is None:
             await repo.delete_media_file(media.id)
         return
 
-    # 先记后做: 数据库路径只回退这一处, 撤回时把路径改回原处; 其余元数据不退回.
+    # 先记后做: 数据库路径只回退这一处, 撤回时把路径 (与所属库) 改回; 其余元数据不退回.
     journal = get_journal()
     seq = None
-    if journal.active and str(placed) != media.path:
+    new_library_id = dest_library.id if dest_library is not None and dest_library.id != media.library_id else None
+    if journal.active and (str(placed) != media.path or new_library_id is not None):
         seq = journal.begin(
             JournalOp.MEDIA_PATH,
             path=media.path,
             dest=str(placed),
             library_root=library_root,
             media_file_id=media.id,
+            library_id=media.library_id,
         )
-    write = await repo.update_media_file_path(media.id, str(placed))
+    write = await repo.update_media_file_path(media.id, str(placed), new_library_id)
     if seq is not None:
         journal.done(seq, ok=write.updated is not None)
     if write.updated is not None:
@@ -679,6 +692,17 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             return [mf for mf in indexed if path_is_under(mf.path, payload.path)]
         return indexed
 
+    async def _load_target(self, target_id: int | None) -> Library | str | None:
+        """整理去向库; 未设置返回 None, 不可用时返回失败原因."""
+        if target_id is None:
+            return None
+        target = await self._repo.get_library(target_id)
+        if target is None:
+            return f"整理去向的媒体库 {target_id} 不存在"
+        if not await path_is_dir(Path(target.path)):
+            return f"整理去向的媒体库「{target.name}」的目录不存在: {target.path}"
+        return target
+
     async def handle(self, payload: OrganizePayload) -> TaskResult[OrganizeResult]:
         library = await self._repo.get_library(payload.library_id)
         if library is None:
@@ -692,11 +716,27 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             if nfc_path(str(scope)) != nfc_path(library.path) and not await path_is_dir(scope):
                 return TaskResult(success=False, error=f"不是目录: {scope}")
 
-        lock = await self._library_locks.get(library.id)
-        async with lock:
-            return await self._handle_unlocked(payload, library)
+        organize_target = await self._load_target(library.organize_target_id)
+        misfit_target = await self._load_target(library.misfit_target_id)
+        for target in (organize_target, misfit_target):
+            if isinstance(target, str):
+                return TaskResult(success=False, error=target)
+        assert not isinstance(organize_target, str) and not isinstance(misfit_target, str)
 
-    async def _handle_unlocked(self, payload: OrganizePayload, library: Library) -> TaskResult[OrganizeResult]:
+        # 本库与两个去向库的锁按 id 升序依次取: 去向库自己的整理 / 删除不会与这次并发, 也不会死锁.
+        lock_ids = sorted({library.id, *(t.id for t in (organize_target, misfit_target) if t and t.id is not None)})
+        async with AsyncExitStack() as stack:
+            for lock_id in lock_ids:
+                await stack.enter_async_context(await self._library_locks.get(lock_id))
+            return await self._handle_unlocked(payload, library, organize_target, misfit_target)
+
+    async def _handle_unlocked(
+        self,
+        payload: OrganizePayload,
+        library: Library,
+        organize_target: Library | None,
+        misfit_target: Library | None,
+    ) -> TaskResult[OrganizeResult]:
         indexed = await self._load_scope(payload, library)
         skipped = 0
         if payload.media_file_ids and not indexed:
@@ -711,6 +751,12 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             min_file_size=library.min_file_size,
             media_extensions=media_extensions,
         )
+        # 工作文件只在设了整理去向的库里写, 位置是整理去向库根, 没设则本库根.
+        worklog: OrganizeWorklog | None = None
+        if library.organize_target_id is not None or library.misfit_target_id is not None:
+            worklog = OrganizeWorklog(
+                Path((organize_target or library).path), self._safe_dirs, library.name, library.path
+            )
         live: list[MediaFile] = []
         prune_total = len(indexed)
         if prune_total:
@@ -725,6 +771,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         kind = await _classify_indexed(mf_path, scan)
                         if kind is LibraryFileKind.UNWANTED or kind is LibraryFileKind.SKIP:
                             skipped += 1
+                            if worklog is not None:
+                                await worklog.record(WorkResult.RULE_SKIPPED, number=mf.number, source=mf.path)
                         else:
                             # MEDIA, 以及 classify 返回 None 的已索引行 (不在当前扩展名白名单,
                             # 例如库曾用 patterns 收过 .txt). 仍按索引落盘, 不按扫描 glob 再裁一次.
@@ -734,6 +782,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             live = indexed
 
         organized = 0
+        misfit = 0
         conflicted = 0
         conflicts: list[OrganizeConflict] = []
         failed = 0
@@ -743,122 +792,190 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         # 只有移动方式会移走源文件, 复制 / 硬链接 / 符号链接不腾空目录.
         prune_candidates: set[Path] = set()
         collect_prune = payload.prune_empty_dirs and library.move_mode is MoveMode.MOVE
-        if total == 0:
-            await self.report_progress(1, 1, "done")
-        else:
-            await self.report_progress(0, total, "organize")
-            for i, media_file in enumerate(live, start=1):
-                path_str = media_file.path
-                file_path = Path(path_str)
-                if media_file.metadata_id is None:
-                    skipped += 1
-                    await self.report_progress(i, total, file_path.name)
-                    continue
-
-                metadata = await self._repo.get_metadata(media_file.metadata_id)
-                if metadata is None:
-                    skipped += 1
-                    await self.report_progress(i, total, file_path.name)
-                    continue
-
-                if self._config.nfo.duplicate_check and (
-                    existing := await duplicate_gate(self._repo, media_file, metadata)
-                ):
-                    # 库里已有同番号同版本的文件: 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
-                    conflicted += _record_conflicts(
-                        conflicts,
-                        [
-                            OrganizeConflict(
-                                path=path_str, target=existing.path, reason=OrganizeConflictReason.duplicate
-                            )
-                        ],
+        try:
+            if total == 0:
+                await self.report_progress(1, 1, "done")
+            else:
+                await self.report_progress(0, total, "organize")
+                for i, media_file in enumerate(live, start=1):
+                    path_str = media_file.path
+                    file_path = Path(path_str)
+                    metadata = (
+                        await self._repo.get_metadata(media_file.metadata_id)
+                        if media_file.metadata_id is not None
+                        else None
                     )
-                    await self.report_progress(i, total, file_path.name)
-                    continue
+                    if metadata is None:
+                        skipped += 1
+                        if worklog is not None:
+                            await worklog.record(WorkResult.UNSCRAPED, number=media_file.number, source=path_str)
+                        await self.report_progress(i, total, file_path.name)
+                        continue
 
-                if self._config.nfo.series_folder_check and not await series_folder_gate(
-                    self._repo, media_file, metadata, library_root
-                ):
-                    # 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
-                    conflicted += _record_conflicts(
-                        conflicts,
-                        [
-                            OrganizeConflict(
-                                path=path_str,
-                                target=metadata.series or "",
-                                reason=OrganizeConflictReason.series_mismatch,
-                            )
-                        ],
-                    )
-                    await self.report_progress(i, total, file_path.name)
-                    continue
-
-                write_nfo = library.write_nfo if payload.write_nfo is None else payload.write_nfo
-                copy_resources = library.copy_resources if payload.copy_resources is None else payload.copy_resources
-                fop_result = await apply_file_operations(
-                    self._repo,
-                    media_file.id,
-                    metadata,
-                    self._config,
-                    self._resource_store,
-                    write_nfo=write_nfo,
-                    copy_resources=copy_resources,
-                    web_client=self._web_client,
-                    safe_dirs=self._safe_dirs,
-                    watermark_dir=self._watermark_dir,
-                    trash_batch=trash_batch,
-                )
-                if fop_result is None:
-                    skipped += 1
-                    await self.report_progress(i, total, file_path.name)
-                    continue
-
-                if fop_result.dest and media_file.id is not None:
-                    await commit_organized_media_file(self._repo, media_file, fop_result.dest, library_root)
-                match fop_result.outcome:
-                    case PlaceOutcome.PLACED:
-                        organized += 1
-                        if collect_prune:
-                            prune_candidates.update(ancestor_dirs(file_path, library_root=library_root))
-                        # 字幕冲突的 path 是留在原处的那条字幕, 不是视频源路径.
+                    if self._config.nfo.duplicate_check and (
+                        existing := await duplicate_gate(self._repo, media_file, metadata)
+                    ):
+                        # 库里已有同番号同版本的文件: 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
                         conflicted += _record_conflicts(
                             conflicts,
                             [
                                 OrganizeConflict(
-                                    path=str(item.source),
-                                    target=str(item.target),
-                                    reason=OrganizeConflictReason.subtitle_target_exists,
+                                    path=path_str, target=existing.path, reason=OrganizeConflictReason.duplicate
                                 )
-                                for item in fop_result.subtitle_conflicts
                             ],
                         )
-                    case PlaceOutcome.CONFLICT:
-                        # 行不提交新路径, 留在源路径: 下次整理会再次报告, 直到用户自行处理.
-                        target = fop_result.conflict_target
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.DUPLICATE,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"已有: {existing.path}",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    # 放错库的影片去纠错库, 不再套本库的系列文件夹校验 (它按本库的布局判断).
+                    is_misplaced = misfit_target is not None and is_misfit(
+                        library.series_kind, metadata.series, file_path, library_root
+                    )
+                    dest_library = misfit_target if is_misplaced else organize_target
+
+                    if (
+                        not is_misplaced
+                        and self._config.nfo.series_folder_check
+                        and not await series_folder_gate(self._repo, media_file, metadata, library_root)
+                    ):
+                        # 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
                         conflicted += _record_conflicts(
                             conflicts,
-                            []
-                            if target is None
-                            else [
+                            [
                                 OrganizeConflict(
-                                    path=path_str, target=str(target), reason=OrganizeConflictReason.target_exists
+                                    path=path_str,
+                                    target=metadata.series or "",
+                                    reason=OrganizeConflictReason.series_mismatch,
                                 )
                             ],
                         )
-                    case PlaceOutcome.FAILED:
-                        logger.warning("organize failed", path=path_str, error=fop_result.error)
-                        failed += 1
-                await self.report_progress(i, total, file_path.name)
-            await self.report_progress(total, total, "done")
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.SERIES_FOLDER,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"系列: {metadata.series or ''}",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
 
-        pruned_dirs = 0
-        if prune_candidates:
-            pruned_dirs = (await prune_empty_dirs(prune_candidates, library_root=library_root)).removed
+                    # 路径模板、库根、NFO 与资源复制取去向库; payload 覆盖照旧优先.
+                    target_library = dest_library if dest_library is not None else library
+                    write_nfo = target_library.write_nfo if payload.write_nfo is None else payload.write_nfo
+                    copy_resources = (
+                        target_library.copy_resources if payload.copy_resources is None else payload.copy_resources
+                    )
+                    fop_result = await apply_file_operations(
+                        self._repo,
+                        media_file.id,
+                        metadata,
+                        self._config,
+                        self._resource_store,
+                        write_nfo=write_nfo,
+                        copy_resources=copy_resources,
+                        web_client=self._web_client,
+                        safe_dirs=self._safe_dirs,
+                        watermark_dir=self._watermark_dir,
+                        trash_batch=trash_batch,
+                        dest_library=dest_library,
+                    )
+                    if fop_result is None:
+                        skipped += 1
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.FAILED,
+                                number=metadata.number,
+                                source=path_str,
+                                note="媒体文件或媒体库记录已不存在",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    if fop_result.dest and media_file.id is not None:
+                        await commit_organized_media_file(
+                            self._repo, media_file, fop_result.dest, Path(target_library.path), dest_library
+                        )
+                    match fop_result.outcome:
+                        case PlaceOutcome.PLACED:
+                            if is_misplaced:
+                                misfit += 1
+                            else:
+                                organized += 1
+                            if worklog is not None:
+                                await worklog.record(
+                                    WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
+                                    number=metadata.number,
+                                    source=path_str,
+                                    dest=fop_result.dest,
+                                    note=f"到 {dest_library.name}" if dest_library is not None else "",
+                                )
+                            if collect_prune:
+                                prune_candidates.update(ancestor_dirs(file_path, library_root=library_root))
+                            # 字幕冲突的 path 是留在原处的那条字幕, 不是视频源路径.
+                            conflicted += _record_conflicts(
+                                conflicts,
+                                [
+                                    OrganizeConflict(
+                                        path=str(item.source),
+                                        target=str(item.target),
+                                        reason=OrganizeConflictReason.subtitle_target_exists,
+                                    )
+                                    for item in fop_result.subtitle_conflicts
+                                ],
+                            )
+                        case PlaceOutcome.CONFLICT:
+                            # 行不提交新路径, 留在源路径: 下次整理会再次报告, 直到用户自行处理.
+                            target = fop_result.conflict_target
+                            conflicted += _record_conflicts(
+                                conflicts,
+                                []
+                                if target is None
+                                else [
+                                    OrganizeConflict(
+                                        path=path_str, target=str(target), reason=OrganizeConflictReason.target_exists
+                                    )
+                                ],
+                            )
+                            if worklog is not None:
+                                await worklog.record(
+                                    WorkResult.TARGET_EXISTS,
+                                    number=metadata.number,
+                                    source=path_str,
+                                    dest=target,
+                                )
+                        case PlaceOutcome.FAILED:
+                            logger.warning("organize failed", path=path_str, error=fop_result.error)
+                            failed += 1
+                            if worklog is not None:
+                                await worklog.record(
+                                    WorkResult.FAILED,
+                                    number=metadata.number,
+                                    source=path_str,
+                                    dest=fop_result.dest,
+                                    note=fop_result.error or "",
+                                )
+                    await self.report_progress(i, total, file_path.name)
+                await self.report_progress(total, total, "done")
+
+            pruned_dirs = 0
+            if prune_candidates:
+                pruned_dirs = (await prune_empty_dirs(prune_candidates, library_root=library_root)).removed
+        finally:
+            if worklog is not None:
+                await worklog.finish(await self._remaining(library))
 
         logger.info(
             "organize completed",
             path=payload.path,
             organized=organized,
+            misfit=misfit,
             skipped=skipped,
             conflicted=conflicted,
             failed=failed,
@@ -869,12 +986,22 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             True,
             result=OrganizeResult(
                 organized=organized,
+                misfit=misfit,
                 skipped=skipped,
                 conflicted=conflicted,
                 failed=failed,
                 pruned_dirs=pruned_dirs,
                 conflicts=conflicts,
             ),
+        )
+
+    async def _remaining(self, library: Library) -> list[RemainingFile]:
+        """本库仍有记录的文件 (没整理完的), 按路径排序."""
+        assert library.id is not None
+        rows = await self._repo.list_media_files(library_id=library.id, limit=None)
+        return sorted(
+            (RemainingFile(path=row.path, scraped=row.metadata_id is not None) for row in rows),
+            key=lambda item: item.path,
         )
 
 

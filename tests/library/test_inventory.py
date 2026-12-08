@@ -88,6 +88,19 @@ class TestScanInventory:
 
         assert inventory.entries == []
 
+    def test_work_files_are_ignored(self, tmp_path: Path) -> None:
+        """整理工作文件不进清单, 即使命中文件黑名单; 也不让只含它们的库根显得有内容."""
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        (lib / "_amane整理记录.csv").write_text("x", encoding="utf-8")
+        (lib / "_amane整理进度.txt").write_text("x", encoding="utf-8")
+        (lib / "empty").mkdir()
+        (lib / "other.txt").write_text("x", encoding="utf-8")
+
+        inventory = _inventory(lib, scan=_scan(blacklist=[r"\.csv$", r"\.txt$"]))
+
+        assert _reasons(inventory, lib) == {"other.txt": InventoryReason.BLACKLIST, "empty": InventoryReason.EMPTY_DIR}
+
     def test_empty_directory_is_entry(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         (lib / "empty").mkdir(parents=True)

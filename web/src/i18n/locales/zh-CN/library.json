@@ -129,6 +129,20 @@
     "label": "自动整理",
     "hint": "刮削完成后自动整理相应文件"
   },
+  "organizeTarget": {
+    "title": "整理去向",
+    "hint": "整理到别的库后, 原库里剩下的就是还没整理的, 中断后重跑只处理它们. 整理到的库根目录 (没设「整理到」则是本库根目录) 会写入 _amane整理记录.csv (每部的处理结果) 与 _amane整理进度.txt (还剩哪些). 设置去向后整理方式必须是「移动」.",
+    "seriesKind": "库类型",
+    "kind": {
+      "none": "不检查",
+      "single": "单集库",
+      "series": "系列库"
+    },
+    "organizeTo": "整理到",
+    "organizeToHint": "留空则整理在本库",
+    "misfitTo": "纠错到",
+    "misfitToHint": "放错库的影片 (单集库里的系列片, 系列库里的单集片) 整理到这个库"
+  },
   "ingest": {
     "label": "文件发现方式",
     "hint": "Webhook 需 CloudDrive2 会员, 性能好于监听挂载路径",

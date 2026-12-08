@@ -11,6 +11,7 @@ from ..enums import (
     DownloadableResource,
     LibraryAutomation,
     LibraryIngest,
+    LibrarySeriesKind,
     LinkMode,
     MetadataField,
     MoveMode,
@@ -451,6 +452,12 @@ class Library(SQLModel, table=True):
     只对扫描视频扩展名生效 (与 watcher.media_extensions / MEDIA_EXTENSIONS 同一套);
     图片、NFO、字幕、`.strm` 指针都不参与.
     """
+    series_kind: LibrarySeriesKind = Field(default=LibrarySeriesKind.NONE)
+    """库对系列的口径: 单集库 / 系列库下, 放错库的影片整理到 ``misfit_target_id``. none 不检查."""
+    organize_target_id: int | None = None
+    """非空时本库不需纠错的影片整理到该库 (libraries.id; 无外键, 删库时由应用层置空)."""
+    misfit_target_id: int | None = None
+    """放错库的影片整理到该库 (libraries.id; 无外键, 删库时由应用层置空)."""
 
 
 class Schedule(SQLModel, table=True):

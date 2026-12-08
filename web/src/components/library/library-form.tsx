@@ -7,6 +7,7 @@ import {
   Group,
   Input,
   NumberInput,
+  Select,
   SimpleGrid,
   Stack,
   Switch,
@@ -23,6 +24,7 @@ import { useTranslation } from "react-i18next";
 import {
   getConfigQueryKey,
   getPathTemplateSchemaOptions,
+  listLibrariesOptions,
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { LibraryCreateRequestSchema, LibraryResponseSchema } from "@/client/schemas.gen";
@@ -33,6 +35,7 @@ import type {
   LibraryDefaultsConfig,
   LibraryIngest,
   LibraryResponse,
+  LibrarySeriesKind,
   LibraryUpdateRequest,
   OptionalPathTemplateDefaults,
   PathTemplateSchemaResponse,
@@ -47,6 +50,7 @@ import {
   DOWNLOADABLE_RESOURCES,
   LIBRARY_AUTOMATIONS,
   LIBRARY_INGESTS,
+  LIBRARY_SERIES_KINDS,
   LINK_MODES,
 } from "@/lib/exhaustive-maps";
 import classes from "./library-form.module.css";
@@ -123,6 +127,9 @@ export interface LibraryFormState {
   auto_organize: boolean;
   ingest: LibraryIngest;
   cloud_path: string;
+  series_kind: LibrarySeriesKind;
+  organize_target_id: number | null;
+  misfit_target_id: number | null;
   scan: boolean;
 }
 
@@ -169,6 +176,9 @@ export function emptyLibraryForm(
     auto_organize: false,
     ingest: "native",
     cloud_path: "",
+    series_kind: "none",
+    organize_target_id: null,
+    misfit_target_id: null,
     scan: true,
   };
 }
@@ -202,6 +212,9 @@ export function libraryFormFromResponse(lib: LibraryResponse): LibraryFormState 
     auto_organize: lib.auto_organize,
     ingest: lib.ingest,
     cloud_path: lib.cloud_path ?? "",
+    series_kind: lib.series_kind,
+    organize_target_id: lib.organize_target_id ?? null,
+    misfit_target_id: lib.misfit_target_id ?? null,
     scan: false,
   };
 }
@@ -250,6 +263,9 @@ function libraryFormValues(form: LibraryFormState): Record<string, unknown> {
     auto_organize: form.auto_organize,
     ingest: form.ingest,
     cloud_path: form.ingest === "clouddrive" ? form.cloud_path.trim() : "",
+    series_kind: form.series_kind,
+    organize_target_id: form.organize_target_id,
+    misfit_target_id: form.series_kind === "none" ? null : form.misfit_target_id,
   };
 }
 
@@ -335,11 +351,26 @@ interface LibraryFormFieldsProps {
   onChange: (v: LibraryFormState) => void;
   /** true: 创建表单 (显示 automation + 创建后扫描开关); false: 编辑表单 (仅 automation). */
   showCreateOnly: boolean;
+  /** 编辑表单里正在编辑的库: 不能选自己作为整理去向. */
+  libraryId?: number;
 }
 
-export function LibraryFormFields({ value, onChange, showCreateOnly }: LibraryFormFieldsProps) {
+export function LibraryFormFields({
+  value,
+  onChange,
+  showCreateOnly,
+  libraryId,
+}: LibraryFormFieldsProps) {
   const { t } = useTranslation("library");
   const { data: schema } = useQuery(getPathTemplateSchemaOptions());
+  const { data: libraries } = useQuery(listLibrariesOptions());
+  const targetOptions = useMemo(
+    () =>
+      (libraries?.items ?? [])
+        .filter((lib) => lib.id !== libraryId)
+        .map((lib) => ({ value: String(lib.id), label: lib.name })),
+    [libraries?.items, libraryId],
+  );
   const [sidecarOpen, setSidecarOpen] = useState<string | null>(null);
 
   const placeholders = schema?.placeholders ?? [];
@@ -619,6 +650,56 @@ export function LibraryFormFields({ value, onChange, showCreateOnly }: LibraryFo
           </Accordion.Panel>
         </Accordion.Item>
       </Accordion>
+
+      <Stack gap="sm">
+        <Text size="sm" fw={500}>
+          {t("organizeTarget.title")}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {t("organizeTarget.hint")}
+        </Text>
+        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+          <FieldChrome label={t("organizeTarget.seriesKind")}>
+            <EnumToggle
+              options={LIBRARY_SERIES_KINDS}
+              value={value.series_kind}
+              onChange={(series_kind) =>
+                onChange({
+                  ...value,
+                  series_kind,
+                  misfit_target_id: series_kind === "none" ? null : value.misfit_target_id,
+                })
+              }
+              getLabel={(kind) => t(`organizeTarget.kind.${kind}`)}
+            />
+          </FieldChrome>
+          <Select
+            label={t("organizeTarget.organizeTo")}
+            description={t("organizeTarget.organizeToHint")}
+            data={targetOptions}
+            value={value.organize_target_id === null ? null : String(value.organize_target_id)}
+            onChange={(v) =>
+              onChange({ ...value, organize_target_id: v === null ? null : Number(v) })
+            }
+            clearable
+            searchable
+            comboboxProps={{ withinPortal: true }}
+          />
+          <Select
+            label={t("organizeTarget.misfitTo")}
+            description={t("organizeTarget.misfitToHint")}
+            data={targetOptions}
+            value={value.misfit_target_id === null ? null : String(value.misfit_target_id)}
+            onChange={(v) =>
+              onChange({ ...value, misfit_target_id: v === null ? null : Number(v) })
+            }
+            disabled={value.series_kind === "none"}
+            clearable
+            searchable
+            comboboxProps={{ withinPortal: true }}
+          />
+        </SimpleGrid>
+      </Stack>
 
       <SimpleGrid cols={{ base: 1, sm: showCreateOnly ? 2 : 1 }} spacing="sm">
         <FieldChrome label={t("automation.label")} description={t("automation.hint")}>

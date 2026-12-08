@@ -1,10 +1,11 @@
 from collections.abc import Sequence
 from typing import Unpack
 
+from sqlalchemy import or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...enums import DownloadableResource, LibraryAutomation, LibraryIngest, LinkMode, MoveMode
+from ...enums import DownloadableResource, LibraryAutomation, LibraryIngest, LibrarySeriesKind, LinkMode, MoveMode
 from ...library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
     DEFAULT_TRAILER_PATTERN,
@@ -22,7 +23,7 @@ from ...organize.path_templates import (
     validate_path_template,
 )
 from ...organize.strm_content import normalize_strm_content_template, validate_strm_content_template
-from ...utils.path import resolved_path
+from ...utils.path import path_is_under, resolved_path
 from ..models import Library, MediaFile
 from ..repo_types import LibraryUpdates
 from .base import RepositoryMixinBase
@@ -60,6 +61,36 @@ async def _reject_overlapping_cloud_path(
             raise ValueError("cloud_path 与已有 CloudDrive 媒体库重叠")
 
 
+async def _validate_organize_targets(
+    session: AsyncSession,
+    *,
+    library_id: int | None,
+    path: str,
+    move_mode: MoveMode,
+    series_kind: LibrarySeriesKind,
+    organize_target_id: int | None,
+    misfit_target_id: int | None,
+) -> None:
+    """整理去向的组合约束; 不满足时抛带中文说明的 ``ValueError`` (API 转成 422)."""
+    if series_kind is not LibrarySeriesKind.NONE and misfit_target_id is None:
+        raise ValueError("库类型为单集库或系列库时, 必须设置「纠错到」的媒体库")
+    if series_kind is LibrarySeriesKind.NONE and misfit_target_id is not None:
+        raise ValueError("库类型为「不检查」时不能设置「纠错到」")
+    targets = (("整理到", organize_target_id), ("纠错到", misfit_target_id))
+    for label, target_id in targets:
+        if target_id is None:
+            continue
+        if target_id == library_id:
+            raise ValueError(f"「{label}」不能是本库自己")
+        target = await session.get(Library, target_id)
+        if target is None:
+            raise ValueError(f"「{label}」指定的媒体库不存在: {target_id}")
+        if path_is_under(target.path, path) or path_is_under(path, target.path):
+            raise ValueError(f"「{label}」的媒体库「{target.name}」与本库的目录互相嵌套")
+    if any(target_id is not None for _, target_id in targets) and move_mode is not MoveMode.MOVE:
+        raise ValueError("设置了整理去向的媒体库, 整理方式必须是「移动」")
+
+
 class LibrariesRepoMixin(RepositoryMixinBase):
     async def create_library(
         self,
@@ -90,6 +121,9 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         trailer_pattern: str | None = None,
         blacklist_patterns: list[str] | None = None,
         min_file_size: int = 0,
+        series_kind: LibrarySeriesKind = LibrarySeriesKind.NONE,
+        organize_target_id: int | None = None,
+        misfit_target_id: int | None = None,
     ) -> Library:
         min_file_size = validate_min_file_size(min_file_size)
         cloud_path = resolve_ingest_cloud_path(ingest, cloud_path)
@@ -108,6 +142,15 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             if cloud_path is not None:
                 await _reject_overlapping_cloud_path(session, cloud_path)
+            await _validate_organize_targets(
+                session,
+                library_id=None,
+                path=path,
+                move_mode=move_mode,
+                series_kind=series_kind,
+                organize_target_id=organize_target_id,
+                misfit_target_id=misfit_target_id,
+            )
             lib = Library(
                 name=name,
                 path=path,
@@ -140,6 +183,9 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 ),
                 blacklist_patterns=[validate_blacklist_pattern(p) for p in (blacklist_patterns or [])],
                 min_file_size=min_file_size,
+                series_kind=series_kind,
+                organize_target_id=organize_target_id,
+                misfit_target_id=misfit_target_id,
             )
             session.add(lib)
             await session.commit()
@@ -188,6 +234,21 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 await session.delete(mf)
             # 未声明 ORM relationship, UoW 不会排序删除顺序; 须先 flush 子表.
             await session.flush()
+            # 无外键: 其它库指向本库的整理去向在此置空, 它们回到「整理在本库」.
+            pointing = await session.exec(
+                select(Library).where(
+                    or_(
+                        col(Library.organize_target_id) == library_id,
+                        col(Library.misfit_target_id) == library_id,
+                    )
+                )
+            )
+            for other in pointing.all():
+                if other.organize_target_id == library_id:
+                    other.organize_target_id = None
+                if other.misfit_target_id == library_id:
+                    other.misfit_target_id = None
+                session.add(other)
             await session.delete(lib)
             await session.commit()
             return len(media_files)
@@ -265,6 +326,23 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 lib.blacklist_patterns = [validate_blacklist_pattern(p) for p in (patterns or [])]
             if "min_file_size" in updates:
                 lib.min_file_size = validate_min_file_size(updates["min_file_size"])
+            if "series_kind" in updates:
+                lib.series_kind = updates["series_kind"]
+            if "organize_target_id" in updates:
+                lib.organize_target_id = updates["organize_target_id"]
+            if "misfit_target_id" in updates:
+                lib.misfit_target_id = updates["misfit_target_id"]
+            # 只有动到这几项时才复核: 其它字段的修改不应被旧状态的组合问题卡住.
+            if updates.keys() & {"path", "move_mode", "series_kind", "organize_target_id", "misfit_target_id"}:
+                await _validate_organize_targets(
+                    session,
+                    library_id=library_id,
+                    path=lib.path,
+                    move_mode=lib.move_mode,
+                    series_kind=lib.series_kind,
+                    organize_target_id=lib.organize_target_id,
+                    misfit_target_id=lib.misfit_target_id,
+                )
             session.add(lib)
             await session.commit()
             await session.refresh(lib)
