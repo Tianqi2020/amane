@@ -122,6 +122,7 @@ class FileMarksImageCounts(BaseModel):
     updated: int = 0
     unchanged: int = 0
     skipped_no_source: int = 0
+    skipped_no_target: int = 0
     skipped_watermark_off: int = 0
     skipped_link: int = 0
     skipped_unbound: int = 0
