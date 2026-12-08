@@ -173,8 +173,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             updates["has_external_subtitle"] = hit.has_companion_subtitle
         if media.size != hit.size and (hit.size is not None or hit.path.suffix.lower() in POINTER_EXTENSIONS):
             updates["size"] = hit.size
-        if media.video_height is None:
-            # 只补读尚无实测值的行; 读不出时保持空, 下次扫描再试一次.
+        if media.video_height is None or "size" in updates:
+            # 补读尚无实测值的行, 并在文件大小变了 (内容换了) 时重读; 读不出时保持原值, 下次扫描再试一次, 不另做失败缓存.
             video_size = await probe_video_size(hit.path)
             if video_size is not None:
                 updates["video_width"] = video_size.width
