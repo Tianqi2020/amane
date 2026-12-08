@@ -1,0 +1,141 @@
+"""/libraries/{id}/image-trash: 旧图片回收站的列出与还原."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+
+async def _library(client: AsyncClient, root: Path) -> int:
+    root.mkdir(parents=True, exist_ok=True)
+    created = await client.post("libraries", json={"path": str(root), "scan": False})
+    assert created.status_code == 201
+    return int(created.json()["id"])
+
+
+def _batch(root: Path, name: str, **files: bytes) -> Path:
+    batch_dir = root / TRASH_DIRNAME / name
+    batch_dir.mkdir(parents=True)
+    started = datetime(2026, 12, 7, 22, 30).astimezone().isoformat()
+    (batch_dir / BATCH_MANIFEST_NAME).write_text(
+        json.dumps({"kind": "organize", "task_id": None, "started_at": started}), encoding="utf-8"
+    )
+    for rel, content in files.items():
+        (batch_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (batch_dir / rel).write_bytes(content)
+    return batch_dir
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_image_trash(client: AsyncClient, safe_path: Path) -> None:
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    _batch(root, "20261207-223000", **{"A/thumb.jpg": b"12"})
+    (root / TRASH_DIRNAME / "legacy").mkdir()
+    (root / TRASH_DIRNAME / "legacy" / "x.jpg").write_bytes(b"x")
+    (root / "A").mkdir()
+    (root / "A" / "thumb.jpg").write_bytes(b"cur")
+
+    resp = await client.get(f"libraries/{library_id}/image-trash")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["truncated"] is False
+    (batch,) = body["batches"]
+    assert batch["name"] == "20261207-223000"
+    assert batch["manifest"]["kind"] == "organize"
+    assert batch["entries"] == [{"path": "A/thumb.jpg", "size": 2, "original_exists": True}]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("method", ["get", "post"])
+async def test_image_trash_missing_library_or_root(client: AsyncClient, safe_path: Path, method: str) -> None:
+    """库不存在或库根不在磁盘上都是 404, 与回收目录展开接口一致."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    body = {"items": [{"batch": "b", "path": "a.jpg"}]}
+
+    async def call(lib: int):
+        url = f"libraries/{lib}/image-trash" + ("/restore" if method == "post" else "")
+        return await (client.post(url, json=body) if method == "post" else client.get(url))
+
+    assert (await call(library_id + 999)).status_code == 404
+    root.rmdir()
+    assert (await call(library_id)).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_image_trash(client: AsyncClient, safe_path: Path) -> None:
+    """成功 / 缺失 / 非法路径逐条返回; 原位置已有文件挪进还原批次; 批次清空后目录删除."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    batch_dir = _batch(root, "b1", **{"A/thumb.jpg": b"old", "A/poster.jpg": b"oldp"})
+    (root / "A").mkdir()
+    (root / "A" / "thumb.jpg").write_bytes(b"current")
+
+    resp = await client.post(
+        f"libraries/{library_id}/image-trash/restore",
+        json={
+            "items": [
+                {"batch": "b1", "path": "A/thumb.jpg"},
+                {"batch": "b1", "path": "A/poster.jpg"},
+                {"batch": "b1", "path": "A/gone.jpg"},
+                {"batch": "b1", "path": "../escape.jpg"},
+                {"batch": "b1", "path": "/abs.jpg"},
+            ]
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert [r["outcome"] for r in body["results"]] == ["restored", "restored", "missing", "failed", "failed"]
+    assert (body["restored"], body["missing"], body["failed"]) == (2, 1, 2)
+    assert (root / "A" / "thumb.jpg").read_bytes() == b"old"
+    assert (root / "A" / "poster.jpg").read_bytes() == b"oldp"
+    assert not batch_dir.exists()
+    (displaced,) = (root / TRASH_DIRNAME).glob("*/A/thumb.jpg")
+    assert displaced.read_bytes() == b"current"
+    assert not (safe_path / "escape.jpg").exists()
+
+    listing = (await client.get(f"libraries/{library_id}/image-trash")).json()
+    assert [b["manifest"]["kind"] for b in listing["batches"]] == ["restore"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("items", [[], [{"batch": "b"}]])
+async def test_restore_image_trash_rejects_bad_body(client: AsyncClient, safe_path: Path, items: list) -> None:
+    library_id = await _library(client, safe_path / "lib")
+
+    resp = await client.post(f"libraries/{library_id}/image-trash/restore", json={"items": items})
+
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_image_trash_conflicts_with_running_task(
+    client: AsyncClient, app: FastAPI, safe_path: Path
+) -> None:
+    """同库整理 / 删除任务持锁时返回 409, 磁盘不动."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    _batch(root, "b1", **{"a.jpg": b"old"})
+    lock = await app.state.runtime.library_locks.get(library_id)
+
+    async with lock:
+        resp = await client.post(
+            f"libraries/{library_id}/image-trash/restore", json={"items": [{"batch": "b1", "path": "a.jpg"}]}
+        )
+
+    assert resp.status_code == 409
+    assert not (root / "a.jpg").exists()
+    assert (root / TRASH_DIRNAME / "b1" / "a.jpg").exists()
