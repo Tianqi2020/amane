@@ -243,6 +243,15 @@ def test_nfo_summary_falls_back_to_backup_and_skips_broken(tmp_path: Path) -> No
     assert summary is not None and summary.year == 1999
 
 
+def test_nfo_summary_prefers_backup(tmp_path: Path) -> None:
+    """整理前的旧 NFO (.nfo.bak) 反映文件本身是哪部片, 优先于 amane 按网上数据重写的 NFO."""
+    video = _video(tmp_path)
+    _full_nfo(video.with_suffix(".nfo"), premiered="2009-01-01")
+    _full_nfo(tmp_path / "ABC-123.nfo.bak", premiered="2004-01-01")
+    summary = nfo_summary(_mf_at(video))
+    assert summary is not None and summary.year == 2004
+
+
 @pytest.mark.parametrize("raw", [None, b"", b"\xff\xfe not xml", b"<other/>"])
 def test_nfo_summary_unreadable_is_none(tmp_path: Path, raw: bytes | None) -> None:
     video = _video(tmp_path)
