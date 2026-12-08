@@ -890,6 +890,13 @@ class NfoConfig(BaseModel):
     )
     """缺类别补默认; 未知类别丢弃."""
     write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
+    series_folder_check: bool = Field(
+        default=False,
+        description=(
+            "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, "
+            "转入冲突审核; 「(自定义)」开头的文件夹不检查"
+        ),
+    )
     lockdata: bool = Field(default=False, description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖")
     mpaa: str = Field(default="JP-18+", description="分级 <mpaa> 的取值; 留空不写")
     backup_existing: bool = Field(

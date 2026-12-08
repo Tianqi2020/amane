@@ -1,0 +1,82 @@
+"""tests for amane.organize.series_folder -- 系列文件夹与系列的比对规则."""
+
+from pathlib import Path
+
+import pytest
+
+from amane.organize.series_folder import folder_key, folder_matches, is_exempt_folder, series_folder_of
+
+
+@pytest.mark.parametrize(
+    ("rel", "number", "expected"),
+    [
+        ("3.1次元AV/AIAV-001/AIAV-001.mp4", "AIAV-001", "3.1次元AV"),
+        ("AIAV-001/x.mp4", "AIAV-001", None),
+        ("x.mp4", "AIAV-001", None),
+        ("S/aiav-001-C/x.mp4", "AIAV-001", "S"),
+        ("S/OTHER-002/x.mp4", "AIAV-001", None),
+        ("A/B/AIAV-001/x.mp4", "AIAV-001", "B"),
+        ("S/AIAV-0010/x.mp4", "AIAV-001", "S"),
+    ],
+)
+def test_series_folder_of(tmp_path: Path, rel: str, number: str, expected: str | None) -> None:
+    assert series_folder_of(tmp_path / rel, number, tmp_path) == expected
+
+
+def test_series_folder_of_outside_root(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    other = tmp_path / "other"
+    assert series_folder_of(other / "S" / "AIAV-001" / "x.mp4", "AIAV-001", root) is None
+
+
+def test_series_folder_of_grandparent_is_root(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    assert series_folder_of(root / "AIAV-001" / "x.mp4", "AIAV-001", root) is None
+
+
+@pytest.mark.parametrize(
+    ("folder", "expected"),
+    [
+        ("(自定义)合集", True),
+        ("（自定义）合集", True),
+        ("自定义", False),
+        ("合集(自定义)", False),
+        ("", False),
+    ],
+)
+def test_is_exempt_folder(folder: str, expected: bool) -> None:
+    assert is_exempt_folder(folder) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Ｓｅｒｉｅｓ Ａ", "seriesa"),
+        (r'Ti:tle? "x"<>|*\/', "titlex"),
+        ("name.", "name"),
+        ("a\tb　c", "abc"),
+        ("", ""),
+    ],
+)
+def test_folder_key(value: str, expected: str) -> None:
+    assert folder_key(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("folder", "candidates", "expected"),
+    [
+        ("3.1次元AV", ["3.1次元AV"], True),
+        ("Ｓｅｒｉｅｓ Ａ", ["series a"], True),
+        ("Title Part 2", ["Title: Part 2?"], True),
+        ("长系列名…", ["长系列名后面还有很多"], True),
+        ("长系列名…", ["别的系列名后面还有很多"], False),
+        ("…", ["任意"], False),
+        ("A", [None, "", "B"], False),
+        ("A", [None, "B", "a"], True),
+        ("A", [], False),
+        ("A", [None, None, None], False),
+        ("A", ["  "], False),
+    ],
+)
+def test_folder_matches(folder: str, candidates: list[str | None], expected: bool) -> None:
+    assert folder_matches(folder, candidates) is expected
