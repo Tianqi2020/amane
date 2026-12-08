@@ -730,6 +730,14 @@
         "solver_concurrency": {
           "label": "Solver Concurrency",
           "description": "Maximum simultaneous page requests sent to the solver (all sites combined); sites are parallel only when the solver does not support sessions"
+        },
+        "solver_reuse_clearance": {
+          "label": "Reuse Solver Clearance",
+          "description": "After the solver passes a challenge, fetch later pages of the same site directly with its cookies and User-Agent; falls back to the solver on failure"
+        },
+        "solver_reuse_proxy": {
+          "label": "Reuse Proxy",
+          "description": "Proxy for direct clearance reuse; empty means no proxy (same egress IP as the solver)"
         }
       },
       "chunked_threshold": {
