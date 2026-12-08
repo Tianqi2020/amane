@@ -58,6 +58,18 @@ class R18Video(BaseModel):
     gallery_thumb_last: str | None = None
 
 
+class R18SeriesWork(BaseModel):
+    """系列清单只要的几列; 与 ``R18Video`` 同一张表, 不取详情关联表."""
+
+    content_id: str
+    service_code: str | None = None
+    dvd_id: str | None = None
+    title_ja: str | None = None
+    release_date: datetime.date | None = None
+    jacket_thumb_url: str | None = None
+    jacket_full_url: str | None = None
+
+
 class R18VideoDetail(BaseModel):
     # 主行: 有配信行取配信行, 否则取通販行 / 其它; 关联表 (演员 / 分类 / 预告片) 按主行 content_id 查.
     video: R18Video

@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
+from typing import ClassVar
 
 from parsel import Selector
 from pydantic import ValidationError
@@ -19,16 +20,21 @@ from ...observability import current
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..http import RequestError
-from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
+from ..models import FetchOptions, MediaMetadata, SearchQuery, SeriesRef, SeriesWork, film_actors
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from .dmm_api import (
+    SERIES_PAGE_SIZE,
     DigitalResponse,
     DmmTvResponse,
     FanzaTvResponse,
+    SeriesOfContentResponse,
+    SeriesWorksResponse,
     _DigitalSampleImage,
     digital_payload,
     dmm_tv_payload,
     fanza_tv_payload,
+    series_of_content_payload,
+    series_works_payload,
 )
 from .dmm_cdn import image_candidates, poster_candidates
 
@@ -497,6 +503,7 @@ class DmmCrawler(Crawler):
             runtime=runtime,
             tags=[g.name for g in data.genres if g.name],
             series=data.series.name if data.series else None,
+            series_id=data.series.id if data.series else None,
             plot=data.description or None,
             thumb_urls=thumb_urls,
             poster_urls=poster_urls,
@@ -836,6 +843,63 @@ class DmmCrawler(Crawler):
             source_url=url,
             external_id=url,
         )
+
+    #: 系列接口只接受来自视频站的请求.
+    _GRAPHQL_URL = "https://api.video.dmm.co.jp/graphql"
+    _GRAPHQL_HEADERS: ClassVar[dict[str, str]] = {"origin": "https://video.dmm.co.jp"}
+
+    @staticmethod
+    def content_number(cid: str, *, retail: bool) -> str:
+        """cid → 番号; 供系列清单把配信 / 通販行换成与刮削一致的番号."""
+        return DmmCrawler._cid_to_number(cid, retail=retail)
+
+    async def _graphql(self, payload: dict) -> object:
+        """应答体带 ``errors`` 时抛 ``API_ERROR``: 筛选被拒也会返回 ``data: null``, 不能当成「没有结果」."""
+        response = await self.client.post_json(self._GRAPHQL_URL, json=payload, headers=self._GRAPHQL_HEADERS)
+        if isinstance(response, dict) and response.get("errors"):
+            raise SourceError(FailureReason.API_ERROR, detail=str(response["errors"])[:200], url=self._GRAPHQL_URL)
+        return response
+
+    async def series_of_content(self, cid: str) -> SeriesRef | None:
+        """配信 cid 所属的系列; 内容不存在或没有系列返回 None."""
+        response = await self._graphql(series_of_content_payload(cid))
+        try:
+            resp = SeriesOfContentResponse.model_validate(response)
+        except ValidationError as e:
+            raise SourceError(FailureReason.PARSE_ERROR, detail=parse_detail(e)) from e
+        content = resp.data.ppvContent
+        if content is None or content.series is None or not content.series.id:
+            return None
+        return SeriesRef(id=content.series.id, name=content.series.name)
+
+    async def series_works(self, series_id: str) -> list[SeriesWork]:
+        """系列下的全部配信作品, 按配信日升序; 单页 100 部, 按 offset 翻到 ``totalCount``."""
+        works: list[SeriesWork] = []
+        offset = 0
+        while True:
+            response = await self._graphql(series_works_payload(series_id, offset))
+            try:
+                resp = SeriesWorksResponse.model_validate(response)
+            except ValidationError as e:
+                raise SourceError(FailureReason.PARSE_ERROR, detail=parse_detail(e)) from e
+            page = resp.data.legacySearchPPV
+            if page is None:
+                raise SourceError(FailureReason.PARSE_ERROR, detail="data.legacySearchPPV", url=self._GRAPHQL_URL)
+            for content in page.result.contents:
+                package = content.packageImage
+                works.append(
+                    SeriesWork(
+                        number=self._cid_to_number(content.id, retail=False),
+                        content_id=content.id,
+                        title=content.title or None,
+                        release=_dmm_release_date(content.deliveryStartAt) if content.deliveryStartAt else None,
+                        cover_url=(package.largeUrl or package.mediumUrl) if package else None,
+                        actors=[a.name for a in content.actresses if a.name],
+                    )
+                )
+            offset += SERIES_PAGE_SIZE
+            if not page.result.contents or offset >= page.result.pageInfo.totalCount:
+                return works
 
     @staticmethod
     def _strip_store_prefix(cid: str) -> str:

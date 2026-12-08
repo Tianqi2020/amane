@@ -45,6 +45,24 @@ class ResponseModel(BaseModel):
         return {key: item for key, item in value.items() if item is not None}
 
 
+class SeriesRef(BaseModel):
+    """来源里的一个系列; ``id`` 是 DMM 系列 ID (r18.dev 的 ``series_id`` 同一套)."""
+
+    id: str
+    name: str = ""
+
+
+class SeriesWork(BaseModel):
+    """系列清单里的一部作品, 按番号去重前的来源原貌."""
+
+    number: str
+    content_id: str | None = None
+    title: str | None = None
+    release: str | None = None
+    cover_url: str | None = None
+    actors: list[str] = Field(default_factory=list)
+
+
 class FilmActor(BaseModel):
     """影片出演者. ``gender`` 缺省 ``unknown``; 名单语义能判定时爬虫必须写出 ``female`` / ``male``.
 
@@ -94,6 +112,8 @@ class MediaMetadata(BaseModel):
     runtime: int | None = None
     tags: list[str] = Field(default_factory=list)
     series: str | None = None
+    # 来源给出的系列 ID (目前只有 DMM 配信); 只留在 raw 快照里供系列补全取用, 不进聚合.
+    series_id: str | None = None
     plot: str | None = None
     poster_urls: list[str] = Field(default_factory=list)
     thumb_urls: list[str] = Field(default_factory=list)

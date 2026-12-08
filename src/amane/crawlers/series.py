@@ -1,0 +1,88 @@
+"""系列补全的来源: DMM GraphQL 为主, 本机 r18.dev 镜像补 DVD 行并免联网查系列 ID.
+
+无状态; 与本地库的关联 (哪些系列要查、结果落到哪张清单) 在 ``handlers/series_refresh.py``.
+"""
+
+import structlog
+
+from .models import SeriesRef, SeriesWork
+from .r18dev import R18Database, R18Repository
+from .r18dev.models import R18SeriesWork
+from .sites.dmm import DmmCrawler
+
+logger = structlog.get_logger()
+
+
+class SeriesCatalogSource:
+    def __init__(self, dmm: DmmCrawler, r18_db: R18Database | None = None) -> None:
+        self._dmm = dmm
+        self._r18_db = r18_db
+
+    async def r18_series(self, number: str) -> SeriesRef | None:
+        """按番号在 r18 镜像里查系列; 镜像未配置、查询失败或没有系列时返回 None, 不抛错."""
+        if self._r18_db is None:
+            return None
+        try:
+            async with self._r18_db.session() as session:
+                named = await R18Repository(session).find_series(number)
+        except Exception:
+            logger.warning("r18 series lookup failed", number=number, exc_info=True)
+            return None
+        if named is None or named.id is None:
+            return None
+        return SeriesRef(id=str(named.id), name=named.name_ja or named.name_en or "")
+
+    async def dmm_series(self, content_id: str) -> SeriesRef | None:
+        """配信 cid 所属系列, 联网 1 个请求. 请求失败抛 ``SourceError``."""
+        return await self._dmm.series_of_content(content_id)
+
+    async def list_works(self, series_id: str) -> list[SeriesWork]:
+        """系列全部作品. DMM 失败抛 ``SourceError``; r18 只补充, 失败不影响结果. 同番号以 DMM 的行为准."""
+        works = {work.number.upper(): work for work in await self._dmm.series_works(series_id)}
+        for extra in await self._r18_works(series_id):
+            known = works.get(extra.number.upper())
+            if known is None:
+                works[extra.number.upper()] = extra
+            else:
+                works[extra.number.upper()] = _fill_gaps(known, extra)
+        return list(works.values())
+
+    async def _r18_works(self, series_id: str) -> list[SeriesWork]:
+        if self._r18_db is None or not series_id.isdecimal():
+            return []
+        try:
+            async with self._r18_db.session() as session:
+                rows = await R18Repository(session).list_series_works(int(series_id))
+        except Exception:
+            logger.warning("r18 series works failed", series_id=series_id, exc_info=True)
+            return []
+        merged: dict[str, SeriesWork] = {}
+        for row in rows:
+            work = _r18_work(row)
+            known = merged.get(work.number.upper())
+            merged[work.number.upper()] = work if known is None else _fill_gaps(known, work)
+        return list(merged.values())
+
+
+def _r18_work(row: R18SeriesWork) -> SeriesWork:
+    number = row.dvd_id or DmmCrawler.content_number(row.content_id, retail=row.service_code == "mono")
+    return SeriesWork(
+        number=number.upper(),
+        content_id=row.content_id,
+        title=row.title_ja,
+        release=row.release_date.isoformat() if row.release_date else None,
+        cover_url=row.jacket_full_url or row.jacket_thumb_url,
+    )
+
+
+def _fill_gaps(primary: SeriesWork, other: SeriesWork) -> SeriesWork:
+    """``primary`` 缺的字段用 ``other`` 补."""
+    return primary.model_copy(
+        update={
+            "content_id": primary.content_id or other.content_id,
+            "title": primary.title or other.title,
+            "release": primary.release or other.release,
+            "cover_url": primary.cover_url or other.cover_url,
+            "actors": primary.actors or other.actors,
+        }
+    )
