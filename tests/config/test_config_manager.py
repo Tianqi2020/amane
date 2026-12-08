@@ -17,6 +17,7 @@ from amane.config import (
     DownloadableResource,
     HotSettings,
     MediaServerConfig,
+    NfoConfig,
     ScrapingConfig,
     SiteConfig,
     WatermarkConfig,
@@ -756,3 +757,36 @@ class TestBskBackendAvailability:
 
         with pytest.raises(ValidationError, match="未找到 bsk CLI"):
             BrowserConfig(bsk_path=str(tmp_path / "absent"), backend=BrowserBackendName.BSK)
+
+
+@pytest.mark.parametrize(
+    ("category", "template", "error"),
+    [
+        # 合法
+        ("definition", "分辨率:{value}", None),
+        ("definition", "{value}P", None),
+        ("frame_rate", "{value}fps", None),
+        ("frame_rate", "帧率:{value}", None),
+        ("subtitle", "中文字幕", None),
+        ("genres", "{value}", None),
+        ("definition", "", None),
+        # 分辨率 / 帧率: 前后缀都为空 (只有 {value}) 会把真实类型标签认成自己的
+        ("definition", "{value}", "前后加上文字"),
+        ("definition", "  {value} ", "前后加上文字"),
+        ("frame_rate", "{value}", "前后加上文字"),
+        # 占位符次数
+        ("definition", "分辨率", "恰好包含一次"),
+        ("frame_rate", "{value}{value}x", "恰好包含一次"),
+        # 中文字幕没有值
+        ("subtitle", "{value}", "没有值"),
+        ("subtitle", "中文{value}字幕", "没有值"),
+        ("subtitle", "{other}", "{value} 以外的占位符"),
+    ],
+)
+def test_nfo_tag_templates_validation(category: str, template: str, error: str | None) -> None:
+    payload = {"tags": {category: {"element": "tag", "template": template}}}
+    if error is None:
+        NfoConfig.model_validate(payload)
+        return
+    with pytest.raises(ValidationError, match=error):
+        NfoConfig.model_validate(payload)

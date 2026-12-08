@@ -325,13 +325,67 @@ RULE_CASES: list[tuple[str, str, NfoConfig, dict[str, object], str, list[str], l
         [],
     ),
     (
-        "无分辨率只删不写",
+        "分辨率读不出 (None): 不碰已有同类标签",
         _lines(("genre", "分辨率:1080P"), ("tag", "分辨率:480P")),
         _tags_cfg(definition=("tag", "分辨率:{value}")),
         {},
-        BASE,
+        _lines(("genre", "分辨率:1080P"), ("tag", "分辨率:480P")),
         [],
-        ["分辨率:1080P", "分辨率:480P"],
+        [],
+    ),
+    (
+        "只认取值域内的值: 非档位的同前缀标签保留, 档位的被替换",
+        _lines(("tag", "分辨率:高清"), ("tag", "分辨率:480P")),
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {"definition": "720P"},
+        _lines(("tag", "分辨率:高清"), ("tag", "分辨率:720P")),
+        ["分辨率:720P"],
+        ["分辨率:480P"],
+    ),
+    (
+        "取值域含 VR 的 K 档位",
+        _lines(("tag", "分辨率:8K"), ("tag", "分辨率:4k")),
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {"definition": "6K"},
+        _lines(("tag", "分辨率:4k"), ("tag", "分辨率:6K")),
+        ["分辨率:6K"],
+        ["分辨率:8K"],
+    ),
+    (
+        "写法 {value}P: 真实类型标签 VIP 保留, 旧档位换新",
+        _lines(("genre", "VIP"), ("genre", "480PP"), ("genre", "P")),
+        _tags_cfg(definition=("genre", "{value}P")),
+        {"definition": "720P"},
+        _lines(("genre", "VIP"), ("genre", "P"), ("genre", "720PP")),
+        ["720PP"],
+        ["480PP"],
+    ),
+    (
+        "写法 {value}P: 分辨率读不出时 VIP 与旧档位都不动",
+        _lines(("genre", "VIP"), ("genre", "480PP")),
+        _tags_cfg(definition=("genre", "{value}P")),
+        {},
+        _lines(("genre", "VIP"), ("genre", "480PP")),
+        [],
+        [],
+    ),
+    (
+        "写法 {value}fps: 120fps无关 与 60fps 本身保留, 旧帧率换新",
+        _lines(("tag", "120fps无关"), ("tag", "60fps"), ("tag", "30fpsfps")),
+        _tags_cfg(frame_rate=("tag", "{value}fps")),
+        {"fps": "24fps"},
+        _lines(("tag", "120fps无关"), ("tag", "60fps"), ("tag", "24fpsfps")),
+        ["24fpsfps"],
+        ["30fpsfps"],
+    ),
+    (
+        "帧率前缀写法只认 数字fps",
+        _lines(("tag", "帧率:高"), ("tag", "帧率:30"), ("tag", "帧率:30fps")),
+        _tags_cfg(frame_rate=("tag", "帧率:{value}")),
+        {"fps": "60fps"},
+        _lines(("tag", "帧率:高"), ("tag", "帧率:30"), ("tag", "帧率:60fps")),
+        ["帧率:60fps"],
+        ["帧率:30fps"],
     ),
     (
         "元素为 none 但写法非空: 按写法清掉旧行, 不写新的",
@@ -397,10 +451,19 @@ RULE_CASES: list[tuple[str, str, NfoConfig, dict[str, object], str, list[str], l
         ["帧率:30fps"],
     ),
     (
-        "帧率删除",
+        "帧率读不出 (None): 不碰已有同类标签",
         _lines(("tag", "帧率:30fps")),
         _tags_cfg(frame_rate=("tag", "帧率:{value}")),
         {},
+        _lines(("tag", "帧率:30fps")),
+        [],
+        [],
+    ),
+    (
+        "元素为 none 且帧率已知: 清掉旧帧率行",
+        _lines(("tag", "帧率:30fps")),
+        _tags_cfg(frame_rate=("none", "帧率:{value}")),
+        {"fps": "60fps"},
         BASE,
         [],
         ["帧率:30fps"],
@@ -475,7 +538,11 @@ def test_patch_tags_by_category(
 
 def test_build_rules_only_manages_file_related_categories() -> None:
     """影片类型、片商、发行商不在补丁范围; 默认配置下只有字幕、分辨率、帧率三条规则."""
-    assert len(build_rules(NfoConfig(), has_subtitle=True, definition_label="720P", frame_rate_label=None)) == 3
+    assert len(build_rules(NfoConfig(), has_subtitle=True, definition_label="720P", frame_rate_label="60fps")) == 3
+    # 分辨率 / 帧率读不出时对应规则不生成, 补丁不碰它们; 中文字幕检测结果确定, 总是有规则.
+    unknown = build_rules(NfoConfig(), has_subtitle=False, definition_label=None, frame_rate_label=None)
+    assert len(unknown) == 1
+    assert unknown[0].owns("中文字幕") and unknown[0].wanted is None
     # 写法为空才视为不管理; 元素为 none 但写法非空仍生成规则 (只清旧行, 不写新的).
     empty = _tags_cfg(subtitle=("tag", ""), definition=("tag", ""), frame_rate=("tag", ""))
     assert build_rules(empty, has_subtitle=True, definition_label="720P", frame_rate_label="60fps") == []
@@ -666,3 +733,186 @@ async def test_patch_nfo_file_marks_unchanged_makes_no_backup(tmp_path: Path) ->
     result = await _patch_file(video, _cfg(backup_existing=True), subtitle=False)
     assert result.outcome is FileMarksNfoOutcome.UNCHANGED
     assert not (tmp_path / "ABC-123.nfo.bak").exists()
+
+
+# ---------------------------------------------------------------- 定位 (H3)
+
+
+@pytest.mark.parametrize(
+    ("files", "target", "expected_outcome", "patched"),
+    [
+        # 平铺目录: B 不能借用 A 的 NFO
+        (["A.mp4", "A.nfo", "B.mp4"], "B.mp4", FileMarksNfoOutcome.AMBIGUOUS, None),
+        # 同名 NFO 无歧义
+        (["A.mp4", "A.nfo", "B.mp4"], "A.mp4", FileMarksNfoOutcome.CHANGED, "A.nfo"),
+        # 非同名唯一 NFO: 目录里只有一个视频才认
+        (["A.mp4", "movie.nfo", "B.mkv"], "A.mp4", FileMarksNfoOutcome.AMBIGUOUS, None),
+        (["A.mp4", "movie.nfo", "poster.jpg", "A.srt"], "A.mp4", FileMarksNfoOutcome.CHANGED, "movie.nfo"),
+        # 没有 NFO: 仍是 no_nfo, 不因有别的视频改成不唯一
+        (["A.mp4", "B.mp4"], "A.mp4", FileMarksNfoOutcome.NO_NFO, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_unbound_needs_sole_video(
+    tmp_path: Path, files: list[str], target: str, expected_outcome: FileMarksNfoOutcome, patched: str | None
+) -> None:
+    for name in files:
+        (tmp_path / name).write_text(LF if name.endswith(".nfo") else "x", encoding="utf-8", newline="")
+
+    result = await _patch_file(tmp_path / target, _cfg(), subtitle=True)
+
+    assert result.outcome is expected_outcome
+    for name in files:
+        if name.endswith(".nfo"):
+            assert ((tmp_path / name).read_text(encoding="utf-8") != LF) is (name == patched)
+
+
+@pytest.mark.parametrize(
+    ("nfo_name", "files", "expected_outcome", "patched"),
+    [
+        ("A-C.nfo", ["A-C.nfo"], FileMarksNfoOutcome.CHANGED, "A-C.nfo"),
+        # 模板算出的路径不存在: 即使目录里有别的 NFO 也是 no_nfo
+        ("A-C.nfo", ["A.nfo"], FileMarksNfoOutcome.NO_NFO, None),
+        ("sub/A.nfo", [], FileMarksNfoOutcome.NO_NFO, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_bound_uses_template_path(
+    tmp_path: Path, nfo_name: str, files: list[str], expected_outcome: FileMarksNfoOutcome, patched: str | None
+) -> None:
+    video = _video(tmp_path, "A-C.mp4")
+    (tmp_path / "B.mp4").write_bytes(b"v")
+    for name in files:
+        (tmp_path / name).write_text(LF, encoding="utf-8", newline="")
+
+    result = await patch_nfo_file_marks(
+        video,
+        has_subtitle=True,
+        definition_label=None,
+        frame_rate_label=None,
+        format3d=None,
+        options=_cfg(),
+        nfo_path=tmp_path / nfo_name,
+    )
+
+    assert result.outcome is expected_outcome
+    for name in files:
+        assert ((tmp_path / name).read_text(encoding="utf-8") != LF) is (name == patched)
+
+
+# ---------------------------------------------------------------- 写失败 (M4)
+
+
+def _leftovers(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.iterdir() if p.suffix == ".tmp")
+
+
+@pytest.mark.parametrize("backup_existing", [False, True])
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_write_failure_keeps_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backup_existing: bool
+) -> None:
+    """写临时文件失败: 原文件字节不变, 不留临时文件, 不做备份."""
+    video = _video(tmp_path)
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_bytes(MDCX.encode())
+    real_write = Path.write_bytes
+
+    def failing_write(self: Path, data: bytes) -> int:
+        if self.suffix == ".tmp":
+            real_write(self, data[:10])  # 先落下半截, 模拟写到一半磁盘满
+            raise OSError("disk full")
+        return real_write(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", failing_write)
+
+    result = await _patch_file(video, _cfg(backup_existing=backup_existing), subtitle=True)
+
+    assert result.outcome is FileMarksNfoOutcome.FAILED
+    assert result.reason is not None
+    assert "disk full" in result.reason
+    assert nfo.read_bytes() == MDCX.encode()
+    assert _leftovers(tmp_path) == []
+    assert not (tmp_path / "ABC-123.nfo.bak").exists()
+
+
+@pytest.mark.parametrize("backup_existing", [False, True])
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_replace_failure_restores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backup_existing: bool
+) -> None:
+    """改名顶替失败: 原文件内容保持 (已做的备份改回原名), 临时文件被清掉."""
+    video = _video(tmp_path)
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_bytes(MDCX.encode())
+    real_replace = Path.replace
+
+    def failing_replace(self: Path, target: Path) -> Path:
+        if self.suffix == ".tmp":
+            raise OSError("locked")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+
+    result = await _patch_file(video, _cfg(backup_existing=backup_existing), subtitle=True)
+
+    assert result.outcome is FileMarksNfoOutcome.FAILED
+    assert result.reason is not None
+    assert "locked" in result.reason
+    assert nfo.read_bytes() == MDCX.encode()
+    assert _leftovers(tmp_path) == []
+    assert not (tmp_path / "ABC-123.nfo.bak").exists()
+
+
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_success_leaves_no_temp_file(tmp_path: Path) -> None:
+    video = _video(tmp_path)
+    (tmp_path / "ABC-123.nfo").write_bytes(MDCX.encode())
+    result = await _patch_file(video, _cfg(), subtitle=True)
+    assert result.outcome is FileMarksNfoOutcome.CHANGED
+    assert _leftovers(tmp_path) == []
+
+
+# ---------------------------------------------------------------- 3D 与未知值的文件层 (H2)
+
+
+@pytest.mark.parametrize(
+    ("format3d", "definition", "fps", "expect_format3d", "expect_def", "expect_fps"),
+    [
+        # 全部未知: 别的工具写的值原样保留
+        (None, None, None, True, True, True),
+        # 3D 明确无: 删 format3d; 分辨率 / 帧率已知时换新
+        ("NONE", "1080P", "60fps", False, False, False),
+        # 3D 为具体格式: 改写
+        ("HSBS", "1080P", None, True, False, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_unknown_values_are_left_alone(
+    tmp_path: Path,
+    format3d: str | None,
+    definition: str | None,
+    fps: str | None,
+    expect_format3d: bool,
+    expect_def: bool,
+    expect_fps: bool,
+) -> None:
+    video = _video(tmp_path)
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_text(
+        "<movie>\n  <tag>分辨率:480P</tag>\n  <tag>帧率:30fps</tag>\n"
+        "  <fileinfo>\n    <streamdetails>\n      <video>\n        <format3d>FSBS</format3d>\n      </video>\n"
+        "    </streamdetails>\n  </fileinfo>\n</movie>\n",
+        encoding="utf-8",
+        newline="",
+    )
+    options = _cfg(
+        subtitle=("tag", "中文字幕"), definition=("tag", "分辨率:{value}"), frame_rate=("tag", "帧率:{value}")
+    )
+
+    await _patch_file(video, options, subtitle=False, definition=definition, fps=fps, format3d=format3d)
+
+    text = nfo.read_text(encoding="utf-8")
+    assert ("<format3d>FSBS</format3d>" in text) is (expect_format3d and format3d is None)
+    assert ("分辨率:480P" in text) is expect_def
+    assert ("帧率:30fps" in text) is expect_fps
