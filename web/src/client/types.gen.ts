@@ -826,6 +826,14 @@ export type BrowserConfig = {
      * Solver Concurrency
      */
     solver_concurrency?: number;
+    /**
+     * Solver Reuse Clearance
+     */
+    solver_reuse_clearance?: boolean;
+    /**
+     * Solver Reuse Proxy
+     */
+    solver_reuse_proxy?: string;
 };
 
 /**

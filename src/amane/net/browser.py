@@ -15,6 +15,7 @@ import time
 from abc import ABC, abstractmethod
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
+from urllib.parse import urlsplit
 
 import structlog
 
@@ -24,7 +25,7 @@ from .errors import SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestError, 
 from .recording import skip_body_recording
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from .http import WebClient
 
@@ -58,6 +59,61 @@ _FAILOVER_BLOCKS = frozenset(
         FailureReason.EMPTY_RESPONSE,
     }
 )
+
+
+def clearance_impersonate(user_agent: str) -> str | None:
+    """按 UA 浏览器族选 TLS 指纹: cf_clearance 绑定指纹与 UA, 两者须同族. 认不出的族不复用."""
+    lower = user_agent.lower()
+    if "firefox" in lower:
+        return "firefox"
+    if "chrome" in lower or "chromium" in lower or "edg/" in lower:
+        return "chrome"
+    return None
+
+
+def filter_clearance_cookies(cookies: object, host: str) -> list[dict[str, str]]:
+    """只保留 domain 匹配请求 host (含父域) 的 cookie; solver 的浏览器池可能混有别站 cookie."""
+    if not isinstance(cookies, list):
+        return []
+    host = host.lower()
+    kept: list[dict[str, str]] = []
+    for item in cookies:
+        if not isinstance(item, dict):
+            continue
+        name, value, domain = item.get("name"), item.get("value"), item.get("domain")
+        if not (isinstance(name, str) and isinstance(value, str) and isinstance(domain, str) and name):
+            continue
+        bare = domain.lower().lstrip(".")
+        if bare and (host == bare or host.endswith("." + bare)):
+            kept.append({"name": name, "value": value, "domain": domain})
+    return kept
+
+
+async def _curl_clearance_fetch(
+    url: str, user_agent: str, cookies: Mapping[str, str], impersonate: str, proxy: str | None, timeout_s: float
+) -> tuple[int, str]:
+    from curl_cffi.requests import AsyncSession
+
+    async with AsyncSession() as session:
+        resp = await session.get(
+            url,
+            headers={"User-Agent": user_agent},
+            cookies=dict(cookies),
+            impersonate=impersonate,  # type: ignore[arg-type]
+            proxy=proxy,
+            timeout=timeout_s,
+            allow_redirects=True,
+        )
+        return resp.status_code, resp.text
+
+
+class _Clearance:
+    __slots__ = ("cookies", "recorded_at", "user_agent")
+
+    def __init__(self, cookies: list[dict[str, str]], user_agent: str) -> None:
+        self.cookies = cookies
+        self.user_agent = user_agent
+        self.recorded_at = time.monotonic()
 
 
 def is_selector_timeout(failure: RequestFailure | None) -> bool:
@@ -128,8 +184,12 @@ class BrowserPool:
         timeout_ms: float,
         bsk_path: str | None = None,
         solver_concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
+        solver_reuse_clearance: bool = True,
+        solver_reuse_proxy: str = "",
     ) -> None:
         self._solver_concurrency = solver_concurrency
+        self._solver_reuse_clearance = solver_reuse_clearance
+        self._solver_reuse_proxy = solver_reuse_proxy
         self._default = tuple(b for b in dict.fromkeys(default_backends) if b is not BrowserBackendName.OFF)
         self._solver_url = solver_url
         self._proxy = proxy
@@ -244,6 +304,8 @@ class BrowserPool:
                     url=self._solver_url,
                     default_timeout=self._timeout_ms,
                     concurrency=self._solver_concurrency,
+                    reuse_clearance=self._solver_reuse_clearance,
+                    reuse_proxy=self._solver_reuse_proxy,
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -617,7 +679,15 @@ class SolverBackend:
         url: str,
         default_timeout: float,
         concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
+        reuse_clearance: bool = False,
+        reuse_proxy: str | None = None,
+        clearance_fetcher: Callable[[str, str, Mapping[str, str], str, str | None, float], Awaitable[tuple[int, str]]]
+        | None = None,
     ) -> None:
+        self._reuse_clearance = reuse_clearance
+        self._reuse_proxy = reuse_proxy or None
+        self._clearance_fetcher = clearance_fetcher or _curl_clearance_fetch
+        self._clearances: dict[str, _Clearance] = {}
         self._web_provider = web_provider
         self._url = url.rstrip("/")
         self._default_timeout = default_timeout
@@ -643,6 +713,9 @@ class SolverBackend:
         if wait_for is not None or network_idle_timeout is not None:
             logger.debug("solver ignores wait_for and network idle timeout", scope=scope)
         effective = timeout if timeout is not None else self._default_timeout
+        reused = await self._try_reuse_clearance(url, scope, effective, cookies)
+        if reused is not None:
+            return reused, None
         async with self._semaphore:
             lock = self._lock_for(scope)
             # 已确认不支持会话的来源不依赖会话标签, 不必同 scope 串行; 其余来源持锁直到确认会话状态.
@@ -690,7 +763,52 @@ class SolverBackend:
         html = solution.get("response")
         if not isinstance(html, str):
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
+        self._record_clearance(url, scope, solution)
         return html, None
+
+    def _record_clearance(self, url: str, scope: str, solution: dict[str, Any]) -> None:
+        if not self._reuse_clearance:
+            return
+        user_agent = solution.get("userAgent")
+        host = urlsplit(url).hostname
+        if not (isinstance(user_agent, str) and user_agent and host) or clearance_impersonate(user_agent) is None:
+            return
+        cookies = filter_clearance_cookies(solution.get("cookies"), host)
+        if cookies:
+            self._clearances[scope] = _Clearance(cookies, user_agent)
+
+    async def _try_reuse_clearance(
+        self, url: str, scope: str, timeout_ms: float, extra_cookies: Mapping[str, str] | None
+    ) -> str | None:
+        """用上次过盾的 cookie / UA 直连取页; 返回正文, 或 None 表示未命中 / 失效 (调用方改走 solver).
+
+        直连不占 solver 并发信号量与 scope 锁: 它不经过 solver 的浏览器标签.
+        """
+        clearance = self._clearances.get(scope) if self._reuse_clearance else None
+        host = urlsplit(url).hostname
+        if clearance is None or not host:
+            return None
+        impersonate = clearance_impersonate(clearance.user_agent)
+        cookies = {c["name"]: c["value"] for c in filter_clearance_cookies(clearance.cookies, host)}
+        if impersonate is None or not cookies:
+            return None
+        cookies.update(extra_cookies or {})
+        try:
+            status, text = await self._clearance_fetcher(
+                url, clearance.user_agent, cookies, impersonate, self._reuse_proxy, timeout_ms / 1000
+            )
+        except Exception as exc:
+            self._drop_clearance(scope, clearance, f"{type(exc).__name__}: {exc}")
+            return None
+        if status != 200 or classify_block(text) in _FAILOVER_BLOCKS:
+            self._drop_clearance(scope, clearance, f"status {status}")
+            return None
+        return text
+
+    def _drop_clearance(self, scope: str, clearance: _Clearance, reason: str) -> None:
+        if self._clearances.get(scope) is clearance:
+            del self._clearances[scope]
+        logger.debug("solver clearance reuse failed; falling back to solver", scope=scope, reason=reason)
 
     def _lock_for(self, scope: str) -> asyncio.Lock:
         """会话级互斥: 一个会话只有一个浏览器标签, 并发请求会互相读到对方导航的正文."""
@@ -808,6 +926,7 @@ class SolverBackend:
         sessions = list(self._sessions)
         self._sessions.clear()
         self._sessionless.clear()
+        self._clearances.clear()
         await asyncio.gather(*(self._destroy_session(scope) for scope in sessions))
 
     async def _destroy_session(self, scope: str) -> None:
