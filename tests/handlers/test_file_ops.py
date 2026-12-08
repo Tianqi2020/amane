@@ -861,7 +861,7 @@ async def test_trash_move_failure_keeps_original(
     resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """挪进回收目录失败时抛错, 原图保持不变."""
-    root, src, lib, paths = _library_case(tmp_path)
+    _root, src, lib, paths = _library_case(tmp_path)
     Image.new("RGB", (800, 538), "red").save(paths.thumb)
 
     def broken(source: Path, dest: Path) -> None:
