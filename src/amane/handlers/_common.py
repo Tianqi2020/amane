@@ -8,7 +8,7 @@ from ..db import Library, MediaFileStatus
 from ..library import LibraryHit, LibraryScan, has_companion_subtitle
 from ..library.rules import media_file_size
 from ..media.video_probe import VideoSize, probe_video_size
-from ..parsing import StereoFormat, effective_stereo_format
+from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path
 from ..utils.oshash import compute_oshash
 from ..utils.threads import existing_disk_path, in_thread
 
@@ -87,9 +87,31 @@ def effective_stereo(media: MediaFile, *, is_vr: bool) -> StereoFormat | None:
 
 
 def effective_format3d(media: MediaFile, *, is_vr: bool) -> str | None:
-    """写进 NFO 的 3D 格式: 有效立体排布的值; 没有或明确为 NONE 时为 None."""
+    """写进 NFO 的 3D 格式三态: 具体格式的值 / ``"NONE"`` (只有手动设为 NONE) / None (未知, 不碰 NFO 里已有的值).
+
+    非 VR 条目没有手动值时也是未知: 别的工具写的 ``<format3d>`` 可能是对的, 只是条目没打 VR 标签.
+    """
     effective = effective_stereo(media, is_vr=is_vr)
-    return None if effective is None or effective is StereoFormat.NONE else effective.value
+    return None if effective is None else effective.value
+
+
+async def sync_effective_definition(repo: Repository, media: MediaFile, *, is_vr: bool) -> str | None:
+    """按条目当前的 VR 状态与实测宽高现算有效分辨率; 与存的列不同时顺手写回, 并返回现算值.
+
+    VR 标签可在手动编辑、分类规则改名合并后变化, 那些路径不重算列, 要用到分辨率的整理与更新文件标记在这里兜底.
+    """
+    size = (
+        VideoSize(width=media.video_width, height=media.video_height)
+        if media.video_width is not None and media.video_height is not None
+        else None
+    )
+    current = effective_definition(
+        size, file_phase_from_path(media.path)["definition"], is_vr=is_vr, manual_stereo_format=media.stereo_format
+    )
+    if current != media.definition and media.id is not None:
+        await repo.update_media_file(media.id, definition=current)
+        media.definition = current
+    return current
 
 
 async def refresh_video_info(repo: Repository, media: MediaFile) -> VideoSize | None:
