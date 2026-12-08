@@ -322,8 +322,8 @@ export const listSeriesFolderReviews = <ThrowOnError extends boolean = false>(op
  *
  * 放行被拦下的文件并为它入队整理 (不看库的自动整理开关: 这条本来就是整理时被拦下的).
  *
- * ``keep_folder`` 把系列写为文件夹名; ``accept_new`` 记下批准的系列值;
- * ``recheck`` 按当前元数据重算, 一致才放行, 否则 409.
+ * ``keep_folder`` 把系列写为文件夹名; ``accept_new`` 记下批准的名字 (``folder_name_for``);
+ * ``recheck`` 按当前元数据重算, 一致才放行. 处理前先核对待确认项仍与文件 / 条目相符, 不符则 409.
  */
 export const resolveSeriesFolderReview = <ThrowOnError extends boolean = false>(options: Options<ResolveSeriesFolderReviewData, ThrowOnError>): RequestResult<ResolveSeriesFolderReviewResponses, ResolveSeriesFolderReviewErrors, ThrowOnError> => (options.client ?? client).post<ResolveSeriesFolderReviewResponses, ResolveSeriesFolderReviewErrors, ThrowOnError>({
     url: '/api/series-folder-reviews/{review_id}/resolve',

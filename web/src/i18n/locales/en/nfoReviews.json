@@ -64,7 +64,7 @@
     "empty": "No series folders to confirm",
     "rechecked": "Now consistent, queued for organizing",
     "released": "Released, queued for organizing",
-    "confirmAccept": "The video will be moved to the \"{{series}}\" folder. Continue?",
+    "confirmAccept": "The video will be reorganized under \"{{name}}\" and may move to a different folder. Continue?",
     "studioPublisher": "Studio {{studio}} / Publisher {{publisher}}",
     "status": {
       "pending": "Pending",
