@@ -3288,6 +3288,24 @@ export type LibraryDefaultsConfig = {
 };
 
 /**
+ * LibraryDeleteResponse
+ */
+export type LibraryDeleteResponse = {
+    /**
+     * Deleted Media
+     */
+    deleted_media: number;
+    /**
+     * Auto Organize Disabled
+     */
+    auto_organize_disabled: Array<string>;
+    /**
+     * Series Check Disabled
+     */
+    series_check_disabled: Array<string>;
+};
+
+/**
  * LibraryIngest
  *
  * 媒体库文件发现通道. automation=none 时两边都不收事件.
@@ -12689,6 +12707,10 @@ export type DeleteLibraryData = {
 
 export type DeleteLibraryErrors = {
     /**
+     * 有源库指向它且该源库有整理任务在排队或运行
+     */
+    409: unknown;
+    /**
      * Validation Error
      */
     422: HttpValidationError;
@@ -12700,7 +12722,7 @@ export type DeleteLibraryResponses = {
     /**
      * Successful Response
      */
-    204: void;
+    200: LibraryDeleteResponse;
 };
 
 export type DeleteLibraryResponse = DeleteLibraryResponses[keyof DeleteLibraryResponses];
