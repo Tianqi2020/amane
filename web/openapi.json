@@ -7190,7 +7190,7 @@
           "libraries"
         ],
         "summary": "Delete Library",
-        "description": "级联删除该库 MediaFile (library_id 非空 FK). 仅删除数据库索引, 不动磁盘文件.",
+        "description": "级联删除该库 MediaFile (library_id 非空 FK). 仅删除数据库索引, 不动磁盘文件.\n\n把它当整理 / 纠错去向的源库会失去去向: 自动整理随之关闭、系列检查回到「不检查」, 响应里列出这些库名.\n这些源库有整理任务在排队或运行时拒绝 (409): 否则正在跑的整理会在去向被删的半途改成在源库原地整理.",
         "operationId": "delete_library",
         "parameters": [
           {
@@ -7204,8 +7204,18 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Successful Response"
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryDeleteResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "有源库指向它且该源库有整理任务在排队或运行"
           },
           "422": {
             "description": "Validation Error",
@@ -14394,6 +14404,35 @@
         "type": "object",
         "title": "LibraryDefaultsConfig",
         "description": "新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库."
+      },
+      "LibraryDeleteResponse": {
+        "properties": {
+          "deleted_media": {
+            "type": "integer",
+            "title": "Deleted Media"
+          },
+          "auto_organize_disabled": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Auto Organize Disabled"
+          },
+          "series_check_disabled": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Series Check Disabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted_media",
+          "auto_organize_disabled",
+          "series_check_disabled"
+        ],
+        "title": "LibraryDeleteResponse"
       },
       "LibraryIngest": {
         "type": "string",

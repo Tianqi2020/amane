@@ -16,7 +16,7 @@ from ..handlers._common import refresh_external_subtitle, register_media_file, s
 from ..handlers.models import ScrapePayload
 from ..library import LibraryFileKind, LibraryScan
 from ..library.rules import POINTER_EXTENSIONS
-from ..library.watch_suspension import get_watch_suspension
+from ..library.watch_suspension import get_watch_suspension, grace_for_debounce
 from ..parsing import parse_file_info
 from ..utils.path import is_descendant, path_is_under
 from .clouddrive import CloudDriveChange, CloudDriveRoute, local_for, match_route
@@ -75,6 +75,7 @@ class WatcherService:
         self._use_polling = use_polling
         self._media_extensions = media_extensions
         self._debounce_seconds = debounce_seconds
+        get_watch_suspension().grace = grace_for_debounce(debounce_seconds)
         self._check_interval = check_interval
         self._observer_timeout = observer_timeout
         self._watcher: FileWatcher | None = None

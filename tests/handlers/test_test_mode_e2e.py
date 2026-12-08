@@ -189,6 +189,25 @@ async def test_organize_then_undo_restores_tree(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_organize_keeps_nfo_version_for_duplicate_check(world: _World, test_mode_journal: ChangeJournal) -> None:
+    """旧 NFO 标「流出」、文件名没有标记: 整理改名后旧 NFO 留在原目录, 查重仍按流出版判."""
+    from amane.organize.duplicates import DuplicateVersion, file_version
+
+    await world.build()
+    world.src.with_suffix(".nfo").write_text("<movie><tag>流出</tag></movie>", encoding="utf-8")
+    before = await world.repo.get_media_file(world.media_id)
+    assert before is not None and before.mosaic is None
+
+    await world.organize()
+
+    media = await world.repo.get_media_file(world.media_id)
+    assert media is not None and media.path == str(world.dest_dir / "MIDV-123.mp4")
+    assert world.src.with_suffix(".nfo").exists()  # 旧 NFO 没动, 新位置旁只有 amane 写的 NFO
+    found = file_version(media, None)
+    assert found.version is DuplicateVersion.LEAKED
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("suspend", [True, False])
 async def test_undo_does_not_let_watcher_rescrape_restored_files(
     world: _World, test_mode_journal: ChangeJournal, monkeypatch: pytest.MonkeyPatch, suspend: bool

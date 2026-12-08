@@ -48,16 +48,6 @@ def entry_library(entry: JournalEntry, libraries: list[Library]) -> int | None:
     return None
 
 
-def _dest_library(entry: JournalEntry, libraries: list[Library]) -> int | None:
-    """条目去向 (``dest``) 所属库的 id; 整理到别的库时与 ``entry_library`` 不同."""
-    if not entry.dest:
-        return None
-    for lib in libraries:
-        if path_is_under(entry.dest, lib.path):
-            return lib.id
-    return None
-
-
 class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
     __test__ = False
 
@@ -88,18 +78,25 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             max_seq = max((e.seq for e in entries), default=0)
             blocked = await asyncio.to_thread(plan_undo, entries)
             # 文件条目先倒序撤回, 数据库路径 (MEDIA_PATH) 最后统一处理: 依据的是文件撤回之后的磁盘实况.
-            ordered = [e for e in reversed(entries_todo) if e.op is not JournalOp.MEDIA_PATH]
-            ordered += [e for e in reversed(entries_todo) if e.op is JournalOp.MEDIA_PATH]
+            # 数据库路径 (MEDIA_PATH) 与同一次挪动 (path、dest 相同的 MOVE) 紧挨着处理: 文件一挪回就改回数据库路径,
+            # 不把窗口留到整批结束; 没有配对的 MEDIA_PATH 仍排在最后.
+            pending_paths: dict[tuple[str, str], list[JournalEntry]] = {}
+            for e in reversed(entries_todo):
+                if e.op is JournalOp.MEDIA_PATH and e.path and e.dest:
+                    pending_paths.setdefault((nfc_path(e.path), nfc_path(e.dest)), []).append(e)
+            ordered: list[JournalEntry] = []
+            for e in reversed(entries_todo):
+                if e.op is JournalOp.MEDIA_PATH:
+                    continue
+                ordered.append(e)
+                if e.op is JournalOp.MOVE and e.path and e.dest:
+                    ordered.extend(pending_paths.pop((nfc_path(e.path), nfc_path(e.dest)), []))
+            ordered += [e for group in pending_paths.values() for e in group]
             await self.report_progress(0, total, "undo")
             # 文件先挪回、数据库路径最后才改回: 这段时间监控会把挪回来的文件当新文件重新登记 / 刮削 / 整理,
             # 原行成幽灵. 还原期间让监控忽略涉及的库; 数据库路径改回后, 涉及的库另排 REFRESH 补上真正的新增.
-            involved = {
-                lib_id
-                for e in entries_todo
-                for lib_id in (entry_library(e, libraries), _dest_library(e, libraries))
-                if lib_id is not None
-            }
-            suspend_roots = [lib.path for lib in libraries if lib.id in involved]
+            # handler 本就持有全部库锁, 暂停也覆盖全部库的根目录: 整理可能把文件挪到别的库再还原回来, 不必猜涉及哪些库.
+            suspend_roots = [lib.path for lib in libraries if lib.id in locked] if entries_todo else []
             async with get_watch_suspension().suspend(suspend_roots):
                 try:
                     for index, entry in enumerate(ordered, start=1):
@@ -154,7 +151,9 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                     )
                     sweep_undo_roots(processed)
         followups = []
-        for lib_id in sorted(touched):
+        # 暂停期间监控丢掉的事件靠 REFRESH 补上: 给所有被暂停的库排一次 (不只撤回过东西的库).
+        refresh_libs = sorted(locked) if entries_todo else sorted(touched)
+        for lib_id in refresh_libs:
             library = next(lib for lib in libraries if lib.id == lib_id)
             refresh = RefreshPayload(library_id=lib_id, scan={ScanMode.add}, scrape=set())
             await refresh.resolve(self._repo)

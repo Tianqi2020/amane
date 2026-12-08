@@ -61,10 +61,11 @@ from ..organize import (
     target_state,
     video_dest,
 )
+from ..organize.duplicates import nfo_version
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
-from ..parsing import ContentType, FileInfo, frame_rate_label, nfo_definition_label, parse_file_info
+from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
@@ -637,6 +638,22 @@ async def apply_file_operations(
     )
 
 
+async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
+    """整理前把源 NFO 里标的版本 (流出 / 破解 / 无码) 记进 ``MediaFile.mosaic``.
+
+    整理按模板改名, 文件名没有版本标记, 旧 NFO 又留在原目录; 版本只存在于 NFO 时, 不先记下来整理后查重就把它当普通版.
+    只在文件自己没有标记时写, 且必须在移动之前 (移动后读不到源 NFO); 提前写还有个好处: 之后中断也不会丢.
+    """
+    if media.id is None or media.mosaic is not None:
+        return
+    version = await asyncio.to_thread(nfo_version, Path(media.path), trailer_pattern)
+    if version is None:
+        return
+    mosaic = Mosaic(version.value)
+    await repo.update_media_file(media.id, mosaic=mosaic)
+    media.mosaic = mosaic
+
+
 async def commit_organized_media_file(
     repo: Repository,
     media: MediaFile,
@@ -694,6 +711,8 @@ async def commit_organized_media_file(
         occupant_updates["oshash"] = media.oshash
     if occupant.number is None and media.number is not None:
         occupant_updates["number"] = media.number
+    if occupant.mosaic is None and media.mosaic is not None:
+        occupant_updates["mosaic"] = media.mosaic
     if occupant_updates:
         await repo.update_media_file(occupant.id, **occupant_updates)
     await repo.delete_media_file(media.id)
@@ -1328,6 +1347,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             note=(f"到 {_dest_name}" if _dest_name else "") if placed else (result.error or ""),
                         )
 
+                    await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
                     fop_result = await self._place_and_commit(
                         media_file,
                         metadata,

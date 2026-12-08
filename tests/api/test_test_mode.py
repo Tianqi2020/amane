@@ -77,6 +77,27 @@ async def test_undo_submits_one_task_and_blocks_commit(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.SCRAPE, TaskType.DELETE, TaskType.REFRESH])
+async def test_undo_rejected_while_other_tasks_queued(
+    client: AsyncClient, repo: Repository, safe_path: Path, stop_worker: None, task_type: TaskType
+) -> None:
+    """排队中的整理 / 刮削 / 删除 / 刷新会在撤回前后动同一批文件: 先暂停或清空队列, 撤回返回 409."""
+    root = safe_path / "lib"
+    _library_id, video = await _library_with_video(client, root)
+    get_journal().set_active(True)
+    fsops.remove(video, library_root=root)
+    for task in await repo.list_tasks(statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING)):
+        assert task.id is not None
+        await repo.delete_task(task.id)
+    await repo.create_task(task_type=task_type, payload={})
+
+    resp = await client.post("test-mode/undo")
+    assert resp.status_code == 409
+    assert "任务队列" in resp.json()["detail"]
+    assert video.exists() is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_undo_task_restores_file_end_to_end(client: AsyncClient, repo: Repository, safe_path: Path) -> None:
     root = safe_path / "lib"
     _library_id, video = await _library_with_video(client, root)

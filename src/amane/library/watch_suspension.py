@@ -15,12 +15,18 @@ from collections.abc import AsyncGenerator, Iterable
 from ..utils.path import path_is_under, path_key
 
 DEFAULT_GRACE_SECONDS = 10.0
-"""还原结束后继续忽略的时长: 文件系统事件有防抖与延迟, 退出得太快会让迟到的事件漏进来."""
+"""还原结束后继续忽略的最短时长: 文件系统事件有防抖与延迟, 退出得太快会让迟到的事件漏进来."""
+
+
+def grace_for_debounce(debounce_seconds: float) -> float:
+    """宽限期随监控的防抖时长走: 至少 10 秒, 防抖时长的两倍再加 2 秒."""
+    return max(DEFAULT_GRACE_SECONDS, debounce_seconds * 2 + 2)
 
 
 class WatchSuspension:
     def __init__(self) -> None:
         self._roots: Counter[str] = Counter()
+        self.grace = DEFAULT_GRACE_SECONDS
 
     def is_suspended(self, path: str | object) -> bool:
         """路径是否位于被暂停的目录之下."""
@@ -42,9 +48,10 @@ class WatchSuspension:
                 del self._roots[key]
 
     @contextlib.asynccontextmanager
-    async def suspend(self, roots: Iterable[str], *, grace: float = DEFAULT_GRACE_SECONDS) -> AsyncGenerator[None]:
-        """暂停 ``roots`` 下的监控反应; 退出后再延迟 ``grace`` 秒才恢复 (不阻塞退出)."""
+    async def suspend(self, roots: Iterable[str], *, grace: float | None = None) -> AsyncGenerator[None]:
+        """暂停 ``roots`` 下的监控反应; 退出后再延迟 ``grace`` 秒 (默认 ``self.grace``) 才恢复, 不阻塞退出."""
         keys = self._add(roots)
+        grace = self.grace if grace is None else grace
         try:
             yield
         finally:

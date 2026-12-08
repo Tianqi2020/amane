@@ -2,16 +2,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import structlog
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException
 
 from ...app.runtime import AppRuntime
-from ...db.models import Library, TaskType
+from ...db.models import Library, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
 from ..models import (
     LibraryCreateRequest,
+    LibraryDeleteResponse,
     LibraryListResponse,
     LibraryResponse,
     LibraryUpdateRequest,
@@ -193,18 +194,43 @@ async def update_library(
     return (await _library_responses(repo, [lib]))[0]
 
 
-@router.delete("/{library_id}", status_code=204)
-async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep):
-    """级联删除该库 MediaFile (library_id 非空 FK). 仅删除数据库索引, 不动磁盘文件."""
+@router.delete("/{library_id}", responses={409: {"description": "有源库指向它且该源库有整理任务在排队或运行"}})
+async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) -> LibraryDeleteResponse:
+    """级联删除该库 MediaFile (library_id 非空 FK). 仅删除数据库索引, 不动磁盘文件.
+
+    把它当整理 / 纠错去向的源库会失去去向: 自动整理随之关闭、系列检查回到「不检查」, 响应里列出这些库名.
+    这些源库有整理任务在排队或运行时拒绝 (409): 否则正在跑的整理会在去向被删的半途改成在源库原地整理.
+    """
     existing = await repo.list_libraries()
     if not any(lib.id == library_id for lib in existing):
         raise HTTPException(status_code=404, detail="媒体库不存在")
+    sources = {lib.id: lib.name for lib in existing if library_id in (lib.organize_target_id, lib.misfit_target_id)}
+    if sources:
+        active = await repo.list_tasks(
+            statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.ORGANIZE,), limit=100_000
+        )
+        busy = sorted({sources[t.payload.get("library_id")] for t in active if t.payload.get("library_id") in sources})
+        if busy:
+            raise HTTPException(
+                status_code=409,
+                detail=f"以它为整理 / 纠错去向的媒体库有整理任务在排队或运行, 请先等待或取消: {'、'.join(busy)}",
+            )
 
     # 先停止监控, 避免删库后 watcher 仍为已删库 id 创建悬空 MediaFile
     if runtime.watcher_service:
         runtime.watcher_service.remove_library(library_id)
 
-    deleted_media = await repo.delete_library(library_id)
+    report = await repo.delete_library_report(library_id)
     runtime.inventory_store.drop_library(library_id)
-    logger.info("library deleted", library_id=library_id, deleted_media=deleted_media)
-    return Response(status_code=204)
+    logger.info(
+        "library deleted",
+        library_id=library_id,
+        deleted_media=report.media_count,
+        auto_organize_disabled=report.auto_organize_off,
+        series_check_disabled=report.series_check_off,
+    )
+    return LibraryDeleteResponse(
+        deleted_media=report.media_count,
+        auto_organize_disabled=report.auto_organize_off,
+        series_check_disabled=report.series_check_off,
+    )

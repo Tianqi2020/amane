@@ -134,7 +134,8 @@ class TestLibraries:
         await repo.create_media_file(library_id=lib_id, path=str(target / "a.mp4"))
         await repo.create_media_file(library_id=lib_id, path=str(target / "b.mp4"))
         deleted = await client.delete(f"libraries/{lib_id}")
-        assert deleted.status_code == 204
+        assert deleted.status_code == 200
+        assert deleted.json() == {"deleted_media": 2, "auto_organize_disabled": [], "series_check_disabled": []}
         assert await repo.count_media_files(library_id=lib_id) == 0
         assert await repo.get_library(lib_id) is None
         assert (await client.delete("libraries/9999")).status_code == 404
@@ -453,11 +454,22 @@ class TestOrganizeTargets:
                 },
             )
         ).status_code == 200
-        assert (await client.delete(f"libraries/{staged}")).status_code == 204
-        assert (await client.delete(f"libraries/{pending}")).status_code == 204
+        assert (await repo.update_library(main["id"], auto_organize=True)) is not None
+        # 源库有整理任务排队时拒绝删去向库, 任务清掉后可以.
+        queued = await repo.create_task(TaskType.ORGANIZE, {"library_id": main["id"]})
+        busy = await client.delete(f"libraries/{staged}")
+        assert busy.status_code == 409 and "改名" in busy.json()["detail"]
+        assert queued.id is not None and await repo.delete_task(queued.id)
+        deleted_staged = await client.delete(f"libraries/{staged}")
+        assert deleted_staged.status_code == 200
+        assert deleted_staged.json()["auto_organize_disabled"] == ["改名"]
+        deleted_pending = await client.delete(f"libraries/{pending}")
+        assert deleted_pending.status_code == 200
+        assert deleted_pending.json()["series_check_disabled"] == ["改名"]
         stored = await repo.get_library(main["id"])
         assert stored is not None
         assert (stored.organize_target_id, stored.misfit_target_id) == (None, None)
+        assert stored.auto_organize is False and stored.series_kind.value == "none"
 
 
 class TestOrganizeTargetPaths:

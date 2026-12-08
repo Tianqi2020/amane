@@ -44,6 +44,7 @@ from .feeds import (
 from .health import HealthResponse
 from .libraries import (
     LibraryCreateRequest,
+    LibraryDeleteResponse,
     LibraryListResponse,
     LibraryResponse,
     LibraryUpdateRequest,
@@ -211,6 +212,7 @@ __all__ = [
     "FilePhaseSummary",
     "HealthResponse",
     "LibraryCreateRequest",
+    "LibraryDeleteResponse",
     "LibraryListResponse",
     "LibraryResponse",
     "LibraryUpdateRequest",
