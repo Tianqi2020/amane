@@ -1,4 +1,4 @@
-"""NFO 字幕标签原地补丁: 纯文本变换 (逐字节比对) 与视频旁 NFO 的读写."""
+"""NFO 文件相关标记原地补丁: 纯文本变换 (逐字节比对) 与视频旁 NFO 的读写."""
 
 import os
 from pathlib import Path
@@ -7,11 +7,11 @@ import pytest
 
 from amane.config import NfoConfig
 from amane.enums import NfoTagElement
-from amane.media.nfo_subtitle import (
+from amane.media.nfo_marks import (
+    FileMarksNfoOutcome,
     PatchOutcome,
-    SubtitleNfoOutcome,
     build_rules,
-    patch_nfo_subtitle,
+    patch_nfo_file_marks,
     patch_tags,
 )
 
@@ -334,13 +334,22 @@ RULE_CASES: list[tuple[str, str, NfoConfig, dict[str, object], str, list[str], l
         ["分辨率:1080P", "分辨率:480P"],
     ),
     (
-        "元素为 none: 不碰已有行",
-        _lines(("genre", "分辨率:1080P")),
+        "元素为 none 但写法非空: 按写法清掉旧行, 不写新的",
+        _lines(("genre", "分辨率:1080P"), ("tag", "分辨率:480P"), ("tag", "别的")),
         _tags_cfg(definition=("none", "分辨率:{value}")),
         {"definition": "720P"},
-        _lines(("genre", "分辨率:1080P")),
+        _lines(("tag", "别的")),
         [],
+        ["分辨率:1080P", "分辨率:480P"],
+    ),
+    (
+        "元素为 none 的中文字幕: 清掉旧行, 有字幕也不写",
+        _lines(("tag", "中文字幕")),
+        _tags_cfg(subtitle=("none", "中文字幕")),
+        {"subtitle": True},
+        BASE,
         [],
+        ["中文字幕"],
     ),
     (
         "模板为空: 不碰已有行",
@@ -467,7 +476,12 @@ def test_patch_tags_by_category(
 def test_build_rules_only_manages_file_related_categories() -> None:
     """影片类型、片商、发行商不在补丁范围; 默认配置下只有字幕、分辨率、帧率三条规则."""
     assert len(build_rules(NfoConfig(), has_subtitle=True, definition_label="720P", frame_rate_label=None)) == 3
-    assert build_rules(_tags_cfg(), has_subtitle=True, definition_label="720P", frame_rate_label="60fps") == []
+    # 写法为空才视为不管理; 元素为 none 但写法非空仍生成规则 (只清旧行, 不写新的).
+    empty = _tags_cfg(subtitle=("tag", ""), definition=("tag", ""), frame_rate=("tag", ""))
+    assert build_rules(empty, has_subtitle=True, definition_label="720P", frame_rate_label="60fps") == []
+    rules = build_rules(_tags_cfg(), has_subtitle=True, definition_label="720P", frame_rate_label="60fps")
+    assert len(rules) == 3
+    assert all(rule.wanted is None for rule in rules)
 
 
 # ---------------------------------------------------------------- 文件层
@@ -502,7 +516,7 @@ async def _patch_file(
     fps: str | None = None,
     format3d: str | None = None,
 ):
-    return await patch_nfo_subtitle(
+    return await patch_nfo_file_marks(
         video,
         has_subtitle=subtitle,
         definition_label=definition,
@@ -518,38 +532,38 @@ async def _patch_file(
         (
             MDCX.encode(),
             True,
-            SubtitleNfoOutcome.CHANGED,
+            FileMarksNfoOutcome.CHANGED,
             _with(MDCX, "  <genre>片商: X</genre>\r\n", "  <genre>中文字幕</genre>\r\n").encode(),
         ),
         # BOM 保留
         (
             b"\xef\xbb\xbf" + LF.encode(),
             True,
-            SubtitleNfoOutcome.CHANGED,
+            FileMarksNfoOutcome.CHANGED,
             b"\xef\xbb\xbf" + _with(LF, "  <genre>片商: X</genre>\n", "  <genre>中文字幕</genre>\n").encode(),
         ),
         (
             b"\xef\xbb\xbf" + _with(LF, "  <genre>片商: X</genre>\n", "  <genre>中文字幕</genre>\n").encode(),
             False,
-            SubtitleNfoOutcome.CHANGED,
+            FileMarksNfoOutcome.CHANGED,
             b"\xef\xbb\xbf" + LF.encode(),
         ),
         # 无变化: 字节不变
-        (MDCX.encode(), False, SubtitleNfoOutcome.UNCHANGED, MDCX.encode()),
+        (MDCX.encode(), False, FileMarksNfoOutcome.UNCHANGED, MDCX.encode()),
         # 缺根闭合: failed 且不改
-        (b"<movie>\n<title>A</title>\n", True, SubtitleNfoOutcome.FAILED, b"<movie>\n<title>A</title>\n"),
+        (b"<movie>\n<title>A</title>\n", True, FileMarksNfoOutcome.FAILED, b"<movie>\n<title>A</title>\n"),
         # 非 UTF-8: failed 且不改
         (
             "<movie>\n</movie>".encode("gbk") + "字".encode("gbk"),
             True,
-            SubtitleNfoOutcome.FAILED,
+            FileMarksNfoOutcome.FAILED,
             "<movie>\n</movie>".encode("gbk") + "字".encode("gbk"),
         ),
     ],
 )
 @pytest.mark.asyncio
-async def test_patch_nfo_subtitle_file(
-    tmp_path: Path, raw: bytes, has_subtitle: bool, expected_outcome: SubtitleNfoOutcome, expected_bytes: bytes
+async def test_patch_nfo_file_marks_file(
+    tmp_path: Path, raw: bytes, has_subtitle: bool, expected_outcome: FileMarksNfoOutcome, expected_bytes: bytes
 ) -> None:
     video = _video(tmp_path)
     nfo = tmp_path / "ABC-123.nfo"
@@ -560,26 +574,26 @@ async def test_patch_nfo_subtitle_file(
 
     assert result.outcome is expected_outcome
     assert result.path == nfo
-    assert (result.reason is not None) is (expected_outcome is SubtitleNfoOutcome.FAILED)
+    assert (result.reason is not None) is (expected_outcome is FileMarksNfoOutcome.FAILED)
     assert nfo.read_bytes() == expected_bytes
-    if expected_outcome in (SubtitleNfoOutcome.UNCHANGED, SubtitleNfoOutcome.FAILED):
+    if expected_outcome in (FileMarksNfoOutcome.UNCHANGED, FileMarksNfoOutcome.FAILED):
         assert nfo.stat().st_mtime == 1_000_000
     assert not (tmp_path / "ABC-123.nfo.bak").exists()
 
 
 @pytest.mark.asyncio
-async def test_patch_nfo_subtitle_empty_tags_change_nothing(tmp_path: Path) -> None:
+async def test_patch_nfo_file_marks_empty_tags_change_nothing(tmp_path: Path) -> None:
     video = _video(tmp_path)
     nfo = tmp_path / "ABC-123.nfo"
     nfo.write_bytes(MDCX.encode())
     options = _cfg(subtitle=("genre", "  "))
     result = await _patch_file(video, options, subtitle=True, definition="1080P")
-    assert result.outcome is SubtitleNfoOutcome.UNCHANGED
+    assert result.outcome is FileMarksNfoOutcome.UNCHANGED
     assert nfo.read_bytes() == MDCX.encode()
 
 
 @pytest.mark.asyncio
-async def test_patch_nfo_subtitle_reports_added_and_removed(tmp_path: Path) -> None:
+async def test_patch_nfo_file_marks_reports_added_and_removed(tmp_path: Path) -> None:
     video = _video(tmp_path)
     nfo = tmp_path / "ABC-123.nfo"
     before = "<movie>\n  <genre>A</genre>\n  <genre>分辨率:480P</genre>\n</movie>\n"
@@ -589,7 +603,7 @@ async def test_patch_nfo_subtitle_reports_added_and_removed(tmp_path: Path) -> N
 
     result = await _patch_file(video, options, subtitle=True, definition="1080P")
 
-    assert result.outcome is SubtitleNfoOutcome.CHANGED
+    assert result.outcome is FileMarksNfoOutcome.CHANGED
     assert (result.added, result.removed) == (["中文字幕", "分辨率:1080P"], ["分辨率:480P"])
     assert nfo.read_bytes() == after.replace("\n", "\r\n").encode()
 
@@ -597,18 +611,18 @@ async def test_patch_nfo_subtitle_reports_added_and_removed(tmp_path: Path) -> N
 @pytest.mark.parametrize(
     ("files", "expected_outcome", "patched"),
     [
-        ({}, SubtitleNfoOutcome.NO_NFO, None),
+        ({}, FileMarksNfoOutcome.NO_NFO, None),
         # 备份不算 NFO
-        ({"ABC-123.nfo.bak": LF}, SubtitleNfoOutcome.NO_NFO, None),
-        ({"movie.nfo": LF}, SubtitleNfoOutcome.CHANGED, "movie.nfo"),
-        ({"a.nfo": LF, "b.nfo": LF}, SubtitleNfoOutcome.AMBIGUOUS, None),
+        ({"ABC-123.nfo.bak": LF}, FileMarksNfoOutcome.NO_NFO, None),
+        ({"movie.nfo": LF}, FileMarksNfoOutcome.CHANGED, "movie.nfo"),
+        ({"a.nfo": LF, "b.nfo": LF}, FileMarksNfoOutcome.AMBIGUOUS, None),
         # 同名优先
-        ({"a.nfo": LF, "ABC-123.nfo": LF}, SubtitleNfoOutcome.CHANGED, "ABC-123.nfo"),
+        ({"a.nfo": LF, "ABC-123.nfo": LF}, FileMarksNfoOutcome.CHANGED, "ABC-123.nfo"),
     ],
 )
 @pytest.mark.asyncio
-async def test_patch_nfo_subtitle_locates_like_restore(
-    tmp_path: Path, files: dict[str, str], expected_outcome: SubtitleNfoOutcome, patched: str | None
+async def test_patch_nfo_file_marks_locates_like_restore(
+    tmp_path: Path, files: dict[str, str], expected_outcome: FileMarksNfoOutcome, patched: str | None
 ) -> None:
     video = _video(tmp_path)
     for name, content in files.items():
@@ -624,7 +638,7 @@ async def test_patch_nfo_subtitle_locates_like_restore(
 
 @pytest.mark.parametrize("backup_existing", [True, False])
 @pytest.mark.asyncio
-async def test_patch_nfo_subtitle_backup_once(tmp_path: Path, backup_existing: bool) -> None:
+async def test_patch_nfo_file_marks_backup_once(tmp_path: Path, backup_existing: bool) -> None:
     video = _video(tmp_path)
     nfo = tmp_path / "ABC-123.nfo"
     bak = tmp_path / "ABC-123.nfo.bak"
@@ -632,23 +646,23 @@ async def test_patch_nfo_subtitle_backup_once(tmp_path: Path, backup_existing: b
     options = _cfg(backup_existing=backup_existing)
 
     first = await _patch_file(video, options, subtitle=True)
-    assert first.outcome is SubtitleNfoOutcome.CHANGED
+    assert first.outcome is FileMarksNfoOutcome.CHANGED
     assert bak.exists() is backup_existing
     if backup_existing:
         assert bak.read_bytes() == MDCX.encode()
 
     # 再去掉字幕: 备份已在, 保持原件不被覆盖.
     second = await _patch_file(video, options, subtitle=False)
-    assert second.outcome is SubtitleNfoOutcome.CHANGED
+    assert second.outcome is FileMarksNfoOutcome.CHANGED
     assert nfo.read_bytes() == MDCX.encode()
     if backup_existing:
         assert bak.read_bytes() == MDCX.encode()
 
 
 @pytest.mark.asyncio
-async def test_patch_nfo_subtitle_unchanged_makes_no_backup(tmp_path: Path) -> None:
+async def test_patch_nfo_file_marks_unchanged_makes_no_backup(tmp_path: Path) -> None:
     video = _video(tmp_path)
     (tmp_path / "ABC-123.nfo").write_bytes(MDCX.encode())
     result = await _patch_file(video, _cfg(backup_existing=True), subtitle=False)
-    assert result.outcome is SubtitleNfoOutcome.UNCHANGED
+    assert result.outcome is FileMarksNfoOutcome.UNCHANGED
     assert not (tmp_path / "ABC-123.nfo.bak").exists()

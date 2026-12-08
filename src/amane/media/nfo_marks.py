@@ -1,4 +1,4 @@
-"""NFO 原地补丁: 只增删 ``<genre>`` / ``<tag>`` 里归某条规则管的标签 (中文字幕、分辨率、帧率) 与 3D 格式, 其它字节原样保留.
+"""NFO 原地补丁: 只增删 ``<genre>`` / ``<tag>`` 里归某条规则管的文件相关标签 (中文字幕、分辨率、帧率) 与 3D 格式, 其它字节原样保留.
 
 NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BOM), 因此按文本操作, 不经过 XML 解析再序列化.
 """
@@ -319,21 +319,23 @@ def patch_tags(text: str, rules: list[TagRule], *, format3d: str | None = None) 
 
 
 def _rule(options: NfoConfig, category: NfoTagCategory, value: str | None, *, present: bool = True) -> TagRule | None:
-    """某类标签的规则; 该类不写 (写入位置为 none 或写法为空) 时返回 None, 补丁不碰它.
+    """某类标签的规则; 写法为空时返回 None (不管理, 补丁不碰它).
 
+    写入位置为 none 但写法非空时仍生成规则: 按写法清掉旧行, 只是不写新的 (``wanted`` 为 None).
     ``value`` 是该类的值 (None = 没有); 中文字幕没有值, 以 ``present`` 表示有无, 写法原样写入.
     """
     rule = options.tags[category]
-    if not rule.active:
+    if not rule.template:
         return None
+    writes = rule.element is not NfoTagElement.NONE
     if category is NfoTagCategory.SUBTITLE:
         template = rule.template
-        wanted = template if present else None
+        wanted = template if present and writes else None
         return TagRule(owns=lambda v: v == template, wanted=wanted, element=rule.element)
     prefix, _, suffix = rule.template.partition("{value}")
     return TagRule(
         owns=lambda v: v.startswith(prefix) and v.endswith(suffix) and len(v) > len(prefix) + len(suffix),
-        wanted=None if value is None else rule.text(value),
+        wanted=rule.text(value) if writes and value is not None else None,
         element=rule.element,
     )
 
@@ -341,7 +343,7 @@ def _rule(options: NfoConfig, category: NfoTagCategory, value: str | None, *, pr
 def build_rules(
     options: NfoConfig, *, has_subtitle: bool, definition_label: str | None, frame_rate_label: str | None
 ) -> list[TagRule]:
-    """文件相关的三类标签 (中文字幕、分辨率、帧率) 的规则; 该类不写的不生成. 影片类型、片商、发行商不在补丁范围."""
+    """文件相关的三类标签 (中文字幕、分辨率、帧率) 的规则; 写法为空的不生成. 影片类型、片商、发行商不在补丁范围."""
     candidates = [
         _rule(options, NfoTagCategory.SUBTITLE, None, present=has_subtitle),
         _rule(options, NfoTagCategory.DEFINITION, definition_label),
@@ -350,7 +352,7 @@ def build_rules(
     return [rule for rule in candidates if rule is not None]
 
 
-class SubtitleNfoOutcome(StrEnum):
+class FileMarksNfoOutcome(StrEnum):
     CHANGED = "changed"
     UNCHANGED = "unchanged"
     NO_NFO = "no_nfo"
@@ -358,20 +360,20 @@ class SubtitleNfoOutcome(StrEnum):
     FAILED = "failed"
 
 
-class SubtitleNfoResult(BaseModel):
-    outcome: SubtitleNfoOutcome
+class FileMarksNfoResult(BaseModel):
+    outcome: FileMarksNfoOutcome
     path: Path | None = None
     reason: str | None = None
     added: list[str] = []
     removed: list[str] = []
 
 
-def _failed(path: Path | None, reason: str) -> SubtitleNfoResult:
-    return SubtitleNfoResult(outcome=SubtitleNfoOutcome.FAILED, path=path, reason=reason)
+def _failed(path: Path | None, reason: str) -> FileMarksNfoResult:
+    return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED, path=path, reason=reason)
 
 
 @in_thread
-def patch_nfo_subtitle(
+def patch_nfo_file_marks(
     video_path: Path,
     *,
     has_subtitle: bool,
@@ -379,7 +381,7 @@ def patch_nfo_subtitle(
     frame_rate_label: str | None,
     format3d: str | None,
     options: NfoConfig,
-) -> SubtitleNfoResult:
+) -> FileMarksNfoResult:
     """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式 (None / "NONE" = 无), 校正视频旁 NFO.
 
     不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
@@ -390,9 +392,9 @@ def patch_nfo_subtitle(
     )
     found = find_nfo(video_path)
     if found is NfoLookup.NONE:
-        return SubtitleNfoResult(outcome=SubtitleNfoOutcome.NO_NFO)
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.NO_NFO)
     if found is NfoLookup.AMBIGUOUS:
-        return SubtitleNfoResult(outcome=SubtitleNfoOutcome.AMBIGUOUS)
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.AMBIGUOUS)
     nfo = found
     try:
         raw = nfo.read_bytes()
@@ -408,7 +410,7 @@ def patch_nfo_subtitle(
     if patch.outcome is PatchOutcome.FAILED:
         return _failed(nfo, patch.reason or "补丁失败")
     if patch.outcome is PatchOutcome.UNCHANGED:
-        return SubtitleNfoResult(outcome=SubtitleNfoOutcome.UNCHANGED, path=nfo)
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.UNCHANGED, path=nfo)
 
     data = (_UTF8_BOM if bom else b"") + patch.text.encode("utf-8")
     backed_up = False
@@ -417,7 +419,7 @@ def patch_nfo_subtitle(
             backed_up = backup_existing_nfo.sync(nfo)
         nfo.write_bytes(data)
     except OSError as exc:
-        logger.warning("nfo subtitle patch failed", path=str(nfo), error=str(exc))
+        logger.warning("nfo file marks patch failed", path=str(nfo), error=str(exc))
         restore_reason = ""
         if backed_up:
             try:
@@ -426,5 +428,5 @@ def patch_nfo_subtitle(
             except OSError as restore_exc:
                 restore_reason = f"; 还原备份也失败: {restore_exc}"
         return _failed(nfo, f"写入 NFO 失败: {exc}{restore_reason}")
-    logger.info("nfo subtitle patched", path=str(nfo), added=patch.added, removed=patch.removed)
-    return SubtitleNfoResult(outcome=SubtitleNfoOutcome.CHANGED, path=nfo, added=patch.added, removed=patch.removed)
+    logger.info("nfo file marks patched", path=str(nfo), added=patch.added, removed=patch.removed)
+    return FileMarksNfoResult(outcome=FileMarksNfoOutcome.CHANGED, path=nfo, added=patch.added, removed=patch.removed)
