@@ -66,6 +66,38 @@ class TestMediaHttp:
         for bad in ({"status": "invalid_status"}, {"number": 12345}):
             assert (await client.patch(f"media/{media.id}", json=bad)).status_code == 422
 
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("new_path", "kept"),
+        [
+            pytest.param("/video/OTHER.mp4", False, id="换了文件: 大小与实测值作废"),
+            pytest.param("/video/A-1.mp4", True, id="同一路径: 保留"),
+            pytest.param(None, True, id="不改路径: 保留"),
+        ],
+    )
+    async def test_patch_path_clears_measurements(
+        self, client: AsyncClient, repo: Repository, new_path: str | None, kept: bool
+    ):
+        media = await repo.create_media_file(
+            library_id=1,
+            path="/video/A-1.mp4",
+            size=42,
+            video_width=1920,
+            video_height=1080,
+            video_frame_rate=29.97,
+        )
+        body = {"number": "A-1"} if new_path is None else {"path": new_path}
+
+        resp = await client.patch(f"media/{media.id}", json=body)
+
+        assert resp.status_code == 200
+        item = resp.json()
+        assert (item["size"], item["video_width"], item["video_height"], item["video_frame_rate"]) == (
+            (42, 1920, 1080, 29.97) if kept else (None, None, None, None)
+        )
+        # 文件名里没有分辨率标记, 实测值清掉后有效分辨率随之清空.
+        assert (item["definition"] == "1080p") is kept
+
         deleted = await client.delete(f"media/{media.id}")
         assert deleted.status_code == 204
         assert (await client.delete("media/9999")).status_code == 404

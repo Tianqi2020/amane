@@ -4,6 +4,7 @@ import {
   IconAdjustmentsHorizontal,
   IconCopy,
   IconFolderDown,
+  IconPhotoX,
   IconScan,
   IconTrash,
 } from "@tabler/icons-react";
@@ -20,6 +21,7 @@ import type { LibraryResponse } from "@/client/types.gen";
 import { BroomIcon } from "@/components/common/broom-icon";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { CleanupPanel } from "@/components/library/cleanup-panel";
+import { ImageTrashPanel } from "@/components/library/image-trash-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 
@@ -41,6 +43,7 @@ export function LibraryActionButtons({
   const { t } = useTranslation(["library", "common"]);
   const queryClient = useQueryClient();
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [imageTrashOpen, setImageTrashOpen] = useState(false);
 
   const invalidate = () =>
     void queryClient.invalidateQueries({ queryKey: listLibrariesQueryKey() });
@@ -152,6 +155,13 @@ export function LibraryActionButtons({
       >
         <BroomIcon size={16} />
       </HintedActionIcon>
+      <HintedActionIcon
+        variant="light"
+        onClick={() => setImageTrashOpen(true)}
+        label={t("imageTrash.tooltip")}
+      >
+        <IconPhotoX size={16} />
+      </HintedActionIcon>
       <HintedActionIcon variant="light" onClick={onConfigure} label={t("configureLibrary")}>
         <IconAdjustmentsHorizontal size={16} />
       </HintedActionIcon>
@@ -174,6 +184,11 @@ export function LibraryActionButtons({
         <IconTrash size={16} />
       </HintedActionIcon>
       <CleanupPanel library={library} opened={cleanupOpen} onClose={() => setCleanupOpen(false)} />
+      <ImageTrashPanel
+        library={library}
+        opened={imageTrashOpen}
+        onClose={() => setImageTrashOpen(false)}
+      />
     </Group>
   );
 }

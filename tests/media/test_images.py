@@ -394,9 +394,9 @@ class TestCoverWatermarks:
         with Image.open(dest) as img:
             assert img.size == (200, 280)
 
-    @pytest.mark.parametrize("definition", DEFINITION_VALUES)
+    @pytest.mark.parametrize("definition", [value for value in DEFINITION_VALUES if value not in ("5K", "6K")])
     def test_paints_each_definition(self, definition: str, tmp_path: Path):
-        """只带分辨率标记的文件也要画出一枚角标."""
+        """只带分辨率标记的文件也要画出一枚角标 (5K / 6K 没有内置图片, 见下一条)."""
         dest = tmp_path / "cover.jpg"
         Image.new("RGB", (200, 280), "blue").save(dest)
         before = dest.read_bytes()
@@ -414,8 +414,9 @@ class TestCoverWatermarks:
         )
         assert dest.read_bytes() != before
 
-    def test_skips_when_definition_has_no_stamp(self, tmp_path: Path):
-        """档位之外的取值没有内置 PNG: 整张图不动."""
+    @pytest.mark.parametrize("definition", ["vhs", "5K", "6K"])
+    def test_skips_when_definition_has_no_stamp(self, definition: str, tmp_path: Path):
+        """没有内置 PNG 的取值 (档位之外, 以及未提供图片的 5K / 6K): 整张图不动, 不打分辨率角标."""
         dest = tmp_path / "cover.jpg"
         Image.new("RGB", (200, 280), "blue").save(dest)
         before = dest.read_bytes()
@@ -425,7 +426,7 @@ class TestCoverWatermarks:
                 has_subtitle=False,
                 uncensored=False,
                 mosaic=None,
-                definition="vhs",
+                definition=definition,
                 jpeg_quality=_TEST_JPEG_QUALITY,
                 scale=_TEST_SCALE,
             )
@@ -621,3 +622,53 @@ class TestCoverWatermarks:
             assert isinstance(top, tuple) and isinstance(bottom, tuple)
             assert top[2] > 180 and top[0] < 80
             assert bottom[0] > 180 and bottom[2] < 80
+
+    def test_corner_none_skips_only_that_kind(self, tmp_path: Path):
+        dest = tmp_path / "cover.jpg"
+        Image.new("RGB", (400, 300), "blue").save(dest)
+        user_dir = tmp_path / "watermarks"
+        user_dir.mkdir()
+        Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
+        Image.new("RGBA", (40, 20), (0, 255, 0, 255)).save(user_dir / "uncensored.png")
+        changed = apply_cover_watermarks(
+            dest,
+            has_subtitle=True,
+            uncensored=True,
+            mosaic=None,
+            definition=None,
+            watermark_dir=user_dir,
+            scale=0.2,
+            corners={
+                WatermarkKind.SUBTITLE: WatermarkCorner.NONE,
+                WatermarkKind.UNCENSORED: WatermarkCorner.TOP_LEFT,
+            },
+            jpeg_quality=_TEST_JPEG_QUALITY,
+        )
+        assert changed is True
+        with Image.open(dest) as img:
+            rgb = img.convert("RGB")
+            first_slot = rgb.getpixel((20, 20))
+            assert isinstance(first_slot, tuple)
+            # 中字选了「无」: 无码章占左上第一格, 没有被中字挤到下面
+            assert first_slot[1] > 180 and first_slot[0] < 80
+
+    def test_corner_none_for_all_leaves_file_untouched(self, tmp_path: Path):
+        dest = tmp_path / "cover.jpg"
+        Image.new("RGB", (400, 300), "blue").save(dest)
+        before = dest.read_bytes()
+        user_dir = tmp_path / "watermarks"
+        user_dir.mkdir()
+        Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
+        changed = apply_cover_watermarks(
+            dest,
+            has_subtitle=True,
+            uncensored=False,
+            mosaic=None,
+            definition=None,
+            watermark_dir=user_dir,
+            scale=0.2,
+            corners=dict.fromkeys(WatermarkKind, WatermarkCorner.NONE),
+            jpeg_quality=_TEST_JPEG_QUALITY,
+        )
+        assert changed is False
+        assert dest.read_bytes() == before
