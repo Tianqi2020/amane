@@ -384,7 +384,7 @@ def test_commit_removes_stores_and_journal(test_mode_journal: ChangeJournal, tmp
     victim.write_bytes(b"x")
     fsops.remove(victim, library_root=root)
 
-    assert commit_journal(test_mode_journal) == 1
+    assert commit_journal(test_mode_journal).removed_stores == 1
 
     assert not (root / UNDO_DIRNAME).exists()
     assert test_mode_journal.path is not None and not test_mode_journal.path.exists()

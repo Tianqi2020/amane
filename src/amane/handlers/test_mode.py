@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import os
 from contextlib import AsyncExitStack
 
 import structlog
@@ -13,7 +14,7 @@ import structlog
 from ..db.models import Library, TaskType
 from ..db.repository import Repository
 from ..library.journal import JournalEntry, JournalOp, get_journal
-from ..library.undo import UndoOutcome, UndoStatus, sweep_undo_roots, undo_fs_entry
+from ..library.undo import UndoOutcome, UndoStatus, plan_undo, sweep_undo_roots, undo_fs_entry
 from ..utils.path import nfc_path, path_is_under, path_key
 from ._common import LibraryTaskLocks
 from .models import (
@@ -70,14 +71,18 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             processed: list[JournalEntry] = []
             total = len(entries)
             max_seq = max((e.seq for e in entries), default=0)
+            blocked = await asyncio.to_thread(plan_undo, entries)
+            # 文件条目先倒序撤回, 数据库路径 (MEDIA_PATH) 最后统一处理: 依据的是文件撤回之后的磁盘实况.
+            ordered = [e for e in reversed(entries) if e.op is not JournalOp.MEDIA_PATH]
+            ordered += [e for e in reversed(entries) if e.op is JournalOp.MEDIA_PATH]
             await self.report_progress(0, total, "undo")
             try:
-                for index, entry in enumerate(reversed(entries), start=1):
+                for index, entry in enumerate(ordered, start=1):
                     lib_id = entry_library(entry, libraries)
                     if lib_id is not None and lib_id not in locked:
                         # 拿锁之后才出现的库: 留在账本里等下一次.
                         continue
-                    outcome = await self._undo_one(entry)
+                    outcome = await self._undo_one(entry, blocked.get(entry.seq))
                     processed.append(entry)
                     match outcome.status:
                         case UndoStatus.UNDONE:
@@ -138,11 +143,11 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         )
         return TaskResult(True, result=result, followups=followups)
 
-    async def _undo_one(self, entry: JournalEntry) -> UndoOutcome:
+    async def _undo_one(self, entry: JournalEntry, blocked: str | None) -> UndoOutcome:
         try:
             if entry.op is JournalOp.MEDIA_PATH:
                 return await self._undo_media_path(entry)
-            return await asyncio.to_thread(undo_fs_entry, entry)
+            return await asyncio.to_thread(undo_fs_entry, entry, blocked)
         except Exception as exc:
             logger.warning("test mode undo entry crashed", seq=entry.seq, error=str(exc), exc_info=True)
             return UndoOutcome(UndoStatus.FAILED, str(exc))
@@ -157,6 +162,12 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             return UndoOutcome(UndoStatus.NOOP)
         if current != nfc_path(entry.dest):
             return UndoOutcome(UndoStatus.SKIPPED, f"数据库里的路径已不是整理后的路径, 未改回: {row.path}")
+        # 只在文件确实回到了旧位置时才改回; 挪动被跳过 (文件还在新位置) 时数据库不动.
+        old_there, new_there = await asyncio.to_thread(
+            lambda: (os.path.lexists(entry.path or ""), os.path.lexists(entry.dest or ""))
+        )
+        if not old_there or new_there:
+            return UndoOutcome(UndoStatus.SKIPPED, f"文件没有回到原位置, 数据库路径未改回: {entry.path}")
         write = await self._repo.update_media_file_path(entry.media_file_id, entry.path)
         if write.updated is not None:
             return UndoOutcome(UndoStatus.UNDONE)

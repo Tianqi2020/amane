@@ -11427,6 +11427,14 @@ export const TestModeCommitResponseSchema = {
         removed_stores: {
             type: 'integer',
             title: 'Removed Stores'
+        },
+        orphans: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Orphans',
+            default: []
         }
     },
     type: 'object',

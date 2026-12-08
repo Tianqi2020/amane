@@ -102,7 +102,7 @@ async def test_commit_deletes_stores_and_journal(client: AsyncClient, safe_path:
     committed = await client.post("test-mode/commit")
 
     assert committed.status_code == 200
-    assert committed.json() == {"removed_stores": 1}
+    assert committed.json() == {"removed_stores": 1, "orphans": []}
     assert not (root / UNDO_DIRNAME).exists()
     assert (await client.get("test-mode")).json()["entries"] == 0
     # 清空后没有可撤回的记录.

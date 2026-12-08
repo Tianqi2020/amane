@@ -264,6 +264,40 @@ async def test_undo_skips_what_the_user_changed_and_keeps_those_entries(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_skipped_move_leaves_database_path_with_the_file(world: _World, test_mode_journal: ChangeJournal) -> None:
+    """视频的挪动因原位置被占而跳过时, 数据库路径不能改回旧路径 (文件还在新位置)."""
+    await world.build()
+    await world.organize()
+    dest = world.dest_dir / "MIDV-123.mp4"
+    world.src.write_bytes(b"someone else's file")  # 原位置被占
+
+    result = await world.undo()
+
+    assert result.result is not None and result.result.skipped >= 1
+    media = await world.repo.get_media_file(world.media_id)
+    assert media is not None and media.path == str(dest)
+    assert dest.read_bytes() == b"video bytes" and world.src.read_bytes() == b"someone else's file"
+    assert any(e.op.value == "media_path" for e in test_mode_journal.effective_entries())
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_keeps_new_nfo_when_stored_original_is_lost(world: _World, test_mode_journal: ChangeJournal) -> None:
+    """被覆盖的原 NFO 在存放处丢了: 撤回不删 amane 新写的 NFO, 否则两份都没了."""
+    await world.build()
+    await world.organize()
+    nfo = world.dest_dir / "MIDV-123.nfo"
+    assert "user nfo" not in nfo.read_text(encoding="utf-8")
+    for stored in (world.root / UNDO_DIRNAME).rglob("MIDV-123.nfo"):
+        stored.unlink()
+
+    result = await world.undo()
+
+    assert result.result is not None and result.result.skipped >= 1
+    assert nfo.is_file()
+    assert any(item.path == str(nfo) for item in result.result.items)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_undo_with_empty_journal_is_a_noop(world: _World, test_mode_journal: ChangeJournal) -> None:
     await world.build()
     result = await world.undo()

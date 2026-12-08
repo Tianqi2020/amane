@@ -34,3 +34,5 @@ class TestModeCommitResponse(BaseModel):
 
     removed_stores: int
     """被永久删除的存放处个数."""
+    orphans: list[str] = []
+    """记录已清掉但没能删净的存放目录 (孤儿), 需要手动处理."""

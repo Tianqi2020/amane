@@ -5985,6 +5985,10 @@ export type TestModeCommitResponse = {
      * Removed Stores
      */
     removed_stores: number;
+    /**
+     * Orphans
+     */
+    orphans?: Array<string>;
 };
 
 /**
