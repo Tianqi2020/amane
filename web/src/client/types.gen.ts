@@ -2274,6 +2274,134 @@ export type HotSettings = {
 };
 
 /**
+ * IdentityAction
+ */
+export type IdentityAction = 'same';
+
+/**
+ * IdentityDifference
+ *
+ * 旧 NFO 与网上不一致的一项 (标题仅供参考).
+ */
+export type IdentityDifference = {
+    field: MetadataField;
+    /**
+     * Nfo
+     */
+    nfo: string | number | Array<string> | null;
+    /**
+     * Online
+     */
+    online: string | number | Array<string> | null;
+};
+
+/**
+ * IdentityResolution
+ */
+export type IdentityResolution = 'confirmed' | 'recheck_passed';
+
+/**
+ * IdentityResolveRequest
+ */
+export type IdentityResolveRequest = {
+    action: IdentityAction;
+};
+
+/**
+ * IdentityResolveResponse
+ */
+export type IdentityResolveResponse = {
+    review: IdentityReviewItem;
+    /**
+     * Organize Task Ids
+     */
+    organize_task_ids: Array<number>;
+};
+
+/**
+ * IdentityReviewItem
+ */
+export type IdentityReviewItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Media File Id
+     */
+    media_file_id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    /**
+     * Path
+     */
+    path: string;
+    status: IdentityReviewStatus;
+    resolution: IdentityResolution | null;
+    verdict: IdentityVerdict;
+    /**
+     * Confidence
+     */
+    confidence: number | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * File Duration
+     */
+    file_duration: number | null;
+    /**
+     * Difference Reasons
+     */
+    difference_reasons: Array<string>;
+    /**
+     * Differences
+     */
+    differences: Array<IdentityDifference>;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * IdentityReviewListResponse
+ */
+export type IdentityReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<IdentityReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * IdentityReviewStatus
+ */
+export type IdentityReviewStatus = 'pending' | 'resolved';
+
+/**
+ * IdentityVerdict
+ *
+ * 为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.
+ */
+export type IdentityVerdict = 'no' | 'undecided' | 'low_confidence' | 'unavailable';
+
+/**
  * ImageTrashListing
  */
 export type ImageTrashListing = {
@@ -2590,6 +2718,10 @@ export type LegacyNfoSummary = {
      * Pending Review
      */
     pending_review?: Array<string>;
+    /**
+     * Identity Held
+     */
+    identity_held?: boolean;
 };
 
 /**
@@ -4158,6 +4290,12 @@ export type NfoConfig = {
      */
     write_set?: boolean;
     /**
+     * Male Actors
+     *
+     * NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)
+     */
+    male_actors?: boolean;
+    /**
      * Series Folder Check
      *
      * 整理前检查视频所在的「系列文件夹\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查
@@ -4197,6 +4335,12 @@ export type NfoConfig = {
  * 未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
  */
 export type NfoImportConfig = {
+    /**
+     * Auto On Scrape
+     *
+     * 刮削媒体库里的文件时自动读取旁边的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削
+     */
+    auto_on_scrape?: boolean;
     /**
      * Llm Enabled
      */
@@ -4414,7 +4558,7 @@ export type OrganizeConflict = {
  *
  * 整理未处理的原因.
  */
-export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate';
+export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate' | 'identity_unconfirmed';
 
 /**
  * OrganizeResult
@@ -8744,6 +8888,74 @@ export type ResolveDuplicateReviewResponses = {
 };
 
 export type ResolveDuplicateReviewResponse = ResolveDuplicateReviewResponses[keyof ResolveDuplicateReviewResponses];
+
+export type ListIdentityReviewsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: IdentityReviewStatus | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/identity-reviews';
+};
+
+export type ListIdentityReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListIdentityReviewsError = ListIdentityReviewsErrors[keyof ListIdentityReviewsErrors];
+
+export type ListIdentityReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: IdentityReviewListResponse;
+};
+
+export type ListIdentityReviewsResponse = ListIdentityReviewsResponses[keyof ListIdentityReviewsResponses];
+
+export type ResolveIdentityReviewData = {
+    body: IdentityResolveRequest;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/identity-reviews/{review_id}/resolve';
+};
+
+export type ResolveIdentityReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveIdentityReviewError = ResolveIdentityReviewErrors[keyof ResolveIdentityReviewErrors];
+
+export type ResolveIdentityReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: IdentityResolveResponse;
+};
+
+export type ResolveIdentityReviewResponse = ResolveIdentityReviewResponses[keyof ResolveIdentityReviewResponses];
 
 export type BrowserBackendsData = {
     body?: never;

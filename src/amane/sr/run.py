@@ -1,4 +1,3 @@
-import asyncio
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..utils.process import run_process
 from .args import build_args
 from .binary import ensure_binary
 from .tool import get_preset_meta
@@ -54,26 +54,14 @@ async def run_SR(input: Path, output: Path, config: SrConfig, data_dir: Path, *,
 
         # realesrgan 从 CWD 解析模型路径
         log.info("sr process starting")
-        proc = await asyncio.create_subprocess_exec(
-            binary_path,
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=binary_path.parent,
-        )
-
-        try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            duration = (time.monotonic() - started) * 1000
+        proc = await run_process([binary_path, *args], cwd=binary_path.parent, timeout=timeout)
+        duration = (time.monotonic() - started) * 1000
+        if proc.timed_out:
             log.error("sr process timeout", timeout=timeout)
             return SrResult(False, error=f"进程超时 ({timeout=}s)", duration_ms=duration)
 
-        duration = (time.monotonic() - started) * 1000
-        stdout = stdout_bytes.decode(errors="replace")
-        stderr = stderr_bytes.decode(errors="replace")
+        stdout = proc.stdout.decode(errors="replace")
+        stderr = proc.stderr.decode(errors="replace")
 
         if proc.returncode != 0:
             log.error("sr process failed", returncode=proc.returncode, stderr=stderr)
