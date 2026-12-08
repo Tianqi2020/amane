@@ -179,6 +179,11 @@ class RestoreResult(BaseModel):
     error: str | None = None
 
 
+def _same_file(left: Path, right: Path) -> bool:
+    """按解析后的路径与平台大小写规则比较两个路径是否指向同一文件."""
+    return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
+
+
 def _read_manifest(batch_dir: Path) -> TrashBatchManifest | None:
     try:
         return TrashBatchManifest.model_validate_json((batch_dir / BATCH_MANIFEST_NAME).read_bytes())
@@ -311,6 +316,9 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
         return result(RestoreOutcome.FAILED, str(exc))
     trash_dir = library_root / TRASH_DIRNAME
     batch_dir = trash_dir / item.batch
+    # 按解析后的路径判断: 大小写变体与别名写法不能绕过字面前缀检查.
+    if is_descendant(dest, trash_dir):
+        return result(RestoreOutcome.FAILED, "不能还原到回收目录内")
     if not os.path.lexists(source):
         return result(RestoreOutcome.MISSING)
     if _read_manifest(batch_dir) is None:
@@ -321,6 +329,8 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
         return result(RestoreOutcome.FAILED, "回收项位于批次目录之外")
     if not is_descendant(dest, library_root):
         return result(RestoreOutcome.FAILED, "原位置位于库根之外")
+    if _same_file(source, batch_dir / BATCH_MANIFEST_NAME):
+        return result(RestoreOutcome.FAILED, "不能还原批次清单")
     if dest.is_dir() and not dest.is_symlink():
         return result(RestoreOutcome.FAILED, "原位置是目录")
 
