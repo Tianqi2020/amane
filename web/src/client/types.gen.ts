@@ -2090,6 +2090,7 @@ export type HotSettings = {
     sr?: SrConfig;
     semantic?: SemanticConfig;
     feature_tags?: FeatureTagsConfig;
+    library_defaults?: LibraryDefaultsConfig;
     watermark?: WatermarkConfig;
     llm?: LlmConfig;
     r18?: R18Config;
@@ -2535,6 +2536,68 @@ export type LibraryCreateRequest = {
      * Scan
      */
     scan?: boolean;
+};
+
+/**
+ * LibraryDefaultsConfig
+ *
+ * 新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库.
+ */
+export type LibraryDefaultsConfig = {
+    /**
+     * Video Template
+     *
+     * 视频路径模板
+     */
+    video_template?: string | null;
+    /**
+     * Thumb Template
+     *
+     * 缩略图路径模板
+     */
+    thumb_template?: string | null;
+    /**
+     * Poster Template
+     *
+     * 海报路径模板
+     */
+    poster_template?: string | null;
+    /**
+     * Fanart Template
+     *
+     * 背景图路径模板
+     */
+    fanart_template?: string | null;
+    /**
+     * Extrafanart Template
+     *
+     * 剧照目录模板
+     */
+    extrafanart_template?: string | null;
+    /**
+     * Extrafanart Name Template
+     *
+     * 剧照文件名模板
+     */
+    extrafanart_name_template?: string | null;
+    /**
+     * Nfo Template
+     *
+     * NFO 路径模板
+     */
+    nfo_template?: string | null;
+    /**
+     * Trailer Template
+     *
+     * 预告片路径模板
+     */
+    trailer_template?: string | null;
+    /**
+     * Subtitle Template
+     *
+     * 字幕路径模板
+     */
+    subtitle_template?: string | null;
 };
 
 /**
