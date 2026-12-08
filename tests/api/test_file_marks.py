@@ -222,6 +222,10 @@ async def _run(client: AsyncClient, *ids: int) -> dict[str, Any]:
         (["unchanged", "no_source"], FileMarksImageOutcome.UNCHANGED),
         (["written", "no_source"], FileMarksImageOutcome.UPDATED),
         (["no_source", "no_source"], FileMarksImageOutcome.SKIPPED_NO_SOURCE),
+        (["no_target", "no_target"], FileMarksImageOutcome.SKIPPED_NO_TARGET),
+        (["no_target", "no_source"], FileMarksImageOutcome.SKIPPED_NO_SOURCE),
+        (["no_target", "unchanged"], FileMarksImageOutcome.UNCHANGED),
+        (["no_target", "written"], FileMarksImageOutcome.UPDATED),
         (["written", "failed"], FileMarksImageOutcome.FAILED),
         (["no_source", "failed"], FileMarksImageOutcome.FAILED),
     ],
@@ -455,6 +459,35 @@ async def test_poster_without_source_is_cropped_from_thumb(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_missing_targets_are_not_created(
+    client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], fake_client: FakeClient, tmp_path: Path
+) -> None:
+    """库里没有的 poster / thumb 不新建: 都没有 → skipped_no_target 且不联网; 只缺一张 → 只更新另一张."""
+    case = await make_case("ABC-123-C.mp4", poster_urls=[POSTER_URL])
+    case.thumb.unlink()
+    case.poster.unlink()
+    before = _snapshot(case.folder)
+
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["images"] == "skipped_no_target"
+    assert len(item["notes"]) == 2
+    assert "库里没有缩略图 (thumb.jpg)" in item["notes"][0]
+    assert {k: v for k, v in _snapshot(case.folder).items() if k != "ABC-123.nfo"} == {
+        k: v for k, v in before.items() if k != "ABC-123.nfo"
+    }
+    assert fake_client.downloads == []
+
+    case.poster.write_bytes(OLD)  # 只有海报在
+    (item,) = (await _run(client, case.media_id))["results"]
+    assert item["images"] == "updated"
+    assert case.poster.read_bytes() == await _expected(runtime, POSTER_URL, tmp_path, subtitle=True)
+    assert not case.thumb.exists()
+    assert len(item["notes"]) == 1
+    assert fake_client.downloads == [POSTER_URL]  # 封面不需要, 不取
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_unbound_media_only_patches_nfo(client: AsyncClient, make_case: Callable[..., Any]) -> None:
     case = await make_case("ABC-123-C.mp4", bound=False)
     (item,) = (await _run(client, case.media_id))["results"]
@@ -494,6 +527,9 @@ async def test_targets_follow_current_file_name(
         thumb_template="{link_dir}/{video_name}-thumb.jpg",
         poster_template="{link_dir}/{video_name}-poster.jpg",
     )
+    (folder_thumb, folder_poster) = (case.folder / f"{stem}-thumb.jpg", case.folder / f"{stem}-poster.jpg")
+    folder_thumb.write_bytes(OLD)  # 库里已有这两张 (别的工具按文件名写的旧图), 本操作只更新已有的
+    folder_poster.write_bytes(OLD)
     (item,) = (await _run(client, case.media_id))["results"]
     assert item["images"] == "updated"
     subtitle = stem.endswith("-C")
@@ -604,6 +640,7 @@ async def test_batch_counts_missing_and_order(client: AsyncClient, make_case: Ca
         "updated": 1,  # plain: 旧图换成无水印源图
         "unchanged": 0,
         "skipped_no_source": 0,
+        "skipped_no_target": 0,
         "skipped_watermark_off": 0,
         "skipped_link": 0,
         "skipped_unbound": 1,

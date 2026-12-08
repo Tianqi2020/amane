@@ -10255,6 +10255,11 @@
             "title": "Skipped No Source",
             "default": 0
           },
+          "skipped_no_target": {
+            "type": "integer",
+            "title": "Skipped No Target",
+            "default": 0
+          },
           "skipped_watermark_off": {
             "type": "integer",
             "title": "Skipped Watermark Off",
@@ -10286,6 +10291,7 @@
           "updated",
           "unchanged",
           "skipped_no_source",
+          "skipped_no_target",
           "skipped_watermark_off",
           "skipped_link",
           "skipped_unbound",

@@ -30,7 +30,7 @@ from ..parsing import (
     nominal_frame_rate,
     parse_file_info,
 )
-from ..utils.threads import existing_disk_path, in_thread
+from ..utils.threads import existing_disk_path, in_thread, path_exists
 from ._common import effective_format3d, effective_stereo, refresh_external_subtitle, refresh_video_info
 from .file import LibraryImagePlacer, PlaceResult, _acquire_first_local
 
@@ -41,6 +41,7 @@ class FileMarksImageOutcome(StrEnum):
     UPDATED = "updated"
     UNCHANGED = "unchanged"
     SKIPPED_NO_SOURCE = "skipped_no_source"
+    SKIPPED_NO_TARGET = "skipped_no_target"
     SKIPPED_WATERMARK_OFF = "skipped_watermark_off"
     SKIPPED_LINK = "skipped_link"
     SKIPPED_UNBOUND = "skipped_unbound"
@@ -67,6 +68,7 @@ class _ImageOutcome(StrEnum):
     WRITTEN = "written"
     UNCHANGED = "unchanged"
     NO_SOURCE = "no_source"
+    NO_TARGET = "no_target"
     FAILED = "failed"
 
 
@@ -76,7 +78,7 @@ class _ImageReport(BaseModel):
 
 
 def summarize_images(reports: Sequence[_ImageReport]) -> FileMarksImageOutcome:
-    """两张图 (poster、thumb) 的结果汇总成一个桶: 有失败 → failed; 有写入 → updated; 有相同 → unchanged; 都没源 → 无源."""
+    """两张图 (poster、thumb) 的结果汇总成一个桶: 有失败 → failed; 有写入 → updated; 有相同 → unchanged; 其余全是跳过时, 有无源的 → 无源, 否则 → 库里没有目标图."""
     outcomes = {report.outcome for report in reports}
     if _ImageOutcome.FAILED in outcomes:
         return FileMarksImageOutcome.FAILED
@@ -84,7 +86,9 @@ def summarize_images(reports: Sequence[_ImageReport]) -> FileMarksImageOutcome:
         return FileMarksImageOutcome.UPDATED
     if _ImageOutcome.UNCHANGED in outcomes:
         return FileMarksImageOutcome.UNCHANGED
-    return FileMarksImageOutcome.SKIPPED_NO_SOURCE
+    if _ImageOutcome.NO_SOURCE in outcomes:
+        return FileMarksImageOutcome.SKIPPED_NO_SOURCE
+    return FileMarksImageOutcome.SKIPPED_NO_TARGET
 
 
 _PLACE_TO_REPORT = {
@@ -100,6 +104,7 @@ def _place_marked_covers(
     *,
     thumb_local: Path | None,
     poster_local: Path | None,
+    existing: frozenset[Path],
     config: HotSettings,
     file_info: FileInfo,
     content_type: ContentType,
@@ -107,7 +112,10 @@ def _place_marked_covers(
     library_root: Path,
     trash_batch: TrashBatch,
 ) -> list[_ImageReport]:
-    """用无水印源图在库外重做 thumb 与 poster 并落库; 一张失败不影响另一张."""
+    """用无水印源图在库外重做 thumb 与 poster 并落库; 一张失败不影响另一张.
+
+    只更新库里已有的图: 目标不在 ``existing`` 里的那张不新建.
+    """
     reports: list[_ImageReport] = []
     with LibraryImagePlacer(
         config=config,
@@ -120,6 +128,8 @@ def _place_marked_covers(
     ) as placer:
 
         def report(label: str, target: Path, source: Path | None, *, crop: bool = False) -> _ImageReport:
+            if target not in existing:
+                return _ImageReport(outcome=_ImageOutcome.NO_TARGET, note=f"库里没有{label} ({target.name}), 已跳过")
             if source is None:
                 return _ImageReport(outcome=_ImageOutcome.NO_SOURCE, note=f"{label}没有可用的无水印源图, 已跳过")
             try:
@@ -178,14 +188,22 @@ async def _update_images(
         return FileMarksImageOutcome.FAILED, [f"图片路径渲染失败: {exc}"]
 
     # 源图只取 Resource 里的无水印原图 (本地有就不联网), 与整理的取法一致.
+    # 先看目标在不在: 都不在时不取源图, 免得无谓联网; 海报在而封面不在时, 封面仍要取来裁海报.
+    existing = frozenset([p for p in (paths.thumb, paths.poster) if await path_exists(p)])
     thumb_urls, poster_urls = metadata.thumb_urls, metadata.poster_urls
-    thumb_local = await _acquire_first_local(thumb_urls, resource_store, web_client) if thumb_urls else None
-    poster_local = await _acquire_first_local(poster_urls, resource_store, web_client) if poster_urls else None
+    poster_local = None
+    if paths.poster in existing and poster_urls:
+        poster_local = await _acquire_first_local(poster_urls, resource_store, web_client)
+    needs_thumb = paths.thumb in existing or (paths.poster in existing and poster_local is None)
+    thumb_local = (
+        await _acquire_first_local(thumb_urls, resource_store, web_client) if needs_thumb and thumb_urls else None
+    )
 
     reports = await _place_marked_covers(
         paths,
         thumb_local=thumb_local,
         poster_local=poster_local,
+        existing=existing,
         config=config,
         file_info=file_info,
         content_type=metadata.content_type,
