@@ -6250,6 +6250,20 @@ export type TaskWorkerResponse = {
 };
 
 /**
+ * TestModeClearResiduesResponse
+ */
+export type TestModeClearResiduesResponse = {
+    /**
+     * Removed
+     */
+    removed: number;
+    /**
+     * Failed
+     */
+    failed?: Array<string>;
+};
+
+/**
  * TestModeCommitResponse
  */
 export type TestModeCommitResponse = {
@@ -6294,6 +6308,20 @@ export type TestModeLibraryCount = {
 };
 
 /**
+ * TestModeResidue
+ */
+export type TestModeResidue = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Bytes
+     */
+    bytes: number;
+};
+
+/**
  * TestModeStatusResponse
  */
 export type TestModeStatusResponse = {
@@ -6317,6 +6345,10 @@ export type TestModeStatusResponse = {
      * Undo Running
      */
     undo_running: boolean;
+    /**
+     * Residues
+     */
+    residues?: Array<TestModeResidue>;
 };
 
 /**
@@ -10376,6 +10408,22 @@ export type CommitTestModeResponses = {
 };
 
 export type CommitTestModeResponse = CommitTestModeResponses[keyof CommitTestModeResponses];
+
+export type ClearTestModeResiduesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/test-mode/clear-residues';
+};
+
+export type ClearTestModeResiduesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TestModeClearResiduesResponse;
+};
+
+export type ClearTestModeResiduesResponse = ClearTestModeResiduesResponses[keyof ClearTestModeResiduesResponses];
 
 export type GetToolCatalogData = {
     body?: never;

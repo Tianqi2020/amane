@@ -1106,6 +1106,14 @@
     "summary_one": "testMode.summary",
     "summary_other": "testMode.summary",
     "libraryRow_one": "testMode.libraryRow",
-    "libraryRow_other": "testMode.libraryRow"
+    "libraryRow_other": "testMode.libraryRow",
+    "orphansTitle": "Some stores could not be fully removed",
+    "orphansBody": "The records were cleared, but these store folders are still there. Remove them by hand, or use \"Clear leftovers\" below:",
+    "residuesTitle": "Leftover stores outside the journal",
+    "residuesBody": "{{value}} folders, {{size}} in total, are not in the journal (left behind when records were cleared, or the journal was lost). They will not be undone and do not show in the scan or cleanup panels.",
+    "clearResidues": "Clear leftovers",
+    "residuesCleared": "Leftovers cleared",
+    "residuesConfirmTitle": "Clear leftovers?",
+    "residuesConfirmBody": "This permanently deletes {{value}} leftover store folders ({{size}}). It cannot be undone."
   }
 }

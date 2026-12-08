@@ -11898,6 +11898,28 @@ export const TaskWorkerResponseSchema = {
     title: 'TaskWorkerResponse'
 } as const;
 
+export const TestModeClearResiduesResponseSchema = {
+    properties: {
+        removed: {
+            type: 'integer',
+            title: 'Removed'
+        },
+        failed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Failed',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'removed'
+    ],
+    title: 'TestModeClearResiduesResponse'
+} as const;
+
 export const TestModeCommitResponseSchema = {
     properties: {
         removed_stores: {
@@ -11968,6 +11990,25 @@ export const TestModeLibraryCountSchema = {
     title: 'TestModeLibraryCount'
 } as const;
 
+export const TestModeResidueSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        bytes: {
+            type: 'integer',
+            title: 'Bytes'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'bytes'
+    ],
+    title: 'TestModeResidue'
+} as const;
+
 export const TestModeStatusResponseSchema = {
     properties: {
         enabled: {
@@ -11992,6 +12033,14 @@ export const TestModeStatusResponseSchema = {
         undo_running: {
             type: 'boolean',
             title: 'Undo Running'
+        },
+        residues: {
+            items: {
+                $ref: '#/components/schemas/TestModeResidue'
+            },
+            type: 'array',
+            title: 'Residues',
+            default: []
         }
     },
     type: 'object',
