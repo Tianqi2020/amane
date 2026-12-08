@@ -1545,3 +1545,65 @@ async def test_solver_clearance_429_concurrent_requests_queue_through_limiter():
     assert len(fetcher.calls) == 6
     assert len(order) == 6
     assert web.requested_urls == ["https://www.javlibrary.com/seed"]
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_first_concurrent_batch_reuses_clearance_recorded_by_peer():
+    """首批并发 (起初没有 clearance): 排队等信号量期间别人记下了 clearance, 拿到信号量后先试一次直连."""
+    web = _SolverWeb(_sessionless_clearance_handler, delay=0.02)
+    fetcher = _FakeFetcher([(200, "<html>d1</html>"), (200, "<html>d2</html>")])
+    solver = _clearance_solver(web, fetcher, concurrency=1)
+
+    results = await asyncio.gather(*(solver.get_page(f"https://www.javlibrary.com/{n}", scope="jl") for n in "abc"))
+
+    assert all(r[0] is not None for r in results)
+    assert len(web.requested_urls) == 1  # 只有第一个打了 solver, 其余排队后改走直连
+    assert len(fetcher.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_breaker_cools_down_then_retrips_on_one_failure():
+    now = [1000.0]
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(403, "x")] * 3 + [(403, "x")] + [(200, "<html>ok</html>")])
+    solver = _clearance_solver(web, fetcher, monotonic=lambda: now[0])
+
+    for name in "abcde":
+        await solver.get_page(f"https://www.javlibrary.com/{name}", scope="jl")
+    assert "jl" in solver._clearance_disabled
+    assert len(fetcher.calls) == 3
+
+    now[0] += 599
+    await solver.get_page("https://www.javlibrary.com/f", scope="jl")
+    assert len(fetcher.calls) == 3  # 冷却中仍不直连
+
+    now[0] += 2  # 过了 10 分钟: 冷却结束, 先由 solver 重新记下 clearance, 之后的请求才直连探测
+    await solver.get_page("https://www.javlibrary.com/g", scope="jl")
+    assert "jl" not in solver._clearance_disabled
+    assert len(fetcher.calls) == 3
+    await solver.get_page("https://www.javlibrary.com/h", scope="jl")  # 探测失败 -> 立即重新熔断
+    assert len(fetcher.calls) == 4
+    assert "jl" in solver._clearance_disabled
+
+    now[0] += 601
+    await solver.get_page("https://www.javlibrary.com/i", scope="jl")  # solver 重新记下
+    await solver.get_page("https://www.javlibrary.com/j", scope="jl")  # 探测成功
+    assert len(fetcher.calls) == 5
+    assert "jl" not in solver._clearance_disabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 410, 500])
+async def test_solver_clearance_non_challenge_status_keeps_clearance(status: int):
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(status, "nope"), (200, "<html>d</html>")])
+    solver = _clearance_solver(web, fetcher)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    second = await solver.get_page("https://www.javlibrary.com/missing", scope="jl")
+    third = await solver.get_page("https://www.javlibrary.com/c", scope="jl")
+
+    assert second[0] == "<html>https://www.javlibrary.com/missing</html>"  # 该 URL 回退 solver
+    assert third == ("<html>d</html>", None)  # clearance 没丢, 下一个仍直连
+    assert solver._clearance_quick_failures.get("jl", 0) == 0
+    assert web.requested_urls == ["https://www.javlibrary.com/a", "https://www.javlibrary.com/missing"]
