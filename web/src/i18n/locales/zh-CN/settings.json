@@ -18,7 +18,8 @@
     "semantic": "语义检索",
     "feature_tags": "功能标签",
     "library_defaults": "默认模板",
-    "test_mode": "测试模式"
+    "test_mode": "测试模式",
+    "discard": "弃置"
   },
   "sections": {
     "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值",
@@ -1197,6 +1198,28 @@
       "enabled": {
         "label": "启用",
         "description": "对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键撤回或确认后清空记录. 数据库不退回"
+      }
+    },
+    "discard": {
+      "rar_path": {
+        "label": "rar 程序",
+        "description": "命令行的 Rar.exe (不是 WinRAR.exe); 只写程序名时到 PATH 里找"
+      },
+      "archive_root": {
+        "label": "等待上传文件夹",
+        "description": "弃置影片的 rar 放在这里. 必须是已存在的目录的绝对路径, 不能在任何媒体库之内, 也不能把媒体库包在里面; 留空时弃置功能不可用"
+      },
+      "password": {
+        "label": "rar 密码",
+        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它"
+      },
+      "recovery_percent": {
+        "label": "恢复记录占比 (%)",
+        "description": "rar 恢复记录, 抵御压缩包局部损坏; 0 关闭"
+      },
+      "preset_reasons": {
+        "label": "预设原因",
+        "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
       }
     }
   },
