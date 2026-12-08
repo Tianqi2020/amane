@@ -109,7 +109,11 @@
     "actions": {
       "replace": "用新的替换",
       "keepOld": "保留旧的",
-      "keepBoth": "两个都留"
+      "keepBoth": "两个都留",
+      "groupCopies": "同一部片的多个备份",
+      "groupMistake": "其中一个是误录",
+      "onlyExisting": "只要库里已有的",
+      "onlyNew": "只要新的"
     },
     "file": {
       "new": "本次整理的文件",
@@ -126,7 +130,11 @@
       "duration": "时长",
       "subtitle": "中字",
       "version": "版本",
-      "cd": "分段"
+      "cd": "分段",
+      "nfoTitle": "NFO 标题",
+      "year": "年份",
+      "actors": "演员",
+      "studio": "片商"
     },
     "version": {
       "normal": "普通",
@@ -139,7 +147,8 @@
       "filename": "文件名",
       "content_type": "条目类型",
       "none": "未标记"
-    }
+    },
+    "looksDifferent": "两个文件内容明显不同，可能是同番号的两部片"
   },
   "identity": {
     "empty": "没有待确认的视频身份",

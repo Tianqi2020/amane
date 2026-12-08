@@ -232,3 +232,25 @@ async def test_version_from_nfo_across_libraries(
     result = await _run(repo, resource_store, lib_id, new_id)
     assert result.conflicted == int(held)
     assert (await repo.get_duplicate_review_by_media(new_id) is not None) is held
+
+
+def _nfo_with_actor(video: Path, actor: str, tag: str | None = None) -> None:
+    extra = f"<tag>{tag}</tag>" if tag else ""
+    video.with_suffix(".nfo").write_text(f"<movie><actor><name>{actor}</name></actor>{extra}</movie>", encoding="utf-8")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("new_actor", "held"), [("乙", True), ("甲", False)])
+async def test_different_version_held_only_when_content_differs(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, new_actor: str, held: bool
+) -> None:
+    """版本不同: 内容明显不同 (演员无交集) 才拦, 内容相同不拦."""
+    lib_id, root = await _library(repo, tmp_path)
+    meta_id = await _metadata(repo)
+    _, old_video = await _file(repo, lib_id, root, meta_id, f"old/{NUMBER}.mp4")
+    _nfo_with_actor(old_video, "甲", "流出")
+    new_id, new_video = await _file(repo, lib_id, root, meta_id, f"inbox/{NUMBER} a.mp4")
+    _nfo_with_actor(new_video, new_actor)
+    result = await _run(repo, resource_store, lib_id, new_id)
+    assert result.conflicted == int(held)
+    assert (await repo.get_duplicate_review_by_media(new_id) is not None) is held
