@@ -2,6 +2,7 @@
   "title": "Settings",
   "tabs": {
     "scraping": "Movie Scraping",
+    "rating": "Rating",
     "media_server": "Media server",
     "nfo": "NFO",
     "nfo_import": "Legacy NFO import",
@@ -20,6 +21,7 @@
     "test_mode": "Test mode"
   },
   "sections": {
+    "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
   },
@@ -1105,6 +1107,32 @@
       "config": {
         "label": "Plugin configuration",
         "description": "Configuration fields provided by the plugin"
+      }
+    },
+    "rating": {
+      "mode": {
+        "label": "Mode",
+        "description": "Weighted: sources are weighted by rating count with a Bayesian adjustment; By priority: only the highest-priority source's rating is used",
+        "options": {
+          "weighted": "Weighted",
+          "priority": "By priority"
+        }
+      },
+      "prior_mean": {
+        "label": "Prior mean",
+        "description": "0-10; the combined rating moves toward it when there are few ratings"
+      },
+      "min_votes": {
+        "label": "Prior weight",
+        "description": "Equivalent number of votes for the Bayesian adjustment; 0 disables it"
+      },
+      "assumed_votes": {
+        "label": "Assumed vote count",
+        "description": "Vote count assumed for a source that does not report one"
+      },
+      "max_votes_per_site": {
+        "label": "Per-source vote cap",
+        "description": "Upper bound on the votes counted per source; 0 means no cap"
       }
     },
     "semantic": {

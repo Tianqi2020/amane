@@ -1084,6 +1084,28 @@ class SemanticConfig(BaseModel):
     auto_maintain: bool = Field(default=False, description="条目图片变化后立即增量索引; 打开时视觉模型常驻")
 
 
+class RatingMode(StrEnum):
+    """综合评分的取值方式."""
+
+    WEIGHTED = "weighted"
+    PRIORITY = "priority"
+
+
+class RatingConfig(BaseModel):
+    """影片综合评分. 派生值只在写入元数据与本 section 变化时重算, 契约见 docs/dev/data-model.md."""
+
+    mode: RatingMode = Field(
+        default=RatingMode.WEIGHTED,
+        description="综合: 各来源按评分人数加权并做贝叶斯修正; 按优先级: 只取字段优先级最高来源的评分",
+    )
+    prior_mean: float = Field(default=8.0, ge=0, le=10, description="先验均分 (0-10), 评分人数不足时综合分向它靠拢")
+    min_votes: int = Field(default=10, ge=0, description="贝叶斯修正的先验权重 (等效票数); 0 表示不修正")
+    assumed_votes: int = Field(default=20, ge=1, description="来源不提供评分人数时按多少人计")
+    max_votes_per_site: int = Field(
+        default=100, ge=0, description="单个来源计入加权的人数上限, 避免大站压过其余来源; 0 表示不封顶"
+    )
+
+
 class FeatureTagsConfig(BaseModel):
     """功能标签: 某项功能按名称占用的用户标签, 键是功能标识, 值是标签名.
 
@@ -1176,6 +1198,7 @@ class HotSettings(BaseModel):
         return data
 
     scraping: ScrapingConfig = ScrapingConfig()
+    rating: RatingConfig = RatingConfig()
     media_server: MediaServerConfig = MediaServerConfig()
     nfo: NfoConfig = NfoConfig()
     nfo_import: NfoImportConfig = NfoImportConfig()
