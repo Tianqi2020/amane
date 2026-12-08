@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import R18Named, R18Person, R18Video, R18VideoDetail
 
-
 _TITLE_SIMILARITY = 0.5
 
 
