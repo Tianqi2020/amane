@@ -317,6 +317,7 @@ class TestTaskResult:
                 {
                     "type": "organize",
                     "organized": 1,
+                    "misfit": 2,
                     "skipped": 0,
                     "conflicted": 1,
                     "failed": 0,
