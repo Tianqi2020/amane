@@ -59,7 +59,8 @@
   "tabs": {
     "nfo": "NFO 冲突",
     "series": "系列文件夹",
-    "duplicates": "重复影片"
+    "duplicates": "重复影片",
+    "identity": "视频身份"
   },
   "series": {
     "empty": "没有待确认的系列文件夹",
@@ -138,6 +139,35 @@
       "filename": "文件名",
       "content_type": "条目类型",
       "none": "未标记"
+    }
+  },
+  "identity": {
+    "empty": "没有待确认的视频身份",
+    "confirmed": "已确认, 该文件可以整理",
+    "differentHint": "该文件保持搁置. 请手动修改番号后重新刮削; 重新刮削判定为同一部片时, 这条待审会自动清除.",
+    "fileDuration": "文件时长 {{minutes}} 分钟",
+    "status": {
+      "pending": "待确认",
+      "resolved": "已处理"
+    },
+    "resolution": {
+      "confirmed": "已确认是同一部",
+      "recheck_passed": "重新刮削已通过"
+    },
+    "verdict": {
+      "no": "大模型: 不是同一部",
+      "undecided": "大模型无法判断",
+      "low_confidence": "大模型把握不足",
+      "unavailable": "未启用大模型"
+    },
+    "columns": {
+      "path": "视频文件",
+      "differences": "旧 NFO 与网上的差异",
+      "verdict": "判定"
+    },
+    "actions": {
+      "same": "是同一部片",
+      "different": "不是"
     }
   }
 }
