@@ -20,10 +20,10 @@ from ...db.models import (
 from ...db.repos import DuplicateReviewRow
 from ...handlers.duplicates import find_duplicates, trash_media_file
 from ...handlers.models import OrganizePayload
-from ...library import TrashBatch, TrashBatchKind
+from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
 from ...organize.duplicates import file_version
 from ...parsing import ContentType, parse_file_info
-from ..deps import RepoDep, RuntimeDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.duplicate_reviews import (
     DuplicateAction,
     DuplicateFileInfo,
@@ -149,7 +149,7 @@ async def _source_changed(
 
 
 async def _resolve_locked(
-    review_id: int, action: DuplicateAction, repo: RepoDep
+    review_id: int, action: DuplicateAction, repo: RepoDep, config: ConfigDep
 ) -> DuplicateResolveResponse | JSONResponse:
     review = await repo.get_duplicate_review(review_id)
     if review is None or review.id is None:
@@ -177,6 +177,7 @@ async def _resolve_locked(
     assert other.id is not None
     media_id, media_library_id = media.id, media.library_id
 
+    media_extensions = frozenset(config.hot.watcher.media_extensions) or MEDIA_EXTENSIONS
     queue_organize = True
     batch = TrashBatch.start(TrashBatchKind.DUPLICATE)
     match action:
@@ -185,7 +186,9 @@ async def _resolve_locked(
             if library is None:
                 raise HTTPException(status_code=404, detail="媒体库不存在")
             try:
-                trashed = await trash_media_file(other, library, batch)
+                trashed = await trash_media_file(
+                    repo, other, library, batch, media_extensions=media_extensions, number=metadata.number
+                )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
             await repo.delete_media_file(other.id)
@@ -196,7 +199,9 @@ async def _resolve_locked(
             if library is None:
                 raise HTTPException(status_code=404, detail="媒体库不存在")
             try:
-                trashed = await trash_media_file(media, library, batch)
+                trashed = await trash_media_file(
+                    repo, media, library, batch, media_extensions=media_extensions, number=metadata.number
+                )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
             await repo.delete_media_file(media.id)
@@ -235,12 +240,14 @@ async def _resolve_locked(
     responses={409: {"model": DuplicateMismatchResponse, "description": "待确认项已过期, 或已无重复"}},
 )
 async def resolve_duplicate_review(
-    review_id: int, req: DuplicateResolveRequest, repo: RepoDep, runtime: RuntimeDep
+    review_id: int, req: DuplicateResolveRequest, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
 ) -> DuplicateResolveResponse | JSONResponse:
     """人工决定被拦下的文件与库里已有文件的去留.
 
     ``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入
-    它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的文件带配套的外挂字幕, 行随之删除.
+    它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
+    视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,
+    其父目录因此变空则一并删除.
     入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.
 
     处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为
@@ -260,4 +267,4 @@ async def resolve_duplicate_review(
             except TimeoutError:
                 raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试") from None
             stack.callback(lock.release)
-        return await _resolve_locked(review_id, req.action, repo)
+        return await _resolve_locked(review_id, req.action, repo, config)
