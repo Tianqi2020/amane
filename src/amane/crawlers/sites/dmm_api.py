@@ -45,6 +45,11 @@ class _NameItem(ResponseModel):
     name: str = ""
 
 
+class _SeriesRef(ResponseModel):
+    id: str | None = None
+    name: str = ""
+
+
 class _SamplePicture(ResponseModel):
     imageLarge: str = ""
 
@@ -174,7 +179,7 @@ DIGITAL_QUERY = """query FetchDigitalContent($id: ID!) {
     duration
     actresses { name }
     directors { name }
-    series { name }
+    series { id name }
     maker { name }
     label { name }
     genres { name }
@@ -225,7 +230,7 @@ class DigitalContent(ResponseModel):
     duration: int = 0
     actresses: list[_NameItem] = Field(default_factory=list)
     directors: list[_NameItem] = Field(default_factory=list)
-    series: _NameItem | None = None
+    series: _SeriesRef | None = None
     maker: _NameItem | None = None
     label: _NameItem | None = None
     genres: list[_NameItem] = Field(default_factory=list)
@@ -245,3 +250,95 @@ class _DigitalData(ResponseModel):
 
 class DigitalResponse(ResponseModel):
     data: _DigitalData = Field(default_factory=_DigitalData)
+
+
+# --- 系列清单 (video.dmm.co.jp) ---
+
+SERIES_OF_CONTENT_QUERY = """query FetchContentSeries($id: ID!) {
+  ppvContent(id: $id) {
+    series { id name }
+  }
+}"""
+
+SERIES_PAGE_SIZE = 100
+"""``legacySearchPPV`` 单页上限; 超过按 offset 翻页."""
+
+# 实测可用的形态: limit / offset 写成字面量, 只有筛选走变量. 换成 ``$limit: Int!`` 一类的变量声明未经实测.
+_SERIES_WORKS_QUERY = """query S($f: ContentSearchPPVFilterInput) {{
+  legacySearchPPV(limit: {limit}, offset: {offset}, floor: AV, sort: DELIVERY_START_DATE, filter: $f,
+                  includeExplicit: true, excludeUndelivered: false) {{
+    result {{
+      contents {{
+        id
+        title
+        deliveryStartAt
+        contentType
+        packageImage {{ mediumUrl largeUrl }}
+        actresses {{ id name }}
+        maker {{ id name }}
+      }}
+      pageInfo {{ totalCount }}
+    }}
+  }}
+}}"""
+
+
+def series_of_content_payload(cid: str) -> dict:
+    return {"operationName": "FetchContentSeries", "variables": {"id": cid}, "query": SERIES_OF_CONTENT_QUERY}
+
+
+def series_works_payload(series_id: str, offset: int) -> dict:
+    return {
+        "operationName": "S",
+        "variables": {"f": {"seriesIds": {"ids": [{"id": series_id}], "op": "OR"}}},
+        "query": _SERIES_WORKS_QUERY.format(limit=SERIES_PAGE_SIZE, offset=offset),
+    }
+
+
+class _SeriesOfContent(ResponseModel):
+    # GraphQL 在内容无系列时返回 null
+    series: _SeriesRef | None = None
+
+
+class _SeriesOfContentData(ResponseModel):
+    # GraphQL 在内容不存在时返回 null
+    ppvContent: _SeriesOfContent | None = None
+
+
+class SeriesOfContentResponse(ResponseModel):
+    data: _SeriesOfContentData = Field(default_factory=_SeriesOfContentData)
+
+
+class _SeriesActress(ResponseModel):
+    name: str = ""
+
+
+class SeriesContent(ResponseModel):
+    id: str
+    title: str = ""
+    deliveryStartAt: str | None = None
+    # GraphQL 在无封面图时返回 null
+    packageImage: _DigitalPackageImage | None = None
+    actresses: list[_SeriesActress] = Field(default_factory=list)
+
+
+class _SeriesPageInfo(ResponseModel):
+    totalCount: int = 0
+
+
+class _SeriesPageResult(ResponseModel):
+    contents: list[SeriesContent] = Field(default_factory=list)
+    pageInfo: _SeriesPageInfo = Field(default_factory=_SeriesPageInfo)
+
+
+class _SeriesPage(ResponseModel):
+    result: _SeriesPageResult = Field(default_factory=_SeriesPageResult)
+
+
+class _SeriesWorksData(ResponseModel):
+    # GraphQL 在筛选无结果或参数被拒时返回 null
+    legacySearchPPV: _SeriesPage | None = None
+
+
+class SeriesWorksResponse(ResponseModel):
+    data: _SeriesWorksData = Field(default_factory=_SeriesWorksData)

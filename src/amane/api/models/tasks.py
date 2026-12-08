@@ -30,6 +30,8 @@ from ...handlers import (
     ScrapeResult,
     SemanticBenchmarkResult,
     SemanticIndexResult,
+    SeriesRefreshPayload,
+    SeriesRefreshResult,
     TestModeUndoResult,
     UpscalePayload,
     UpscaleResult,
@@ -60,6 +62,7 @@ TaskResultPayload = Annotated[
     | RescrapeResult
     | SemanticIndexResult
     | SemanticBenchmarkResult
+    | SeriesRefreshResult
     | TestModeUndoResult,
     Field(discriminator="type"),
 ]
@@ -289,6 +292,10 @@ class RescrapeSubmission(RescrapePayload):
     type: Literal["rescrape"]
 
 
+class SeriesRefreshSubmission(SeriesRefreshPayload):
+    type: Literal["series_refresh"]
+
+
 class SemanticIndexSubmission(BaseModel):
     type: Literal["semantic_index"]
     limit: int | None = Field(default=None, ge=1, description="单次最多处理的条目数; 空表示全库")
@@ -329,13 +336,19 @@ TaskSubmission = Annotated[
     | ActorPushSubmission
     | RescrapeSubmission
     | SemanticIndexSubmission
-    | SemanticBenchmarkSubmission,
+    | SemanticBenchmarkSubmission
+    | SeriesRefreshSubmission,
     Field(discriminator="type"),
 ]
 
 
 RoutineSubmission = Annotated[
-    CleanupSubmission | UpscaleSubmission | R18ImportSubmission | RescrapeSubmission | SemanticIndexSubmission,
+    CleanupSubmission
+    | UpscaleSubmission
+    | R18ImportSubmission
+    | RescrapeSubmission
+    | SemanticIndexSubmission
+    | SeriesRefreshSubmission,
     Field(discriminator="type"),
 ]
 
