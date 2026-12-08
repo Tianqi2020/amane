@@ -697,6 +697,17 @@ function TitleDetailPage() {
                 <Text size="sm">{item.release}</Text>
               </FieldBlock>
             )}
+            {(item.release_physical || item.release_digital) && (
+              <FieldBlock label={t("detail.fields.releaseKinds")}>
+                <Text size="sm">
+                  {t("detail.fields.releasePhysical")}{" "}
+                  {item.release_physical ?? t("detail.fields.releaseNone")}
+                  {" / "}
+                  {t("detail.fields.releaseDigital")}{" "}
+                  {item.release_digital ?? t("detail.fields.releaseNone")}
+                </Text>
+              </FieldBlock>
+            )}
             {runtime && (
               <FieldBlock label={t("detail.fields.runtime")} lock={lockProps("runtime")}>
                 <Text size="sm">{runtime}</Text>
