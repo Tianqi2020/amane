@@ -4,9 +4,11 @@
 因 r18dev 是无 HTTP 的 SQL 爬虫, 不使用 TOML 数据驱动, 直接测试映射层.
 """
 
+import pytest
+
 from amane.crawlers.r18dev.mapper import _generate_gallery, to_metadata
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
-from amane.crawlers.r18dev.repository import content_id_candidates
+from amane.crawlers.r18dev.repository import content_id_candidates, pick_rows
 
 # --- 封面与海报 ---
 
@@ -130,3 +132,133 @@ class TestContentIdCandidates:
     def test_no_zero_padding_when_not_needed(self):
         result = content_id_candidates("ABC-456")
         assert len(result) == 2
+
+
+# --- 配信行与通販行 ---
+
+_DIGITAL = R18Video(
+    content_id="ssis00497",
+    service_code="digital",
+    release_date="2022-08-19",
+    runtime_mins=120,
+    jacket_full_url="digital/video/ssis00497/ssis00497pl",
+    jacket_thumb_url="digital/video/ssis00497/ssis00497ps",
+    gallery_full_first="digital/video/ssis00497/ssis00497jp-1",
+    gallery_full_last="digital/video/ssis00497/ssis00497jp-2",
+)
+_MONO = R18Video(
+    content_id="ssis497",
+    service_code="mono",
+    dvd_id="SSIS-497",
+    release_date="2022-08-23",
+    jacket_full_url="mono/movie/adult/ssis497/ssis497pl",
+    jacket_thumb_url="mono/movie/adult/ssis497/ssis497ps",
+)
+
+
+class TestPickRows:
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            ([], None),
+            ([{"content_id": "a", "service_code": "mono"}], ("a", None)),
+            ([{"content_id": "a", "service_code": "digital"}], ("a", None)),
+            # 配信为主, 通販只补; 与行顺序无关.
+            (
+                [
+                    {"content_id": "m", "service_code": "mono", "maker_id": 1},
+                    {"content_id": "d", "service_code": "digital", "maker_id": 1},
+                ],
+                ("d", "m"),
+            ),
+            # 同种多行取排在最前 (最早发行) 的一条.
+            (
+                [
+                    {"content_id": "m1", "service_code": "mono", "maker_id": 1},
+                    {"content_id": "m2", "service_code": "mono", "maker_id": 1},
+                    {"content_id": "d1", "service_code": "digital", "maker_id": 1},
+                    {"content_id": "d2", "service_code": "digital", "maker_id": 1},
+                ],
+                ("d1", "m1"),
+            ),
+            # 两种都没有 (レンタル / 电子书) 取第一行.
+            (
+                [{"content_id": "r", "service_code": "rental"}, {"content_id": "e", "service_code": "ebook"}],
+                ("r", None),
+            ),
+        ],
+    )
+    def test_pick(self, rows: list[dict], expected: tuple[str, str | None] | None):
+        picked = pick_rows(rows)
+        if expected is None:
+            assert picked is None
+        else:
+            assert (picked[0]["content_id"], picked[1]["content_id"] if picked[1] else None) == expected
+
+    def test_reused_dvd_id_pairs_only_the_same_film(self):
+        """AAD-004: 同一 dvd_id 被 2004 年动画 (厂商 40002) 与 2009 年作品 (厂商 40025) 复用."""
+        rows = [
+            {"content_id": "1aad004", "service_code": "mono", "maker_id": 40002, "title_ja": "魔法少女アニメ第一巻"},
+            {"content_id": "24aad00004", "service_code": "digital", "maker_id": 40025, "title_ja": "人妻の秘密"},
+            {"content_id": "24aad004", "service_code": "mono", "maker_id": 40025, "title_ja": "人妻の秘密 DVD"},
+        ]
+        picked = pick_rows(rows, ["aad00004", "aad004", "aad4"])
+        assert picked is not None
+        assert (picked[0]["content_id"], picked[1]["content_id"]) == ("24aad00004", "24aad004")
+
+    @pytest.mark.parametrize(
+        ("digital", "mono", "paired"),
+        [
+            ({"maker_id": 1, "title_ja": "あ"}, {"maker_id": 2, "title_ja": "全然違うタイトルです"}, False),
+            (
+                {"maker_id": None, "title_ja": "人妻の秘密を暴く"},
+                {"maker_id": None, "title_ja": "人妻の秘密を暴く 完全版"},
+                True,
+            ),
+            ({"maker_id": None, "title_ja": "ABCDEFGHI"}, {"maker_id": None, "title_ja": "ABCDEFxyz"}, True),
+            ({"maker_id": None, "title_ja": None}, {"maker_id": None, "title_ja": None}, False),
+        ],
+        ids=["different_maker_and_title", "similar_title", "same_prefix", "no_evidence"],
+    )
+    def test_pairing_evidence(self, digital: dict, mono: dict, paired: bool):
+        rows = [
+            {"content_id": "d", "service_code": "digital", **digital},
+            {"content_id": "m", "service_code": "mono", **mono},
+        ]
+        picked = pick_rows(rows)
+        assert picked is not None and (picked[1] is not None) is paired
+
+    def test_exact_content_id_ranks_before_dvd_id_only(self):
+        rows = [
+            {"content_id": "x1", "service_code": "digital", "maker_id": 1},
+            {"content_id": "aad00004", "service_code": "digital", "maker_id": 1},
+        ]
+        picked = pick_rows(rows, ["aad00004"])
+        assert picked is not None and picked[0]["content_id"] == "aad00004"
+
+
+class TestReleaseKinds:
+    def test_both_rows_merge(self):
+        meta = to_metadata(R18VideoDetail(video=_DIGITAL, mono_video=_MONO), "SSIS-497")
+        assert (meta.release, meta.release_physical, meta.release_digital) == ("2022-08-23", "2022-08-23", "2022-08-19")
+        # 封面通販的排前, 配信的兜底; 其余以配信行为主.
+        assert meta.thumb_urls[0] == "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/ssis497/ssis497pl.jpg"
+        assert meta.thumb_urls[-1] == "https://pics.dmm.co.jp/digital/video/ssis00497/ssis00497pl.jpg"
+        assert meta.poster_urls[0].endswith("mono/movie/ssis497/ssis497ps.jpg")
+        assert meta.external_id == "ssis00497"
+        assert meta.runtime == 120
+        assert len(meta.extrafanart) == 2
+
+    def test_digital_only(self):
+        meta = to_metadata(R18VideoDetail(video=_DIGITAL), "SSIS-497")
+        assert (meta.release, meta.release_physical, meta.release_digital) == ("2022-08-19", None, "2022-08-19")
+
+    def test_mono_only(self):
+        meta = to_metadata(R18VideoDetail(video=_MONO), "SSIS-497")
+        assert (meta.release, meta.release_physical, meta.release_digital) == ("2022-08-23", "2022-08-23", None)
+        assert meta.thumb_urls[0].endswith("mono/movie/ssis497/ssis497pl.jpg")
+
+    def test_unknown_service_keeps_plain_release(self):
+        video = R18Video(content_id="x", service_code="rental", release_date="2020-01-02")
+        meta = to_metadata(R18VideoDetail(video=video), "X-1")
+        assert (meta.release, meta.release_physical, meta.release_digital) == ("2020-01-02", None, None)

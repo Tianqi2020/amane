@@ -712,6 +712,17 @@ class TestAggregate:
         assert result.raw["javdb"]["plot"] == result.metadata.plot
 
     @pytest.mark.asyncio
+    async def test_plot_promo_boilerplate_stripped_before_aggregation(self):
+        """宣传套话在进入聚合时去掉 (翻译之前), 快照与字段值一致."""
+        plot = "あらすじです。<br>特集「ベスト」はこちら！<br>※配信方法によって収録内容が異なる場合があります。"
+        crawler = MockCrawler(result=MediaMetadata(number="X", title="T", plot=plot))
+
+        result = await aggregate(SearchQuery("X"), {K1: crawler}, defaultdict(lambda: [DB]))
+
+        assert result.metadata.plot == "あらすじです。"
+        assert result.raw["javdb"]["plot"] == "あらすじです。"
+
+    @pytest.mark.asyncio
     async def test_plot_normalized_on_cache_hit(self):
         """快照复用同样过归一: 旧快照里的 HTML 不会绕过归一."""
         crawler = MockCrawler(result=_full_metadata(number="X"))

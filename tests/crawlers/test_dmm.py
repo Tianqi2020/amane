@@ -3,12 +3,14 @@
 分类目录改写、候选顺序与 cid 形态是 DMM 详情页与 r18 dump 共用的契约; 页面解析走 TOML 数据驱动.
 """
 
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 from parsel import Selector
 
-from amane.crawlers.http import HttpClient
+from amane.crawlers.http import HttpClient, RequestError
+from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
 
@@ -229,3 +231,207 @@ def test_extrafanart_urls(html: str, expected: list[str]) -> None:
 )
 def test_cid_to_number(cid: str, retail: bool, expected: str) -> None:
     assert DmmCrawler._cid_to_number(cid, retail=retail) == expected
+
+
+# --- 配信 + 通販两页合并 ---
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_DIGITAL_URL = "https://video.dmm.co.jp/av/content/?id=start00331&i3_ref=search"
+_MONO_URL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/"
+_DIGITAL_RESPONSE = {
+    "data": {
+        "ppvContent": {
+            "title": "配信タイトル",
+            "maker": {"name": "SODクリエイト"},
+            "deliveryStartDate": "2025-06-16T15:00:00Z",
+            "duration": 7200,
+            "description": "配信の紹介文",
+            "packageImage": {
+                "largeUrl": "https://pics.dmm.co.jp/digital/video/start00331/start00331pl.jpg",
+                "mediumUrl": "https://pics.dmm.co.jp/digital/video/start00331/start00331ps.jpg",
+            },
+            "sample2DMovie": {"highestMovieUrl": "https://cc3001.dmm.co.jp/start00331.mp4"},
+        }
+    }
+}
+
+
+def _search_page(*urls: str) -> str:
+    return "".join(f'<script>{{"detailUrl":"{url}"}}</script>' for url in urls)
+
+
+def _dmm_client(
+    search_urls: tuple[str, ...], *, mono_html: str | Exception, digital: dict[str, object] | None = None
+) -> AsyncMock:
+    client = AsyncMock(spec=HttpClient)
+
+    async def get_html(url: str, **_: object) -> str:
+        if "/search/" in url:
+            return _search_page(*search_urls)
+        if isinstance(mono_html, Exception):
+            raise mono_html
+        return mono_html
+
+    client.get_html.side_effect = get_html
+    client.post_json.return_value = digital if digital is not None else _DIGITAL_RESPONSE
+    return client
+
+
+def _mono_html(cid: str = "1start331") -> str:
+    return (_FIXTURES / f"mono_{cid}.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_fetch_merges_digital_and_mono() -> None:
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html())
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == ("2025-07-24", "2025-07-24", "2025-06-17")
+    assert meta.number == "START-331"
+    # 配信为主: 标题 / 简介 / 预告片取配信页.
+    assert meta.title == "配信タイトル"
+    assert meta.plot == "配信の紹介文"
+    assert meta.trailer_urls == ["https://cc3001.dmm.co.jp/start00331.mp4"]
+    # 配信页没有的字段由通販页补.
+    assert meta.studio and meta.actors and meta.tags
+    # 实体封面排前, 配信封面兜底.
+    assert meta.thumb_urls[0] == "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1start331/1start331pl.jpg"
+    assert meta.thumb_urls[-1] == "https://pics.dmm.co.jp/digital/video/start00331/start00331pl.jpg"
+    assert meta.poster_urls[0].endswith("1start331ps.jpg")
+    assert meta.poster_urls[-1] == "https://pics.dmm.co.jp/digital/video/start00331/start00331ps.jpg"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mono_html",
+    [RequestError("u", "boom"), ""],
+    ids=["mono_request_error", "mono_empty_page"],
+)
+async def test_fetch_mono_failure_keeps_digital(mono_html: str | Exception) -> None:
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=mono_html)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == ("2025-06-17", None, "2025-06-17")
+    assert meta.thumb_urls == ["https://pics.dmm.co.jp/digital/video/start00331/start00331pl.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_digital_only_and_mono_only() -> None:
+    digital_only = await DmmCrawler(_dmm_client((_DIGITAL_URL,), mono_html="")).fetch(SearchQuery("START-331"))
+    assert digital_only is not None
+    assert (digital_only.release_physical, digital_only.release_digital) == (None, "2025-06-17")
+
+    mono_only = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono_only is not None
+    assert (mono_only.release, mono_only.release_physical, mono_only.release_digital) == (
+        "2025-07-24",
+        "2025-07-24",
+        None,
+    )
+    assert mono_only.thumb_urls[0].endswith("1start331pl.jpg")
+
+
+@pytest.mark.asyncio
+async def test_fetch_digital_failure_falls_back_to_mono_or_raises() -> None:
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html())
+    client.post_json.side_effect = RequestError("u", "digital down")
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == ("2025-07-24", "2025-07-24", None)
+
+    # 配信页返回空 (无标题) 同样退回通販页.
+    empty = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital={"data": {"ppvContent": None}})
+    fallback = await DmmCrawler(empty).fetch(SearchQuery("START-331"))
+    assert fallback is not None and fallback.release_physical == "2025-07-24"
+
+    # 两页都失败时照旧抛配信页的错.
+    both = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=RequestError("m", "mono down"))
+    both.post_json.side_effect = RequestError("u", "digital down")
+    with pytest.raises(RequestError):
+        await DmmCrawler(both).fetch(SearchQuery("START-331"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("digital_fields", "merged"),
+    [
+        # 标题不像、演员无交集、片商不同: 通販页是别的片, 只用配信页.
+        ({"title": "全く別の作品名", "maker": {"name": "別メーカー"}}, False),
+        # 只要片商相同就认定同一部.
+        ({"title": "全く別の作品名", "maker": {"name": "SODクリエイト"}}, True),
+        # 演员有交集.
+        ({"title": "全く別の作品名", "maker": {"name": "別メーカー"}, "actresses": [{"name": "__ACTOR__"}]}, True),
+    ],
+    ids=["different_film", "same_maker", "actor_overlap"],
+)
+async def test_fetch_requires_same_film_to_merge(digital_fields: dict[str, object], merged: bool) -> None:
+    mono = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono is not None
+    actor = mono.actors[0].name
+    fields = {k: ([{"name": actor}] if k == "actresses" else v) for k, v in digital_fields.items()}
+    response = {"data": {"ppvContent": {**_DIGITAL_RESPONSE["data"]["ppvContent"], **fields}}}
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital=response)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.release_physical is not None) is merged
+    assert meta.release_digital == "2025-06-17"
+
+
+@pytest.mark.parametrize(
+    ("number", "urls", "expected"),
+    [
+        ("START-331", (_DIGITAL_URL, _MONO_URL), _MONO_URL),
+        (
+            "STARS-988",
+            (
+                "https://video.dmm.co.jp/av/content/?id=stars00988&i3_ref=search",
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1stars988/",
+            ),
+            "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1stars988/",
+        ),
+        # 邻号 / 变体: 去掉厂商前缀后与检索番号不精确相等就不合并.
+        ("START-331", (_DIGITAL_URL, "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start3310/"), None),
+        ("START-331", (_DIGITAL_URL, "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331r/"), None),
+        (
+            "STSK-26",
+            (
+                "https://video.dmm.co.jp/av/content/?id=stsk00026&i3_ref=search",
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1stsk260/",
+            ),
+            None,
+        ),
+        # 主来源本身是通販页时没有伙伴.
+        ("START-331", (_MONO_URL,), None),
+        # 普通版优先于 d\d+ 前缀的限定版, 与搜索排序无关.
+        (
+            "START-331",
+            (
+                _DIGITAL_URL,
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=d2start331/",
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/",
+            ),
+            "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/",
+        ),
+    ],
+)
+def test_mono_partner_is_exact_same_number_only(number: str, urls: tuple[str, ...], expected: str | None) -> None:
+    crawler = DmmCrawler(AsyncMock(spec=HttpClient))
+    ordered = sorted(urls, key=lambda u: DmmCrawler._selection_key(u, crawler._exact_ids(number)), reverse=True)
+    assert crawler._mono_partner(ordered[0], ordered, crawler._exact_ids(number)) == expected
+
+
+@pytest.mark.parametrize(
+    ("category_url", "expected"),
+    [
+        ("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/", ("2025-07-24", "2025-07-24", None)),
+        ("https://www.dmm.co.jp/monthly/premium/-/detail/=/cid=start00331/", ("2025-07-24", None, "2025-07-24")),
+    ],
+    ids=["mono_is_physical", "monthly_is_digital"],
+)
+@pytest.mark.asyncio
+async def test_mono_page_release_kind_follows_category(category_url: str, expected: tuple[str, ...]) -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = _mono_html()
+    meta = await DmmCrawler(client)._scrape(category_url)
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == expected
