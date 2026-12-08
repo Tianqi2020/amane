@@ -257,13 +257,17 @@ class DmmCrawler(Crawler):
         return result
 
     def _primary_candidates(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> list[str]:
-        """与主来源同分类、cid 去前缀后与检索番号精确相等的候选 (含主来源本身, 保持搜索排序), 最多 3 个.
+        """与主来源同分类、cid 去前缀后与检索番号精确相等的候选 (含主来源本身, 保持搜索排序), 最多 3 个;
+        主来源自己就是原样精确命中时只有它.
 
         同一番号在配信柜台可能有多个互不相干的作品 (``1moon00026`` 与 2011 年的 ``414moon00026``),
         排在最前的不一定是用户要的那一部.
         """
         category = _parse_category(primary)
         out = [primary]
+        # 排在最前的候选 cid 已与番号原样精确相等时就是它, 带前缀的 (414moon00026 一类) 是别片, 不再抓.
+        if self._url_content_id(primary) in exact_ids:
+            return out
         for url in urls:
             if url == primary or _parse_category(url) is not category:
                 continue

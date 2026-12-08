@@ -160,7 +160,7 @@ class TestQueuedScrapeDedupe:
     async def test_resubmit_overwrites_queued_scrape(
         self, client: AsyncClient, seed_library: Repository, stop_worker: None
     ) -> None:
-        """同一文件已有排队中的刮削: 不再新建, 新参数覆盖旧载荷, 计入 skipped; 已被认领的才另建."""
+        """同一文件已有排队中的刮削: 不再新建, 新参数覆盖旧载荷, id 仍在 task_ids 并计入 overwritten; 已被认领的才另建."""
         media = await seed_library.create_media_file(library_id=1, path="/video/QDD-001.mp4")
         assert media.id is not None
         first = await client.post(
@@ -174,7 +174,8 @@ class TestQueuedScrapeDedupe:
             json={"submissions": [{"type": "scrape", "media_id": media.id, "use_cache": [], "legacy_nfo": True}]},
         )
         body = again.json()
-        assert (body["submitted"], body["skipped"]) == (0, 1)
+        assert (body["submitted"], body["overwritten"], body["skipped"]) == (1, 1, 0)
+        assert body["task_ids"] == [old_id]
         queued = [t for t in await seed_library.list_tasks(task_types=[TaskType.SCRAPE]) if t.status.value == "queued"]
         assert [t.id for t in queued] == [old_id]
         assert queued[0].payload["use_cache"] == []
@@ -191,4 +192,5 @@ class TestQueuedScrapeDedupe:
         third = await client.post(
             "tasks/batch/submit", json={"submissions": [{"type": "scrape", "media_id": media.id}]}
         )
-        assert (third.json()["submitted"], third.json()["skipped"]) == (1, 0)
+        assert (third.json()["submitted"], third.json()["overwritten"], third.json()["skipped"]) == (1, 0, 0)
+        assert third.json()["task_ids"] != [old_id]

@@ -225,6 +225,22 @@ class TestPickRows:
         orphan = pick_rows([rows[0], rows[1]], ["moon00026"])
         assert orphan is not None and (orphan[0]["content_id"], orphan[1]) == ("414moon00026", None)
 
+    def test_exact_digital_row_is_not_replaced_by_prefixed_row_with_partner(self):
+        """第一条配信行 content_id 与番号原样相等 (没有通販伙伴) 时, 带前缀且有伙伴的别片不能顶替它."""
+        rows = [
+            {"content_id": "moon00026", "service_code": "digital", "maker_id": 1, "title_ja": "全然別の作品"},
+            {
+                "content_id": "1moon00026",
+                "service_code": "digital",
+                "maker_id": 303643,
+                "title_ja": "股割れTバック痴女",
+            },
+            {"content_id": "1moon026", "service_code": "mono", "maker_id": 303643, "title_ja": "股割れTバック痴女 DVD"},
+        ]
+        picked = pick_rows(rows, ["moon00026", "moon026", "moon26"])
+        assert picked is not None
+        assert (picked[0]["content_id"], picked[1]) == ("moon00026", None)
+
     @pytest.mark.parametrize(
         ("digital", "mono", "paired"),
         [

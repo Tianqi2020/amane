@@ -12610,6 +12610,11 @@ export const TaskBatchSubmitResponseSchema = {
             type: 'integer',
             title: 'Submitted'
         },
+        overwritten: {
+            type: 'integer',
+            title: 'Overwritten',
+            default: 0
+        },
         missing: {
             type: 'integer',
             title: 'Missing'

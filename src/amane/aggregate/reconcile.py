@@ -8,6 +8,7 @@
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from enum import StrEnum
 
 from ..crawlers.models import MediaMetadata
@@ -258,6 +259,21 @@ def _norm_set(value: FieldValue | None) -> set[str]:
     return set()
 
 
+EXPLAINABLE_RELEASE_GAP_DAYS = 180
+"""网上只有配信日时, NFO 的 (实体) 日期与它相差不超过这么多天才算可解释; 差好几年多半不是同一部片."""
+
+
+def _release_explainable(comparison: FieldComparison) -> bool:
+    if comparison.field is not MetadataField.RELEASE or comparison.decided != comparison.nfo:
+        return False
+    try:
+        nfo = date.fromisoformat(str(comparison.nfo).replace("/", "-"))
+        online = date.fromisoformat(str(comparison.online).replace("/", "-"))
+    except ValueError:
+        return False
+    return abs((nfo - online).days) <= EXPLAINABLE_RELEASE_GAP_DAYS
+
+
 def assess_difference(
     comparisons: Sequence[FieldComparison], file_duration_seconds: float | None = None
 ) -> DifferenceAssessment:
@@ -286,8 +302,8 @@ def assess_difference(
         if c is None:
             continue
         # 发行日期: 与网上实体日和配信日都不等 (RULED) 才算冲突; 网上只有配信日、NFO 沿用实体日 (decided 即 NFO)
-        # 是日期不同但可解释, 不计入.
-        if c.verdict is Verdict.CONFLICT or (c.verdict is Verdict.RULED and c.decided != c.nfo):
+        # 且两者相差不超过 ``EXPLAINABLE_RELEASE_GAP_DAYS`` 天时, 是日期不同但可解释, 不计入.
+        if c.verdict is Verdict.CONFLICT or (c.verdict is Verdict.RULED and not _release_explainable(c)):
             fields.append(name)
     studio, publisher = cmp.get(MetadataField.STUDIO), cmp.get(MetadataField.PUBLISHER)
     nfo_makers = _norm_set(studio.nfo if studio else None) | _norm_set(publisher.nfo if publisher else None)
