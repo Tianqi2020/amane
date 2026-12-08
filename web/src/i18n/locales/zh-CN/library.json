@@ -129,15 +129,6 @@
     "label": "自动整理",
     "hint": "刮削完成后自动整理相应文件"
   },
-  "defaultMosaic": {
-    "label": "本库版本",
-    "hint": "文件名里没有版本标记时, 按这里的版本判断是否重复",
-    "auto": "自动识别",
-    "censored": "有码",
-    "uncensored": "无码",
-    "cracked": "破解",
-    "leaked": "流出"
-  },
   "ingest": {
     "label": "文件发现方式",
     "hint": "Webhook 需 CloudDrive2 会员, 性能好于监听挂载路径",

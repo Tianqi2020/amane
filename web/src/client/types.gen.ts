@@ -1311,7 +1311,8 @@ export type DuplicateFileInfo = {
      * Has Subtitle
      */
     has_subtitle: boolean;
-    mosaic_nature: MosaicNature | null;
+    version: DuplicateVersion;
+    version_source: VersionSource;
     /**
      * Cd
      */
@@ -1418,6 +1419,13 @@ export type DuplicateReviewListResponse = {
  * DuplicateReviewStatus
  */
 export type DuplicateReviewStatus = 'pending' | 'resolved';
+
+/**
+ * DuplicateVersion
+ *
+ * 影片版本: 同一版本的文件才可能互为重复. 有码与类型未知都是普通版; 中文字幕不区分版本.
+ */
+export type DuplicateVersion = 'normal' | 'uncensored' | 'cracked' | 'leaked';
 
 /**
  * EmbeddingKind
@@ -2691,7 +2699,6 @@ export type LibraryCreateRequest = {
      * Min File Size
      */
     min_file_size?: number;
-    default_mosaic?: MosaicNature | null;
     /**
      * Scan
      */
@@ -2881,7 +2888,6 @@ export type LibraryResponse = {
      * Min File Size
      */
     min_file_size: number;
-    default_mosaic?: MosaicNature | null;
 };
 
 /**
@@ -2984,7 +2990,6 @@ export type LibraryUpdateRequest = {
      * Min File Size
      */
     min_file_size?: number | null;
-    default_mosaic?: MosaicNature | null;
 };
 
 /**
@@ -4017,15 +4022,6 @@ export type MetadataUserTagsResponse = {
  * 马赛克标记; 有码是条目类型, 不在此列.
  */
 export type Mosaic = 'uncensored' | 'cracked' | 'leaked';
-
-/**
- * MosaicNature
- *
- * 马赛克性质: 展示口径的 有码 / 无码 / 破解 / 流出, 不落库.
- *
- * 比 ``Mosaic`` 多一个 ``CENSORED``: 标记是这一份文件自己的证据, 性质是标记与条目类型合成后的结果.
- */
-export type MosaicNature = 'censored' | 'uncensored' | 'cracked' | 'leaked';
 
 /**
  * MoveMode
@@ -7290,6 +7286,13 @@ export type ValidationError = {
         [key: string]: unknown;
     };
 };
+
+/**
+ * VersionSource
+ *
+ * 版本是从哪里判出来的, 按优先级: NFO、文件自己的标记、条目类型; 都没有就是普通版.
+ */
+export type VersionSource = 'nfo' | 'filename' | 'content_type' | 'none';
 
 /**
  * WatcherConfig
