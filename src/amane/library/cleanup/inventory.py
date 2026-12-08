@@ -23,7 +23,7 @@ import structlog
 from ...parsing.file_info import SubtitleIndex
 from ...utils.path import is_name_surrogate, path_key
 from ...utils.threads import in_thread
-from ..rules import RESERVED_DIRNAMES, media_file_size
+from ..rules import RESERVED_DIRNAMES, WORK_FILENAMES, media_file_size
 from ..scan import LibraryFileKind, LibraryHit, LibraryScan, UnwantedKind
 from .orphan import (
     ORPHAN_COOLDOWN_SECONDS,
@@ -411,6 +411,9 @@ def _walk(
     # 边遍历边传递会让排在媒体之前的子目录漏掉这个条件 (目录枚举顺序不保证). 本层媒体与
     # 最新 mtime 在第一个循环里一并算出, 不为此重扫子项.
     for child in children:
+        if child.name in WORK_FILENAMES:
+            # 整理工作文件: 既不是条目也不是库内容, 不计入子项, 不影响任何目录的判定.
+            continue
         total += 1
         path = Path(child.path)
         if child.name in RESERVED_DIRNAMES:

@@ -45,7 +45,7 @@ class JournalOp(StrEnum):
     MKDIR = "mkdir"
     RMDIR = "rmdir"
     MEDIA_PATH = "media_path"
-    """MediaFile ``media_file_id`` 的 path 从 ``path`` 改为 ``dest``."""
+    """MediaFile ``media_file_id`` 的 path 从 ``path`` 改为 ``dest``; 整理到别的库时 ``library_id`` 是原所属库."""
 
 
 class Fingerprint(BaseModel):
@@ -73,6 +73,8 @@ class JournalEntry(BaseModel):
     """PRESERVE: 存放处根目录 (``.amane_undo``); 清空记录时据此删除."""
     is_dir: bool = False
     media_file_id: int | None = None
+    library_id: int | None = None
+    """MEDIA_PATH: 改路径前的所属库 id; 撤回时连同路径一并改回. 其它条目为空."""
     done: bool = False
     ok: bool = True
     """完成行报告该操作没有生效 (已回滚或根本没发生); 撤回时无事可做."""
@@ -222,6 +224,7 @@ class ChangeJournal:
         undo_root: Path | None = None,
         is_dir: bool = False,
         media_file_id: int | None = None,
+        library_id: int | None = None,
     ) -> int:
         """先记后做: 返回 seq. 写入失败抛 ``OSError``, 调用方不得继续动磁盘."""
         with self._lock:
@@ -237,6 +240,7 @@ class ChangeJournal:
                 undo_root=str(undo_root) if undo_root is not None else None,
                 is_dir=is_dir,
                 media_file_id=media_file_id,
+                library_id=library_id,
             )
             self._append(
                 {"t": "begin", **entry.model_dump(mode="json", exclude={"done", "ok", "fingerprint", "undone"})}
