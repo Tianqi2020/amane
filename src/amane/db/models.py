@@ -301,6 +301,8 @@ class Metadata(SQLModel, table=True):
     extrafanart_urls: dict[str, list[str]] = Field(default_factory=dict, sa_column=Column(JSON))
     # 每站独立, 禁止折成单值.
     scores: dict[str, float] = Field(default_factory=dict, sa_column=Column(JSON))
+    # 综合评分: 由 scores / raw / locked_fields 与 rating 配置派生, 只经 ``aggregate.rating`` 计算; 契约见 docs/dev/data-model.md.
+    rating: float | None = None
     external_ids: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     source_urls: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     field_sources: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
@@ -335,6 +337,9 @@ class Metadata(SQLModel, table=True):
 
     @property
     def score(self) -> float | None:
+        """综合评分; 尚未派生 (None) 时回退 ``scores`` 首值."""
+        if self.rating is not None:
+            return self.rating
         if not self.scores:
             return None
         return float(next(iter(self.scores.values())))
