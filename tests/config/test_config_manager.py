@@ -591,6 +591,40 @@ class TestConfigManagerUpdate:
         assert mgr.hot.network.proxy == "http://proxy:8080"
         assert mgr.hot.worker.concurrency == 8
 
+    def test_third_level_patch_keeps_siblings(self, mgr: ConfigManager):
+        """三层局部补丁不冲掉同段其他键 (network.browser.solver_url 等)."""
+        mgr.update({"network": {"browser": {"solver_url": "http://solver.test:8191"}}})
+        mgr.update({"network": {"browser": {"solver_reuse_clearance": False}}})
+        assert mgr.hot.network.browser.solver_reuse_clearance is False
+        assert mgr.hot.network.browser.solver_url == "http://solver.test:8191"
+
+    def test_free_dict_field_replaced_wholesale(self, mgr: ConfigManager):
+        """自由 dict 字段整体替换: 补丁里省略的条目即被删除."""
+        mgr.update({"network": {"rate_limits": {"a.test": 1.0, "b.test": 2.0}}})
+        mgr.update({"network": {"rate_limits": {"a.test": 1.0}}})
+        assert mgr.hot.network.rate_limits == {"a.test": 1.0}
+        mgr.update({"network": {"rate_limits": {}}})
+        assert mgr.hot.network.rate_limits == {}
+
+    def test_site_config_cookie_entry_can_be_removed(self, mgr: ConfigManager):
+        """dict[str, 模型] 整体替换 (沿用旧语义): 站点条目内自由 dict 的键省略即删除."""
+        mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1", "b": "2"}}}}})
+        mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1"}}}}})
+        assert mgr.hot.scraping.site_config["javlibrary"].cookie == {"a": "1"}
+
+    def test_patch_one_plugin_keeps_other_plugins(self, mgr: ConfigManager):
+        """plugins 是 dict[str, 模型]: 按键合并, 只 PATCH 一个插件不冲掉其他插件."""
+        mgr.update({"plugins": {"acme.a": {"enabled": True}, "acme.b": {"enabled": True}}})
+        mgr.update({"plugins": {"acme.a": {"enabled": False}}})
+        assert mgr.hot.plugins["acme.a"].enabled is False
+        assert mgr.hot.plugins["acme.b"].enabled is True
+
+    def test_patch_one_site_config_entry_keeps_other_sites(self, mgr: ConfigManager):
+        mgr.update({"scraping": {"site_config": {"javlibrary": {"use_proxy": False}}}})
+        mgr.update({"scraping": {"site_config": {"javdb": {"use_proxy": False}}}})
+        assert mgr.hot.scraping.site_config["javlibrary"].use_proxy is False
+        assert mgr.hot.scraping.site_config["javdb"].use_proxy is False
+
     def test_empty_patch_noop(self, mgr: ConfigManager):
         """空 patch 不产生任何变化"""
         original = mgr.hot.model_dump()
