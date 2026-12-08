@@ -89,12 +89,8 @@ def _metadata_file_count_expr() -> ColumnElement[int]:
 
 
 def _metadata_score_expr() -> ColumnElement[Any]:
-    """评分排序键: ``scores`` 首值而非最大值, 与 `Metadata.score` 同口径.
-
-    json_each 按 JSON 文档顺序产出, 与 dict 插入顺序一致; 无评分的行键为 NULL, 不被排除.
-    """
-    scores = func.json_each(col(Metadata.scores)).table_valued("value")
-    return select(scores.c.value).correlate(Metadata).limit(1).scalar_subquery()
+    """评分排序键: 综合评分列 ``rating`` (与 `Metadata.score` 同口径); 无评分的行键为 NULL, 不被排除."""
+    return col(Metadata.rating)
 
 
 def _metadata_primary_order(
