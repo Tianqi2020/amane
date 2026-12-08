@@ -63,7 +63,7 @@
       },
       "keep_existing_images": {
         "label": "Keep existing images",
-        "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones"
+        "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
       },
       "verify_cover": {
         "label": "Verify Cover",

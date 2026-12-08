@@ -22,6 +22,31 @@
   "organize": {
     "tooltip": "整理落盘"
   },
+  "imageTrash": {
+    "tooltip": "旧图片回收站",
+    "title": "旧图片回收站",
+    "hint": "关闭「保留已有图片」后, 整理时被替换的旧图片、预告片与剧照挪入此处. 还原后, 原位置现有的文件会先挪进新的还原批次.",
+    "empty": "没有可还原的旧图片",
+    "truncated": "文件过多, 仅显示最近的 {{num}} 个",
+    "searchPlaceholder": "按路径或文件名搜索",
+    "selectAll": "全选",
+    "invert": "反选",
+    "selected": "已选 {{num}} 个",
+    "restoreSelected": "还原选中",
+    "restore": "还原",
+    "noMatch": "没有匹配的文件",
+    "groupTitle": "{{kind}} · {{time}} · {{num}} 个文件",
+    "originalExists": "原位置有文件",
+    "confirmTitle": "还原旧图片",
+    "confirmDesc": "将还原 {{num}} 个文件. 原位置现有的 {{existing}} 个文件会先挪进回收目录.",
+    "result": "已还原 {{restored}} 个, {{missing}} 个已不存在, {{failed}} 个失败",
+    "failedTitle": "{{num}} 个文件还原失败",
+    "kinds": {
+      "organize": "整理",
+      "restore": "还原",
+      "unknown": "其它"
+    }
+  },
   "columns": {
     "number": "番号",
     "path": "路径",

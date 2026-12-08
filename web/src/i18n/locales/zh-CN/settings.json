@@ -63,7 +63,7 @@
       },
       "keep_existing_images": {
         "label": "保留已有图片",
-        "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的"
+        "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的. 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原"
       },
       "verify_cover": {
         "label": "校验封面",
