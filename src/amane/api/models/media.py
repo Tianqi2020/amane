@@ -4,7 +4,17 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from ...db import MediaFile, MediaFileStatus
-from ...parsing import ContentType, Mosaic, MosaicNature, mosaic_nature, shows_uncensored
+from ...handlers.file_marks import FileMarksItem
+from ...parsing import (
+    ContentType,
+    Mosaic,
+    MosaicNature,
+    StereoFormat,
+    VideoSize,
+    effective_stereo_format,
+    mosaic_nature,
+    shows_uncensored,
+)
 from ...utils.model import create_partial_model, to_resp
 
 
@@ -23,22 +33,39 @@ class MediaFileResponse(BaseModel):
     uncensored: bool = False
     has_subtitle: bool = False
     definition: str | None = None
+    video_width: int | None = Field(default=None, description="实测画面宽度 (像素), 读不出为空")
+    video_height: int | None = Field(default=None, description="实测画面高度 (像素), 读不出为空")
+    video_frame_rate: float | None = Field(default=None, description="实测帧率 (fps, 容器原值), 读不出为空")
+    stereo_format: StereoFormat | None = Field(
+        default=None, description="有效立体排布: 手动值优先, 否则 VR 条目按宽高比猜测; 空为无 / 未知"
+    )
+    stereo_format_manual: bool = Field(default=False, description="立体排布是否为手动设定")
     metadata_id: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
 
-def to_media_file_response(media: MediaFile, content_type: ContentType | None = None) -> MediaFileResponse:
+def to_media_file_response(
+    media: MediaFile, content_type: ContentType | None = None, *, is_vr: bool = False
+) -> MediaFileResponse:
     """``censored`` / ``uncensored`` 是这一份文件的马赛克性质, 与 ``mosaic`` 及条目类型合成.
 
     ``censored`` 只看性质 (带无码标记的副本不算有码), ``uncensored`` 与列表的 ``uncensored`` 筛选同口径:
     条目类型为无码, 或这一份带无码标记. ``content_type`` 为 None (未绑定条目) 时只看自身标记.
+    ``is_vr`` 取自所属条目 (未绑定为假), 用于推导有效立体排布.
     """
     response = to_resp(MediaFileResponse, media)
+    size = (
+        VideoSize(width=media.video_width, height=media.video_height)
+        if media.video_width is not None and media.video_height is not None
+        else None
+    )
     return response.model_copy(
         update={
             "censored": mosaic_nature(media.mosaic, content_type) is MosaicNature.CENSORED,
             "uncensored": shows_uncensored(media.mosaic, content_type),
+            "stereo_format": effective_stereo_format(media.stereo_format, size, is_vr),
+            "stereo_format_manual": media.stereo_format is not None,
         }
     )
 
@@ -73,9 +100,60 @@ class MediaBatchRestoreNfoResponse(BaseModel):
     missing: list[int] = Field(description="不存在的 id")
 
 
+class MediaBatchUpdateFileMarksRequest(BaseModel):
+    """重新检测勾选视频的字幕、分辨率等文件相位, 就地更新 NFO 的文件相关标签与 poster / thumb 角标水印."""
+
+    ids: list[int] = Field(min_length=1, max_length=1000, description="MediaFile ID 列表; 上限防 SQLite 绑定变量超限")
+
+
+class FileMarksNfoCounts(BaseModel):
+    """各 NFO 结果的视频数."""
+
+    changed: int = 0
+    unchanged: int = 0
+    no_nfo: int = 0
+    ambiguous: int = 0
+    skipped_link: int = 0
+    failed: int = 0
+
+
+class FileMarksImageCounts(BaseModel):
+    """各图片结果的视频数."""
+
+    updated: int = 0
+    unchanged: int = 0
+    skipped_no_source: int = 0
+    skipped_no_target: int = 0
+    skipped_watermark_off: int = 0
+    skipped_link: int = 0
+    skipped_unbound: int = 0
+    failed: int = 0
+
+
+class MediaBatchUpdateFileMarksResponse(BaseModel):
+    results: list[FileMarksItem] = Field(description="每个存在的视频一项, 按请求顺序")
+    nfo_counts: FileMarksNfoCounts
+    image_counts: FileMarksImageCounts
+    missing: list[int] = Field(description="不存在的 id")
+
+
+class MediaBatchStereoFormatRequest(BaseModel):
+    """批量设定手动立体排布; ``stereo_format`` 为空表示清除手动值 (恢复自动推导)."""
+
+    ids: list[int] = Field(min_length=1, max_length=1000, description="MediaFile ID 列表; 上限防 SQLite 绑定变量超限")
+    stereo_format: StereoFormat | None = Field(description="手动值; NONE 为明确设为非立体, 空为清除")
+
+
+class MediaBatchStereoFormatResponse(BaseModel):
+    updated: list[int] = Field(description="已更新的 MediaFile ID")
+    missing: list[int] = Field(description="不存在的 id")
+
+
 if TYPE_CHECKING:
     type MediaFileUpdateRequest = MediaFile
 
 MediaFileUpdateRequest = create_partial_model(
-    MediaFile, fields=("status", "number", "path", "metadata_id"), partial_cls_name="MediaFileUpdateRequest"
+    MediaFile,
+    fields=("status", "number", "path", "metadata_id", "stereo_format"),
+    partial_cls_name="MediaFileUpdateRequest",
 )

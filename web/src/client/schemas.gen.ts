@@ -3180,6 +3180,223 @@ export const FileListResponseSchema = {
     title: 'FileListResponse'
 } as const;
 
+export const FileMarksImageCountsSchema = {
+    properties: {
+        updated: {
+            type: 'integer',
+            title: 'Updated',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        skipped_no_source: {
+            type: 'integer',
+            title: 'Skipped No Source',
+            default: 0
+        },
+        skipped_no_target: {
+            type: 'integer',
+            title: 'Skipped No Target',
+            default: 0
+        },
+        skipped_watermark_off: {
+            type: 'integer',
+            title: 'Skipped Watermark Off',
+            default: 0
+        },
+        skipped_link: {
+            type: 'integer',
+            title: 'Skipped Link',
+            default: 0
+        },
+        skipped_unbound: {
+            type: 'integer',
+            title: 'Skipped Unbound',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'FileMarksImageCounts',
+    description: '各图片结果的视频数.'
+} as const;
+
+export const FileMarksImageOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'updated',
+        'unchanged',
+        'skipped_no_source',
+        'skipped_no_target',
+        'skipped_watermark_off',
+        'skipped_link',
+        'skipped_unbound',
+        'failed'
+    ],
+    title: 'FileMarksImageOutcome'
+} as const;
+
+export const FileMarksItemSchema = {
+    properties: {
+        id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        has_subtitle: {
+            type: 'boolean',
+            title: 'Has Subtitle',
+            description: '重新检测后的中字相位 (文件名标记或同目录外挂字幕)'
+        },
+        definition: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Definition',
+            description: '有效分辨率档位 (实测优先, 否则文件名标记)'
+        },
+        frame_rate: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Frame Rate',
+            description: '标称帧率 (整数 fps), 读不出为空'
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '有效立体排布, 无 / 未知为空'
+        },
+        nfo: {
+            $ref: '#/components/schemas/FileMarksNfoOutcome'
+        },
+        nfo_added: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Added',
+            description: 'NFO 新增的标签值'
+        },
+        nfo_removed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Removed',
+            description: 'NFO 删除的标签值'
+        },
+        images: {
+            $ref: '#/components/schemas/FileMarksImageOutcome'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '失败或跳过的原因'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'path',
+        'has_subtitle',
+        'definition',
+        'frame_rate',
+        'stereo_format',
+        'nfo',
+        'images'
+    ],
+    title: 'FileMarksItem',
+    description: '一个视频的处理结果.'
+} as const;
+
+export const FileMarksNfoCountsSchema = {
+    properties: {
+        changed: {
+            type: 'integer',
+            title: 'Changed',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        no_nfo: {
+            type: 'integer',
+            title: 'No Nfo',
+            default: 0
+        },
+        ambiguous: {
+            type: 'integer',
+            title: 'Ambiguous',
+            default: 0
+        },
+        skipped_link: {
+            type: 'integer',
+            title: 'Skipped Link',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'FileMarksNfoCounts',
+    description: '各 NFO 结果的视频数.'
+} as const;
+
+export const FileMarksNfoOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'changed',
+        'unchanged',
+        'no_nfo',
+        'ambiguous',
+        'skipped_link',
+        'failed'
+    ],
+    title: 'FileMarksNfoOutcome'
+} as const;
+
 export const FilePhaseSummarySchema = {
     properties: {
         has_subtitle: {
@@ -3806,7 +4023,32 @@ export const HotSettingsSchema = {
         nfo: {
             $ref: '#/components/schemas/NfoConfig',
             default: {
-                tag_elements: 'both',
+                tags: {
+                    definition: {
+                        element: 'tag',
+                        template: '分辨率:{value}'
+                    },
+                    frame_rate: {
+                        element: 'tag',
+                        template: '帧率:{value}'
+                    },
+                    genres: {
+                        element: 'both',
+                        template: '{value}'
+                    },
+                    publisher: {
+                        element: 'tag',
+                        template: '发行商:{value}'
+                    },
+                    studio: {
+                        element: 'tag',
+                        template: '片商:{value}'
+                    },
+                    subtitle: {
+                        element: 'tag',
+                        template: '中文字幕'
+                    }
+                },
                 write_set: true,
                 lockdata: false,
                 mpaa: 'JP-18+',
@@ -5521,6 +5763,122 @@ export const MediaBatchRestoreNfoResponseSchema = {
     title: 'MediaBatchRestoreNfoResponse'
 } as const;
 
+export const MediaBatchStereoFormatRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            minItems: 1,
+            title: 'Ids',
+            description: 'MediaFile ID 列表; 上限防 SQLite 绑定变量超限'
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '手动值; NONE 为明确设为非立体, 空为清除'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids',
+        'stereo_format'
+    ],
+    title: 'MediaBatchStereoFormatRequest',
+    description: '批量设定手动立体排布; ``stereo_format`` 为空表示清除手动值 (恢复自动推导).'
+} as const;
+
+export const MediaBatchStereoFormatResponseSchema = {
+    properties: {
+        updated: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Updated',
+            description: '已更新的 MediaFile ID'
+        },
+        missing: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Missing',
+            description: '不存在的 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'updated',
+        'missing'
+    ],
+    title: 'MediaBatchStereoFormatResponse'
+} as const;
+
+export const MediaBatchUpdateFileMarksRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            minItems: 1,
+            title: 'Ids',
+            description: 'MediaFile ID 列表; 上限防 SQLite 绑定变量超限'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids'
+    ],
+    title: 'MediaBatchUpdateFileMarksRequest',
+    description: '重新检测勾选视频的字幕、分辨率等文件相位, 就地更新 NFO 的文件相关标签与 poster / thumb 角标水印.'
+} as const;
+
+export const MediaBatchUpdateFileMarksResponseSchema = {
+    properties: {
+        results: {
+            items: {
+                $ref: '#/components/schemas/FileMarksItem'
+            },
+            type: 'array',
+            title: 'Results',
+            description: '每个存在的视频一项, 按请求顺序'
+        },
+        nfo_counts: {
+            $ref: '#/components/schemas/FileMarksNfoCounts'
+        },
+        image_counts: {
+            $ref: '#/components/schemas/FileMarksImageCounts'
+        },
+        missing: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Missing',
+            description: '不存在的 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'results',
+        'nfo_counts',
+        'image_counts',
+        'missing'
+    ],
+    title: 'MediaBatchUpdateFileMarksResponse'
+} as const;
+
 export const MediaFileResponseSchema = {
     properties: {
         id: {
@@ -5629,6 +5987,59 @@ export const MediaFileResponseSchema = {
             ],
             title: 'Definition'
         },
+        video_width: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Width',
+            description: '实测画面宽度 (像素), 读不出为空'
+        },
+        video_height: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Height',
+            description: '实测画面高度 (像素), 读不出为空'
+        },
+        video_frame_rate: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Frame Rate',
+            description: '实测帧率 (fps, 容器原值), 读不出为空'
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '有效立体排布: 手动值优先, 否则 VR 条目按宽高比猜测; 空为无 / 未知'
+        },
+        stereo_format_manual: {
+            type: 'boolean',
+            title: 'Stereo Format Manual',
+            description: '立体排布是否为手动设定',
+            default: false
+        },
         metadata_id: {
             anyOf: [
                 {
@@ -5714,6 +6125,16 @@ export const MediaFileUpdateRequestSchema = {
             anyOf: [
                 {
                     $ref: '#/components/schemas/MediaFileStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
                 },
                 {
                     type: 'null'
@@ -7199,10 +7620,17 @@ export const NetworkConfigSchema = {
 
 export const NfoConfigSchema = {
     properties: {
-        tag_elements: {
-            $ref: '#/components/schemas/NfoTagElement',
-            description: '标签写入的元素; Emby 同时显示两者, 只选一种可避免重复',
-            default: 'both'
+        tags: {
+            additionalProperties: {
+                $ref: '#/components/schemas/NfoTagRule'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/NfoTagCategory'
+            },
+            type: 'object',
+            title: 'Tags',
+            description: '各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; 写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写',
+            'x-frozen-keys': true
         },
         write_set: {
             type: 'boolean',
@@ -7525,15 +7953,49 @@ export const NfoReviewStatusSchema = {
     title: 'NfoReviewStatus'
 } as const;
 
+export const NfoTagCategorySchema = {
+    type: 'string',
+    enum: [
+        'genres',
+        'studio',
+        'publisher',
+        'definition',
+        'frame_rate',
+        'subtitle'
+    ],
+    title: 'NfoTagCategory',
+    description: 'NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``).'
+} as const;
+
 export const NfoTagElementSchema = {
     type: 'string',
     enum: [
         'both',
         'genre',
-        'tag'
+        'tag',
+        'none'
     ],
     title: 'NfoTagElement',
     description: '标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份.'
+} as const;
+
+export const NfoTagRuleSchema = {
+    properties: {
+        element: {
+            $ref: '#/components/schemas/NfoTagElement'
+        },
+        template: {
+            type: 'string',
+            title: 'Template',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'element'
+    ],
+    title: 'NfoTagRule',
+    description: '一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).\n\n元素为 ``none`` 或模板为空都表示该类不写.'
 } as const;
 
 export const OptionalPathTemplateDefaultsSchema = {
@@ -10600,6 +11062,20 @@ export const SrPresetSchema = {
     title: 'SrPreset'
 } as const;
 
+export const StereoFormatSchema = {
+    type: 'string',
+    enum: [
+        'NONE',
+        'FSBS',
+        'HSBS',
+        'FTAB',
+        'HTAB',
+        'MVC'
+    ],
+    title: 'StereoFormat',
+    description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
+} as const;
+
 export const TaskBatchActionSchema = {
     type: 'string',
     enum: [
@@ -11647,6 +12123,7 @@ export const TrashBatchKindSchema = {
     type: 'string',
     enum: [
         'organize',
+        'file_marks',
         'restore',
         'unknown'
     ],

@@ -1,0 +1,510 @@
+"""NFO 原地补丁: 只增删 ``<genre>`` / ``<tag>`` 里归某条规则管的文件相关标签 (中文字幕、分辨率、帧率) 与 3D 格式, 其它字节原样保留.
+
+NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BOM), 因此按文本操作, 不经过 XML 解析再序列化.
+"""
+
+import contextlib
+import re
+import shutil
+import stat
+import uuid
+from collections.abc import Callable
+from enum import StrEnum
+from pathlib import Path
+from xml.sax.saxutils import escape, unescape
+
+import structlog
+from pydantic import BaseModel, ConfigDict
+
+from ..config import NfoConfig
+from ..enums import NfoTagCategory, NfoTagElement
+from ..library.rules import DEFAULT_TRAILER_PATTERN, is_skipped_media, is_video_media
+from ..parsing import NFO_DEFINITION_LABELS
+from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
+from ..utils.threads import in_thread
+from .nfo_backup import NfoLookup, backup_existing_nfo, find_nfo
+
+logger = structlog.get_logger()
+
+_UTF8_BOM = b"\xef\xbb\xbf"
+_INDENT_STEP = "  "
+_ENTITIES = {"&apos;": "'", "&quot;": '"'}
+_MASK_RE = re.compile(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->", re.DOTALL)
+_ROOT_OPEN_RE = re.compile(r"<([A-Za-z_][\w:.\-]*)")
+_FRAME_RATE_VALUE_RE = re.compile(r"\d+fps")
+
+
+class PatchOutcome(StrEnum):
+    CHANGED = "changed"
+    UNCHANGED = "unchanged"
+    FAILED = "failed"
+
+
+class TagRule(BaseModel):
+    """一类标签的规则: ``owns`` 判定某个元素值是否归它管, ``wanted`` 是应有的值 (None = 一个都不该有).
+
+    ``element`` 是当前设置的写入位置. 归它管的元素, 只有「值等于 ``wanted`` 且所在元素属于 ``element``」的保留,
+    其余 (旧值, 或位置不对) 一律删除, 再在 ``element`` 里补缺的 ``wanted``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    owns: Callable[[str], bool]
+    wanted: str | None
+    element: NfoTagElement
+
+
+class TextPatch(BaseModel):
+    outcome: PatchOutcome
+    text: str
+    reason: str | None = None
+    added: list[str] = []
+    """新增了元素的标签值 (去重, 按出现顺序)."""
+    removed: list[str] = []
+    """被删除元素的标签值 (去重, 按出现顺序)."""
+
+
+def _mask(text: str) -> str:
+    """CDATA 与注释换成等长空格, 其中的 ``<genre>`` 之类不参与匹配; 下标与原文一致."""
+    return _MASK_RE.sub(lambda m: " " * len(m.group()), text)
+
+
+def _kinds(tag_elements: NfoTagElement) -> list[str]:
+    return {
+        NfoTagElement.BOTH: ["genre", "tag"],
+        NfoTagElement.GENRE: ["genre"],
+        NfoTagElement.TAG: ["tag"],
+        NfoTagElement.NONE: [],
+    }[tag_elements]
+
+
+def _element_re(kind: str) -> re.Pattern[str]:
+    # 名字后必须是空白或 ">", 否则 <tagline> 会被当成 <tag>; 自闭合 <tag/> 不算.
+    return re.compile(rf"<{kind}(?:\s[^>]*?)?(?<!/)>(.*?)</{kind}\s*>", re.DOTALL)
+
+
+def _value(content: str) -> str:
+    """元素内容的取值: 去两侧空白, 还原实体; 未转义的裸 ``&`` (MDCx) 原样保留."""
+    return unescape(content.strip(), _ENTITIES)
+
+
+def _find_elements(text: str, kind: str, accept: Callable[[str], bool]) -> list[re.Match[str]]:
+    return [m for m in _element_re(kind).finditer(_mask(text)) if accept(_value(text[m.start(1) : m.end(1)]))]
+
+
+def _line_start(text: str, pos: int) -> int:
+    return text.rfind("\n", 0, pos) + 1
+
+
+def _line_end(text: str, pos: int) -> int:
+    """``pos`` 所在行的换行符起点; 没有换行时为文本末尾."""
+    idx = text.find("\n", pos)
+    return len(text) if idx < 0 else idx
+
+
+def _on_own_line(text: str, start: int, end: int) -> bool:
+    return not text[_line_start(text, start) : start].strip() and not text[end : _line_end(text, end)].strip()
+
+
+def _root_close(text: str) -> re.Match[str] | None:
+    masked = _mask(text)
+    opened = _ROOT_OPEN_RE.search(masked)
+    if opened is None:
+        return None
+    closes = list(re.finditer(rf"</{re.escape(opened.group(1))}\s*>", masked))
+    return closes[-1] if closes else None
+
+
+def _root_indent_after_open(prev_line: str, root_name: str) -> str | None:
+    """上一非空行恰是根开始标签时返回应有的子元素缩进."""
+    if re.fullmatch(rf"<{re.escape(root_name)}(?:\s[^>]*)?>", prev_line.strip()):
+        return prev_line[: len(prev_line) - len(prev_line.lstrip())] + _INDENT_STEP
+    return None
+
+
+def _leading_ws(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+def _insert_before_root_close(
+    text: str, close: re.Match[str], render: Callable[[str, str], str], inline: str, newline: str
+) -> str:
+    """在根闭合标签前插入: 闭合标签独占一行时调用 ``render(缩进, 换行符)`` 得到整行 (含结尾换行), 否则就地插入 ``inline``."""
+    start, end = close.span()
+    if not _on_own_line(text, start, end):
+        return text[:start] + inline + text[start:]
+    line_start = _line_start(text, start)
+    prev_lines = [ln.rstrip("\r") for ln in text[:line_start].split("\n") if ln.strip()]
+    if not prev_lines:
+        indent = _INDENT_STEP
+    else:
+        root_name = close.group(0)[2:].rstrip(">").strip()
+        indent = _root_indent_after_open(prev_lines[-1], root_name) or _leading_ws(prev_lines[-1])
+    return text[:line_start] + render(indent, newline) + text[line_start:]
+
+
+def _ensure(text: str, kind: str, value: str) -> tuple[str, str | None, bool]:
+    """确保存在 ``<kind>value</kind>``; 返回 (新文本, 失败原因, 是否新增)."""
+    if _find_elements(text, kind, lambda v: v == value):
+        return text, None, False
+    newline = "\r\n" if "\r\n" in text else "\n"
+    element = f"<{kind}>{escape(value)}</{kind}>"
+    same_kind = list(_element_re(kind).finditer(_mask(text)))
+    if same_kind:
+        last = same_kind[-1]
+        end = last.end()
+        if _on_own_line(text, last.start(), end):
+            indent = text[_line_start(text, last.start()) : last.start()]
+            return text[:end] + newline + indent + element + text[end:], None, True
+        return text[:end] + element + text[end:], None, True
+    close = _root_close(text)
+    if close is None:
+        return text, "找不到根元素的闭合标签", False
+    return (
+        _insert_before_root_close(text, close, lambda indent, nl: indent + element + nl, element, newline),
+        None,
+        True,
+    )
+
+
+def _span_to_delete(text: str, start: int, end: int) -> tuple[int, int]:
+    """元素独占一行时连同换行删整行, 否则只删元素文本."""
+    if _on_own_line(text, start, end):
+        return _line_start(text, start), min(_line_end(text, end) + 1, len(text))
+    return start, end
+
+
+def _remove(text: str, kind: str, accept: Callable[[str], bool]) -> tuple[str, list[str], int | None]:
+    """删去值通过 ``accept`` 的 ``kind`` 元素; 返回 (新文本, 被删的值, 最后一处删除在新文本里的位置)."""
+    # 先按原文判定是否独占一行, 再从后往前删, 下标不受影响.
+    spans: list[tuple[int, int]] = []
+    values: list[str] = []
+    for m in _find_elements(text, kind, accept):
+        values.append(_value(text[m.start(1) : m.end(1)]))
+        spans.append(_span_to_delete(text, *m.span()))
+    for start, end in reversed(spans):
+        text = text[:start] + text[end:]
+    return text, values, (spans[0][0] if spans else None)
+
+
+# ---- <fileinfo><streamdetails><video><format3d> 结构 (Emby 的 3D 标记)
+
+FORMAT3D_NONE = "NONE"
+FORMAT3D_PREFIX = "format3d:"
+"""增删列表里 format3d 的值带此前缀, 与标签值区分."""
+
+
+def _section_re(name: str) -> re.Pattern[str]:
+    return re.compile(rf"<{name}(?:\s[^>]*?)?(?<!/)>(.*?)</{name}\s*>", re.DOTALL)
+
+
+def _find_video_section(text: str) -> re.Match[str] | None:
+    """第一个位于 fileinfo > streamdetails 里的 ``<video>`` 段."""
+    masked = _mask(text)
+    for info in _section_re("fileinfo").finditer(masked):
+        for details in _section_re("streamdetails").finditer(masked, info.start(1), info.end(1)):
+            video = _section_re("video").search(masked, details.start(1), details.end(1))
+            if video is not None:
+                return video
+    return None
+
+
+def _insert_after(text: str, anchor: int, indent: str, element: str, newline: str) -> str:
+    """在 ``anchor`` 之后插入元素: 该行 ``anchor`` 后没有别的内容则另起一行, 否则就地插入."""
+    if text[anchor : _line_end(text, anchor)].strip():
+        return text[:anchor] + element + text[anchor:]
+    return text[:anchor] + newline + indent + element + text[anchor:]
+
+
+def _insert_into_video(text: str, video: re.Match[str], element: str, newline: str) -> str:
+    inner_start, inner_end = video.span(1)
+    inner = text[inner_start:inner_end]
+    if inner.strip():
+        anchor = inner_start + len(inner.rstrip())
+        indent = _leading_ws(text[_line_start(text, anchor) : anchor])
+        return _insert_after(text, anchor, indent, element, newline)
+    if "\n" not in inner:
+        return text[:inner_start] + element + text[inner_start:]
+    open_line = text[_line_start(text, video.start()) : video.start()]
+    return _insert_after(text, inner_start, _leading_ws(open_line) + _INDENT_STEP, element, newline)
+
+
+def _ensure_format3d(text: str, value: str) -> tuple[str, str | None]:
+    """确保 video 段里有 ``<format3d>value</format3d>``; 没有该段时在根闭合标签前插入整段."""
+    element = f"<format3d>{escape(value)}</format3d>"
+    newline = "\r\n" if "\r\n" in text else "\n"
+    video = _find_video_section(text)
+    if video is not None:
+        return _insert_into_video(text, video, element, newline), None
+    if _section_re("fileinfo").search(_mask(text)) is not None:
+        return text, "已有 fileinfo 段但缺 streamdetails 或 video, 不改动"
+    close = _root_close(text)
+    if close is None:
+        return text, "找不到根元素的闭合标签"
+
+    def render(indent: str, nl: str) -> str:
+        step = _INDENT_STEP
+        lines = [
+            f"{indent}<fileinfo>",
+            f"{indent}{step}<streamdetails>",
+            f"{indent}{step * 2}<video>",
+            f"{indent}{step * 3}{element}",
+            f"{indent}{step * 2}</video>",
+            f"{indent}{step}</streamdetails>",
+            f"{indent}</fileinfo>",
+        ]
+        return nl.join(lines) + nl
+
+    inline = f"<fileinfo><streamdetails><video>{element}</video></streamdetails></fileinfo>"
+    return _insert_before_root_close(text, close, render, inline, newline), None
+
+
+def _drop_empty_sections(text: str, pos: int) -> str:
+    """删掉 ``pos`` 处因删除而变空的 video / streamdetails / fileinfo 段 (仅剩空白才删), 由内向外."""
+    for name in ("video", "streamdetails", "fileinfo"):
+        for m in _section_re(name).finditer(_mask(text)):
+            if m.start() <= pos <= m.end() and not text[m.start(1) : m.end(1)].strip():
+                start, end = _span_to_delete(text, *m.span())
+                text = text[:start] + text[end:]
+                pos = start
+                break
+        else:
+            break
+    return text
+
+
+def patch_tags(text: str, rules: list[TagRule], *, format3d: str | None = None) -> TextPatch:
+    """纯文本变换.
+
+    标签: 各规则先删归它管的 genre / tag (不论当前 ``element``; 值与位置都符合当前设置的保留), 再按 ``element`` 补应有值.
+    3D 格式三态: ``format3d`` 为 None 表示未知, 不碰已有的 ``<format3d>``; 为 "NONE" 表示明确没有, 删去所有 ``<format3d>``
+    (删后变空的 video / streamdetails / fileinfo 段一并删); 其余为具体格式, 确保 video 段里恰有该值.
+    """
+    result = text
+    removed: list[str] = []
+    added: list[str] = []
+    for rule in rules:
+        for kind in ("genre", "tag"):
+            keep_here = kind in _kinds(rule.element)
+            result, values, _ = _remove(
+                result, kind, lambda v, r=rule, k=keep_here: r.owns(v) and not (k and v == r.wanted)
+            )
+            removed.extend(values)
+    for rule in rules:
+        if rule.wanted is None:
+            continue
+        for kind in _kinds(rule.element):
+            result, reason, inserted = _ensure(result, kind, rule.wanted)
+            if reason is not None:
+                return TextPatch(outcome=PatchOutcome.FAILED, text=text, reason=reason)
+            if inserted:
+                added.append(rule.wanted)
+
+    if format3d is not None:
+        wanted = None if format3d == FORMAT3D_NONE else format3d
+        result, old_values, pos = _remove(result, "format3d", lambda v: v != wanted)
+        removed.extend(FORMAT3D_PREFIX + v for v in old_values)
+        if wanted is None and pos is not None:
+            result = _drop_empty_sections(result, pos)
+        if wanted is not None and not _find_elements(result, "format3d", lambda v: v == wanted):
+            result, reason = _ensure_format3d(result, wanted)
+            if reason is not None:
+                return TextPatch(outcome=PatchOutcome.FAILED, text=text, reason=reason)
+            added.append(FORMAT3D_PREFIX + wanted)
+
+    if result == text:
+        return TextPatch(outcome=PatchOutcome.UNCHANGED, text=text)
+    return TextPatch(
+        outcome=PatchOutcome.CHANGED,
+        text=result,
+        added=list(dict.fromkeys(added)),
+        removed=list(dict.fromkeys(removed)),
+    )
+
+
+def _rule(options: NfoConfig, category: NfoTagCategory, value: str | None, *, present: bool = True) -> TagRule | None:
+    """某类标签的规则; 写法为空、或该类的值未知时返回 None (不管理, 补丁不碰它).
+
+    写入位置为 none 但写法非空时仍生成规则: 按写法清掉旧行, 只是不写新的 (``wanted`` 为 None).
+    ``value`` 是该类的值, None 表示读不出 (不是「没有」): 此时不删已有同类标签.
+    中文字幕没有值, 以 ``present`` 表示有无 (检测结果是确定的), 写法原样写入.
+    其余两类只认值落在该类取值域里的标签, 写法前后缀再宽 (如 ``{value}P``) 也不会误删 ``VIP`` 之类的真实类型标签.
+    """
+    rule = options.tags[category]
+    if not rule.template:
+        return None
+    writes = rule.element is not NfoTagElement.NONE
+    if category is NfoTagCategory.SUBTITLE:
+        template = rule.template
+        wanted = template if present and writes else None
+        return TagRule(owns=lambda v: v == template, wanted=wanted, element=rule.element)
+    if value is None:
+        return None
+    prefix, _, suffix = rule.template.partition("{value}")
+    in_domain = _in_domain(category)
+    return TagRule(
+        owns=lambda v: v.startswith(prefix) and v.endswith(suffix) and in_domain(v[len(prefix) : len(v) - len(suffix)]),
+        wanted=rule.text(value) if writes else None,
+        element=rule.element,
+    )
+
+
+def _in_domain(category: NfoTagCategory) -> Callable[[str], bool]:
+    """该类 ``{value}`` 可能取到的值: 分辨率为 ``nfo_definition_label`` 的全部输出, 帧率为 ``数字fps``."""
+    if category is NfoTagCategory.DEFINITION:
+        return NFO_DEFINITION_LABELS.__contains__
+    return lambda v: _FRAME_RATE_VALUE_RE.fullmatch(v) is not None
+
+
+def build_rules(
+    options: NfoConfig, *, has_subtitle: bool, definition_label: str | None, frame_rate_label: str | None
+) -> list[TagRule]:
+    """文件相关的三类标签 (中文字幕、分辨率、帧率) 的规则; 写法为空的不生成. 影片类型、片商、发行商不在补丁范围."""
+    candidates = [
+        _rule(options, NfoTagCategory.SUBTITLE, None, present=has_subtitle),
+        _rule(options, NfoTagCategory.DEFINITION, definition_label),
+        _rule(options, NfoTagCategory.FRAME_RATE, frame_rate_label),
+    ]
+    return [rule for rule in candidates if rule is not None]
+
+
+class FileMarksNfoOutcome(StrEnum):
+    CHANGED = "changed"
+    UNCHANGED = "unchanged"
+    NO_NFO = "no_nfo"
+    AMBIGUOUS = "ambiguous"
+    SKIPPED_LINK = "skipped_link"
+    FAILED = "failed"
+
+
+class FileMarksNfoResult(BaseModel):
+    outcome: FileMarksNfoOutcome
+    path: Path | None = None
+    reason: str | None = None
+    added: list[str] = []
+    removed: list[str] = []
+
+
+def _failed(path: Path | None, reason: str) -> FileMarksNfoResult:
+    return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED, path=path, reason=reason)
+
+
+def _locate_nfo(video_path: Path, nfo_path: Path | None, trailer_pattern: str | None) -> Path | NfoLookup:
+    """已绑定条目优先用整理模板算出的 NFO 路径; 该文件不存在 (或未绑定) 时按视频旁的口径找, 兼容 MDCx 时代的命名.
+
+    视频旁口径: 同名 ``{视频名}.nfo`` 优先, 否则取目录里唯一的 ``.nfo``; 目录里还有别的视频 (预告片不算) 时只认同名文件.
+    平铺目录里 ``A.mp4`` 与 ``B.mp4`` 共用目录, 唯一的 ``A.nfo`` 不能当作 ``B`` 的 NFO.
+    """
+    if nfo_path is not None and nfo_path.is_file():
+        return nfo_path
+    found = find_nfo(video_path)
+    if (
+        isinstance(found, Path)
+        and found != video_path.with_suffix(NFO_SUFFIX)
+        and _has_other_video(video_path, trailer_pattern)
+    ):
+        return NfoLookup.AMBIGUOUS
+    return found
+
+
+def _has_other_video(video_path: Path, trailer_pattern: str | None) -> bool:
+    """目录里是否还有别的影片视频; 命中库预告片规则的文件是预告片, 不算."""
+    try:
+        return any(
+            p != video_path and p.is_file() and is_video_media(p) and not is_skipped_media(p, trailer_pattern)
+            for p in video_path.parent.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def _discard_tmp(tmp: Path) -> None:
+    """尽力删临时文件: 先去只读位 (原文件只读时 ``copymode`` 会带过来), 删不掉只记日志, 不影响调用方的错误."""
+    with contextlib.suppress(OSError):
+        tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("nfo temp file cleanup failed", path=str(tmp), error=str(exc))
+
+
+def _write_atomic(nfo: Path, data: bytes, *, backup: bool) -> bool:
+    """先写同目录临时文件, 再改名顶替原文件; 失败时先还原已做过的备份, 再尽力删临时文件, 抛出原始错误. 返回是否做了备份."""
+    tmp = nfo.with_name(f"{nfo.name}.{uuid.uuid4().hex[:8]}.tmp")
+    backed_up = False
+    try:
+        tmp.write_bytes(data)
+        with contextlib.suppress(OSError):
+            shutil.copymode(nfo, tmp)
+        # 临时文件必须可写可删: 原文件只读本就应在顶替时失败, 但不能因此残留.
+        with contextlib.suppress(OSError):
+            tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
+        if backup:
+            backed_up = backup_existing_nfo.sync(nfo)
+        tmp.replace(nfo)
+    except OSError as exc:
+        try:
+            if backed_up:
+                try:
+                    nfo_backup_path(nfo).replace(nfo)
+                except OSError as restore_exc:
+                    raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
+        finally:
+            _discard_tmp(tmp)
+        raise
+    return backed_up
+
+
+@in_thread
+def patch_nfo_file_marks(
+    video_path: Path,
+    *,
+    has_subtitle: bool,
+    definition_label: str | None,
+    frame_rate_label: str | None,
+    format3d: str | None,
+    options: NfoConfig,
+    nfo_path: Path | None = None,
+    trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
+) -> FileMarksNfoResult:
+    """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式, 校正视频旁 NFO.
+
+    分辨率 / 帧率为 None 表示读不出、``format3d`` 为 None 表示未知, 这几类不碰已有标签; ``format3d`` 为 "NONE" 才删.
+    ``nfo_path`` 是整理模板算出的 NFO 路径 (已绑定条目), 存在则用它, 不存在则退回视频旁的口径找; 缺省直接按视频旁的口径找.
+    ``trailer_pattern`` 是库的预告片规则 (文件名正则, 空表示关闭), 命中的视频不算「别的视频」.
+    不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
+    写入先落临时文件再改名顶替, 失败不会截断原文件.
+    """
+    rules = build_rules(
+        options, has_subtitle=has_subtitle, definition_label=definition_label, frame_rate_label=frame_rate_label
+    )
+    found = _locate_nfo(video_path, nfo_path, trailer_pattern)
+    if found is NfoLookup.NONE:
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.NO_NFO)
+    if found is NfoLookup.AMBIGUOUS:
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.AMBIGUOUS)
+    nfo = found
+    try:
+        raw = nfo.read_bytes()
+    except OSError as exc:
+        return _failed(nfo, f"读取 NFO 失败: {exc}")
+    bom = raw.startswith(_UTF8_BOM)
+    try:
+        text = (raw[len(_UTF8_BOM) :] if bom else raw).decode("utf-8")
+    except UnicodeDecodeError:
+        return _failed(nfo, "NFO 不是 UTF-8 编码")
+
+    patch = patch_tags(text, rules, format3d=format3d)
+    if patch.outcome is PatchOutcome.FAILED:
+        return _failed(nfo, patch.reason or "补丁失败")
+    if patch.outcome is PatchOutcome.UNCHANGED:
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.UNCHANGED, path=nfo)
+
+    data = (_UTF8_BOM if bom else b"") + patch.text.encode("utf-8")
+    try:
+        _write_atomic(nfo, data, backup=options.backup_existing)
+    except OSError as exc:
+        logger.warning("nfo file marks patch failed", path=str(nfo), error=str(exc))
+        return _failed(nfo, f"写入 NFO 失败: {exc}")
+    logger.info("nfo file marks patched", path=str(nfo), added=patch.added, removed=patch.removed)
+    return FileMarksNfoResult(outcome=FileMarksNfoOutcome.CHANGED, path=nfo, added=patch.added, removed=patch.removed)

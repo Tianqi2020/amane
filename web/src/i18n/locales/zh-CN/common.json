@@ -166,5 +166,12 @@
     "description": "渲染此页面时抛出了未捕获的异常, 详情见下方",
     "retry": "重试",
     "switchServer": "切换服务器"
+  },
+  "fileMarks": {
+    "nfoLine": "fileMarks.nfoLine",
+    "imageLine": "fileMarks.imageLine",
+    "missing": "fileMarks.missing",
+    "nothing": "fileMarks.nothing",
+    "moreFailures": "fileMarks.moreFailures"
   }
 }

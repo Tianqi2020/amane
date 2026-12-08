@@ -571,13 +571,34 @@
     },
     "nfo": {
       "label": "NFO",
-      "tag_elements": {
-        "label": "Tag elements",
-        "description": "Which NFO elements tags are written to. Emby shows <genre> as genres and <tag> as tags, so writing both shows every tag twice",
+      "tags": {
+        "label": "Tag output",
+        "description": "Which NFO element each kind of tag is written to and how it is worded. Emby shows <genre> as genres and <tag> as tags, so writing both shows every tag twice; {value} stands for the value of that kind; leave it empty or choose not to write to skip the kind",
         "options": {
-          "both": "Both <genre> and <tag>",
-          "genre": "<genre> only",
-          "tag": "<tag> only"
+          "genres": "Genres",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "definition": "Resolution",
+          "frame_rate": "Frame rate",
+          "subtitle": "Chinese subtitles"
+        },
+        "$": {
+          "label": "Kind",
+          "element": {
+            "label": "Written to",
+            "options": {
+              "both": "Both <genre> and <tag>",
+              "genre": "<genre> only",
+              "tag": "<tag> only",
+              "none": "Not written"
+            }
+          },
+          "template": {
+            "label": "Wording"
+          }
+        },
+        "hints": {
+          "subtitle": "Chinese subtitles have no {value}; the wording is written as is; leave empty to skip"
         }
       },
       "write_set": {

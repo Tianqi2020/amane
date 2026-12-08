@@ -54,6 +54,7 @@ from .facet_helpers import (
     select_facet_link_ids,
     sync_metadata_facets,
 )
+from .media import sync_definition
 
 logger = structlog.get_logger()
 
@@ -431,6 +432,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
             return {row_id: content_type for row_id, content_type in rows if row_id is not None}
 
+    async def vr_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, bool]:
+        """文件行的 VR 判定用 (口径同 ``Metadata.vr``); 不存在的 id 不在结果里, 调用方按非 VR 处理."""
+        unique = list(dict.fromkeys(metadata_ids))
+        if not unique:
+            return {}
+        async with self._session() as session:
+            stmt = select(col(Metadata.id), metadata_vr_predicate()).where(col(Metadata.id).in_(unique))
+            rows = (await session.exec(stmt)).all()
+            return {row_id: bool(vr) for row_id, vr in rows if row_id is not None}
+
     async def load_rules_for_names(self, names: Mapping[FacetKind, Sequence[str]]) -> RulesByKind:
         """按候选名定向读取治理规则; 刮削在取值前用它折叠分类字段.
 
@@ -641,6 +652,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.exec(sqla_delete(MetadataUserTag).where(col(MetadataUserTag.metadata_id) == source_id))
                 await cascade_delete_metadata(session, source)
 
+            # 目标与来源的 VR 状态可能不同: 迁来的文件按目标重算有效分辨率.
+            moved = await session.exec(select(MediaFile).where(col(MediaFile.metadata_id) == target_id))
+            for media in moved.all():
+                await sync_definition(session, media)
+                session.add(media)
             await session.commit()
             await session.refresh(target)
         await self._drop_embeddings(source_id_list)

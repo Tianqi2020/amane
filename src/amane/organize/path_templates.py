@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
-from pydantic import AfterValidator
+from pydantic import AfterValidator, BaseModel
 
 from ..enums import ActorGender, LinkMode
 from ..parsing.file_info import FileInfo
@@ -166,25 +166,67 @@ def resolve_paths(
     link = _resolve_link_path(library, ctx, base_path, safe_dirs)
     ctx.apply_link(link)
 
-    thumb = PathEngine(library.thumb_template or THUMB_TEMPLATE_DEFAULT).resolve(ctx, base_path, safe_dirs)
-    poster = PathEngine(library.poster_template or POSTER_TEMPLATE_DEFAULT).resolve(ctx, base_path, safe_dirs)
-    fanart = PathEngine(library.fanart_template or FANART_TEMPLATE_DEFAULT).resolve(ctx, base_path, safe_dirs)
-    extrafanart_dir = PathEngine(library.extrafanart_template or EXTRAFANART_TEMPLATE_DEFAULT).resolve(
-        ctx, base_path, safe_dirs
-    )
-    nfo = PathEngine(library.nfo_template or NFO_TEMPLATE_DEFAULT).resolve(ctx, base_path, safe_dirs)
-    trailer = PathEngine(library.trailer_template or TRAILER_TEMPLATE_DEFAULT).resolve(ctx, base_path, safe_dirs)
+    companions = _render_companions(library, ctx, base_path, safe_dirs)
 
-    return ResolvedPaths(
-        video=video,
-        thumb=thumb,
-        poster=poster,
-        fanart=fanart,
-        extrafanart_dir=extrafanart_dir,
-        nfo=nfo,
-        trailer=trailer,
-        link=link,
-        context=ctx,
+    return ResolvedPaths(video=video, link=link, context=ctx, **companions.model_dump())
+
+
+def resolve_companion_paths(
+    library: Library,
+    metadata: Metadata,
+    video_path: Path,
+    *,
+    file_info: FileInfo | None = None,
+    safe_dirs: Sequence[Path] | None = (),
+    actor_genders: Mapping[str, ActorGender] | None = None,
+) -> ResolvedPaths:
+    """按视频**当前位置与文件名**渲染 thumb / poster / fanart / extrafanart / nfo / trailer 模板.
+
+    不按视频模板重算视频路径: 视频已落在库里, 它的名字可能与视频模板现在的渲染结果不同
+    (例如模板含 ``[-{sub?}]`` 而文件后来才有字幕), 附属文件必须跟着现有文件名走.
+    不渲染链接: ``{link_*}`` 与 ``{video_*}`` 同取视频当前位置; 设置了链接模板的库由调用方跳过.
+    """
+    base_path = Path(library.path)
+    ctx = TemplateContext.from_metadata(
+        metadata,
+        ext=video_path.suffix.lstrip("."),
+        source_path=video_path,
+        file_info=file_info,
+        actor_genders=actor_genders,
+        library_root=base_path,
+    )
+    ctx.apply_video(video_path, base_path)
+    ctx.apply_link(None)
+    companions = _render_companions(library, ctx, base_path, safe_dirs)
+    return ResolvedPaths(video=video_path, context=ctx, **companions.model_dump())
+
+
+class _CompanionPaths(BaseModel):
+    """六个附属文件模板的渲染结果."""
+
+    thumb: Path
+    poster: Path
+    fanart: Path
+    extrafanart_dir: Path
+    nfo: Path
+    trailer: Path
+
+
+def _render_companions(
+    library: Library, ctx: TemplateContext, base_path: Path, safe_dirs: Sequence[Path] | None
+) -> _CompanionPaths:
+    """ctx 已注入 ``{video_*}`` 与 ``{link_*}`` 后渲染 thumb / poster / fanart / extrafanart / nfo / trailer."""
+
+    def render(template: str | None, default: str) -> Path:
+        return PathEngine(template or default).resolve(ctx, base_path, safe_dirs)
+
+    return _CompanionPaths(
+        thumb=render(library.thumb_template, THUMB_TEMPLATE_DEFAULT),
+        poster=render(library.poster_template, POSTER_TEMPLATE_DEFAULT),
+        fanart=render(library.fanart_template, FANART_TEMPLATE_DEFAULT),
+        extrafanart_dir=render(library.extrafanart_template, EXTRAFANART_TEMPLATE_DEFAULT),
+        nfo=render(library.nfo_template, NFO_TEMPLATE_DEFAULT),
+        trailer=render(library.trailer_template, TRAILER_TEMPLATE_DEFAULT),
     )
 
 

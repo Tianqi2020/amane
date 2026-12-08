@@ -3,12 +3,13 @@
 备份只做一次: 备份已存在时说明原件早已保存, 现有 NFO 是 Amane 写的, 直接覆盖.
 """
 
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 
 import structlog
 
-from ..parsing.nfo_files import NFO_SUFFIX, is_nfo_backup, nfo_backup_path
+from ..parsing.nfo_files import NFO_SUFFIX, is_nfo, is_nfo_backup, nfo_backup_path
 from ..utils.threads import in_thread
 
 logger = structlog.get_logger()
@@ -33,17 +34,39 @@ class RestoreOutcome(StrEnum):
     FAILED = "failed"
 
 
-def _find_backup(video_path: Path) -> Path | RestoreOutcome:
-    same_name = nfo_backup_path(video_path.with_suffix(NFO_SUFFIX))
+class NfoLookup(StrEnum):
+    """视频旁定位 NFO / 备份失败的原因."""
+
+    NONE = "none"
+    AMBIGUOUS = "ambiguous"
+    """没有同名文件, 而其它候选不止一个, 无法确定取哪个."""
+
+
+def locate_beside_video(video_path: Path, same_name: Path, matches: Callable[[Path], bool]) -> Path | NfoLookup:
+    """NFO 与备份共用的定位口径: 同名文件优先, 否则取视频所在目录里唯一的候选 (``matches`` 判定候选)."""
     if same_name.is_file():
         return same_name
     try:
-        others = [p for p in video_path.parent.iterdir() if p.is_file() and is_nfo_backup(p)]
+        others = [p for p in video_path.parent.iterdir() if p.is_file() and matches(p)]
     except OSError:
-        return RestoreOutcome.NO_BACKUP
+        return NfoLookup.NONE
     if len(others) > 1:
+        return NfoLookup.AMBIGUOUS
+    return others[0] if others else NfoLookup.NONE
+
+
+def find_nfo(video_path: Path) -> Path | NfoLookup:
+    """``{视频名}.nfo``, 否则目录里唯一的 ``.nfo`` (``movie.nfo`` 一类非同名原件)."""
+    return locate_beside_video(video_path, video_path.with_suffix(NFO_SUFFIX), is_nfo)
+
+
+def _find_backup(video_path: Path) -> Path | RestoreOutcome:
+    found = locate_beside_video(video_path, nfo_backup_path(video_path.with_suffix(NFO_SUFFIX)), is_nfo_backup)
+    if found is NfoLookup.AMBIGUOUS:
         return RestoreOutcome.AMBIGUOUS
-    return others[0] if others else RestoreOutcome.NO_BACKUP
+    if found is NfoLookup.NONE:
+        return RestoreOutcome.NO_BACKUP
+    return found
 
 
 @in_thread

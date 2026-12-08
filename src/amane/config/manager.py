@@ -1,6 +1,7 @@
 import contextlib
 import importlib
 import os
+import re
 import tempfile
 import tomllib
 from copy import copy
@@ -31,6 +32,7 @@ from ..enums import (
     DownloadableResource,
     Language,
     MetadataField,
+    NfoTagCategory,
     NfoTagElement,
     SiteName,
     WatermarkCorner,
@@ -814,18 +816,104 @@ class AgentConfig(BaseModel):
         return data
 
 
+_VALUE_PLACEHOLDER = "{value}"
+_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
+
+
+_FILE_VALUE_CATEGORIES = frozenset({NfoTagCategory.DEFINITION, NfoTagCategory.FRAME_RATE})
+"""补丁要按写法认出自己写的标签, 因此写法不能只是 ``{value}``."""
+
+
+class NfoTagRule(BaseModel):
+    """一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).
+
+    元素为 ``none`` 或模板为空都表示该类不写.
+    """
+
+    element: NfoTagElement
+    template: str = ""
+
+    @field_validator("template")
+    @classmethod
+    def _strip_template(cls, value: str) -> str:
+        return value.strip()
+
+    @property
+    def active(self) -> bool:
+        return self.element is not NfoTagElement.NONE and bool(self.template)
+
+    def text(self, value: str) -> str:
+        """模板套上值后的标签文本 (未转义)."""
+        return self.template.replace(_VALUE_PLACEHOLDER, value)
+
+
+def _default_nfo_tags() -> dict[NfoTagCategory, NfoTagRule]:
+    tag = NfoTagElement.TAG
+    return {
+        NfoTagCategory.GENRES: NfoTagRule(element=NfoTagElement.BOTH, template=_VALUE_PLACEHOLDER),
+        NfoTagCategory.STUDIO: NfoTagRule(element=tag, template="片商:{value}"),
+        NfoTagCategory.PUBLISHER: NfoTagRule(element=tag, template="发行商:{value}"),
+        NfoTagCategory.DEFINITION: NfoTagRule(element=tag, template="分辨率:{value}"),
+        NfoTagCategory.FRAME_RATE: NfoTagRule(element=tag, template="帧率:{value}"),
+        NfoTagCategory.SUBTITLE: NfoTagRule(element=tag, template="中文字幕"),
+    }
+
+
 class NfoConfig(BaseModel):
     """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
 
-    tag_elements: NfoTagElement = Field(
-        default=NfoTagElement.BOTH, description="标签写入的元素; Emby 同时显示两者, 只选一种可避免重复"
+    tags: dict[NfoTagCategory, NfoTagRule] = Field(
+        default_factory=_default_nfo_tags,
+        description=(
+            "各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; "
+            "写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写"
+        ),
+        json_schema_extra={"x-frozen-keys": True},
     )
+    """缺类别补默认; 未知类别丢弃."""
     write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
     lockdata: bool = Field(default=False, description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖")
     mpaa: str = Field(default="JP-18+", description="分级 <mpaa> 的取值; 留空不写")
     backup_existing: bool = Field(
         default=True, description="覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_tag_elements(cls, data: Any) -> Any:
+        """旧配置的单一 ``tag_elements`` 迁到 ``tags.genres.element`` (``tags`` 里已显式给出 genres 时以后者为准), 旧键丢弃."""
+        if not isinstance(data, dict) or "tag_elements" not in data:
+            return data
+        migrated = dict(data)
+        legacy = migrated.pop("tag_elements")
+        tags = dict(migrated["tags"]) if isinstance(migrated.get("tags"), dict) else {}
+        if not any(_site_value(key) == NfoTagCategory.GENRES for key in tags):
+            tags[NfoTagCategory.GENRES.value] = {"element": legacy, "template": _VALUE_PLACEHOLDER}
+        migrated["tags"] = tags
+        return migrated
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _complete_tags(cls, v: Any) -> Any:
+        return _complete_frozen_dict(v, {key.value: rule for key, rule in _default_nfo_tags().items()})
+
+    @field_validator("tags")
+    @classmethod
+    def _check_templates(cls, tags: dict[NfoTagCategory, NfoTagRule]) -> dict[NfoTagCategory, NfoTagRule]:
+        for category, rule in tags.items():
+            if not rule.template:
+                continue
+            if category is NfoTagCategory.SUBTITLE:
+                others = [p for p in _PLACEHOLDER_RE.findall(rule.template) if p != _VALUE_PLACEHOLDER]
+                if others:
+                    raise ValueError(f"{category} 的写法不能含 {{value}} 以外的占位符: {others[0]}")
+                if _VALUE_PLACEHOLDER in rule.template:
+                    raise ValueError(f"{category} 没有值, 写法不能含 {_VALUE_PLACEHOLDER} 占位符")
+            elif rule.template.count(_VALUE_PLACEHOLDER) != 1:
+                raise ValueError(f"{category} 的写法必须恰好包含一次 {_VALUE_PLACEHOLDER} 占位符")
+            elif category in _FILE_VALUE_CATEGORIES and rule.template.replace(_VALUE_PLACEHOLDER, "").strip() == "":
+                raise ValueError(f"{category} 的写法需要在 {_VALUE_PLACEHOLDER} 前后加上文字, 以便与影片类型标签区分")
+        return tags
 
     @field_validator("mpaa")
     @classmethod
