@@ -71,6 +71,7 @@ from .models import (
     OrganizeResult,
 )
 from .protocol import TaskHandler, TaskResult
+from .series_folder import series_folder_gate
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -756,6 +757,23 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 metadata = await self._repo.get_metadata(media_file.metadata_id)
                 if metadata is None:
                     skipped += 1
+                    await self.report_progress(i, total, file_path.name)
+                    continue
+
+                if self._config.nfo.series_folder_check and not await series_folder_gate(
+                    self._repo, media_file, metadata, library_root
+                ):
+                    # 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
+                    conflicted += _record_conflicts(
+                        conflicts,
+                        [
+                            OrganizeConflict(
+                                path=path_str,
+                                target=metadata.series or "",
+                                reason=OrganizeConflictReason.series_mismatch,
+                            )
+                        ],
+                    )
                     await self.report_progress(i, total, file_path.name)
                     continue
 

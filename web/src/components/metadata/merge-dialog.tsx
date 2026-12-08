@@ -26,6 +26,7 @@ import { useResettingState } from "@/hooks/use-resetting-state";
 import { ACTOR_GENDERS } from "@/lib/actors/browse";
 import { extractErrorMessage } from "@/lib/api-error";
 import { assertExhaustive, isOneOf } from "@/lib/exhaustive";
+import { selectAllFromSource } from "@/lib/media/merge-select";
 import { FIELD_LABEL_KEY } from "@/lib/media/metadata-fields";
 import { isRecord } from "@/lib/utils";
 
@@ -339,6 +340,40 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
     }
   }
 
+  const allSources = useMemo(() => {
+    const names = new Set<string>();
+    for (const entries of Object.values(fieldData)) {
+      for (const e of entries) names.add(e.source);
+    }
+    return [...names];
+  }, [fieldData]);
+
+  /** 整列采用: 该来源有值的字段全部改用它; 与库里原来源相同的字段视为未修改. */
+  function adoptAllFrom(source: string) {
+    const effective: Record<string, string | undefined> = {};
+    const baseline: Record<string, string | undefined> = {};
+    for (const field of Object.keys(fieldData)) {
+      if (isMediaField(field)) {
+        effective[field] = effectiveMediaSource(field);
+        baseline[field] = mediaSources[field];
+      } else if (field === SCORE_FIELD) {
+        effective[field] = effectiveScoreSource();
+        baseline[field] = scoreSource;
+      } else {
+        effective[field] = effectiveTextSource(field);
+        baseline[field] = originalSources[field];
+      }
+    }
+    const picked = selectAllFromSource(source, fieldData, effective);
+    setSelections((prev) => {
+      const next = { ...prev, ...picked };
+      for (const field of Object.keys(picked)) {
+        if (baseline[field] === source) delete next[field];
+      }
+      return next;
+    });
+  }
+
   function fieldLabel(field: MetadataField): string {
     return t(FIELD_LABEL_KEY[field]);
   }
@@ -450,6 +485,20 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
               }
             >
               <Stack gap="md">
+                {allSources.length > 1 && (
+                  <Group gap={6}>
+                    {allSources.map((source) => (
+                      <Button
+                        key={source}
+                        variant="light"
+                        size="compact-xs"
+                        onClick={() => adoptAllFrom(source)}
+                      >
+                        {t("merge.useAll", { source })}
+                      </Button>
+                    ))}
+                  </Group>
+                )}
                 {textFields.map((field) => {
                   const entries = fieldData[field];
                   if (!entries || entries.length <= 1) return null;

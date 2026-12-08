@@ -4050,6 +4050,7 @@ export const HotSettingsSchema = {
                     }
                 },
                 write_set: true,
+                series_folder_check: false,
                 lockdata: false,
                 mpaa: 'JP-18+',
                 backup_existing: true
@@ -7641,6 +7642,12 @@ export const NfoConfigSchema = {
             description: '系列同时写为 <set>; Emby 会据此自动创建合集',
             default: true
         },
+        series_folder_check: {
+            type: 'boolean',
+            title: 'Series Folder Check',
+            description: '整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查',
+            default: false
+        },
         lockdata: {
             type: 'boolean',
             title: 'Lockdata',
@@ -8079,7 +8086,8 @@ export const OrganizeConflictReasonSchema = {
     type: 'string',
     enum: [
         'target_exists',
-        'subtitle_target_exists'
+        'subtitle_target_exists',
+        'series_mismatch'
     ],
     title: 'OrganizeConflictReason',
     description: '整理未处理的原因.'
@@ -10653,6 +10661,249 @@ export const SemanticStatusResponseSchema = {
     description: '语义检索的轻量状态: 页面据此决定入口与提示, 不读取存储统计.'
 } as const;
 
+export const SeriesFolderActionSchema = {
+    type: 'string',
+    enum: [
+        'keep_folder',
+        'accept_new',
+        'recheck'
+    ],
+    title: 'SeriesFolderAction'
+} as const;
+
+export const SeriesFolderMismatchResponseSchema = {
+    properties: {
+        detail: {
+            type: 'string',
+            title: 'Detail'
+        },
+        review: {
+            $ref: '#/components/schemas/SeriesFolderReviewItem'
+        }
+    },
+    type: 'object',
+    required: [
+        'detail',
+        'review'
+    ],
+    title: 'SeriesFolderMismatchResponse',
+    description: '409 的响应体: 原因与刷新后的待确认项.'
+} as const;
+
+export const SeriesFolderResolutionSchema = {
+    type: 'string',
+    enum: [
+        'source_changed',
+        'keep_folder',
+        'accept_new'
+    ],
+    title: 'SeriesFolderResolution'
+} as const;
+
+export const SeriesFolderResolveRequestSchema = {
+    properties: {
+        action: {
+            $ref: '#/components/schemas/SeriesFolderAction'
+        },
+        expected: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expected'
+        }
+    },
+    type: 'object',
+    required: [
+        'action'
+    ],
+    title: 'SeriesFolderResolveRequest'
+} as const;
+
+export const SeriesFolderResolveResponseSchema = {
+    properties: {
+        review: {
+            $ref: '#/components/schemas/SeriesFolderReviewItem'
+        },
+        organize_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Organize Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'review',
+        'organize_task_ids'
+    ],
+    title: 'SeriesFolderResolveResponse'
+} as const;
+
+export const SeriesFolderReviewItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        media_file_id: {
+            type: 'integer',
+            title: 'Media File Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        folder_name: {
+            type: 'string',
+            title: 'Folder Name'
+        },
+        series: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Series'
+        },
+        studio: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Studio'
+        },
+        publisher: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Publisher'
+        },
+        status: {
+            $ref: '#/components/schemas/SeriesFolderReviewStatus'
+        },
+        resolution: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SeriesFolderResolution'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        approved_series: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Approved Series'
+        },
+        sources: {
+            additionalProperties: {
+                $ref: '#/components/schemas/SourceSeriesInfo'
+            },
+            type: 'object',
+            title: 'Sources'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'media_file_id',
+        'metadata_id',
+        'number',
+        'title',
+        'path',
+        'folder_name',
+        'series',
+        'studio',
+        'publisher',
+        'status',
+        'resolution',
+        'approved_series',
+        'sources',
+        'updated_at'
+    ],
+    title: 'SeriesFolderReviewItem'
+} as const;
+
+export const SeriesFolderReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/SeriesFolderReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'SeriesFolderReviewListResponse'
+} as const;
+
+export const SeriesFolderReviewStatusSchema = {
+    type: 'string',
+    enum: [
+        'pending',
+        'resolved'
+    ],
+    title: 'SeriesFolderReviewStatus'
+} as const;
+
 export const SiteConfigSchema = {
     properties: {
         base_url: {
@@ -11008,6 +11259,64 @@ export const SourceKindSchema = {
     ],
     title: 'SourceKind',
     description: '来源类别, 供展示分组用. 插件来源的 ID 由插件命名空间决定, 不能从名字反推.'
+} as const;
+
+export const SourceSeriesInfoSchema = {
+    properties: {
+        series: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Series'
+        },
+        studio: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Studio'
+        },
+        publisher: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Publisher'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        }
+    },
+    type: 'object',
+    required: [
+        'series',
+        'studio',
+        'publisher',
+        'title'
+    ],
+    title: 'SourceSeriesInfo',
+    description: '一个来源 (站点或 local_nfo) 的原始数据里与系列校验有关的字段.'
 } as const;
 
 export const SrConfigSchema = {
