@@ -789,10 +789,13 @@ export type BrowserBackendName = 'off' | 'patchright' | 'camoufox' | 'bsk' | 'so
 /**
  * BrowserBackendReportResponse
  *
- * ``selected`` 是当前生效的后端, 供界面标出「已选但不可用」这一种组合.
+ * ``selected`` 是当前生效的后端, 按尝试顺序排列; 供界面标出顺位与「已选但不可用」.
  */
 export type BrowserBackendReportResponse = {
-    selected: BrowserBackendName;
+    /**
+     * Selected
+     */
+    selected?: Array<BrowserBackendName>;
     /**
      * Items
      */
@@ -803,7 +806,10 @@ export type BrowserBackendReportResponse = {
  * BrowserConfig
  */
 export type BrowserConfig = {
-    backend?: BrowserBackendName;
+    /**
+     * Backend
+     */
+    backend?: Array<'patchright' | 'camoufox' | 'bsk' | 'solver'>;
     /**
      * Bsk Path
      */

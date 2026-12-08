@@ -27,7 +27,7 @@ def mock_web():
 @pytest.fixture
 def mock_browser():
     browser = AsyncMock()
-    browser.resolve = MagicMock(return_value=BrowserBackendName.CAMOUFOX)
+    browser.resolve = MagicMock(return_value=(BrowserBackendName.CAMOUFOX,))
     return browser
 
 
@@ -229,6 +229,37 @@ async def test_auto_source_switches_to_browser_after_challenge(mock_web, mock_br
     assert [call.kwargs["scope"] for call in mock_browser.get_page.await_args_list] == ["minnano", "minnano"]
 
 
+def _http_403(body: str) -> RequestError:
+    return RequestError(
+        "https://www.javlibrary.com/cn/",
+        RequestFailure(kind=FailureKind.HTTP_STATUS, status=403, message="HTTP 403", body=body.encode()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_source_switches_to_browser_after_403_challenge(mock_web, mock_browser):
+    """挑战页以 403 返回时直连层抛 ``RequestError``: 同样按正文判定切换到浏览器."""
+    client = HttpClient(web=mock_web, browser=mock_browser)
+    view = client.for_source("javlibrary", SiteConfig())
+    mock_web.get_text.side_effect = _http_403("<script>window._cf_chl_opt={}</script>")
+    mock_browser.get_page.return_value = ("<html>rendered</html>", None)
+
+    assert await view.get_html("https://www.javlibrary.com/cn/") == "<html>rendered</html>"
+    mock_browser.get_page.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_auto_source_keeps_plain_403_as_request_error(mock_web, mock_browser):
+    """没有挑战特征的 403 不切换浏览器, 原样抛出."""
+    client = HttpClient(web=mock_web, browser=mock_browser)
+    view = client.for_source("javlibrary", SiteConfig())
+    mock_web.get_text.side_effect = _http_403("forbidden")
+
+    with pytest.raises(RequestError):
+        await view.get_html("https://www.javlibrary.com/cn/")
+    mock_browser.get_page.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_auto_switch_is_shared_across_views_of_same_source(mock_web, mock_browser):
     client = HttpClient(web=mock_web, browser=mock_browser)
@@ -259,7 +290,7 @@ async def test_auto_source_without_browser_reports_challenge(mock_web):
 @pytest.mark.asyncio
 async def test_auto_source_with_disabled_backend_reports_challenge(mock_web):
     browser = MagicMock()
-    browser.resolve.return_value = None
+    browser.resolve.return_value = ()
     browser.get_page = AsyncMock()
     client = HttpClient(web=mock_web, browser=browser)
     view = client.for_source("minnano", SiteConfig())
