@@ -126,7 +126,8 @@
       "conflicts": "未处理的冲突",
       "reason": {
         "target_exists": "目标路径已有其它文件",
-        "subtitle_target_exists": "字幕目标路径已有其它文件"
+        "subtitle_target_exists": "字幕目标路径已有其它文件",
+        "series_mismatch": "系列文件夹与系列不一致, 待确认"
       },
       "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志"
     },

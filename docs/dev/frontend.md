@@ -24,7 +24,7 @@
 | **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/` |
 | **Ops** | `/schedules` | `routes/schedules.tsx` | `components/cron-picker/`, `lib/cron.ts` |
 | **Ops** | `/logs` | `routes/logs.tsx` | `components/log/`, `stores/logs.ts` |
-| **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 导入 / 还原入口在 `components/library/library-media-table.tsx` |
+| **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页: NFO 冲突、系列文件夹 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
 | **Ops** | `/network` | `routes/network.tsx` | `components/network-check/`, `hooks/use-network-check.ts` |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
 
