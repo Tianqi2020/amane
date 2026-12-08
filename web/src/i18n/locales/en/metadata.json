@@ -34,6 +34,7 @@
     "hasFilesAny": "Any",
     "hasFilesYes": "Has files",
     "hasFilesNo": "No files",
+    "discarded": "Discarded",
     "hasSubtitle": "Chinese subtitles",
     "vr": "VR",
     "uncensored": "Uncensored",
@@ -463,5 +464,30 @@
     "unlocked": "Unlocked",
     "toggleLocked": "Unlock field",
     "toggleUnlocked": "Lock field"
+  },
+  "discard": {
+    "action": "Discard",
+    "title": "Discard film",
+    "notice": "The video and its external subtitles are packed into a rar in the upload staging folder and removed from the library only after the archive verifies. Metadata and the trailer are kept.",
+    "reasons": "Reasons (presets)",
+    "customReasons": "Other reasons",
+    "customReasonsHint": "Press Enter to add; new reasons are added to the presets automatically",
+    "comment": "Comment (optional)",
+    "confirm": "Discard",
+    "submitted": "Discard task submitted",
+    "done": "Discarded",
+    "failed": "Discard failed",
+    "state": "Discarded",
+    "trailerOnly": "The video has left the library; only metadata and the trailer remain here",
+    "archiveMissing": "Archive not at its location",
+    "restore": "Undo discard",
+    "restoreSubmitted": "Undo task submitted",
+    "restored": "Discard undone",
+    "restoreFailed": "Undo discard failed",
+    "clearOnly": "Clear discard state only",
+    "confirmRestore": "The archive will be extracted and the files put back in place; the archive itself is kept. Continue?",
+    "confirmClearOnly": "The archive is no longer at its location, so the video cannot be put back. Clear the discard state only (the video file is not restored)?",
+    "badge": "Discarded",
+    "filter": "Discarded"
   }
 }

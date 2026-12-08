@@ -594,7 +594,8 @@
           "publisher": "Publisher",
           "definition": "Resolution",
           "frame_rate": "Frame rate",
-          "subtitle": "Chinese subtitles"
+          "subtitle": "Chinese subtitles",
+          "discarded": "Discarded"
         },
         "$": {
           "label": "Kind",
