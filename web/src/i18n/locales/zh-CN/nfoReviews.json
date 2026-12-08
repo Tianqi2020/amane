@@ -55,5 +55,35 @@
   "empty_value": "空",
   "resolved": "已选定",
   "organizeQueued": "已提交 {{num}} 个整理任务",
-  "pageSize": "每页"
+  "pageSize": "每页",
+  "tabs": {
+    "nfo": "NFO 冲突",
+    "series": "系列文件夹"
+  },
+  "series": {
+    "empty": "没有待确认的系列文件夹",
+    "rechecked": "已一致, 已加入整理",
+    "released": "已放行, 已加入整理",
+    "confirmAccept": "视频会被移到「{{series}}」文件夹, 确定?",
+    "studioPublisher": "片商 {{studio}} / 发行商 {{publisher}}",
+    "status": {
+      "pending": "待确认",
+      "resolved": "已处理"
+    },
+    "resolution": {
+      "source_changed": "已换源",
+      "keep_folder": "以文件夹为准",
+      "accept_new": "以新系列为准"
+    },
+    "columns": {
+      "folder": "当前文件夹 → 新系列",
+      "sources": "各来源",
+      "source": "来源"
+    },
+    "actions": {
+      "changeSource": "换源",
+      "keepFolder": "以文件夹为准",
+      "acceptNew": "以新系列为准"
+    }
+  }
 }
