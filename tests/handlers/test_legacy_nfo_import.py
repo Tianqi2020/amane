@@ -11,11 +11,17 @@ from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.reconcile import FieldComparison, compare_field
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
-from amane.db.models import NfoReviewChoice, NfoReviewStatus
+from amane.db.models import (
+    IdentityResolution,
+    IdentityReviewStatus,
+    IdentityVerdict,
+    NfoReviewChoice,
+    NfoReviewStatus,
+)
 from amane.enums import ActorGender, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.legacy_nfo import apply_import
-from amane.llm.adjudicator import Choice, Ruling
+from amane.llm.adjudicator import Adjudication, Choice, IdentityQuestion, IdentityRuling, Ruling, SameFilm
 from amane.parsing import ContentType
 
 if TYPE_CHECKING:
@@ -314,3 +320,127 @@ async def test_auto_on_scrape_without_file_scrapes_by_number(repo: Repository, r
     result = await handler.handle(_plain_payload(None))
 
     assert result.success is True
+
+
+# --- 身份核对 ---
+
+BIG_NFO = """<?xml version="1.0" encoding="UTF-8"?>
+<movie>
+  <num>ABC-123</num>
+  <title>ABC-123 中文标题 ㊥</title>
+  <runtime>100</runtime>
+  <actor><name>演员甲</name></actor>
+</movie>
+"""
+
+
+class OtherFilmCrawler:
+    """网上这部片的演员与时长都对不上 NFO."""
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "日本語タイトル", "actors": ["别人"], "runtime": 130}
+        )
+
+
+class IdentityFake(FakeAdjudicator):
+    def __init__(self, same_film: SameFilm, confidence: float = 0.95) -> None:
+        super().__init__(Choice.ONLINE)
+        self.ruling = IdentityRuling(same_film=same_film, confidence=confidence, reason="理由")
+        self.questions: list[IdentityQuestion] = []
+
+    async def adjudicate_identity(self, number, conflicts, question) -> Adjudication:
+        self.questions.append(question)
+        rulings = {c.field: Ruling(choice=Choice.ONLINE, confidence=0.95, reason="") for c in conflicts}
+        return Adjudication(rulings=rulings, identity=self.ruling)
+
+
+async def _big_media(repo: Repository, tmp_path: Path, duration: float | None = 100 * 60) -> int:
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    (video.parent / "ABC-123.nfo").write_text(BIG_NFO, encoding="utf-8")
+    media = await repo.create_media_file(library_id=1, path=str(video), duration=duration)
+    assert media.id is not None
+    return media.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adjudicator", "verdict"),
+    [
+        (IdentityFake(SameFilm.NO), IdentityVerdict.NO),
+        (IdentityFake(SameFilm.UNDECIDED), IdentityVerdict.UNDECIDED),
+        (IdentityFake(SameFilm.YES, 0.5), IdentityVerdict.LOW_CONFIDENCE),
+        (None, IdentityVerdict.UNAVAILABLE),
+        # 只会裁决字段的裁决器答不了身份问题.
+        (FakeAdjudicator(Choice.ONLINE), IdentityVerdict.UNAVAILABLE),
+    ],
+)
+async def test_identity_not_confirmed_holds_file(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, adjudicator, verdict: IdentityVerdict
+) -> None:
+    handler = _handler(repo, resource_store, OtherFilmCrawler(), adjudicator)
+    media_id = await _big_media(repo, tmp_path)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None
+    assert (review.status, review.verdict) == (IdentityReviewStatus.PENDING, verdict)
+    assert review.file_duration == 6000
+    assert "actors_disjoint" in review.difference_reasons and "file_runtime" in review.difference_reasons
+    assert {d["field"] for d in review.differences} >= {"actors", "runtime", "title"}
+    # 元数据照常写库 (逐字段裁决照常进行), 标题已去掉番号与 ㊥.
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    assert result.result is not None and result.result.legacy_nfo is not None
+    assert result.result.legacy_nfo.identity_held is True
+    raw_nfo = meta.raw["local_nfo"]
+    assert raw_nfo["title"] == "中文标题"
+    if isinstance(adjudicator, IdentityFake):
+        assert len(adjudicator.questions) == 1 and adjudicator.questions[0].file_duration_minutes == 100
+        assert adjudicator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_identity_yes_proceeds_and_clears_old_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _big_media(repo, tmp_path)
+    await _handler(repo, resource_store, OtherFilmCrawler(), None).handle(_payload(media_id))
+    assert (await repo.get_identity_review_by_media(media_id)) is not None
+
+    result = await _handler(repo, resource_store, OtherFilmCrawler(), IdentityFake(SameFilm.YES)).handle(
+        _payload(media_id)
+    )
+
+    assert result.result is not None and result.result.legacy_nfo is not None
+    assert result.result.legacy_nfo.identity_held is False
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None
+    assert (review.status, review.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.RECHECKED)
+
+
+@pytest.mark.asyncio
+async def test_small_difference_does_not_ask_identity(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    adjudicator = IdentityFake(SameFilm.NO)
+    media_id = await _media(repo, tmp_path)
+
+    await _handler(repo, resource_store, OnlineCrawler(), adjudicator).handle(_payload(media_id))
+
+    assert adjudicator.questions == []
+    assert adjudicator.calls == [[F.TITLE]]
+    assert await repo.get_identity_review_by_media(media_id) is None
+
+
+@pytest.mark.asyncio
+async def test_no_llm_small_difference_not_held(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path)
+    await _handler(repo, resource_store, OnlineCrawler(), None).handle(_payload(media_id))
+    assert await repo.get_identity_review_by_media(media_id) is None

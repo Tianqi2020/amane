@@ -67,6 +67,12 @@ def test_parse_mdcx_nfo() -> None:
         ("<title>没有番号的标题</title>", "没有番号的标题"),
         # 只有番号时视为无标题, 改取 originaltitle.
         ("<title>ABC-123</title>", None),
+        # 结尾的 ㊥ 连同前后空白一并去掉 (可能有多个); 只作用于结尾.
+        ("<title>ABC-123 蒸れ蒸れ 木下ひまり ㊥</title>", "蒸れ蒸れ 木下ひまり"),
+        ("<title>ABC-123 标题 ㊥ ㊥　</title>", "标题"),
+        ("<title>ABC-123 标题㊥</title>", "标题"),
+        ("<title>ABC-123 ㊥ 标题</title>", "㊥ 标题"),
+        ("<title>ABC-123 ㊥</title>", None),
         ("<title>  </title><originaltitle>原标题</originaltitle>", "原标题"),
         ("", None),
     ],
