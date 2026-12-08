@@ -1015,14 +1015,14 @@ export const resumeTaskWorker = <ThrowOnError extends boolean = false>(options?:
 /**
  * Get Task Resume
  *
- * 启动时上次没做完的任务数. 数量取当前实况; 期间已被取消光了就自动结束等待.
+ * 启动时上次没做完的任务数 (只数启动快照内的). 无副作用: worker 只在决定 / 恢复时才恢复.
  */
 export const getTaskResume = <ThrowOnError extends boolean = false>(options?: Options<GetTaskResumeData, ThrowOnError>): RequestResult<GetTaskResumeResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetTaskResumeResponses, unknown, ThrowOnError>({ url: '/api/tasks/resume', ...options });
 
 /**
  * Decide Task Resume
  *
- * 对启动时没做完的任务作决定; 没有待决定的事时 409. 处置完才恢复 worker.
+ * 对启动时没做完的任务作决定; 没有待决定的事时 409. 处置完才恢复 worker; 并发的决定只有第一个执行.
  */
 export const decideTaskResume = <ThrowOnError extends boolean = false>(options: Options<DecideTaskResumeData, ThrowOnError>): RequestResult<DecideTaskResumeResponses, DecideTaskResumeErrors, ThrowOnError> => (options.client ?? client).post<DecideTaskResumeResponses, DecideTaskResumeErrors, ThrowOnError>({
     url: '/api/tasks/resume',
