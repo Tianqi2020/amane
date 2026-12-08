@@ -3169,6 +3169,217 @@ export const FileListResponseSchema = {
     title: 'FileListResponse'
 } as const;
 
+export const FileMarksImageCountsSchema = {
+    properties: {
+        updated: {
+            type: 'integer',
+            title: 'Updated',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        skipped_no_source: {
+            type: 'integer',
+            title: 'Skipped No Source',
+            default: 0
+        },
+        skipped_no_target: {
+            type: 'integer',
+            title: 'Skipped No Target',
+            default: 0
+        },
+        skipped_watermark_off: {
+            type: 'integer',
+            title: 'Skipped Watermark Off',
+            default: 0
+        },
+        skipped_link: {
+            type: 'integer',
+            title: 'Skipped Link',
+            default: 0
+        },
+        skipped_unbound: {
+            type: 'integer',
+            title: 'Skipped Unbound',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'FileMarksImageCounts',
+    description: '各图片结果的视频数.'
+} as const;
+
+export const FileMarksImageOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'updated',
+        'unchanged',
+        'skipped_no_source',
+        'skipped_no_target',
+        'skipped_watermark_off',
+        'skipped_link',
+        'skipped_unbound',
+        'failed'
+    ],
+    title: 'FileMarksImageOutcome'
+} as const;
+
+export const FileMarksItemSchema = {
+    properties: {
+        id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        has_subtitle: {
+            type: 'boolean',
+            title: 'Has Subtitle',
+            description: '重新检测后的中字相位 (文件名标记或同目录外挂字幕)'
+        },
+        definition: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Definition',
+            description: '有效分辨率档位 (实测优先, 否则文件名标记)'
+        },
+        frame_rate: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Frame Rate',
+            description: '标称帧率 (整数 fps), 读不出为空'
+        },
+        stereo_format: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/StereoFormat'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '有效立体排布, 无 / 未知为空'
+        },
+        nfo: {
+            $ref: '#/components/schemas/FileMarksNfoOutcome'
+        },
+        nfo_added: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Added',
+            description: 'NFO 新增的标签值'
+        },
+        nfo_removed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Nfo Removed',
+            description: 'NFO 删除的标签值'
+        },
+        images: {
+            $ref: '#/components/schemas/FileMarksImageOutcome'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '失败或跳过的原因'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'path',
+        'has_subtitle',
+        'definition',
+        'frame_rate',
+        'stereo_format',
+        'nfo',
+        'images'
+    ],
+    title: 'FileMarksItem',
+    description: '一个视频的处理结果.'
+} as const;
+
+export const FileMarksNfoCountsSchema = {
+    properties: {
+        changed: {
+            type: 'integer',
+            title: 'Changed',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        no_nfo: {
+            type: 'integer',
+            title: 'No Nfo',
+            default: 0
+        },
+        ambiguous: {
+            type: 'integer',
+            title: 'Ambiguous',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'FileMarksNfoCounts',
+    description: '各 NFO 结果的视频数.'
+} as const;
+
+export const FileMarksNfoOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'changed',
+        'unchanged',
+        'no_nfo',
+        'ambiguous',
+        'failed'
+    ],
+    title: 'FileMarksNfoOutcome'
+} as const;
+
 export const FilePhaseSummarySchema = {
     properties: {
         has_subtitle: {
@@ -5593,6 +5804,62 @@ export const MediaBatchStereoFormatResponseSchema = {
         'missing'
     ],
     title: 'MediaBatchStereoFormatResponse'
+} as const;
+
+export const MediaBatchUpdateFileMarksRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            minItems: 1,
+            title: 'Ids',
+            description: 'MediaFile ID 列表; 上限防 SQLite 绑定变量超限'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids'
+    ],
+    title: 'MediaBatchUpdateFileMarksRequest',
+    description: '重新检测勾选视频的字幕、分辨率等文件相位, 就地更新 NFO 的文件相关标签与 poster / thumb 角标水印.'
+} as const;
+
+export const MediaBatchUpdateFileMarksResponseSchema = {
+    properties: {
+        results: {
+            items: {
+                $ref: '#/components/schemas/FileMarksItem'
+            },
+            type: 'array',
+            title: 'Results',
+            description: '每个存在的视频一项, 按请求顺序'
+        },
+        nfo_counts: {
+            $ref: '#/components/schemas/FileMarksNfoCounts'
+        },
+        image_counts: {
+            $ref: '#/components/schemas/FileMarksImageCounts'
+        },
+        missing: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Missing',
+            description: '不存在的 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'results',
+        'nfo_counts',
+        'image_counts',
+        'missing'
+    ],
+    title: 'MediaBatchUpdateFileMarksResponse'
 } as const;
 
 export const MediaFileResponseSchema = {
@@ -11839,6 +12106,7 @@ export const TrashBatchKindSchema = {
     type: 'string',
     enum: [
         'organize',
+        'file_marks',
         'restore',
         'unknown'
     ],
