@@ -17,6 +17,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { isHidden, resolveSchema } from "@/components/schema-form/schema";
+import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -124,6 +125,7 @@ function SettingsPage() {
                       {t(`sections.${key}` as never)}
                     </Text>
                   ) : null}
+                  {key === "test_mode" ? <TestModeCard /> : null}
                   <SchemaForm
                     schema={sectionSchema}
                     prefix={key}

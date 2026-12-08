@@ -4216,6 +4216,9 @@ export const HotSettingsSchema = {
                 debug_capture: false
             }
         },
+        test_mode: {
+            $ref: '#/components/schemas/TestModeConfig'
+        },
         plugins: {
             additionalProperties: {
                 $ref: '#/components/schemas/PluginConfig'
@@ -12103,6 +12106,9 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/SemanticBenchmarkResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/TestModeUndoResult'
                         }
                     ],
                     discriminator: {
@@ -12120,6 +12126,7 @@ export const TaskResponseSchema = {
                             scrape: '#/components/schemas/ScrapeResult',
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
+                            test_mode_undo: '#/components/schemas/TestModeUndoResult',
                             upscale: '#/components/schemas/UpscaleResult'
                         }
                     }
@@ -12180,7 +12187,8 @@ export const TaskTypeSchema = {
         'delete',
         'semantic_index',
         'semantic_benchmark',
-        'actor_push'
+        'actor_push',
+        'test_mode_undo'
     ],
     title: 'TaskType'
 } as const;
@@ -12197,6 +12205,221 @@ export const TaskWorkerResponseSchema = {
         'paused'
     ],
     title: 'TaskWorkerResponse'
+} as const;
+
+export const TestModeClearResiduesResponseSchema = {
+    properties: {
+        removed: {
+            type: 'integer',
+            title: 'Removed'
+        },
+        failed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Failed',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'removed'
+    ],
+    title: 'TestModeClearResiduesResponse'
+} as const;
+
+export const TestModeCommitResponseSchema = {
+    properties: {
+        removed_stores: {
+            type: 'integer',
+            title: 'Removed Stores'
+        },
+        orphans: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Orphans',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'removed_stores'
+    ],
+    title: 'TestModeCommitResponse'
+} as const;
+
+export const TestModeConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键全部撤回或确认后清空记录. 数据库不退回'
+        }
+    },
+    type: 'object',
+    title: 'TestModeConfig'
+} as const;
+
+export const TestModeLibraryCountSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        library_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Name'
+        },
+        entries: {
+            type: 'integer',
+            title: 'Entries'
+        }
+    },
+    type: 'object',
+    required: [
+        'entries'
+    ],
+    title: 'TestModeLibraryCount'
+} as const;
+
+export const TestModeResidueSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        bytes: {
+            type: 'integer',
+            title: 'Bytes'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'bytes'
+    ],
+    title: 'TestModeResidue'
+} as const;
+
+export const TestModeStatusResponseSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        entries: {
+            type: 'integer',
+            title: 'Entries'
+        },
+        libraries: {
+            items: {
+                $ref: '#/components/schemas/TestModeLibraryCount'
+            },
+            type: 'array',
+            title: 'Libraries'
+        },
+        storage_bytes: {
+            type: 'integer',
+            title: 'Storage Bytes'
+        },
+        undo_running: {
+            type: 'boolean',
+            title: 'Undo Running'
+        },
+        residues: {
+            items: {
+                $ref: '#/components/schemas/TestModeResidue'
+            },
+            type: 'array',
+            title: 'Residues',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'entries',
+        'libraries',
+        'storage_bytes',
+        'undo_running'
+    ],
+    title: 'TestModeStatusResponse'
+} as const;
+
+export const TestModeUndoResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'TestModeUndoResponse'
+} as const;
+
+export const TestModeUndoResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'test_mode_undo',
+            title: 'Type',
+            default: 'test_mode_undo'
+        },
+        undone: {
+            type: 'integer',
+            title: 'Undone',
+            default: 0
+        },
+        noop: {
+            type: 'integer',
+            title: 'Noop',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/UndoReportItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'TestModeUndoResult'
 } as const;
 
 export const TextDeltaRowSchema = {
@@ -12625,6 +12848,34 @@ export const TurnUsageRowSchema = {
     ],
     title: 'TurnUsageRow',
     description: '回合收尾: 聚合用量归属当前助手消息, 同时标志本轮结束.\n\n正文不在此行重复: 适配器对每段正文都发 `TEXT_MESSAGE_CONTENT`, 故正文必然已由\n`TextDeltaRow` 落盘, 无须回退到整段文本.'
+} as const;
+
+export const UndoReportItemSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'skipped',
+                'failed'
+            ],
+            title: 'Status'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'status',
+        'reason'
+    ],
+    title: 'UndoReportItem'
 } as const;
 
 export const UpscaleResultSchema = {

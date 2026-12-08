@@ -15,7 +15,8 @@
     "llm": "LLM 翻译",
     "watermark": "水印",
     "semantic": "语义检索",
-    "feature_tags": "功能标签"
+    "feature_tags": "功能标签",
+    "test_mode": "测试模式"
   },
   "sections": {
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变"
@@ -1075,6 +1076,40 @@
         "label": "收藏标签",
         "description": "用于标记影片与演员收藏的用户标签"
       }
+    },
+    "test_mode": {
+      "enabled": {
+        "label": "启用",
+        "description": "对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键撤回或确认后清空记录. 数据库不退回"
+      }
     }
+  },
+  "testMode": {
+    "cardTitle": "测试模式记录",
+    "stateOn": "已开启",
+    "stateOff": "已关闭",
+    "undoRunning": "撤回进行中",
+    "disabledWithEntries": "测试模式已关闭, 但仍有未处理的记录, 可继续还原或清空.",
+    "summary": "已记录 {{value}} 项改动, .amane_undo 占用 {{size}}",
+    "libraryRow": "{{name}}: {{value}} 项",
+    "unknownLibrary": "未归属任何库",
+    "undoAll": "全部还原",
+    "commit": "保留改动并清空记录",
+    "loadError": "加载测试模式状态失败",
+    "undoSubmitted": "撤回任务已提交",
+    "commitDone": "已清空记录",
+    "undoConfirmTitle": "全部还原?",
+    "undoConfirmBody": "将把记录的 {{value}} 项改动全部撤回. 被你自己改过的文件、原位置已被占用的文件会跳过, 并在任务结果里列出.",
+    "undoConfirmNote": "数据库里的资料和设置不会退回.",
+    "commitConfirmTitle": "保留改动并清空记录?",
+    "commitConfirmBody": "会永久删除 .amane_undo 里保存的原文件与 {{value}} 项记录, 之后无法再还原.",
+    "orphansTitle": "部分存放目录没能删净",
+    "orphansBody": "记录已清空, 但下列存放目录仍在, 需要手动处理 (或在下方「清除残留」):",
+    "residuesTitle": "发现账本之外的残留存放目录",
+    "residuesBody": "{{value}} 个目录共 {{size}}, 账本里没有它们的记录 (清空记录时没删净, 或记录已丢失), 不会被撤回, 也不在扫描与清理面板里出现.",
+    "clearResidues": "清除残留",
+    "residuesCleared": "已清除残留",
+    "residuesConfirmTitle": "清除残留?",
+    "residuesConfirmBody": "会永久删除 {{value}} 个残留存放目录 (共 {{size}}), 之后无法恢复."
   }
 }

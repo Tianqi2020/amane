@@ -53,6 +53,7 @@ class TaskType(StrEnum):
     SEMANTIC_INDEX = "semantic_index"
     SEMANTIC_BENCHMARK = "semantic_benchmark"
     ACTOR_PUSH = "actor_push"
+    TEST_MODE_UNDO = "test_mode_undo"
 
 
 class RoutineType(StrEnum):

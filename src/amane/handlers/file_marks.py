@@ -271,6 +271,7 @@ async def _update_one(
             options=config.nfo,
             nfo_path=paths.nfo if paths is not None else None,
             trailer_pattern=library.trailer_pattern,
+            library_root=Path(library.path),
         )
         nfo_outcome, nfo_added, nfo_removed = nfo.outcome, nfo.added, nfo.removed
         notes = [nfo.reason] if nfo.reason else []
