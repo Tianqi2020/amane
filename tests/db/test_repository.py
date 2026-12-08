@@ -2462,5 +2462,14 @@ class TestRecoverInterruptedTasks:
         assert (await repo.get_task(queued.id)).status == TaskStatus.QUEUED  # type: ignore[arg-type, union-attr]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_custom_error_text(self, repo: Repository):
+        organize = await repo.create_task(task_type=TaskType.ORGANIZE, payload={})
+        assert organize.id is not None
+        await repo.claim_next_task()
+        assert await repo.recover_interrupted_tasks(error="restart") == (0, 1)
+        row = await repo.get_task(organize.id)
+        assert row is not None and row.error == "restart"
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_sweep_when_nothing_running(self, repo: Repository):
         assert await repo.recover_interrupted_tasks() == (0, 0)

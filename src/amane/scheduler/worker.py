@@ -9,6 +9,7 @@ import structlog
 from pydantic import BaseModel
 
 from ..config import HotSettings
+from ..db.models import TaskType
 from ..events import EventType
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
@@ -17,7 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
-    from ..db.models import Task, TaskType
+    from ..db.models import Task
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 CANCEL_ERROR = "已由用户取消"
+SHUTDOWN_ERROR = "应用关闭, 任务被中断"
+# 优雅关停时放回队列的类型: 只读网络、重跑无副作用. 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回.
+REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
 
 _DEFAULT_SHUTDOWN_TIMEOUT = 0
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
@@ -48,6 +52,7 @@ class AsyncWorker:
         *,
         concurrency: int = 3,
         poll_interval: float = 2.0,
+        start_interval: float = 0.0,
         shutdown_timeout: float = _DEFAULT_SHUTDOWN_TIMEOUT,
         event_bus: EventBus | None = None,
         log_dir: Path | None = None,
@@ -57,6 +62,10 @@ class AsyncWorker:
         self._handlers = handlers
         self._concurrency = concurrency
         self._poll_interval = poll_interval
+        self._start_interval = start_interval
+        # 下一次允许认领的 monotonic 时刻; 暂停时改存剩余秒数, 恢复时重新计时, 使暂停期间不累计.
+        self._next_claim_at = 0.0
+        self._interval_left = 0.0
         self._shutdown_timeout = shutdown_timeout
         self._semaphore = asyncio.Semaphore(concurrency)
         self._is_main = True
@@ -71,6 +80,8 @@ class AsyncWorker:
         self._active_recorders: dict[int, Recorder] = {}  # 未 finalize 的 Recorder, shutdown 时关闭
         self._cleanup_tasks: set[asyncio.Task[bool]] = set()  # 取消兜底写入, 保持引用
         self._paused = False
+        # shutdown_active 开始后为真: 此后的取消是关停所致; REQUEUE_ON_SHUTDOWN 类型不写终态, 留给关停清扫放回队列.
+        self._shutting_down = False
 
     @property
     def is_main(self) -> bool:
@@ -88,6 +99,11 @@ class AsyncWorker:
     def set_paused(self, paused: bool) -> None:
         if self._paused == paused:
             return
+        now = time.monotonic()
+        if paused:
+            self._interval_left = max(0.0, self._next_claim_at - now)
+        else:
+            self._next_claim_at = now + self._interval_left
         self._paused = paused
         logger.info("worker paused" if paused else "worker resumed")
 
@@ -150,7 +166,11 @@ class AsyncWorker:
         self._close_recorders()
 
     async def shutdown_active(self) -> None:
-        """关闭专用: 限时等待活跃任务, 超时取消; 不取消主循环, 不清扫数据库."""
+        """关闭专用: 限时等待活跃任务, 超时取消; 不取消主循环, 不清扫数据库.
+
+        被取消的 ``REQUEUE_ON_SHUTDOWN`` 类型任务保持 RUNNING, 调用方须随后清扫 (``recover_interrupted_tasks``).
+        """
+        self._shutting_down = True
         active = list(self._active_tasks.values())
         if active:
             try:
@@ -174,7 +194,7 @@ class AsyncWorker:
     def _on_task_done(self, task_id: int, task: asyncio.Task[None]) -> None:
         """移除登记; 已登记但未首次调度即被取消的任务由兜底写入补终态."""
         self._active_tasks.pop(task_id, None)
-        if task.cancelled():
+        if task.cancelled() and not self._shutting_down:
             cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
             self._cleanup_tasks.add(cleanup)
             cleanup.add_done_callback(self._cleanup_tasks.discard)
@@ -183,10 +203,20 @@ class AsyncWorker:
         logger.info("worker started", concurrency=self._concurrency, poll_interval=self._poll_interval)
 
         while self._is_main:
+            if not self._paused:
+                # 启动间隔: 认领一个任务后等满再认领下一个; 可被 retire() 立刻唤醒.
+                interval_wait = self._next_claim_at - time.monotonic()
+                if interval_wait > 0:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(self._stop_signal.wait(), interval_wait)
+                    continue
+
             # 未暂停且有空闲容量时认领
             if not self._paused and self._semaphore._value > 0:
                 task = await self._repo.claim_next_task()
                 if task is not None:
+                    if self._start_interval > 0:
+                        self._next_claim_at = time.monotonic() + self._start_interval
                     task_id = task.id
                     assert task_id is not None
                     claimed = asyncio.create_task(self._execute(task))
@@ -223,8 +253,9 @@ class AsyncWorker:
             current = asyncio.current_task()
             if current is not None:
                 current.uncancel()
-            with suppress(Exception):
-                await asyncio.shield(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
+            if not (self._shutting_down and task.type in REQUEUE_ON_SHUTDOWN):
+                with suppress(Exception):
+                    await asyncio.shield(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
             raise
 
     async def _execute_claimed(self, task: Task) -> None:
@@ -307,6 +338,11 @@ class AsyncWorker:
                     result = await handler.handle(typed_payload)
                 except asyncio.CancelledError:
                     duration_s = round(time.monotonic() - start_time, 2)
+                    if self._shutting_down and task.type in REQUEUE_ON_SHUTDOWN:
+                        logger.info("task interrupted by shutdown", duration_s=duration_s)
+                        await _finalize_recorder(success=False, error=SHUTDOWN_ERROR)
+                        self._done_queue.put_nowait(task_id)
+                        return
                     logger.info("task cancelled", duration_s=duration_s)
                     await self._repo.fail_running_task(task_id, error=CANCEL_ERROR, result=_failure_payload())
                     await _finalize_recorder(success=False, error=CANCEL_ERROR)

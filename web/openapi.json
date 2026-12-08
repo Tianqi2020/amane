@@ -12041,7 +12041,8 @@
               "max_bytes_threshold": 2097152,
               "preset": "waifu-photo-2x",
               "output_format": "jpg",
-              "tta": false
+              "tta": false,
+              "concurrency": 2
             }
           },
           "semantic": {
@@ -12122,6 +12123,7 @@
             "default": {
               "concurrency": 10,
               "poll_interval": 2.0,
+              "start_interval": 0.0,
               "shutdown_timeout": 0.0
             }
           },
@@ -19690,6 +19692,13 @@
             "title": "Tta",
             "default": false,
             "x-hidden": true
+          },
+          "concurrency": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 1.0,
+            "title": "Concurrency",
+            "default": 2
           }
         },
         "type": "object",
@@ -21545,6 +21554,13 @@
             "title": "Poll Interval",
             "default": 2.0,
             "x-hidden": true
+          },
+          "start_interval": {
+            "type": "number",
+            "maximum": 60.0,
+            "minimum": 0.0,
+            "title": "Start Interval",
+            "default": 0
           },
           "shutdown_timeout": {
             "type": "number",

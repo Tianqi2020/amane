@@ -1,6 +1,7 @@
 """异步任务 worker 测试"""
 
 import asyncio
+import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -257,7 +258,7 @@ async def test_worker_retire_keeps_running_task(repo: Repository) -> None:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_worker_shutdown_active_cancels_running(repo: Repository) -> None:
-    """shutdown_active 在超时后取消活跃任务并写终态."""
+    """shutdown_active 在超时后取消活跃任务; 不写终态 (保持 RUNNING), 由关停清扫决定放回队列或标失败."""
     handler = BlockingHandler()
     worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05, shutdown_timeout=0)
 
@@ -272,8 +273,8 @@ async def test_worker_shutdown_active_cancels_running(repo: Repository) -> None:
 
     fetched = await repo.get_task(t.id)
     assert fetched is not None
-    assert fetched.status == TaskStatus.FAILED
-    assert fetched.error == CANCEL_ERROR
+    assert fetched.status == TaskStatus.RUNNING
+    assert fetched.error is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -637,3 +638,99 @@ async def test_worker_no_followups_on_failure(repo: Repository) -> None:
 
     assert await repo.list_task_links(parent_task_id=t.id) == []
     assert await repo.list_tasks_by_root(t.id) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_user_cancel_still_fails(repo: Repository) -> None:
+    """非关停的用户取消仍写 FAILED / CANCEL_ERROR."""
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05)
+    t = await repo.create_task(TaskType.SCRAPE, payload={"number": "USERCANCEL"})
+    assert t.id is not None
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    assert await worker.cancel_task(t.id)
+    await recv(worker, 1)
+    await stop_worker(worker)
+    fetched = await repo.get_task(t.id)
+    assert fetched is not None
+    assert fetched.status == TaskStatus.FAILED
+    assert fetched.error == CANCEL_ERROR
+
+
+class TimedHandler(TaskHandler):
+    payload_type = dict
+
+    def __init__(self) -> None:
+        self.starts: list[float] = []
+
+    async def handle(self, payload: dict):
+        self.starts.append(time.monotonic())
+        return TaskResult(success=True, result={})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_start_interval_zero_does_not_wait(repo: Repository) -> None:
+    """start_interval=0 (默认): 连续认领不等待."""
+    handler = TimedHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=2.0)
+    for i in range(3):
+        await repo.create_task(TaskType.SCRAPE, payload={"i": i})
+    t0 = time.monotonic()
+    worker.start()
+    await recv(worker, 3)
+    elapsed = time.monotonic() - t0
+    await stop_worker(worker)
+    assert elapsed < 1.5  # 远小于 poll_interval: 没有额外等待
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_start_interval_spaces_claims(repo: Repository) -> None:
+    """start_interval>0: 相邻两次启动至少相隔该秒数."""
+    handler = TimedHandler()
+    interval = 0.3
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05, start_interval=interval)
+    for i in range(3):
+        await repo.create_task(TaskType.SCRAPE, payload={"i": i})
+    worker.start()
+    await recv(worker, 3)
+    await stop_worker(worker)
+    gaps = [b - a for a, b in zip(handler.starts, handler.starts[1:], strict=False)]
+    assert len(gaps) == 2
+    assert all(g >= interval * 0.9 for g in gaps), gaps
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_retire_interrupts_start_interval(repo: Repository) -> None:
+    """间隔等待中 retire 立即返回, 不必等满."""
+    handler = TimedHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05, start_interval=30)
+    for i in range(2):
+        await repo.create_task(TaskType.SCRAPE, payload={"i": i})
+    worker.start()
+    await recv(worker, 1)  # 第一个已启动, 主循环进入 30s 等待
+    await asyncio.sleep(0.1)
+    worker.retire()
+    t0 = time.monotonic()
+    await asyncio.wait_for(worker.wait_stopped(), timeout=3)
+    assert time.monotonic() - t0 < 2
+    await worker.shutdown_active()
+    assert len(handler.starts) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_start_interval_not_counted_while_paused(repo: Repository) -> None:
+    """暂停期间不累计间隔: 恢复后仍要等满剩余时间."""
+    handler = TimedHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05, start_interval=0.6)
+    for i in range(2):
+        await repo.create_task(TaskType.SCRAPE, payload={"i": i})
+    worker.start()
+    await recv(worker, 1)
+    worker.set_paused(True)
+    await asyncio.sleep(0.8)  # 若累计, 间隔早已过完
+    assert len(handler.starts) == 1
+    worker.set_paused(False)
+    await recv(worker, 1)
+    await stop_worker(worker)
+    assert handler.starts[1] - handler.starts[0] >= 1.2  # 暂停 0.8s 不计入, 总间隔约 0.8 + 0.6

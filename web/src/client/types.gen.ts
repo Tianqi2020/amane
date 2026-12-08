@@ -6440,6 +6440,10 @@ export type SrConfig = {
      * Tta
      */
     tta?: boolean;
+    /**
+     * Concurrency
+     */
+    concurrency?: number;
 };
 
 /**
@@ -7568,6 +7572,10 @@ export type WorkerConfig = {
      * Poll Interval
      */
     poll_interval?: number;
+    /**
+     * Start Interval
+     */
+    start_interval?: number;
     /**
      * Shutdown Timeout
      */

@@ -758,6 +758,10 @@
         "label": "轮询间隔",
         "description": "任务队列检查间隔 (秒)"
       },
+      "start_interval": {
+        "label": "启动间隔",
+        "description": "认领并启动一个任务后, 等待此秒数再认领下一个, 0 表示不等"
+      },
       "shutdown_timeout": {
         "label": "关闭超时",
         "description": "关闭时等待活跃任务完成的最长时间 (秒)"
@@ -806,6 +810,10 @@
           "png": "PNG",
           "webp": "WebP"
         }
+      },
+      "concurrency": {
+        "label": "超分并发数",
+        "description": "同时运行的超分进程数上限, 过高会与本机其他 GPU 程序争抢显存"
       },
       "tta": {
         "label": "启用 TTA (测试时增强)",
