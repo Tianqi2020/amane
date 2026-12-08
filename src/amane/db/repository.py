@@ -26,6 +26,7 @@ class Repository(
     repos.MediaRepoMixin,
     repos.MetadataRepoMixin,
     repos.NfoReviewsRepoMixin,
+    repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
     repos.TasksRepoMixin,
 ):

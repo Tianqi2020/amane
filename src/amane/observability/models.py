@@ -84,6 +84,8 @@ class OrganizeConflictReason(StrEnum):
     """目标路径已被另一个文件占用."""
     subtitle_target_exists = "subtitle_target_exists"
     """字幕目标路径已被另一个文件占用."""
+    series_mismatch = "series_mismatch"
+    """系列文件夹与条目系列不一致, 待人工确认."""
 
 
 class OrganizeConflict(BaseModel):
