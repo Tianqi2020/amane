@@ -213,7 +213,12 @@ function LibrariesPage() {
         centered
       >
         <Stack gap="md">
-          <LibraryFormFields value={editForm} onChange={setEditForm} showCreateOnly={false} />
+          <LibraryFormFields
+            value={editForm}
+            onChange={setEditForm}
+            showCreateOnly={false}
+            libraryId={editing?.id}
+          />
           <Group justify="flex-end">
             <SaveAsTemplateButton form={editForm} />
             <Button variant="default" onClick={() => setEditing(null)}>
