@@ -17,6 +17,7 @@ import {
   IconDots,
   IconFileImport,
   IconFolderDown,
+  IconCube3dSphere,
   IconForms,
   IconRefresh,
   IconTrash,
@@ -29,9 +30,11 @@ import { listMediaQueryKey } from "@/client/@tanstack/react-query.gen";
 import {
   batchDeleteMedia,
   batchRestoreNfo,
+  batchSetStereoFormat,
   batchSubmitTasks,
   deleteMedia,
   submitTask,
+  updateMedia,
 } from "@/client/sdk.gen";
 import type {
   ContentType,
@@ -53,6 +56,7 @@ import { confirm } from "@/lib/confirm";
 import { assertNever } from "@/lib/exhaustive";
 import { formatFileSize } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui";
+import { formatVideoSpec, StereoCell, StereoMenuItems, type StereoChoice } from "./stereo-format";
 import classes from "./library-media-table.module.css";
 
 function statusColor(status: MediaFileStatus): string {
@@ -186,6 +190,8 @@ export function LibraryMediaTable({
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [batchImporting, setBatchImporting] = useState(false);
   const [batchRestoring, setBatchRestoring] = useState(false);
+  const [batchStereo, setBatchStereo] = useState(false);
+  const [stereoSavingId, setStereoSavingId] = useState<number | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<{ ids: number[]; workDir: boolean } | null>(
     null,
   );
@@ -327,6 +333,57 @@ export function LibraryMediaTable({
     clear();
   }
 
+  /** 批量设定 3D 格式; `null` = 清除手动值, 恢复自动. 一次请求, 完成后刷新列表. */
+  async function handleBatchStereo(choice: StereoChoice) {
+    const ids = selectedIds;
+    setBatchStereo(true);
+    try {
+      const { data } = await batchSetStereoFormat({
+        body: { ids, stereo_format: choice },
+        throwOnError: true,
+      });
+      notifications.show({
+        message:
+          data.missing.length > 0
+            ? t("stereo.batchResultMissing", {
+                num: data.updated.length,
+                missing: data.missing.length,
+              })
+            : t("stereo.batchResult", { num: data.updated.length }),
+        color: data.missing.length > 0 ? "yellow" : "teal",
+      });
+      invalidate();
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setBatchStereo(false);
+    }
+    clear();
+  }
+
+  /** 单行设定 3D 格式; `null` = 清除手动值 (PATCH 的 null 即清除). */
+  async function handleStereoOne(mediaId: number, choice: StereoChoice) {
+    setStereoSavingId(mediaId);
+    try {
+      await updateMedia({
+        path: { media_id: mediaId },
+        body: { stereo_format: choice },
+        throwOnError: true,
+      });
+      invalidate();
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setStereoSavingId(null);
+    }
+  }
+
   async function handleBatchDelete() {
     const ok = await confirm({
       title: t("batch.confirmDeleteTitle"),
@@ -405,7 +462,12 @@ export function LibraryMediaTable({
   const effectiveSortBy = sortBy ?? "updated_at";
   const effectiveOrder = order ?? "desc";
   const busy =
-    batchScraping || batchOrganizing || batchDeleting || batchImporting || batchRestoring;
+    batchScraping ||
+    batchOrganizing ||
+    batchDeleting ||
+    batchImporting ||
+    batchRestoring ||
+    batchStereo;
 
   function openMediaDelete(ids: number[], includeWorkDir: boolean) {
     setDeleteTargets({ ids, workDir: includeWorkDir });
@@ -470,6 +532,22 @@ export function LibraryMediaTable({
                 <Button
                   size="xs"
                   variant="light"
+                  leftSection={<IconCube3dSphere size={14} />}
+                  loading={busy}
+                  disabled={selected.size === 0}
+                >
+                  {t("stereo.batch")}
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <StereoMenuItems onPick={(choice) => void handleBatchStereo(choice)} />
+              </Menu.Dropdown>
+            </Menu>
+            <Menu position="bottom-end" withinPortal>
+              <Menu.Target>
+                <Button
+                  size="xs"
+                  variant="light"
                   color="red"
                   leftSection={<IconTrash size={14} />}
                   loading={busy}
@@ -523,6 +601,16 @@ export function LibraryMediaTable({
                 >
                   {t("actions.restoreNfo")}
                 </Menu.Item>
+                <Menu.Sub>
+                  <Menu.Sub.Target>
+                    <Menu.Sub.Item leftSection={<IconCube3dSphere size={14} />} disabled={busy}>
+                      {t("stereo.batch")}
+                    </Menu.Sub.Item>
+                  </Menu.Sub.Target>
+                  <Menu.Sub.Dropdown>
+                    <StereoMenuItems onPick={(choice) => void handleBatchStereo(choice)} />
+                  </Menu.Sub.Dropdown>
+                </Menu.Sub>
                 <Menu.Divider />
                 <DeleteMenuItems
                   disabled={busy}
@@ -610,7 +698,19 @@ export function LibraryMediaTable({
                     <Text size="sm" ff="monospace" truncate title={rel}>
                       {rel}
                     </Text>
-                    <FilePhaseBadges phase={item} />
+                    <Group gap="xs" wrap="wrap">
+                      <FilePhaseBadges phase={item} />
+                      <StereoCell
+                        item={item}
+                        disabled={stereoSavingId === item.id}
+                        onPick={(choice) => void handleStereoOne(item.id, choice)}
+                      />
+                      {formatVideoSpec(item) && (
+                        <Text size="xs" c="dimmed" ff="monospace">
+                          {formatVideoSpec(item)}
+                        </Text>
+                      )}
+                    </Group>
                   </Stack>
                 </Table.Td>
                 <Table.Td style={CELL_OVERFLOW}>
