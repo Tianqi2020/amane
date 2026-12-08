@@ -176,5 +176,9 @@
     "description": "Rendering this page threw an uncaught exception; details below",
     "retry": "Retry",
     "switchServer": "Switch server"
+  },
+  "testMode": {
+    "badge": "Test mode",
+    "hint": "Test mode is on: file changes can be undone. Click for details"
   }
 }
