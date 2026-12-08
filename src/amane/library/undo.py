@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -212,8 +213,12 @@ class CommitResult:
     """账本已清掉但没能删净的存放目录 (残留的孤儿, 需要人工处理)."""
 
 
+_SLOT_NAME = re.compile(r"^\d+-[0-9a-f]{8}$")
+"""存放目录名: ``fsops.undo_store`` 的 ``{seq}-{8 位十六进制}``; 不符合的名字不当作存放目录删除."""
+
+
 def _store_slot(entry: JournalEntry) -> Path | None:
-    """PRESERVE 条目在存放处里独占的那一级目录; 位置异常 (不在存放处内) 返回 None."""
+    """PRESERVE 条目在存放处里独占的那一级目录; 位置异常 (不在存放处内或名字不是存放目录名) 返回 None."""
     if entry.op is not JournalOp.PRESERVE or not entry.undo_root or not entry.dest:
         return None
     root = Path(entry.undo_root)
@@ -221,7 +226,9 @@ def _store_slot(entry: JournalEntry) -> Path | None:
         parts = Path(entry.dest).relative_to(root).parts
     except ValueError:
         return None
-    return root / parts[0] if parts and root.name == UNDO_DIRNAME else None
+    if not parts or root.name != UNDO_DIRNAME or not _SLOT_NAME.fullmatch(parts[0]):
+        return None
+    return root / parts[0]
 
 
 def commit_journal(journal: ChangeJournal) -> CommitResult:
@@ -263,4 +270,66 @@ def commit_journal(journal: ChangeJournal) -> CommitResult:
         except OSError:
             continue  # 还有别的存放目录 (之后追加的, 或孤儿)
         result.removed_stores += 1
+    return result
+
+
+@dataclass(frozen=True)
+class Residue:
+    path: Path
+    bytes: int
+
+
+def _dir_bytes(path: Path) -> int:
+    return undo_storage_bytes([path])
+
+
+def find_residues(library_roots: list[Path], entries: list[JournalEntry]) -> list[Residue]:
+    """各库根 (以及账本里出现过的存放处) 的 ``.amane_undo`` 下账本没记的存放目录.
+
+    清空记录后账本不再记得它们, 扫描与清理面板又都跳过 ``.amane_undo``, 所以单独列出. 符号链接不算.
+    """
+    recorded = {os.path.normcase(str(slot)) for e in entries if (slot := _store_slot(e)) is not None}
+    roots: dict[str, Path] = {os.path.normcase(str(r / UNDO_DIRNAME)): r / UNDO_DIRNAME for r in library_roots}
+    for root in undo_roots(entries):
+        roots[os.path.normcase(str(root))] = root
+    found: list[Residue] = []
+    for root in roots.values():
+        if root.is_symlink() or not root.is_dir():
+            continue
+        try:
+            children = sorted(root.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.is_symlink() or not child.is_dir() or os.path.normcase(str(child)) in recorded:
+                continue
+            found.append(Residue(child, _dir_bytes(child)))
+    return found
+
+
+@dataclass
+class ClearResiduesResult:
+    removed: int = 0
+    failed: list[str] = field(default_factory=list)
+
+
+def clear_residues(residues: list[Residue]) -> ClearResiduesResult:
+    """永久删除 ``find_residues`` 找到的目录; 只删 ``.amane_undo`` 的直接子目录, 拒绝符号链接, 逐个独立."""
+    result = ClearResiduesResult()
+    for residue in residues:
+        path = residue.path
+        if path.parent.name != UNDO_DIRNAME or path.is_symlink() or not path.is_dir():
+            result.failed.append(str(path))
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            logger.warning("residue removal failed", path=str(path), error=str(exc))
+            result.failed.append(str(path))
+            continue
+        result.removed += 1
+        try:
+            path.parent.rmdir()
+        except OSError:
+            pass
     return result

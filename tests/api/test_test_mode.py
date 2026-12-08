@@ -30,7 +30,14 @@ async def _library_with_video(client: AsyncClient, root: Path) -> tuple[int, Pat
 @pytest.mark.asyncio(loop_scope="function")
 async def test_status_reflects_journal_and_switch(client: AsyncClient, safe_path: Path) -> None:
     empty = (await client.get("test-mode")).json()
-    assert empty == {"enabled": False, "entries": 0, "libraries": [], "storage_bytes": 0, "undo_running": False}
+    assert empty == {
+        "enabled": False,
+        "entries": 0,
+        "libraries": [],
+        "storage_bytes": 0,
+        "undo_running": False,
+        "residues": [],
+    }
 
     root = safe_path / "lib"
     library_id, video = await _library_with_video(client, root)
@@ -107,3 +114,72 @@ async def test_commit_deletes_stores_and_journal(client: AsyncClient, safe_path:
     assert (await client.get("test-mode")).json()["entries"] == 0
     # 清空后没有可撤回的记录.
     assert (await client.post("test-mode/undo")).status_code == 409
+
+
+def _residue(root: Path, name: str = "7-abcdef12") -> Path:
+    slot = root / UNDO_DIRNAME / name
+    slot.mkdir(parents=True)
+    (slot / "old.mp4").write_bytes(b"12345")
+    return slot
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_status_lists_residue_stores_missing_from_journal(client: AsyncClient, safe_path: Path) -> None:
+    root = safe_path / "lib"
+    _library_id, video = await _library_with_video(client, root)
+    get_journal().set_active(True)
+    fsops.remove(video, library_root=root)  # 账本记着的存放目录不算残留
+    residue = _residue(root)
+
+    status = (await client.get("test-mode")).json()
+
+    assert status["residues"] == [{"path": str(residue), "bytes": 5}]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_residues_survive_commit_and_clear_removes_only_unrecorded(client: AsyncClient, safe_path: Path) -> None:
+    root = safe_path / "lib"
+    _library_id, video = await _library_with_video(client, root)
+    get_journal().set_active(True)
+    fsops.remove(video, library_root=root)
+    residue = _residue(root)
+
+    cleared = await client.post("test-mode/clear-residues")  # 账本里的那份原件不动
+
+    assert cleared.status_code == 200
+    assert cleared.json() == {"removed": 1, "failed": []}
+    assert not residue.exists()
+    assert any((root / UNDO_DIRNAME).rglob("ABC-001.mp4"))
+    assert (await client.get("test-mode")).json()["residues"] == []
+
+    # 清空记录之后账本不再记得存放目录, 没删净的残留仍能在状态里看到并清掉.
+    stray = _residue(root, "8-0a0b0c0d")
+    assert (await client.post("test-mode/commit")).status_code == 200
+    assert [r["path"] for r in (await client.get("test-mode")).json()["residues"]] == [str(stray)]
+    assert (await client.post("test-mode/clear-residues")).json()["removed"] == 1
+    assert not (root / UNDO_DIRNAME).exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_residues_refuses_symlinks_and_is_blocked_by_running_undo(
+    client: AsyncClient, repo: Repository, safe_path: Path, stop_worker: None
+) -> None:
+    root = safe_path / "lib"
+    _library_id, video = await _library_with_video(client, root)
+    outside = safe_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    link = root / UNDO_DIRNAME / "9-00000000"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("无符号链接权限")
+    assert (await client.get("test-mode")).json()["residues"] == []
+    assert (await client.post("test-mode/clear-residues")).json() == {"removed": 0, "failed": []}
+    assert (outside / "keep.txt").read_text() == "keep"
+
+    get_journal().set_active(True)
+    fsops.remove(video, library_root=root)
+    assert (await client.post("test-mode/undo")).status_code == 202
+    assert (await client.post("test-mode/clear-residues")).status_code == 409
