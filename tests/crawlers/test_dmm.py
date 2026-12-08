@@ -380,6 +380,37 @@ async def test_fetch_requires_same_film_to_merge(digital_fields: dict[str, objec
     assert meta.release_digital == "2025-06-17"
 
 
+@pytest.mark.asyncio
+async def test_fetch_picks_digital_candidate_that_matches_the_mono_partner() -> None:
+    """MOON-026: 同号有 2011 年的另一部配信 (cid 414…, 按 URL 倒序排在前); 主来源要选能与通販页对上的那条."""
+    other_digital = "https://video.dmm.co.jp/av/content/?id=414start00331&i3_ref=search"
+    mine_digital = "https://video.dmm.co.jp/av/content/?id=1start00331&i3_ref=search"
+    urls = (other_digital, mine_digital, _MONO_URL)
+    mono = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono is not None
+    same_title = mono.title
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    responses = {
+        "414start00331": {
+            "data": {"ppvContent": {**base, "title": "全く別の古い作品", "maker": {"name": "別メーカー"}}}
+        },
+        "1start00331": {"data": {"ppvContent": {**base, "title": same_title, "maker": {"name": "SODクリエイト"}}}},
+    }
+    client = _dmm_client(urls, mono_html=_mono_html())
+
+    async def post_json(_url: str, *, json: dict, **_: object) -> dict:
+        cid = json["variables"]["id"]
+        return responses[cid]
+
+    client.post_json.side_effect = post_json
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert meta.title == same_title
+    assert meta.release_physical == "2025-07-24" and meta.release_digital == "2025-06-17"
+    # 抓取次数受控: 两个配信候选 + 一个通販页.
+    assert client.post_json.await_count == 2
+
+
 @pytest.mark.parametrize(
     ("number", "urls", "expected"),
     [
