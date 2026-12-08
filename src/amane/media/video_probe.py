@@ -28,12 +28,15 @@ _TRANSPORT_STREAM_READ_CAP = 8 * 1024 * 1024
 
 
 class _HeadReader(io.RawIOBase):
-    """把文件截成前 ``cap`` 字节的只读视图: 读到 cap 即 EOF, 从末尾定位按 cap 计算."""
+    """把文件截成前 ``cap`` 字节的只读视图: 读到 cap 即 EOF, 从末尾定位与报告的大小都按 ``min(cap, 实际大小)`` 计算."""
 
     def __init__(self, raw: BinaryIO, cap: int) -> None:
         super().__init__()
         self._raw = raw
-        self._cap = cap
+        here = raw.tell()
+        actual = raw.seek(0, io.SEEK_END)
+        raw.seek(here)
+        self._cap = min(cap, actual)
 
     def readable(self) -> bool:
         return True
@@ -80,13 +83,19 @@ def probe_video_size(path: Path) -> VideoSize | None:
             logger.debug("video probe skipped: file missing", path=str(path))
             return None
         if disk.suffix.lower() in _TRANSPORT_STREAM_SUFFIXES:
-            with disk.open("rb") as raw:
+            try:
+                raw = disk.open("rb")
+            except OSError:
+                logger.debug("video probe: cannot open file", path=str(path), exc_info=True)
+                return None
+            with raw:
                 head = _HeadReader(raw, _TRANSPORT_STREAM_READ_CAP)
                 tracks = MediaInfo.parse(head, parse_speed=_PARSE_SPEED).video_tracks
         else:
             tracks = MediaInfo.parse(str(disk), parse_speed=_PARSE_SPEED).video_tracks
     except Exception:
-        logger.debug("video probe failed", path=str(path), exc_info=True)
+        # 文件缺失 / 打不开 / 没有视频轨都已按 debug 处理; 走到这里多半是 libmediainfo 加载或解析本身出错, 所有视频都会读不出.
+        logger.warning("video probe failed", path=str(path), exc_info=True)
         return None
     if not tracks:
         logger.debug("video probe: no video track", path=str(path))

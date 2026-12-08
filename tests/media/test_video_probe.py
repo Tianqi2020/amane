@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 from pymediainfo import MediaInfo
+from structlog.testing import capture_logs
 
-from amane.media.video_probe import probe_video_size
+from amane.media.video_probe import _HeadReader, probe_video_size
 from amane.parsing import VideoSize
 
 SAMPLES = Path(__file__).parent / "video_samples"
@@ -90,3 +91,40 @@ async def test_transport_stream_reads_only_head(tmp_path: Path, monkeypatch: pyt
     assert size is not None
     assert (size.width, size.height) == (1920, 1080)
     assert visible == [len(sample)]
+
+
+@pytest.mark.parametrize(
+    ("size", "cap", "expected_end"),
+    [
+        pytest.param(100, 1000, 100, id="文件比上限小: 末尾是实际大小"),
+        pytest.param(1000, 100, 100, id="文件比上限大: 末尾是上限"),
+        pytest.param(100, 100, 100, id="恰等于上限"),
+        pytest.param(0, 100, 0, id="空文件"),
+    ],
+)
+def test_head_reader_end_is_min_of_cap_and_actual_size(size: int, cap: int, expected_end: int) -> None:
+    reader = _HeadReader(io.BytesIO(b"x" * size), cap)
+    assert reader.seek(0, io.SEEK_END) == expected_end
+    assert reader.seek(-1, io.SEEK_END) == max(expected_end - 1, 0)
+    assert reader.seek(10_000) == expected_end  # 越过末尾的定位被夹住
+    reader.seek(0)
+    assert len(reader.read()) == expected_end
+
+
+@pytest.mark.asyncio
+async def test_probe_logs_warning_for_library_errors_but_not_for_unreadable_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """读不出文件是常态 (debug); libmediainfo 本身出错会让所有视频读不出, 要记 warning."""
+    with capture_logs() as quiet:
+        assert await probe_video_size(tmp_path / "missing.mp4") is None
+    assert [e for e in quiet if e["log_level"] == "warning"] == []
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("cannot load libmediainfo")
+
+    monkeypatch.setattr("amane.media.video_probe.MediaInfo.parse", boom)
+    with capture_logs() as loud:
+        assert await probe_video_size(SAMPLES / "mkv_1280x720.mkv") is None
+    warnings = [e for e in loud if e["log_level"] == "warning"]
+    assert [e["event"] for e in warnings] == ["video probe failed"]
