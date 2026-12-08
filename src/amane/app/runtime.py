@@ -32,9 +32,11 @@ from ..handlers import (
     ScrapeHandler,
     SemanticBenchmarkHandler,
     SemanticIndexHandler,
+    TestModeUndoHandler,
     UpscaleHandler,
 )
 from ..library import InventoryStore
+from ..library.journal import get_journal
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import build_adjudicator
 from ..media.watermarks import user_watermark_dir
@@ -291,6 +293,7 @@ class AppRuntime:
 
         # 日志级别即时生效, 无需重建
         logging.getLogger("amane").setLevel(hot.logging.level)
+        get_journal().set_active(hot.test_mode.enabled)
 
         # r18 配置变更时重建只读引擎与新句柄; 旧句柄随退役 worker 释放
         if hot.r18 != self._r18_config:
@@ -600,6 +603,7 @@ def build_handlers(
         ),
         TaskType.SCAN_INVALID: ScanInvalidHandler(repo, hot, inventory_store),
         TaskType.DELETE: DeleteHandler(repo, inventory_store, hot, library_locks=library_locks),
+        TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
         TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store),
         TaskType.UPSCALE: UpscaleHandler(resource_store, hot),
         TaskType.RESCRAPE: RescrapeHandler(repo),
