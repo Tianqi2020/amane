@@ -599,6 +599,10 @@
       "subtitle_tag": {
         "label": "字幕标签",
         "description": "有字幕的影片在 NFO 里额外写入的标签, 按「标签写入元素」写 <genre> / <tag>; 留空不写"
+      },
+      "definition_tag": {
+        "label": "分辨率标签",
+        "description": "分辨率标签的写法, {definition} 会替换为 480P / 720P / 1080P / 2160P, 按「标签写入元素」写入; 留空不写"
       }
     },
     "nfo_import": {
