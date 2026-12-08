@@ -244,9 +244,20 @@ def test_dvd_date_vs_digital_only_is_explainable_not_conflict() -> None:
     """NFO 是 DVD 日、网上只有配信日: 日期不同但可解释, 不计入身份差异; 网上有实体日且不符才计入."""
     runtime = compare_field(F.RUNTIME, 100, 130)
     digital_only = _online(release="2025-06-17", release_digital="2025-06-17")
-    explained = compare_release("2025-07-24", digital_only)
+    explained = compare_release("2025-07-24", digital_only)  # 相差 37 天
     assert explained.verdict is Verdict.RULED
     assert assess_difference([explained, runtime]).reasons == ()
     with_physical = _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17")
     real_conflict = compare_release("2020-01-01", with_physical)
     assert assess_difference([real_conflict, runtime]).conflicting_fields == (F.RELEASE, F.RUNTIME)
+
+
+def test_digital_only_date_far_from_nfo_still_conflicts() -> None:
+    """只有配信日时, NFO 日期与之相差好几年 (DVD 日不可能差这么多) 照常计入冲突."""
+    runtime = compare_field(F.RUNTIME, 100, 130)
+    digital_only = _online(release="2025-06-17", release_digital="2025-06-17")
+    far = compare_release("2011-03-01", digital_only)
+    assert far.verdict is Verdict.RULED
+    assert assess_difference([far, runtime]).conflicting_fields == (F.RELEASE, F.RUNTIME)
+    edge = compare_release("2024-12-19", digital_only)  # 180 天
+    assert assess_difference([edge, runtime]).reasons == ()
