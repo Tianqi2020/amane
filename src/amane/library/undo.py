@@ -247,6 +247,44 @@ def _store_slot(entry: JournalEntry) -> Path | None:
     return root / parts[0]
 
 
+_REPARSE_POINT = 0x400
+"""Windows ``FILE_ATTRIBUTE_REPARSE_POINT``: 符号链接、junction、挂载点等."""
+
+
+def _is_reparse(path: Path) -> bool:
+    """符号链接或任何重解析点 (Windows 的 junction 的 ``is_symlink()`` 为假); 不存在返回 False."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return path.is_symlink() or path.is_junction() or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def _real_parent(path: Path) -> str:
+    return os.path.normcase(str(Path(os.path.realpath(path)).parent))
+
+
+def _real(path: Path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _plain_dir(path: Path) -> bool:
+    """是真正的目录: 不是重解析点."""
+    return not _is_reparse(path) and path.is_dir()
+
+
+def _slot_dir_ok(path: Path) -> bool:
+    """``path`` 是 ``.amane_undo`` 下名字符合存放目录命名的真目录, 且真实位置确实就在该存放处根目录下."""
+    parent = path.parent
+    return (
+        parent.name == UNDO_DIRNAME
+        and _SLOT_NAME.fullmatch(path.name) is not None
+        and _plain_dir(parent)
+        and _plain_dir(path)
+        and _real_parent(path) == _real(parent)
+    )
+
+
 def commit_journal(journal: ChangeJournal) -> CommitResult:
     """保留改动: 先原子地清掉账本里已读到的条目, 再永久删除它们的存放目录.
 
@@ -259,8 +297,8 @@ def commit_journal(journal: ChangeJournal) -> CommitResult:
     max_seq = max(e.seq for e in entries)
     roots = undo_roots(entries)
     for root in roots:
-        if (root.is_symlink() or not root.is_dir()) and os.path.lexists(root):
-            raise OSError(f"存放处不是目录: {root}")
+        if os.path.lexists(root) and not _plain_dir(root):
+            raise OSError(f"存放处不是目录 (或是符号链接 / junction): {root}")
     slots: dict[str, Path] = {}
     for entry in entries:
         slot = _store_slot(entry)
@@ -269,9 +307,10 @@ def commit_journal(journal: ChangeJournal) -> CommitResult:
     journal.retain(lambda current: [e for e in current if e.seq > max_seq])
     result = CommitResult()
     for slot in slots.values():
-        if slot.is_symlink() or not slot.is_dir():
-            if os.path.lexists(slot):
-                result.orphans.append(str(slot))
+        if not os.path.lexists(slot):
+            continue
+        if not _plain_dir(slot) or _real_parent(slot) != _real(slot.parent):
+            result.orphans.append(str(slot))
             continue
         try:
             shutil.rmtree(slot)
@@ -299,25 +338,45 @@ def _dir_bytes(path: Path) -> int:
     return undo_storage_bytes([path])
 
 
+def _recorded_names(entries: list[JournalEntry]) -> set[str]:
+    """账本记过的存放目录名. ``{seq}-{8 位十六进制}`` 全局唯一, 按名字比对, 不受库路径写法 (映射盘 / UNC / 别名) 影响.
+
+    账本里任一 ``dest`` 的上级目录名也算记过, 存放位置的哪一级是存放目录不必再猜.
+    """
+    names: set[str] = set()
+    for entry in entries:
+        if (slot := _store_slot(entry)) is not None:
+            names.add(slot.name)
+        if entry.dest:
+            names.update(parent.name for parent in Path(entry.dest).parents)
+    return names
+
+
 def find_residues(library_roots: list[Path], entries: list[JournalEntry]) -> list[Residue]:
     """各库根 (以及账本里出现过的存放处) 的 ``.amane_undo`` 下账本没记的存放目录.
 
-    清空记录后账本不再记得它们, 扫描与清理面板又都跳过 ``.amane_undo``, 所以单独列出. 符号链接不算.
+    ``entries`` 传账本的全部条目 (含明确失败的: 它们留下的空存放目录仍是账本记过的).
+    清空记录后账本不再记得它们, 扫描与清理面板又都跳过 ``.amane_undo``, 所以单独列出.
+    只认名字符合存放目录命名的真目录; 符号链接、junction 等重解析点一概不算, 存放处根目录本身也是.
     """
-    recorded = {os.path.normcase(str(slot)) for e in entries if (slot := _store_slot(e)) is not None}
-    roots: dict[str, Path] = {os.path.normcase(str(r / UNDO_DIRNAME)): r / UNDO_DIRNAME for r in library_roots}
+    recorded = _recorded_names(entries)
+    roots: dict[str, Path] = {}
+    for library_root in library_roots:
+        root = library_root / UNDO_DIRNAME
+        if os.path.lexists(root) and _real_parent(root) == _real(library_root):
+            roots.setdefault(_real(root), root)
     for root in undo_roots(entries):
-        roots[os.path.normcase(str(root))] = root
+        roots.setdefault(_real(root), root)  # 同一目录的不同写法只扫一次
     found: list[Residue] = []
     for root in roots.values():
-        if root.is_symlink() or not root.is_dir():
+        if not _plain_dir(root):
             continue
         try:
             children = sorted(root.iterdir())
         except OSError:
             continue
         for child in children:
-            if child.is_symlink() or not child.is_dir() or os.path.normcase(str(child)) in recorded:
+            if child.name in recorded or not _slot_dir_ok(child):
                 continue
             found.append(Residue(child, _dir_bytes(child)))
     return found
@@ -330,11 +389,12 @@ class ClearResiduesResult:
 
 
 def clear_residues(residues: list[Residue]) -> ClearResiduesResult:
-    """永久删除 ``find_residues`` 找到的目录; 只删 ``.amane_undo`` 的直接子目录, 拒绝符号链接, 逐个独立."""
+    """永久删除 ``find_residues`` 找到的目录; 只删 ``.amane_undo`` 下名字符合存放目录命名的真目录, 拒绝符号链接与
+    junction (含 ``.amane_undo`` 本身), 逐个独立."""
     result = ClearResiduesResult()
     for residue in residues:
         path = residue.path
-        if path.parent.name != UNDO_DIRNAME or path.is_symlink() or not path.is_dir():
+        if not _slot_dir_ok(path):
             result.failed.append(str(path))
             continue
         try:
