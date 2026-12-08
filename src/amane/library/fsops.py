@@ -241,8 +241,10 @@ def prune_undo_dirs(start: Path, undo_root: Path | None) -> None:
 
 
 def _put_back(stored: Path, path: Path) -> None:
-    """``create`` 失败后把保全的原件放回; 放不回 (原位又被占了等) 也不掩盖原始错误, 原件仍在存放处."""
+    """``create`` 失败后把保全的原件放回 (用存放处记下的真实名字, 不用调用方给的大小写); 放不回 (原位又被占了等)
+    也不掩盖原始错误, 原件仍在存放处."""
     try:
+        path = path.with_name(stored.name)
         if not os.path.lexists(path):
             raw_move(stored, path)
             prune_undo_dirs(stored.parent, next((p for p in stored.parents if p.name == UNDO_DIRNAME), None))
