@@ -1,5 +1,7 @@
 import {
   type Icon,
+  IconArchive,
+  IconArchiveOff,
   IconArrowBackUp,
   IconArrowsDiagonal,
   IconBooks,
@@ -40,6 +42,8 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   rescrape: IconRepeat,
   scan_invalid: IconZoomExclamation,
   delete: IconTrashX,
+  discard: IconArchive,
+  discard_restore: IconArchiveOff,
   semantic_index: IconSparkles,
   semantic_benchmark: IconGauge,
   actor_push: IconCloudUpload,
