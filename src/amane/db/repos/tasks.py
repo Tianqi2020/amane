@@ -10,7 +10,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ..models import SortOrder, Task, TaskLink, TaskSortField, TaskStatus, TaskType
+from ..models import MediaFile, SortOrder, Task, TaskLink, TaskSortField, TaskStatus, TaskType
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from .base import RepositoryMixinBase, chunks
 
@@ -620,34 +620,67 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return result.rowcount
 
-    async def queued_task_overview(
-        self, task_types: Iterable[TaskType] | None = None
-    ) -> tuple[dict[TaskType, int], list[int]]:
-        """排队中任务的各类型数量, 与它们所属链根的 id (升序, 裸任务取自身). 启动时问「继续还是重来」用."""
+    async def max_task_id(self) -> int:
+        """现有任务的最大 id; 没有任务为 0."""
         async with self._session() as session:
-            scope = [TaskStatus.QUEUED]
-            counts_stmt = select(col(Task.type), count()).where(col(Task.status).in_(scope)).group_by(col(Task.type))
+            return int((await session.exec(select(func.max(col(Task.id))))).one() or 0)
+
+    async def queued_task_overview(
+        self, task_types: Iterable[TaskType] | None = None, *, max_id: int | None = None
+    ) -> tuple[dict[TaskType, int], list[int]]:
+        """排队中任务的各类型数量, 与它们所属链根的 id (升序, 裸任务取自身). 启动时问「继续还是重来」用.
+
+        ``max_id`` 非空时只算 id 不超过它的任务 (启动快照, 之后新提交的不算).
+        """
+        async with self._session() as session:
+            where = [col(Task.status) == TaskStatus.QUEUED]
             if task_types:
-                counts_stmt = counts_stmt.where(col(Task.type).in_(list(task_types)))
+                where.append(col(Task.type).in_(list(task_types)))
+            if max_id is not None:
+                where.append(col(Task.id) <= max_id)
+            counts_stmt = select(col(Task.type), count()).where(*where).group_by(col(Task.type))
             counts = {TaskType(kind): int(n) for kind, n in (await session.exec(counts_stmt)).all()}
-            roots_stmt = _matching_root_ids(scope, task_types).order_by(coalesce(col(Task.root_task_id), col(Task.id)))
+            roots_stmt = (
+                select(coalesce(col(Task.root_task_id), col(Task.id)))
+                .where(*where)
+                .distinct()
+                .order_by(coalesce(col(Task.root_task_id), col(Task.id)))
+            )
             roots = [int(root) for root in (await session.exec(roots_stmt)).all()]
             return counts, roots
 
-    async def organized_media_file_ids(self, media_file_ids: Iterable[int]) -> set[int]:
+    async def parent_scrape_tasks(self, child_task_ids: Iterable[int]) -> dict[int, Task]:
+        """子任务 id -> 派生它的 SCRAPE 父任务 (经 TaskLink); 没有 SCRAPE 父任务的不在结果里."""
+        out: dict[int, Task] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(child_task_ids)):
+                stmt = (
+                    select(col(TaskLink.child_task_id), Task)
+                    .join(TaskLink, col(TaskLink.parent_task_id) == col(Task.id))
+                    .where(col(TaskLink.child_task_id).in_(chunk), col(Task.type) == TaskType.SCRAPE)
+                    .order_by(col(TaskLink.id))
+                )
+                for child_id, parent in (await session.exec(stmt)).all():
+                    out[int(child_id)] = parent
+        return out
+
+    async def organized_media_file_ids(self, files: Iterable[MediaFile]) -> set[int]:
         """已有 DONE 的 ORGANIZE 真正把文件整理落盘 (``organized`` + ``misfit`` 计数) 的 MediaFile id 子集.
 
         ORGANIZE 只在文件被放到目标位置时累加这两个计数 (冲突 / 失败 / 搁置待审都不计), 所以它是
         「文件已按模板落盘」最可靠的现成记录. 单文件范围 (自动整理与各审核页的提交) 计数 ≥ 1 即该文件已落盘;
         多文件快照分不清是哪几个, 须计数 ≥ 快照长度才全部算数. 无文件范围 (按目录 / 整库) 的任务不计入.
+
+        两道时间闸防止旧记录误认: 整理完成时间须晚于该行 ``created_at`` (文件 id 删除后会被复用, 旧记录属于别的文件),
+        且晚于最近一次 DONE 的测试模式撤回 (撤回把落盘的文件还原, 此前的整理记录作废).
         """
-        wanted = set(media_file_ids)
-        if not wanted:
+        by_id = {mf.id: mf for mf in files if mf.id is not None}
+        if not by_id:
             return set()
         placed = coalesce(func.json_extract(col(Task.result), "$.organized"), 0) + coalesce(
             func.json_extract(col(Task.result), "$.misfit"), 0
         )
-        stmt = select(func.json_extract(col(Task.payload), "$.media_file_ids"), placed).where(
+        stmt = select(func.json_extract(col(Task.payload), "$.media_file_ids"), placed, col(Task.finished_at)).where(
             col(Task.type) == TaskType.ORGANIZE,
             col(Task.status) == TaskStatus.DONE,
             func.json_type(col(Task.payload), "$.media_file_ids") == "array",
@@ -655,11 +688,23 @@ class TasksRepoMixin(RepositoryMixinBase):
         )
         done: set[int] = set()
         async with self._session() as session:
-            for raw_ids, placed_n in (await session.exec(stmt)).all():
+            undo_at = (
+                await session.exec(
+                    select(func.max(col(Task.finished_at))).where(
+                        col(Task.type) == TaskType.TEST_MODE_UNDO, col(Task.status) == TaskStatus.DONE
+                    )
+                )
+            ).one()
+            for raw_ids, placed_n, finished_at in (await session.exec(stmt)).all():
                 ids = json.loads(raw_ids) if isinstance(raw_ids, str) else raw_ids
-                if not isinstance(ids, list) or not ids or placed_n < len(ids):
+                if not isinstance(ids, list) or not ids or placed_n < len(ids) or finished_at is None:
                     continue
-                done.update(i for i in ids if isinstance(i, int) and i in wanted)
+                if undo_at is not None and finished_at <= undo_at:
+                    continue
+                for file_id in ids:
+                    media = by_id.get(file_id) if isinstance(file_id, int) else None
+                    if media is not None and finished_at > media.created_at:
+                        done.add(file_id)
         return done
 
     async def retry_tasks(self, tasks: Sequence[Task]) -> list[Task]:

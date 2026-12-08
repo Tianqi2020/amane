@@ -1,6 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { listMediaQueryKey, listTasksQueryKey } from "@/client/@tanstack/react-query.gen";
+import {
+  getTaskResumeQueryKey,
+  listMediaQueryKey,
+  listTasksQueryKey,
+} from "@/client/@tanstack/react-query.gen";
 import { assertNever, exhaustiveTuple, isOneOf } from "@/lib/exhaustive";
 import { isRecord } from "@/lib/utils";
 import { useConnectionStore } from "@/stores/connection";
@@ -239,6 +243,8 @@ function setupFallbackPolling(queryClient: QueryClient): () => void {
     if (state.status === prevState.status) return;
     if (state.status === "connected") {
       stop();
+      // 重连后别处 (别的标签页 / 重启) 可能已处理过启动时的恢复询问.
+      void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
     } else {
       start();
     }

@@ -38,6 +38,7 @@ import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import {
   batchTasksMutation,
+  getTaskResumeQueryKey,
   getTaskWorkerOptions,
   getTaskWorkerQueryKey,
   listTasksOptions,
@@ -323,6 +324,8 @@ function TasksPage() {
     ...resumeTaskWorkerMutation(),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
+      // 普通恢复等同「继续」, 启动时的待决定状态随之清掉.
+      void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
     },
   });
 

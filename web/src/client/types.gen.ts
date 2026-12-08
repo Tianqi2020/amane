@@ -6998,17 +6998,17 @@ export type TaskResumeResponse = {
      */
     resubmitted_refreshes?: number;
     /**
+     * Resubmitted Organizes
+     *
+     * 无法改成重刮的整理 (审核页 / 手动提交、按目录或整库) 原样重提的条数
+     */
+    resubmitted_organizes?: number;
+    /**
      * Kept Organized
      *
-     * 所属任务被取消、但已整理落盘而没有重刮的影片数
+     * 已整理落盘而没有重刮的影片数
      */
     kept_organized?: number;
-    /**
-     * Dropped Organize
-     *
-     * 按目录 / 整库范围的整理任务: 只取消不重提
-     */
-    dropped_organize?: number;
 };
 
 /**

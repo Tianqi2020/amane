@@ -181,8 +181,10 @@ class TaskResumeResponse(BaseModel):
     cancelled: int = 0
     resubmitted_scrapes: int = 0
     resubmitted_refreshes: int = 0
-    kept_organized: int = Field(default=0, description="所属任务被取消、但已整理落盘而没有重刮的影片数")
-    dropped_organize: int = Field(default=0, description="按目录 / 整库范围的整理任务: 只取消不重提")
+    resubmitted_organizes: int = Field(
+        default=0, description="无法改成重刮的整理 (审核页 / 手动提交、按目录或整库) 原样重提的条数"
+    )
+    kept_organized: int = Field(default=0, description="已整理落盘而没有重刮的影片数")
 
 
 class ScrapeRequest(BaseModel):
