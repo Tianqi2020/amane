@@ -1,4 +1,4 @@
-"""重复影片的判定规则: 同一条目下, 版本相同的两个文件互为重复. 规则只在这一处."""
+"""重复影片的判定规则: 同一条目下, 版本相同、或版本不同但内容明显不同 (NFO 与文件时长比对) 的两个文件互为重复. 规则只在这一处."""
 
 import re
 from collections.abc import Mapping
@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from ..crawlers.sites.local_nfo import _parse_xml
+from pydantic import BaseModel
+
+from ..aggregate.reconcile import IDENTITY_MIN_CONFLICTING_ITEMS, _norm_text
+from ..crawlers.sites.local_nfo import _parse_xml, _read_limited, parse_nfo
 from ..db.models import MediaFile
 from ..media.nfo_backup import NfoLookup, locate_beside_video
 from ..media.nfo_marks import _has_other_video, _locate_nfo
@@ -105,6 +108,103 @@ def nfo_version(video: Path, trailer_pattern: str | None = None) -> DuplicateVer
     return max(found, key=_PRIORITY.__getitem__, default=None)
 
 
+class NfoSummary(BaseModel, frozen=True):
+    """一个文件旁 NFO 的摘要, 缺项为空."""
+
+    title: str | None = None
+    year: int | None = None
+    actors: list[str] = []
+    studio: str | None = None
+    publisher: str | None = None
+    runtime: int | None = None
+    """NFO 里写的时长, 分钟."""
+
+
+_YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+
+
+def nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSummary | None:
+    """视频旁第一份能解析的 NFO (或 ``.nfo.bak``) 的摘要; 没有 NFO、读不到或解析失败为 None, 任何失败都不抛.
+
+    读 NFO 是磁盘 I/O, 调用方应在线程里跑.
+    """
+    try:
+        for path in _nfo_candidates(Path(media.path), trailer_pattern):
+            content = _read_limited(path)
+            parsed = parse_nfo(content, media.number or "") if content is not None else None
+            if parsed is None:
+                continue
+            year = _YEAR_RE.search(parsed.release or "")
+            return NfoSummary(
+                title=parsed.title,
+                year=int(year.group(1)) if year else None,
+                actors=[actor.name for actor in parsed.actors],
+                studio=parsed.studio,
+                publisher=parsed.publisher,
+                runtime=parsed.runtime,
+            )
+    except OSError, ValueError:
+        return None
+    return None
+
+
+class ContentDifference(StrEnum):
+    """两个文件内容上不符的项."""
+
+    ACTORS = "actors"
+    YEAR = "year"
+    DURATION = "duration"
+    STUDIO = "studio"
+
+
+DURATION_GAP_MINUTES = 10
+DURATION_GAP_RATIO = 0.15
+"""文件时长相差超过 ``DURATION_GAP_MINUTES`` 分钟且超过较长一方的这个比例才算不符."""
+
+
+@dataclass(frozen=True)
+class ContentComparison:
+    differences: tuple[ContentDifference, ...] = ()
+
+    @property
+    def looks_different(self) -> bool:
+        """演员无交集, 或年份 / 时长 / 片商至少 ``IDENTITY_MIN_CONFLICTING_ITEMS`` 项不符. 标题只展示, 不参与判定."""
+        if ContentDifference.ACTORS in self.differences:
+            return True
+        return len([d for d in self.differences if d is not ContentDifference.ACTORS]) >= IDENTITY_MIN_CONFLICTING_ITEMS
+
+
+def _norm_names(values: list[str | None]) -> set[str]:
+    return {n for value in values if value and (n := _norm_text(value))}
+
+
+def compare_content(
+    left: NfoSummary | None,
+    right: NfoSummary | None,
+    left_duration: float | None = None,
+    right_duration: float | None = None,
+) -> ContentComparison:
+    """两个文件的内容是否相符. 比对口径同 ``aggregate/reconcile.py::assess_difference`` (规范化与项数门槛复用它的).
+
+    NFO 摘要为 None 或缺项的那一项不比; 时长取文件实际时长 (秒), 两边都已知才比.
+    """
+    found: list[ContentDifference] = []
+    if left is not None and right is not None:
+        if (a := _norm_names(list(left.actors))) and (b := _norm_names(list(right.actors))) and not a & b:
+            found.append(ContentDifference.ACTORS)
+        if left.year is not None and right.year is not None and left.year != right.year:
+            found.append(ContentDifference.YEAR)
+    if left_duration is not None and right_duration is not None:
+        gap = abs(left_duration - right_duration) / 60
+        if gap > DURATION_GAP_MINUTES and gap > max(left_duration, right_duration) / 60 * DURATION_GAP_RATIO:
+            found.append(ContentDifference.DURATION)
+    if left is not None and right is not None:
+        a, b = _norm_names([left.studio, left.publisher]), _norm_names([right.studio, right.publisher])
+        if a and b and not a & b:
+            found.append(ContentDifference.STUDIO)
+    return ContentComparison(tuple(found))
+
+
 def file_version(media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None = None) -> FileVersion:
     """文件的版本, 取第一个命中的: NFO、文件自己的标记 (文件名 / 目录名, 与水印同源)、条目类型 (无码); 都没有为普通版.
 
@@ -129,7 +229,8 @@ def are_duplicates(
     """两个文件是否互为重复. ``content_type`` 取自它们共同绑定的条目.
 
     - 绑定同一个条目.
-    - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本).
+    - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本); 版本不同时, 内容明显不同
+      (``compare_content(...).looks_different``) 也算, 交给人工二次确认.
     - 分段相容: 分集相等, 或任一侧不分段 (整片与分段算重复, CD1 与 CD2 不算).
     - 同一物理文件 (硬链接 / 符号链接) 不算重复.
 
@@ -138,13 +239,21 @@ def are_duplicates(
     """
     if left.id == right.id or left.metadata_id is None or left.metadata_id != right.metadata_id:
         return False
-    patterns = trailer_patterns or {}
-    if left_version is None:
-        left_version = file_version(left, content_type, patterns.get(left.library_id))
-    if left_version.version is not file_version(right, content_type, patterns.get(right.library_id)).version:
-        return False
     left_cd = parse_file_info(path=Path(left.path)).cd
     right_cd = parse_file_info(path=Path(right.path)).cd
     if left_cd is not None and right_cd is not None and left_cd != right_cd:
         return False
-    return not _same_physical_file(Path(left.path), Path(right.path))
+    if _same_physical_file(Path(left.path), Path(right.path)):
+        return False
+    patterns = trailer_patterns or {}
+    if left_version is None:
+        left_version = file_version(left, content_type, patterns.get(left.library_id))
+    if left_version.version is file_version(right, content_type, patterns.get(right.library_id)).version:
+        return True
+    comparison = compare_content(
+        nfo_summary(left, patterns.get(left.library_id)),
+        nfo_summary(right, patterns.get(right.library_id)),
+        left.duration,
+        right.duration,
+    )
+    return comparison.looks_different

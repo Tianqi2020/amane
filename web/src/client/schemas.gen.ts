@@ -1876,6 +1876,18 @@ export const ConnectivityStatusSchema = {
     description: '一次探测的结论. ``SKIPPED`` 是该来源本次不探测, 不是失败.'
 } as const;
 
+export const ContentDifferenceSchema = {
+    type: 'string',
+    enum: [
+        'actors',
+        'year',
+        'duration',
+        'studio'
+    ],
+    title: 'ContentDifference',
+    description: '两个文件内容上不符的项.'
+} as const;
+
 export const ContentTypeSchema = {
     type: 'string',
     enum: [
@@ -2246,6 +2258,16 @@ export const DuplicateFileInfoSchema = {
             ],
             title: 'Cd'
         },
+        nfo: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/NfoSummary'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_at: {
             type: 'string',
             format: 'date-time',
@@ -2267,6 +2289,7 @@ export const DuplicateFileInfoSchema = {
         'version',
         'version_source',
         'cd',
+        'nfo',
         'created_at'
     ],
     title: 'DuplicateFileInfo',
@@ -2403,6 +2426,17 @@ export const DuplicateReviewItemSchema = {
                 }
             ]
         },
+        differences: {
+            items: {
+                $ref: '#/components/schemas/ContentDifference'
+            },
+            type: 'array',
+            title: 'Differences'
+        },
+        looks_different: {
+            type: 'boolean',
+            title: 'Looks Different'
+        },
         created_at: {
             type: 'string',
             format: 'date-time',
@@ -2426,6 +2460,8 @@ export const DuplicateReviewItemSchema = {
         'other_path',
         'file',
         'other',
+        'differences',
+        'looks_different',
         'created_at',
         'updated_at'
     ],
@@ -8979,6 +9015,77 @@ export const NfoReviewStatusSchema = {
         'manual'
     ],
     title: 'NfoReviewStatus'
+} as const;
+
+export const NfoSummarySchema = {
+    properties: {
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        year: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Year'
+        },
+        actors: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Actors',
+            default: []
+        },
+        studio: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Studio'
+        },
+        publisher: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Publisher'
+        },
+        runtime: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Runtime'
+        }
+    },
+    type: 'object',
+    title: 'NfoSummary',
+    description: '一个文件旁 NFO 的摘要, 缺项为空.'
 } as const;
 
 export const NfoTagCategorySchema = {
