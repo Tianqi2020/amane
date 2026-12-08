@@ -314,6 +314,12 @@ class AsyncWorker:
                     return False
                 return self._get_hot().logging.debug_capture
 
+            def _capture_flags() -> tuple[bool, bool]:
+                if self._get_hot is None:
+                    return False, False
+                cfg = self._get_hot().logging
+                return cfg.debug_capture_images, cfg.debug_capture_videos
+
             def _failure_payload() -> dict[str, object] | None:
                 """崩溃 / 取消时让 handler 补一份失败载荷; 钩子出错不影响失败处理."""
                 try:
@@ -328,7 +334,15 @@ class AsyncWorker:
                     return
                 try:
                     final = await self._repo.get_task(task_id) or task
-                    rec.finalize(final, success=success, error=error, debug_capture=_debug_capture())
+                    images, videos = _capture_flags()
+                    rec.finalize(
+                        final,
+                        success=success,
+                        error=error,
+                        debug_capture=_debug_capture(),
+                        capture_images=images,
+                        capture_videos=videos,
+                    )
                 except Exception:
                     logger.exception("task recorder finalize failed", task_id=task_id)
                     rec.close()

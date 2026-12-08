@@ -291,3 +291,85 @@ def test_site_outcomes_include_unqueried(tmp_path: Path, task: Task):
 def test_site_outcomes_without_recorder_is_empty():
     """无 begin 时 (回放等) 的空壳没有站点结果."""
     assert _LogOnly(structlog.get_logger()).site_outcomes() == []
+
+
+_BINARY_CASES = [
+    # (name, url, content_type, body, kind)
+    ("text", "https://e.com/a", "text/html; charset=utf-8", b"<html/>", "text"),
+    ("json", "https://e.com/b", "application/json", b'{"a":1}', "text"),
+    ("image", "https://e.com/c.jpg", "image/jpeg", b"\xff\xd8\xff\xe0abc", "image"),
+    ("video", "https://e.com/d.mp4", "video/mp4", b"\x00\x00\x00\x18ftypmp42", "video"),
+    ("segment", "https://e.com/e.ts?x=1", "application/octet-stream", b"\x47\x00\x00", "video"),
+    ("audio", "https://e.com/f.mp3", "audio/mpeg", b"ID3\x00", "other"),
+    ("zip", "https://e.com/g.zip", "application/octet-stream", b"PK\x03\x04\x00", "other"),
+]
+
+
+def _record_all(rec: Recorder) -> None:
+    for _, url, ct, body, _ in _BINARY_CASES:
+        rec.record_http(method="GET", url=url, status=200, error=None, content_type=ct, body=body, elapsed_ms=1)
+
+
+def _stored_kinds(root: Path) -> dict[str, tuple[bool, str | None]]:
+    out: dict[str, tuple[bool, str | None]] = {}
+    for line in (root / "http" / "index.jsonl").read_text(encoding="utf-8").splitlines():
+        meta = json.loads(line)
+        saved = meta["body_file"] is not None
+        if saved:
+            assert (root / "http" / meta["body_file"]).is_file()
+        else:
+            assert meta["body_note"] == "正文未保存（二进制）"
+            assert meta["body_size"] is not None
+        out[meta["url"]] = (saved, meta["content_type"])
+    return out
+
+
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize(
+    ("images", "videos"),
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_capture_binary_switches(tmp_path: Path, task: Task, success: bool, images: bool, videos: bool):
+    rec = Recorder.begin(tmp_path, task, HotSettings())
+    _record_all(rec)
+    task.status = TaskStatus.DONE if success else TaskStatus.FAILED
+    rec.finalize(
+        task,
+        success=success,
+        error=None if success else "x",
+        debug_capture=True,
+        capture_images=images,
+        capture_videos=videos,
+    )
+    stored = _stored_kinds(task_dir_for(tmp_path, 42))
+    expect = {
+        "text": True,
+        "json": True,
+        "image": images,
+        "video": videos,
+        "segment": videos,
+        "audio": False,
+        "zip": False,
+    }
+    for name, url, _, _, _ in _BINARY_CASES:
+        assert stored[url][0] is expect[name], name
+
+
+def test_capture_sniffs_when_content_type_missing(tmp_path: Path, task: Task):
+    rec = Recorder.begin(tmp_path, task, HotSettings())
+    rec.record_http(
+        method="GET", url="https://e.com/t", status=200, error=None, content_type=None, body=b"hello", elapsed_ms=1
+    )
+    rec.record_http(
+        method="GET",
+        url="https://e.com/u",
+        status=200,
+        error=None,
+        content_type=None,
+        body=b"\x89PNG\r\n\x00\x00",
+        elapsed_ms=1,
+    )
+    rec.finalize(task, success=False, error="x", debug_capture=False)
+    stored = _stored_kinds(task_dir_for(tmp_path, 42))
+    assert stored["https://e.com/t"][0] is True
+    assert stored["https://e.com/u"][0] is False
