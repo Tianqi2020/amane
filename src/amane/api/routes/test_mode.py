@@ -1,6 +1,7 @@
 """测试模式: 账本状态、全部撤回、保留改动并清空. 记账与撤回的实现见 ``library/journal.py`` / ``library/undo.py``."""
 
 import asyncio
+from pathlib import Path
 from contextlib import AsyncExitStack
 
 import structlog
@@ -10,11 +11,13 @@ from ...db.models import TaskStatus, TaskType
 from ...handlers import TestModeUndoPayload
 from ...handlers.test_mode import entry_library
 from ...library.journal import get_journal
-from ...library.undo import commit_journal, undo_roots, undo_storage_bytes
+from ...library.undo import clear_residues, commit_journal, find_residues, undo_roots, undo_storage_bytes
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
+    TestModeClearResiduesResponse,
     TestModeCommitResponse,
     TestModeLibraryCount,
+    TestModeResidue,
     TestModeStatusResponse,
     TestModeUndoResponse,
 )
@@ -38,6 +41,7 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
         key = entry_library(entry, libraries)
         counts[key] = counts.get(key, 0) + 1
     storage = await asyncio.to_thread(undo_storage_bytes, undo_roots(entries))
+    residues = await asyncio.to_thread(find_residues, [Path(lib.path) for lib in libraries], entries)
     running = await repo.list_tasks(statuses=_ACTIVE, task_types=(TaskType.TEST_MODE_UNDO,), limit=1)
     return TestModeStatusResponse(
         enabled=config.hot.test_mode.enabled,
@@ -48,6 +52,7 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
         ],
         storage_bytes=storage,
         undo_running=bool(running),
+        residues=[TestModeResidue(path=str(r.path), bytes=r.bytes) for r in residues],
     )
 
 
@@ -80,3 +85,19 @@ async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommit
             raise HTTPException(status_code=500, detail=f"清空失败, 记录已保留: {exc}") from exc
     logger.info("test mode committed", removed_stores=result.removed_stores, orphans=len(result.orphans))
     return TestModeCommitResponse(removed_stores=result.removed_stores, orphans=result.orphans)
+
+
+@router.post("/clear-residues")
+async def clear_test_mode_residues(repo: RepoDep, runtime: RuntimeDep) -> TestModeClearResiduesResponse:
+    """永久删除 ``.amane_undo`` 里账本没记的存放目录 (清空记录时没删净的残留), 不可恢复."""
+    if await repo.list_tasks(statuses=_ACTIVE, task_types=_BLOCKS_COMMIT, limit=1):
+        raise HTTPException(status_code=409, detail="撤回或整理 / 删除任务在排队或运行, 暂不能清除残留")
+    libraries = await repo.list_libraries()
+    async with AsyncExitStack() as stack:
+        for lib_id in sorted(lib.id for lib in libraries if lib.id is not None):
+            await stack.enter_async_context(await runtime.library_locks.get(lib_id))
+        entries = await asyncio.to_thread(get_journal().entries)
+        residues = await asyncio.to_thread(find_residues, [Path(lib.path) for lib in libraries], entries)
+        result = await asyncio.to_thread(clear_residues, residues)
+    logger.info("test mode residues cleared", removed=result.removed, failed=len(result.failed))
+    return TestModeClearResiduesResponse(removed=result.removed, failed=result.failed)
