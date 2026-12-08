@@ -111,6 +111,7 @@ export function ImageTrashPanel({ library, opened, onClose }: ImageTrashPanelPro
   const kindLabels: Record<TrashBatchKind, string> = {
     organize: t("imageTrash.kinds.organize"),
     file_marks: t("imageTrash.kinds.file_marks"),
+    duplicate: t("imageTrash.kinds.duplicate"),
     restore: t("imageTrash.kinds.restore"),
     unknown: t("imageTrash.kinds.unknown"),
   };

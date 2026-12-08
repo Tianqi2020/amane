@@ -620,6 +620,10 @@
         "label": "Check series folder",
         "description": "Before organizing, check the \"series folder\\number folder\" path: if the folder name matches none of the series, studio or publisher, hold the file and send it to conflict review. Folders starting with \"(自定义)\" are skipped"
       },
+      "duplicate_check": {
+        "label": "Check duplicates",
+        "description": "Before organizing, check whether any library already holds a video with the same number and version (censored / uncensored / cracked / leaked; split parts are compatible). If so, hold the file and send it to conflict review to replace, keep the old one, or keep both"
+      },
       "lockdata": {
         "label": "Lock metadata",
         "description": "Write <lockdata>true</lockdata> so Emby does not overwrite the NFO metadata with online data on refresh"

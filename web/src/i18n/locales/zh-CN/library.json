@@ -44,6 +44,7 @@
     "kinds": {
       "organize": "整理",
       "file_marks": "更新文件标记",
+      "duplicate": "重复影片处理",
       "restore": "还原",
       "unknown": "其它"
     }
