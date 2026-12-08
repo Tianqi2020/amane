@@ -44,7 +44,7 @@ def _utcnow() -> datetime:
 
 
 # 显式枚举 → Column. 禁止 getattr 反射: 类型检查须能验证列存在;
-# 新增枚举值未映射须 KeyError, 禁止静默. FILE_COUNT 与 SCORE 不在此表, 见 _metadata_primary_order.
+# 新增枚举值未映射须 KeyError, 禁止静默. FILE_COUNT 无对应列, 见 _metadata_primary_order. SCORE 是综合评分列 ``rating`` (与 `Metadata.score` 同口径), 无评分的行键为 NULL, 不被排除.
 _METADATA_SORT_COLUMNS: dict[MetadataSortField, Mapped[Any]] = {
     MetadataSortField.NUMBER: col(Metadata.number),
     MetadataSortField.TITLE: col(Metadata.title),
@@ -52,6 +52,7 @@ _METADATA_SORT_COLUMNS: dict[MetadataSortField, Mapped[Any]] = {
     MetadataSortField.RELEASE: col(Metadata.release),
     MetadataSortField.CREATED_AT: col(Metadata.created_at),
     MetadataSortField.UPDATED_AT: col(Metadata.updated_at),
+    MetadataSortField.SCORE: col(Metadata.rating),
 }
 
 _MEDIA_SORT_COLUMNS: dict[MediaSortField, Mapped[Any]] = {
@@ -88,22 +89,15 @@ def _metadata_file_count_expr() -> ColumnElement[int]:
     )
 
 
-def _metadata_score_expr() -> ColumnElement[Any]:
-    """评分排序键: 综合评分列 ``rating`` (与 `Metadata.score` 同口径); 无评分的行键为 NULL, 不被排除."""
-    return col(Metadata.rating)
-
-
 def _metadata_primary_order(
     sort_by: MetadataSortField,
     order: SortOrder,
     *,
     random_seed: int | None = None,
 ) -> ColumnElement[Any]:
-    """FILE_COUNT 与 SCORE 无对应列, 改用计算表达式; RANDOM 的键由种子决定, 与升降序无关."""
+    """FILE_COUNT 无对应列, 改用计算表达式; RANDOM 的键由种子决定, 与升降序无关."""
     if sort_by is MetadataSortField.FILE_COUNT:
         expr: ColumnElement[Any] = _metadata_file_count_expr()
-    elif sort_by is MetadataSortField.SCORE:
-        expr = _metadata_score_expr()
     elif sort_by is MetadataSortField.RANDOM:
         if random_seed is None:
             raise ValueError("random 排序缺少种子")
