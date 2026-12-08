@@ -19,6 +19,7 @@ from amane.organize import (
     normalize_link_template,
     render_extrafanart_names,
     render_path_template,
+    resolve_companion_paths,
     resolve_paths,
     resolve_subtitle_path,
     validate_extrafanart_name_template,
@@ -1394,3 +1395,90 @@ def test_resolve_paths_uses_actress_placeholder(media: Path) -> None:
         actor_genders={"F": ActorGender.FEMALE, "M": ActorGender.MALE},
     )
     assert result.video == media / "F" / "ABC-123.mp4"
+
+
+class _CompanionCase(NamedTuple):
+    name: str
+    video_template: str
+    nfo_template: str | None
+    current: str  # 视频当前相对库根的路径
+    thumb: str
+    poster: str
+    nfo: str
+    trailer: str
+
+
+_COMPANION_CASES = [
+    # 视频模板含 [-{sub?}], 但文件当前没有 -C: 附属文件跟随当前名字, 不会重算成 -C-poster.
+    _CompanionCase(
+        "无字幕名",
+        "{number}/{number}[-{sub?}].{ext}",
+        None,
+        "ABC-123/ABC-123.mp4",
+        "ABC-123/thumb.jpg",
+        "ABC-123/poster.jpg",
+        "ABC-123/ABC-123.nfo",
+        "ABC-123/trailer.mp4",
+    ),
+    _CompanionCase(
+        "带 -C",
+        "{number}/{number}[-{sub?}].{ext}",
+        None,
+        "ABC-123/ABC-123-C.mp4",
+        "ABC-123/thumb.jpg",
+        "ABC-123/poster.jpg",
+        "ABC-123/ABC-123-C.nfo",
+        "ABC-123/trailer.mp4",
+    ),
+    _CompanionCase(
+        "图片模板跟随视频名",
+        "{number}.{ext}",
+        "{link_dir}/{video_name}.nfo",
+        "A/B/ABC-123-C-4K.mkv",
+        "A/B/thumb.jpg",
+        "A/B/poster.jpg",
+        "A/B/ABC-123-C-4K.nfo",
+        "A/B/trailer.mp4",
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _COMPANION_CASES, ids=lambda c: c.name)
+def test_resolve_companion_paths_follow_current_video(case: _CompanionCase, media: Path) -> None:
+    lib = Library(
+        name="t",
+        path=str(media),
+        video_template=case.video_template,
+        thumb_template="{link_dir}/thumb.jpg",
+        poster_template="{link_dir}/poster.jpg",
+        nfo_template=case.nfo_template,
+    )
+    video = media / case.current
+    info = parse_file_info(video)
+    result = resolve_companion_paths(lib, _meta(), video, file_info=info)
+    assert result.video == video
+    assert result.link is None
+    assert result.thumb == media / case.thumb
+    assert result.poster == media / case.poster
+    assert result.nfo == media / case.nfo
+    assert result.trailer == media / case.trailer
+    assert result.fanart == media / Path(case.thumb).parent / "fanart.jpg"
+    assert result.extrafanart_dir == media / Path(case.thumb).parent / "extrafanart"
+    assert result.context is not None
+
+
+def test_resolve_companion_paths_same_as_resolve_paths_for_organized_video(media: Path) -> None:
+    """视频已在视频模板渲染出的位置时, 两个函数给出同样的附属路径 (共用同一段渲染)."""
+    lib = Library(name="t", path=str(media), video_template="{number}/{number}.{ext}")
+    info = parse_file_info(media / "x.mp4")
+    full = resolve_paths(lib, _meta(), ext="mp4", file_info=info)
+    companion = resolve_companion_paths(lib, _meta(), full.video, file_info=info)
+    for field in ("thumb", "poster", "fanart", "extrafanart_dir", "nfo", "trailer"):
+        assert getattr(companion, field) == getattr(full, field)
+
+
+def test_resolve_companion_paths_rejects_escape(media: Path, etc: Path) -> None:
+    """附属模板渲染到库外且不在 safe_dirs 时拒绝, 与整理一致."""
+    lib = Library(name="t", path=str(media), video_template="{number}.{ext}", thumb_template=str(etc / "t.jpg"))
+    with pytest.raises(ValueError):
+        resolve_companion_paths(lib, _meta(), media / "ABC-123.mp4", safe_dirs=[media])
