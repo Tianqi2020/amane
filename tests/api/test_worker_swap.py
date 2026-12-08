@@ -16,7 +16,7 @@ import amane.app.bootstrap as bootstrap_module
 import amane.app.runtime as runtime_module
 from amane.api.routes import API_PREFIX
 from amane.config import HotSettings
-from amane.db.models import Task, TaskType
+from amane.db.models import Task, TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.models import RefreshPayload, RefreshResult
 from amane.handlers.protocol import TaskHandler, TaskResult
@@ -185,6 +185,57 @@ async def test_stop_workers_cancels_running(
 
     failed = await _await_status(client, task_id, "failed")
     assert failed["error"] == CANCEL_ERROR
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stop_workers_requeues_scrape(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], safe_path: Path
+) -> None:
+    """关闭编排: 运行中的刮削类放回 QUEUED (不加重试次数), 其余标失败."""
+    client, blocker, runtime = swap_client
+    library_id = await _create_library(client, safe_path)
+
+    started = asyncio.Event()
+
+    class BlockingScrape(TaskHandler[dict, dict]):
+        def __init__(self) -> None:
+            super().__init__(payload_t=dict, result_t=dict)
+
+        async def handle(self, payload: dict) -> TaskResult[dict]:
+            started.set()
+            await asyncio.Event().wait()
+            return TaskResult(success=True)
+
+    runtime.worker._handlers[TaskType.SCRAPE] = BlockingScrape()  # type: ignore[index]
+    refresh_id = await _submit_refresh(client, library_id)
+    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
+    scrape = await runtime.repo.create_task(TaskType.SCRAPE, payload={"number": "REQ-1"})
+    assert scrape.id is not None
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=5)
+
+    row = await runtime.repo.get_task(scrape.id)
+    assert row is not None
+    assert row.status == TaskStatus.QUEUED
+    assert row.started_at is None and row.retries == 0
+    failed = await _await_status(client, refresh_id, "failed")
+    assert failed["error"] == CANCEL_ERROR
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_start_interval_triggers_rebuild(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
+) -> None:
+    """改 worker.start_interval 会重建 worker, 新值传入新 worker."""
+    _client, _blocker, runtime = swap_client
+    old = runtime.worker
+    assert old._start_interval == 0
+    runtime.config.update({"worker": {"start_interval": 3}})
+    await runtime.apply_rebuild()
+    assert runtime.worker is not old
+    assert runtime.worker._start_interval == 3
+    assert old.is_main is False
 
 
 @pytest.mark.asyncio(loop_scope="function")
