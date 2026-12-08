@@ -144,7 +144,18 @@
     "actorPushNotFound": "未找到 {{value}}",
     "actorPushNoImage": "无头像 {{value}}",
     "actorPushMissing": "缺少演员 {{value}}",
-    "actorPushFailed": "失败 {{value}}"
+    "actorPushFailed": "失败 {{value}}",
+    "testModeUndo": {
+      "undone": "已还原 {{value}}",
+      "noop": "无需处理 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "failed": "失败 {{value}}",
+      "truncated": "仅列出部分条目, 完整明细见任务日志",
+      "status": {
+        "skipped": "跳过",
+        "failed": "失败"
+      }
+    }
   },
   "status": {
     "queued": "排队中",
