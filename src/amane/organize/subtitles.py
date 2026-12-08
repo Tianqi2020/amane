@@ -9,7 +9,7 @@ from ..enums import ActorGender, MoveMode
 from ..parsing import FileInfo, SubtitleIndex
 from ..utils.threads import in_thread
 from .file import PlaceOutcome, execute_organize
-from .path_templates import resolve_subtitle_path
+from .path_templates import LEGACY_SUBTITLE_TEMPLATE_DEFAULT, resolve_subtitle_path
 
 if TYPE_CHECKING:
     from ..db.models import Library, Metadata
@@ -62,8 +62,10 @@ def place_subtitles(
 ) -> list[SubtitleConflict]:
     """失败与冲突只记日志, 不抛异常; 返回被占用而跳过的字幕源与其目标."""
     conflicted: list[SubtitleConflict] = []
-    for sub in sources:
-        dest = resolve_subtitle_path(
+    planned: set[str] = set()  # 本批已定下的目标 (不分大小写)
+
+    def render(sub: Path, template: str | None = None) -> Path:
+        return resolve_subtitle_path(
             library,
             metadata,
             sub,
@@ -76,7 +78,15 @@ def place_subtitles(
             file_info=file_info,
             safe_dirs=safe_dirs,
             actor_genders=actor_genders,
+            template=template,
         )
+
+    for sub in sources:
+        dest = render(sub)
+        if str(dest).casefold() in planned:
+            # 新模板下与本批另一字幕撞名: 排序靠后的退回旧规则, 保留源字幕文件名; 仍撞才走冲突处理.
+            dest = render(sub, LEGACY_SUBTITLE_TEMPLATE_DEFAULT)
+        planned.add(str(dest).casefold())
         result = execute_organize.sync(
             source=sub,
             target_dir=dest.parent,
