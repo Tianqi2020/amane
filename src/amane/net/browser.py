@@ -15,8 +15,10 @@ import time
 from abc import ABC, abstractmethod
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
+from urllib.parse import urlsplit
 
 import structlog
+from curl_cffi import CurlError
 
 from ..enums import BrowserBackendName
 from .bsk import BskBackend
@@ -24,7 +26,7 @@ from .errors import SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestError, 
 from .recording import skip_body_recording
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from .http import WebClient
 
@@ -38,9 +40,14 @@ _CHALLENGE_POLL_S = 1.0
 _IDLE_TIMEOUT_S = 600.0
 # 同一后端的并发页数上限. 限速由 RateLimiters 承担, 这里只约束浏览器资源.
 _MAX_CONCURRENCY = 2
+_SOLVER_DEFAULT_CONCURRENCY = 2
 # solver 的 HTTP 调用在服务端等待挑战之外留出的余量 (秒), 以及会话建立 / 销毁的调用时限.
 _SOLVER_HTTP_SLACK_S = 10.0
 _SOLVER_SESSION_TIMEOUT_S = 15.0
+# 直连复用的超时上限 (秒); 一次复用失败只多花这么久就回退 solver.
+_CLEARANCE_TIMEOUT_CAP_S = 15.0
+# 同一来源连续这么多次「刚记下就复用失败」后停用复用 (直到池重建): 说明出口 / 指纹对不上, 复用只是白费一次直连.
+_CLEARANCE_BREAKER_LIMIT = 3
 # solver 的错误应答也是 JSON 信封 (FlareSolverr 用 500, trawl 用 400 / 429), 一律读信封里的 message.
 _SOLVER_ENVELOPE_STATUSES = frozenset(range(400, 600))
 # 建会话命令回这些状态码表示服务不认该命令 (如 trawl 1.x 回 400): 永久不带会话. 其余拒绝只影响本次.
@@ -57,6 +64,61 @@ _FAILOVER_BLOCKS = frozenset(
         FailureReason.EMPTY_RESPONSE,
     }
 )
+
+
+def clearance_impersonate(user_agent: str) -> str | None:
+    """按 UA 浏览器族选 TLS 指纹: cf_clearance 绑定指纹与 UA, 两者须同族. 认不出的族不复用."""
+    lower = user_agent.lower()
+    if "firefox" in lower:
+        return "firefox"
+    if "chrome" in lower or "chromium" in lower or "edg/" in lower:
+        return "chrome"
+    return None
+
+
+def filter_clearance_cookies(cookies: object, host: str) -> list[dict[str, str]]:
+    """只保留 domain 匹配请求 host (含父域) 的 cookie; solver 的浏览器池可能混有别站 cookie."""
+    if not isinstance(cookies, list):
+        return []
+    host = host.lower()
+    kept: list[dict[str, str]] = []
+    for item in cookies:
+        if not isinstance(item, dict):
+            continue
+        name, value, domain = item.get("name"), item.get("value"), item.get("domain")
+        if not (isinstance(name, str) and isinstance(value, str) and isinstance(domain, str) and name):
+            continue
+        bare = domain.lower().lstrip(".")
+        if bare and (host == bare or host.endswith("." + bare)):
+            kept.append({"name": name, "value": value, "domain": domain})
+    return kept
+
+
+async def _curl_clearance_fetch(
+    url: str, user_agent: str, cookies: Mapping[str, str], impersonate: str, proxy: str | None, timeout_s: float
+) -> tuple[int, str]:
+    from curl_cffi.requests import AsyncSession
+
+    async with AsyncSession() as session:
+        resp = await session.get(
+            url,
+            headers={"User-Agent": user_agent},
+            cookies=dict(cookies),
+            impersonate=impersonate,  # type: ignore[arg-type]
+            proxy=proxy,
+            timeout=timeout_s,
+            allow_redirects=True,
+        )
+        return resp.status_code, resp.text
+
+
+class _Clearance:
+    __slots__ = ("cookies", "reused", "user_agent")
+
+    def __init__(self, cookies: list[dict[str, str]], user_agent: str) -> None:
+        self.cookies = cookies
+        self.user_agent = user_agent
+        self.reused = False  # 是否至少成功复用过一次
 
 
 def is_selector_timeout(failure: RequestFailure | None) -> bool:
@@ -126,7 +188,13 @@ class BrowserPool:
         web_client: WebClient,
         timeout_ms: float,
         bsk_path: str | None = None,
+        solver_concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
+        solver_reuse_clearance: bool = True,
+        solver_reuse_proxy: str = "",
     ) -> None:
+        self._solver_concurrency = solver_concurrency
+        self._solver_reuse_clearance = solver_reuse_clearance
+        self._solver_reuse_proxy = solver_reuse_proxy
         self._default = tuple(b for b in dict.fromkeys(default_backends) if b is not BrowserBackendName.OFF)
         self._solver_url = solver_url
         self._proxy = proxy
@@ -240,6 +308,9 @@ class BrowserPool:
                     web_provider=lambda: self._web,
                     url=self._solver_url,
                     default_timeout=self._timeout_ms,
+                    concurrency=self._solver_concurrency,
+                    reuse_clearance=self._solver_reuse_clearance,
+                    reuse_proxy=self._solver_reuse_proxy,
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -606,14 +677,31 @@ class SolverBackend:
     该来源改为不带会话请求: 这类服务自带验证结果缓存, 不依赖会话复用 clearance.
     """
 
-    def __init__(self, *, web_provider: Callable[[], WebClient], url: str, default_timeout: float) -> None:
+    def __init__(
+        self,
+        *,
+        web_provider: Callable[[], WebClient],
+        url: str,
+        default_timeout: float,
+        concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
+        reuse_clearance: bool = False,
+        reuse_proxy: str | None = None,
+        clearance_fetcher: Callable[[str, str, Mapping[str, str], str, str | None, float], Awaitable[tuple[int, str]]]
+        | None = None,
+    ) -> None:
+        self._reuse_clearance = reuse_clearance
+        self._reuse_proxy = reuse_proxy or None
+        self._clearance_fetcher = clearance_fetcher or _curl_clearance_fetch
+        self._clearances: dict[str, _Clearance] = {}
+        self._clearance_quick_failures: dict[str, int] = {}
+        self._clearance_disabled: set[str] = set()
         self._web_provider = web_provider
         self._url = url.rstrip("/")
         self._default_timeout = default_timeout
         self._sessions: set[str] = set()
         # 服务拒绝建会话的来源: 之后不带会话请求, 也不再尝试建会话.
         self._sessionless: set[str] = set()
-        self._semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
+        self._semaphore = asyncio.Semaphore(max(1, concurrency))
         self._scope_locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
         self._closed = False
@@ -632,33 +720,146 @@ class SolverBackend:
         if wait_for is not None or network_idle_timeout is not None:
             logger.debug("solver ignores wait_for and network idle timeout", scope=scope)
         effective = timeout if timeout is not None else self._default_timeout
-        async with self._semaphore, self._lock_for(scope):
-            try:
-                session = await self._ensure_session(scope)
-                data = await self._request_get(url, session, effective, cookies)
-            except RequestError as exc:
-                return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
-            if not _solver_ok(data):
-                message = _solver_message(data)
-                if session is not None and _is_missing_session(message):
-                    self._sessions.discard(scope)
-                    try:
-                        session = await self._ensure_session(scope)
-                        data = await self._request_get(url, session, effective, cookies)
-                    except RequestError as exc:
-                        return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
-                    if not _solver_ok(data):
-                        return None, _solver_failure(_solver_message(data))
-                else:
-                    return None, _solver_failure(message)
+        reused, failed = await self._try_reuse_clearance(url, scope, effective, cookies)
+        if reused is not None:
+            return reused, None
+        # 加锁顺序固定: scope 锁 -> 全局信号量 -> _lock (会话创建). 先拿 scope 锁, 同来源排队的请求
+        # 就不会各自占着信号量干等, 饿死别的来源.
+        lock = self._lock_for(scope)
+        # 已确认不支持会话的来源不依赖会话标签, 不必同 scope 串行; 其余来源持锁直到确认会话状态.
+        held = scope not in self._sessionless
+        if held:
+            await lock.acquire()
+        try:
+            async with self._semaphore:
+                current = self._clearances.get(scope)
+                if failed is not None and current is not None and current is not failed:
+                    # 排队期间别的请求已刷新 clearance: 再试一次复用 (仅一次, 不循环), 免得一窝蜂都去打 solver.
+                    reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies)
+                    if reused is not None:
+                        return reused, None
+                try:
+                    session = await self._ensure_session(scope)
+                except RequestError as exc:
+                    return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
+                if held and session is None and scope in self._sessionless:
+                    # 探测刚确认不支持会话 (或排队期间别人已确认): 本次请求起不再占用 scope 锁.
+                    lock.release()
+                    held = False
+                return await self._fetch(url, scope, session, effective, cookies)
+        finally:
+            if held:
+                lock.release()
 
-            solution = data.get("solution")
-            if not isinstance(solution, dict):
-                return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver response has no solution")
-            html = solution.get("response")
-            if not isinstance(html, str):
-                return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
-            return html, None
+    async def _fetch(
+        self, url: str, scope: str, session: str | None, effective: float, cookies: Mapping[str, str] | None
+    ) -> BrowserPageResult:
+        try:
+            data = await self._request_get(url, session, effective, cookies)
+        except RequestError as exc:
+            return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
+        if not _solver_ok(data):
+            message = _solver_message(data)
+            if session is not None and _is_missing_session(message):
+                self._sessions.discard(scope)
+                try:
+                    session = await self._ensure_session(scope)
+                    data = await self._request_get(url, session, effective, cookies)
+                except RequestError as exc:
+                    return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
+                if not _solver_ok(data):
+                    return None, _solver_failure(_solver_message(data))
+            else:
+                return None, _solver_failure(message)
+
+        solution = data.get("solution")
+        if not isinstance(solution, dict):
+            return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver response has no solution")
+        html = solution.get("response")
+        if not isinstance(html, str):
+            return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
+        self._record_clearance(url, scope, solution)
+        return html, None
+
+    def _record_clearance(self, url: str, scope: str, solution: dict[str, Any]) -> None:
+        if not self._reuse_clearance:
+            return
+        user_agent = solution.get("userAgent")
+        host = urlsplit(url).hostname
+        if not (isinstance(user_agent, str) and user_agent and host) or clearance_impersonate(user_agent) is None:
+            return
+        if scope in self._clearance_disabled:
+            return
+        cookies = filter_clearance_cookies(solution.get("cookies"), host)
+        # 没有 cf_clearance 说明该页没过 Cloudflare 盾 (如 use_browser=always 的 JS 渲染站): 直连拿到的是原始 HTML, 不能替代渲染.
+        if any(c["name"] == "cf_clearance" for c in cookies):
+            self._clearances[scope] = _Clearance(cookies, user_agent)
+
+    async def _try_reuse_clearance(
+        self, url: str, scope: str, timeout_ms: float, extra_cookies: Mapping[str, str] | None
+    ) -> tuple[str | None, _Clearance | None]:
+        """用上次过盾的 cookie / UA 直连取页; 返回 (正文, 失败的 clearance).
+
+        正文为 None 表示未命中 / 失效 (调用方改走 solver); 第二项非 None 时是刚判定失效的那条记录.
+        直连不占 solver 并发信号量与 scope 锁: 它不经过 solver 的浏览器标签.
+        """
+        clearance = (
+            self._clearances.get(scope) if self._reuse_clearance and scope not in self._clearance_disabled else None
+        )
+        host = urlsplit(url).hostname
+        if clearance is None or not host:
+            return None, None
+        impersonate = clearance_impersonate(clearance.user_agent)
+        cookies = {c["name"]: c["value"] for c in filter_clearance_cookies(clearance.cookies, host)}
+        if impersonate is None or not cookies:
+            return None, None
+        cookies.update(extra_cookies or {})
+        try:
+            status, text = await self._clearance_fetcher(
+                url,
+                clearance.user_agent,
+                cookies,
+                impersonate,
+                self._reuse_proxy,
+                min(timeout_ms / 1000, _CLEARANCE_TIMEOUT_CAP_S),
+            )
+        except Exception as exc:
+            self._drop_clearance(
+                scope,
+                clearance,
+                f"{type(exc).__name__}: {exc}",
+                expected=isinstance(exc, CurlError | OSError | TimeoutError),
+            )
+            return None, clearance
+        block = classify_block(text) if status == 200 else None
+        if status != 200 or block in _FAILOVER_BLOCKS:
+            self._drop_clearance(scope, clearance, f"status {status}" + (f", {block}" if block is not None else ""))
+            return None, clearance
+        clearance.reused = True
+        self._clearance_quick_failures.pop(scope, None)
+        return text, None
+
+    def _drop_clearance(self, scope: str, clearance: _Clearance, reason: str, *, expected: bool = True) -> None:
+        if self._clearances.get(scope) is clearance:
+            del self._clearances[scope]
+        if expected:
+            logger.debug("solver clearance reuse failed; falling back to solver", scope=scope, reason=reason)
+        else:
+            logger.warning(
+                "solver clearance reuse raised unexpectedly; falling back to solver", scope=scope, reason=reason
+            )
+        if clearance.reused:
+            return
+        failures = self._clearance_quick_failures.get(scope, 0) + 1
+        self._clearance_quick_failures[scope] = failures
+        if failures >= _CLEARANCE_BREAKER_LIMIT and scope not in self._clearance_disabled:
+            self._clearance_disabled.add(scope)
+            logger.warning(
+                "solver clearance reuse disabled for scope after repeated immediate failures "
+                "(egress IP or TLS fingerprint likely differs from the solver's)",
+                scope=scope,
+                failures=failures,
+            )
 
     def _lock_for(self, scope: str) -> asyncio.Lock:
         """会话级互斥: 一个会话只有一个浏览器标签, 并发请求会互相读到对方导航的正文."""
@@ -776,6 +977,7 @@ class SolverBackend:
         sessions = list(self._sessions)
         self._sessions.clear()
         self._sessionless.clear()
+        self._clearances.clear()
         await asyncio.gather(*(self._destroy_session(scope) for scope in sessions))
 
     async def _destroy_session(self, scope: str) -> None:
