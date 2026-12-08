@@ -132,27 +132,30 @@ def _undo_rmdir(entry: JournalEntry) -> UndoOutcome:
     return UndoOutcome(UndoStatus.UNDONE)
 
 
-def plan_undo(entries: list[JournalEntry]) -> dict[int, str]:
-    """按整张账本预判哪些条目不能撤回 (seq → 原因), 交给 ``undo_fs_entry`` 的 ``blocked``.
+def _displaced(entry: JournalEntry) -> bool:
+    """较早的条目把 ``path`` 上的原件挪走 / 保全过, 而挪去的地方现在已经没有它 (已被撤回放回, 或被用户清掉)."""
+    if entry.dest is None or os.path.lexists(entry.dest):
+        return False
+    if entry.op is JournalOp.PRESERVE:
+        return entry.done
+    return entry.op is JournalOp.MOVE and entry.done
 
-    撤回是倒序的: 同一路径上先被删掉的是后建的产物, 之后才轮到更早的 PRESERVE 把原件放回. 若那份原件
-    已经不在存放处, 放回必然失败, 此时删掉产物会让原件与产物都没了, 所以跳过这条 CREATE.
+
+def plan_undo(entries: list[JournalEntry]) -> dict[int, str]:
+    """按整张账本 (含已撤回标记的条目) 预判哪些条目不能撤回 (seq → 原因), 交给 ``undo_fs_entry`` 的 ``blocked``.
+
+    撤回是倒序的: 同一路径上先被删掉的是后建的产物, 之后才轮到更早的 PRESERVE / MOVE 把原件放回.
+    若那份原件已经不在存放处, 说明它已被放回 (上次撤回中途崩溃) 或被清掉, 此时原位上的东西可能就是原件,
+    删掉产物会让原件与产物都没了, 所以跳过这条 CREATE.
     """
     blocked: dict[int, str] = {}
     last_on_path: dict[str, JournalEntry] = {}
     for entry in sorted((e for e in entries if e.effective), key=lambda e: e.seq):
-        if entry.op not in (JournalOp.CREATE, JournalOp.PRESERVE) or entry.path is None:
+        if entry.op not in (JournalOp.CREATE, JournalOp.PRESERVE, JournalOp.MOVE) or entry.path is None:
             continue
         key = os.path.normcase(entry.path)
         earlier = last_on_path.get(key)
-        if (
-            entry.op is JournalOp.CREATE
-            and earlier is not None
-            and earlier.op is JournalOp.PRESERVE
-            and earlier.done
-            and earlier.dest is not None
-            and not os.path.lexists(earlier.dest)
-        ):
+        if entry.op is JournalOp.CREATE and earlier is not None and _displaced(earlier):
             blocked[entry.seq] = f"此前被换下的原文件已不在存放处, 为免两份都丢失未删除新文件: {entry.path}"
         last_on_path[key] = entry
     return blocked

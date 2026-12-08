@@ -2,6 +2,7 @@
 
 文件里有两种行: 意图行 (``begin``, 动磁盘之前写) 与完成行 (``done``, 成功后写, 带结果指纹).
 读取时按 ``seq`` 合并; 只有意图行的条目是「可能做了一半」, 撤回按磁盘实况保守处理.
+撤回每处理完一条追加一行 ``undone`` 标记 (fsync): 撤回中途崩溃后重跑, 跳过已撤回的条目, 不会对已放回的原件再动手.
 记录与开关独立: 关掉测试模式后文件仍在, 仍可撤回或清空. 末行写到一半 (进程被杀) 时读取会跳过它.
 
 进程内只有一份当前账本 (``get_journal`` / ``set_journal``): 写入点分散在 organize / media / library
@@ -76,6 +77,8 @@ class JournalEntry(BaseModel):
     ok: bool = True
     """完成行报告该操作没有生效 (已回滚或根本没发生); 撤回时无事可做."""
     fingerprint: Fingerprint | None = None
+    undone: bool = False
+    """撤回已处理完这一条 (见 ``mark_undone``); 重跑撤回时跳过, 但它仍参与 ``plan_undo`` 的配对判断."""
 
     @property
     def effective(self) -> bool:
@@ -235,7 +238,9 @@ class ChangeJournal:
                 is_dir=is_dir,
                 media_file_id=media_file_id,
             )
-            self._append({"t": "begin", **entry.model_dump(mode="json", exclude={"done", "ok", "fingerprint"})})
+            self._append(
+                {"t": "begin", **entry.model_dump(mode="json", exclude={"done", "ok", "fingerprint", "undone"})}
+            )
             return seq
 
     def begin_preserve(
@@ -261,13 +266,20 @@ class ChangeJournal:
                 undo_root=str(undo_root),
                 is_dir=is_dir,
             )
-            self._append({"t": "begin", **entry.model_dump(mode="json", exclude={"done", "ok", "fingerprint"})})
+            self._append(
+                {"t": "begin", **entry.model_dump(mode="json", exclude={"done", "ok", "fingerprint", "undone"})}
+            )
             return seq, stored
 
     def done(self, seq: int, *, ok: bool = True, fingerprint: Fingerprint | None = None) -> None:
         line = _DoneLine(seq=seq, ok=ok, fingerprint=fingerprint)
         with self._lock:
             self._append({"t": "done", **line.model_dump(mode="json", exclude_none=True)})
+
+    def mark_undone(self, seq: int) -> None:
+        """撤回处理完 ``seq`` 后立即落盘; 失败抛 ``OSError``, 调用方应中止撤回 (磁盘状态由重跑时的配对判断兜底)."""
+        with self._lock:
+            self._append({"t": "undone", "seq": seq})
 
     # --- 读 ---
 
@@ -283,6 +295,10 @@ class ChangeJournal:
                     if kind == "begin":
                         entry = JournalEntry.model_validate(data)
                         entries[entry.seq] = entry
+                    elif kind == "undone":
+                        target = entries.get(int(data["seq"]))
+                        if target is not None:
+                            target.undone = True
                     elif kind == "done":
                         done = _DoneLine.model_validate(data)
                         target = entries.get(done.seq)
@@ -325,11 +341,13 @@ class ChangeJournal:
             tmp = self._path.with_name(self._path.name + ".tmp")
             with tmp.open("wb") as f:
                 for entry in keep:
-                    begin = entry.model_dump(mode="json", exclude={"done", "ok", "fingerprint"})
+                    begin = entry.model_dump(mode="json", exclude={"done", "ok", "fingerprint", "undone"})
                     f.write(_encode({"t": "begin", **begin}))
                     if entry.done:
                         done = _DoneLine(seq=entry.seq, ok=entry.ok, fingerprint=entry.fingerprint)
                         f.write(_encode({"t": "done", **done.model_dump(mode="json", exclude_none=True)}))
+                    if entry.undone:
+                        f.write(_encode({"t": "undone", "seq": entry.seq}))
                 f.flush()
                 os.fsync(f.fileno())
             tmp.replace(self._path)
