@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
+import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -23,6 +25,8 @@ from ..utils.threads import in_thread
 from .rules import TRASH_DIRNAME
 
 logger = structlog.get_logger()
+
+_WIN_NOT_SAME_DEVICE = 17
 
 BATCH_MANIFEST_NAME = ".amane-batch.json"
 """批次目录内的清单文件名; 带清单的目录才是本模块管理的批次."""
@@ -114,12 +118,36 @@ def _unique(path: Path) -> Path:
         counter += 1
 
 
+def _is_cross_device(exc: OSError) -> bool:
+    """改名因源与目标不在同一设备而失败 (POSIX 的 EXDEV, Windows 的 ERROR_NOT_SAME_DEVICE)."""
+    if exc.errno == errno.EXDEV:
+        return True
+    return sys.platform == "win32" and exc.winerror == _WIN_NOT_SAME_DEVICE
+
+
 def _move(source: Path, dest: Path) -> None:
-    """同盘改名; 改名失败 (跨盘等) 回退到 ``shutil.move``, 仍失败则向上抛 ``OSError``."""
+    """同盘改名. 只有跨设备时才回退为复制再删除源; 其它 ``OSError`` 原样抛出.
+
+    复制以独占方式创建目标 (``xb``): 目标已存在时失败而不是覆盖, 即使改名与复制之间被外部写入也不丢数据.
+    """
     try:
         source.rename(dest)
+    except OSError as exc:
+        if not _is_cross_device(exc):
+            raise
+    else:
+        return
+    try:
+        with source.open("rb") as reader, dest.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+    except FileExistsError:
+        raise
     except OSError:
-        shutil.move(source, dest)
+        # 复制中途失败: 删除自己创建的半成品, 源保持不动.
+        dest.unlink(missing_ok=True)
+        raise
+    shutil.copystat(source, dest)
+    source.unlink()
 
 
 def move_to_trash(target: Path, batch: TrashBatch, library_root: Path | None) -> Path:

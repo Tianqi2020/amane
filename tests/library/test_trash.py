@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import subprocess
 import sys
@@ -297,3 +298,52 @@ def test_restore_rejects_case_variants(tmp_path: Path, path: str) -> None:
     assert result.outcome is RestoreOutcome.FAILED
     assert (batch_dir / BATCH_MANIFEST_NAME).exists()
     assert not (root / BATCH_MANIFEST_NAME).exists()
+
+
+def _cross_device(monkeypatch: pytest.MonkeyPatch, error: OSError) -> None:
+    def rename(self: Path, target: Path) -> Path:
+        raise error
+
+    monkeypatch.setattr(Path, "rename", rename)
+
+
+def test_move_falls_back_to_copy_only_across_devices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """跨设备改名失败时复制后删除源, 内容与目标一致."""
+    source = _write(tmp_path / "a.jpg", b"data")
+    dest = tmp_path / "out" / "a.jpg"
+    dest.parent.mkdir()
+    _cross_device(monkeypatch, OSError(errno.EXDEV, "cross-device"))
+
+    trash._move(source, dest)
+
+    assert dest.read_bytes() == b"data"
+    assert not source.exists()
+
+
+@pytest.mark.parametrize(
+    "error", [PermissionError(errno.EACCES, "denied"), OSError(errno.ENOSPC, "full"), FileNotFoundError("gone")]
+)
+def test_move_does_not_copy_on_other_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError) -> None:
+    """非跨设备的改名失败直接抛出, 不尝试复制, 源与目标都不变."""
+    source = _write(tmp_path / "a.jpg", b"data")
+    dest = tmp_path / "b.jpg"
+    _cross_device(monkeypatch, error)
+
+    with pytest.raises(OSError):
+        trash._move(source, dest)
+
+    assert source.read_bytes() == b"data"
+    assert not dest.exists()
+
+
+def test_move_fallback_never_overwrites_existing_dest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """回退复制遇到已存在的目标时失败, 目标原内容与源都保留."""
+    source = _write(tmp_path / "a.jpg", b"new")
+    dest = _write(tmp_path / "b.jpg", b"existing")
+    _cross_device(monkeypatch, OSError(errno.EXDEV, "cross-device"))
+
+    with pytest.raises(FileExistsError):
+        trash._move(source, dest)
+
+    assert dest.read_bytes() == b"existing"
+    assert source.read_bytes() == b"new"
