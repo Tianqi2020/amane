@@ -90,8 +90,8 @@
   "duplicates": {
     "empty": "No duplicates to confirm",
     "resolved": "Resolved",
-    "confirmReplace": "The existing file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand), and the new file will be organized. Continue?",
-    "confirmKeepOld": "The new file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand). Continue?",
+    "confirmReplace": "The existing file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder (NFO, images and all) goes with it. The new file will be organized. Continue?",
+    "confirmKeepOld": "The new file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder goes with it. Continue?",
     "gone": "No longer in the library",
     "yes": "Yes",
     "no": "No",
