@@ -110,14 +110,44 @@ def test_parse_title(body: str, expected_title: str | None) -> None:
         ("<label>某发行</label><set><name>某合集</name></set>", "series", "某合集"),
         # 标签名为空值时既不当字段也不留作标签.
         ("<genre>片商: </genre>", "studio", None),
-        # 「机翻 + 原文 + 署名」: 取唯一含假名的原文段.
+        # 「中文译文 + 日文原文 + 署名」: 只留开头的中文段, 原文与署名都去掉; <br> 前后空白、转义与 CDATA 写法都认.
         (
             "<plot><![CDATA[机翻译文。<br>  <br>原文のあらすじです。<br>  <br>由 Google 提供翻译]]></plot>",
+            "plot",
+            "机翻译文。",
+        ),
+        (
+            "<plot>机翻译文。&lt;br&gt;  &lt;br&gt;原文のあらすじです。&lt;br&gt;  &lt;br&gt;由 Google 提供翻译</plot>",
+            "plot",
+            "机翻译文。",
+        ),
+        ("<plot><![CDATA[机翻译文。<br><br>原文のあらすじです。]]></plot>", "plot", "机翻译文。"),
+        # 开头就是日文 (没有译文): 保持原状 (只有一段时取该段原文).
+        (
+            "<plot><![CDATA[原文のあらすじです。<br>  <br>由 Google 提供翻译]]></plot>",
             "plot",
             "原文のあらすじです。",
         ),
         ("<plot>第一段&lt;br/&gt;第二段</plot>", "plot", "第一段\n第二段"),
+        # 开头连续的中文段全部保留, 遇到第一段日文才停; 分段写法: 空白夹 <br>、<br> 夹换行、空行.
         ("<plot>中文一段&lt;br&gt;&lt;BR&gt;中文二段</plot>", "plot", "中文一段\n\n中文二段"),
+        (
+            "<plot><![CDATA[中文一段<br>  <br>中文二段<br>  <br>日本語の原文です。<br>  <br>由 Google 提供翻译]]></plot>",
+            "plot",
+            "中文一段\n\n中文二段",
+        ),
+        ("<plot><![CDATA[中文一段\n<br>\n<br>\n日本語の原文です。]]></plot>", "plot", "中文一段"),
+        (
+            "<plot><![CDATA[中文一段\n\n中文二段\n\n日本語の原文です。]]></plot>",
+            "plot",
+            "中文一段\n\n中文二段",
+        ),
+        # 中文里的片假名人名 / 拟声词不算日文: 译文整段保留, 日文原文被去掉.
+        (
+            "<plot><![CDATA[丈夫被シュウ强行带走, 传来ダスッ的闷响。<br>  <br>夫は連れ去られ、ダスッという音がした。<br>  <br>由 Google 提供翻译]]></plot>",
+            "plot",
+            "丈夫被シュウ强行带走, 传来ダスッ的闷响。",
+        ),
         ("<plot><![CDATA[<br>由 Google 提供翻译]]></plot><outline>大纲</outline>", "plot", None),
         # 多段都含假名时无从分辨原文, 原样保留各段.
         ("<plot><![CDATA[あ<br><br>い]]></plot>", "plot", "あ\n\nい"),
@@ -219,3 +249,18 @@ async def test_crawler_fetch(tmp_path: Path, http_client: HttpClient) -> None:
 
     (tmp_path / "ABC-123.nfo").write_text("<movie><title>broken", encoding="utf-8")
     assert await crawler.fetch(SearchQuery("ABC-123", str(video))) is None
+
+
+@pytest.mark.parametrize(
+    "plot",
+    [
+        "中文一段<br>  <br>中文二段<br>  <br>日本語の原文です。<br>  <br>由 Google 提供翻译",
+        "日本語の原文です。<br>  <br>由 Google 提供翻译",
+        "丈夫被シュウ强行带走<br><br>夫は連れ去られた。",
+    ],
+)
+def test_clean_plot_is_idempotent(plot: str) -> None:
+    first = parse_nfo(f"<movie><plot><![CDATA[{plot}]]></plot></movie>".encode(), "ABC-123")
+    assert first is not None
+    second = parse_nfo(f"<movie><plot><![CDATA[{first.plot}]]></plot></movie>".encode(), "ABC-123")
+    assert second is not None and second.plot == first.plot

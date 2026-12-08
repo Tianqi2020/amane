@@ -9,6 +9,7 @@ from amane.aggregate.reconcile import (
     Verdict,
     assess_difference,
     compare_field,
+    compare_release,
     reconcile,
 )
 from amane.crawlers.models import FilmActor, MediaMetadata
@@ -147,3 +148,93 @@ def test_assess_difference(
 def test_assess_difference_reports_conflicting_fields() -> None:
     result = assess_difference(_cmps(release=("2020-01-01", "2021-01-01"), runtime=(100, 130)))
     assert set(result.conflicting_fields) == {MetadataField.RELEASE, MetadataField.RUNTIME}
+
+
+# --- 发行日期: 按规则定值, 不进大模型 ---
+
+
+def _online(**dates: str | None) -> AggregatedMetadata:
+    return AggregatedMetadata(number="ABC-123", **dates)
+
+
+@pytest.mark.parametrize(
+    ("desc", "nfo", "online", "verdict", "resolved"),
+    [
+        (
+            "等于实体日",
+            "2025-07-24",
+            _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17"),
+            Verdict.AGREE,
+            "2025-07-24",
+        ),
+        (
+            "等于配信日也算一致, 取网上 release (实体优先)",
+            "2025-06-17",
+            _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17"),
+            Verdict.AGREE,
+            "2025-07-24",
+        ),
+        (
+            "写法差异不算不同",
+            "2025/07/24",
+            _online(release="2025-07-24", release_physical="2025-07-24"),
+            Verdict.AGREE,
+            "2025-07-24",
+        ),
+        (
+            "都不等且网上有实体日: 用实体日",
+            "2024-01-01",
+            _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17"),
+            Verdict.RULED,
+            "2025-07-24",
+        ),
+        (
+            "都不等且网上只有配信日: 沿用 NFO",
+            "2024-01-01",
+            _online(release="2025-06-17", release_digital="2025-06-17"),
+            Verdict.RULED,
+            "2024-01-01",
+        ),
+        (
+            "网上没声明种类的日期: 不等也沿用 NFO",
+            "2024-01-01",
+            _online(release="2025-06-17"),
+            Verdict.RULED,
+            "2024-01-01",
+        ),
+        (
+            "NFO 没有: 取网上",
+            None,
+            _online(release="2025-07-24", release_physical="2025-07-24"),
+            Verdict.ONLINE_ONLY,
+            "2025-07-24",
+        ),
+        ("网上没有: 取 NFO", "2024-01-01", _online(), Verdict.NFO_ONLY, "2024-01-01"),
+        ("两边都没有", None, _online(), Verdict.EMPTY, None),
+    ],
+)
+def test_compare_release_rules(
+    desc: str, nfo: str | None, online: AggregatedMetadata, verdict: Verdict, resolved: str | None
+) -> None:
+    result = compare_release(nfo, online)
+    assert result.verdict is verdict, desc
+    assert result.resolved == resolved, desc
+
+
+def test_reconcile_release_is_ruled_not_conflict() -> None:
+    nfo = MediaMetadata(number="ABC-123", release="2024-01-01")
+    online = _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17")
+    by_field = {c.field: c for c in reconcile(nfo, online)}
+    assert by_field[F.RELEASE].verdict is Verdict.RULED
+    # 离线 (online=None) 时照旧取 NFO.
+    assert {c.field: c for c in reconcile(nfo, None)}[F.RELEASE].verdict is Verdict.NFO_ONLY
+
+
+def test_ruled_release_counts_as_conflict_in_identity_assessment() -> None:
+    """日期与网上实体日 / 配信日都不等才算冲突; 等于任一就不算."""
+    runtime = compare_field(F.RUNTIME, 100, 130)
+    online = _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17")
+    far = compare_release("2020-01-01", online)
+    near = compare_release("2025-06-17", online)
+    assert assess_difference([far, runtime]).reasons == (R.MULTIPLE_FIELDS,)
+    assert assess_difference([near, runtime]).reasons == ()

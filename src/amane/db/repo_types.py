@@ -347,6 +347,8 @@ class MetadataFields(TypedDict, total=False):
     studio: str | None
     publisher: str | None
     release: str | None
+    release_physical: str | None
+    release_digital: str | None
     runtime: int | None
     tags: list[str]
     series: str | None

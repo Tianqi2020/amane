@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.reconcile import FieldComparison, compare_field
+from amane.aggregate.reconcile import FieldComparison, Verdict, compare_field, reconcile
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.db.models import (
@@ -20,7 +20,7 @@ from amane.db.models import (
 )
 from amane.enums import ActorGender, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
-from amane.handlers.legacy_nfo import apply_import
+from amane.handlers.legacy_nfo import apply_import, difference_summary
 from amane.llm.adjudicator import Adjudication, Choice, IdentityQuestion, IdentityRuling, Ruling, SameFilm
 from amane.parsing import ContentType
 
@@ -444,3 +444,95 @@ async def test_no_llm_small_difference_not_held(
     media_id = await _media(repo, tmp_path)
     await _handler(repo, resource_store, OnlineCrawler(), None).handle(_payload(media_id))
     assert await repo.get_identity_review_by_media(media_id) is None
+
+
+@pytest.mark.parametrize(
+    ("nfo_release", "release", "source", "decided_source", "choice"),
+    [
+        # 网上有实体日: 用实体日, 来源仍是网上.
+        ("2024-01-01", "2025-07-24", "dmm", "dmm", NfoReviewChoice.ONLINE),
+        # 网上只有配信日: 沿用旧 NFO, 来源改记旧 NFO.
+        ("2024-01-01", "2025-06-17", "dmm", "local_nfo", NfoReviewChoice.NFO),
+    ],
+)
+def test_apply_import_release_ruled_by_rule(
+    nfo_release: str, release: str, source: str, decided_source: str, choice: NfoReviewChoice
+) -> None:
+    physical = "2025-07-24" if release == "2025-07-24" else None
+    meta = AggregatedMetadata(
+        number="ABC-123",
+        release=release,
+        release_physical=physical,
+        release_digital="2025-06-17",
+        field_sources={"release": source},
+    )
+    [comparison] = [
+        c for c in reconcile(MediaMetadata(number="ABC-123", release=nfo_release), meta) if c.field is F.RELEASE
+    ]
+
+    outcome = apply_import(meta, [comparison], {}, min_confidence=0.8)
+
+    assert meta.release == (physical or nfo_release)
+    assert meta.field_sources["release"] == decided_source
+    # 规则每次带旧 NFO 的刮削都会重算, 不加锁.
+    assert outcome.locked == set()
+    [review] = outcome.reviews
+    # 规则定值不留待审, 也没有大模型把握度.
+    assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.LLM, choice, None)
+    assert review.reason.startswith("规则:")
+    assert outcome.pending == 0
+
+
+class DatesCrawler:
+    """同时给出实体发售日与配信日的网上来源 (javdb 位)."""
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {
+                "number": "ABC-123",
+                "title": "日本語タイトル",
+                "release": "2025-07-24",
+                "release_physical": "2025-07-24",
+                "release_digital": "2025-06-17",
+            }
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("nfo_release", "stored_release"),
+    [("2025-06-17", "2025-07-24"), ("2025-07-24", "2025-07-24"), ("2024-01-01", "2025-07-24")],
+    ids=["nfo_equals_digital", "nfo_equals_physical", "nfo_differs"],
+)
+async def test_release_never_goes_to_llm(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, nfo_release: str, stored_release: str
+) -> None:
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    (video.parent / "ABC-123.nfo").write_text(
+        f"<movie><num>ABC-123</num><title>ABC-123 日本語タイトル</title><premiered>{nfo_release}</premiered></movie>",
+        encoding="utf-8",
+    )
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    adjudicator = FakeAdjudicator(Choice.NFO)
+
+    result = await _handler(repo, resource_store, DatesCrawler(), adjudicator).handle(_payload(media.id))
+
+    assert result.success is True
+    assert adjudicator.calls == []
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == (stored_release, "2025-07-24", "2025-06-17")
+    assert result.result is not None and result.result.legacy_nfo is not None
+    assert result.result.legacy_nfo.pending_review == []
+
+
+def test_difference_summary_includes_ruled_release() -> None:
+    meta = AggregatedMetadata(number="ABC-123", release="2025-07-24", release_physical="2025-07-24")
+    [release] = [
+        c for c in reconcile(MediaMetadata(number="ABC-123", release="2020-01-01"), meta) if c.field is F.RELEASE
+    ]
+    assert release.verdict is Verdict.RULED
+    assert difference_summary([release]) == [{"field": "release", "nfo": "2020-01-01", "online": "2025-07-24"}]

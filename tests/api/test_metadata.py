@@ -555,3 +555,24 @@ class TestMetadataPatch:
             assert resp.status_code == 422, payload
         detail = (await client.get(f"metadata/{meta.id}")).json()["metadata"]
         assert detail["title"] == "原标题"
+
+
+class TestReleaseKindsHttp:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_detail_and_list_expose_both_dates_read_only(self, client: AsyncClient, repo: Repository) -> None:
+        meta = await repo.upsert_metadata(
+            number="DATE-001", release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17"
+        )
+        detail = (await client.get(f"metadata/{meta.id}")).json()["metadata"]
+        assert (detail["release"], detail["release_physical"], detail["release_digital"]) == (
+            "2025-07-24",
+            "2025-07-24",
+            "2025-06-17",
+        )
+        listed = (await client.get("metadata")).json()["items"][0]
+        assert (listed["release_physical"], listed["release_digital"]) == ("2025-07-24", "2025-06-17")
+
+        # 只读展示: PATCH 不接受这两个字段, 存量值不变.
+        assert (await client.patch(f"metadata/{meta.id}", json={"release_digital": "2000-01-01"})).status_code == 422
+        again = (await client.get(f"metadata/{meta.id}")).json()["metadata"]
+        assert again["release_digital"] == "2025-06-17"
