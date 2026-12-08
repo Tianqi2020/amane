@@ -263,7 +263,9 @@ class DmmCrawler(Crawler):
                 raise primary
             return None
         if partner_usable is None:
-            self._note_partial("mono page failed, digital only", partner_url, partner)
+            self._note_partial(
+                "mono page failed, digital only", partner_url, partner if isinstance(partner, BaseException) else None
+            )
             return primary
         if not _same_film(primary, partner_usable):
             self._note_partial("mono page is not the same film, digital only", partner_url, None)
