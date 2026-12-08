@@ -1,0 +1,162 @@
+from dataclasses import dataclass
+
+from sqlmodel import col, func, select
+
+from ...parsing import ContentType
+from ..models import (
+    DuplicateResolution,
+    DuplicateReview,
+    DuplicateReviewStatus,
+    MediaFile,
+    Metadata,
+)
+from ..repo_types import _utcnow
+from .base import RepositoryMixinBase, acquire_write_lock
+
+
+@dataclass(frozen=True)
+class DuplicateReviewRow:
+    review: DuplicateReview
+    number: str
+    title: str | None
+    content_type: ContentType
+    media: MediaFile | None
+    other: MediaFile | None
+    """文件行已删除 (处理后移走, 或另一份被删) 时为 None, 显示用 ``review`` 里的路径快照."""
+
+
+class DuplicateReviewsRepoMixin(RepositoryMixinBase):
+    async def get_duplicate_review(self, review_id: int) -> DuplicateReview | None:
+        async with self._session() as session:
+            return await session.get(DuplicateReview, review_id)
+
+    async def get_duplicate_review_by_media(self, media_file_id: int) -> DuplicateReview | None:
+        async with self._session() as session:
+            stmt = select(DuplicateReview).where(col(DuplicateReview.media_file_id) == media_file_id)
+            return (await session.exec(stmt)).first()
+
+    async def list_duplicate_candidates(self, metadata_id: int, exclude_media_file_id: int) -> list[MediaFile]:
+        """绑定同一条目、自己不处于待确认重复审核的文件 (不限媒体库), 按 id 升序.
+
+        只做库内可判的筛选; 磁盘是否存在、版本是否相同由调用方判定.
+        """
+        async with self._session() as session:
+            pending = select(col(DuplicateReview.media_file_id)).where(
+                col(DuplicateReview.status) == DuplicateReviewStatus.PENDING,
+                col(DuplicateReview.media_file_id).is_not(None),
+            )
+            stmt = (
+                select(MediaFile)
+                .where(
+                    col(MediaFile.metadata_id) == metadata_id,
+                    col(MediaFile.id) != exclude_media_file_id,
+                    col(MediaFile.id).not_in(pending),
+                )
+                .order_by(col(MediaFile.id))
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def hold_duplicate(
+        self,
+        media_file_id: int,
+        other_media_file_id: int,
+        metadata_id: int,
+        path: str,
+        other_path: str,
+    ) -> DuplicateReview:
+        """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = select(DuplicateReview).where(col(DuplicateReview.media_file_id) == media_file_id)
+            review = (await session.exec(stmt)).first()
+            if review is None:
+                review = DuplicateReview(
+                    media_file_id=media_file_id,
+                    other_media_file_id=other_media_file_id,
+                    metadata_id=metadata_id,
+                    path=path,
+                    other_path=other_path,
+                    status=DuplicateReviewStatus.PENDING,
+                )
+            review.other_media_file_id = other_media_file_id
+            review.metadata_id = metadata_id
+            review.path = path
+            review.other_path = other_path
+            review.status = DuplicateReviewStatus.PENDING
+            review.resolution = None
+            review.approved_other_ids = None
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return review
+
+    async def resolve_duplicate(
+        self,
+        review_id: int,
+        resolution: DuplicateResolution,
+        approved_other_ids: list[int] | None = None,
+        *,
+        path: str | None = None,
+        other_path: str | None = None,
+    ) -> DuplicateReview | None:
+        """记为已处理, 路径快照按给定值更新. 不存在返回 None."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(DuplicateReview, review_id)
+            if review is None:
+                return None
+            review.status = DuplicateReviewStatus.RESOLVED
+            review.resolution = resolution
+            review.approved_other_ids = approved_other_ids
+            if path is not None:
+                review.path = path
+            if other_path is not None:
+                review.other_path = other_path
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return review
+
+    async def list_duplicate_reviews(
+        self,
+        *,
+        status: DuplicateReviewStatus | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[DuplicateReviewRow], int]:
+        """按更新时间倒序; 返回本页与总数. 文件行已删除的一侧为 None."""
+        async with self._session() as session:
+            base = select(DuplicateReview, Metadata).join(
+                Metadata, col(Metadata.id) == col(DuplicateReview.metadata_id)
+            )
+            count_stmt = select(func.count()).select_from(DuplicateReview)
+            if status is not None:
+                base = base.where(col(DuplicateReview.status) == status)
+                count_stmt = count_stmt.where(col(DuplicateReview.status) == status)
+            stmt = (
+                base.order_by(col(DuplicateReview.updated_at).desc(), col(DuplicateReview.id).desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            rows = (await session.exec(stmt)).all()
+            total = (await session.exec(count_stmt)).one()
+            file_ids = {
+                i for review, _ in rows for i in (review.media_file_id, review.other_media_file_id) if i is not None
+            }
+            files: dict[int, MediaFile] = {}
+            if file_ids:
+                found = (await session.exec(select(MediaFile).where(col(MediaFile.id).in_(file_ids)))).all()
+                files = {m.id: m for m in found if m.id is not None}
+            return [
+                DuplicateReviewRow(
+                    review=review,
+                    number=meta.number,
+                    title=meta.title,
+                    content_type=meta.content_type,
+                    media=files.get(review.media_file_id) if review.media_file_id is not None else None,
+                    other=files.get(review.other_media_file_id) if review.other_media_file_id is not None else None,
+                )
+                for review, meta in rows
+            ], total

@@ -29,6 +29,7 @@ from ...organize.path_templates import (
     PathTemplate,
 )
 from ...organize.strm_content import StrmContentTemplate
+from ...parsing import MosaicNature
 from ...utils.model import create_partial_model, subset_of
 
 
@@ -64,6 +65,8 @@ class LibraryCreateRequest(BaseModel):
     """文件名正则列表; 命中任一则扫描/监控跳过, 并作为无效文件进入清理清单."""
     min_file_size: MinFileSize = 0
     """最小视频大小 (字节). 小于此值的扫描视频跳过入库, 并作为无效文件进入清理清单. 0 关闭."""
+    default_mosaic: MosaicNature | None = None
+    """本库版本: 文件名没有马赛克标记时, 重复影片检查按它判断版本. 空为自动识别."""
     scan: bool = True
 
     @model_validator(mode="after")
@@ -108,6 +111,7 @@ class LibraryResponse(BaseModel):
     trailer_pattern: str
     blacklist_patterns: list[str]
     min_file_size: int
+    default_mosaic: MosaicNature | None = None
 
 
 class LibraryListResponse(BaseModel):

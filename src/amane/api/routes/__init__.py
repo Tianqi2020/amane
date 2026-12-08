@@ -7,6 +7,7 @@ from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .comments import router as comments_router
 from .config import router as config_router
+from .duplicate_reviews import router as duplicate_reviews_router
 from .facets import router as facets_router
 from .feeds import router as feeds_router
 from .files import router as files_router
@@ -42,6 +43,7 @@ router.include_router(media_router)
 router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)
 router.include_router(series_folder_reviews_router)
+router.include_router(duplicate_reviews_router)
 router.include_router(network_router)
 router.include_router(playback_router)
 router.include_router(plugins_router)

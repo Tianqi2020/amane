@@ -1261,6 +1261,165 @@ export type DesktopResponse = {
 export type DownloadableResource = 'thumb' | 'poster' | 'extrafanart' | 'trailer';
 
 /**
+ * DuplicateAction
+ */
+export type DuplicateAction = 'replace' | 'keep_old' | 'keep_both';
+
+/**
+ * DuplicateFileInfo
+ *
+ * 重复审核里一份文件的详情, 取自文件行的当前值.
+ */
+export type DuplicateFileInfo = {
+    /**
+     * Media File Id
+     */
+    media_file_id: number;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Library Id
+     */
+    library_id: number;
+    /**
+     * Library Name
+     */
+    library_name: string | null;
+    /**
+     * Size
+     */
+    size: number | null;
+    /**
+     * Definition
+     */
+    definition: string | null;
+    /**
+     * Video Width
+     */
+    video_width: number | null;
+    /**
+     * Video Height
+     */
+    video_height: number | null;
+    /**
+     * Duration
+     */
+    duration: number | null;
+    /**
+     * Has Subtitle
+     */
+    has_subtitle: boolean;
+    mosaic_nature: MosaicNature | null;
+    /**
+     * Cd
+     */
+    cd: number | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * DuplicateMismatchResponse
+ *
+ * 409 的响应体: 原因与刷新后的待确认项.
+ */
+export type DuplicateMismatchResponse = {
+    /**
+     * Detail
+     */
+    detail: string;
+    review: DuplicateReviewItem;
+};
+
+/**
+ * DuplicateResolution
+ */
+export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source_changed';
+
+/**
+ * DuplicateResolveRequest
+ */
+export type DuplicateResolveRequest = {
+    action: DuplicateAction;
+};
+
+/**
+ * DuplicateResolveResponse
+ */
+export type DuplicateResolveResponse = {
+    review: DuplicateReviewItem;
+    /**
+     * Organize Task Ids
+     */
+    organize_task_ids: Array<number>;
+};
+
+/**
+ * DuplicateReviewItem
+ */
+export type DuplicateReviewItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    status: DuplicateReviewStatus;
+    resolution: DuplicateResolution | null;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Other Path
+     */
+    other_path: string;
+    file: DuplicateFileInfo | null;
+    other: DuplicateFileInfo | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * DuplicateReviewListResponse
+ */
+export type DuplicateReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<DuplicateReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * DuplicateReviewStatus
+ */
+export type DuplicateReviewStatus = 'pending' | 'resolved';
+
+/**
  * EmbeddingKind
  */
 export type EmbeddingKind = 'cover' | 'still';
@@ -2532,6 +2691,7 @@ export type LibraryCreateRequest = {
      * Min File Size
      */
     min_file_size?: number;
+    default_mosaic?: MosaicNature | null;
     /**
      * Scan
      */
@@ -2721,6 +2881,7 @@ export type LibraryResponse = {
      * Min File Size
      */
     min_file_size: number;
+    default_mosaic?: MosaicNature | null;
 };
 
 /**
@@ -2823,6 +2984,7 @@ export type LibraryUpdateRequest = {
      * Min File Size
      */
     min_file_size?: number | null;
+    default_mosaic?: MosaicNature | null;
 };
 
 /**
@@ -3857,6 +4019,15 @@ export type MetadataUserTagsResponse = {
 export type Mosaic = 'uncensored' | 'cracked' | 'leaked';
 
 /**
+ * MosaicNature
+ *
+ * 马赛克性质: 展示口径的 有码 / 无码 / 破解 / 流出, 不落库.
+ *
+ * 比 ``Mosaic`` 多一个 ``CENSORED``: 标记是这一份文件自己的证据, 性质是标记与条目类型合成后的结果.
+ */
+export type MosaicNature = 'censored' | 'uncensored' | 'cracked' | 'leaked';
+
+/**
  * MoveMode
  *
  * 整理时将源文件写入模板路径的方式.
@@ -3934,6 +4105,12 @@ export type NfoConfig = {
      * 整理前检查视频所在的「系列文件夹\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查
      */
     series_folder_check?: boolean;
+    /**
+     * Duplicate Check
+     *
+     * 整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留
+     */
+    duplicate_check?: boolean;
     /**
      * Lockdata
      *
@@ -4179,7 +4356,7 @@ export type OrganizeConflict = {
  *
  * 整理未处理的原因.
  */
-export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch';
+export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate';
 
 /**
  * OrganizeResult
@@ -6782,7 +6959,7 @@ export type ToolSummary = {
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -8426,6 +8603,78 @@ export type ResolveSeriesFolderReviewResponses = {
 };
 
 export type ResolveSeriesFolderReviewResponse = ResolveSeriesFolderReviewResponses[keyof ResolveSeriesFolderReviewResponses];
+
+export type ListDuplicateReviewsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: DuplicateReviewStatus | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/duplicate-reviews';
+};
+
+export type ListDuplicateReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListDuplicateReviewsError = ListDuplicateReviewsErrors[keyof ListDuplicateReviewsErrors];
+
+export type ListDuplicateReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: DuplicateReviewListResponse;
+};
+
+export type ListDuplicateReviewsResponse = ListDuplicateReviewsResponses[keyof ListDuplicateReviewsResponses];
+
+export type ResolveDuplicateReviewData = {
+    body: DuplicateResolveRequest;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/duplicate-reviews/{review_id}/resolve';
+};
+
+export type ResolveDuplicateReviewErrors = {
+    /**
+     * 待确认项已过期, 或已无重复
+     */
+    409: DuplicateMismatchResponse;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveDuplicateReviewError = ResolveDuplicateReviewErrors[keyof ResolveDuplicateReviewErrors];
+
+export type ResolveDuplicateReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: DuplicateResolveResponse;
+};
+
+export type ResolveDuplicateReviewResponse = ResolveDuplicateReviewResponses[keyof ResolveDuplicateReviewResponses];
 
 export type BrowserBackendsData = {
     body?: never;
