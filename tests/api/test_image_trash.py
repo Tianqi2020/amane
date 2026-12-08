@@ -13,7 +13,7 @@ from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
-    from httpx2 import AsyncClient
+    from httpx2 import AsyncClient, Response
 
 
 async def _library(client: AsyncClient, root: Path) -> int:
@@ -65,7 +65,7 @@ async def test_image_trash_missing_library_or_root(client: AsyncClient, safe_pat
     library_id = await _library(client, root)
     body = {"items": [{"batch": "b", "path": "a.jpg"}]}
 
-    async def call(lib: int):
+    async def call(lib: int) -> Response:
         url = f"libraries/{lib}/image-trash" + ("/restore" if method == "post" else "")
         return await (client.post(url, json=body) if method == "post" else client.get(url))
 
@@ -113,7 +113,9 @@ async def test_restore_image_trash(client: AsyncClient, safe_path: Path) -> None
 
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("items", [[], [{"batch": "b"}]])
-async def test_restore_image_trash_rejects_bad_body(client: AsyncClient, safe_path: Path, items: list) -> None:
+async def test_restore_image_trash_rejects_bad_body(
+    client: AsyncClient, safe_path: Path, items: list[dict[str, str]]
+) -> None:
     library_id = await _library(client, safe_path / "lib")
 
     resp = await client.post(f"libraries/{library_id}/image-trash/restore", json={"items": items})
