@@ -37,6 +37,24 @@ def _escape_xml(text: str) -> str:
     return escaped
 
 
+_XML_NAME_INVALID_RE = re.compile(r"[^A-Za-z0-9_.\-]")
+
+
+def _external_id_tag(source_key: str) -> str | None:
+    """外部 ID 的元素名 ``<{来源}id>``; 来源名为空时返回 None.
+
+    ``external_ids`` 的键是抓取缓存键, 多语言来源带 ``:语言`` 后缀. 冒号在 XML 中是命名空间前缀,
+    未声明就会让 Emby 等按命名空间解析的读取器整份拒收, 因此只取来源名; 插件来源名里
+    XML 名称不允许的字符替换为下划线.
+    """
+    site = _XML_NAME_INVALID_RE.sub("_", source_key.partition(":")[0].strip())
+    if not site:
+        return None
+    if not (site[0].isalpha() or site[0] == "_"):
+        site = f"_{site}"
+    return f"{site}id"
+
+
 def _title_with_number(number: str, title: str) -> str:
     """NFO 显示标题: 「番号 + 空格 + 标题」; 标题已以番号开头时不再重复拼接.
 
@@ -139,9 +157,12 @@ async def write_nfo(metadata: Metadata, nfo_path: Path, options: NfoConfig | Non
                 code.write(f"  <director>{_escape_xml(director)}</director>\n")
 
         if metadata.external_ids:
-            for site, ext_id in metadata.external_ids.items():
-                if ext_id:
-                    code.write(f"  <{site}id>{_escape_xml(str(ext_id))}</{site}id>\n")
+            written_tags: set[str] = set()
+            for source_key, ext_id in metadata.external_ids.items():
+                tag = _external_id_tag(source_key)
+                if ext_id and tag is not None and tag not in written_tags:
+                    written_tags.add(tag)
+                    code.write(f"  <{tag}>{_escape_xml(str(ext_id))}</{tag}>\n")
 
         if opts.lockdata:
             code.write("  <lockdata>true</lockdata>\n")
