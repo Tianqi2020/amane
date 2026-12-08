@@ -3,7 +3,10 @@
 NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BOM), 因此按文本操作, 不经过 XML 解析再序列化.
 """
 
+import contextlib
 import re
+import shutil
+import uuid
 from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
@@ -14,7 +17,9 @@ from pydantic import BaseModel, ConfigDict
 
 from ..config import NfoConfig
 from ..enums import NfoTagCategory, NfoTagElement
-from ..parsing.nfo_files import nfo_backup_path
+from ..library.rules import is_video_media
+from ..parsing import NFO_DEFINITION_LABELS
+from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.threads import in_thread
 from .nfo_backup import NfoLookup, backup_existing_nfo, find_nfo
 
@@ -25,6 +30,7 @@ _INDENT_STEP = "  "
 _ENTITIES = {"&apos;": "'", "&quot;": '"'}
 _MASK_RE = re.compile(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->", re.DOTALL)
 _ROOT_OPEN_RE = re.compile(r"<([A-Za-z_][\w:.\-]*)")
+_FRAME_RATE_VALUE_RE = re.compile(r"\d+fps")
 
 
 class PatchOutcome(StrEnum):
@@ -187,10 +193,6 @@ FORMAT3D_PREFIX = "format3d:"
 """增删列表里 format3d 的值带此前缀, 与标签值区分."""
 
 
-def _wanted_format3d(format3d: str | None) -> str | None:
-    return None if format3d is None or format3d == FORMAT3D_NONE else format3d
-
-
 def _section_re(name: str) -> re.Pattern[str]:
     return re.compile(rf"<{name}(?:\s[^>]*?)?(?<!/)>(.*?)</{name}\s*>", re.DOTALL)
 
@@ -274,8 +276,8 @@ def patch_tags(text: str, rules: list[TagRule], *, format3d: str | None = None) 
     """纯文本变换.
 
     标签: 各规则先删归它管的 genre / tag (不论当前 ``element``; 值与位置都符合当前设置的保留), 再按 ``element`` 补应有值.
-    3D 格式: ``format3d`` 为 None 或 "NONE" 时删去所有 ``<format3d>`` (删后变空的 video / streamdetails / fileinfo 段一并删),
-    否则确保 video 段里恰有该值.
+    3D 格式三态: ``format3d`` 为 None 表示未知, 不碰已有的 ``<format3d>``; 为 "NONE" 表示明确没有, 删去所有 ``<format3d>``
+    (删后变空的 video / streamdetails / fileinfo 段一并删); 其余为具体格式, 确保 video 段里恰有该值.
     """
     result = text
     removed: list[str] = []
@@ -297,16 +299,17 @@ def patch_tags(text: str, rules: list[TagRule], *, format3d: str | None = None) 
             if inserted:
                 added.append(rule.wanted)
 
-    wanted = _wanted_format3d(format3d)
-    result, old_values, pos = _remove(result, "format3d", lambda v: v != wanted)
-    removed.extend(FORMAT3D_PREFIX + v for v in old_values)
-    if wanted is None and pos is not None:
-        result = _drop_empty_sections(result, pos)
-    if wanted is not None and not _find_elements(result, "format3d", lambda v: v == wanted):
-        result, reason = _ensure_format3d(result, wanted)
-        if reason is not None:
-            return TextPatch(outcome=PatchOutcome.FAILED, text=text, reason=reason)
-        added.append(FORMAT3D_PREFIX + wanted)
+    if format3d is not None:
+        wanted = None if format3d == FORMAT3D_NONE else format3d
+        result, old_values, pos = _remove(result, "format3d", lambda v: v != wanted)
+        removed.extend(FORMAT3D_PREFIX + v for v in old_values)
+        if wanted is None and pos is not None:
+            result = _drop_empty_sections(result, pos)
+        if wanted is not None and not _find_elements(result, "format3d", lambda v: v == wanted):
+            result, reason = _ensure_format3d(result, wanted)
+            if reason is not None:
+                return TextPatch(outcome=PatchOutcome.FAILED, text=text, reason=reason)
+            added.append(FORMAT3D_PREFIX + wanted)
 
     if result == text:
         return TextPatch(outcome=PatchOutcome.UNCHANGED, text=text)
@@ -319,10 +322,12 @@ def patch_tags(text: str, rules: list[TagRule], *, format3d: str | None = None) 
 
 
 def _rule(options: NfoConfig, category: NfoTagCategory, value: str | None, *, present: bool = True) -> TagRule | None:
-    """某类标签的规则; 写法为空时返回 None (不管理, 补丁不碰它).
+    """某类标签的规则; 写法为空、或该类的值未知时返回 None (不管理, 补丁不碰它).
 
     写入位置为 none 但写法非空时仍生成规则: 按写法清掉旧行, 只是不写新的 (``wanted`` 为 None).
-    ``value`` 是该类的值 (None = 没有); 中文字幕没有值, 以 ``present`` 表示有无, 写法原样写入.
+    ``value`` 是该类的值, None 表示读不出 (不是「没有」): 此时不删已有同类标签.
+    中文字幕没有值, 以 ``present`` 表示有无 (检测结果是确定的), 写法原样写入.
+    其余两类只认值落在该类取值域里的标签, 写法前后缀再宽 (如 ``{value}P``) 也不会误删 ``VIP`` 之类的真实类型标签.
     """
     rule = options.tags[category]
     if not rule.template:
@@ -332,12 +337,22 @@ def _rule(options: NfoConfig, category: NfoTagCategory, value: str | None, *, pr
         template = rule.template
         wanted = template if present and writes else None
         return TagRule(owns=lambda v: v == template, wanted=wanted, element=rule.element)
+    if value is None:
+        return None
     prefix, _, suffix = rule.template.partition("{value}")
+    in_domain = _in_domain(category)
     return TagRule(
-        owns=lambda v: v.startswith(prefix) and v.endswith(suffix) and len(v) > len(prefix) + len(suffix),
-        wanted=rule.text(value) if writes and value is not None else None,
+        owns=lambda v: v.startswith(prefix) and v.endswith(suffix) and in_domain(v[len(prefix) : len(v) - len(suffix)]),
+        wanted=rule.text(value) if writes else None,
         element=rule.element,
     )
+
+
+def _in_domain(category: NfoTagCategory) -> Callable[[str], bool]:
+    """该类 ``{value}`` 可能取到的值: 分辨率为 ``nfo_definition_label`` 的全部输出, 帧率为 ``数字fps``."""
+    if category is NfoTagCategory.DEFINITION:
+        return NFO_DEFINITION_LABELS.__contains__
+    return lambda v: _FRAME_RATE_VALUE_RE.fullmatch(v) is not None
 
 
 def build_rules(
@@ -357,6 +372,7 @@ class FileMarksNfoOutcome(StrEnum):
     UNCHANGED = "unchanged"
     NO_NFO = "no_nfo"
     AMBIGUOUS = "ambiguous"
+    SKIPPED_LINK = "skipped_link"
     FAILED = "failed"
 
 
@@ -372,6 +388,48 @@ def _failed(path: Path | None, reason: str) -> FileMarksNfoResult:
     return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED, path=path, reason=reason)
 
 
+def _locate_nfo(video_path: Path, nfo_path: Path | None) -> Path | NfoLookup:
+    """已绑定条目按整理模板算出的 NFO 路径定位 (不存在即没有); 未绑定时按视频旁的口径找, 且目录里还有别的视频时只认同名文件.
+
+    平铺目录里 ``A.mp4`` 与 ``B.mp4`` 共用目录, 唯一的 ``A.nfo`` 不能当作 ``B`` 的 NFO.
+    """
+    if nfo_path is not None:
+        return nfo_path if nfo_path.is_file() else NfoLookup.NONE
+    found = find_nfo(video_path)
+    if isinstance(found, Path) and found != video_path.with_suffix(NFO_SUFFIX) and _has_other_video(video_path):
+        return NfoLookup.AMBIGUOUS
+    return found
+
+
+def _has_other_video(video_path: Path) -> bool:
+    try:
+        return any(p != video_path and p.is_file() and is_video_media(p) for p in video_path.parent.iterdir())
+    except OSError:
+        return False
+
+
+def _write_atomic(nfo: Path, data: bytes, *, backup: bool) -> bool:
+    """先写同目录临时文件, 再改名顶替原文件; 失败时临时文件删去, 原文件保持原样 (已做过的备份也还原). 返回是否做了备份."""
+    tmp = nfo.with_name(f"{nfo.name}.{uuid.uuid4().hex[:8]}.tmp")
+    backed_up = False
+    try:
+        tmp.write_bytes(data)
+        with contextlib.suppress(OSError):
+            shutil.copymode(nfo, tmp)
+        if backup:
+            backed_up = backup_existing_nfo.sync(nfo)
+        tmp.replace(nfo)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        if backed_up:
+            try:
+                nfo_backup_path(nfo).replace(nfo)
+            except OSError as restore_exc:
+                raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
+        raise
+    return backed_up
+
+
 @in_thread
 def patch_nfo_file_marks(
     video_path: Path,
@@ -381,16 +439,19 @@ def patch_nfo_file_marks(
     frame_rate_label: str | None,
     format3d: str | None,
     options: NfoConfig,
+    nfo_path: Path | None = None,
 ) -> FileMarksNfoResult:
-    """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式 (None / "NONE" = 无), 校正视频旁 NFO.
+    """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式, 校正视频旁 NFO.
 
+    分辨率 / 帧率为 None 表示读不出、``format3d`` 为 None 表示未知, 这几类不碰已有标签; ``format3d`` 为 "NONE" 才删.
+    ``nfo_path`` 是整理模板算出的 NFO 路径 (已绑定条目); 缺省按视频旁的口径找.
     不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
-    直接覆盖写原路径 (网络盘上写临时文件再改名不可靠), 写失败则还原备份.
+    写入先落临时文件再改名顶替, 失败不会截断原文件.
     """
     rules = build_rules(
         options, has_subtitle=has_subtitle, definition_label=definition_label, frame_rate_label=frame_rate_label
     )
-    found = find_nfo(video_path)
+    found = _locate_nfo(video_path, nfo_path)
     if found is NfoLookup.NONE:
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.NO_NFO)
     if found is NfoLookup.AMBIGUOUS:
@@ -413,20 +474,10 @@ def patch_nfo_file_marks(
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.UNCHANGED, path=nfo)
 
     data = (_UTF8_BOM if bom else b"") + patch.text.encode("utf-8")
-    backed_up = False
     try:
-        if options.backup_existing:
-            backed_up = backup_existing_nfo.sync(nfo)
-        nfo.write_bytes(data)
+        _write_atomic(nfo, data, backup=options.backup_existing)
     except OSError as exc:
         logger.warning("nfo file marks patch failed", path=str(nfo), error=str(exc))
-        restore_reason = ""
-        if backed_up:
-            try:
-                nfo.unlink(missing_ok=True)
-                nfo_backup_path(nfo).rename(nfo)
-            except OSError as restore_exc:
-                restore_reason = f"; 还原备份也失败: {restore_exc}"
-        return _failed(nfo, f"写入 NFO 失败: {exc}{restore_reason}")
+        return _failed(nfo, f"写入 NFO 失败: {exc}")
     logger.info("nfo file marks patched", path=str(nfo), added=patch.added, removed=patch.removed)
     return FileMarksNfoResult(outcome=FileMarksNfoOutcome.CHANGED, path=nfo, added=patch.added, removed=patch.removed)

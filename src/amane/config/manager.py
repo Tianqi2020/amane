@@ -794,6 +794,10 @@ _VALUE_PLACEHOLDER = "{value}"
 _PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
 
 
+_FILE_VALUE_CATEGORIES = frozenset({NfoTagCategory.DEFINITION, NfoTagCategory.FRAME_RATE})
+"""补丁要按写法认出自己写的标签, 因此写法不能只是 ``{value}``."""
+
+
 class NfoTagRule(BaseModel):
     """一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).
 
@@ -877,8 +881,12 @@ class NfoConfig(BaseModel):
                 others = [p for p in _PLACEHOLDER_RE.findall(rule.template) if p != _VALUE_PLACEHOLDER]
                 if others:
                     raise ValueError(f"{category} 的写法不能含 {{value}} 以外的占位符: {others[0]}")
+                if _VALUE_PLACEHOLDER in rule.template:
+                    raise ValueError(f"{category} 没有值, 写法不能含 {_VALUE_PLACEHOLDER} 占位符")
             elif rule.template.count(_VALUE_PLACEHOLDER) != 1:
                 raise ValueError(f"{category} 的写法必须恰好包含一次 {_VALUE_PLACEHOLDER} 占位符")
+            elif category in _FILE_VALUE_CATEGORIES and rule.template.replace(_VALUE_PLACEHOLDER, "").strip() == "":
+                raise ValueError(f"{category} 的写法需要在 {_VALUE_PLACEHOLDER} 前后加上文字, 以便与影片类型标签区分")
         return tags
 
     @field_validator("mpaa")

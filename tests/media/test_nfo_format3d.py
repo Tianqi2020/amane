@@ -71,14 +71,17 @@ PATCH_CASES: list[tuple[str, str, str | None, str, list[str], list[str]]] = [
     ("已是该值: 不变", _movie(EMBY_VIDEO_WITH_3D), "FSBS", _movie(EMBY_VIDEO_WITH_3D), [], []),
     ("格式为 NONE 且没有该行: 不变", _movie(EMBY_VIDEO), "NONE", _movie(EMBY_VIDEO), [], []),
     ("格式为 None 且没有该行: 不变", _movie(""), None, _movie(""), [], []),
-    ("删除: 段里还有别的行只删一行", _movie(EMBY_VIDEO_WITH_3D), None, _movie(EMBY_VIDEO), [], ["format3d:FSBS"]),
+    ("格式未知 (None): 不碰已有的值", _movie(EMBY_VIDEO_WITH_3D), None, _movie(EMBY_VIDEO_WITH_3D), [], []),
+    ("格式未知 (None): 不删只含 format3d 的整段", _movie(AMANE_BLOCK), None, _movie(AMANE_BLOCK), [], []),
+    ("格式未知 (None): 没有 fileinfo 也不插入", _movie(EMBY_VIDEO), None, _movie(EMBY_VIDEO), [], []),
+    ("删除: 段里还有别的行只删一行", _movie(EMBY_VIDEO_WITH_3D), "NONE", _movie(EMBY_VIDEO), [], ["format3d:FSBS"]),
     ("删除: 段变空整段删去 (NONE)", _movie(AMANE_BLOCK), "NONE", _movie(""), [], ["format3d:HSBS"]),
     (
         "删除: 只有 video 变空时保留不空的外层",
         _movie(
             AMANE_BLOCK.replace("    </streamdetails>", "      <audio><codec>aac</codec></audio>\n    </streamdetails>")
         ),
-        None,
+        "NONE",
         _movie(
             "  <fileinfo>\n    <streamdetails>\n      <audio><codec>aac</codec></audio>\n    </streamdetails>\n  </fileinfo>\n"
         ),
@@ -88,7 +91,7 @@ PATCH_CASES: list[tuple[str, str, str | None, str, list[str], list[str]]] = [
     (
         "删除: 本来就空的其它段不动",
         _movie("  <fileinfo>\n  </fileinfo>\n"),
-        None,
+        "NONE",
         _movie("  <fileinfo>\n  </fileinfo>\n"),
         [],
         [],
