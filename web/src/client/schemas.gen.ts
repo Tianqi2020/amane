@@ -3357,6 +3357,11 @@ export const FileMarksNfoCountsSchema = {
             title: 'Ambiguous',
             default: 0
         },
+        skipped_link: {
+            type: 'integer',
+            title: 'Skipped Link',
+            default: 0
+        },
         failed: {
             type: 'integer',
             title: 'Failed',
@@ -3375,6 +3380,7 @@ export const FileMarksNfoOutcomeSchema = {
         'unchanged',
         'no_nfo',
         'ambiguous',
+        'skipped_link',
         'failed'
     ],
     title: 'FileMarksNfoOutcome'

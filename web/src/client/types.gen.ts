@@ -1995,6 +1995,10 @@ export type FileMarksNfoCounts = {
      */
     ambiguous?: number;
     /**
+     * Skipped Link
+     */
+    skipped_link?: number;
+    /**
      * Failed
      */
     failed?: number;
@@ -2003,7 +2007,7 @@ export type FileMarksNfoCounts = {
 /**
  * FileMarksNfoOutcome
  */
-export type FileMarksNfoOutcome = 'changed' | 'unchanged' | 'no_nfo' | 'ambiguous' | 'failed';
+export type FileMarksNfoOutcome = 'changed' | 'unchanged' | 'no_nfo' | 'ambiguous' | 'skipped_link' | 'failed';
 
 /**
  * FilePhaseSummary

@@ -317,6 +317,7 @@
       "unchanged": "未变 {{num}}",
       "no_nfo": "没有 NFO {{num}}",
       "ambiguous": "NFO 不唯一 {{num}}",
+      "skipped_link": "链接库跳过 {{num}}",
       "failed": "失败 {{num}}"
     },
     "image": {

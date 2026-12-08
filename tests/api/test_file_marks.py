@@ -13,6 +13,7 @@ from PIL import Image
 
 from amane.api.models import FileMarksImageCounts, FileMarksNfoCounts
 from amane.config import HotSettings, WatermarkConfig
+from amane.handlers import file_marks
 from amane.handlers.file_marks import FileMarksImageOutcome, _ImageOutcome, _ImageReport, summarize_images
 from amane.library import TRASH_DIRNAME
 from amane.media import apply_cover_watermarks
@@ -111,7 +112,7 @@ class Case:
 
     @property
     def nfo(self) -> Path:
-        return self.folder / "ABC-123.nfo"
+        return self.video.with_suffix(".nfo")
 
 
 @pytest_asyncio.fixture
@@ -143,7 +144,7 @@ async def make_case(
         if video:
             video_path.write_bytes(b"video")
         if nfo:
-            (folder / "ABC-123.nfo").write_text(NFO, encoding="utf-8")
+            video_path.with_suffix(".nfo").write_text(NFO, encoding="utf-8")
         for name in ("thumb.jpg", "poster.jpg", "fanart.jpg", "trailer.mp4"):
             (folder / name).write_bytes(OLD)
         (folder / "extrafanart").mkdir()
@@ -404,8 +405,8 @@ async def test_watermark_switch_off_skips_images(
     assert item["images"] == "skipped_watermark_off"
     assert item["nfo"] == "changed"  # NFO 照常更新
     after = _snapshot(case.folder)
-    assert {k: v for k, v in after.items() if k != "ABC-123.nfo"} == {
-        k: v for k, v in before.items() if k != "ABC-123.nfo"
+    assert {k: v for k, v in after.items() if k != case.nfo.name} == {
+        k: v for k, v in before.items() if k != case.nfo.name
     }
     assert not (case.library_root / TRASH_DIRNAME).exists()
 
@@ -422,8 +423,8 @@ async def test_no_source_leaves_images_alone(client: AsyncClient, make_case: Cal
     assert len(item["notes"]) == 2
     assert case.thumb.read_bytes() == OLD
     assert case.poster.read_bytes() == OLD
-    assert {k: v for k, v in _snapshot(case.folder).items() if k != "ABC-123.nfo"} == {
-        k: v for k, v in before.items() if k != "ABC-123.nfo"
+    assert {k: v for k, v in _snapshot(case.folder).items() if k != case.nfo.name} == {
+        k: v for k, v in before.items() if k != case.nfo.name
     }
 
 
@@ -473,8 +474,8 @@ async def test_missing_targets_are_not_created(
     assert item["images"] == "skipped_no_target"
     assert len(item["notes"]) == 2
     assert "库里没有缩略图 (thumb.jpg)" in item["notes"][0]
-    assert {k: v for k, v in _snapshot(case.folder).items() if k != "ABC-123.nfo"} == {
-        k: v for k, v in before.items() if k != "ABC-123.nfo"
+    assert {k: v for k, v in _snapshot(case.folder).items() if k != case.nfo.name} == {
+        k: v for k, v in before.items() if k != case.nfo.name
     }
     assert fake_client.downloads == []
 
@@ -500,7 +501,8 @@ async def test_unbound_media_only_patches_nfo(client: AsyncClient, make_case: Ca
 async def test_link_template_skips_images(client: AsyncClient, make_case: Callable[..., Any], tmp_path: Path) -> None:
     case = await make_case("ABC-123-C.mp4", link_template=str(tmp_path / "links" / "{number}.strm"))
     (item,) = (await _run(client, case.media_id))["results"]
-    assert (item["nfo"], item["images"]) == ("changed", "skipped_link")
+    assert (item["nfo"], item["images"]) == ("skipped_link", "skipped_link")
+    assert case.nfo.read_text(encoding="utf-8") == NFO
     assert case.thumb.read_bytes() == OLD
 
 
@@ -634,6 +636,7 @@ async def test_batch_counts_missing_and_order(client: AsyncClient, make_case: Ca
         "unchanged": 1,  # plain: 无字幕无标记, NFO 不需要改
         "no_nfo": 0,
         "ambiguous": 0,
+        "skipped_link": 0,
         "failed": 1,
     }
     assert FileMarksImageCounts.model_validate(body["image_counts"]).model_dump() == {
@@ -646,3 +649,99 @@ async def test_batch_counts_missing_and_order(client: AsyncClient, make_case: Ca
         "skipped_unbound": 1,
         "failed": 1,
     }
+
+
+# ---------------------------------------------------------------- NFO 定位 / 整批容错 / 现算分辨率
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bound_nfo_follows_template_not_neighbours(client: AsyncClient, make_case: Callable[..., Any]) -> None:
+    """已绑定: NFO 取整理模板算出的路径. 平铺目录里别的视频的 NFO 不会被改, 自己的 NFO 不存在就是 no_nfo."""
+    case = await make_case("ABC-123-C.mp4")
+    other_video = case.folder / "OTHER-1.mp4"
+    other_video.write_bytes(b"v")
+    other_nfo = case.folder / "OTHER-1.nfo"
+    other_nfo.write_text(NFO, encoding="utf-8")
+
+    (item,) = (await _run(client, case.media_id))["results"]
+    assert item["nfo"] == "changed"
+    assert "<tag>中文字幕</tag>" in case.nfo.read_text(encoding="utf-8")
+    assert other_nfo.read_text(encoding="utf-8") == NFO
+
+    case.nfo.unlink()
+    (item,) = (await _run(client, case.media_id))["results"]
+    assert item["nfo"] == "no_nfo"
+    assert other_nfo.read_text(encoding="utf-8") == NFO
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unbound_with_several_videos_is_ambiguous(client: AsyncClient, make_case: Callable[..., Any]) -> None:
+    """未绑定: 目录里还有别的视频时, 不把唯一的非同名 NFO 当成自己的."""
+    case = await make_case("ABC-123-C.mp4", bound=False, nfo=False)
+    (case.folder / "movie.nfo").write_text(NFO, encoding="utf-8")
+    (case.folder / "OTHER-1.mp4").write_bytes(b"v")
+
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["nfo"] == "ambiguous"
+    assert (case.folder / "movie.nfo").read_text(encoding="utf-8") == NFO
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_failing_video_does_not_stop_the_batch(
+    client: AsyncClient, make_case: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """第二个视频处理时抛出 PermissionError: 只有它记 failed 并带原因, 第一个的结果与已写的 NFO 保留, 第三个照常."""
+    first = await make_case("ABC-123-C.mp4")
+    second = await make_case("ABC-123-C.mp4")
+    third = await make_case("ABC-123-C.mp4")
+    real = file_marks.patch_nfo_file_marks
+
+    async def flaky(video: Path, **kwargs: Any) -> Any:
+        if video == second.video:
+            raise PermissionError("denied")
+        return await real(video, **kwargs)
+
+    monkeypatch.setattr(file_marks, "patch_nfo_file_marks", flaky)
+
+    body = await _run(client, first.media_id, second.media_id, third.media_id)
+
+    one, two, three = body["results"]
+    assert (one["nfo"], three["nfo"]) == ("changed", "changed")
+    assert (two["nfo"], two["images"]) == ("failed", "failed")
+    assert "denied" in two["notes"][0]
+    assert "<tag>中文字幕</tag>" in first.nfo.read_text(encoding="utf-8")
+    assert "<tag>中文字幕</tag>" in third.nfo.read_text(encoding="utf-8")
+    assert second.nfo.read_text(encoding="utf-8") == NFO
+    assert body["nfo_counts"]["failed"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_definition_is_recomputed_when_vr_status_changed(
+    client: AsyncClient,
+    make_case: Callable[..., Any],
+    probe: dict[str, VideoSize],
+    seed_library: Repository,
+) -> None:
+    """VR 标签改过但存的分辨率列还是旧的 (标签编辑不重算): 更新文件标记按当前状态现算并写回列."""
+    case = await make_case("ABC-123-C.mp4", tags=["VR"])
+    probe["ABC-123-C.mp4"] = VideoSize(width=7680, height=3840)
+    (item,) = (await _run(client, case.media_id))["results"]
+    assert item["definition"] == "8K"
+    media = await seed_library.get_media_file(case.media_id)
+    assert media is not None
+    assert media.metadata_id is not None
+
+    await seed_library.update_metadata(media.metadata_id, tags=[])
+    probe.clear()  # 读不出实测值: 列不会被实测写入重算
+    stale = await seed_library.get_media_file(case.media_id)
+    assert stale is not None
+    assert stale.definition == "8K"
+
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["definition"] == "4K"
+    assert "<tag>分辨率:2160P</tag>" in case.nfo.read_text(encoding="utf-8")
+    fresh = await seed_library.get_media_file(case.media_id)
+    assert fresh is not None
+    assert fresh.definition == "4K"

@@ -31,8 +31,14 @@ from ..parsing import (
     parse_file_info,
 )
 from ..utils.threads import existing_disk_path, in_thread, path_exists
-from ._common import effective_format3d, effective_stereo, refresh_external_subtitle, refresh_video_info
-from .file import LibraryImagePlacer, PlaceResult, _acquire_first_local
+from ._common import (
+    effective_format3d,
+    effective_stereo,
+    refresh_external_subtitle,
+    refresh_video_info,
+    sync_effective_definition,
+)
+from .file import LibraryImagePlacer, PlaceResult, acquire_first_local
 
 logger = structlog.get_logger()
 
@@ -157,35 +163,19 @@ def _place_marked_covers(
 
 
 async def _update_images(
-    repo: Repository,
-    media: MediaFile,
     metadata: Metadata,
     library: Library,
-    video: Path,
+    paths: ResolvedPaths,
+    file_info: FileInfo,
     *,
     config: HotSettings,
     resource_store: ResourceStore,
     web_client: WebClient,
-    safe_dirs: Sequence[Path] | None,
     watermark_dir: Path | None,
     trash_batch: TrashBatch,
 ) -> tuple[FileMarksImageOutcome, list[str]]:
-    if normalize_link_template(library.link_template) is not None:
-        return FileMarksImageOutcome.SKIPPED_LINK, ["库设置了链接模板, 图片位置不确定, 已跳过图片"]
     if not config.watermark.enabled:
         return FileMarksImageOutcome.SKIPPED_WATERMARK_OFF, ["水印总开关已关闭, 已跳过图片"]
-
-    # 水印相位与整理同源: 文件名标记 + 外挂字幕, 分辨率换成有效值 (实测优先).
-    file_info = replace(
-        parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle), definition=media.definition
-    )
-    actor_genders = {a.name: a.gender for a in await repo.get_actors_by_names(metadata.actors)}
-    try:
-        paths = resolve_companion_paths(
-            library, metadata, video, file_info=file_info, safe_dirs=safe_dirs, actor_genders=actor_genders
-        )
-    except ValueError as exc:
-        return FileMarksImageOutcome.FAILED, [f"图片路径渲染失败: {exc}"]
 
     # 源图只取 Resource 里的无水印原图 (本地有就不联网), 与整理的取法一致.
     # 先看目标在不在: 都不在时不取源图, 免得无谓联网; 海报在而封面不在时, 封面仍要取来裁海报.
@@ -193,10 +183,10 @@ async def _update_images(
     thumb_urls, poster_urls = metadata.thumb_urls, metadata.poster_urls
     poster_local = None
     if paths.poster in existing and poster_urls:
-        poster_local = await _acquire_first_local(poster_urls, resource_store, web_client)
+        poster_local = await acquire_first_local(poster_urls, resource_store, web_client)
     needs_thumb = paths.thumb in existing or (paths.poster in existing and poster_local is None)
     thumb_local = (
-        await _acquire_first_local(thumb_urls, resource_store, web_client) if needs_thumb and thumb_urls else None
+        await acquire_first_local(thumb_urls, resource_store, web_client) if needs_thumb and thumb_urls else None
     )
 
     reports = await _place_marked_covers(
@@ -212,6 +202,21 @@ async def _update_images(
         trash_batch=trash_batch,
     )
     return summarize_images(reports), [report.note for report in reports if report.note is not None]
+
+
+async def _resolve_paths(
+    repo: Repository,
+    metadata: Metadata,
+    library: Library,
+    video: Path,
+    file_info: FileInfo,
+    safe_dirs: Sequence[Path] | None,
+) -> ResolvedPaths:
+    """按整理模板渲染视频旁附属文件的位置 (图片与 NFO 共用); 模板渲染失败抛 ``ValueError``."""
+    actor_genders = {a.name: a.gender for a in await repo.get_actors_by_names(metadata.actors)}
+    return resolve_companion_paths(
+        library, metadata, video, file_info=file_info, safe_dirs=safe_dirs, actor_genders=actor_genders
+    )
 
 
 async def _update_one(
@@ -236,38 +241,94 @@ async def _update_one(
 
     metadata = await repo.get_metadata(media.metadata_id) if media.metadata_id is not None else None
     is_vr = metadata.vr if metadata is not None else False
-
-    nfo = await patch_nfo_file_marks(
-        video,
-        has_subtitle=media.has_subtitle,
-        definition_label=nfo_definition_label(media.definition, is_vr=is_vr),
-        frame_rate_label=frame_rate_label(media.video_frame_rate),
-        format3d=effective_format3d(media, is_vr=is_vr),
-        options=config.nfo,
+    # 分辨率按当前 VR 状态现算: 标签手动编辑等路径不会重算存的列.
+    definition = await sync_effective_definition(repo, media, is_vr=is_vr)
+    # 水印相位与整理同源: 文件名标记 + 外挂字幕, 分辨率换成有效值 (实测优先).
+    file_info = replace(
+        parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle), definition=definition
     )
-    notes = [nfo.reason] if nfo.reason else []
+
+    linked = normalize_link_template(library.link_template) is not None
+    paths: ResolvedPaths | None = None
+    path_error: str | None = None
+    if metadata is not None and not linked:
+        try:
+            paths = await _resolve_paths(repo, metadata, library, video, file_info, safe_dirs)
+        except ValueError as exc:
+            path_error = f"附属文件路径渲染失败: {exc}"
+
+    if linked:
+        nfo_outcome, nfo_added, nfo_removed = FileMarksNfoOutcome.SKIPPED_LINK, [], []
+        notes = ["库设置了链接模板, NFO 位置不确定, 已跳过 NFO"]
+    elif path_error is not None:
+        nfo_outcome, nfo_added, nfo_removed = FileMarksNfoOutcome.FAILED, [], []
+        notes = [path_error]
+    else:
+        nfo = await patch_nfo_file_marks(
+            video,
+            has_subtitle=media.has_subtitle,
+            definition_label=nfo_definition_label(definition, is_vr=is_vr),
+            frame_rate_label=frame_rate_label(media.video_frame_rate),
+            format3d=effective_format3d(media, is_vr=is_vr),
+            options=config.nfo,
+            nfo_path=paths.nfo if paths is not None else None,
+        )
+        nfo_outcome, nfo_added, nfo_removed = nfo.outcome, nfo.added, nfo.removed
+        notes = [nfo.reason] if nfo.reason else []
 
     if metadata is None:
         images, image_notes = FileMarksImageOutcome.SKIPPED_UNBOUND, ["视频未绑定影片条目, 只更新 NFO"]
+    elif linked:
+        images, image_notes = FileMarksImageOutcome.SKIPPED_LINK, ["库设置了链接模板, 图片位置不确定, 已跳过图片"]
+    elif paths is None:
+        images, image_notes = FileMarksImageOutcome.FAILED, [path_error or "附属文件路径渲染失败"]
     else:
         try:
             images, image_notes = await _update_images(
-                repo,
-                media,
                 metadata,
                 library,
-                video,
+                paths,
+                file_info,
                 config=config,
                 resource_store=resource_store,
                 web_client=web_client,
-                safe_dirs=safe_dirs,
                 watermark_dir=watermark_dir,
                 trash_batch=trash_batch,
             )
         except Exception as exc:  # 单个视频的图片失败不能中断整批, 其余视频照常处理
             logger.exception("file marks images failed", media_id=media.id, path=media.path)
             images, image_notes = FileMarksImageOutcome.FAILED, [f"图片更新出错: {exc}"]
-    return _item(media, is_vr, nfo.outcome, nfo.added, nfo.removed, images, [*notes, *image_notes])
+    return _item(media, is_vr, nfo_outcome, nfo_added, nfo_removed, images, [*notes, *image_notes])
+
+
+async def _update_guarded(
+    repo: Repository,
+    media: MediaFile,
+    *,
+    config: HotSettings,
+    resource_store: ResourceStore,
+    web_client: WebClient,
+    safe_dirs: Sequence[Path] | None,
+    watermark_dir: Path | None,
+    trash_batch: TrashBatch,
+) -> FileMarksItem:
+    """一个视频整体出错只记在它自己的结果里, 不中断整批; 已回收的旧图仍在共用批次里, 照常返回."""
+    try:
+        return await _update_one(
+            repo,
+            media,
+            config=config,
+            resource_store=resource_store,
+            web_client=web_client,
+            safe_dirs=safe_dirs,
+            watermark_dir=watermark_dir,
+            trash_batch=trash_batch,
+        )
+    except Exception as exc:
+        logger.exception("file marks failed", media_id=media.id, path=media.path)
+        return _item(
+            media, False, FileMarksNfoOutcome.FAILED, [], [], FileMarksImageOutcome.FAILED, [f"更新文件标记出错: {exc}"]
+        )
 
 
 def _item(
@@ -310,7 +371,7 @@ async def update_file_marks(
     """
     trash_batch = TrashBatch.start(TrashBatchKind.FILE_MARKS)
     return [
-        await _update_one(
+        await _update_guarded(
             repo,
             media,
             config=config,
