@@ -25,7 +25,7 @@ from ..library import (
 )
 from ..organize.path_templates import VIDEO_TEMPLATE_DEFAULT, ExtrafanartNameTemplate, PathTemplate
 from ..organize.strm_content import StrmContentTemplate
-from ..parsing import VR_TAGS, ContentType, Mosaic, StereoFormat, is_vr
+from ..parsing import VR_TAGS, ContentType, Mosaic, MosaicNature, StereoFormat, is_vr
 
 
 def _utcnow() -> datetime:
@@ -450,6 +450,11 @@ class Library(SQLModel, table=True):
 
     只对扫描视频扩展名生效 (与 watcher.media_extensions / MEDIA_EXTENSIONS 同一套);
     图片、NFO、字幕、`.strm` 指针都不参与.
+    """
+    default_mosaic: MosaicNature | None = None
+    """本库版本: 文件名没有马赛克标记时, 重复影片检查按它判断版本. 空为自动识别 (按条目类型).
+
+    只用于重复影片检查, 不影响角标、筛选、NFO、水印与模板.
     """
 
 

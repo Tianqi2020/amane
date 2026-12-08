@@ -13,6 +13,7 @@ from ...db.models import (
     DuplicateResolution,
     DuplicateReview,
     DuplicateReviewStatus,
+    Library,
     MediaFile,
     TaskType,
 )
@@ -20,7 +21,8 @@ from ...db.repos import DuplicateReviewRow
 from ...handlers.duplicates import find_duplicates, trash_media_file
 from ...handlers.models import OrganizePayload
 from ...library import TrashBatch, TrashBatchKind
-from ...parsing import ContentType, mosaic_nature, parse_file_info
+from ...organize.duplicates import file_version
+from ...parsing import ContentType, parse_file_info
 from ..deps import RepoDep, RuntimeDep
 from ..models.duplicate_reviews import (
     DuplicateAction,
@@ -41,22 +43,25 @@ router = APIRouter(prefix="/duplicate-reviews", tags=["duplicate-reviews"])
 
 
 def _file_info(
-    media: MediaFile | None, content_type: ContentType, libraries: dict[int, str]
+    media: MediaFile | None, content_type: ContentType, libraries: dict[int, Library]
 ) -> DuplicateFileInfo | None:
     if media is None or media.id is None:
         return None
+    library = libraries.get(media.library_id)
     return DuplicateFileInfo(
         media_file_id=media.id,
         path=media.path,
         library_id=media.library_id,
-        library_name=libraries.get(media.library_id),
+        library_name=library.name if library else None,
         size=media.size,
         definition=media.definition,
         video_width=media.video_width,
         video_height=media.video_height,
         duration=media.duration,
         has_subtitle=media.has_subtitle,
-        mosaic_nature=mosaic_nature(media.mosaic, content_type),
+        mosaic_nature=file_version(
+            media, content_type, {media.library_id: library.default_mosaic} if library else None
+        ),
         cd=parse_file_info(path=Path(media.path)).cd,
         created_at=media.created_at,
     )
@@ -70,7 +75,7 @@ def _item(
     content_type: ContentType,
     media: MediaFile | None,
     other: MediaFile | None,
-    libraries: dict[int, str],
+    libraries: dict[int, Library],
 ) -> DuplicateReviewItem:
     assert review.id is not None
     return DuplicateReviewItem(
@@ -89,11 +94,11 @@ def _item(
     )
 
 
-async def _library_names(repo: RepoDep) -> dict[int, str]:
-    return {lib.id: lib.name for lib in await repo.list_libraries() if lib.id is not None}
+async def _libraries(repo: RepoDep) -> dict[int, str]:
+    return {lib.id: lib for lib in await repo.list_libraries() if lib.id is not None}
 
 
-def _row_item(row: DuplicateReviewRow, libraries: dict[int, str]) -> DuplicateReviewItem:
+def _row_item(row: DuplicateReviewRow, libraries: dict[int, Library]) -> DuplicateReviewItem:
     return _item(
         row.review,
         number=row.number,
@@ -113,7 +118,7 @@ async def list_duplicate_reviews(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> DuplicateReviewListResponse:
     rows, total = await repo.list_duplicate_reviews(status=status, offset=offset, limit=limit)
-    libraries = await _library_names(repo)
+    libraries = await _libraries(repo)
     return DuplicateReviewListResponse(items=[_row_item(row, libraries) for row in rows], total=total)
 
 
@@ -129,7 +134,7 @@ async def _conflict(
         content_type=metadata.content_type if metadata else ContentType.WESTERN,
         media=media,
         other=other,
-        libraries=await _library_names(repo),
+        libraries=await _libraries(repo),
     )
     body = DuplicateMismatchResponse(detail=detail, review=item)
     return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
@@ -219,7 +224,7 @@ async def _resolve_locked(
         content_type=metadata.content_type,
         media=media,
         other=other,
-        libraries=await _library_names(repo),
+        libraries=await _libraries(repo),
     )
     return DuplicateResolveResponse(review=item, organize_task_ids=task_ids)
 

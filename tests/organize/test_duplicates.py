@@ -7,7 +7,7 @@ import pytest
 
 from amane.db.models import MediaFile
 from amane.organize.duplicates import are_duplicates
-from amane.parsing import ContentType, Mosaic
+from amane.parsing import ContentType, Mosaic, MosaicNature
 
 
 def _mf(
@@ -18,11 +18,12 @@ def _mf(
     mosaic: Mosaic | None = None,
     has_external_subtitle: bool = False,
     definition: str | None = None,
+    library_id: int = 1,
 ) -> MediaFile:
     return MediaFile(
         id=ident,
         path=f"/lib/{name}",
-        library_id=1,
+        library_id=library_id,
         metadata_id=metadata_id,
         mosaic=mosaic,
         has_external_subtitle=has_external_subtitle,
@@ -87,3 +88,55 @@ def test_same_physical_file_is_not_duplicate(tmp_path: Path) -> None:
     mf = lambda ident, path: MediaFile(id=ident, path=str(path), library_id=1, metadata_id=1)  # noqa: E731
     assert not are_duplicates(mf(1, original), mf(2, link), ContentType.CENSORED)
     assert are_duplicates(mf(1, original), mf(3, other), ContentType.CENSORED)
+
+
+_LEAKED_LIBRARY = {1: MosaicNature.LEAKED, 2: MosaicNature.LEAKED}
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "library_versions", "expected"),
+    [
+        # 库设置兜底: 两个文件都没有标记, 所在库同为流出版, 与自动识别的库里的有码文件不是同一版本.
+        (_mf(1, "ABC-123.mp4", library_id=1), _mf(2, "ABC-123.mp4", library_id=2), _LEAKED_LIBRARY, True),
+        (
+            _mf(1, "ABC-123.mp4", library_id=1),
+            _mf(2, "ABC-123.mp4", library_id=2),
+            {1: MosaicNature.LEAKED, 2: None},
+            False,
+        ),
+        # 两库设置不同不算重复.
+        (
+            _mf(1, "ABC-123.mp4", library_id=1),
+            _mf(2, "ABC-123.mp4", library_id=2),
+            {1: MosaicNature.LEAKED, 2: MosaicNature.UNCENSORED},
+            False,
+        ),
+        # 文件自己的标记优先于库设置.
+        (
+            _mf(1, "ABC-123-U.mp4", mosaic=Mosaic.CRACKED, library_id=1),
+            _mf(2, "ABC-123.mp4", library_id=2),
+            _LEAKED_LIBRARY,
+            False,
+        ),
+        (
+            _mf(1, "ABC-123-U.mp4", mosaic=Mosaic.CRACKED, library_id=1),
+            _mf(2, "ABC-123-U.mp4", mosaic=Mosaic.CRACKED, library_id=2),
+            _LEAKED_LIBRARY,
+            True,
+        ),
+        # 库设置也盖过条目类型: 无码条目里设成有码的库, 与无标记的无码库文件不同版本.
+        (
+            _mf(1, "ABC-123.mp4", library_id=1),
+            _mf(2, "ABC-123.mp4", library_id=2),
+            {1: MosaicNature.CENSORED, 2: None},
+            False,
+        ),
+        # 不在表里的库按自动识别.
+        (_mf(1, "ABC-123.mp4", library_id=1), _mf(2, "ABC-123.mp4", library_id=9), {1: None}, True),
+    ],
+)
+def test_library_version_rules(
+    left: MediaFile, right: MediaFile, library_versions: dict[int, MosaicNature | None], expected: bool
+) -> None:
+    assert are_duplicates(left, right, ContentType.UNCENSORED, library_versions) is expected
+    assert are_duplicates(right, left, ContentType.UNCENSORED, library_versions) is expected

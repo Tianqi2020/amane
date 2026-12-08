@@ -5378,6 +5378,16 @@ export const LibraryCreateRequestSchema = {
             title: 'Min File Size',
             default: 0
         },
+        default_mosaic: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/MosaicNature'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         scan: {
             type: 'boolean',
             title: 'Scan',
@@ -5733,6 +5743,16 @@ export const LibraryResponseSchema = {
         min_file_size: {
             type: 'integer',
             title: 'Min File Size'
+        },
+        default_mosaic: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/MosaicNature'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -6063,6 +6083,16 @@ export const LibraryUpdateRequestSchema = {
                 }
             ],
             title: 'Min File Size'
+        },
+        default_mosaic: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/MosaicNature'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',

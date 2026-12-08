@@ -123,7 +123,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 系列文件夹校验 (规则与处理见 `handlers/series_folder.py`): 拦截点在 `handlers/file.py` 的 `apply_file_operations` 之前, 被拦下的文件不落盘不改库, 并写入 `series_folder_reviews` 表. 人工放行后入队 ORGANIZE, 不看库的 `auto_organize`. `accept_new` 只对批准时 `folder_name_for` 的值有效, 它再变就重新拦下.
 
-重复影片检查 (版本规则只在 `organize/duplicates.py::are_duplicates`, 拦截与候选见 `handlers/duplicates.py`): 同条目、同马赛克性质、分段相容的文件互为重复, 候选范围是所有媒体库, 中字与分辨率不区分版本. 拦截点在系列文件夹校验之前, 受 `nfo.duplicate_check` 控制, 被拦下的文件不落盘不改库, 写入 `duplicate_reviews` 表; 候选自己处于待确认时不算, 因此同一批的两个新文件只拦一个. 人工的三种决定: `replace` / `keep_old` 把落选一份的视频及外挂字幕移入其库根的 `.amane_trash` (批次类型 `duplicate`, 无界面还原) 并删除文件行, `keep_both` 记下批准时的候选集合, 此后只要候选仍在其内即放行, 出现新的重复就重新拦下. 两个文件外键均为 `SET NULL`, 路径快照列保证记录在文件行删除后仍可显示.
+重复影片检查 (版本规则只在 `organize/duplicates.py::are_duplicates`, 拦截与候选见 `handlers/duplicates.py`): 同条目、同版本、分段相容的文件互为重复, 候选范围是所有媒体库, 中字与分辨率不区分版本. 版本是文件自己的马赛克标记, 没有标记时取所在库的 `default_mosaic` (空为自动识别, 按条目类型); 该字段只用于查重, 不影响角标、筛选、NFO、水印与模板. 拦截点在系列文件夹校验之前, 受 `nfo.duplicate_check` 控制, 被拦下的文件不落盘不改库, 写入 `duplicate_reviews` 表; 候选自己处于待确认时不算, 因此同一批的两个新文件只拦一个. 人工的三种决定: `replace` / `keep_old` 把落选一份的视频及外挂字幕移入其库根的 `.amane_trash` (批次类型 `duplicate`, 无界面还原) 并删除文件行, `keep_both` 记下批准时的候选集合, 此后只要候选仍在其内即放行, 出现新的重复就重新拦下. 两个文件外键均为 `SET NULL`, 路径快照列保证记录在文件行删除后仍可显示.
 
 `link_template` 为空则不创建链接, 非空时 ORGANIZE 在视频就位后按该模板写一条指向真实视频的链接 (`link_mode=strm` 写 `.strm`, `symlink` 做符号链接). 链接必须在库外, 否则 REFRESH 会把链接再扫描为媒体. `.strm` 正文由库级 `strm_content_template` 决定 (空则写一行视频绝对路径); 模板引用 `{video_relpath}` 且整理后路径不在本库内时失败, 不写出错误正文. 默认附属模板用 `{link_dir}`, 因此填链接模板后 NFO / 海报自动跟随链接.
 

@@ -354,3 +354,33 @@ class TestAutoOrganize:
         stored = await repo.get_library(created.json()["id"])
         assert stored is not None
         assert stored.auto_organize is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_default_mosaic_round_trip(client: AsyncClient, repo: Repository, safe_path: Path) -> None:
+    """本库版本: 默认空 (自动识别), 创建与 PATCH 都能写, 能清回空, 非法值 422."""
+    target = safe_path / "version"
+    target.mkdir()
+    created = await client.post("libraries", json={"path": str(target), "scan": False})
+    assert created.status_code == 201
+    assert created.json()["default_mosaic"] is None
+    library_id = created.json()["id"]
+
+    patched = await client.patch(f"libraries/{library_id}", json={"default_mosaic": "leaked"})
+    assert patched.status_code == 200
+    assert patched.json()["default_mosaic"] == "leaked"
+    stored = await repo.get_library(library_id)
+    assert stored is not None and stored.default_mosaic == "leaked"
+    assert (await client.get(f"libraries/{library_id}")).json()["default_mosaic"] == "leaked"
+
+    cleared = await client.patch(f"libraries/{library_id}", json={"default_mosaic": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["default_mosaic"] is None
+
+    assert (await client.patch(f"libraries/{library_id}", json={"default_mosaic": "bogus"})).status_code == 422
+
+    other = safe_path / "version2"
+    other.mkdir()
+    with_version = await client.post("libraries", json={"path": str(other), "default_mosaic": "cracked", "scan": False})
+    assert with_version.status_code == 201
+    assert with_version.json()["default_mosaic"] == "cracked"

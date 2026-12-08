@@ -2691,6 +2691,7 @@ export type LibraryCreateRequest = {
      * Min File Size
      */
     min_file_size?: number;
+    default_mosaic?: MosaicNature | null;
     /**
      * Scan
      */
@@ -2880,6 +2881,7 @@ export type LibraryResponse = {
      * Min File Size
      */
     min_file_size: number;
+    default_mosaic?: MosaicNature | null;
 };
 
 /**
@@ -2982,6 +2984,7 @@ export type LibraryUpdateRequest = {
      * Min File Size
      */
     min_file_size?: number | null;
+    default_mosaic?: MosaicNature | null;
 };
 
 /**

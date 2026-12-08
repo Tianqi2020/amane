@@ -8,6 +8,7 @@ import pytest
 
 from amane.api.routes import duplicate_reviews as duplicate_reviews_route
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus, TaskType
+from amane.parsing import MosaicNature
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -94,6 +95,17 @@ async def test_list_has_both_files(client: AsyncClient, repo: Repository, tmp_pa
     assert (await client.get("duplicate-reviews", params={"status": "resolved"})).json()["total"] == 0
     assert (await client.get("duplicate-reviews", params={"status": "bogus"})).status_code == 422
     assert (await client.get("duplicate-reviews", params={"limit": 0})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_shows_library_version(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    """本库版本只改列表里显示的版本, 文件自己带标记时以标记为准."""
+    seed = await _seed(repo, tmp_path)
+    assert await repo.update_library(seed.lib_id, default_mosaic=MosaicNature.LEAKED) is not None
+    item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
+    assert (item["file"]["mosaic_nature"], item["other"]["mosaic_nature"]) == ("leaked", "leaked")
+    # 两份仍同版本, 处理时不报 409.
+    assert (await client.post(seed.url, json={"action": "keep_both"})).status_code == 200
 
 
 @pytest.mark.asyncio(loop_scope="function")
