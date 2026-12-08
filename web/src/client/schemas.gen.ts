@@ -7428,6 +7428,58 @@ export const MediaBatchUpdateFileMarksResponseSchema = {
     title: 'MediaBatchUpdateFileMarksResponse'
 } as const;
 
+export const MediaBatchUpdateNfoRatingRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            minItems: 1,
+            title: 'Ids',
+            description: 'MediaFile ID 列表; 上限防 SQLite 绑定变量超限'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids'
+    ],
+    title: 'MediaBatchUpdateNfoRatingRequest',
+    description: '把勾选视频 NFO 的 ``<rating>`` 就地校正为所属条目的生效分 (个人评分优先, 其次综合评分).'
+} as const;
+
+export const MediaBatchUpdateNfoRatingResponseSchema = {
+    properties: {
+        results: {
+            items: {
+                $ref: '#/components/schemas/NfoRatingItem'
+            },
+            type: 'array',
+            title: 'Results',
+            description: '每个存在的视频一项, 按请求顺序'
+        },
+        counts: {
+            $ref: '#/components/schemas/NfoRatingCounts'
+        },
+        missing: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Missing',
+            description: '不存在的 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'results',
+        'counts',
+        'missing'
+    ],
+    title: 'MediaBatchUpdateNfoRatingResponse'
+} as const;
+
 export const MediaFileResponseSchema = {
     properties: {
         id: {
@@ -8334,6 +8386,28 @@ export const MetadataListItemSchema = {
             ],
             title: 'Score'
         },
+        user_rating: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'User Rating'
+        },
+        rating: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Rating'
+        },
         vr: {
             type: 'boolean',
             title: 'Vr',
@@ -8750,6 +8824,17 @@ export const MetadataPartialSchema = {
             ],
             title: 'Scores'
         },
+        user_rating: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'User Rating'
+        },
         external_ids: {
             anyOf: [
                 {
@@ -8970,6 +9055,28 @@ export const MetadataResponseSchema = {
                 }
             ],
             title: 'Score'
+        },
+        user_rating: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'User Rating'
+        },
+        rating: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Rating'
         },
         vr: {
             type: 'boolean',
@@ -9432,6 +9539,133 @@ export const NfoImportConfigSchema = {
     type: 'object',
     title: 'NfoImportConfig',
     description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.'
+} as const;
+
+export const NfoRatingCountsSchema = {
+    properties: {
+        changed: {
+            type: 'integer',
+            title: 'Changed',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        no_nfo: {
+            type: 'integer',
+            title: 'No Nfo',
+            default: 0
+        },
+        ambiguous: {
+            type: 'integer',
+            title: 'Ambiguous',
+            default: 0
+        },
+        skipped_link: {
+            type: 'integer',
+            title: 'Skipped Link',
+            default: 0
+        },
+        skipped_unbound: {
+            type: 'integer',
+            title: 'Skipped Unbound',
+            default: 0
+        },
+        skipped_no_rating: {
+            type: 'integer',
+            title: 'Skipped No Rating',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'NfoRatingCounts',
+    description: '各结果的视频数.'
+} as const;
+
+export const NfoRatingItemSchema = {
+    properties: {
+        id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        nfo: {
+            $ref: '#/components/schemas/NfoRatingOutcome'
+        },
+        rating: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Rating',
+            description: '条目的生效分, 没有条目或没有评分时为空'
+        },
+        old: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Old',
+            description: '更新前 NFO 里 <rating> 的文本, 原先没有该元素时为空'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '失败或跳过的原因'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'path',
+        'nfo',
+        'rating'
+    ],
+    title: 'NfoRatingItem',
+    description: '一个视频的处理结果.'
+} as const;
+
+export const NfoRatingOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'changed',
+        'unchanged',
+        'no_nfo',
+        'ambiguous',
+        'skipped_link',
+        'skipped_unbound',
+        'skipped_no_rating',
+        'failed'
+    ],
+    title: 'NfoRatingOutcome'
 } as const;
 
 export const NfoReviewChoiceSchema = {
