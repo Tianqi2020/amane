@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -27,6 +28,10 @@ logger = structlog.get_logger()
 
 JOURNAL_FILENAME = "journal.jsonl"
 TEST_MODE_DIRNAME = "test_mode"
+HASH_LIMIT_BYTES = 64 * 1024 * 1024
+"""不超过此大小的文件指纹用内容哈希; 更大的只比大小与修改时间."""
+MTIME_TOLERANCE_NS = 5_000_000_000
+"""大文件修改时间的容差: SMB 服务器可能在文件关闭后再改写一次写入时间."""
 
 
 class JournalOp(StrEnum):
@@ -47,7 +52,10 @@ class Fingerprint(BaseModel):
 
     kind: Literal["file", "link", "dir"]
     size: int | None = None
+    sha256: str | None = None
+    """小文件的内容哈希; 双方都有时比对不看修改时间."""
     mtime_ns: int | None = None
+    """另一方没有哈希 (大文件或旧账本) 时按容差比对."""
     target: str | None = None
     """符号链接的目标文本."""
 
@@ -94,7 +102,29 @@ def fingerprint_of(path: Path) -> Fingerprint | None:
             return None
     if stat.S_ISDIR(st.st_mode):
         return Fingerprint(kind="dir")
-    return Fingerprint(kind="file", size=st.st_size, mtime_ns=st.st_mtime_ns)
+    if st.st_size > HASH_LIMIT_BYTES:
+        return Fingerprint(kind="file", size=st.st_size, mtime_ns=st.st_mtime_ns)
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            while chunk := f.read(1024 * 1024):
+                digest.update(chunk)
+    except OSError:
+        return Fingerprint(kind="file", size=st.st_size, mtime_ns=st.st_mtime_ns)
+    return Fingerprint(kind="file", size=st.st_size, sha256=digest.hexdigest(), mtime_ns=st.st_mtime_ns)
+
+
+def same_print(left: Fingerprint, right: Fingerprint) -> bool:
+    """两个指纹是否指同一份内容. 双方都有哈希时只看哈希; 否则看大小, 再按容差比修改时间."""
+    if left.kind != right.kind or left.size != right.size or left.target != right.target:
+        return False
+    if left.sha256 is not None and right.sha256 is not None:
+        return left.sha256 == right.sha256
+    if left.kind != "file":
+        return True
+    if left.mtime_ns is None or right.mtime_ns is None:
+        return False
+    return abs(left.mtime_ns - right.mtime_ns) <= MTIME_TOLERANCE_NS
 
 
 def _encode(payload: dict) -> bytes:
@@ -128,14 +158,53 @@ class ChangeJournal:
     def _append(self, payload: dict) -> None:
         assert self._path is not None
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._truncate_torn_tail()
         with self._path.open("ab") as f:
             f.write(_encode(payload))
             f.flush()
             os.fsync(f.fileno())
 
+    def _truncate_torn_tail(self) -> None:
+        """末行没有换行 (上次写到一半被中断) 时截到最后一个换行, 免得新行粘在半行后面."""
+        assert self._path is not None
+        try:
+            with self._path.open("r+b") as f:
+                size = f.seek(0, os.SEEK_END)
+                if size == 0:
+                    return
+                f.seek(size - 1)
+                if f.read(1) == b"\n":
+                    return
+                f.seek(0)
+                cut = f.read().rfind(b"\n") + 1
+                f.truncate(cut)
+                f.flush()
+                os.fsync(f.fileno())
+        except FileNotFoundError:
+            return
+        logger.warning("journal torn tail truncated", journal=str(self._path))
+
+    @property
+    def _seq_path(self) -> Path:
+        assert self._path is not None
+        return self._path.with_name(self._path.name + ".seq")
+
+    def _read_seq_mark(self) -> int:
+        try:
+            return int(self._seq_path.read_text(encoding="ascii").strip())
+        except OSError, ValueError:
+            return 0
+
+    def _write_seq_mark(self, mark: int) -> None:
+        tmp = self._seq_path.with_name(self._seq_path.name + ".tmp")
+        tmp.write_text(str(mark), encoding="ascii")
+        tmp.replace(self._seq_path)
+
     def _alloc_seq(self) -> int:
+        """单调且跨重启、清空都不复用的序号: 取现存记录里的最大值与计数器文件 (``retain`` 丢弃条目前写入) 的较大者."""
         if self._next_seq is None:
-            self._next_seq = max((e.seq for e in self._read_unlocked()), default=0) + 1
+            top = max((e.seq for e in self._read_unlocked()), default=0)
+            self._next_seq = max(top, self._read_seq_mark()) + 1
         seq = self._next_seq
         self._next_seq += 1
         return seq
@@ -243,7 +312,13 @@ class ChangeJournal:
         with self._lock:
             if self._path is None:
                 return
-            keep = select(self._read_unlocked())
+            current = self._read_unlocked()
+            if current:
+                # 条目要消失了: 先把已用过的最大序号记下来, 之后的序号不会与消失的条目重复.
+                top = max(e.seq for e in current)
+                if top > self._read_seq_mark():
+                    self._write_seq_mark(top)
+            keep = select(current)
             if not keep:
                 self._path.unlink(missing_ok=True)
                 return
