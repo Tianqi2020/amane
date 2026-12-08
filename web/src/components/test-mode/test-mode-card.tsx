@@ -2,8 +2,10 @@ import { Alert, Badge, Button, Group, List, Loader, Paper, Stack, Text } from "@
 import { IconAlertCircle, IconArrowBackUp, IconTrash } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  clearTestModeResiduesMutation,
   commitTestModeMutation,
   getTestModeQueryKey,
   undoTestModeMutation,
@@ -21,6 +23,7 @@ export function TestModeCard() {
   const queryClient = useQueryClient();
   const { data, isLoading, error } = useTestModeStatus();
   const statusKey = getTestModeQueryKey();
+  const [orphans, setOrphans] = useState<string[]>([]);
 
   const undoMutation = useAppMutation({
     mutationOptions: undoTestModeMutation(),
@@ -33,6 +36,11 @@ export function TestModeCard() {
     invalidates: [statusKey],
     successToast: t("testMode.commitDone"),
   });
+  const clearResiduesMutation = useAppMutation({
+    mutationOptions: clearTestModeResiduesMutation(),
+    invalidates: [statusKey],
+    successToast: t("testMode.residuesCleared"),
+  });
 
   if (isLoading) return <Loader size="sm" />;
   if (error || !data) {
@@ -44,7 +52,13 @@ export function TestModeCard() {
   }
 
   const empty = data.entries === 0;
-  const busy = data.undo_running || undoMutation.isPending || commitMutation.isPending;
+  const busy =
+    data.undo_running ||
+    undoMutation.isPending ||
+    commitMutation.isPending ||
+    clearResiduesMutation.isPending;
+  const residues = data.residues ?? [];
+  const residueBytes = residues.reduce((sum, r) => sum + r.bytes, 0);
 
   async function handleUndo() {
     const ok = await confirm({
@@ -74,10 +88,24 @@ export function TestModeCard() {
       commitMutation.mutate(
         {},
         {
+          onSuccess: (result) => setOrphans(result.orphans ?? []),
           onError: () => void queryClient.invalidateQueries({ queryKey: statusKey }),
         },
       );
     }
+  }
+
+  async function handleClearResidues() {
+    const ok = await confirm({
+      title: t("testMode.residuesConfirmTitle"),
+      message: t("testMode.residuesConfirmBody", {
+        value: residues.length,
+        size: formatFileSize(residueBytes),
+      }),
+      confirmLabel: t("testMode.clearResidues"),
+      danger: true,
+    });
+    if (ok) clearResiduesMutation.mutate({});
   }
 
   return (
@@ -113,6 +141,62 @@ export function TestModeCard() {
               </List.Item>
             ))}
           </List>
+        ) : null}
+        {orphans.length > 0 ? (
+          <Alert
+            icon={<IconAlertCircle size={18} />}
+            color="orange"
+            variant="light"
+            withCloseButton
+            onClose={() => setOrphans([])}
+            title={t("testMode.orphansTitle")}
+          >
+            <Text size="sm">{t("testMode.orphansBody")}</Text>
+            <List size="sm" spacing={2} mt={4}>
+              {orphans.map((path) => (
+                <List.Item key={path}>
+                  <Text size="sm" ff="monospace" style={{ wordBreak: "break-all" }}>
+                    {path}
+                  </Text>
+                </List.Item>
+              ))}
+            </List>
+          </Alert>
+        ) : null}
+        {residues.length > 0 ? (
+          <Alert
+            icon={<IconAlertCircle size={18} />}
+            color="yellow"
+            variant="light"
+            title={t("testMode.residuesTitle")}
+          >
+            <Text size="sm">
+              {t("testMode.residuesBody", {
+                value: residues.length,
+                size: formatFileSize(residueBytes),
+              })}
+            </Text>
+            <List size="sm" spacing={2} mt={4}>
+              {residues.map((r) => (
+                <List.Item key={r.path}>
+                  <Text size="sm" ff="monospace" style={{ wordBreak: "break-all" }}>
+                    {r.path} ({formatFileSize(r.bytes)})
+                  </Text>
+                </List.Item>
+              ))}
+            </List>
+            <Button
+              mt="xs"
+              size="xs"
+              color="red"
+              variant="light"
+              disabled={busy}
+              loading={clearResiduesMutation.isPending}
+              onClick={() => void handleClearResidues()}
+            >
+              {t("testMode.clearResidues")}
+            </Button>
+          </Alert>
         ) : null}
         <Group gap="sm">
           <Button
