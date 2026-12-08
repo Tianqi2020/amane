@@ -26,6 +26,8 @@ from amane.handlers.models import (
     ScrapeResult,
     SemanticBenchmarkResult,
     SemanticIndexResult,
+    TestModeUndoResult,
+    UndoReportItem,
     UpscaleResult,
 )
 from amane.handlers.protocol import TaskResult
@@ -140,6 +142,16 @@ RESULT_CASES = [
             measured_at="2026-10-30T02:55:00+08:00",
         ),
         id="semantic_benchmark",
+    ),
+    pytest.param(
+        TestModeUndoResult(
+            undone=5,
+            noop=1,
+            skipped=1,
+            failed=0,
+            items=[UndoReportItem(path="/lib/a.mp4", status="skipped", reason="原位置已被占用")],
+        ),
+        id="test_mode_undo",
     ),
 ]
 
