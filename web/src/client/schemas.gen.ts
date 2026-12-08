@@ -5413,6 +5413,28 @@ export const LibraryCreateRequestSchema = {
             ],
             title: 'Misfit Target Id'
         },
+        organize_target_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Organize Target Path'
+        },
+        misfit_target_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Misfit Target Path'
+        },
         scan: {
             type: 'boolean',
             title: 'Scan',
@@ -5793,6 +5815,28 @@ export const LibraryResponseSchema = {
                 }
             ],
             title: 'Misfit Target Id'
+        },
+        organize_target_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Organize Target Path'
+        },
+        misfit_target_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Misfit Target Path'
         }
     },
     type: 'object',
@@ -6167,6 +6211,30 @@ export const LibraryUpdateRequestSchema = {
                 }
             ],
             title: 'Misfit Target Id'
+        },
+        organize_target_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Organize Target Path',
+            description: '只写: 整理到的文件夹, 规则同创建请求; 空串或 null 清空.'
+        },
+        misfit_target_path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Misfit Target Path',
+            description: '只写: 纠错到的文件夹, 规则同创建请求; 空串或 null 清空.'
         }
     },
     type: 'object',
