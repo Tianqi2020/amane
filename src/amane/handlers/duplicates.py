@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from ..db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, Metadata
 from ..library import TrashBatch, fsops, move_to_trash, prune_empty_dirs, same_path, undo_trash
 from ..library.rules import is_in_reserved_dir
+from ..library.scan import LibraryFileKind, LibraryScan
 from ..organize.duplicates import are_duplicates
 from ..organize.subtitles import discover_subtitles
 from ..parsing import MosaicNature
@@ -92,25 +93,33 @@ def _trash_sync(video: Path, subtitles: Sequence[Path], batch: TrashBatch, libra
     return moved[0][0]
 
 
-def _number_folder(
-    video: Path, library_root: Path, number: str | None, media_extensions: frozenset[str]
-) -> Path | None:
+def _number_folder(video: Path, library_root: Path, number: str | None, scan: LibraryScan) -> Path | None:
     """视频所在的番号文件夹, 满足整体回收的磁盘与路径条件时返回, 否则 None; 文件行是否独占由调用方判定."""
     folder = video.parent
     if not number or folder.is_symlink() or same_path(folder, library_root) or not path_is_under(folder, library_root):
         return None
     if is_in_reserved_dir(folder):
         return None
-    if not _fold(folder.name).startswith(_fold(number)):
+    if not _named_after(folder.name, number):
         return None
     video_name = _fold(video.name)
+    # 预告片、黑名单与小于最小视频大小的文件按库的扫描规则不算视频, 随文件夹一并回收.
     for current, _dirs, names in os.walk(folder):
         for name in names:
-            if Path(name).suffix.lower() in media_extensions and not (
+            if scan.classify(Path(current) / name) is LibraryFileKind.MEDIA and not (
                 same_path(Path(current), folder) and _fold(name) == video_name
             ):
                 return None
     return folder
+
+
+def _named_after(name: str, number: str) -> bool:
+    """目录名以番号开头, 且番号后紧跟的不是字母或数字 (``ABC-12`` 不认 ``ABC-123`` 的文件夹)."""
+    folded, key = _fold(name), _fold(number)
+    if not folded.startswith(key):
+        return False
+    rest = folded[len(key) :]
+    return not rest or not rest[0].isalnum()
 
 
 def _fold(text: str) -> str:
@@ -149,7 +158,13 @@ async def trash_media_file(
     if video is None:
         raise FileNotFoundError(media.path)
     library_root = Path(library.path)
-    folder = await asyncio.to_thread(_number_folder, video, library_root, number or media.number, media_extensions)
+    scan = LibraryScan(
+        trailer_pattern=library.trailer_pattern,
+        blacklist_patterns=library.blacklist_patterns,
+        min_file_size=library.min_file_size,
+        media_extensions=media_extensions,
+    )
+    folder = await asyncio.to_thread(_number_folder, video, library_root, number or media.number, scan)
     if folder is not None:
         others = await repo.list_media_files_under(folder, library.id) if library.id is not None else []
         if all(other.id == media.id for other in others):
