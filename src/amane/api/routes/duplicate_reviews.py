@@ -1,0 +1,251 @@
+"""重复影片审核: 列出整理时因库里已有同番号同版本文件而被拦下的文件, 人工决定."""
+
+from contextlib import AsyncExitStack
+from pathlib import Path
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
+
+from ...db.models import (
+    DuplicateResolution,
+    DuplicateReview,
+    DuplicateReviewStatus,
+    MediaFile,
+    TaskType,
+)
+from ...db.repos import DuplicateReviewRow
+from ...handlers.duplicates import find_duplicates, trash_media_file
+from ...handlers.models import OrganizePayload
+from ...library import TrashBatch, TrashBatchKind
+from ...parsing import ContentType, mosaic_nature, parse_file_info
+from ..deps import RepoDep, RuntimeDep
+from ..models.duplicate_reviews import (
+    DuplicateAction,
+    DuplicateFileInfo,
+    DuplicateMismatchResponse,
+    DuplicateResolveRequest,
+    DuplicateResolveResponse,
+    DuplicateReviewItem,
+    DuplicateReviewListResponse,
+)
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/duplicate-reviews", tags=["duplicate-reviews"])
+
+
+def _file_info(
+    media: MediaFile | None, content_type: ContentType, libraries: dict[int, str]
+) -> DuplicateFileInfo | None:
+    if media is None or media.id is None:
+        return None
+    return DuplicateFileInfo(
+        media_file_id=media.id,
+        path=media.path,
+        library_id=media.library_id,
+        library_name=libraries.get(media.library_id),
+        size=media.size,
+        definition=media.definition,
+        video_width=media.video_width,
+        video_height=media.video_height,
+        duration=media.duration,
+        has_subtitle=media.has_subtitle,
+        mosaic_nature=mosaic_nature(media.mosaic, content_type),
+        cd=parse_file_info(path=Path(media.path)).cd,
+        created_at=media.created_at,
+    )
+
+
+def _item(
+    review: DuplicateReview,
+    *,
+    number: str,
+    title: str | None,
+    content_type: ContentType,
+    media: MediaFile | None,
+    other: MediaFile | None,
+    libraries: dict[int, str],
+) -> DuplicateReviewItem:
+    assert review.id is not None
+    return DuplicateReviewItem(
+        id=review.id,
+        metadata_id=review.metadata_id,
+        number=number,
+        title=title,
+        status=review.status,
+        resolution=review.resolution,
+        path=review.path,
+        other_path=review.other_path,
+        file=_file_info(media, content_type, libraries),
+        other=_file_info(other, content_type, libraries),
+        created_at=review.created_at,
+        updated_at=review.updated_at,
+    )
+
+
+async def _library_names(repo: RepoDep) -> dict[int, str]:
+    return {lib.id: lib.name for lib in await repo.list_libraries() if lib.id is not None}
+
+
+def _row_item(row: DuplicateReviewRow, libraries: dict[int, str]) -> DuplicateReviewItem:
+    return _item(
+        row.review,
+        number=row.number,
+        title=row.title,
+        content_type=row.content_type,
+        media=row.media,
+        other=row.other,
+        libraries=libraries,
+    )
+
+
+@router.get("")
+async def list_duplicate_reviews(
+    repo: RepoDep,
+    status: DuplicateReviewStatus | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> DuplicateReviewListResponse:
+    rows, total = await repo.list_duplicate_reviews(status=status, offset=offset, limit=limit)
+    libraries = await _library_names(repo)
+    return DuplicateReviewListResponse(items=[_row_item(row, libraries) for row in rows], total=total)
+
+
+async def _conflict(
+    detail: str, repo: RepoDep, review: DuplicateReview, media: MediaFile | None, other: MediaFile | None
+) -> JSONResponse:
+    """按当前文件行 (已不在库里的一侧为空) 现算响应里的待确认项, 返回 409."""
+    metadata = await repo.get_metadata(review.metadata_id)
+    item = _item(
+        review,
+        number=metadata.number if metadata else "",
+        title=metadata.title if metadata else None,
+        content_type=metadata.content_type if metadata else ContentType.WESTERN,
+        media=media,
+        other=other,
+        libraries=await _library_names(repo),
+    )
+    body = DuplicateMismatchResponse(detail=detail, review=item)
+    return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
+
+
+async def _source_changed(
+    detail: str, repo: RepoDep, review: DuplicateReview, media: MediaFile | None, other: MediaFile | None
+) -> JSONResponse:
+    assert review.id is not None
+    resolved = await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+    return await _conflict(detail, repo, resolved or review, media, other)
+
+
+async def _resolve_locked(
+    review_id: int, action: DuplicateAction, repo: RepoDep
+) -> DuplicateResolveResponse | JSONResponse:
+    review = await repo.get_duplicate_review(review_id)
+    if review is None or review.id is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    media = await repo.get_media_file(review.media_file_id) if review.media_file_id is not None else None
+    other = await repo.get_media_file(review.other_media_file_id) if review.other_media_file_id is not None else None
+    if review.status is not DuplicateReviewStatus.PENDING:
+        return await _conflict("该项已处理", repo, review, media, other)
+    metadata = await repo.get_metadata(media.metadata_id) if media is not None and media.metadata_id else None
+    if media is None or media.id is None or metadata is None or metadata.id is None:
+        return await _source_changed("文件已不在库中", repo, review, media, other)
+    duplicates = await find_duplicates(repo, media, metadata)
+    if not duplicates:
+        return await _source_changed("已无重复", repo, review, media, other)
+    first = duplicates[0]
+    assert first.id is not None
+    if (
+        other is None
+        or other.id not in {d.id for d in duplicates}
+        or metadata.id != review.metadata_id
+        or review.media_file_id != media.id
+    ):
+        refreshed = await repo.hold_duplicate(media.id, first.id, metadata.id, media.path, first.path)
+        return await _conflict("情况已变化, 请重新确认", repo, refreshed, media, first)
+    assert other.id is not None
+    media_id, media_library_id = media.id, media.library_id
+
+    queue_organize = True
+    batch = TrashBatch.start(TrashBatchKind.DUPLICATE)
+    match action:
+        case DuplicateAction.REPLACE:
+            library = await repo.get_library(other.library_id)
+            if library is None:
+                raise HTTPException(status_code=404, detail="媒体库不存在")
+            try:
+                trashed = await trash_media_file(other, library, batch)
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
+            await repo.delete_media_file(other.id)
+            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.REPLACE, other_path=str(trashed))
+            other = None
+        case DuplicateAction.KEEP_OLD:
+            library = await repo.get_library(media.library_id)
+            if library is None:
+                raise HTTPException(status_code=404, detail="媒体库不存在")
+            try:
+                trashed = await trash_media_file(media, library, batch)
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
+            await repo.delete_media_file(media.id)
+            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_OLD, path=str(trashed))
+            queue_organize = False
+            media = None
+        case DuplicateAction.KEEP_BOTH:
+            approved = [d.id for d in duplicates if d.id is not None]
+            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+
+    task_ids: list[int] = []
+    if queue_organize:
+        task = await repo.create_task(
+            TaskType.ORGANIZE, OrganizePayload(library_id=media_library_id, media_file_ids=[media_id])
+        )
+        assert task.id is not None
+        task_ids.append(task.id)
+    logger.info("duplicate review resolved", review_id=review_id, action=str(action), organize_tasks=task_ids)
+    item = _item(
+        resolved,
+        number=metadata.number,
+        title=metadata.title,
+        content_type=metadata.content_type,
+        media=media,
+        other=other,
+        libraries=await _library_names(repo),
+    )
+    return DuplicateResolveResponse(review=item, organize_task_ids=task_ids)
+
+
+@router.post(
+    "/{review_id}/resolve",
+    response_model=DuplicateResolveResponse,
+    responses={409: {"model": DuplicateMismatchResponse, "description": "待确认项已过期, 或已无重复"}},
+)
+async def resolve_duplicate_review(
+    review_id: int, req: DuplicateResolveRequest, repo: RepoDep, runtime: RuntimeDep
+) -> DuplicateResolveResponse | JSONResponse:
+    """人工决定被拦下的文件与库里已有文件的去留.
+
+    ``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入
+    它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的文件带配套的外挂字幕, 行随之删除.
+    入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.
+
+    处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为
+    ``source_changed``). 与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.
+    """
+    review = await repo.get_duplicate_review(review_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    ids = [i for i in (review.media_file_id, review.other_media_file_id) if i is not None]
+    library_ids = sorted({f.library_id for f in await repo.list_media_files(ids=ids, limit=None)})
+    locks = [await runtime.library_locks.get(library_id) for library_id in library_ids]
+    if any(lock.locked() for lock in locks):
+        raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
+    async with AsyncExitStack() as stack:
+        for lock in locks:
+            await stack.enter_async_context(lock)
+        return await _resolve_locked(review_id, req.action, repo)
