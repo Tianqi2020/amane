@@ -10,9 +10,8 @@ from ..db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, M
 from ..library import TrashBatch, fsops, move_to_trash, prune_empty_dirs, same_path, undo_trash
 from ..library.rules import is_in_reserved_dir
 from ..library.scan import LibraryFileKind, LibraryScan
-from ..organize.duplicates import are_duplicates
+from ..organize.duplicates import are_duplicates, file_version
 from ..organize.subtitles import discover_subtitles
-from ..parsing import MosaicNature
 from ..utils.path import path_is_under
 from ..utils.threads import existing_disk_path
 
@@ -23,11 +22,6 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
 
 
-async def library_versions_of(repo: Repository) -> dict[int, MosaicNature | None]:
-    """各库的本库版本 (``Library.default_mosaic``), 一次取齐."""
-    return {lib.id: lib.default_mosaic for lib in await repo.list_libraries() if lib.id is not None}
-
-
 async def find_duplicates(repo: Repository, media_file: MediaFile, metadata: Metadata) -> list[MediaFile]:
     """库里 (所有媒体库) 与 ``media_file`` 重复的已有文件, 按 id 升序.
 
@@ -36,13 +30,18 @@ async def find_duplicates(repo: Repository, media_file: MediaFile, metadata: Met
     """
     assert media_file.id is not None and metadata.id is not None
     found: list[MediaFile] = []
-    library_versions = await library_versions_of(repo)
+    trailer_patterns = {lib.id: lib.trailer_pattern for lib in await repo.list_libraries() if lib.id is not None}
+    media_version = await asyncio.to_thread(
+        file_version, media_file, metadata.content_type, trailer_patterns.get(media_file.library_id)
+    )
     for other in await repo.list_duplicate_candidates(metadata.id, media_file.id):
         if other.id is None or is_in_reserved_dir(Path(other.path)):
             continue
         if await existing_disk_path(Path(other.path)) is None:
             continue
-        if not await asyncio.to_thread(are_duplicates, media_file, other, metadata.content_type, library_versions):
+        if not await asyncio.to_thread(
+            are_duplicates, media_file, other, metadata.content_type, trailer_patterns, media_version
+        ):
             continue
         approved = await repo.get_duplicate_review_by_media(other.id)
         if (

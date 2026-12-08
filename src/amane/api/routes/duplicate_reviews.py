@@ -48,6 +48,7 @@ def _file_info(
     if media is None or media.id is None:
         return None
     library = libraries.get(media.library_id)
+    version = file_version(media, content_type, library.trailer_pattern if library else None)
     return DuplicateFileInfo(
         media_file_id=media.id,
         path=media.path,
@@ -59,9 +60,8 @@ def _file_info(
         video_height=media.video_height,
         duration=media.duration,
         has_subtitle=media.has_subtitle,
-        mosaic_nature=file_version(
-            media, content_type, {media.library_id: library.default_mosaic} if library else None
-        ),
+        version=version.version,
+        version_source=version.source,
         cd=parse_file_info(path=Path(media.path)).cd,
         created_at=media.created_at,
     )
@@ -94,7 +94,7 @@ def _item(
     )
 
 
-async def _libraries(repo: RepoDep) -> dict[int, str]:
+async def _libraries(repo: RepoDep) -> dict[int, Library]:
     return {lib.id: lib for lib in await repo.list_libraries() if lib.id is not None}
 
 
@@ -119,7 +119,9 @@ async def list_duplicate_reviews(
 ) -> DuplicateReviewListResponse:
     rows, total = await repo.list_duplicate_reviews(status=status, offset=offset, limit=limit)
     libraries = await _libraries(repo)
-    return DuplicateReviewListResponse(items=[_row_item(row, libraries) for row in rows], total=total)
+    # 版本要读 NFO, 整页放进线程里算.
+    items = await asyncio.to_thread(lambda: [_row_item(row, libraries) for row in rows])
+    return DuplicateReviewListResponse(items=items, total=total)
 
 
 async def _conflict(
@@ -127,7 +129,8 @@ async def _conflict(
 ) -> JSONResponse:
     """按当前文件行 (已不在库里的一侧为空) 现算响应里的待确认项, 返回 409."""
     metadata = await repo.get_metadata(review.metadata_id)
-    item = _item(
+    item = await asyncio.to_thread(
+        _item,
         review,
         number=metadata.number if metadata else "",
         title=metadata.title if metadata else None,
@@ -222,7 +225,8 @@ async def _resolve_locked(
         assert task.id is not None
         task_ids.append(task.id)
     logger.info("duplicate review resolved", review_id=review_id, action=str(action), organize_tasks=task_ids)
-    item = _item(
+    item = await asyncio.to_thread(
+        _item,
         resolved,
         number=metadata.number,
         title=metadata.title,
