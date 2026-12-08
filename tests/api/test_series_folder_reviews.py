@@ -135,3 +135,93 @@ async def test_resolve_rejects_invalid(
     review = await repo.get_series_folder_review(review_id)
     assert review is not None and review.status is SeriesFolderReviewStatus.PENDING
     assert await repo.list_tasks(task_types=[TaskType.ORGANIZE]) == []
+
+
+async def _no_organize(repo: Repository) -> None:
+    assert await repo.list_tasks(task_types=[TaskType.ORGANIZE]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_accept_new_empty_series_uses_studio(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    review_id, meta_id, media_id = await _seed(repo, tmp_path)
+    await repo.update_metadata(meta_id, series=None, studio="  S2 ")
+    resp = await client.post(
+        f"series-folder-reviews/{review_id}/resolve", json={"action": "accept_new", "expected": "s2"}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["review"]["approved_series"] == "S2"
+    await _assert_queued(repo, body, media_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_accept_new_expected_mismatch(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    review_id, meta_id, _ = await _seed(repo, tmp_path)
+    await repo.update_metadata(meta_id, series="再新的系列")
+    resp = await client.post(
+        f"series-folder-reviews/{review_id}/resolve", json={"action": "accept_new", "expected": "新系列"}
+    )
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["detail"] == "系列已变化, 请重新确认"
+    assert body["review"]["series"] == "再新的系列" and body["review"]["status"] == "pending"
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resolved_review_rejects_keep_folder(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    review_id, meta_id, _ = await _seed(repo, tmp_path)
+    await repo.resolve_series_folder(review_id, SeriesFolderResolution.ACCEPT_NEW, "新系列")
+    resp = await client.post(f"series-folder-reviews/{review_id}/resolve", json={"action": "keep_folder"})
+    assert resp.status_code == 409
+    assert resp.json()["review"]["resolution"] == "accept_new"
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.series == "新系列"
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("action", ["keep_folder", "accept_new"])
+async def test_no_longer_mismatched_marks_source_changed(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, action: str
+) -> None:
+    review_id, meta_id, _ = await _seed(repo, tmp_path)
+    await repo.update_metadata(meta_id, series="旧系列")
+    resp = await client.post(f"series-folder-reviews/{review_id}/resolve", json={"action": action})
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "已无需确认"
+    review = await repo.get_series_folder_review(review_id)
+    assert review is not None
+    assert (review.status, review.resolution) == (
+        SeriesFolderReviewStatus.RESOLVED,
+        SeriesFolderResolution.SOURCE_CHANGED,
+    )
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("action", ["keep_folder", "accept_new"])
+async def test_metadata_id_changed(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, action: str
+) -> None:
+    review_id, meta_id, media_id = await _seed(repo, tmp_path)
+    # 番号是文件夹名的前缀, 仍适用系列文件夹校验.
+    other = await repo.upsert_metadata("AIAV-0", series="别的系列")
+    assert other.id is not None
+    await repo.update_media_file(media_id, metadata_id=other.id)
+    resp = await client.post(f"series-folder-reviews/{review_id}/resolve", json={"action": action})
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["detail"] == "情况已变化, 请重新确认"
+    assert body["review"]["metadata_id"] == other.id
+    original = await repo.get_metadata(meta_id)
+    assert original is not None and original.series == "新系列" and "series" not in original.locked_fields
+    updated = await repo.get_metadata(other.id)
+    assert updated is not None and updated.series == "别的系列" and "series" not in updated.locked_fields
+    await _no_organize(repo)
