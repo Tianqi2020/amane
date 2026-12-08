@@ -132,6 +132,15 @@ def move_to_trash(target: Path, batch: TrashBatch, library_root: Path | None) ->
     return dest
 
 
+def undo_trash(trashed: Path, original: Path) -> None:
+    """把 ``move_to_trash`` 挪走的文件放回原位; 原位残留的半成品先删除. 放回失败只记日志, 文件仍在回收目录."""
+    try:
+        original.unlink(missing_ok=True)
+        _move(trashed, original)
+    except OSError as exc:
+        logger.error("undo trash failed", trashed=str(trashed), original=str(original), error=str(exc))
+
+
 class TrashEntry(BaseModel):
     path: str
     """相对批次目录, 即原位置相对库根的路径; 一律 `/` 分隔."""
