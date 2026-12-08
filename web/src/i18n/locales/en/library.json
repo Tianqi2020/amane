@@ -244,6 +244,7 @@
       "link_dir": "Directory of the link; same as {video_dir} when the link template is unset",
       "link_name": "Rendered link filename (no extension); same as {video_name} when the link template is unset",
       "raw_srt_name": "Source subtitle filename. e.g. A/foo.zh.srt → foo.zh",
+      "srt_suffix": "Part of the subtitle filename after the source video name. e.g. foo.mp4 with foo.zh.srt → .zh; empty when none. Subtitle template only",
       "index": "Still index, starting at 1. Only available in the stills filename template",
       "index_padded": "Zero-padded still index; width is the digit count of the stills count. Only available in the stills filename template"
     }
