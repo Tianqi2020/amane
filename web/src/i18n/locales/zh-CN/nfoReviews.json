@@ -64,8 +64,8 @@
     "empty": "没有待确认的系列文件夹",
     "rechecked": "已一致, 已加入整理",
     "released": "已放行, 已加入整理",
-    "confirmAccept": "视频会被移到「{{series}}」文件夹, 确定?",
-    "studioPublisher": "片商 {{studio}} / 发行商 {{publisher}}",
+    "confirmAccept": "视频会按「{{name}}」重新整理, 可能移到别的文件夹. 确定?",
+    "studioPublisher": "制作商 {{studio}} / 发行商 {{publisher}}",
     "status": {
       "pending": "待确认",
       "resolved": "已处理"
