@@ -132,6 +132,48 @@ async def test_write_nfo_tag_elements(
     assert [e.text for e in root.findall("genre")] == genres
 
 
+SUBTITLE_TAG_CASES: list[tuple[NfoTagElement, bool, str, list[str], list[str], list[str]]] = [
+    # (tag_elements, has_subtitle, subtitle_tag, metadata.tags, 期望 <tag>, 期望 <genre>)
+    (NfoTagElement.BOTH, True, "中文字幕", ["A"], ["A", "中文字幕"], ["A", "中文字幕"]),
+    (NfoTagElement.GENRE, True, "中文字幕", ["A"], [], ["A", "中文字幕"]),
+    (NfoTagElement.TAG, True, "中文字幕", ["A"], ["A", "中文字幕"], []),
+    # 无字幕不写
+    (NfoTagElement.BOTH, False, "中文字幕", ["A"], ["A"], ["A"]),
+    # subtitle_tag 为空不写 (构造时已 strip)
+    (NfoTagElement.BOTH, True, "  ", ["A"], ["A"], ["A"]),
+    # metadata.tags 已含同名: 不重复
+    (NfoTagElement.BOTH, True, "中文字幕", ["中文字幕", "A"], ["中文字幕", "A"], ["中文字幕", "A"]),
+    # 没有任何其它标签时也写
+    (NfoTagElement.BOTH, True, "中文字幕", [], ["中文字幕"], ["中文字幕"]),
+    # 自定义标签按 XML 转义
+    (NfoTagElement.TAG, True, "字幕 & 中文", [], ["字幕 & 中文"], []),
+]
+
+
+@pytest.mark.parametrize(
+    ("mode", "has_subtitle", "subtitle_tag", "tags", "want_tags", "want_genres"), SUBTITLE_TAG_CASES
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_subtitle_tag(
+    tmp_path: Path,
+    mode: NfoTagElement,
+    has_subtitle: bool,
+    subtitle_tag: str,
+    tags: list[str],
+    want_tags: list[str],
+    want_genres: list[str],
+) -> None:
+    nfo_path = tmp_path / "MIDV-123.nfo"
+    options = NfoConfig(tag_elements=mode, subtitle_tag=subtitle_tag)
+    meta = Metadata(number="MIDV-123", title="T", tags=tags)
+    assert await write_nfo(meta, nfo_path, options, has_subtitle=has_subtitle) is True
+
+    root = ET.fromstring(nfo_path.read_text(encoding="utf-8"))
+    assert [e.text for e in root.findall("tag")] == want_tags
+    assert [e.text for e in root.findall("genre")] == want_genres
+    assert meta.tags == tags  # 不改条目里的标签
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_write_nfo_emby_options(tmp_path: Path, metadata: Metadata) -> None:
     """关闭 <set> 时保留 <series>; 打开 lockdata; mpaa 留空不写."""
