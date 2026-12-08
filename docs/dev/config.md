@@ -108,6 +108,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 模型身份是代码常量 (`src/amane/semantic/models.py` 的 `DEFAULT_SPEC`), 不进配置: 换模型 = 换清单, 旧模型的向量按清单的 `(name, version)` 保留. 两个塔分别判断就绪 — 检索要 tokenizer + 文本塔, 索引要视觉塔, `/semantic/diagnostics` 的 `search_ready` / `index_ready` 各对应一个; 检索未就绪时 503. 只有 `SEMANTIC_INDEX` 任务会下载缺失文件到 `{data_dir}/models/` (断点续传 + SHA256 校验), 检索与增量维护只认本地文件. 后端按平台决定 (macOS Core ML, 其余 ONNX Runtime); 分发精度: 视觉塔只发 fp16 (量化后余弦明显掉点), 文本塔 Core ML 用 8bit palettization (p8)、ONNX 用 fp16. 文本塔空闲超时后释放.
 
+## `test_mode` (Hot)
+
+`enabled` 的默认值读环境变量 `AMANE_DEV` (`default_factory`), 显式配置优先. runtime 启动与每次 rebuild 都按它设置账本的 active; 语义见 [task-system.md](task-system.md) 测试模式.
+
 ## `feature_tags` (Hot)
 
 某项功能按名称占用的用户标签, 当前只有 `favorite` (影片与演员收藏共用同一条标签). 名称去首尾空白后必须非空: 空名解析不出标签, 也不能表达「关闭」.
