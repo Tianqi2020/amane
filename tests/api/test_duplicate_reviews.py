@@ -374,3 +374,72 @@ async def test_list_compares_content(client: AsyncClient, repo: Repository, tmp_
     }
     assert item["other"]["nfo"]["year"] == 2019
     assert (item["differences"], item["looks_different"]) == (["year", "studio"], True)
+
+
+def _year_nfo(video: Path, year: int) -> None:
+    video.with_suffix(".nfo").write_text(
+        f"<movie><title>t</title><premiered>{year}-01-01</premiered></movie>", encoding="utf-8"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_creates_sibling_and_rescrapes_both(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["review"]["status"], body["review"]["resolution"]) == ("resolved", "different_films")
+    assert body["organize_task_ids"] == []
+
+    # 被拦下的文件绑到新建的兄弟条目 (variant 取旧 NFO 年份), 库里已有的文件仍在主条目.
+    rows = await repo.list_metadata_by_number(NUMBER)
+    assert [m.variant for m in rows] == ["", "2009"]
+    new_media, old_media = await repo.get_media_file(seed.new_id), await repo.get_media_file(seed.old_id)
+    assert new_media is not None and old_media is not None
+    assert (new_media.metadata_id, old_media.metadata_id) == (rows[1].id, seed.meta_id)
+    assert (rows[1].number, rows[1].content_type) == (NUMBER, rows[0].content_type)
+
+    # 两个文件都入队重刮, 不复用旧 raw 快照; 文件没被动过.
+    assert len(body["scrape_task_ids"]) == 2
+    payloads = []
+    for task_id in body["scrape_task_ids"]:
+        task = await repo.get_task(task_id)
+        assert task is not None and task.type is TaskType.SCRAPE
+        payloads.append(task.payload)
+    assert {p["media_file_id"] for p in payloads} == {seed.new_id, seed.old_id}
+    assert all(p["use_cache"] == ["trans"] and p["number"] == NUMBER for p in payloads)
+    await _no_organize(repo)
+    assert seed.new.exists() and seed.old.exists()
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.resolution is DuplicateResolution.DIFFERENT_FILMS
+
+    # 已处理的项再提交返回 409.
+    again = await client.post(seed.url, json={"action": "different_films"})
+    assert again.status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_reuses_existing_sibling(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
+    existing = await repo.upsert_metadata(NUMBER, variant="2009", title="已有的兄弟")
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    assert len(await repo.list_metadata_by_number(NUMBER)) == 2
+    new_media = await repo.get_media_file(seed.new_id)
+    assert new_media is not None and new_media.metadata_id == existing.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_without_year_uses_ordinal(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["", "2"]
