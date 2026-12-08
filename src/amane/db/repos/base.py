@@ -7,8 +7,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import AsyncGenerator, Iterator
+    from collections.abc import AsyncGenerator, Callable, Iterator
 
+    from ...config.manager import RatingConfig
     from ..embeddings import EmbeddingStore
     from ..repository import MediaChangeHook
 
@@ -43,6 +44,8 @@ class RepositoryMixinBase:
     # 向量 sidecar 与图片变化通知的钩子; 仅条目写路径与级联删除使用.
     _embeddings: EmbeddingStore | None
     _media_hook: MediaChangeHook | None
+    # 读取当前热配置的评分段; None 时按 priority 派生 (等同未启用综合评分).
+    _rating_config: Callable[[], RatingConfig] | None
 
     def _session(self) -> AsyncSession:
         raise NotImplementedError
