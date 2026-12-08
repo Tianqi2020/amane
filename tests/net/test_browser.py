@@ -960,6 +960,61 @@ async def test_solver_requests_without_session_when_service_refuses_sessions():
     assert [call["cmd"] for call in web.calls].count("sessions.destroy") == 0
 
 
+def _sessionless_handler(payload: dict[str, Any]) -> object:
+    if payload["cmd"] == "sessions.create":
+        return (400, {"status": "error", "message": "unsupported"})
+    return _SOLVER_OK
+
+
+@pytest.mark.asyncio
+async def test_solver_sessionless_scope_runs_in_parallel():
+    """服务不支持会话时, 同一来源的请求不再串行 (探测之后不占 scope 锁)."""
+    web = _SolverWeb(_sessionless_handler, delay=0.02)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=4)  # type: ignore[arg-type]
+
+    await solver.get_page("https://a.example/0", scope="site-a")  # 探测, 确认无会话
+    pages = await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(1, 5)))
+
+    assert all(page == ("<html>ok</html>", None) for page in pages)
+    assert web.max_simultaneous == 4
+
+
+@pytest.mark.asyncio
+async def test_solver_sessionless_probe_queue_does_not_stay_serial():
+    """探测期间排队的同来源请求, 在确认无会话后一并并行."""
+    web = _SolverWeb(_sessionless_handler, delay=0.02)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=4)  # type: ignore[arg-type]
+
+    await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(4)))
+
+    assert web.max_simultaneous >= 3
+    assert [c["cmd"] for c in web.calls].count("sessions.create") == 1
+
+
+@pytest.mark.asyncio
+async def test_solver_with_session_stays_serial_even_with_high_concurrency():
+    web = _SolverWeb(_solver_responder, delay=0.01)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=8)  # type: ignore[arg-type]
+
+    await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(4)))
+
+    assert web.max_simultaneous == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 3])
+async def test_solver_concurrency_respects_configured_limit(limit: int):
+    web = _SolverWeb(_sessionless_handler, delay=0.02)
+    solver = SolverBackend(
+        web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=limit
+    )  # type: ignore[arg-type]
+    await solver.get_page("https://a.example/probe", scope="site-a")
+
+    await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(8)))
+
+    assert web.max_simultaneous == limit
+
+
 _SOLVER_ERR = {"status": "error", "message": "boom"}
 
 

@@ -38,6 +38,7 @@ _CHALLENGE_POLL_S = 1.0
 _IDLE_TIMEOUT_S = 600.0
 # 同一后端的并发页数上限. 限速由 RateLimiters 承担, 这里只约束浏览器资源.
 _MAX_CONCURRENCY = 2
+_SOLVER_DEFAULT_CONCURRENCY = 2
 # solver 的 HTTP 调用在服务端等待挑战之外留出的余量 (秒), 以及会话建立 / 销毁的调用时限.
 _SOLVER_HTTP_SLACK_S = 10.0
 _SOLVER_SESSION_TIMEOUT_S = 15.0
@@ -126,7 +127,9 @@ class BrowserPool:
         web_client: WebClient,
         timeout_ms: float,
         bsk_path: str | None = None,
+        solver_concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
     ) -> None:
+        self._solver_concurrency = solver_concurrency
         self._default = tuple(b for b in dict.fromkeys(default_backends) if b is not BrowserBackendName.OFF)
         self._solver_url = solver_url
         self._proxy = proxy
@@ -240,6 +243,7 @@ class BrowserPool:
                     web_provider=lambda: self._web,
                     url=self._solver_url,
                     default_timeout=self._timeout_ms,
+                    concurrency=self._solver_concurrency,
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -606,14 +610,21 @@ class SolverBackend:
     该来源改为不带会话请求: 这类服务自带验证结果缓存, 不依赖会话复用 clearance.
     """
 
-    def __init__(self, *, web_provider: Callable[[], WebClient], url: str, default_timeout: float) -> None:
+    def __init__(
+        self,
+        *,
+        web_provider: Callable[[], WebClient],
+        url: str,
+        default_timeout: float,
+        concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
+    ) -> None:
         self._web_provider = web_provider
         self._url = url.rstrip("/")
         self._default_timeout = default_timeout
         self._sessions: set[str] = set()
         # 服务拒绝建会话的来源: 之后不带会话请求, 也不再尝试建会话.
         self._sessionless: set[str] = set()
-        self._semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
+        self._semaphore = asyncio.Semaphore(max(1, concurrency))
         self._scope_locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
         self._closed = False
@@ -632,33 +643,54 @@ class SolverBackend:
         if wait_for is not None or network_idle_timeout is not None:
             logger.debug("solver ignores wait_for and network idle timeout", scope=scope)
         effective = timeout if timeout is not None else self._default_timeout
-        async with self._semaphore, self._lock_for(scope):
+        async with self._semaphore:
+            lock = self._lock_for(scope)
+            # 已确认不支持会话的来源不依赖会话标签, 不必同 scope 串行; 其余来源持锁直到确认会话状态.
+            held = scope not in self._sessionless
+            if held:
+                await lock.acquire()
             try:
-                session = await self._ensure_session(scope)
-                data = await self._request_get(url, session, effective, cookies)
-            except RequestError as exc:
-                return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
-            if not _solver_ok(data):
-                message = _solver_message(data)
-                if session is not None and _is_missing_session(message):
-                    self._sessions.discard(scope)
-                    try:
-                        session = await self._ensure_session(scope)
-                        data = await self._request_get(url, session, effective, cookies)
-                    except RequestError as exc:
-                        return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
-                    if not _solver_ok(data):
-                        return None, _solver_failure(_solver_message(data))
-                else:
-                    return None, _solver_failure(message)
+                try:
+                    session = await self._ensure_session(scope)
+                except RequestError as exc:
+                    return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
+                if held and session is None and scope in self._sessionless:
+                    # 探测刚确认不支持会话 (或排队期间别人已确认): 本次请求起不再占用 scope 锁.
+                    lock.release()
+                    held = False
+                return await self._fetch(url, scope, session, effective, cookies)
+            finally:
+                if held:
+                    lock.release()
 
-            solution = data.get("solution")
-            if not isinstance(solution, dict):
-                return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver response has no solution")
-            html = solution.get("response")
-            if not isinstance(html, str):
-                return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
-            return html, None
+    async def _fetch(
+        self, url: str, scope: str, session: str | None, effective: float, cookies: Mapping[str, str] | None
+    ) -> BrowserPageResult:
+        try:
+            data = await self._request_get(url, session, effective, cookies)
+        except RequestError as exc:
+            return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
+        if not _solver_ok(data):
+            message = _solver_message(data)
+            if session is not None and _is_missing_session(message):
+                self._sessions.discard(scope)
+                try:
+                    session = await self._ensure_session(scope)
+                    data = await self._request_get(url, session, effective, cookies)
+                except RequestError as exc:
+                    return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
+                if not _solver_ok(data):
+                    return None, _solver_failure(_solver_message(data))
+            else:
+                return None, _solver_failure(message)
+
+        solution = data.get("solution")
+        if not isinstance(solution, dict):
+            return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver response has no solution")
+        html = solution.get("response")
+        if not isinstance(html, str):
+            return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
+        return html, None
 
     def _lock_for(self, scope: str) -> asyncio.Lock:
         """会话级互斥: 一个会话只有一个浏览器标签, 并发请求会互相读到对方导航的正文."""
