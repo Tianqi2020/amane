@@ -336,7 +336,10 @@ class Metadata(SQLModel, table=True):
 
     @_VrProperty
     def vr(self) -> bool:
-        """判定口径与词表见 `parsing.is_vr`; 不物化列, 因此重命名 / 合并标签的路径都不需要重算."""
+        """判定口径与词表见 `parsing.is_vr`; 不物化列.
+
+        ``MediaFile.definition`` 依赖它: 合并条目与解绑时由仓库重算; 标签手动编辑与分类规则改名合并不重算, 整理与更新文件标记按当前值现算.
+        """
         return is_vr(self.tags or [])
 
 
