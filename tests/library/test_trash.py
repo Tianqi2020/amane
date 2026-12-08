@@ -126,7 +126,7 @@ def test_list_image_trash_without_trash_dir(tmp_path: Path) -> None:
 def _setup_batch(root: Path, files: dict[str, bytes] | None = None, name: str = "b1") -> Path:
     batch_dir = root / TRASH_DIRNAME / name
     _manifest(batch_dir, datetime(2026, 12, 7).astimezone())
-    for rel, content in files.items():
+    for rel, content in (files or {}).items():
         _write(batch_dir / rel, content)
     return batch_dir
 
