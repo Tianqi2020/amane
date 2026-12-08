@@ -62,7 +62,7 @@ async def browser_backends(runtime: RuntimeDep) -> BrowserBackendReportResponse:
     browser = runtime.config.hot.network.browser
     probes = await probe_backends(solver_url=browser.solver_url, bsk_path=browser.bsk_path)
     return BrowserBackendReportResponse(
-        selected=browser.backend,
+        selected=list(browser.backend),
         items=[_backend_item(probe) for probe in probes],
     )
 
