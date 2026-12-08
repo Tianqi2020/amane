@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import NamedTuple, Unpack
 
 from sqlalchemy import delete as sqla_delete
@@ -19,7 +20,7 @@ from ...parsing import (
     summarize_file_phases,
 )
 from ...utils.collections import unique_ids
-from ...utils.path import nfc_path
+from ...utils.path import nfc_path, path_is_under
 from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, SortOrder
 from ..repo_types import _MEDIA_SORT_COLUMNS, MediaFileUpdates, _apply_media_phase_filters, _order_clause, _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -128,6 +129,16 @@ class MediaRepoMixin(RepositoryMixinBase):
         if not disk:
             return files
         return [f for f in files if nfc_path(f.path) not in disk]
+
+    async def list_media_files_under(self, directory: Path, library_id: int) -> list[MediaFile]:
+        """路径落在 ``directory`` 之下 (含各级子目录) 的文件行, 限本库; 路径按字面比较."""
+        async with self._session() as session:
+            stmt = select(MediaFile).where(
+                col(MediaFile.library_id) == library_id,
+                col(MediaFile.path).startswith(nfc_path(str(directory)), autoescape=True),
+            )
+            rows = (await session.exec(stmt)).all()
+        return [row for row in rows if path_is_under(row.path, directory)]
 
     async def list_media_files(
         self,

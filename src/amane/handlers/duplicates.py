@@ -1,15 +1,18 @@
 """整理前的重复影片检查: 库里已有同番号同版本的文件时暂不整理, 记待确认项, 由人工决定."""
 
 import asyncio
+import os
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, Metadata
-from ..library import TrashBatch, move_to_trash, undo_trash
+from ..library import TrashBatch, fsops, move_to_trash, prune_empty_dirs, same_path, undo_trash
 from ..library.rules import is_in_reserved_dir
 from ..organize.duplicates import are_duplicates
 from ..organize.subtitles import discover_subtitles
 from ..parsing import MosaicNature
+from ..utils.path import path_is_under
 from ..utils.threads import existing_disk_path
 
 if TYPE_CHECKING:
@@ -89,13 +92,70 @@ def _trash_sync(video: Path, subtitles: Sequence[Path], batch: TrashBatch, libra
     return moved[0][0]
 
 
-async def trash_media_file(media: MediaFile, library: Library, batch: TrashBatch) -> Path:
-    """把视频及与之配套的外挂字幕移入所在库根的回收目录, 返回视频的新位置.
+def _number_folder(
+    video: Path, library_root: Path, number: str | None, media_extensions: frozenset[str]
+) -> Path | None:
+    """视频所在的番号文件夹, 满足整体回收的磁盘与路径条件时返回, 否则 None; 文件行是否独占由调用方判定."""
+    folder = video.parent
+    if not number or folder.is_symlink() or same_path(folder, library_root) or not path_is_under(folder, library_root):
+        return None
+    if is_in_reserved_dir(folder):
+        return None
+    if not _fold(folder.name).startswith(_fold(number)):
+        return None
+    video_name = _fold(video.name)
+    for current, _dirs, names in os.walk(folder):
+        for name in names:
+            if Path(name).suffix.lower() in media_extensions and not (
+                same_path(Path(current), folder) and _fold(name) == video_name
+            ):
+                return None
+    return folder
 
-    任一文件移动失败时已移走的放回原位, 抛 ``OSError``. 视频不在磁盘上抛 ``FileNotFoundError``.
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def _trash_folder_sync(video: Path, folder: Path, batch: TrashBatch, library_root: Path) -> Path | None:
+    """整个文件夹移入回收目录, 返回视频的新位置; 目录跨设备无法改名时返回 None, 由调用方逐个文件挪."""
+    try:
+        return move_to_trash(folder, batch, library_root) / video.name
+    except OSError as exc:
+        if fsops.is_cross_device(exc):
+            return None
+        raise
+
+
+async def trash_media_file(
+    repo: Repository,
+    media: MediaFile,
+    library: Library,
+    batch: TrashBatch,
+    *,
+    media_extensions: frozenset[str],
+    number: str | None = None,
+) -> Path:
+    """把视频移入所在库根的回收目录, 返回视频的新位置.
+
+    视频的父目录是番号文件夹时整个文件夹一并移动 (NFO、图片、剧照、预告片、外挂字幕随之), 条件全部满足才算:
+    不是库根且在库根之内、不在保留目录, 目录名以番号 (``number``, 缺省取文件的番号) 开头, 其中 (含子目录)
+    没有别的视频 (按 ``media_extensions``), 也没有别的文件行落在其下. 文件夹移走后, 它的父目录 (如系列文件夹)
+    因此变空且不是库根则一并删除. 不满足时只移动视频与配套的外挂字幕.
+
+    任一移动失败时已移走的放回原位, 抛 ``OSError``. 视频不在磁盘上抛 ``FileNotFoundError``.
     """
     video = await existing_disk_path(Path(media.path))
     if video is None:
         raise FileNotFoundError(media.path)
+    library_root = Path(library.path)
+    folder = await asyncio.to_thread(_number_folder, video, library_root, number or media.number, media_extensions)
+    if folder is not None:
+        others = await repo.list_media_files_under(folder, library.id) if library.id is not None else []
+        if all(other.id == media.id for other in others):
+            trashed = await asyncio.to_thread(_trash_folder_sync, video, folder, batch, library_root)
+            if trashed is not None:
+                await prune_empty_dirs([folder.parent], library_root=library_root)
+                return trashed
     subtitles = await discover_subtitles(video, library.subtitle_extensions)
-    return await asyncio.to_thread(_trash_sync, video, subtitles, batch, Path(library.path))
+    return await asyncio.to_thread(_trash_sync, video, subtitles, batch, library_root)
