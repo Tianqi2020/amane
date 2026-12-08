@@ -583,6 +583,7 @@
           "subtitle": "Chinese subtitles"
         },
         "$": {
+          "label": "Kind",
           "element": {
             "label": "Written to",
             "options": {
@@ -593,9 +594,11 @@
             }
           },
           "template": {
-            "label": "Wording",
-            "description": "{value} stands for the value of that kind; Chinese subtitles have no value and are written as is; leave empty to skip"
+            "label": "Wording"
           }
+        },
+        "hints": {
+          "subtitle": "Chinese subtitles have no {value}; the wording is written as is; leave empty to skip"
         }
       },
       "write_set": {
