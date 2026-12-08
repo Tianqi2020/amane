@@ -1,9 +1,9 @@
-import { Badge, Button, Card, Group, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Alert, Badge, Button, Card, Group, SegmentedControl, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   listDuplicateReviewsOptions,
@@ -11,6 +11,7 @@ import {
   resolveDuplicateReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
+  ContentDifference,
   DuplicateAction,
   DuplicateFileInfo,
   DuplicateResolution,
@@ -88,7 +89,7 @@ function formatResolution(info: DuplicateFileInfo): string {
 
 type FileSide = "file" | "other";
 
-/** 重复影片审核: 整理时库里已有同番号同版本文件而被拦下的文件. */
+/** 重复影片审核: 整理时库里已有同番号同版本 (或版本不同但内容明显不同) 的文件而被拦下的文件. */
 export function DuplicateReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
@@ -178,32 +179,52 @@ export function DuplicateReviews() {
                     )}
                   </div>
                   {item.status === "pending" ? (
-                    <Group gap={4} wrap="wrap" justify="flex-end">
-                      <Button
-                        size="compact-xs"
-                        variant="light"
-                        disabled={resolve.isPending}
-                        onClick={() => void decideWithConfirm(item, "replace")}
-                      >
-                        {t("duplicates.actions.replace")}
-                      </Button>
-                      <Button
-                        size="compact-xs"
-                        variant="light"
-                        disabled={resolve.isPending}
-                        onClick={() => void decideWithConfirm(item, "keep_old")}
-                      >
-                        {t("duplicates.actions.keepOld")}
-                      </Button>
-                      <Button
-                        size="compact-xs"
-                        variant="light"
-                        disabled={resolve.isPending}
-                        onClick={() => decide(item, "keep_both")}
-                      >
-                        {t("duplicates.actions.keepBoth")}
-                      </Button>
-                    </Group>
+                    <Stack gap={6} align="flex-end">
+                      <ActionGroup label={t("duplicates.actions.groupCopies")}>
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => void decideWithConfirm(item, "replace")}
+                        >
+                          {t("duplicates.actions.replace")}
+                        </Button>
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => void decideWithConfirm(item, "keep_old")}
+                        >
+                          {t("duplicates.actions.keepOld")}
+                        </Button>
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => decide(item, "keep_both")}
+                        >
+                          {t("duplicates.actions.keepBoth")}
+                        </Button>
+                      </ActionGroup>
+                      <ActionGroup label={t("duplicates.actions.groupMistake")}>
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => void decideWithConfirm(item, "keep_old")}
+                        >
+                          {t("duplicates.actions.onlyExisting")}
+                        </Button>
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => void decideWithConfirm(item, "replace")}
+                        >
+                          {t("duplicates.actions.onlyNew")}
+                        </Button>
+                      </ActionGroup>
+                    </Stack>
                   ) : (
                     item.resolution != null && (
                       <Badge size="sm" variant="light">
@@ -212,6 +233,11 @@ export function DuplicateReviews() {
                     )
                   )}
                 </Group>
+                {item.looks_different && (
+                  <Alert color="orange" variant="light" py={6}>
+                    {t("duplicates.looksDifferent")}
+                  </Alert>
+                )}
                 <Group grow align="stretch" gap="sm" wrap="wrap">
                   <FileCard item={item} side="file" />
                   <FileCard item={item} side="other" />
@@ -226,6 +252,17 @@ export function DuplicateReviews() {
   );
 }
 
+function ActionGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Group gap={4} wrap="wrap" justify="flex-end">
+      <Text size="xs" c="dimmed">
+        {label}
+      </Text>
+      {children}
+    </Group>
+  );
+}
+
 /** 一侧文件的详情卡; 文件行已不在库里时只显示路径快照. */
 function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide }) {
   const { t } = useTranslation("nfoReviews");
@@ -236,6 +273,7 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
 
   const higherResolution =
     info != null && peer != null && isHigher(pixelCount(info), pixelCount(peer));
+  const differs = (name: ContentDifference) => (item.differences ?? []).includes(name);
   const larger = info != null && peer != null && isHigher(info.size, peer.size);
 
   return (
@@ -268,7 +306,11 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
             <Field label={t("duplicates.field.library")} value={info.library_name ?? DASH} />
             <Field label={t("duplicates.field.size")} value={formatFileSize(info.size)} />
             <Field label={t("duplicates.field.resolution")} value={formatResolution(info)} />
-            <Field label={t("duplicates.field.duration")} value={formatRuntime(info.duration)} />
+            <Field
+              label={t("duplicates.field.duration")}
+              value={formatRuntime(info.duration)}
+              mismatch={differs("duration")}
+            />
             <Field
               label={t("duplicates.field.subtitle")}
               value={info.has_subtitle ? t("duplicates.yes") : t("duplicates.no")}
@@ -281,6 +323,22 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
               label={t("duplicates.field.cd")}
               value={info.cd != null ? `CD${info.cd}` : DASH}
             />
+            <Field label={t("duplicates.field.nfoTitle")} value={info.nfo?.title ?? DASH} />
+            <Field
+              label={t("duplicates.field.year")}
+              value={info.nfo?.year != null ? String(info.nfo.year) : DASH}
+              mismatch={differs("year")}
+            />
+            <Field
+              label={t("duplicates.field.actors")}
+              value={info.nfo?.actors?.join(", ") || DASH}
+              mismatch={differs("actors")}
+            />
+            <Field
+              label={t("duplicates.field.studio")}
+              value={[info.nfo?.studio, info.nfo?.publisher].filter(Boolean).join(" / ") || DASH}
+              mismatch={differs("studio")}
+            />
           </Stack>
         )}
       </Stack>
@@ -288,13 +346,23 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
   );
 }
 
-function Field({ label, value }: { label: string; value: string }) {
+function Field({
+  label,
+  value,
+  mismatch = false,
+}: {
+  label: string;
+  value: string;
+  mismatch?: boolean;
+}) {
   return (
     <Group gap={6} wrap="nowrap" align="baseline">
       <Text size="xs" c="dimmed" w={56} style={{ flexShrink: 0 }}>
         {label}
       </Text>
-      <Text size="xs">{value}</Text>
+      <Text size="xs" c={mismatch ? "red" : undefined} fw={mismatch ? 600 : undefined}>
+        {value}
+      </Text>
     </Group>
   );
 }

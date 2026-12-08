@@ -7,11 +7,15 @@ import pytest
 
 from amane.db.models import MediaFile
 from amane.organize.duplicates import (
+    ContentDifference,
     DuplicateVersion,
     FileVersion,
+    NfoSummary,
     VersionSource,
     are_duplicates,
+    compare_content,
     file_version,
+    nfo_summary,
     nfo_version,
 )
 from amane.parsing import ContentType, Mosaic
@@ -208,3 +212,133 @@ def test_are_duplicates_reads_nfo(tmp_path: Path) -> None:
     # 中文字幕不影响版本.
     _write_nfo(left.with_suffix(".nfo"), "<tag>流出</tag><tag>中文字幕</tag>")
     assert are_duplicates(a, b, ContentType.CENSORED)
+
+
+def _summary(**kwargs: object) -> NfoSummary:
+    return NfoSummary.model_validate(kwargs)
+
+
+def _full_nfo(
+    path: Path, *, actors: tuple[str, ...] = (), premiered: str = "", studio: str = "", publisher: str = ""
+) -> None:
+    body = "".join(f"<actor><name>{a}</name></actor>" for a in actors)
+    for tag, value in (("premiered", premiered), ("studio", studio), ("publisher", publisher)):
+        if value:
+            body += f"<{tag}>{value}</{tag}>"
+    _write_nfo(path, body + "<runtime>120</runtime>")
+
+
+def test_nfo_summary_reads_fields(tmp_path: Path) -> None:
+    video = _video(tmp_path)
+    _full_nfo(video.with_suffix(".nfo"), actors=("甲", "乙"), premiered="2021-03-04", studio="S1", publisher="P1")
+    summary = nfo_summary(_mf_at(video))
+    assert summary == NfoSummary(title="t", year=2021, actors=["甲", "乙"], studio="S1", publisher="P1", runtime=120)
+
+
+def test_nfo_summary_falls_back_to_backup_and_skips_broken(tmp_path: Path) -> None:
+    video = _video(tmp_path)
+    video.with_suffix(".nfo").write_bytes(b"<movie><title>")
+    _full_nfo(tmp_path / "ABC-123.nfo.bak", premiered="1999-05-06")
+    summary = nfo_summary(_mf_at(video))
+    assert summary is not None and summary.year == 1999
+
+
+def test_nfo_summary_prefers_backup(tmp_path: Path) -> None:
+    """整理前的旧 NFO (.nfo.bak) 反映文件本身是哪部片, 优先于 amane 按网上数据重写的 NFO."""
+    video = _video(tmp_path)
+    _full_nfo(video.with_suffix(".nfo"), premiered="2009-01-01")
+    _full_nfo(tmp_path / "ABC-123.nfo.bak", premiered="2004-01-01")
+    summary = nfo_summary(_mf_at(video))
+    assert summary is not None and summary.year == 2004
+
+
+@pytest.mark.parametrize("raw", [None, b"", b"\xff\xfe not xml", b"<other/>"])
+def test_nfo_summary_unreadable_is_none(tmp_path: Path, raw: bytes | None) -> None:
+    video = _video(tmp_path)
+    if raw is not None:
+        video.with_suffix(".nfo").write_bytes(raw)
+    assert nfo_summary(_mf_at(video)) is None
+    assert nfo_summary(_mf_at(tmp_path / "missing.mp4")) is None
+
+
+def _mf_at(path: Path) -> MediaFile:
+    return MediaFile(id=1, path=str(path), library_id=1, metadata_id=1)
+
+
+A = ContentDifference.ACTORS
+Y = ContentDifference.YEAR
+D = ContentDifference.DURATION
+S = ContentDifference.STUDIO
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "left_seconds", "right_seconds", "differences", "looks_different"),
+    [
+        # 演员: 无交集即明显不同; 有交集、任一侧为空不算; 全半角与大小写不计.
+        (_summary(actors=["甲"]), _summary(actors=["乙"]), None, None, (A,), True),
+        (_summary(actors=["甲", "乙"]), _summary(actors=["乙", "丙"]), None, None, (), False),
+        (_summary(actors=["甲"]), _summary(), None, None, (), False),
+        (_summary(actors=["Ａbc"]), _summary(actors=["ABC"]), None, None, (), False),
+        # 年份: 单项不足以明显不同.
+        (_summary(year=2020), _summary(year=2021), None, None, (Y,), False),
+        (_summary(year=2020), _summary(year=2020), None, None, (), False),
+        (_summary(year=2020), _summary(), None, None, (), False),
+        # 时长: 超过 10 分钟且超过较长一方的 15%.
+        (None, None, 7200, 5400, (D,), False),
+        (None, None, 7200, 6700, (), False),  # 差 8 分多, 不到 10 分钟
+        (None, None, 8000, 7300, (), False),  # 差 11 分多, 但不到较长一方的 15% (20 分钟)
+        (None, None, 7200, None, (), False),
+        # 片商: 片商与发行商取并集, 无交集才算.
+        (_summary(studio="S1"), _summary(studio="S2"), None, None, (S,), False),
+        (_summary(studio="S1"), _summary(publisher="s1"), None, None, (), False),
+        (_summary(studio="S1", publisher="P"), _summary(studio="S2", publisher="P"), None, None, (), False),
+        (_summary(studio="S1"), _summary(), None, None, (), False),
+        # 两项以上 (年份 / 时长 / 片商) 才明显不同.
+        (_summary(year=2020, studio="S1"), _summary(year=2021, studio="S2"), None, None, (Y, S), True),
+        (_summary(year=2020), _summary(year=2021), 7200, 5400, (Y, D), True),
+        # 演员无交集与其它项同在时, 差异全列出.
+        (_summary(actors=["甲"], year=2020), _summary(actors=["乙"], year=2021), None, None, (A, Y), True),
+        # 读不到 NFO: 只比时长.
+        (None, _summary(actors=["乙"]), 7200, 5400, (D,), False),
+        (None, None, None, None, (), False),
+    ],
+)
+def test_compare_content_rules(
+    left: NfoSummary | None,
+    right: NfoSummary | None,
+    left_seconds: float | None,
+    right_seconds: float | None,
+    differences: tuple[ContentDifference, ...],
+    looks_different: bool,
+) -> None:
+    result = compare_content(left, right, left_seconds, right_seconds)
+    assert result.differences == differences
+    assert result.looks_different is looks_different
+    mirrored = compare_content(right, left, right_seconds, left_seconds)
+    assert set(mirrored.differences) == set(differences)
+
+
+def test_different_version_but_different_content_is_duplicate(tmp_path: Path) -> None:
+    left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
+    a, b = _mf_at(left), _mf_at(right)
+    b.id = 2
+    _full_nfo(left.with_suffix(".nfo"), actors=("甲",))
+    _write_nfo(right.with_suffix(".nfo"), "<actor><name>乙</name></actor><tag>流出</tag>")
+    assert are_duplicates(a, b, ContentType.CENSORED)
+    assert are_duplicates(b, a, ContentType.CENSORED)
+    # 内容相同 (演员有交集) 版本不同: 不算.
+    _write_nfo(right.with_suffix(".nfo"), "<actor><name>甲</name></actor><tag>流出</tag>")
+    assert not are_duplicates(a, b, ContentType.CENSORED)
+    # 无 NFO 只有时长: 一项不足.
+    right.with_suffix(".nfo").unlink()
+    left.with_suffix(".nfo").unlink()
+    b.mosaic, a.duration, b.duration = Mosaic.LEAKED, 7200, 3000
+    assert not are_duplicates(a, b, ContentType.CENSORED)
+    # 同一物理文件、分段不相容时, 内容再不同也不算.
+    _write_nfo(left.with_suffix(".nfo"), "<actor><name>甲</name></actor>")
+    _write_nfo(right.with_suffix(".nfo"), "<actor><name>乙</name></actor>")
+    assert are_duplicates(a, b, ContentType.CENSORED)
+    cd1, cd2 = _video(tmp_path, "ABC-123-CD1.mp4"), _video(tmp_path, "ABC-123-CD2.mp4")
+    c, d = _mf_at(cd1), _mf_at(cd2)
+    d.id, d.mosaic = 3, Mosaic.LEAKED
+    assert not are_duplicates(c, d, ContentType.CENSORED)

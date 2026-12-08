@@ -21,7 +21,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `media` | `/media` | MediaFile + 记录批量删除 + 按视频路径批量还原 `.nfo.bak` (不改数据库) |
 | `nfo-reviews` | `/nfo-reviews` | 旧 NFO 导入的冲突判定记录; 人工选定取值经 `update_metadata` 加锁写入, 库开启自动整理时顺带入队 ORGANIZE |
 | `series-folder-reviews` | `/series-folder-reviews` | 整理时因系列文件夹与系列不一致被拦下的文件; resolve 三种决定 (`keep_folder` / `accept_new` / `recheck`), 放行即入队 ORGANIZE, 处理前核对现状, 不符或仍不一致返回 409 |
-| `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本文件被拦下的文件; resolve 三种决定 (`replace` / `keep_old` / `keep_both`), 前两者移入回收目录, 放行即入队 ORGANIZE; 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
+| `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本 (或内容明显不同) 文件被拦下的文件, 带 NFO 摘要与内容比对结果; resolve 三种决定 (`replace` / `keep_old` / `keep_both`), 前两者移入回收目录, 放行即入队 ORGANIZE; 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
 | `identity-reviews` | `/identity-reviews` | 旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被整理处理器搁置的文件; resolve 只有 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE), 已处理返回 409; 「不是」无操作, 保持搁置, 手动改番号重刮 |
 | `metadata` | `/metadata` | 番号条目 + 字段 merge / 条目 merge / crop / facet 筛选 / user-tag / batch / schema |
 | `actors` | `/actors` | 演员浏览 (含用户标签筛选)、人物 PATCH / 锁、批量性别与批量清空、用户标签挂载; 单条刮削与单条清空已弃用; 身份治理经由 facets |

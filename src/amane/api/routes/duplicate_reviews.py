@@ -1,4 +1,4 @@
-"""重复影片审核: 列出整理时因库里已有同番号同版本文件而被拦下的文件, 人工决定."""
+"""重复影片审核: 列出整理时因库里已有同番号同版本 (或版本不同但内容明显不同) 的文件而被拦下的文件, 人工决定."""
 
 import asyncio
 from contextlib import AsyncExitStack
@@ -21,7 +21,7 @@ from ...db.repos import DuplicateReviewRow
 from ...handlers.duplicates import find_duplicates, trash_media_file
 from ...handlers.models import OrganizePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
-from ...organize.duplicates import file_version
+from ...organize.duplicates import NfoSummary, compare_content, file_version, nfo_summary
 from ...parsing import ContentType, parse_file_info
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.duplicate_reviews import (
@@ -43,7 +43,7 @@ router = APIRouter(prefix="/duplicate-reviews", tags=["duplicate-reviews"])
 
 
 def _file_info(
-    media: MediaFile | None, content_type: ContentType, libraries: dict[int, Library]
+    media: MediaFile | None, content_type: ContentType, libraries: dict[int, Library], nfo: NfoSummary | None
 ) -> DuplicateFileInfo | None:
     if media is None or media.id is None:
         return None
@@ -63,6 +63,7 @@ def _file_info(
         version=version.version,
         version_source=version.source,
         cd=parse_file_info(path=Path(media.path)).cd,
+        nfo=nfo,
         created_at=media.created_at,
     )
 
@@ -78,6 +79,15 @@ def _item(
     libraries: dict[int, Library],
 ) -> DuplicateReviewItem:
     assert review.id is not None
+    nfos = [
+        nfo_summary(m, libraries[m.library_id].trailer_pattern if m.library_id in libraries else None) if m else None
+        for m in (media, other)
+    ]
+    comparison = (
+        compare_content(nfos[0], nfos[1], media.duration, other.duration)
+        if media is not None and other is not None
+        else None
+    )
     return DuplicateReviewItem(
         id=review.id,
         metadata_id=review.metadata_id,
@@ -87,8 +97,10 @@ def _item(
         resolution=review.resolution,
         path=review.path,
         other_path=review.other_path,
-        file=_file_info(media, content_type, libraries),
-        other=_file_info(other, content_type, libraries),
+        file=_file_info(media, content_type, libraries, nfos[0]),
+        other=_file_info(other, content_type, libraries, nfos[1]),
+        differences=list(comparison.differences) if comparison else [],
+        looks_different=comparison.looks_different if comparison else False,
         created_at=review.created_at,
         updated_at=review.updated_at,
     )
@@ -119,7 +131,7 @@ async def list_duplicate_reviews(
 ) -> DuplicateReviewListResponse:
     rows, total = await repo.list_duplicate_reviews(status=status, offset=offset, limit=limit)
     libraries = await _libraries(repo)
-    # 版本要读 NFO, 整页放进线程里算.
+    # 版本与 NFO 摘要要读 NFO, 整页放进线程里算.
     items = await asyncio.to_thread(lambda: [_row_item(row, libraries) for row in rows])
     return DuplicateReviewListResponse(items=items, total=total)
 
