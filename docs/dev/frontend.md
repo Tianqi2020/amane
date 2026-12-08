@@ -28,6 +28,8 @@
 | **Ops** | `/network` | `routes/network.tsx` | `components/network-check/`, `hooks/use-network-check.ts` |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
 
+测试模式卡片 (`components/test-mode/test-mode-card.tsx`) 由 `routes/settings.tsx` 插在 `test_mode` 一节表单之上, 顶栏标记在 `app-shell.tsx` (读配置查询, 不轮询状态接口; 状态接口会扫描存放处, 只由卡片使用 `hooks/use-test-mode.ts`); 撤回结果在任务面板里列出跳过 / 失败项.
+
 Settings 的分节由 `HotSettings` schema 自动生成, 新增一节要同步 `settings.json` 的 `tabs` 与 `fields` 两组文案. 只有 `fields` 与枚举有编译期断言 (`i18n/check/setting-schema.ts`); `tabs` / `sections` 缺 key 不会被 `pnpm check` 挡住, 界面直接回退显示原始 key, 因此这两组要人工核.
 
 路由由 `@tanstack/router-vite-plugin` 从 `routes/` 生成 (`routeTree.gen.ts` 不手改): 文件名的点号即路径层级, 需要独立 URL 又共享布局的一层写成 `xxx.tsx` + `xxx.index.tsx`, 叶页与父级同段时用尾随 `_`. `tanstackRouter()` 必须排在 JSX 转换插件之前, 顺序颠倒时构建失败.

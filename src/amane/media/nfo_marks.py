@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict
 
 from ..config import NfoConfig
 from ..enums import NfoTagCategory, NfoTagElement
+from ..library import fsops
+from ..library.journal import get_journal
 from ..library.rules import DEFAULT_TRAILER_PATTERN, is_skipped_media, is_video_media
 from ..parsing import NFO_DEFINITION_LABELS
 from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
@@ -428,8 +430,14 @@ def _discard_tmp(tmp: Path) -> None:
         logger.warning("nfo temp file cleanup failed", path=str(tmp), error=str(exc))
 
 
-def _write_atomic(nfo: Path, data: bytes, *, backup: bool) -> bool:
-    """先写同目录临时文件, 再改名顶替原文件; 失败时先还原已做过的备份, 再尽力删临时文件, 抛出原始错误. 返回是否做了备份."""
+def _write_atomic(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None = None) -> bool:
+    """先写同目录临时文件, 再改名顶替原文件; 失败时先还原已做过的备份, 再尽力删临时文件, 抛出原始错误. 返回是否做了备份.
+
+    测试模式开启时不走临时文件 (库内不留可能被误判的残留): 按「保全原 NFO + 创建新 NFO」记账 (``fsops.create``),
+    撤回即恢复原件.
+    """
+    if get_journal().active:
+        return _write_journaled(nfo, data, backup=backup, library_root=library_root)
     tmp = nfo.with_name(f"{nfo.name}.{uuid.uuid4().hex[:8]}.tmp")
     backed_up = False
     try:
@@ -455,6 +463,22 @@ def _write_atomic(nfo: Path, data: bytes, *, backup: bool) -> bool:
     return backed_up
 
 
+def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None) -> bool:
+    backed_up = False
+    try:
+        if backup:
+            backed_up = backup_existing_nfo.sync(nfo, library_root=library_root)
+        fsops.create(nfo, lambda: nfo.write_bytes(data), library_root=library_root)
+    except OSError as exc:
+        if backed_up:
+            try:
+                fsops.move(nfo_backup_path(nfo), nfo, library_root=library_root, mover=fsops.rename)
+            except OSError as restore_exc:
+                raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
+        raise
+    return backed_up
+
+
 @in_thread
 def patch_nfo_file_marks(
     video_path: Path,
@@ -466,6 +490,7 @@ def patch_nfo_file_marks(
     options: NfoConfig,
     nfo_path: Path | None = None,
     trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
+    library_root: Path | None = None,
 ) -> FileMarksNfoResult:
     """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式, 校正视频旁 NFO.
 
@@ -502,7 +527,7 @@ def patch_nfo_file_marks(
 
     data = (_UTF8_BOM if bom else b"") + patch.text.encode("utf-8")
     try:
-        _write_atomic(nfo, data, backup=options.backup_existing)
+        _write_atomic(nfo, data, backup=options.backup_existing, library_root=library_root)
     except OSError as exc:
         logger.warning("nfo file marks patch failed", path=str(nfo), error=str(exc))
         return _failed(nfo, f"写入 NFO 失败: {exc}")

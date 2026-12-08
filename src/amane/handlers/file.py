@@ -20,11 +20,13 @@ from ..library import (
     TrashBatch,
     TrashBatchKind,
     ancestor_dirs,
+    fsops,
     move_to_trash,
     prune_empty_dirs,
     undo_trash,
 )
-from ..library.rules import is_in_trash
+from ..library.journal import JournalOp, get_journal
+from ..library.rules import is_in_reserved_dir
 from ..media import (
     CoverKind,
     ResourceStore,
@@ -158,11 +160,13 @@ async def execute_file_operations(
     if library is not None:
         subtitles = await discover_subtitles(source_path, library.subtitle_extensions)
 
+    library_root = Path(library.path) if library is not None else None
     org_result = await execute_organize(
         source=source_path,
         target_dir=paths.video.parent,
         target_stem=paths.video.stem,
         mode=move_mode,
+        library_root=library_root,
     )
 
     if org_result.outcome is PlaceOutcome.CONFLICT:
@@ -194,7 +198,7 @@ async def execute_file_operations(
     if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
         nfo_options = config.nfo if config is not None else NfoConfig()
         if nfo_options.backup_existing:
-            await backup_existing_nfo(paths.nfo)
+            await backup_existing_nfo(paths.nfo, library_root=library_root)
         await write_nfo_file(
             metadata,
             paths.nfo,
@@ -203,6 +207,7 @@ async def execute_file_operations(
             definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
             frame_rate_label=frame_rate_label(media_file.video_frame_rate),
             format3d=effective_format3d(media_file, is_vr=metadata.vr),
+            library_root=library_root,
         )
 
     # 字幕按模板落到 video_dest 侧.
@@ -314,7 +319,20 @@ async def commit_organized_media_file(
             await repo.delete_media_file(media.id)
         return
 
+    # 先记后做: 数据库路径只回退这一处, 撤回时把路径改回原处; 其余元数据不退回.
+    journal = get_journal()
+    seq = None
+    if journal.active and str(placed) != media.path:
+        seq = journal.begin(
+            JournalOp.MEDIA_PATH,
+            path=media.path,
+            dest=str(placed),
+            library_root=library_root,
+            media_file_id=media.id,
+        )
     write = await repo.update_media_file_path(media.id, str(placed))
+    if seq is not None:
+        journal.done(seq, ok=write.updated is not None)
     if write.updated is not None:
         if library is not None:
             await refresh_external_subtitle(repo, write.updated, library)
@@ -350,7 +368,7 @@ async def acquire_first_local(urls: list[str], store: ResourceStore, client: Web
     return None
 
 
-def _write_into_library(source: Path, target: Path) -> None:
+def _write_into_library(source: Path, target: Path, library_root: Path | None = None) -> None:
     """按新文件落盘库内产物: 模式位与 ACL 由目标目录决定, 不继承源文件.
 
     源在 data 目录, 那里通常只授予容器用户访问; 带上源的元数据会把这张 ACL 搬进媒体库,
@@ -360,10 +378,12 @@ def _write_into_library(source: Path, target: Path) -> None:
     不写临时文件再改名: 网盘挂载 (rclone 等) 对刚写入、尚未提交的对象不支持改名, 而写入
     本身成功, 改名返回 EIO 会让整个整理任务中断. 目录不可写时删除与写入先后失败, 按失败
     上报.
+
+    测试模式开启时旧产物挪进存放处而不是删除, 新文件作为新建记账 (见 ``library/fsops.py``).
     """
     try:
-        target.unlink(missing_ok=True)
-        shutil.copyfile(source, target)
+        fsops.remove(target, library_root=library_root, missing_ok=True)
+        fsops.create(target, lambda: shutil.copyfile(source, target), library_root=library_root)
     except OSError as exc:
         logger.error("library write failed", source=str(source), target=str(target), error=str(exc))
         raise
@@ -459,12 +479,12 @@ class LibraryImagePlacer:
                 return PlaceResult.UNCHANGED
             trashed = move_to_trash(target, self._batch, self._library_root)
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            _write_into_library(final, target)
+            fsops.mkdir(target.parent, library_root=self._library_root)
+            _write_into_library(final, target, self._library_root)
         except OSError:
             # 写入失败: 旧文件放回原位, 异常继续向上抛, 任务按失败上报.
             if trashed is not None:
-                undo_trash(trashed, target)
+                undo_trash(trashed, target, library_root=self._library_root)
             raise
         return PlaceResult.WRITTEN
 
@@ -698,7 +718,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 if mf.id is not None:
                     mf_path = Path(mf.path)
                     missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
-                    if missing or not is_descendant(mf_path, library_root) or is_in_trash(mf_path):
+                    if missing or not is_descendant(mf_path, library_root) or is_in_reserved_dir(mf_path):
                         await self._repo.delete_media_file(mf.id)
                     else:
                         kind = await _classify_indexed(mf_path, scan)

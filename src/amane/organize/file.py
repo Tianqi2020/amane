@@ -5,6 +5,7 @@ from pathlib import Path
 import structlog
 
 from ..enums import MoveMode
+from ..library import fsops
 from ..library.rules import POINTER_EXTENSIONS
 from ..utils.path import existing_disk_path
 from ..utils.threads import in_thread
@@ -98,8 +99,11 @@ def execute_organize(
     mode: MoveMode,
     *,
     suffix: str | None = None,
+    library_root: Path | None = None,
 ) -> OrganizeResult:
     """落盘单元, 一次一个文件.
+
+    写盘经 ``library.fsops``: 测试模式开启时记账且不真删 (``library_root`` 决定存放处位置).
 
     目标被占用时不改名、不动磁盘, 返回 CONFLICT 交给调用方记账; 冲突不自动解决.
     例外是 `.strm` 指针: 目标由源重建, 内容不同即换掉.
@@ -111,7 +115,7 @@ def execute_organize(
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"源文件不存在: {source}")
 
     try:
-        target_dir.mkdir(parents=True, exist_ok=True)
+        fsops.mkdir(target_dir, library_root=library_root)
         dest = video_dest(target_dir, target_stem, disk_source, suffix)
         check = target_state.sync(disk_source, dest)
         match check.state:
@@ -122,10 +126,10 @@ def execute_organize(
                 # 旧指针是上一轮整理的产物: 内容一致即已就位, 不一致则移除, 由本轮重新落盘.
                 if disk_source.read_bytes() == dest.read_bytes():
                     if mode is MoveMode.MOVE:
-                        disk_source.unlink()
+                        fsops.remove(disk_source, library_root=library_root)
                     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=dest)
                 logger.info("organize replacing stale pointer", source=str(disk_source), dest=str(dest))
-                dest.unlink()
+                fsops.remove(dest, library_root=library_root)
             case TargetState.OCCUPIED:
                 logger.warning("organize target occupied", source=str(disk_source), dest=str(dest))
                 return OrganizeResult(outcome=PlaceOutcome.CONFLICT, dest=dest)
@@ -139,13 +143,13 @@ def execute_organize(
 
         match mode:
             case MoveMode.MOVE:
-                disk_source.move(dest)
+                fsops.move(disk_source, dest, library_root=library_root)
             case MoveMode.COPY:
-                disk_source.copy(dest)
+                fsops.create(dest, lambda: disk_source.copy(dest), library_root=library_root)
             case MoveMode.HARDLINK:
-                dest.hardlink_to(disk_source)
+                fsops.create(dest, lambda: dest.hardlink_to(disk_source), library_root=library_root)
             case MoveMode.SYMLINK:
-                dest.symlink_to(disk_source)
+                fsops.create(dest, lambda: dest.symlink_to(disk_source), library_root=library_root)
 
         logger.debug("file organized", source=source.name, dest=str(dest), mode=mode)
         return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=dest)

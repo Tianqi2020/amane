@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   AppShell,
+  Badge,
   Box,
   Burger,
   Divider,
@@ -23,6 +24,7 @@ import {
   IconGitCompare,
   IconDeviceMobile,
   IconFileText,
+  IconFlask,
   IconFolders,
   IconLanguage,
   IconLayoutSidebarLeftCollapse,
@@ -49,6 +51,7 @@ import { useTranslation } from "react-i18next";
 import { APP_SHELL_HEADER_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { VersionMenu } from "@/components/layout/version-menu";
+import { useConfig } from "@/hooks/use-config";
 import { APP_NAME, GITHUB_URL } from "@/lib/app";
 import { navItemClick } from "@/lib/nav-defaults";
 import { shellEnvironment } from "@/lib/shell";
@@ -354,6 +357,28 @@ function HeaderBrand() {
   );
 }
 
+/** 测试模式开着时的顶栏标记, 点击跳到设置页的测试模式卡片. */
+function TestModeBadge() {
+  const { t } = useTranslation("common");
+  const navigate = useNavigate();
+  // 只读已有的配置查询: 状态接口要读账本并扫描存放处, 不该由常驻的顶栏轮询.
+  const { data: config } = useConfig();
+  if (!config?.test_mode?.enabled) return null;
+  return (
+    <Tooltip label={t("testMode.hint")}>
+      <Badge
+        color="orange"
+        variant="filled"
+        leftSection={<IconFlask size={12} />}
+        style={{ cursor: "pointer", flexShrink: 0 }}
+        onClick={() => void navigate({ to: "/settings", search: { section: "test_mode" } })}
+      >
+        {t("testMode.badge")}
+      </Badge>
+    </Tooltip>
+  );
+}
+
 function GithubLink({ visibleFrom }: { visibleFrom?: "sm" }) {
   const { t } = useTranslation("common");
 
@@ -413,6 +438,7 @@ export function AppShellLayout(): ReactNode {
           <HeaderBrand />
           <HeaderSearch />
           <Group ml="auto" gap="xs" wrap="nowrap">
+            <TestModeBadge />
             <ConnectionIndicator />
             <ThemeToggle />
             <LanguageMenu />

@@ -137,6 +137,14 @@ from .tasks import (
     TaskWorkerResponse,
     UpscaleSubmission,
 )
+from .test_mode import (
+    TestModeClearResiduesResponse,
+    TestModeCommitResponse,
+    TestModeLibraryCount,
+    TestModeResidue,
+    TestModeStatusResponse,
+    TestModeUndoResponse,
+)
 from .user_tags import UserTagLinksResponse, UserTagResponse
 
 __all__ = [
@@ -262,6 +270,12 @@ __all__ = [
     "TaskResponse",
     "TaskSubmission",
     "TaskWorkerResponse",
+    "TestModeClearResiduesResponse",
+    "TestModeCommitResponse",
+    "TestModeLibraryCount",
+    "TestModeResidue",
+    "TestModeStatusResponse",
+    "TestModeUndoResponse",
     "UpscaleSubmission",
     "UserTagLinksResponse",
     "UserTagResponse",

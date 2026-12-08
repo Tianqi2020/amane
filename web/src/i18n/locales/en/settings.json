@@ -15,7 +15,8 @@
     "llm": "LLM Translation",
     "watermark": "Watermark",
     "semantic": "Semantic Search",
-    "feature_tags": "Feature tags"
+    "feature_tags": "Feature tags",
+    "test_mode": "Test mode"
   },
   "sections": {
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
@@ -1075,6 +1076,48 @@
         "label": "Favorite tag",
         "description": "User tag used to mark favorited titles and actors"
       }
+    },
+    "test_mode": {
+      "enabled": {
+        "label": "Enabled",
+        "description": "Log every change to library files, keep originals instead of deleting them, and undo or commit later. Database changes are not rolled back"
+      }
     }
+  },
+  "testMode": {
+    "cardTitle": "Test mode records",
+    "stateOn": "On",
+    "stateOff": "Off",
+    "undoRunning": "Undo running",
+    "disabledWithEntries": "Test mode is off, but unresolved records remain. You can still restore or clear them.",
+    "summary": "{{value}} changes recorded, .amane_undo uses {{size}}",
+    "libraryRow": "{{name}}: {{value}}",
+    "unknownLibrary": "Not in any library",
+    "undoAll": "Restore all",
+    "commit": "Keep changes and clear records",
+    "loadError": "Failed to load test mode status",
+    "undoSubmitted": "Undo task submitted",
+    "commitDone": "Records cleared",
+    "undoConfirmTitle": "Restore everything?",
+    "undoConfirmBody": "All {{value}} recorded changes will be reverted. Files you modified yourself, or whose original location is occupied, are skipped and listed in the task result.",
+    "undoConfirmNote": "Metadata and settings in the database are not rolled back.",
+    "commitConfirmTitle": "Keep changes and clear records?",
+    "commitConfirmBody": "This permanently deletes the original files saved in .amane_undo and {{value}} records. They can no longer be restored.",
+    "undoConfirmBody_one": "testMode.undoConfirmBody",
+    "undoConfirmBody_other": "testMode.undoConfirmBody",
+    "commitConfirmBody_one": "testMode.commitConfirmBody",
+    "commitConfirmBody_other": "testMode.commitConfirmBody",
+    "summary_one": "testMode.summary",
+    "summary_other": "testMode.summary",
+    "libraryRow_one": "testMode.libraryRow",
+    "libraryRow_other": "testMode.libraryRow",
+    "orphansTitle": "Some stores could not be fully removed",
+    "orphansBody": "The records were cleared, but these store folders are still there. Remove them by hand, or use \"Clear leftovers\" below:",
+    "residuesTitle": "Leftover stores outside the journal",
+    "residuesBody": "{{value}} folders, {{size}} in total, are not in the journal (left behind when records were cleared, or the journal was lost). They will not be undone and do not show in the scan or cleanup panels.",
+    "clearResidues": "Clear leftovers",
+    "residuesCleared": "Leftovers cleared",
+    "residuesConfirmTitle": "Clear leftovers?",
+    "residuesConfirmBody": "This permanently deletes {{value}} leftover store folders ({{size}}). It cannot be undone."
   }
 }

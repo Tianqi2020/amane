@@ -9,6 +9,7 @@ from pathlib import Path
 
 import structlog
 
+from ..library import fsops
 from ..parsing.nfo_files import NFO_SUFFIX, is_nfo, is_nfo_backup, nfo_backup_path
 from ..utils.threads import in_thread
 
@@ -16,12 +17,12 @@ logger = structlog.get_logger()
 
 
 @in_thread
-def backup_existing_nfo(nfo_path: Path) -> bool:
+def backup_existing_nfo(nfo_path: Path, *, library_root: Path | None = None) -> bool:
     """``nfo_path`` 已存在且尚无备份时改名为备份; 返回是否改名."""
     backup = nfo_backup_path(nfo_path)
     if not nfo_path.is_file() or backup.exists():
         return False
-    nfo_path.rename(backup)
+    fsops.move(nfo_path, backup, library_root=library_root, mover=fsops.rename)
     logger.info("nfo backed up", path=str(nfo_path), backup=str(backup))
     return True
 
@@ -70,7 +71,7 @@ def _find_backup(video_path: Path) -> Path | RestoreOutcome:
 
 
 @in_thread
-def restore_nfo_backup(video_path: Path) -> RestoreOutcome:
+def restore_nfo_backup(video_path: Path, *, library_root: Path | None = None) -> RestoreOutcome:
     """把视频旁的备份改回 NFO, 先删去 Amane 写出的同名 NFO.
 
     同名备份 (``{视频名}.nfo.bak``) 优先; 没有时取目录中唯一的备份, 覆盖 ``movie.nfo`` 一类非同名原件.
@@ -80,8 +81,8 @@ def restore_nfo_backup(video_path: Path) -> RestoreOutcome:
         return found
     target = found.with_name(found.name[: -len(".bak")])
     try:
-        target.unlink(missing_ok=True)
-        found.rename(target)
+        fsops.remove(target, library_root=library_root, missing_ok=True)
+        fsops.move(found, target, library_root=library_root, mover=fsops.rename)
     except OSError as exc:
         logger.warning("nfo restore failed", backup=str(found), error=str(exc))
         return RestoreOutcome.FAILED

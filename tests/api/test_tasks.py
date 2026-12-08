@@ -182,7 +182,8 @@ class TestSubmitTask:
         schema = await client.get("tasks/schema")
         assert schema.status_code == 200
         covered = set(schema.json()["discriminator"]["mapping"].keys())
-        missing = set(TaskType) - covered
+        # 撤回任务只经 POST /test-mode/undo 提交, 不进通用提交入口.
+        missing = set(TaskType) - covered - {TaskType.TEST_MODE_UNDO}
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
 
     @pytest.mark.asyncio(loop_scope="function")

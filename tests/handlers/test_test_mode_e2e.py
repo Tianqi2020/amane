@@ -1,0 +1,517 @@
+"""测试模式端到端: 真实 handler 跑完 ORGANIZE / DELETE / 回收站还原 / NFO 还原后, 撤回让目录树逐字节回到改动前."""
+
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+import pytest
+from PIL import Image
+
+from amane.config import HotSettings, ScrapingConfig
+from amane.db.models import MediaFileStatus, TaskType
+from amane.enums import LinkMode, MoveMode
+from amane.handlers import (
+    DeleteHandler,
+    DeletePayload,
+    LibraryTaskLocks,
+    OrganizeHandler,
+    OrganizePayload,
+    TestModeUndoHandler,
+    TestModeUndoPayload,
+)
+from amane.handlers.protocol import TaskResult
+from amane.library import InventoryStore, LibraryScan, TrashBatch, TrashBatchKind, fsops, scan_inventory
+from amane.library.delete import delete_target
+from amane.library.journal import ChangeJournal, JournalOp, set_journal
+from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
+from amane.library.trash import RestoreItem, move_to_trash, restore_from_trash
+from amane.media.nfo_backup import RestoreOutcome, backup_existing_nfo, restore_nfo_backup
+from tests.helpers import tree_snapshot
+
+if TYPE_CHECKING:
+    from amane.db.models import Library
+    from amane.db.repository import Repository
+    from amane.handlers.models import TestModeUndoResult
+    from amane.media import ResourceStore
+    from amane.net.http import WebClient
+
+
+class _ImageClient:
+    """只为 ResourceStore 供图: 下载写出纯蓝 JPEG, 与库里已有的红图字节不同."""
+
+    async def download(self, url: str, dest: Path, **kwargs) -> bool:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (200, 280), "blue").save(dest)
+        return True
+
+    async def resolve_final_url(self, url: str, **kwargs) -> str:
+        return url
+
+
+def _red(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (200, 280), "red").save(path)
+
+
+def _symlinks_allowed(tmp_path: Path) -> bool:
+    probe = tmp_path / "_probe_link"
+    try:
+        probe.symlink_to(tmp_path)
+    except OSError:
+        return False
+    probe.unlink()
+    return True
+
+
+class _World:
+    """一个小库: incoming 里有待整理的视频与字幕, 落盘位置上已有用户的 NFO 与图片."""
+
+    def __init__(self, repo: Repository, store: ResourceStore, tmp_path: Path) -> None:
+        self.repo = repo
+        self.store = store
+        self.tmp = tmp_path
+        self.root = tmp_path / "lib"
+        self.links = tmp_path / "emby"
+        self.locks = LibraryTaskLocks()
+        self.library: Library | None = None
+        self.media_id = 0
+        self.src = self.root / "incoming" / "MIDV-123.mp4"
+        self.dest_dir = self.root / "Studio" / "MIDV-123"
+
+    async def build(self, *, mode: MoveMode = MoveMode.MOVE, linked: bool = False) -> None:
+        self.src.parent.mkdir(parents=True)
+        self.src.write_bytes(b"video bytes")
+        self.src.with_suffix(".srt").write_text("subtitle")
+        (self.root / "incoming" / "notes.txt").write_text("left behind")
+        # 目的地上已有用户整理过的东西.
+        base = self.links if linked else self.dest_dir
+        base = base / "Studio" / "MIDV-123" if linked else base
+        (base).mkdir(parents=True, exist_ok=True)
+        (base / "MIDV-123.nfo").write_text("<movie>user nfo</movie>", encoding="utf-8")
+        # 已有备份: 整理不再备份, 用户的 NFO 被直接覆盖 (测试模式下进存放处).
+        (base / "MIDV-123.nfo.bak").write_text("<movie>older original</movie>", encoding="utf-8")
+        _red(base / "thumb.jpg")
+        _red(base / "poster.jpg")
+        _red(base / "fanart.jpg")
+        if linked:
+            (base / "MIDV-123.strm").write_text("stale pointer\n", encoding="utf-8")
+        kwargs: dict[str, object] = {"video_template": "{studio}/{number}/{number}.{ext}"}
+        if linked:
+            kwargs["link_template"] = str(self.links / "{studio}" / "{number}" / "{number}.{ext}")
+            kwargs["link_mode"] = LinkMode.STRM
+        self.library = await self.repo.create_library(name="t", path=str(self.root), move_mode=mode, **kwargs)
+        assert self.library.id is not None
+        meta = await self.repo.upsert_metadata(
+            number="MIDV-123",
+            studio="Studio",
+            title="新标题",
+            thumb_urls=["https://s/t.jpg"],
+            poster_urls=["https://s/p.jpg"],
+        )
+        media = await self.repo.create_media_file(
+            self.library.id,
+            path=str(self.src),
+            number="MIDV-123",
+            status=MediaFileStatus.SCRAPED,
+            metadata_id=meta.id,
+            has_external_subtitle=True,
+        )
+        assert media.id is not None
+        self.media_id = media.id
+
+    def snapshot(self) -> dict[str, dict[str, dict[str, str]]]:
+        out = {"lib": tree_snapshot(self.root)}
+        if self.links.exists():
+            out["emby"] = tree_snapshot(self.links)
+        return out
+
+    async def organize(self) -> TaskResult[object]:
+        assert self.library is not None and self.library.id is not None
+        config = HotSettings(scraping=ScrapingConfig(keep_existing_images=False))
+        handler = OrganizeHandler(
+            self.repo,
+            config,
+            self.store,
+            cast("WebClient", _ImageClient()),
+            safe_dirs=None,
+            library_locks=self.locks,
+        )
+        result = await handler.handle(OrganizePayload(library_id=self.library.id, path=str(self.root)))
+        assert result.success is True
+        assert result.result is not None
+        assert (result.result.organized, result.result.failed) == (1, 0)
+        return result
+
+    async def undo(self) -> TaskResult[TestModeUndoResult]:
+        handler = TestModeUndoHandler(self.repo, library_locks=self.locks)
+        return await handler.handle(TestModeUndoPayload())
+
+
+@pytest.fixture
+def world(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> _World:
+    return _World(repo, resource_store, tmp_path)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("mode", [MoveMode.MOVE, MoveMode.COPY, MoveMode.HARDLINK])
+async def test_organize_then_undo_restores_tree(
+    world: _World, test_mode_journal: ChangeJournal, mode: MoveMode
+) -> None:
+    await world.build(mode=mode)
+    before = world.snapshot()
+
+    await world.organize()
+
+    after = world.snapshot()
+    assert after != before
+    dest = world.dest_dir / "MIDV-123.mp4"
+    assert dest.read_bytes() == b"video bytes"
+    assert (world.dest_dir / "MIDV-123.nfo.bak").read_text(encoding="utf-8") == "<movie>older original</movie>"
+    assert "新标题" in (world.dest_dir / "MIDV-123.nfo").read_text(encoding="utf-8")
+    assert (world.root / TRASH_DIRNAME).is_dir()  # 被替换的旧图进了回收目录
+    assert (world.root / UNDO_DIRNAME).is_dir()  # 被覆盖的 NFO 等进了存放处
+    assert test_mode_journal.effective_entries()
+    media = await world.repo.get_media_file(world.media_id)
+    assert media is not None and media.path == str(dest)
+
+    result = await world.undo()
+
+    assert result.success is True and result.result is not None
+    assert (result.result.skipped, result.result.failed) == (0, 0)
+    assert world.snapshot() == before
+    assert not (world.root / UNDO_DIRNAME).exists()
+    assert not (world.root / TRASH_DIRNAME).exists()
+    assert test_mode_journal.effective_entries() == []
+    restored = await world.repo.get_media_file(world.media_id)
+    assert restored is not None and restored.path == str(world.src)
+    assert [(f.task_type, f.payload["library_id"]) for f in result.followups] == [
+        (TaskType.REFRESH, world.library.id)  # type: ignore[union-attr]
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_symlink_mode_then_undo(world: _World, test_mode_journal: ChangeJournal) -> None:
+    if not _symlinks_allowed(world.tmp):
+        pytest.skip("当前环境不允许创建符号链接")
+    await world.build(mode=MoveMode.SYMLINK)
+    before = world.snapshot()
+
+    await world.organize()
+    assert (world.dest_dir / "MIDV-123.mp4").is_symlink()
+
+    result = await world.undo()
+    assert result.result is not None and (result.result.skipped, result.result.failed) == (0, 0)
+    assert world.snapshot() == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_strm_link_tree_then_undo(world: _World, test_mode_journal: ChangeJournal) -> None:
+    """strm / NFO / 图片写在库外的链接树里: 旧指针与旧 NFO 进存放处, 撤回后两棵树都回到原样."""
+    await world.build(linked=True)
+    before = world.snapshot()
+
+    await world.organize()
+
+    strm = world.links / "Studio" / "MIDV-123" / "MIDV-123.strm"
+    assert strm.read_text(encoding="utf-8") == f"{world.dest_dir / 'MIDV-123.mp4'}\n"
+    assert any(world.links.rglob(UNDO_DIRNAME))
+
+    result = await world.undo()
+
+    assert result.result is not None and (result.result.skipped, result.result.failed) == (0, 0)
+    assert world.snapshot() == before
+    assert not any(world.links.rglob(UNDO_DIRNAME))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_with_test_mode_off_writes_no_journal_and_no_store(world: _World, tmp_path: Path) -> None:
+    """关闭时直通: 不记账, 不产生 .amane_undo, 旧 NFO 就地覆盖."""
+    await world.build()
+    quiet = ChangeJournal(tmp_path / "_journal" / "off.jsonl")  # 有路径但未启用
+    previous = set_journal(quiet)
+    try:
+        await world.organize()
+    finally:
+        set_journal(previous)
+
+    assert quiet.path is not None and not quiet.path.exists()
+    assert not (world.root / UNDO_DIRNAME).exists()
+    assert not any(world.root.rglob(UNDO_DIRNAME))
+    assert "新标题" in (world.dest_dir / "MIDV-123.nfo").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_skips_what_the_user_changed_and_keeps_those_entries(
+    world: _World, test_mode_journal: ChangeJournal
+) -> None:
+    await world.build()
+    before = world.snapshot()
+    await world.organize()
+    edited = world.dest_dir / "MIDV-123.nfo"
+    edited.write_text("the user rewrote this NFO afterwards", encoding="utf-8")
+
+    result = await world.undo()
+
+    assert result.result is not None
+    assert result.result.skipped >= 1 and result.result.failed == 0
+    assert any(item.path == str(edited) for item in result.result.items)
+    assert edited.read_text(encoding="utf-8") == "the user rewrote this NFO afterwards"
+    # 跳过的条目留在账本里, 其余已撤回.
+    remaining = test_mode_journal.effective_entries()
+    assert remaining and all(e.path is not None for e in remaining)
+    assert world.snapshot() != before
+    # 被覆盖的用户原件仍完好地留在存放处, 没有因撤回被删.
+    stored = list((world.root / UNDO_DIRNAME).rglob("MIDV-123.nfo"))
+    assert [p.read_text(encoding="utf-8") for p in stored] == ["<movie>user nfo</movie>"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_skipped_move_leaves_database_path_with_the_file(world: _World, test_mode_journal: ChangeJournal) -> None:
+    """视频的挪动因原位置被占而跳过时, 数据库路径不能改回旧路径 (文件还在新位置)."""
+    await world.build()
+    await world.organize()
+    dest = world.dest_dir / "MIDV-123.mp4"
+    world.src.write_bytes(b"someone else's file")  # 原位置被占
+
+    result = await world.undo()
+
+    assert result.result is not None and result.result.skipped >= 1
+    media = await world.repo.get_media_file(world.media_id)
+    assert media is not None and media.path == str(dest)
+    assert dest.read_bytes() == b"video bytes" and world.src.read_bytes() == b"someone else's file"
+    assert any(e.op.value == "media_path" for e in test_mode_journal.effective_entries())
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_keeps_new_nfo_when_stored_original_is_lost(world: _World, test_mode_journal: ChangeJournal) -> None:
+    """被覆盖的原 NFO 在存放处丢了: 撤回不删 amane 新写的 NFO, 否则两份都没了."""
+    await world.build()
+    await world.organize()
+    nfo = world.dest_dir / "MIDV-123.nfo"
+    assert "user nfo" not in nfo.read_text(encoding="utf-8")
+    for stored in (world.root / UNDO_DIRNAME).rglob("MIDV-123.nfo"):
+        stored.unlink()
+
+    result = await world.undo()
+
+    assert result.result is not None and result.result.skipped >= 1
+    assert nfo.is_file()
+    assert any(item.path == str(nfo) for item in result.result.items)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_with_empty_journal_is_a_noop(world: _World, test_mode_journal: ChangeJournal) -> None:
+    await world.build()
+    result = await world.undo()
+    assert result.success is True and result.result is not None
+    assert (result.result.undone, result.result.skipped, result.result.failed) == (0, 0, 0)
+    assert result.followups == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_then_undo_restores_tree(
+    world: _World, test_mode_journal: ChangeJournal, repo: Repository
+) -> None:
+    root = world.root
+    (root / "keep").mkdir(parents=True)
+    (root / "keep" / "ABC-001.mp4").write_bytes(b"x" * 64)
+    (root / "junk" / "nested").mkdir(parents=True)
+    (root / "junk" / "广告.mp4").write_bytes(b"ad")
+    (root / "junk" / "nested" / "广告2.mp4").write_bytes(b"ad2")
+    (root / "empty" / "deeper").mkdir(parents=True)
+    lib = await repo.create_library(name="t", path=str(root), blacklist_patterns=["广告"])
+    assert lib.id is not None
+    inventory = scan_inventory.sync(
+        root,
+        library_id=lib.id,
+        library_root=root,
+        recursive=True,
+        patterns=[],
+        scan=LibraryScan(blacklist_patterns=["广告"]),
+    )
+    assert inventory.entries
+    store = InventoryStore()
+    store.put(inventory)
+    before = tree_snapshot(root)
+
+    handler = DeleteHandler(repo, store, HotSettings(), library_locks=world.locks)
+    result = await handler.handle(DeletePayload(library_id=lib.id, inventory_id=inventory.inventory_id))
+
+    assert result.success is True and result.result is not None
+    assert result.result.deleted >= 1
+    assert result.result.freed_bytes == 0  # 测试模式下没有真正释放空间
+    assert not (root / "junk" / "广告.mp4").exists()
+    assert tree_snapshot(root) != before
+
+    undo = await TestModeUndoHandler(repo, library_locks=world.locks).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert tree_snapshot(root) == before
+    assert not (root / UNDO_DIRNAME).exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_trash_restore_then_undo_restores_tree(world: _World) -> None:
+    """图片回收站还原: 先在测试模式关闭时整理出回收批次, 再开启记账还原, 撤回后回收站原样."""
+    await world.build()
+    await world.organize()  # 此时账本未启用: 产生 .amane_trash 批次
+    batch = next(p for p in (world.root / TRASH_DIRNAME).iterdir() if p.is_dir())
+    items = [
+        RestoreItem(batch=batch.name, path=p.relative_to(batch).as_posix())
+        for p in batch.rglob("*")
+        if p.is_file() and p.name != ".amane-batch.json"
+    ]
+    assert items
+    before = world.snapshot()
+
+    journal = ChangeJournal(world.tmp / "_journal2" / "journal.jsonl")
+    journal.set_active(True)
+    previous = set_journal(journal)
+    try:
+        results = restore_from_trash.sync(world.root, items, TrashBatch.start(TrashBatchKind.RESTORE))
+        assert all(r.outcome.value == "restored" for r in results)
+        assert world.snapshot() != before
+        undo = await TestModeUndoHandler(world.repo, library_locks=world.locks).handle(TestModeUndoPayload())
+    finally:
+        set_journal(previous)
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert world.snapshot() == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nfo_restore_then_undo_restores_tree(world: _World) -> None:
+    await world.build()
+    (world.dest_dir / "MIDV-123.nfo.bak").unlink()
+    await world.organize()  # 账本未启用: 备份用户的 NFO 并留下 .nfo.bak
+    video = world.dest_dir / "MIDV-123.mp4"
+    before = world.snapshot()
+
+    journal = ChangeJournal(world.tmp / "_journal2" / "journal.jsonl")
+    journal.set_active(True)
+    previous = set_journal(journal)
+    try:
+        outcome = await restore_nfo_backup(video, library_root=world.root)
+        assert outcome is RestoreOutcome.RESTORED
+        assert (world.dest_dir / "MIDV-123.nfo").read_text(encoding="utf-8") == "<movie>user nfo</movie>"
+        assert world.snapshot() != before
+        undo = await TestModeUndoHandler(world.repo, library_locks=world.locks).handle(TestModeUndoPayload())
+    finally:
+        set_journal(previous)
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert world.snapshot() == before
+    assert (world.dest_dir / "MIDV-123.nfo.bak").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nfo_update_then_batch_restore_then_undo_restores_in_one_pass(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """更新 NFO (备份 + 新建) → NFO 批量还原 → 撤回: 第一次撤回就完整复原, 不留下需要二次撤回的东西."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    video = root / "X.mp4"
+    video.write_bytes(b"v")
+    nfo = root / "X.nfo"
+    nfo.write_text("user nfo")
+    before = tree_snapshot(root)
+    assert backup_existing_nfo.sync(nfo, library_root=root) is True
+    fsops.create(nfo, lambda: nfo.write_text("amane nfo"), library_root=root)
+    assert await restore_nfo_backup(video, library_root=root) is RestoreOutcome.RESTORED
+    assert nfo.read_text() == "user nfo"
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert tree_snapshot(root) == before
+    assert test_mode_journal.entries() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_image_replace_then_trash_restore_then_undo_restores_in_one_pass(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """图片替换 (旧图进回收目录, 新图落位) → 回收站还原 → 撤回: 一次完整复原."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    poster = root / "poster.jpg"
+    poster.write_bytes(b"old image")
+    before = tree_snapshot(root)
+    batch = TrashBatch.start(TrashBatchKind.UNKNOWN)
+    trashed = move_to_trash(poster, batch, root)
+    fsops.create(poster, lambda: poster.write_bytes(b"new image"), library_root=root)
+    batch_dir = next(p for p in trashed.parents if p.parent.name == TRASH_DIRNAME)
+    items = [RestoreItem(batch=batch_dir.name, path=trashed.relative_to(batch_dir).as_posix())]
+    results = restore_from_trash.sync(root, items, TrashBatch.start(TrashBatchKind.RESTORE))
+    assert all(r.outcome.value == "restored" for r in results)
+    assert poster.read_bytes() == b"old image"
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert tree_snapshot(root) == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_intent_only_create_does_not_delete_original_left_by_skipped_backup_restore(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """备份 NFO → 写新 NFO 时进程被杀 (只有意图行) → 还原备份 → 用户再编辑: 还原那步倒不回去, 原件仍在原位, 不能删."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    video = root / "X.mp4"
+    video.write_bytes(b"v")
+    nfo = root / "X.nfo"
+    nfo.write_text("user nfo")
+    assert backup_existing_nfo.sync(nfo, library_root=root) is True
+    test_mode_journal.begin(JournalOp.CREATE, path=nfo, library_root=root)
+    nfo.write_text("half")
+    assert await restore_nfo_backup(video, library_root=root) is RestoreOutcome.RESTORED
+    nfo.write_text("user nfo, edited")
+
+    await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert nfo.read_text() == "user nfo, edited"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_image_replace_then_delete_trash_batch_then_undo_restores_in_one_pass(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """图片替换 (旧图进回收目录) → 清理面板删掉整个回收批次目录 → 撤回: 原件随批次目录放回后才判断, 一次复原."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    poster = root / "poster.jpg"
+    poster.write_bytes(b"old image")
+    before = tree_snapshot(root)
+    trashed = move_to_trash(poster, TrashBatch.start(TrashBatchKind.UNKNOWN), root)
+    fsops.create(poster, lambda: poster.write_bytes(b"new image"), library_root=root)
+    batch_dir = next(p for p in trashed.parents if p.parent.name == TRASH_DIRNAME)
+    assert delete_target.sync(batch_dir, library_root=root).status == "deleted"
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert tree_snapshot(root) == before
+    assert test_mode_journal.entries() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_new_image_kept_when_trashed_original_cannot_be_put_back(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """图片替换 → 清理面板删掉回收目录里的旧图 → 存放处的旧图又被清掉: 旧图放不回来, 新图不能跟着被删."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    poster = root / "poster.jpg"
+    poster.write_bytes(b"old image")
+    trashed = move_to_trash(poster, TrashBatch.start(TrashBatchKind.UNKNOWN), root)
+    fsops.create(poster, lambda: poster.write_bytes(b"new image"), library_root=root)
+    assert delete_target.sync(trashed, library_root=root).status == "deleted"
+    for stored in [p for p in (root / UNDO_DIRNAME).rglob("*") if p.is_file()]:
+        stored.unlink()
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and undo.result.failed >= 1
+    assert poster.read_bytes() == b"new image"

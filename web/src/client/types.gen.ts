@@ -2096,6 +2096,7 @@ export type HotSettings = {
     watcher?: WatcherConfig;
     worker?: WorkerConfig;
     logging?: LoggingConfig;
+    test_mode?: TestModeConfig;
     /**
      * Plugins
      */
@@ -6374,7 +6375,9 @@ export type TaskResponse = {
         type: 'semantic_index';
     } & SemanticIndexResult) | ({
         type: 'semantic_benchmark';
-    } & SemanticBenchmarkResult) | null;
+    } & SemanticBenchmarkResult) | ({
+        type: 'test_mode_undo';
+    } & TestModeUndoResult) | null;
 };
 
 /**
@@ -6390,7 +6393,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo';
 
 /**
  * TaskWorkerResponse
@@ -6400,6 +6403,152 @@ export type TaskWorkerResponse = {
      * Paused
      */
     paused: boolean;
+};
+
+/**
+ * TestModeClearResiduesResponse
+ */
+export type TestModeClearResiduesResponse = {
+    /**
+     * Removed
+     */
+    removed: number;
+    /**
+     * Failed
+     */
+    failed?: Array<string>;
+};
+
+/**
+ * TestModeCommitResponse
+ */
+export type TestModeCommitResponse = {
+    /**
+     * Removed Stores
+     */
+    removed_stores: number;
+    /**
+     * Orphans
+     */
+    orphans?: Array<string>;
+};
+
+/**
+ * TestModeConfig
+ */
+export type TestModeConfig = {
+    /**
+     * Enabled
+     *
+     * 对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键全部撤回或确认后清空记录. 数据库不退回
+     */
+    enabled?: boolean;
+};
+
+/**
+ * TestModeLibraryCount
+ */
+export type TestModeLibraryCount = {
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Library Name
+     */
+    library_name?: string | null;
+    /**
+     * Entries
+     */
+    entries: number;
+};
+
+/**
+ * TestModeResidue
+ */
+export type TestModeResidue = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Bytes
+     */
+    bytes: number;
+};
+
+/**
+ * TestModeStatusResponse
+ */
+export type TestModeStatusResponse = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Entries
+     */
+    entries: number;
+    /**
+     * Libraries
+     */
+    libraries: Array<TestModeLibraryCount>;
+    /**
+     * Storage Bytes
+     */
+    storage_bytes: number;
+    /**
+     * Undo Running
+     */
+    undo_running: boolean;
+    /**
+     * Residues
+     */
+    residues?: Array<TestModeResidue>;
+};
+
+/**
+ * TestModeUndoResponse
+ */
+export type TestModeUndoResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+};
+
+/**
+ * TestModeUndoResult
+ */
+export type TestModeUndoResult = {
+    /**
+     * Type
+     */
+    type?: 'test_mode_undo';
+    /**
+     * Undone
+     */
+    undone?: number;
+    /**
+     * Noop
+     */
+    noop?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Items
+     */
+    items?: Array<UndoReportItem>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
 };
 
 /**
@@ -6695,6 +6844,24 @@ export type TurnUsageRow = {
      */
     type: 'turn_usage';
     usage: TurnTokenUsage;
+};
+
+/**
+ * UndoReportItem
+ */
+export type UndoReportItem = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Status
+     */
+    status: 'skipped' | 'failed';
+    /**
+     * Reason
+     */
+    reason: string;
 };
 
 /**
@@ -10421,6 +10588,70 @@ export type GetTaskRecordResponses = {
      */
     200: unknown;
 };
+
+export type GetTestModeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/test-mode';
+};
+
+export type GetTestModeResponses = {
+    /**
+     * Successful Response
+     */
+    200: TestModeStatusResponse;
+};
+
+export type GetTestModeResponse = GetTestModeResponses[keyof GetTestModeResponses];
+
+export type UndoTestModeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/test-mode/undo';
+};
+
+export type UndoTestModeResponses = {
+    /**
+     * Successful Response
+     */
+    202: TestModeUndoResponse;
+};
+
+export type UndoTestModeResponse = UndoTestModeResponses[keyof UndoTestModeResponses];
+
+export type CommitTestModeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/test-mode/commit';
+};
+
+export type CommitTestModeResponses = {
+    /**
+     * Successful Response
+     */
+    200: TestModeCommitResponse;
+};
+
+export type CommitTestModeResponse = CommitTestModeResponses[keyof CommitTestModeResponses];
+
+export type ClearTestModeResiduesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/test-mode/clear-residues';
+};
+
+export type ClearTestModeResiduesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TestModeClearResiduesResponse;
+};
+
+export type ClearTestModeResiduesResponse = ClearTestModeResiduesResponses[keyof ClearTestModeResiduesResponses];
 
 export type GetToolCatalogData = {
     body?: never;

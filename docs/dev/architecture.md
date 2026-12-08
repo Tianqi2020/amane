@@ -58,6 +58,7 @@ EventBus → 日志 → 来源插件发现 → 主 DB engine + Repository → r1
 
 ## 跨切面
 
+- **库文件写盘** — 作用于媒体库路径的写盘 (move / copy / link / mkdir / rmdir / 覆盖写 / 删除) 一律经 `library/fsops.py` 的原语, 不直接调 `Path` / `shutil`, 否则测试模式漏记; 账本 `library/journal.py` 是进程级单例, 属于全局变量禁令下有意保留的例外 (它与 `HotSettings.test_mode` 同生命周期, 由 runtime 设置 active).
 - **限速** — per-host 漏桶; 优先级见 [crawlers.md](crawlers.md).
 - **Resource** — URL → 本地文件, 一等存储非 LRU; 见 [data-model.md](data-model.md).
 - **日志** — 三流 + 任务 Recorder; 见 [observability.md](observability.md).

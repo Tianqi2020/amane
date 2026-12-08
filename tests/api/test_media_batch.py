@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -32,6 +33,26 @@ class TestMediaBatchDelete:
 
 
 class TestMediaBatchRestoreNfo:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_conflicts_while_library_is_locked(
+        self, client: AsyncClient, app: FastAPI, seed_library: Repository, tmp_path: Path
+    ) -> None:
+        """同库整理 / 删除 / 撤回任务持锁时返回 409, 磁盘不动."""
+        directory = tmp_path / "ABC-001"
+        directory.mkdir()
+        (directory / "ABC-001.nfo").write_text("新写出", encoding="utf-8")
+        (directory / "ABC-001.nfo.bak").write_text("原件", encoding="utf-8")
+        media = await seed_library.create_media_file(library_id=1, path=str(directory / "ABC-001.mp4"))
+        assert media.id is not None
+        lock = await app.state.runtime.library_locks.get(1)
+
+        async with lock:
+            resp = await client.post("media/batch/restore-nfo", json={"ids": [media.id]})
+
+        assert resp.status_code == 409
+        assert (directory / "ABC-001.nfo").read_text(encoding="utf-8") == "新写出"
+        assert (directory / "ABC-001.nfo.bak").exists()
+
     @pytest.mark.asyncio(loop_scope="function")
     async def test_restores_by_video_path(self, client: AsyncClient, seed_library: Repository, tmp_path: Path) -> None:
         """同名备份覆盖本程序写出的 NFO; 没有备份、多个非同名备份、不存在的 id 各自归类, 不报错."""

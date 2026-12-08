@@ -1,0 +1,321 @@
+"""媒体库路径上的写盘原语. 测试模式关闭时直通原操作; 开启时先记账再动磁盘, 且从不真删文件.
+
+所有作用于媒体库路径的写盘 (整理、写 NFO / 图片 / 链接、删除、回收站) 都经这里, 以便撤回:
+
+- ``move`` 记 (原路径, 新路径).
+- ``create`` 只在目标原本不存在时使用, 记指纹; 撤回只删指纹一致的产物.
+- ``remove`` / ``remove_tree`` 不删, 挪进存放处 (``.amane_undo``) 并记下位置.
+- ``mkdir`` 逐级记下本次新建的目录; ``rmdir`` 记下被剪掉的目录.
+
+存放处: 目标在 ``library_root`` 内 → ``{库根}/.amane_undo/{seq}-{随机后缀}/{相对库根的路径}``;
+否则 (链接树等) → ``{目标所在目录}/.amane_undo/{seq}-{随机后缀}/{文件名}``. 每条一个独占创建的目录, 不会重名.
+
+撤回的实现见 ``undo.py``, 账本格式见 ``journal.py``.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import sys
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+import structlog
+
+from .journal import JournalOp, fingerprint_of, get_journal
+from .rules import UNDO_DIRNAME
+
+logger = structlog.get_logger()
+
+type Mover = Callable[[Path, Path], None]
+
+
+_WIN_NOT_SAME_DEVICE = 17
+
+
+def is_cross_device(exc: OSError) -> bool:
+    """改名因源与目标不在同一设备而失败 (POSIX 的 EXDEV, Windows 的 ERROR_NOT_SAME_DEVICE)."""
+    if exc.errno == errno.EXDEV:
+        return True
+    return sys.platform == "win32" and getattr(exc, "winerror", None) == _WIN_NOT_SAME_DEVICE
+
+
+def raw_move(source: Path, dest: Path) -> None:
+    """不记账的挪动, 绝不覆盖: 目标已存在一律抛 ``FileExistsError``.
+
+    同盘改名; 只有跨设备时才退回别的办法, 其它 ``OSError`` (权限、占用等) 原样抛出:
+    文件复制 (独占创建目标) 后删源, 符号链接重建链接, 目录不支持跨设备 (抛 ``OSError``, 不删一半).
+    """
+    if os.path.lexists(dest):
+        raise FileExistsError(errno.EEXIST, "目标已存在", str(dest))
+    try:
+        source.rename(dest)
+    except OSError as exc:
+        if not is_cross_device(exc):
+            raise
+    else:
+        return
+    if source.is_symlink():
+        dest.symlink_to(source.readlink())
+        source.unlink()
+        return
+    if source.is_dir():
+        raise OSError(errno.EXDEV, "不支持跨设备移动目录", str(source))
+    try:
+        with source.open("rb") as reader, dest.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+    except FileExistsError:
+        raise
+    except OSError:
+        # 复制中途失败: 删除自己创建的半成品, 源保持不动.
+        dest.unlink(missing_ok=True)
+        raise
+    shutil.copystat(source, dest)
+    source.unlink()
+
+
+def actual_path(path: Path) -> Path:
+    """``path`` 在磁盘上的真实写法 (只校正最后一级的大小写); 不存在或无法列目录时原样返回.
+
+    大小写不敏感的文件系统上, 调用方给的名字可能与磁盘上的不同; 账本要记磁盘上的名字, 撤回才不会改名.
+    """
+    try:
+        with os.scandir(path.parent) as it:
+            names = [entry.name for entry in it]
+    except OSError:
+        return path
+    if path.name in names:
+        return path
+    folded = os.path.normcase(path.name)
+    for name in names:
+        if os.path.normcase(name) == folded:
+            return path.with_name(name)
+    return path
+
+
+def _path_move(source: Path, dest: Path) -> None:
+    source.move(dest)
+
+
+def rename(source: Path, dest: Path) -> None:
+    """``Path.rename``, 供 ``move(mover=...)`` 使用: 同盘改名, 目标已存在时按平台报错."""
+    source.rename(dest)
+
+
+def _slot_name(seq: int) -> str:
+    """存放目录名: seq 加随机后缀, 不会撞上以前残留的目录."""
+    return f"{seq}-{uuid.uuid4().hex[:8]}"
+
+
+def undo_store(path: Path, seq: int, library_root: Path | None) -> tuple[Path, Path]:
+    """返回 (存放处根目录, 条目的存放位置)."""
+    if library_root is not None:
+        try:
+            relative = path.relative_to(library_root)
+        except ValueError:
+            pass
+        else:
+            root = library_root / UNDO_DIRNAME
+            return root, root / _slot_name(seq) / relative
+    root = path.parent / UNDO_DIRNAME
+    return root, root / _slot_name(seq) / path.name
+
+
+def mkdir(path: Path, *, parents: bool = True, exist_ok: bool = True, library_root: Path | None = None) -> None:
+    """语义同 ``Path.mkdir``; 开启记账时逐级记下本次新建的目录."""
+    journal = get_journal()
+    if not journal.active:
+        path.mkdir(parents=parents, exist_ok=exist_ok)
+        return
+    missing: list[Path] = []
+    current = path
+    while not os.path.lexists(current) and current != current.parent:
+        missing.append(current)
+        current = current.parent
+    if not missing or (not parents and len(missing) > 1):
+        # 已存在或缺上级: 交给原实现给出与关闭时一致的异常.
+        path.mkdir(parents=parents, exist_ok=exist_ok)
+        return
+    for level in reversed(missing):
+        seq = journal.begin(JournalOp.MKDIR, path=level, library_root=library_root)
+        try:
+            level.mkdir()
+        except FileExistsError:
+            journal.done(seq, ok=False)
+            if level == path and not exist_ok:
+                raise
+        except OSError:
+            journal.done(seq, ok=False)
+            raise
+        else:
+            journal.done(seq)
+
+
+def rmdir(path: Path, *, library_root: Path | None = None) -> None:
+    """语义同 ``Path.rmdir`` (非空抛 ``OSError``); 开启记账时记下被剪掉的目录."""
+    journal = get_journal()
+    if not journal.active:
+        path.rmdir()
+        return
+    seq = journal.begin(JournalOp.RMDIR, path=path, library_root=library_root)
+    existed = os.path.lexists(path)
+    try:
+        path.rmdir()
+    except OSError:
+        if os.path.lexists(path) == existed:
+            journal.done(seq, ok=False)
+        raise
+    journal.done(seq)
+
+
+def move(
+    source: Path,
+    dest: Path,
+    *,
+    library_root: Path | None = None,
+    mover: Mover | None = None,
+) -> None:
+    """挪动 ``source`` 到 ``dest``. ``mover`` 缺省为 ``Path.move``; 回收站等调用方给自己的实现."""
+    do = mover if mover is not None else _path_move
+    journal = get_journal()
+    if not journal.active:
+        do(source, dest)
+        return
+    seq = journal.begin(JournalOp.MOVE, path=actual_path(source), dest=dest, library_root=library_root)
+    before = (os.path.lexists(source), os.path.lexists(dest))
+    try:
+        do(source, dest)
+    except Exception:
+        # 两侧的存在状态都没变: 确实没发生. 其余情形 (半成品) 留着意图行, 撤回按磁盘实况处理.
+        if (os.path.lexists(source), os.path.lexists(dest)) == before:
+            journal.done(seq, ok=False)
+        raise
+    journal.done(seq, fingerprint=fingerprint_of(dest))
+
+
+def create(path: Path, make: Callable[[], object], *, library_root: Path | None = None) -> None:
+    """新建 ``path`` (复制 / 硬链 / 符号链接 / 写文件由 ``make`` 完成).
+
+    开启记账时, 目标已存在则先按 ``remove`` 保全, 再新建; 完成后记指纹.
+    ``make`` 失败时清理自己留下的半成品 (目标被他人抢先创建的 ``FileExistsError`` 除外), 并把本次保全的原件放回原位,
+    失败语义与关闭时一致 (原件原样; 放回时的那条 PRESERVE 撤回时自然是 NOOP).
+    """
+    journal = get_journal()
+    if not journal.active:
+        make()
+        return
+    stored: Path | None = None
+    if os.path.lexists(path):
+        stored = _remove(path, library_root=library_root, missing_ok=False, tree=False)
+    seq = journal.begin(JournalOp.CREATE, path=path, library_root=library_root)
+    try:
+        make()
+    except FileExistsError:
+        journal.done(seq, ok=False)
+        raise
+    except Exception:
+        _discard_partial(path)
+        journal.done(seq, ok=False)
+        if stored is not None:
+            _put_back(stored, path)
+        raise
+    journal.done(seq, fingerprint=fingerprint_of(path))
+
+
+def prune_undo_dirs(start: Path, undo_root: Path | None) -> None:
+    """从存放位置的目录向上删除已空的目录, 到存放处根目录 (含) 为止."""
+    if undo_root is None:
+        return
+    current = start
+    while current.name and current != undo_root.parent:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        if current.name == UNDO_DIRNAME:
+            return
+        current = current.parent
+
+
+def _put_back(stored: Path, path: Path) -> None:
+    """``create`` 失败后把保全的原件放回 (用存放处记下的真实名字, 不用调用方给的大小写); 放不回 (原位又被占了等)
+    也不掩盖原始错误, 原件仍在存放处."""
+    try:
+        path = path.with_name(stored.name)
+        if not os.path.lexists(path):
+            raw_move(stored, path)
+            prune_undo_dirs(stored.parent, next((p for p in stored.parents if p.name == UNDO_DIRNAME), None))
+    except OSError:
+        logger.warning("original left in undo store", stored=str(stored), path=str(path), exc_info=True)
+
+
+def _discard_partial(path: Path) -> None:
+    try:
+        if path.is_dir() and not path.is_symlink():
+            return
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def remove(path: Path, *, library_root: Path | None = None, missing_ok: bool = False) -> None:
+    """删除文件或符号链接. 开启记账时挪进存放处."""
+    _remove(path, library_root=library_root, missing_ok=missing_ok, tree=False)
+
+
+def remove_tree(path: Path, *, library_root: Path | None = None) -> None:
+    """删除整个目录 (调用方已完成边界检查). 开启记账时整个目录一次改名进存放处."""
+    _remove(path, library_root=library_root, missing_ok=False, tree=True)
+
+
+def _remove(path: Path, *, library_root: Path | None, missing_ok: bool, tree: bool) -> Path | None:
+    """返回开启记账时原件被挪到的存放位置 (其余情形 None)."""
+    journal = get_journal()
+    if not journal.active:
+        if tree:
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=missing_ok)
+        return None
+    if not os.path.lexists(path):
+        if missing_ok:
+            return None
+        raise FileNotFoundError(path)
+    path = actual_path(path)
+    is_dir = path.is_dir() and not path.is_symlink()
+    roots: list[Path] = []
+
+    def store(n: int) -> tuple[Path, Path]:
+        root, stored_at = undo_store(path, n, library_root)
+        roots.append(root)
+        return root, stored_at
+
+    seq, stored = journal.begin_preserve(path, library_root=library_root, is_dir=is_dir, store=store)
+    try:
+        # 存放目录 (按 seq 分的那一级) 独占创建, 撞上残留目录就失败而不是混进去.
+        slot = roots[0] / stored.relative_to(roots[0]).parts[0]
+        roots[0].mkdir(parents=True, exist_ok=True)
+        slot.mkdir()
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        if is_dir:
+            path.rename(stored)
+        else:
+            raw_move(path, stored)
+    except Exception:
+        if os.path.lexists(path) and not os.path.lexists(stored):
+            journal.done(seq, ok=False)
+        raise
+    journal.done(seq)
+    return stored
+
+
+def preserve_existing(path: Path, *, library_root: Path | None = None) -> bool:
+    """原地覆盖写之前: 开启记账且 ``path`` 已存在时把旧文件挪进存放处, 返回是否挪了. 关闭时什么也不做."""
+    journal = get_journal()
+    if not journal.active or not os.path.lexists(path):
+        return False
+    remove(path, library_root=library_root)
+    return True
