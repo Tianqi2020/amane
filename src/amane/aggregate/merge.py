@@ -60,6 +60,13 @@ def compute_merge_updates(
         if field in SCALAR_FIELD_NAMES:
             field_sources_updates[field] = source
 
+    release_source = selections.get("release")
+    if release_source is not None and updates.get("release") is not None:
+        # 实体日 / 配信日只读展示, 跟随被选中的发行日期来源; 旧快照没有这两个键时清空.
+        snapshot = raw[release_source]
+        updates["release_physical"] = snapshot.get("release_physical")
+        updates["release_digital"] = snapshot.get("release_digital")
+
     if field_sources_updates:
         updates["field_sources"] = {**field_sources, **field_sources_updates}
 
