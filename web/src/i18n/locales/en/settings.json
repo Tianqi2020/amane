@@ -654,12 +654,21 @@
         },
         "backend": {
           "label": "Browser backend",
+          "description": "Tried in order; when one fails (timeout, challenge not solved, browser error) the next one is used, and each site remembers the backend that last worked. Leave empty to disable browser rendering",
           "options": {
             "off": "Off",
             "patchright": "Patchright",
             "camoufox": "Camoufox",
             "bsk": "BrowserSkill",
             "solver": "Solver"
+          },
+          "$": {
+            "options": {
+              "patchright": "Patchright",
+              "camoufox": "Camoufox",
+              "bsk": "BrowserSkill",
+              "solver": "Solver"
+            }
           }
         },
         "timeout": {

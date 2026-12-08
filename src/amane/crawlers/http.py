@@ -78,7 +78,7 @@ class HttpClient:
         self._policy = RenderPolicy(
             mode=browser_mode,
             switched=browser_required if browser_required is not None else set(),
-            available=lambda: browser is not None and browser.resolve(browser_backend) is not None,
+            available=lambda: browser is not None and bool(browser.resolve(browser_backend)),
         )
 
     @property
@@ -123,7 +123,13 @@ class HttpClient:
         scope = self._scope(url)
         if self._policy.should_render(scope):
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
-        text = await self.get_text(url, headers=headers, cookies=cookies, encoding=encoding)
+        try:
+            text = await self.get_text(url, headers=headers, cookies=cookies, encoding=encoding)
+        except RequestError as exc:
+            # Cloudflare 挑战页常以 403 返回, 直连层把它当 HTTP 失败抛出; 正文判定已写进 ``reason``.
+            if self._policy.escalate(scope, exc.reason):
+                return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
+            raise
         reason = classify_block(text)
         if reason is None:
             if wait_for is not None:

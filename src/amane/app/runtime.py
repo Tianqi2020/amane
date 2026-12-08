@@ -146,7 +146,7 @@ def build_network_stack(
     )
     if browser is None:
         browser = BrowserPool(
-            default_backend=hot.network.browser.backend,
+            default_backends=hot.network.browser.backend,
             solver_url=hot.network.browser.solver_url,
             proxy=hot.network.proxy,
             web_client=web_client,
@@ -178,7 +178,7 @@ def _warn_disabled_browser_sources(hot: HotSettings, browser: BrowserPool) -> No
     for site, config in hot.scraping.site_config.items():
         if config.use_browser is not BrowserMode.ALWAYS or config.browser_backend is BrowserBackendName.OFF:
             continue
-        if browser.resolve(config.browser_backend) is None:
+        if not browser.resolve(config.browser_backend):
             logger.warning("browser rendering enabled without backend", site=str(site))
 
 
