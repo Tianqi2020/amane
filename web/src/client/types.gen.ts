@@ -5367,7 +5367,7 @@ export type RetriedRow = {
 /**
  * RoutineType
  */
-export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index';
+export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh';
 
 /**
  * RuntimePaths
@@ -5673,7 +5673,9 @@ export type ScheduleCreateRequest = {
         type: 'rescrape';
     } & RescrapeSubmission) | ({
         type: 'semantic_index';
-    } & SemanticIndexSubmission);
+    } & SemanticIndexSubmission) | ({
+        type: 'series_refresh';
+    } & SeriesRefreshSubmission);
 };
 
 /**
@@ -5720,7 +5722,9 @@ export type ScheduleResponse = {
         type: 'rescrape';
     } & RescrapeSubmission) | ({
         type: 'semantic_index';
-    } & SemanticIndexSubmission);
+    } & SemanticIndexSubmission) | ({
+        type: 'series_refresh';
+    } & SeriesRefreshSubmission);
     /**
      * Enabled
      */
@@ -6229,6 +6233,132 @@ export type SemanticStatusResponse = {
 };
 
 /**
+ * SeriesCatalogCounts
+ */
+export type SeriesCatalogCounts = {
+    /**
+     * Owned
+     */
+    owned: number;
+    /**
+     * Metadata Only
+     */
+    metadata_only: number;
+    /**
+     * Missing
+     */
+    missing: number;
+    /**
+     * New
+     */
+    new: number;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Limited
+     */
+    limited: number;
+};
+
+/**
+ * SeriesCatalogDetailResponse
+ */
+export type SeriesCatalogDetailResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Dmm Series Id
+     */
+    dmm_series_id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Series
+     */
+    series: Array<SeriesCatalogSeries>;
+    counts: SeriesCatalogCounts;
+    /**
+     * Refreshed At
+     */
+    refreshed_at: string | null;
+    /**
+     * Error
+     */
+    error: string | null;
+    /**
+     * Works
+     */
+    works: Array<SeriesWorkItem>;
+};
+
+/**
+ * SeriesCatalogItem
+ */
+export type SeriesCatalogItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Dmm Series Id
+     */
+    dmm_series_id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Series
+     */
+    series: Array<SeriesCatalogSeries>;
+    counts: SeriesCatalogCounts;
+    /**
+     * Refreshed At
+     */
+    refreshed_at: string | null;
+    /**
+     * Error
+     */
+    error: string | null;
+};
+
+/**
+ * SeriesCatalogListResponse
+ */
+export type SeriesCatalogListResponse = {
+    /**
+     * Items
+     */
+    items: Array<SeriesCatalogItem>;
+    /**
+     * Unresolved
+     */
+    unresolved: Array<UnresolvedSeriesItem>;
+};
+
+/**
+ * SeriesCatalogSeries
+ *
+ * 已关联清单的本地系列实体.
+ */
+export type SeriesCatalogSeries = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+};
+
+/**
  * SeriesFolderAction
  */
 export type SeriesFolderAction = 'keep_folder' | 'accept_new' | 'recheck';
@@ -6353,6 +6483,143 @@ export type SeriesFolderReviewListResponse = {
  * SeriesFolderReviewStatus
  */
 export type SeriesFolderReviewStatus = 'pending' | 'resolved';
+
+/**
+ * SeriesGapsResponse
+ *
+ * 一个本地系列的作品清单. 没有清单时 ``catalog`` 为空, 并在解析失败过时给出原因.
+ */
+export type SeriesGapsResponse = {
+    catalog: SeriesCatalogDetailResponse | null;
+    /**
+     * Unresolved Reason
+     */
+    unresolved_reason: string | null;
+};
+
+/**
+ * SeriesRefreshResult
+ */
+export type SeriesRefreshResult = {
+    /**
+     * Type
+     */
+    type?: 'series_refresh';
+    /**
+     * Resolved
+     */
+    resolved: number;
+    /**
+     * Unresolved
+     */
+    unresolved: number;
+    /**
+     * Refreshed
+     */
+    refreshed: number;
+    /**
+     * Failed
+     */
+    failed: number;
+    /**
+     * New Works
+     */
+    new_works: number;
+};
+
+/**
+ * SeriesRefreshSubmission
+ */
+export type SeriesRefreshSubmission = {
+    /**
+     * Series Id
+     *
+     * 本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单
+     */
+    series_id?: number | null;
+    /**
+     * Catalog Id
+     *
+     * 只刷新这个清单
+     */
+    catalog_id?: number | null;
+    /**
+     * Type
+     */
+    type: 'series_refresh';
+};
+
+/**
+ * SeriesSeenRequest
+ */
+export type SeriesSeenRequest = {
+    /**
+     * Catalog Ids
+     *
+     * 要标为已看的清单; 不给表示全部
+     */
+    catalog_ids?: Array<number> | null;
+};
+
+/**
+ * SeriesSeenResponse
+ */
+export type SeriesSeenResponse = {
+    /**
+     * Cleared
+     */
+    cleared: number;
+};
+
+/**
+ * SeriesWorkItem
+ */
+export type SeriesWorkItem = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Content Id
+     */
+    content_id: string | null;
+    /**
+     * Title
+     */
+    title: string | null;
+    /**
+     * Release
+     */
+    release: string | null;
+    /**
+     * Cover Url
+     */
+    cover_url: string | null;
+    /**
+     * Actors
+     */
+    actors: Array<string>;
+    status: SeriesWorkStatus;
+    /**
+     * Is New
+     */
+    is_new: boolean;
+    /**
+     * In Source
+     */
+    in_source: boolean;
+    /**
+     * Limited
+     */
+    limited: boolean;
+};
+
+/**
+ * SeriesWorkStatus
+ *
+ * 清单作品相对本地库的状态; 读取时按番号现算, 不落库.
+ */
+export type SeriesWorkStatus = 'owned' | 'metadata_only' | 'missing';
 
 /**
  * SiteConfig
@@ -6645,7 +6912,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission>;
 };
 
 /**
@@ -6961,6 +7228,8 @@ export type TaskResponse = {
     } & SemanticIndexResult) | ({
         type: 'semantic_benchmark';
     } & SemanticBenchmarkResult) | ({
+        type: 'series_refresh';
+    } & SeriesRefreshResult) | ({
         type: 'test_mode_undo';
     } & TestModeUndoResult) | null;
 };
@@ -7058,7 +7327,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh';
 
 /**
  * TaskWorkerResponse
@@ -7527,6 +7796,23 @@ export type UndoReportItem = {
      * Reason
      */
     reason: string;
+};
+
+/**
+ * UnresolvedSeriesItem
+ *
+ * 名下有影片、却未找到 DMM 系列 ID 的本地系列.
+ */
+export type UnresolvedSeriesItem = {
+    series: SeriesCatalogSeries;
+    /**
+     * Error
+     */
+    error: string;
+    /**
+     * Checked At
+     */
+    checked_at: string;
 };
 
 /**
@@ -11126,7 +11412,9 @@ export type SubmitTaskData = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'semantic_benchmark';
-    } & SemanticBenchmarkSubmission);
+    } & SemanticBenchmarkSubmission) | ({
+        type: 'series_refresh';
+    } & SeriesRefreshSubmission);
     path?: never;
     query?: never;
     url: '/api/tasks';
@@ -12271,3 +12559,74 @@ export type ReleaseSemanticResponses = {
 };
 
 export type ReleaseSemanticResponse = ReleaseSemanticResponses[keyof ReleaseSemanticResponses];
+
+export type ListSeriesCatalogsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/series-catalogs';
+};
+
+export type ListSeriesCatalogsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesCatalogListResponse;
+};
+
+export type ListSeriesCatalogsResponse = ListSeriesCatalogsResponses[keyof ListSeriesCatalogsResponses];
+
+export type GetSeriesCatalogBySeriesData = {
+    body?: never;
+    path: {
+        /**
+         * Series Id
+         */
+        series_id: number;
+    };
+    query?: never;
+    url: '/api/series-catalogs/by-series/{series_id}';
+};
+
+export type GetSeriesCatalogBySeriesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSeriesCatalogBySeriesError = GetSeriesCatalogBySeriesErrors[keyof GetSeriesCatalogBySeriesErrors];
+
+export type GetSeriesCatalogBySeriesResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesGapsResponse;
+};
+
+export type GetSeriesCatalogBySeriesResponse = GetSeriesCatalogBySeriesResponses[keyof GetSeriesCatalogBySeriesResponses];
+
+export type MarkSeriesWorksSeenData = {
+    body: SeriesSeenRequest;
+    path?: never;
+    query?: never;
+    url: '/api/series-catalogs/seen';
+};
+
+export type MarkSeriesWorksSeenErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type MarkSeriesWorksSeenError = MarkSeriesWorksSeenErrors[keyof MarkSeriesWorksSeenErrors];
+
+export type MarkSeriesWorksSeenResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesSeenResponse;
+};
+
+export type MarkSeriesWorksSeenResponse = MarkSeriesWorksSeenResponses[keyof MarkSeriesWorksSeenResponses];

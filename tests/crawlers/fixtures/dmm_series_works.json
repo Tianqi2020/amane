@@ -1,0 +1,41 @@
+{
+  "data": {
+    "legacySearchPPV": {
+      "result": {
+        "contents": [
+          {
+            "id": "ymdd00454",
+            "title": "作品一",
+            "deliveryStartAt": "2026-10-22T15:00:00Z",
+            "contentType": "VIDEO",
+            "packageImage": {
+              "mediumUrl": "https://pics.dmm.co.jp/digital/video/ymdd00454/ymdd00454ps.jpg",
+              "largeUrl": "https://pics.dmm.co.jp/digital/video/ymdd00454/ymdd00454pl.jpg"
+            },
+            "actresses": [{"id": "1", "name": "演员甲"}, {"id": "2", "name": "演员乙"}],
+            "maker": {"id": "9", "name": "片商"}
+          },
+          {
+            "id": "ymds00220",
+            "title": "作品二",
+            "deliveryStartAt": null,
+            "contentType": "VIDEO",
+            "packageImage": {"mediumUrl": "https://pics.dmm.co.jp/digital/video/ymds00220/ymds00220ps.jpg", "largeUrl": null},
+            "actresses": [],
+            "maker": null
+          },
+          {
+            "id": "ymds00219",
+            "title": "作品三",
+            "deliveryStartAt": "2026-09-01T00:00:00+09:00",
+            "contentType": "VIDEO",
+            "packageImage": null,
+            "actresses": [{"id": "3", "name": "演员丙"}],
+            "maker": {"id": "9", "name": "片商"}
+          }
+        ],
+        "pageInfo": {"totalCount": 3}
+      }
+    }
+  }
+}

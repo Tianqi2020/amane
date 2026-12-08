@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db import RoutineType, TaskType
-from amane.handlers import SemanticIndexPayload
+from amane.handlers import SemanticIndexPayload, SeriesRefreshPayload
 from amane.scheduler.cron import CronScheduler
 
 if TYPE_CHECKING:
@@ -45,3 +45,26 @@ async def test_future_semantic_schedule_stays_idle(repo: Repository) -> None:
     await CronScheduler(repo)._tick()
 
     assert await repo.list_tasks(task_types=[TaskType.SEMANTIC_INDEX]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"type": "series_refresh"}, {"series_id": None, "catalog_id": None}),
+        ({"type": "series_refresh", "catalog_id": 3}, {"series_id": None, "catalog_id": 3}),
+    ],
+)
+async def test_due_series_refresh_schedule_enqueues_task(repo: Repository, payload: dict, expected: dict) -> None:
+    await repo.create_schedule(
+        cron="0 4 * * 1",
+        task_type=RoutineType.SERIES_REFRESH,
+        payload=payload,
+        next_run=datetime.now(UTC) - timedelta(minutes=1),
+    )
+
+    await CronScheduler(repo)._tick()
+
+    tasks = await repo.list_tasks(task_types=[TaskType.SERIES_REFRESH])
+    assert len(tasks) == 1
+    assert SeriesRefreshPayload.model_validate(tasks[0].payload).model_dump() == expected
