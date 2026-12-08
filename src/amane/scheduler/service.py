@@ -501,6 +501,10 @@ class WatcherService:
             return
 
         assert media.id is not None
+        if media.id in await self._repo.organize_intent_media_ids():
+            # 整理正在把它挪走 (挪出库会被监控看成「删除」): 路径由整理提交, 不能在这里按旧路径删行.
+            logger.info("file removal ignored, organize in progress", path=path_str, media_file_id=media.id)
+            return
         await self._repo.delete_media_file(media.id)
         logger.info("file removed from db", path=path_str, media_file_id=media.id)
 
