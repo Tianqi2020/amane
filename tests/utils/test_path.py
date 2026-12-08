@@ -97,6 +97,27 @@ def test_is_descendant_mixed_forms_fail_closed(monkeypatch):
     assert is_descendant(r"\\?\C:\Users\Test", r"C:\Users") is False
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="UNC 共享根仅 Windows")
+@pytest.mark.parametrize(
+    "p, parent, expected",
+    [
+        # realpath 把映射盘根 (如 S:\) 解析成不带结尾分隔符的共享根 \\server\share,
+        # ntpath 视其为无根路径, 与子路径一起交给 commonpath 会抛 ValueError
+        (r"\\nas\Emby\movies", r"\\nas\Emby", True),
+        (r"\\nas\Emby\movies\a", r"\\nas\Emby", True),
+        (r"\\nas\Emby", r"\\nas\Emby", True),
+        (r"\\nas\Emby\movies", "\\\\nas\\Emby\\", True),
+        (r"\\nas\Emby", r"\\nas\Emby\movies", False),
+        (r"\\nas\Other\movies", r"\\nas\Emby", False),
+        (r"\\nas\EmbyX\movies", r"\\nas\Emby", False),
+        (r"C:\Emby\movies", r"\\nas\Emby", False),
+    ],
+)
+def test_is_descendant_unc_share_root(monkeypatch, p, parent, expected):
+    monkeypatch.setattr(os.path, "realpath", lambda path, *, strict=False: os.fspath(path))
+    assert is_descendant(p, parent) is expected
+
+
 # じ: NFC = U+3058; NFD = し + 组合用浊点.
 _NFC_JI = "\u3058"
 _NFD_JI = "\u3057\u3099"

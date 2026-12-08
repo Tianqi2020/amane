@@ -41,6 +41,15 @@ def is_resolved_path(path: str | Path) -> bool:
     return resolved_path(path) == Path(os.path.abspath(os.fspath(path)))  # noqa: PTH100
 
 
+def _with_root(p: str) -> str:
+    """共享根补上根分隔符: realpath 把映射盘根 (如 ``S:\\``) 解析成 ``\\\\server\\share``,
+    ntpath 视其为无根路径, 与其子路径一起交给 ``commonpath`` 会抛 ValueError."""
+    drive, rest = os.path.splitdrive(p)
+    if drive and not rest:
+        return drive + os.sep
+    return p
+
+
 def is_descendant(p: str | Path, parent: str | Path) -> bool:
     """
     检查 p 是否是 parent 或者 parent 的后代.
@@ -48,8 +57,8 @@ def is_descendant(p: str | Path, parent: str | Path) -> bool:
     解析失败 (符号链接循环, 无访问权限, 虚拟卷不支持规范化查询等) 时按字面路径
     继续比较, 不抛异常; 比较前统一 ``normcase`` 消除 Windows 大小写差异.
     """
-    p = os.path.normcase(_resolve_or_literal(p))
-    parent = os.path.normcase(_resolve_or_literal(parent))
+    p = _with_root(os.path.normcase(_resolve_or_literal(p)))
+    parent = _with_root(os.path.normcase(_resolve_or_literal(parent)))
     # parent = /foo/bar, p = /foo/barbar 使得简单的前缀判断失效
     try:
         common = os.path.commonpath([p, parent])
