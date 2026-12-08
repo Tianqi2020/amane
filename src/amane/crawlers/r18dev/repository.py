@@ -73,11 +73,14 @@ def pick_rows(rows: list[dict], content_ids: Sequence[str] = ()) -> tuple[dict, 
     monos = [row for row in ordered if row.get("service_code") == "mono"]
     if digitals:
         # 同号多条配信行 (不同年代的作品复用同一番号) 时, 优先选能配上同一部片通販行的那条; 都配不上取排序里第一条.
-        for digital in digitals:
+        # 排在最前的配信行 content_id 已与番号原样精确命中时不再看别的行 (带前缀的是别片).
+        first = digitals[0]
+        candidates = digitals[:1] if first.get("content_id") in exact else digitals
+        for digital in candidates:
             partner = next((row for row in monos if _same_film(digital, row)), None)
             if partner is not None:
                 return digital, partner
-        return digitals[0], None
+        return first, None
     if monos:
         return monos[0], None
     return rows[0], None

@@ -110,6 +110,10 @@ def _split_labelled(tags: list[str], number: str) -> tuple[list[str], dict[str, 
     return plain, labelled
 
 
+# 只有「特集 / 特辑 / 特色 / 特典」之类栏目词 (带点缀符号) 的段落.
+_PROMO_HEADWORD_RE = re.compile(r"[\s▼▽■□◆◇●○★☆【】\[\]（）()「」『』:：]*(?:特集|特辑|特輯|特色|特典)[\s…]*")
+
+
 def _is_japanese(paragraph: str) -> bool:
     """平假名占非空白字符的比例 >= 4% 算日文; 片假名不算 (中文里的外来词与人名常用片假名)."""
     chars = [ch for ch in paragraph if not ch.isspace()]
@@ -137,6 +141,8 @@ def _clean_plot(plot: str | None) -> str | None:
             current = []
     if not paragraphs:
         return None
+    # 机翻把「特集 / 特典」入口拆成单独的短段落时, 这类段落不是正文.
+    paragraphs = [paragraph for paragraph in paragraphs if not _PROMO_HEADWORD_RE.fullmatch(paragraph)] or paragraphs
     kept = [paragraph for paragraph in paragraphs if not _is_japanese(paragraph)]
     if kept:
         return "\n\n".join(kept)

@@ -2519,6 +2519,7 @@ export const batchTasksMutation = (options?: Partial<Options<BatchTasksData>>): 
  * 批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
  *
  * ``missing`` 只覆盖目标实体不存在 (404); 路径越界 / 参数互斥等仍是整批中断.
+ * 同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 该任务 id 照常出现在 ``task_ids``, 并计入 ``overwritten``.
  */
 export const batchSubmitTasksMutation = (options?: Partial<Options<BatchSubmitTasksData>>): UseMutationOptions<BatchSubmitTasksResponse, BatchSubmitTasksError, Options<BatchSubmitTasksData>> => {
     const mutationOptions: UseMutationOptions<BatchSubmitTasksResponse, BatchSubmitTasksError, Options<BatchSubmitTasksData>> = {

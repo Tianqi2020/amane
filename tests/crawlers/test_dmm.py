@@ -411,6 +411,31 @@ async def test_fetch_picks_digital_candidate_that_matches_the_mono_partner() -> 
     assert client.post_json.await_count == 2
 
 
+@pytest.mark.asyncio
+async def test_fetch_exact_digital_is_not_replaced_by_prefixed_candidate() -> None:
+    """cid 原样等于番号的配信页没有对得上的通販页时, 带前缀且对得上的别片不能顶替它, 也不多抓."""
+    exact_digital = "https://video.dmm.co.jp/av/content/?id=start00331&i3_ref=search"
+    prefixed = "https://video.dmm.co.jp/av/content/?id=1start00331&i3_ref=search"
+    mono = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono is not None
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    responses = {
+        "start00331": {"data": {"ppvContent": {**base, "title": "全く別の作品名", "maker": {"name": "別メーカー"}}}},
+        "1start00331": {"data": {"ppvContent": {**base, "title": mono.title, "maker": {"name": "SODクリエイト"}}}},
+    }
+    client = _dmm_client((exact_digital, prefixed, _MONO_URL), mono_html=_mono_html())
+
+    async def post_json(_url: str, *, json: dict, **_: object) -> dict:
+        return responses[json["variables"]["id"]]
+
+    client.post_json.side_effect = post_json
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert meta.title == "全く別の作品名"
+    assert meta.release_physical is None
+    assert client.post_json.await_count == 1
+
+
 @pytest.mark.parametrize(
     ("number", "urls", "expected"),
     [

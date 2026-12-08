@@ -53,45 +53,37 @@ _PROMO_DELIVERY = re.compile(r"[ \t]*※[ \t]*配信方法によって収録内�
 _PROMO_BOXED = re.compile(r"(?<!-)-{10,}(?!-)(.*?)(?<!-)-{10,}(?!-)", re.DOTALL)
 # 夹住的内容含这些明确的宣传词才是通知段; 正文里偶然用长横线分隔场景时不删.
 _PROMO_BOXED_KEYWORDS = ("特典", "キャンペーン", "セール", "プレゼント", "期間限定")
+# 日文クーポン / キャンペーン通知: 从【…クーポン…】标题删到行尾 (其后常紧跟特集入口); 标题之后必须出现通知句式才删.
+_PROMO_COUPON = re.compile(r"【[^】\n]{0,40}(?:クーポン|キャンペーン)[^】\n]{0,15}】[^\n]*")
+_PROMO_COUPON_MARKERS = ("ご確認ください", "終了しました", "利用できません", "エントリー", "プレゼント")
 
-# 中文机翻版的同一批套话: 配信方法声明 (措辞随机翻变化) 与它之后的特辑 / 商店入口. 声明总在简介末尾,
-# 其后含入口用语的整段一并去掉, 否则只去声明本身.
-_ZH_DELIVERY = re.compile(
-    r"[*＊]?[ \t]*(?:根据[^\s，,。]{1,8}[，,]\s*)?(?:录制的?|视频)?内容可能(?:会)?[^。\n]{0,20}?(?:不同|而异|差异)。?(?:方法。)?"
+# 中文机翻版的同一批套话. 一律锚定在两类明确的东西上, 不凭泛泛的字眼删正文:
+# 1) 配信声明: 一句话里同时有「内容」、配信类词 (分发 / 发行 / 交付…)、「方式 / 方法」与「不同 / 而异 / 差异 / 取决于」;
+# 2) 入口句: 以特辑 / 特色 / 实时聊天等开头、近处带「点击」类用语.
+_ZH_DELIVERY_SENTENCE = re.compile(
+    r"(?<![^\s。！!？?…*＊※，,])(?:[*＊※][ \t]*)?(?:根据[^\s，,。]{1,8}[，,]?\s*)?(?:录制的?|录音|视频|收录)?内容"
+    r"[^。！!\n]{0,40}?(?:不同的情况|不同|而异|差异|取决于[^。！!\n]{0,12})(?=[。！!\s]|$)。?(?:方法。)?",
+    re.MULTILINE,
 )
-_ZH_PROMO_WORDS = (
-    "特辑",
-    "特集",
-    "特别报道",
-    "特色",
-    "点击",
-    "点此",
-    "单击",
-    "此处",
-    "品牌",
-    "商店",
-    "促销",
-    "超值",
-    "实时聊天",
-    "特价",
-    "优惠",
-    "特殊功能",
-    "特别功能",
+_ZH_DELIVERY_WORDS = ("分发", "发行", "分布", "发布", "交付", "传输", "配送", "发送", "送信", "播放", "配信", "分配")
+_ZH_ENTRY_START = re.compile(
+    r"\s*(?:特别)?(?:特辑|特集|特别报道|特殊的?专题|特殊功能|特别的?功能|特色|实时聊天|现场聊天|实况聊天)"
 )
 # 活动结束通知 (「[第 1 部分 50% 折扣] 已结束。…添加时不会进行单独联系。 *特典信息等详情请点击此处」), 前后的横线同样被机翻打散.
 _ZH_SALE_NOTICE = re.compile(
-    r"(?:-[\s-]*)?[\[【][^\]】\n]{0,40}[\]】]\s*已经?结束。.*?(?:单独|另行)(?:联系|通知)[^。\n]{0,6}。?"
+    r"(?:-[\s-]*)?[\[【][^\]】\n]{0,40}[\]】]\s*已经?结束。.{0,200}?(?:单独|另行)(?:联系|通知)[^。\n]{0,6}。?"
     r"(?:\s*[*＊][^\n*-]{0,40}(?:详情|详细|更多)[^\n*-]{0,30}?(?:点击此处|点击这里|访问)[\s-]*)?",
     re.DOTALL,
 )
-# 活动通知的零散句 (开头的括号已丢失时): 「对于符合…条件的客户…」「添加日期和时间…不会…通知。」, 以及把「配信方法」直译留下的声明.
+# 活动通知的零散句 (开头的括号已丢失时): 「对于符合…条件的客户…」「添加日期和时间…不会…通知。」.
 _ZH_SALE_SENTENCES = re.compile(
     r"对于符合获得[^。\n]{0,20}条件的(?:顾客|客户)[^。\n]*。\s*|添加日期和时间[^。\n]*。\s*"
-    r"|[※*＊]?\s*根据配信方法[^。\n]*?(?:不同|而异)[^。\n]*。"
 )
-# 特辑 / 实时聊天等商店入口句, 从入口词删到行尾 (句中必须带「点击」类用语).
+# 入口句不带配信声明时单独出现: 从入口词删到行尾. 入口词必须在行首或标点 / 空白之后, 且 40 字内带「点击」类用语.
 _ZH_FEATURE = re.compile(
-    r"(?:特别)?(?:特辑|特集|特别报道|特殊功能|特别功能|实时聊天)[^\n]{0,120}?(?:点击|单击|点此|在这里)[^\n]*"
+    r"(?:(?:^|(?<=[。！!？?…\s*＊]))(?:特别)?(?:特辑|特集|特别报道|实时聊天)|特殊的?专题|特殊功能|特别的?功能)"
+    r"[^\n]{0,40}?(?:请?点击|单击|点此)[^\n]*",
+    re.MULTILINE,
 )
 # 「特典」被译成「特权」的整段通知: 横线被机翻打散成 ``---- - ----``.
 _ZH_PRIVILEGE = re.compile(r"[*＊]?[ \t]*(?:特权|奖金|奖励|特典)信息等详情请点击此处[\s-]*")
@@ -101,14 +93,27 @@ def _drop_promo_box(match: re.Match[str]) -> str:
     return "" if any(word in match.group(1) for word in _PROMO_BOXED_KEYWORDS) else match.group(0)
 
 
+def _drop_promo_coupon(match: re.Match[str]) -> str:
+    return "" if any(marker in match.group() for marker in _PROMO_COUPON_MARKERS) else match.group()
+
+
+def _is_zh_delivery(sentence: str) -> bool:
+    return any(word in sentence for word in _ZH_DELIVERY_WORDS) and (
+        "方式" in sentence or "方法" in sentence or "发行而" in sentence
+    )
+
+
 def _drop_zh_delivery(text: str) -> str:
-    match = _ZH_DELIVERY.search(text)
-    if match is None:
-        return text
-    tail = text[match.end() :]
-    if not tail.strip() or any(word in tail for word in _ZH_PROMO_WORDS):
-        return text[: match.start()]
-    return text[: match.start()] + tail
+    """去掉配信声明; 声明后紧接着的入口句 (含点击类用语) 连同其后到末尾一并去掉, 其余后文保留."""
+    for match in _ZH_DELIVERY_SENTENCE.finditer(text):
+        if not _is_zh_delivery(match.group()):
+            continue
+        tail = text[match.end() :]
+        entry = _ZH_ENTRY_START.match(tail)
+        if entry is not None or not tail.strip():
+            return text[: match.start()]
+        return text[: match.start()] + tail
+    return text
 
 
 def strip_promo_boilerplate(value: str | None) -> str | None:
@@ -116,6 +121,7 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     if value is None:
         return None
     text = _PROMO_BOXED.sub(_drop_promo_box, value)
+    text = _PROMO_COUPON.sub(_drop_promo_coupon, text)
     text = _PROMO_FEATURE.sub("", text)
     text = _PROMO_DELIVERY.sub("", text)
     text = _ZH_SALE_NOTICE.sub("", text)

@@ -6557,6 +6557,10 @@ export type TaskBatchSubmitResponse = {
      */
     submitted: number;
     /**
+     * Overwritten
+     */
+    overwritten?: number;
+    /**
      * Missing
      */
     missing: number;

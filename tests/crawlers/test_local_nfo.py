@@ -291,3 +291,12 @@ def test_clean_plot_keeps_only_non_japanese_paragraphs(plot: str, expected: str)
     meta = parse_nfo(f"<movie><plot><![CDATA[{plot}]]></plot></movie>".encode(), "ABC-123")
     assert meta is not None
     assert meta.plot == expected
+
+
+def test_clean_plot_drops_standalone_headword_paragraphs() -> None:
+    """只有「特集」之类栏目词的短段落不是正文 (旧 NFO 机翻拆出来的入口标题)."""
+    plot = "中文译文。<br><br>特集<br><br>日本語の原文です。<br><br>由 Google 提供翻译"
+    meta = parse_nfo(f"<movie><plot><![CDATA[{plot}]]></plot></movie>".encode(), "ABC-123")
+    assert meta is not None and meta.plot == "中文译文。"
+    only = parse_nfo("<movie><plot><![CDATA[特集]]></plot></movie>".encode(), "ABC-123")
+    assert only is not None and only.plot == "特集"

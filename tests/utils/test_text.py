@@ -148,3 +148,72 @@ def test_strip_promo_boilerplate(value: str | None, expected: str | None) -> Non
     assert strip_promo_boilerplate(value) == expected
     # 幂等.
     assert strip_promo_boilerplate(expected) == expected
+
+
+# 反例: 这些是正文, 清洗后必须原样保留.
+ZH_KEEP_CASES = [
+    "本作是巨乳特辑第三弹！在这里，她用丰满的身体为你服务…",
+    "美少女特集！在这里我们看到她最真实的一面。",
+    "她说今天的内容可能和平时不同。之后两人在商店里约会…",
+    "她的视频内容可能会让你大吃一惊而异常兴奋。",
+    # 人气同人作品联动: 交代原作出处, 不是配信声明, 不删.
+    "与热门同人作品合作！原版同人作品《当地的hame朋友。「深夜便利店店员A」》请点击这里！",
+    "人気同人作品とコラボ！原作同人作品「地元のハメ友。「深夜のコンビニ店員A」」はこちら！",
+]
+
+
+@pytest.mark.parametrize("value", ZH_KEEP_CASES)
+def test_strip_promo_keeps_chinese_body_text(value: str) -> None:
+    assert strip_promo_boilerplate(value) == value
+
+
+# 真实旧 NFO 里的中文机翻变体 (S: 盘 DMM 单集).
+ZH_REMOVE_CASES = [
+    (
+        "人发现了我的企图。※根据送信方法收录内容有不同的情况。特集实况聊天与年轻妻子·熟女享受的人妻聊天！最新作和打折商品",
+        "人发现了我的企图。",
+    ),
+    (
+        "的女职员玩弄腿！！※根据送信方法收录内容有不同的情况。特集最新作和打折商品等，满载优惠信息的「本中」在这里！",
+        "的女职员玩弄腿！！",
+    ),
+    ("如此… * 录音内容可能因分发方式而异。特色实时聊天 已婚妇女与年轻妻子和成熟女性聊天！点击这里查看", "如此…"),
+    ("结尾。 *内容可能取决于分布方法。", "结尾。"),
+    ("结尾。 *录音内容根据交付方式的不同，可能会有所不同。", "结尾。"),
+    (
+        "体逐渐开始…特殊的专题现场聊天聊天愉快的已婚女性与年轻的妻子聊天！单击此处获取麦当娜（Madonna），其中包含出色的交易",
+        "体逐渐开始…",
+    ),
+    (
+        "兄弟做什么…特别的功能单击此处的SOD Create Brand Store，其中包含了最新发行和销售商品在内的巨大交易！",
+        "兄弟做什么…",
+    ),
+    ("的Dick-特别的功能，请单击此处，以获取穆迪，其中包含出色的交易，包括最新的释放和销售项目！", "的Dick-"),
+    ("！ #Chinp特别功能单击此处获取Glory Quest，其中包含出色的交易！", "！ #Chinp"),
+]
+
+
+@pytest.mark.parametrize(("value", "expected"), ZH_REMOVE_CASES)
+def test_strip_promo_removes_chinese_variants(value: str, expected: str) -> None:
+    assert strip_promo_boilerplate(value) == expected
+    assert strip_promo_boilerplate(expected) == expected
+
+
+def test_strip_promo_removes_s1_coupon_notice() -> None:
+    """S1 20 周年クーポン通知 (真实旧 NFO): 从【…クーポン…】标题起到行尾, 含其后的特集入口."""
+    notice = (
+        "【エスワン20周年記念作品20％OFFクーポン 第4弾】 『エスワン20周年記念 作品』 購入時に利用できる20%OFFクーポンをプレゼント。"
+        " このキャンペーンの詳細は、特設ページでご確認ください。 【キャンペーン 注意事項】 2025年3月11日（火）の間に商品の購入が必要です"
+        " 配布クーポンは対象商品の予約時には利用できません 特集 最新作やセール商品など、お得な情報満載の『エスワン』はこちら！"
+    )
+    assert strip_promo_boilerplate(f"あらすじです。 {notice}") == "あらすじです。"
+    finished = "【エスワン20周年記念作品20％OFFクーポン 第6弾】 は終了しました。 20%OFFクーポン獲得状況はFANZAクーポンページでご確認ください。"
+    assert strip_promo_boilerplate(f"あらすじです。 {finished}") == "あらすじです。"
+    # 标题里出现「クーポン」但后面不是通知句式 (正文): 保留.
+    body = "【クーポン券を拾った男】 彼は偶然それを見つけた。"
+    assert strip_promo_boilerplate(body) == body
+
+
+def test_strip_promo_removes_distribution_variant() -> None:
+    value = "她最终和一位高级员工一起过夜… *内容可能有所不同取决于分配方法"
+    assert strip_promo_boilerplate(value) == "她最终和一位高级员工一起过夜…"
