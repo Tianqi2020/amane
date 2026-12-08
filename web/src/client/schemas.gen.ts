@@ -10349,7 +10349,8 @@ export const RoutineTypeSchema = {
         'upscale',
         'r18_import',
         'rescrape',
-        'semantic_index'
+        'semantic_index',
+        'series_refresh'
     ],
     title: 'RoutineType'
 } as const;
@@ -10825,6 +10826,9 @@ export const ScheduleCreateRequestSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SemanticIndexSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/SeriesRefreshSubmission'
                 }
             ],
             title: 'Submission',
@@ -10835,6 +10839,7 @@ export const ScheduleCreateRequestSchema = {
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
+                    series_refresh: '#/components/schemas/SeriesRefreshSubmission',
                     upscale: '#/components/schemas/UpscaleSubmission'
                 }
             }
@@ -10910,6 +10915,9 @@ export const ScheduleResponseSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SemanticIndexSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/SeriesRefreshSubmission'
                 }
             ],
             title: 'Payload',
@@ -10920,6 +10928,7 @@ export const ScheduleResponseSchema = {
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
+                    series_refresh: '#/components/schemas/SeriesRefreshSubmission',
                     upscale: '#/components/schemas/UpscaleSubmission'
                 }
             }
@@ -11855,6 +11864,215 @@ export const SemanticStatusResponseSchema = {
     description: '语义检索的轻量状态: 页面据此决定入口与提示, 不读取存储统计.'
 } as const;
 
+export const SeriesCatalogCountsSchema = {
+    properties: {
+        owned: {
+            type: 'integer',
+            title: 'Owned'
+        },
+        metadata_only: {
+            type: 'integer',
+            title: 'Metadata Only'
+        },
+        missing: {
+            type: 'integer',
+            title: 'Missing'
+        },
+        new: {
+            type: 'integer',
+            title: 'New'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'owned',
+        'metadata_only',
+        'missing',
+        'new',
+        'total'
+    ],
+    title: 'SeriesCatalogCounts'
+} as const;
+
+export const SeriesCatalogDetailResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        dmm_series_id: {
+            type: 'string',
+            title: 'Dmm Series Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        series: {
+            items: {
+                $ref: '#/components/schemas/SeriesCatalogSeries'
+            },
+            type: 'array',
+            title: 'Series'
+        },
+        counts: {
+            $ref: '#/components/schemas/SeriesCatalogCounts'
+        },
+        refreshed_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Refreshed At'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        },
+        works: {
+            items: {
+                $ref: '#/components/schemas/SeriesWorkItem'
+            },
+            type: 'array',
+            title: 'Works'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'dmm_series_id',
+        'name',
+        'series',
+        'counts',
+        'refreshed_at',
+        'error',
+        'works'
+    ],
+    title: 'SeriesCatalogDetailResponse'
+} as const;
+
+export const SeriesCatalogItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        dmm_series_id: {
+            type: 'string',
+            title: 'Dmm Series Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        series: {
+            items: {
+                $ref: '#/components/schemas/SeriesCatalogSeries'
+            },
+            type: 'array',
+            title: 'Series'
+        },
+        counts: {
+            $ref: '#/components/schemas/SeriesCatalogCounts'
+        },
+        refreshed_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Refreshed At'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'dmm_series_id',
+        'name',
+        'series',
+        'counts',
+        'refreshed_at',
+        'error'
+    ],
+    title: 'SeriesCatalogItem'
+} as const;
+
+export const SeriesCatalogListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/SeriesCatalogItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        unresolved: {
+            items: {
+                $ref: '#/components/schemas/UnresolvedSeriesItem'
+            },
+            type: 'array',
+            title: 'Unresolved'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'unresolved'
+    ],
+    title: 'SeriesCatalogListResponse'
+} as const;
+
+export const SeriesCatalogSeriesSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'name'
+    ],
+    title: 'SeriesCatalogSeries',
+    description: '清单挂着的本地系列实体.'
+} as const;
+
 export const SeriesFolderActionSchema = {
     type: 'string',
     enum: [
@@ -12096,6 +12314,250 @@ export const SeriesFolderReviewStatusSchema = {
         'resolved'
     ],
     title: 'SeriesFolderReviewStatus'
+} as const;
+
+export const SeriesGapsResponseSchema = {
+    properties: {
+        catalog: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SeriesCatalogDetailResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        unresolved_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Unresolved Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'catalog',
+        'unresolved_reason'
+    ],
+    title: 'SeriesGapsResponse',
+    description: '一个本地系列的作品清单. 没有清单时 ``catalog`` 为空, 并在解析失败过时给出原因.'
+} as const;
+
+export const SeriesRefreshResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'series_refresh',
+            title: 'Type',
+            default: 'series_refresh'
+        },
+        resolved: {
+            type: 'integer',
+            title: 'Resolved'
+        },
+        unresolved: {
+            type: 'integer',
+            title: 'Unresolved'
+        },
+        refreshed: {
+            type: 'integer',
+            title: 'Refreshed'
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed'
+        },
+        new_works: {
+            type: 'integer',
+            title: 'New Works'
+        }
+    },
+    type: 'object',
+    required: [
+        'resolved',
+        'unresolved',
+        'refreshed',
+        'failed',
+        'new_works'
+    ],
+    title: 'SeriesRefreshResult'
+} as const;
+
+export const SeriesRefreshSubmissionSchema = {
+    properties: {
+        series_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Series Id',
+            description: '本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单'
+        },
+        catalog_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Catalog Id',
+            description: '只刷新这个清单'
+        },
+        type: {
+            type: 'string',
+            const: 'series_refresh',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'SeriesRefreshSubmission'
+} as const;
+
+export const SeriesSeenRequestSchema = {
+    properties: {
+        catalog_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array',
+                    minItems: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Catalog Ids',
+            description: '要标为已看的清单; 不给表示全部'
+        }
+    },
+    type: 'object',
+    title: 'SeriesSeenRequest'
+} as const;
+
+export const SeriesSeenResponseSchema = {
+    properties: {
+        cleared: {
+            type: 'integer',
+            title: 'Cleared'
+        }
+    },
+    type: 'object',
+    required: [
+        'cleared'
+    ],
+    title: 'SeriesSeenResponse'
+} as const;
+
+export const SeriesWorkItemSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        content_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Content Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        release: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release'
+        },
+        cover_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cover Url'
+        },
+        actors: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Actors'
+        },
+        status: {
+            $ref: '#/components/schemas/SeriesWorkStatus'
+        },
+        is_new: {
+            type: 'boolean',
+            title: 'Is New'
+        },
+        in_source: {
+            type: 'boolean',
+            title: 'In Source'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'content_id',
+        'title',
+        'release',
+        'cover_url',
+        'actors',
+        'status',
+        'is_new',
+        'in_source'
+    ],
+    title: 'SeriesWorkItem'
+} as const;
+
+export const SeriesWorkStatusSchema = {
+    type: 'string',
+    enum: [
+        'owned',
+        'metadata_only',
+        'missing'
+    ],
+    title: 'SeriesWorkStatus',
+    description: '清单作品相对本地库的状态; 读取时按番号现算, 不落库.'
 } as const;
 
 export const SiteConfigSchema = {
@@ -12738,6 +13200,9 @@ export const TaskBatchSubmitRequestSchema = {
                     },
                     {
                         $ref: '#/components/schemas/SemanticBenchmarkSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/SeriesRefreshSubmission'
                     }
                 ],
                 discriminator: {
@@ -12755,6 +13220,7 @@ export const TaskBatchSubmitRequestSchema = {
                         scrape: '#/components/schemas/ScrapeSubmission',
                         semantic_benchmark: '#/components/schemas/SemanticBenchmarkSubmission',
                         semantic_index: '#/components/schemas/SemanticIndexSubmission',
+                        series_refresh: '#/components/schemas/SeriesRefreshSubmission',
                         upscale: '#/components/schemas/UpscaleSubmission'
                     }
                 }
@@ -13317,6 +13783,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SemanticBenchmarkResult'
                         },
                         {
+                            $ref: '#/components/schemas/SeriesRefreshResult'
+                        },
+                        {
                             $ref: '#/components/schemas/TestModeUndoResult'
                         }
                     ],
@@ -13335,6 +13804,7 @@ export const TaskResponseSchema = {
                             scrape: '#/components/schemas/ScrapeResult',
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
+                            series_refresh: '#/components/schemas/SeriesRefreshResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
                             upscale: '#/components/schemas/UpscaleResult'
                         }
@@ -13397,7 +13867,8 @@ export const TaskTypeSchema = {
         'semantic_index',
         'semantic_benchmark',
         'actor_push',
-        'test_mode_undo'
+        'test_mode_undo',
+        'series_refresh'
     ],
     title: 'TaskType'
 } as const;
@@ -14086,6 +14557,31 @@ export const UndoReportItemSchema = {
         'reason'
     ],
     title: 'UndoReportItem'
+} as const;
+
+export const UnresolvedSeriesItemSchema = {
+    properties: {
+        series: {
+            $ref: '#/components/schemas/SeriesCatalogSeries'
+        },
+        error: {
+            type: 'string',
+            title: 'Error'
+        },
+        checked_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Checked At'
+        }
+    },
+    type: 'object',
+    required: [
+        'series',
+        'error',
+        'checked_at'
+    ],
+    title: 'UnresolvedSeriesItem',
+    description: '名下有影片、却查不到 DMM 系列 ID 的本地系列.'
 } as const;
 
 export const UpscaleResultSchema = {
