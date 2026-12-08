@@ -9,6 +9,7 @@ from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin
 from .schedules import SchedulesRepoMixin
+from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
 from .tasks import TasksRepoMixin
 
 __all__ = [
@@ -22,5 +23,7 @@ __all__ = [
     "NfoReviewsRepoMixin",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
+    "SeriesFolderReviewRow",
+    "SeriesFolderReviewsRepoMixin",
     "TasksRepoMixin",
 ]
