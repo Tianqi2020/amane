@@ -110,10 +110,9 @@ def apply_import(
             case Verdict.RULED:
                 assert c.nfo is not None and c.decided is not None
                 set_field(meta, c.field, c.decided)
-                # 取网上实体日时来源仍是该站; 沿用旧 NFO 时来源改记旧 NFO. 加锁, 免得下次普通刮削改回配信日.
+                # 取网上实体日时来源仍是该站; 沿用旧 NFO 时来源改记旧 NFO. 不加锁: 规则每次带旧 NFO 的刮削都会重算.
                 if c.decided == c.nfo:
                     meta.field_sources[str(c.field)] = NFO_SOURCE
-                outcome.locked.add(c.field)
                 outcome.reviews.append(
                     NfoFieldReview(
                         metadata_id=0,
@@ -225,7 +224,7 @@ def difference_summary(comparisons: Sequence[FieldComparison]) -> list[dict[str,
         out.append({"field": str(MetadataField.TITLE), "nfo": title.nfo, "online": title.online})
     for name in _IDENTITY_SHOWN:
         c = by_field.get(name)
-        if c is not None and c.verdict is Verdict.CONFLICT:
+        if c is not None and c.verdict in (Verdict.CONFLICT, Verdict.RULED):
             out.append({"field": str(name), "nfo": c.nfo, "online": c.online})
     return out
 

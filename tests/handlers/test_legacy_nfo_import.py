@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.reconcile import FieldComparison, compare_field, reconcile
+from amane.aggregate.reconcile import FieldComparison, Verdict, compare_field, reconcile
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.db.models import (
@@ -20,7 +20,7 @@ from amane.db.models import (
 )
 from amane.enums import ActorGender, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
-from amane.handlers.legacy_nfo import apply_import
+from amane.handlers.legacy_nfo import apply_import, difference_summary
 from amane.llm.adjudicator import Adjudication, Choice, IdentityQuestion, IdentityRuling, Ruling, SameFilm
 from amane.parsing import ContentType
 
@@ -474,7 +474,8 @@ def test_apply_import_release_ruled_by_rule(
 
     assert meta.release == (physical or nfo_release)
     assert meta.field_sources["release"] == decided_source
-    assert outcome.locked == {F.RELEASE}
+    # 规则每次带旧 NFO 的刮削都会重算, 不加锁.
+    assert outcome.locked == set()
     [review] = outcome.reviews
     # 规则定值不留待审, 也没有大模型把握度.
     assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.LLM, choice, None)
@@ -526,3 +527,12 @@ async def test_release_never_goes_to_llm(
     assert (meta.release, meta.release_physical, meta.release_digital) == (stored_release, "2025-07-24", "2025-06-17")
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.pending_review == []
+
+
+def test_difference_summary_includes_ruled_release() -> None:
+    meta = AggregatedMetadata(number="ABC-123", release="2025-07-24", release_physical="2025-07-24")
+    [release] = [
+        c for c in reconcile(MediaMetadata(number="ABC-123", release="2020-01-01"), meta) if c.field is F.RELEASE
+    ]
+    assert release.verdict is Verdict.RULED
+    assert difference_summary([release]) == [{"field": "release", "nfo": "2020-01-01", "online": "2025-07-24"}]

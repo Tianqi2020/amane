@@ -153,8 +153,6 @@ def _filter_locked(
     if not locked:
         return fields
     locked_columns = {_LOCK_FIELD_COLUMN[field] for field in locked}
-    if "release" in locked_columns:
-        locked_columns |= {"release_physical", "release_digital"}
     filtered = cast("MetadataFields", {key: value for key, value in fields.items() if key not in locked_columns})
     sources = filtered.get("field_sources")
     if sources is not None:
