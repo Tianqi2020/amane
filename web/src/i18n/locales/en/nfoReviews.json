@@ -58,7 +58,8 @@
   "pageSize": "Per page",
   "tabs": {
     "nfo": "NFO conflicts",
-    "series": "Series folders"
+    "series": "Series folders",
+    "duplicates": "Duplicates"
   },
   "series": {
     "empty": "No series folders to confirm",
@@ -84,6 +85,53 @@
       "changeSource": "Change source",
       "keepFolder": "Keep folder",
       "acceptNew": "Accept new series"
+    }
+  },
+  "duplicates": {
+    "empty": "No duplicates to confirm",
+    "resolved": "Resolved",
+    "confirmReplace": "The existing file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand), and the new file will be organized. Continue?",
+    "confirmKeepOld": "The new file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand). Continue?",
+    "gone": "No longer in the library",
+    "yes": "Yes",
+    "no": "No",
+    "status": {
+      "pending": "Pending",
+      "resolved": "Resolved"
+    },
+    "resolution": {
+      "replace": "Replaced with new",
+      "keep_old": "Kept old",
+      "keep_both": "Kept both",
+      "source_changed": "Situation changed"
+    },
+    "actions": {
+      "replace": "Replace with new",
+      "keepOld": "Keep old",
+      "keepBoth": "Keep both"
+    },
+    "file": {
+      "new": "File being organized",
+      "existing": "File already in library"
+    },
+    "badge": {
+      "higherResolution": "Higher resolution",
+      "larger": "Larger"
+    },
+    "field": {
+      "library": "Library",
+      "size": "Size",
+      "resolution": "Resolution",
+      "duration": "Duration",
+      "subtitle": "Subtitle",
+      "version": "Version",
+      "cd": "Part"
+    },
+    "mosaic": {
+      "censored": "Censored",
+      "uncensored": "Uncensored",
+      "cracked": "Cracked",
+      "leaked": "Leaked"
     }
   }
 }
