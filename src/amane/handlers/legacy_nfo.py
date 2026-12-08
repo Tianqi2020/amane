@@ -107,6 +107,27 @@ def apply_import(
                 set_field(meta, c.field, c.nfo)
                 meta.field_sources[str(c.field)] = NFO_SOURCE
                 outcome.locked.add(c.field)
+            case Verdict.RULED:
+                assert c.nfo is not None and c.decided is not None
+                set_field(meta, c.field, c.decided)
+                # 取网上实体日时来源仍是该站; 沿用旧 NFO 时来源改记旧 NFO. 加锁, 免得下次普通刮削改回配信日.
+                if c.decided == c.nfo:
+                    meta.field_sources[str(c.field)] = NFO_SOURCE
+                outcome.locked.add(c.field)
+                outcome.reviews.append(
+                    NfoFieldReview(
+                        metadata_id=0,
+                        field=c.field,
+                        # 规则定值借用「自动裁决」状态 (confidence 为空, reason 写规则), 不留待审.
+                        status=NfoReviewStatus.LLM,
+                        choice=NfoReviewChoice.NFO if c.decided == c.nfo else NfoReviewChoice.ONLINE,
+                        nfo_value=c.nfo,
+                        online_value=c.online,
+                        evidence=dict(c.evidence),
+                        confidence=None,
+                        reason=f"规则: {c.rule}",
+                    )
+                )
             case Verdict.CONFLICT:
                 assert c.nfo is not None and c.online is not None
                 ruling = rulings.get(c.field)
