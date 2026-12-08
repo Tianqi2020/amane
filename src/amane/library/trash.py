@@ -186,10 +186,16 @@ def _read_manifest(batch_dir: Path) -> TrashBatchManifest | None:
         return None
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def _batch_files(batch_dir: Path) -> list[Path]:
     """批次目录内的普通文件 (不含清单与符号链接), 按路径排序; 不进入目录链接."""
     files: list[Path] = []
-    for dirpath, _dirs, names in os.walk(batch_dir, followlinks=False):
+    for dirpath, dirs, names in os.walk(batch_dir, followlinks=False):
+        # Windows 的 junction 不是符号链接, ``os.walk`` 会进入; 它可能指向回收目录之外.
+        dirs[:] = [name for name in dirs if not _is_link(Path(dirpath) / name)]
         for name in names:
             path = Path(dirpath) / name
             if path.parent == batch_dir and name == BATCH_MANIFEST_NAME:
@@ -267,18 +273,20 @@ def _resolve_restore(library_root: Path, item: RestoreItem) -> tuple[Path, Path,
     return source, dest, parts
 
 
-def _prune_batch(batch_dir: Path) -> None:
-    """批次里只剩清单时删除整个批次目录; 先删除已空的子目录."""
-    if not batch_dir.is_dir() or _read_manifest(batch_dir) is None:
+def _prune_after_restore(restored_dir: Path, batch_dir: Path) -> None:
+    """从本次还原的回收文件所在目录逐级向上删除已空的目录, 到批次目录为止 (不含); 随后批次里只剩清单时删除批次目录.
+
+    不遍历批次目录树: 只触碰刚腾空的一条路径, 目录链接与其它残留内容不受影响.
+    """
+    if _read_manifest(batch_dir) is None:
         return
-    for dirpath, _dirs, _names in os.walk(batch_dir, topdown=False):
-        current = Path(dirpath)
-        if current == batch_dir:
-            continue
+    current = restored_dir
+    while current != batch_dir and batch_dir in current.parents:
         try:
             current.rmdir()
         except OSError:
-            continue
+            break
+        current = current.parent
     try:
         remaining = [child.name for child in batch_dir.iterdir()]
     except OSError:
@@ -291,9 +299,11 @@ def _prune_batch(batch_dir: Path) -> None:
             logger.warning("trash batch cleanup failed", batch=str(batch_dir), error=str(exc))
 
 
-def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> RestoreResult:
-    def result(outcome: RestoreOutcome, error: str | None = None) -> RestoreResult:
-        return RestoreResult(batch=item.batch, path=item.path, outcome=outcome, error=error)
+def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tuple[RestoreResult, Path | None]:
+    """返回结果与成功还原时的回收文件原位置 (供事后清理空目录)."""
+
+    def result(outcome: RestoreOutcome, error: str | None = None) -> tuple[RestoreResult, Path | None]:
+        return RestoreResult(batch=item.batch, path=item.path, outcome=outcome, error=error), None
 
     try:
         source, dest, _parts = _resolve_restore(library_root, item)
@@ -327,7 +337,7 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> Re
             except OSError as undo_exc:
                 logger.error("restore rollback failed", dest=str(dest), displaced=str(displaced), error=str(undo_exc))
         return result(RestoreOutcome.FAILED, str(exc))
-    return result(RestoreOutcome.RESTORED)
+    return RestoreResult(batch=item.batch, path=item.path, outcome=RestoreOutcome.RESTORED), source
 
 
 @in_thread
@@ -337,12 +347,13 @@ def restore_from_trash(library_root: Path, items: Sequence[RestoreItem], batch: 
     还原后只剩清单的批次目录一并删除. 逐条独立, 单条失败不影响其余.
     """
     results: list[RestoreResult] = []
-    touched: dict[str, None] = {}
-    for item in items:
-        results.append(_restore_one(library_root, item, batch))
-        touched[item.batch] = None
+    restored_dirs: list[tuple[Path, Path]] = []
     trash_dir = library_root / TRASH_DIRNAME
-    for name in touched:
-        if name and name not in {".", ".."} and not any(ch in name for ch in "/\\:"):
-            _prune_batch(trash_dir / name)
+    for item in items:
+        outcome, source = _restore_one(library_root, item, batch)
+        results.append(outcome)
+        if source is not None:
+            restored_dirs.append((source.parent, trash_dir / item.batch))
+    for restored_dir, batch_dir in restored_dirs:
+        _prune_after_restore(restored_dir, batch_dir)
     return results
