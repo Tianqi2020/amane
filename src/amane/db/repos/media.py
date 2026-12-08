@@ -278,8 +278,12 @@ class MediaRepoMixin(RepositoryMixinBase):
             await session.refresh(media)
             return media
 
-    async def update_media_file_path(self, media_id: int, path: str) -> MediaFilePathWrite:
+    async def update_media_file_path(
+        self, media_id: int, path: str, library_id: int | None = None
+    ) -> MediaFilePathWrite:
         """占用判定与改 path 同处一个事务, 目标已被另一行占用时不写并交回那一行.
+
+        ``library_id`` 非空时同一事务里一并改所属库 (整理到别的库, 测试模式撤回).
 
         调用方先查后写会让两个会话都看到路径空闲, 后提交者撞上 media_files.path 的 UNIQUE,
         整个整理因此失败. 见 docs/dev/database.md.
@@ -295,6 +299,8 @@ class MediaRepoMixin(RepositoryMixinBase):
             if media is None:
                 return MediaFilePathWrite(updated=None, occupant=None)
             media.path = target
+            if library_id is not None:
+                media.library_id = library_id
             _apply_path_phase(media)
             await sync_definition(session, media)
             media.updated_at = _utcnow()

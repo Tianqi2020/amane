@@ -61,6 +61,14 @@ class TestClassify:
         scan = LibraryScan()
         assert scan.classify(Path("/lib/.amane_trash/video.mp4")) is None
 
+    def test_work_files_omitted(self):
+        """整理工作文件既不是媒体也不是无效文件, 即使 glob / 黑名单能命中."""
+        scan = LibraryScan(patterns=["*"], blacklist_patterns=["amane"])
+        for name in ("_amane整理记录.csv", "_amane整理进度.txt"):
+            assert scan.classify(Path("/lib") / name) is None
+            assert scan.unwanted_kind(Path("/lib") / name) is None
+        assert scan.classify(Path("/lib/_amane整理记录.csv.bak")) is LibraryFileKind.UNWANTED
+
 
 class TestUnwantedKind:
     """无效文件的命中规则; 预告片是预期文件, 不是无效文件."""
