@@ -67,6 +67,7 @@ from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
 from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle, sync_effective_definition
 from .duplicates import duplicate_gate
+from .identity import identity_gate
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
     CleanupPayload,
@@ -810,6 +811,28 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         skipped += 1
                         if worklog is not None:
                             await worklog.record(WorkResult.UNSCRAPED, number=media_file.number, source=path_str)
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    if (held := await identity_gate(self._repo, media_file)) is not None:
+                        # 旧 NFO 与网上差别很大, 视频是不是这部片没能确认: 不移动、不写 NFO、不动图片; 待人工确认.
+                        # 放在这里而不是不生成整理后继, 已在队列里的整理任务也被拦下.
+                        conflicted += _record_conflicts(
+                            conflicts,
+                            [
+                                OrganizeConflict(
+                                    path=path_str, target="", reason=OrganizeConflictReason.identity_unconfirmed
+                                )
+                            ],
+                        )
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.IDENTITY,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"视频是否为这部片待确认 ({held.verdict.value})"
+                                + (f": {held.reason}" if held.reason else ""),
+                            )
                         await self.report_progress(i, total, file_path.name)
                         continue
 
