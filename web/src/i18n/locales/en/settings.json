@@ -571,13 +571,31 @@
     },
     "nfo": {
       "label": "NFO",
-      "tag_elements": {
-        "label": "Tag elements",
-        "description": "Which NFO elements tags are written to. Emby shows <genre> as genres and <tag> as tags, so writing both shows every tag twice",
+      "tags": {
+        "label": "Tag output",
+        "description": "Which NFO element each kind of tag is written to and how it is worded. Emby shows <genre> as genres and <tag> as tags, so writing both shows every tag twice; {value} stands for the value of that kind; leave it empty or choose not to write to skip the kind",
         "options": {
-          "both": "Both <genre> and <tag>",
-          "genre": "<genre> only",
-          "tag": "<tag> only"
+          "genres": "Genres",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "definition": "Resolution",
+          "frame_rate": "Frame rate",
+          "subtitle": "Chinese subtitles"
+        },
+        "$": {
+          "element": {
+            "label": "Written to",
+            "options": {
+              "both": "Both <genre> and <tag>",
+              "genre": "<genre> only",
+              "tag": "<tag> only",
+              "none": "Not written"
+            }
+          },
+          "template": {
+            "label": "Wording",
+            "description": "{value} stands for the value of that kind; Chinese subtitles have no value and are written as is; leave empty to skip"
+          }
         }
       },
       "write_set": {
@@ -595,14 +613,6 @@
       "backup_existing": {
         "label": "Back up existing NFO",
         "description": "Rename an existing NFO to .nfo.bak before overwriting it (once per file); restore checked items from the media file list"
-      },
-      "subtitle_tag": {
-        "label": "Subtitle tag",
-        "description": "Extra tag written to the NFO of videos that have subtitles, using the elements chosen above; leave empty to omit it"
-      },
-      "definition_tag": {
-        "label": "Definition tag",
-        "description": "Format of the resolution tag; {definition} is replaced by 480P / 720P / 1080P / 2160P and written using the elements chosen above; leave empty to omit it"
       }
     },
     "nfo_import": {

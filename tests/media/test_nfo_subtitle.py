@@ -10,7 +10,6 @@ from amane.enums import NfoTagElement
 from amane.media.nfo_subtitle import (
     PatchOutcome,
     SubtitleNfoOutcome,
-    TagRule,
     build_rules,
     patch_nfo_subtitle,
     patch_tags,
@@ -37,9 +36,18 @@ LF = MDCX.replace("\r\n", "\n")
 
 
 def _sub(text: str, tag: str, *, has_subtitle: bool, elements: NfoTagElement):
-    """只含字幕规则 (definition_tag 留空) 的纯文本补丁."""
-    options = NfoConfig(tag_elements=elements, subtitle_tag=tag, definition_tag="")
-    return patch_tags(text, build_rules(options, has_subtitle=has_subtitle, definition_label=None), elements)
+    """只含字幕规则的纯文本补丁 (其余类别不写)."""
+    options = NfoConfig.model_validate(
+        {
+            "tags": {
+                "subtitle": {"element": elements.value, "template": tag},
+                "definition": {"element": "none", "template": "x{value}"},
+                "frame_rate": {"element": "none", "template": "x{value}"},
+            }
+        }
+    )
+    rules = build_rules(options, has_subtitle=has_subtitle, definition_label=None, frame_rate_label=None)
+    return patch_tags(text, rules)
 
 
 def _with(text: str, after: str, extra: str) -> str:
@@ -240,170 +248,226 @@ def test_patch_subtitle_tag_empty_tag_is_noop() -> None:
     assert (result.outcome, result.text) == (PatchOutcome.UNCHANGED, LF)
 
 
-# ---------------------------------------------------------------- 分辨率与字幕同时处理
+# ---------------------------------------------------------------- 字幕、分辨率、帧率按类别处理
 
-DEF = "分辨率:{definition}"
 BASE = "<movie>\n  <genre>A</genre>\n  <tag>A</tag>\n</movie>\n"
 
 
-def _g(*values: str) -> str:
-    return "".join(f"  <genre>{v}</genre>\n" for v in values)
+def _tags_cfg(**rules: tuple[str, str]) -> NfoConfig:
+    """未列出的文件相关类别不写 (element=none); 键为类别名, 值为 (元素, 写法)."""
+    defaults = {
+        "subtitle": ("none", "中文字幕"),
+        "definition": ("none", "分辨率:{value}"),
+        "frame_rate": ("none", "帧率:{value}"),
+    }
+    merged = defaults | rules
+    return NfoConfig.model_validate({"tags": {k: {"element": e, "template": t} for k, (e, t) in merged.items()}})
 
 
-def _t(*values: str) -> str:
-    return "".join(f"  <tag>{v}</tag>\n" for v in values)
+def _lines(*items: tuple[str, str]) -> str:
+    """BASE 之后追加若干 (元素, 值) 行."""
+    body = "".join(f"  <{kind}>{value}</{kind}>\n" for kind, value in items)
+    return "<movie>\n  <genre>A</genre>\n  <tag>A</tag>\n" + body + "</movie>\n"
 
 
-def _doc(genres: tuple[str, ...], tags: tuple[str, ...]) -> str:
-    return "<movie>\n" + _g("A", *genres) + _t("A", *tags) + "</movie>\n"
+def _patch(
+    text: str, options: NfoConfig, *, subtitle: bool = False, definition: str | None = None, fps: str | None = None
+):
+    rules = build_rules(options, has_subtitle=subtitle, definition_label=definition, frame_rate_label=fps)
+    return patch_tags(text, rules)
 
 
-# (名称, 原文, 配置, has_subtitle, definition_label, 期望文本, 期望 added, 期望 removed)
-RULE_CASES: list[tuple[str, str, NfoConfig, bool, str | None, str, list[str], list[str]]] = [
+# (名称, 原文, 配置, 入参, 期望文本, 期望 added, 期望 removed)
+RULE_CASES: list[tuple[str, str, NfoConfig, dict[str, object], str, list[str], list[str]]] = [
     (
-        "分辨率新增 (both)",
+        "分辨率新增到 tag",
         BASE,
-        NfoConfig(),
-        False,
-        "1080P",
-        _doc(("分辨率:1080P",), ("分辨率:1080P",)),
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {"definition": "1080P"},
+        _lines(("tag", "分辨率:1080P")),
         ["分辨率:1080P"],
         [],
     ),
     (
-        "2160P 档",
+        "分辨率 both: 两种元素都写",
         BASE,
-        NfoConfig(tag_elements=GENRE),
-        False,
-        "2160P",
-        _doc(("分辨率:2160P",), ()),
+        _tags_cfg(definition=("both", "分辨率:{value}")),
+        {"definition": "2160P"},
+        "<movie>\n  <genre>A</genre>\n  <genre>分辨率:2160P</genre>\n  <tag>A</tag>\n  <tag>分辨率:2160P</tag>\n</movie>\n",
         ["分辨率:2160P"],
         [],
     ),
     (
-        "替换旧档位 (genre 与 tag 都换)",
-        _doc(("分辨率:1080P",), ("分辨率:1080P",)),
-        NfoConfig(),
-        False,
-        "2160P",
-        _doc(("分辨率:2160P",), ("分辨率:2160P",)),
+        "替换旧档位 (genre 与 tag 里的旧行都换)",
+        _lines(("genre", "分辨率:1080P"), ("tag", "分辨率:1080P")),
+        _tags_cfg(definition=("both", "分辨率:{value}")),
+        {"definition": "2160P"},
+        "<movie>\n  <genre>A</genre>\n  <genre>分辨率:2160P</genre>\n  <tag>A</tag>\n  <tag>分辨率:2160P</tag>\n</movie>\n",
         ["分辨率:2160P"],
         ["分辨率:1080P"],
     ),
     (
-        "同档位不变",
-        _doc(("分辨率:720P",), ("分辨率:720P",)),
-        NfoConfig(),
-        False,
-        "720P",
-        _doc(("分辨率:720P",), ("分辨率:720P",)),
+        "旧行在 genre, 当前只写 tag: 旧行删去, tag 补上",
+        _lines(("genre", "分辨率:720P")),
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {"definition": "720P"},
+        _lines(("tag", "分辨率:720P")),
+        ["分辨率:720P"],
+        ["分辨率:720P"],
+    ),
+    (
+        "值与位置都相同: 不动",
+        _lines(("tag", "分辨率:720P")),
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {"definition": "720P"},
+        _lines(("tag", "分辨率:720P")),
         [],
         [],
     ),
     (
         "无分辨率只删不写",
-        _doc(("分辨率:1080P",), ("分辨率:480P",)),
-        NfoConfig(),
-        False,
-        None,
+        _lines(("genre", "分辨率:1080P"), ("tag", "分辨率:480P")),
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {},
         BASE,
         [],
         ["分辨率:1080P", "分辨率:480P"],
     ),
-    ("无分辨率且没有旧标签", BASE, NfoConfig(), False, None, BASE, [], []),
     (
-        "definition_tag 为空不动分辨率行",
-        _doc(("分辨率:1080P",), ()),
-        NfoConfig(definition_tag=""),
-        False,
-        "720P",
-        _doc(("分辨率:1080P",), ()),
+        "元素为 none: 不碰已有行",
+        _lines(("genre", "分辨率:1080P")),
+        _tags_cfg(definition=("none", "分辨率:{value}")),
+        {"definition": "720P"},
+        _lines(("genre", "分辨率:1080P")),
+        [],
+        [],
+    ),
+    (
+        "模板为空: 不碰已有行",
+        _lines(("genre", "分辨率:1080P")),
+        _tags_cfg(definition=("tag", "  ")),
+        {"definition": "720P"},
+        _lines(("genre", "分辨率:1080P")),
         [],
         [],
     ),
     (
         "只有前缀 (没有档位) 不算分辨率标签",
-        _doc(("分辨率",), ("分辨率:",)),
-        NfoConfig(),
-        False,
-        None,
-        _doc(("分辨率",), ("分辨率:",)),
+        _lines(("genre", "分辨率"), ("tag", "分辨率:")),
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {},
+        _lines(("genre", "分辨率"), ("tag", "分辨率:")),
         [],
         [],
     ),
     (
         "后缀模板",
-        _doc(("1080P版",), ()),
-        NfoConfig(definition_tag="{definition}版", tag_elements=GENRE),
-        False,
-        "720P",
-        _doc(("720P版",), ()),
+        _lines(("genre", "1080P版")),
+        _tags_cfg(definition=("genre", "{value}版")),
+        {"definition": "720P"},
+        "<movie>\n  <genre>A</genre>\n  <genre>720P版</genre>\n  <tag>A</tag>\n</movie>\n",
         ["720P版"],
         ["1080P版"],
     ),
     (
+        "帧率新增",
+        BASE,
+        _tags_cfg(frame_rate=("tag", "帧率:{value}")),
+        {"fps": "60fps"},
+        _lines(("tag", "帧率:60fps")),
+        ["帧率:60fps"],
+        [],
+    ),
+    (
+        "帧率替换",
+        _lines(("tag", "帧率:30fps")),
+        _tags_cfg(frame_rate=("tag", "帧率:{value}")),
+        {"fps": "60fps"},
+        _lines(("tag", "帧率:60fps")),
+        ["帧率:60fps"],
+        ["帧率:30fps"],
+    ),
+    (
+        "帧率删除",
+        _lines(("tag", "帧率:30fps")),
+        _tags_cfg(frame_rate=("tag", "帧率:{value}")),
+        {},
+        BASE,
+        [],
+        ["帧率:30fps"],
+    ),
+    (
+        "字幕按全文匹配: 有字幕新增",
+        BASE,
+        _tags_cfg(subtitle=("tag", "中文字幕")),
+        {"subtitle": True},
+        _lines(("tag", "中文字幕")),
+        ["中文字幕"],
+        [],
+    ),
+    (
+        "字幕: 无字幕删除 (含另一种元素里的)",
+        _lines(("genre", "中文字幕"), ("tag", "中文字幕"), ("tag", "中文字幕版")),
+        _tags_cfg(subtitle=("tag", "中文字幕")),
+        {},
+        _lines(("tag", "中文字幕版")),
+        [],
+        ["中文字幕"],
+    ),
+    (
         "字幕与分辨率同时变化",
-        _doc(("分辨率:480P", "中文字幕"), ("中文字幕",)),
-        NfoConfig(),
-        False,
-        "1080P",
-        _doc(("分辨率:1080P",), ("分辨率:1080P",)),
+        _lines(("genre", "分辨率:480P"), ("genre", "中文字幕")),
+        _tags_cfg(subtitle=("tag", "中文字幕"), definition=("tag", "分辨率:{value}")),
+        {"definition": "1080P"},
+        _lines(("tag", "分辨率:1080P")),
         ["分辨率:1080P"],
         ["中文字幕", "分辨率:480P"],
     ),
     (
-        "有字幕: 字幕与分辨率一起新增",
+        "有字幕: 字幕、分辨率、帧率一起新增",
         BASE,
-        NfoConfig(),
-        True,
-        "720P",
-        _doc(("中文字幕", "分辨率:720P"), ("中文字幕", "分辨率:720P")),
-        ["中文字幕", "分辨率:720P"],
+        _tags_cfg(
+            subtitle=("tag", "中文字幕"), definition=("tag", "分辨率:{value}"), frame_rate=("tag", "帧率:{value}")
+        ),
+        {"subtitle": True, "definition": "720P", "fps": "24fps"},
+        _lines(("tag", "中文字幕"), ("tag", "分辨率:720P"), ("tag", "帧率:24fps")),
+        ["中文字幕", "分辨率:720P", "帧率:24fps"],
         [],
+    ),
+    (
+        "旧行在 genre 且恰为应有值: 位置不对仍换到 tag",
+        "<movie>\n  <genre>分辨率:1080P</genre>\n</movie>\n",
+        _tags_cfg(definition=("tag", "分辨率:{value}")),
+        {"definition": "1080P"},
+        "<movie>\n  <tag>分辨率:1080P</tag>\n</movie>\n",
+        ["分辨率:1080P"],
+        ["分辨率:1080P"],
     ),
 ]
 
 
 @pytest.mark.parametrize(
-    ("name", "text", "options", "has_subtitle", "definition", "expected", "added", "removed"),
-    RULE_CASES,
-    ids=[c[0] for c in RULE_CASES],
+    ("name", "text", "options", "kwargs", "expected", "added", "removed"), RULE_CASES, ids=[c[0] for c in RULE_CASES]
 )
-def test_patch_tags_subtitle_and_definition(
+def test_patch_tags_by_category(
     name: str,
     text: str,
     options: NfoConfig,
-    has_subtitle: bool,
-    definition: str | None,
+    kwargs: dict[str, object],
     expected: str,
     added: list[str],
     removed: list[str],
 ) -> None:
-    rules = build_rules(options, has_subtitle=has_subtitle, definition_label=definition)
-    result = patch_tags(text, rules, options.tag_elements)
+    result = _patch(text, options, **kwargs)  # type: ignore[arg-type]
     assert result.text == expected
     assert (result.added, result.removed) == (added, removed)
     assert result.outcome is (PatchOutcome.CHANGED if text != expected else PatchOutcome.UNCHANGED)
 
 
-def test_patch_tags_wanted_value_is_never_removed() -> None:
-    """规则判定归它管的值恰是应有值时保留, 不先删再加."""
-    text = "<movie>\n  <genre>X1</genre>\n</movie>\n"
-    rule = TagRule(owns=lambda v: v.startswith("X"), wanted="X1")
-    assert patch_tags(text, [rule], GENRE).outcome is PatchOutcome.UNCHANGED
-
-
-@pytest.mark.parametrize("template", ["{definition}{definition}", "分辨率", "{ definition }", "{definition"])
-def test_definition_tag_requires_one_placeholder(template: str) -> None:
-    with pytest.raises(ValueError, match=r"\{definition\}"):
-        NfoConfig(definition_tag=template)
-
-
-@pytest.mark.parametrize(
-    ("template", "expected"), [("", ""), ("  ", ""), (" 分辨率:{definition} ", "分辨率:{definition}")]
-)
-def test_definition_tag_is_stripped_and_may_be_empty(template: str, expected: str) -> None:
-    assert NfoConfig(definition_tag=template).definition_tag == expected
+def test_build_rules_only_manages_file_related_categories() -> None:
+    """影片类型、片商、发行商不在补丁范围; 默认配置下只有字幕、分辨率、帧率三条规则."""
+    assert len(build_rules(NfoConfig(), has_subtitle=True, definition_label="720P", frame_rate_label=None)) == 3
+    assert build_rules(_tags_cfg(), has_subtitle=True, definition_label="720P", frame_rate_label="60fps") == []
 
 
 # ---------------------------------------------------------------- 文件层
@@ -415,8 +479,37 @@ def _video(tmp_path: Path, name: str = "ABC-123.mp4") -> Path:
     return video
 
 
-def _cfg(**kw: object) -> NfoConfig:
-    return NfoConfig.model_validate({"tag_elements": "genre", "backup_existing": False, "definition_tag": "", **kw})
+def _cfg(
+    subtitle: tuple[str, str] = ("genre", "中文字幕"),
+    definition: tuple[str, str] = ("none", "分辨率:{value}"),
+    frame_rate: tuple[str, str] = ("none", "帧率:{value}"),
+    **kw: object,
+) -> NfoConfig:
+    tags = {
+        "subtitle": {"element": subtitle[0], "template": subtitle[1]},
+        "definition": {"element": definition[0], "template": definition[1]},
+        "frame_rate": {"element": frame_rate[0], "template": frame_rate[1]},
+    }
+    return NfoConfig.model_validate({"backup_existing": False, "tags": tags, **kw})
+
+
+async def _patch_file(
+    video: Path,
+    options: NfoConfig,
+    *,
+    subtitle: bool,
+    definition: str | None = None,
+    fps: str | None = None,
+    format3d: str | None = None,
+):
+    return await patch_nfo_subtitle(
+        video,
+        has_subtitle=subtitle,
+        definition_label=definition,
+        frame_rate_label=fps,
+        format3d=format3d,
+        options=options,
+    )
 
 
 @pytest.mark.parametrize(
@@ -463,9 +556,7 @@ async def test_patch_nfo_subtitle_file(
     nfo.write_bytes(raw)
     os.utime(nfo, (1_000_000, 1_000_000))
 
-    result = await patch_nfo_subtitle(
-        video, has_subtitle=has_subtitle, definition_label=None, format3d=None, options=_cfg()
-    )
+    result = await _patch_file(video, _cfg(), subtitle=has_subtitle)
 
     assert result.outcome is expected_outcome
     assert result.path == nfo
@@ -481,10 +572,8 @@ async def test_patch_nfo_subtitle_empty_tags_change_nothing(tmp_path: Path) -> N
     video = _video(tmp_path)
     nfo = tmp_path / "ABC-123.nfo"
     nfo.write_bytes(MDCX.encode())
-    options = _cfg(subtitle_tag="  ", definition_tag="")
-    result = await patch_nfo_subtitle(
-        video, has_subtitle=True, definition_label="1080P", format3d=None, options=options
-    )
+    options = _cfg(subtitle=("genre", "  "))
+    result = await _patch_file(video, options, subtitle=True, definition="1080P")
     assert result.outcome is SubtitleNfoOutcome.UNCHANGED
     assert nfo.read_bytes() == MDCX.encode()
 
@@ -493,16 +582,16 @@ async def test_patch_nfo_subtitle_empty_tags_change_nothing(tmp_path: Path) -> N
 async def test_patch_nfo_subtitle_reports_added_and_removed(tmp_path: Path) -> None:
     video = _video(tmp_path)
     nfo = tmp_path / "ABC-123.nfo"
-    nfo.write_bytes(_doc(("分辨率:480P",), ()).replace("\n", "\r\n").encode())
-    options = _cfg(definition_tag=DEF)
+    before = "<movie>\n  <genre>A</genre>\n  <genre>分辨率:480P</genre>\n</movie>\n"
+    after = "<movie>\n  <genre>A</genre>\n  <genre>中文字幕</genre>\n  <genre>分辨率:1080P</genre>\n</movie>\n"
+    nfo.write_bytes(before.replace("\n", "\r\n").encode())
+    options = _cfg(definition=("genre", "分辨率:{value}"))
 
-    result = await patch_nfo_subtitle(
-        video, has_subtitle=True, definition_label="1080P", format3d=None, options=options
-    )
+    result = await _patch_file(video, options, subtitle=True, definition="1080P")
 
     assert result.outcome is SubtitleNfoOutcome.CHANGED
     assert (result.added, result.removed) == (["中文字幕", "分辨率:1080P"], ["分辨率:480P"])
-    assert nfo.read_bytes() == _doc(("中文字幕", "分辨率:1080P"), ()).replace("\n", "\r\n").encode()
+    assert nfo.read_bytes() == after.replace("\n", "\r\n").encode()
 
 
 @pytest.mark.parametrize(
@@ -525,7 +614,7 @@ async def test_patch_nfo_subtitle_locates_like_restore(
     for name, content in files.items():
         (tmp_path / name).write_text(content, encoding="utf-8", newline="")
 
-    result = await patch_nfo_subtitle(video, has_subtitle=True, definition_label=None, format3d=None, options=_cfg())
+    result = await _patch_file(video, _cfg(), subtitle=True)
 
     assert result.outcome is expected_outcome
     for name, content in files.items():
@@ -542,14 +631,14 @@ async def test_patch_nfo_subtitle_backup_once(tmp_path: Path, backup_existing: b
     nfo.write_bytes(MDCX.encode())
     options = _cfg(backup_existing=backup_existing)
 
-    first = await patch_nfo_subtitle(video, has_subtitle=True, definition_label=None, format3d=None, options=options)
+    first = await _patch_file(video, options, subtitle=True)
     assert first.outcome is SubtitleNfoOutcome.CHANGED
     assert bak.exists() is backup_existing
     if backup_existing:
         assert bak.read_bytes() == MDCX.encode()
 
     # 再去掉字幕: 备份已在, 保持原件不被覆盖.
-    second = await patch_nfo_subtitle(video, has_subtitle=False, definition_label=None, format3d=None, options=options)
+    second = await _patch_file(video, options, subtitle=False)
     assert second.outcome is SubtitleNfoOutcome.CHANGED
     assert nfo.read_bytes() == MDCX.encode()
     if backup_existing:
@@ -560,8 +649,6 @@ async def test_patch_nfo_subtitle_backup_once(tmp_path: Path, backup_existing: b
 async def test_patch_nfo_subtitle_unchanged_makes_no_backup(tmp_path: Path) -> None:
     video = _video(tmp_path)
     (tmp_path / "ABC-123.nfo").write_bytes(MDCX.encode())
-    result = await patch_nfo_subtitle(
-        video, has_subtitle=False, definition_label=None, format3d=None, options=_cfg(backup_existing=True)
-    )
+    result = await _patch_file(video, _cfg(backup_existing=True), subtitle=False)
     assert result.outcome is SubtitleNfoOutcome.UNCHANGED
     assert not (tmp_path / "ABC-123.nfo.bak").exists()
