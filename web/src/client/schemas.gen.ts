@@ -4618,6 +4618,272 @@ export const HotSettingsSchema = {
     description: '运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败.'
 } as const;
 
+export const IdentityActionSchema = {
+    type: 'string',
+    enum: [
+        'same'
+    ],
+    title: 'IdentityAction'
+} as const;
+
+export const IdentityDifferenceSchema = {
+    properties: {
+        field: {
+            $ref: '#/components/schemas/MetadataField'
+        },
+        nfo: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Nfo'
+        },
+        online: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Online'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'nfo',
+        'online'
+    ],
+    title: 'IdentityDifference',
+    description: '旧 NFO 与网上不一致的一项 (标题仅供参考).'
+} as const;
+
+export const IdentityResolutionSchema = {
+    type: 'string',
+    enum: [
+        'confirmed',
+        'recheck_passed'
+    ],
+    title: 'IdentityResolution'
+} as const;
+
+export const IdentityResolveRequestSchema = {
+    properties: {
+        action: {
+            $ref: '#/components/schemas/IdentityAction'
+        }
+    },
+    type: 'object',
+    required: [
+        'action'
+    ],
+    title: 'IdentityResolveRequest'
+} as const;
+
+export const IdentityResolveResponseSchema = {
+    properties: {
+        review: {
+            $ref: '#/components/schemas/IdentityReviewItem'
+        },
+        organize_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Organize Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'review',
+        'organize_task_ids'
+    ],
+    title: 'IdentityResolveResponse'
+} as const;
+
+export const IdentityReviewItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        media_file_id: {
+            type: 'integer',
+            title: 'Media File Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        status: {
+            $ref: '#/components/schemas/IdentityReviewStatus'
+        },
+        resolution: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/IdentityResolution'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        verdict: {
+            $ref: '#/components/schemas/IdentityVerdict'
+        },
+        confidence: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Confidence'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        file_duration: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'File Duration'
+        },
+        difference_reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Difference Reasons'
+        },
+        differences: {
+            items: {
+                $ref: '#/components/schemas/IdentityDifference'
+            },
+            type: 'array',
+            title: 'Differences'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'media_file_id',
+        'metadata_id',
+        'number',
+        'title',
+        'path',
+        'status',
+        'resolution',
+        'verdict',
+        'confidence',
+        'reason',
+        'file_duration',
+        'difference_reasons',
+        'differences',
+        'updated_at'
+    ],
+    title: 'IdentityReviewItem'
+} as const;
+
+export const IdentityReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/IdentityReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'IdentityReviewListResponse'
+} as const;
+
+export const IdentityReviewStatusSchema = {
+    type: 'string',
+    enum: [
+        'pending',
+        'resolved'
+    ],
+    title: 'IdentityReviewStatus'
+} as const;
+
+export const IdentityVerdictSchema = {
+    type: 'string',
+    enum: [
+        'no',
+        'undecided',
+        'low_confidence',
+        'unavailable'
+    ],
+    title: 'IdentityVerdict',
+    description: '为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.'
+} as const;
+
 export const ImageTrashListingSchema = {
     properties: {
         batches: {
@@ -5158,6 +5424,11 @@ export const LegacyNfoSummarySchema = {
             },
             type: 'array',
             title: 'Pending Review'
+        },
+        identity_held: {
+            type: 'boolean',
+            title: 'Identity Held',
+            default: false
         }
     },
     type: 'object',
@@ -8769,7 +9040,8 @@ export const OrganizeConflictReasonSchema = {
         'target_exists',
         'subtitle_target_exists',
         'series_mismatch',
-        'duplicate'
+        'duplicate',
+        'identity_unconfirmed'
     ],
     title: 'OrganizeConflictReason',
     description: '整理未处理的原因.'
