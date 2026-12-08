@@ -98,7 +98,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 校验 content_type 路由; 无资格站点则失败.
         route = self._config.scraping.content_routes.get(content_type)
-        if payload.legacy_nfo and route:
+        file = None
+        if payload.media_file_id:
+            file = await self._repo.get_media_file(media_id=payload.media_file_id)
+        # 设置 nfo_import.auto_on_scrape 开启时, 只要有对应的媒体文件就按旧 NFO 导入流程走,
+        # 不依赖载荷标记 (库扫描与重启前已入队的任务载荷里没有它).
+        read_legacy_nfo = payload.legacy_nfo or (self._config.nfo_import.auto_on_scrape and file is not None)
+        if read_legacy_nfo and route:
             # 旧 NFO 导入时 NFO 不进字段链, 而是与网上结果逐字段比对.
             route = [site for site in route if site != SiteName.LOCAL_NFO]
         if not route:
@@ -112,9 +118,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("no crawlers available", requested=route)
             return TaskResult(success=False, error=f"番号 {payload.number} 没有可用来源")
 
-        file = None
-        if payload.media_file_id:
-            file = await self._repo.get_media_file(media_id=payload.media_file_id)
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
 
@@ -159,10 +162,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
         legacy_failure: str | None = None
-        if payload.legacy_nfo and file is not None:
+        if read_legacy_nfo and file is not None:
             imported = await self._import_legacy_nfo(payload.number, file.path, result)
             if isinstance(imported, str):
-                legacy_failure = imported
+                # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
+                legacy_failure = imported if payload.legacy_nfo else None
             else:
                 legacy = imported
 

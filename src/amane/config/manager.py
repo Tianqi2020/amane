@@ -986,6 +986,10 @@ class NfoImportConfig(BaseModel):
     未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
     """
 
+    auto_on_scrape: bool = Field(
+        default=False,
+        description="刮削媒体库里的文件时自动读取旁边的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削",
+    )
     llm_enabled: bool = False
     api_key: str | None = None
     api_type: ApiType = ApiType.ANTHROPIC
