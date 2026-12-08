@@ -1,10 +1,12 @@
 """/duplicate-reviews: 列出被拦下的文件, 三种处理."""
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.api.routes import duplicate_reviews as duplicate_reviews_route
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus, TaskType
 
 if TYPE_CHECKING:
@@ -229,8 +231,14 @@ async def test_resolved_review_rejects_everything(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_library_lock_held_returns_409(
-    app: FastAPI, client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+    app: FastAPI,
+    client: AsyncClient,
+    repo: Repository,
+    tmp_path: Path,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(duplicate_reviews_route, "_LOCK_WAIT_SECONDS", 0.05)
     seed = await _seed(repo, tmp_path)
     lock = await app.state.runtime.library_locks.get(seed.lib_id)
     async with lock:
@@ -239,6 +247,26 @@ async def test_library_lock_held_returns_409(
     assert seed.old.exists() and _trashed(seed.root) == []
     review = await repo.get_duplicate_review(seed.review_id)
     assert review is not None and review.status is DuplicateReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_waits_for_library_lock_release(
+    app: FastAPI, client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """上一条入队的整理短暂持锁时, 处理稍等而不是立刻 409."""
+    seed = await _seed(repo, tmp_path)
+    lock = await app.state.runtime.library_locks.get(seed.lib_id)
+    await lock.acquire()
+
+    async def release_soon() -> None:
+        await asyncio.sleep(0.1)
+        lock.release()
+
+    releaser = asyncio.create_task(release_soon())
+    resp = await client.post(seed.url, json={"action": "keep_both"})
+    await releaser
+    assert resp.status_code == 200
+    assert resp.json()["review"]["resolution"] == "keep_both"
 
 
 @pytest.mark.asyncio(loop_scope="function")

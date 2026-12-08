@@ -1,5 +1,6 @@
 """重复影片审核: 列出整理时因库里已有同番号同版本文件而被拦下的文件, 人工决定."""
 
+import asyncio
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Annotated
@@ -32,6 +33,9 @@ from ..models.duplicate_reviews import (
 )
 
 logger = structlog.get_logger()
+
+_LOCK_WAIT_SECONDS = 15.0
+"""等待涉及的库的整理 / 删除任务释放锁的上限."""
 
 router = APIRouter(prefix="/duplicate-reviews", tags=["duplicate-reviews"])
 
@@ -235,7 +239,7 @@ async def resolve_duplicate_review(
     入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.
 
     处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为
-    ``source_changed``). 与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.
+    ``source_changed``). 与涉及的库的整理 / 删除任务互斥: 等锁至多 ``_LOCK_WAIT_SECONDS``, 仍被占用返回 409.
     """
     review = await repo.get_duplicate_review(review_id)
     if review is None:
@@ -243,9 +247,12 @@ async def resolve_duplicate_review(
     ids = [i for i in (review.media_file_id, review.other_media_file_id) if i is not None]
     library_ids = sorted({f.library_id for f in await repo.list_media_files(ids=ids, limit=None)})
     locks = [await runtime.library_locks.get(library_id) for library_id in library_ids]
-    if any(lock.locked() for lock in locks):
-        raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
     async with AsyncExitStack() as stack:
         for lock in locks:
-            await stack.enter_async_context(lock)
+            # 连续处理多条时, 上一条入队的单文件整理会短暂持锁: 稍等而不是立刻 409.
+            try:
+                await asyncio.wait_for(lock.acquire(), timeout=_LOCK_WAIT_SECONDS)
+            except TimeoutError:
+                raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试") from None
+            stack.callback(lock.release)
         return await _resolve_locked(review_id, req.action, repo)
