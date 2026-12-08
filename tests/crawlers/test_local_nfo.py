@@ -110,14 +110,26 @@ def test_parse_title(body: str, expected_title: str | None) -> None:
         ("<label>某发行</label><set><name>某合集</name></set>", "series", "某合集"),
         # 标签名为空值时既不当字段也不留作标签.
         ("<genre>片商: </genre>", "studio", None),
-        # 「机翻 + 原文 + 署名」: 取唯一含假名的原文段.
+        # 「中文译文 + 日文原文 + 署名」: 只留第一段中文, 原文与署名都去掉; <br> 前后空白、转义与 CDATA 写法都认.
         (
             "<plot><![CDATA[机翻译文。<br>  <br>原文のあらすじです。<br>  <br>由 Google 提供翻译]]></plot>",
+            "plot",
+            "机翻译文。",
+        ),
+        (
+            "<plot>机翻译文。&lt;br&gt;  &lt;br&gt;原文のあらすじです。&lt;br&gt;  &lt;br&gt;由 Google 提供翻译</plot>",
+            "plot",
+            "机翻译文。",
+        ),
+        ("<plot><![CDATA[机翻译文。<br><br>原文のあらすじです。]]></plot>", "plot", "机翻译文。"),
+        # 第一段不含中文而含假名: 保持原状 (只有一段含假名时取该段原文).
+        (
+            "<plot><![CDATA[原文のあらすじです。<br>  <br>由 Google 提供翻译]]></plot>",
             "plot",
             "原文のあらすじです。",
         ),
         ("<plot>第一段&lt;br/&gt;第二段</plot>", "plot", "第一段\n第二段"),
-        ("<plot>中文一段&lt;br&gt;&lt;BR&gt;中文二段</plot>", "plot", "中文一段\n\n中文二段"),
+        ("<plot>中文一段&lt;br&gt;&lt;BR&gt;中文二段</plot>", "plot", "中文一段"),
         ("<plot><![CDATA[<br>由 Google 提供翻译]]></plot><outline>大纲</outline>", "plot", None),
         # 多段都含假名时无从分辨原文, 原样保留各段.
         ("<plot><![CDATA[あ<br><br>い]]></plot>", "plot", "あ\n\nい"),
