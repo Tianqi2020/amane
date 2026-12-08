@@ -768,36 +768,49 @@ async def test_patch_nfo_file_marks_unbound_needs_sole_video(
 
 
 @pytest.mark.parametrize(
-    ("nfo_name", "files", "expected_outcome", "patched"),
+    ("files", "target", "template_nfo", "expected_outcome", "patched"),
     [
-        ("A-C.nfo", ["A-C.nfo"], FileMarksNfoOutcome.CHANGED, "A-C.nfo"),
-        # 模板算出的路径不存在: 即使目录里有别的 NFO 也是 no_nfo
-        ("A-C.nfo", ["A.nfo"], FileMarksNfoOutcome.NO_NFO, None),
-        ("sub/A.nfo", [], FileMarksNfoOutcome.NO_NFO, None),
+        # 模板路径存在: 用它, 即使有同名 NFO
+        (["A.mp4", "A.nfo", "tpl.nfo"], "A.mp4", "tpl.nfo", FileMarksNfoOutcome.CHANGED, "tpl.nfo"),
+        # 模板路径不存在: 退回同名 NFO
+        (["A.mp4", "A.nfo"], "A.mp4", "tpl.nfo", FileMarksNfoOutcome.CHANGED, "A.nfo"),
+        # 模板路径不存在: 单视频目录里唯一的 movie.nfo
+        (["A.mp4", "movie.nfo"], "A.mp4", "tpl.nfo", FileMarksNfoOutcome.CHANGED, "movie.nfo"),
+        # 模板路径不存在: 平铺目录 B 不借用 A 的 NFO
+        (["A.mp4", "A.nfo", "B.mp4"], "B.mp4", "tpl.nfo", FileMarksNfoOutcome.AMBIGUOUS, None),
+        # 模板路径在不存在的子目录里
+        (["A.mp4", "A.nfo"], "A.mp4", "sub/A.nfo", FileMarksNfoOutcome.CHANGED, "A.nfo"),
+        # 什么都没有
+        (["A.mp4"], "A.mp4", "tpl.nfo", FileMarksNfoOutcome.NO_NFO, None),
+        (["A.mp4", "B.mp4"], "A.mp4", "tpl.nfo", FileMarksNfoOutcome.NO_NFO, None),
     ],
 )
 @pytest.mark.asyncio
-async def test_patch_nfo_file_marks_bound_uses_template_path(
-    tmp_path: Path, nfo_name: str, files: list[str], expected_outcome: FileMarksNfoOutcome, patched: str | None
+async def test_patch_nfo_file_marks_bound_prefers_template_path_then_falls_back(
+    tmp_path: Path,
+    files: list[str],
+    target: str,
+    template_nfo: str,
+    expected_outcome: FileMarksNfoOutcome,
+    patched: str | None,
 ) -> None:
-    video = _video(tmp_path, "A-C.mp4")
-    (tmp_path / "B.mp4").write_bytes(b"v")
     for name in files:
-        (tmp_path / name).write_text(LF, encoding="utf-8", newline="")
+        (tmp_path / name).write_text(LF if name.endswith(".nfo") else "x", encoding="utf-8", newline="")
 
     result = await patch_nfo_file_marks(
-        video,
+        tmp_path / target,
         has_subtitle=True,
         definition_label=None,
         frame_rate_label=None,
         format3d=None,
         options=_cfg(),
-        nfo_path=tmp_path / nfo_name,
+        nfo_path=tmp_path / template_nfo,
     )
 
     assert result.outcome is expected_outcome
     for name in files:
-        assert ((tmp_path / name).read_text(encoding="utf-8") != LF) is (name == patched)
+        if name.endswith(".nfo"):
+            assert ((tmp_path / name).read_text(encoding="utf-8") != LF) is (name == patched)
 
 
 # ---------------------------------------------------------------- 写失败 (M4)
