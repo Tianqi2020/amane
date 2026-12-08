@@ -86,7 +86,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 | `scan_library` | `handlers/_common.py` | clouddrive 巡检 | 库目录遍历; `@in_thread` 包装 glob / stat. 入库扫描与清理清单改走 `library/cleanup/inventory.py::scan_inventory` 的显式递归 (能收集读错误并产出目录条目) |
 | `LibraryTaskLocks` | `handlers/_common.py` | ORGANIZE / DELETE | `build_handlers` 构造一份注入两端, 同库执行期串行; 测试里未注入时各 handler 自建, 互不共享 |
 | `finalize_media_file` | `handlers/_common.py` | SCRAPE (缓存 / 主路径) | 标记 SCRAPED + 关联 Metadata |
-| `apply_file_operations` | `handlers/file.py` | ORGANIZE | 读取 MediaFile→读取 Library→渲染路径→执行 file ops; 库路径 I/O 经 `@in_thread` |
+| `apply_file_operations` | `handlers/file.py` | ORGANIZE | 读取 MediaFile→读取 Library (可传去向库)→渲染路径→执行 file ops; 库路径 I/O 经 `@in_thread` |
 
 库路径 (含 FUSE / NAS) 与用户浏览路径上的磁盘调用不允许在事件循环上执行: 整段同步 I/O 用 `@in_thread`, 调用方 `await fn(...)`; 已在工作线程内 (例如 `place_subtitles` 里再 `execute_organize`) 用 `.sync`, 不允许再次进入线程池. Watchdog 的 `stat` 在 observer 线程, 不经过事件循环.
 
@@ -101,7 +101,9 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 - **海报缺失**: 有码与无码在 `scraping.crop_poster` 开启时从已落盘 thumb 裁剪兜底; 其余类型不裁. `scraping.verify_cover` 开启时与刮削期同一口径, 判定不是封套扫描图 (`src/amane/media/cover_check.py::assess_cover`) 的 thumb 不裁.
 - **目标占用**: 判定分为四态: 空闲 / 已就位 / 被占用 / 无法判定. 源与目标已是同一文件 (含硬链同一 inode) 时视为就位, 只跳过视频落盘, 附属文件照常重写; 被占用时跳过该文件, 不改名、不覆盖、不移动, 视频与字幕一视同仁, 由调用方按冲突记账, 冲突条目 (源路径 + 被占用的目标路径; 字幕冲突的 `path` 记字幕源路径, 不记视频源路径) 写进任务结果供界面显示, 且 `conflicts` 恒为 `conflicted` 条数的前缀 (差额只留在任务日志里), 冲突不自动解决, 未落盘的行留在源路径, 由用户自行处理. 无法判定 (stat 失败, 或两者在两次读取之间被替换) 按失败记账并带上 stat 的错误说明, 不得计入冲突或放宽为空闲. 存在性与占用判定都经 `existing_disk_path` (跟随符号链接; 读不出状态时按不存在处理, 不抛异常): 目标位置是断链符号链接时按空闲处理, MOVE 会替换它, SYMLINK 因 EEXIST 记失败. 判定与落盘之间还有窗口, MOVE / COPY 期间目标被外部写入仍会覆盖, 这条保证是尽力而为.
 - **链接**: `link_template` 非空时视频就位后在库外写 STRM 或符号链接, 指向这次整理后的路径; `MediaFile.path` 仍是真实视频. 链接写入失败时, 目标路径仍在本库内则回写 path, 任务记失败以便重试补链接.
-- **索引写回**: 整理后路径仍在本库内则更新 `MediaFile.path`; 已不在本库内且源路径不在磁盘上则删除该行. 不改 `library_id`, 不写其它库的行. 目标路径已被本库另一行占用时删除本行, 占用行缺少刮削字段则补上.
+- **索引写回**: 整理后路径仍在去向库 (默认本库) 内则更新 `MediaFile.path`, 去向库不是本库时同一写事务里一并改 `library_id` (`update_media_file_path`); 已不在去向库内且源路径不在磁盘上则删除该行. 只有整理到去向库才改 `library_id`. 目标路径已被另一行占用时删除本行, 占用行缺少刮削字段则补上.
+- **整理去向**: 库设了 `organize_target_id` / `misfit_target_id` 时, 已刮削文件按「查重 → 放错库判定 → 系列文件夹校验 (只对不放错的片) → 落盘」处理: 放错的去纠错库, 其余去整理库. 模板、库根、`write_nfo`、`copy_resources`、字幕设置取去向库, `move_mode` 取本库, 腾空目录按本库根剪枝. 开始时按库 id 升序取本库与两个去向库的 `LibraryTaskLocks`; 去向库目录不存在则任务失败. 删库把指向它的列置空, 此时放错库判定因缺纠错库而不执行.
+- **整理工作文件**: 只在本库设了任一去向时写, 位置是整理库根 (未设则本库根): 记录 CSV 逐文件追加, 进度 TXT 在任务结束 (含失败) 时整份重写. 它们是日志: 不经 `fsops` (测试模式撤回不删), 写出过 safe_dirs 检查, 失败只记警告; 文件名登记在 `library/rules.py`, 扫描、监控与清理清单忽略它们. 格式见 `organize/worklog.py`.
 - **失效索引**: 落盘前只对本次读到的行探活 (path 不存在或不在本库内则删除), 范围外的行不读取、不探活. 占用判定只看磁盘, 索引里有另一行指向同一路径不构成冲突.
 - **腾空目录**: payload 的 `prune_empty_dirs` (默认开) 为真且整理方式为移动时, 落盘后删除本次移动腾空的祖先目录. 自底向上, 只把 `ENOTEMPTY` 当作非空, 库根与保留目录 (`.amane_trash` / `.amane_undo`) 不删; 复制 / 硬链接 / 符号链接不移走源文件, 不产生腾空目录. 删除与剪枝共用 `library/delete.py` 的执行单元 (字面路径边界, 不跟随符号链接, 不跨越挂载点).
 
@@ -214,5 +216,5 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 `HotSettings.test_mode.enabled` 开启 (默认读 `AMANE_DEV`) 时, 对媒体库路径的每次写盘先记后做: `ChangeJournal` (`{data_dir}/test_mode/journal.jsonl`, 每行 `begin` 意图或 `done` 完成, fsync) 先落意图, 再动磁盘. 关闭时 `library/fsops.py` 的原语直通原操作, 不写账本.
 
 - **保全**: 会覆盖或删除既有文件的操作先把原件挪进 `{库根}/.amane_undo/{seq}-{随机后缀}/{相对路径}` (库外目标放在其所在目录旁, 目录独占创建), 不真删; 账本记磁盘上的真实文件名 (大小写不敏感的文件系统); `fsops.raw_move` 只在跨设备时复制, 目标已存在一律失败; DELETE 在测试模式下释放空间恒为 0. `fsops.create` 写失败时把本次保全的原件放回原位. 原子写 (临时文件 + 改名, 如「更新文件标记」补丁 NFO) 在测试模式下改走「保全原件 + 创建新件」, 不在库内产生临时文件; 图片替换经 `LibraryImagePlacer` 先回收旧图再写入, 同样记账.
-- **撤回**: `TEST_MODE_UNDO` 持全部库锁 (按库 id 升序, 含链接树等库外条目), 倒序逐条独立撤回, 完成后对涉及的库入队 REFRESH 后继 (`scan` 为 add, 不联网刮削). 撤回期间的写盘不记账. 只删指纹一致的 amane 产物 (≤64 MB 比内容哈希, 更大的比大小与修改时间 ±5 秒, 因 SMB 会改写关闭后的写入时间); 每撤回一条追加 `undone` 标记 (fsync), 中断后重跑跳过已标记的条目; 撤回到某条 CREATE 时, 同一路径上紧挨在它之前的 PRESERVE / MOVE 的去处若已空则跳过它 (按整张账本含已标记条目配对, 执行到该条时才看磁盘, 见 `src/amane/library/undo.py::plan_undo`); 目标被占或文件被改过则跳过并计入结果, 绝不覆盖或删除用户的东西. 未 `done` 的条目按磁盘实况保守处理. 数据库行不退回, 只有 `MEDIA_PATH` 条目把仍指向新路径的行改回旧路径, 它在全部文件条目之后处理, 且只在文件确已回到旧位置时才改. 序号 (`seq`) 跨重启与清空都不复用.
+- **撤回**: `TEST_MODE_UNDO` 持全部库锁 (按库 id 升序, 含链接树等库外条目), 倒序逐条独立撤回, 完成后对涉及的库入队 REFRESH 后继 (`scan` 为 add, 不联网刮削). 撤回期间的写盘不记账. 只删指纹一致的 amane 产物 (≤64 MB 比内容哈希, 更大的比大小与修改时间 ±5 秒, 因 SMB 会改写关闭后的写入时间); 每撤回一条追加 `undone` 标记 (fsync), 中断后重跑跳过已标记的条目; 撤回到某条 CREATE 时, 同一路径上紧挨在它之前的 PRESERVE / MOVE 的去处若已空则跳过它 (按整张账本含已标记条目配对, 执行到该条时才看磁盘, 见 `src/amane/library/undo.py::plan_undo`); 目标被占或文件被改过则跳过并计入结果, 绝不覆盖或删除用户的东西. 未 `done` 的条目按磁盘实况保守处理. 数据库行不退回, 只有 `MEDIA_PATH` 条目把仍指向新路径的行改回旧路径 (整理到别的库时连同所属库), 它在全部文件条目之后处理, 且只在文件确已回到旧位置时才改. 序号 (`seq`) 跨重启与清空都不复用.
 - **确认**: `POST /test-mode/commit` 先原子清掉账本里已读到的条目、再删它们的存放目录 (删不掉的作为孤儿目录在响应里报告), 之后追加的条目不受影响; `GET /test-mode` (只给设置页卡片用, 顶栏读配置) 另扫库根与账本出现过的 `.amane_undo` 里账本没记的目录作为残留 (按存放目录名对照账本全部条目, 不看路径写法, 两个接口范围相同), `POST /test-mode/clear-residues` 在持全部库锁、无撤回 / 整理 / 删除时永久删除它们 (只列只删符合 `{seq}-{8 位十六进制}` 命名的目录, 拒绝符号链接与 junction 等重解析点, 含 `.amane_undo` 本身; 提交清空同样拒绝); `batch/restore-nfo` 同样持库锁; 撤回 / ORGANIZE / DELETE 在排队或运行时 409.
