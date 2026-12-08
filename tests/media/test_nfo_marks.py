@@ -987,3 +987,57 @@ async def test_patch_nfo_file_marks_unknown_values_are_left_alone(
     assert ("<format3d>FSBS</format3d>" in text) is (expect_format3d and format3d is None)
     assert ("分辨率:480P" in text) is expect_def
     assert ("帧率:30fps" in text) is expect_fps
+
+
+@pytest.mark.parametrize(
+    ("files", "expected_outcome", "patched"),
+    [
+        # 预告片不算「别的视频」
+        (["ABC.mp4", "ABC-trailer.mp4", "movie.nfo"], FileMarksNfoOutcome.CHANGED, "movie.nfo"),
+        (["ABC.mp4", "Trailer.mkv", "movie.nfo"], FileMarksNfoOutcome.CHANGED, "movie.nfo"),
+        # 分盘仍是别的视频
+        (["ABC-cd1.mp4", "ABC-cd2.mp4", "movie.nfo"], FileMarksNfoOutcome.AMBIGUOUS, None),
+        # 另一个影片的视频
+        (["ABC.mp4", "DEF.mp4", "movie.nfo"], FileMarksNfoOutcome.AMBIGUOUS, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_trailer_is_not_another_video(
+    tmp_path: Path, files: list[str], expected_outcome: FileMarksNfoOutcome, patched: str | None
+) -> None:
+    for name in files:
+        (tmp_path / name).write_text(LF if name.endswith(".nfo") else "x", encoding="utf-8", newline="")
+    target = tmp_path / files[0]
+
+    result = await patch_nfo_file_marks(
+        target,
+        has_subtitle=True,
+        definition_label=None,
+        frame_rate_label=None,
+        format3d=None,
+        options=_cfg(),
+        trailer_pattern="(?i)trailer",
+    )
+
+    assert result.outcome is expected_outcome
+    assert ((tmp_path / "movie.nfo").read_text(encoding="utf-8") != LF) is (patched is not None)
+
+
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_empty_trailer_pattern_counts_every_video(tmp_path: Path) -> None:
+    """预告片规则为空 (关闭) 时, 名字带 trailer 的视频照常算别的视频."""
+    for name in ("ABC.mp4", "ABC-trailer.mp4"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    (tmp_path / "movie.nfo").write_text(LF, encoding="utf-8", newline="")
+
+    result = await patch_nfo_file_marks(
+        tmp_path / "ABC.mp4",
+        has_subtitle=True,
+        definition_label=None,
+        frame_rate_label=None,
+        format3d=None,
+        options=_cfg(),
+        trailer_pattern="",
+    )
+
+    assert result.outcome is FileMarksNfoOutcome.AMBIGUOUS
