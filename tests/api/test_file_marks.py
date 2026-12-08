@@ -688,6 +688,28 @@ async def test_unbound_with_several_videos_is_ambiguous(client: AsyncClient, mak
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_template_render_failure_falls_back_for_nfo_and_reports_once(
+    client: AsyncClient, make_case: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """已绑定条目的模板渲染失败: NFO 退回视频旁口径照常更新, 图片记失败, 错误原因只出现一次."""
+    case = await make_case("ABC-123-C.mp4")
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("bad template")
+
+    monkeypatch.setattr(file_marks, "_resolve_paths", broken)
+
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["nfo"] == "changed"
+    assert "<tag>中文字幕</tag>" in case.nfo.read_text(encoding="utf-8")
+    assert item["images"] == "failed"
+    assert [note for note in item["notes"] if "bad template" in note] == [item["notes"][0]]
+    assert len(item["notes"]) == 1
+    assert "附属文件路径渲染失败" in item["notes"][0]
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_one_failing_video_does_not_stop_the_batch(
     client: AsyncClient, make_case: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
