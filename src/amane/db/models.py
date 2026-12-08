@@ -308,6 +308,8 @@ class Metadata(SQLModel, table=True):
     scores: dict[str, float] = Field(default_factory=dict, sa_column=Column(JSON))
     # 综合评分: 由 scores / raw / locked_fields 与 rating 配置派生, 只经 ``aggregate.rating`` 计算; 契约见 docs/dev/data-model.md.
     rating: float | None = None
+    # 个人评分 (0-10): 只由用户写入, 刮削、聚合与综合评分派生都不触及, 不纳入字段锁; 契约见 docs/dev/data-model.md.
+    user_rating: float | None = None
     external_ids: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     source_urls: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     field_sources: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
@@ -348,7 +350,9 @@ class Metadata(SQLModel, table=True):
 
     @property
     def score(self) -> float | None:
-        """综合评分; 尚未派生 (None) 时回退 ``scores`` 首值."""
+        """生效分: 个人评分优先, 其次综合评分, 尚未派生 (None) 时回退 ``scores`` 首值."""
+        if self.user_rating is not None:
+            return self.user_rating
         if self.rating is not None:
             return self.rating
         if not self.scores:
