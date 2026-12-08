@@ -1,7 +1,7 @@
 """metadata_discard
 
 Revision ID: ce11ed57f4a7
-Revises: c8a631dd9286
+Revises: 2fabef524a77
 Create Date: 2026-12-08 18:39:25.564673
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "ce11ed57f4a7"
-down_revision: str | None = "c8a631dd9286"
+down_revision: str | None = "2fabef524a77"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
