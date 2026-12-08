@@ -1,6 +1,7 @@
 """NFO 文件相关标记原地补丁: 纯文本变换 (逐字节比对) 与视频旁 NFO 的读写."""
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -875,6 +876,63 @@ async def test_patch_nfo_file_marks_replace_failure_restores(
     assert nfo.read_bytes() == MDCX.encode()
     assert _leftovers(tmp_path) == []
     assert not (tmp_path / "ABC-123.nfo.bak").exists()
+
+
+@pytest.mark.parametrize("backup_existing", [False, True])
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_readonly_nfo_leaves_no_temp_file(tmp_path: Path, backup_existing: bool) -> None:
+    """原 NFO 只读: 无论写入是否成功, 目录里不留临时文件; 失败时原内容不变."""
+    video = _video(tmp_path)
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_bytes(MDCX.encode())
+    nfo.chmod(stat.S_IREAD)
+    try:
+        result = await _patch_file(video, _cfg(backup_existing=backup_existing), subtitle=True)
+        assert _leftovers(tmp_path) == []
+        if result.outcome is FileMarksNfoOutcome.FAILED:
+            assert nfo.read_bytes() == MDCX.encode()
+        else:
+            assert result.outcome is FileMarksNfoOutcome.CHANGED
+    finally:
+        for path in tmp_path.iterdir():
+            path.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+
+@pytest.mark.asyncio
+async def test_patch_nfo_file_marks_replace_and_cleanup_failure_still_restores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """改名顶替失败后连临时文件也删不掉: 备份先还原成原 NFO, 失败原因仍是改名的原始错误."""
+    video = _video(tmp_path)
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_bytes(MDCX.encode())
+    real_replace = Path.replace
+    real_unlink = Path.unlink
+
+    def failing_replace(self: Path, target: Path) -> Path:
+        if self.suffix == ".tmp":
+            raise OSError("locked")
+        return real_replace(self, target)
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.suffix == ".tmp":
+            raise PermissionError("cannot delete")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    result = await _patch_file(video, _cfg(backup_existing=True), subtitle=True)
+
+    assert result.outcome is FileMarksNfoOutcome.FAILED
+    assert result.reason is not None
+    assert "locked" in result.reason
+    assert "cannot delete" not in result.reason
+    assert nfo.read_bytes() == MDCX.encode()
+    assert not (tmp_path / "ABC-123.nfo.bak").exists()
+    monkeypatch.undo()
+    for leftover in tmp_path.glob("*.tmp"):
+        leftover.unlink()
 
 
 @pytest.mark.asyncio
