@@ -347,3 +347,23 @@ def test_move_fallback_never_overwrites_existing_dest(tmp_path: Path, monkeypatc
 
     assert dest.read_bytes() == b"existing"
     assert source.read_bytes() == b"new"
+
+
+def test_restore_duplicate_original_path_restores_first_only(tmp_path: Path) -> None:
+    """两个批次里同一原位置的版本在一个请求里只还原第一条, 后一条失败且文件仍在回收目录."""
+    root = tmp_path / "lib"
+    _setup_batch(root, {"A/thumb.jpg": b"v1"}, name="b1")
+    second = _setup_batch(root, {"A/thumb.jpg": b"v2", "A/poster.jpg": b"p"}, name="b2")
+    items = [
+        RestoreItem(batch="b2", path="A/thumb.jpg"),
+        RestoreItem(batch="b1", path="A/thumb.jpg"),
+        RestoreItem(batch="b2", path="A/poster.jpg"),
+    ]
+
+    results = restore_from_trash.sync(root, items, _batch())
+
+    assert [r.outcome for r in results] == [RestoreOutcome.RESTORED, RestoreOutcome.FAILED, RestoreOutcome.RESTORED]
+    assert results[1].error == "本次请求中原位置重复"
+    assert (root / "A" / "thumb.jpg").read_bytes() == b"v2"
+    assert (root / TRASH_DIRNAME / "b1" / "A" / "thumb.jpg").read_bytes() == b"v1"
+    assert not second.exists()
