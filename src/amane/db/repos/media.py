@@ -26,14 +26,18 @@ from ..repo_types import _MEDIA_SORT_COLUMNS, MediaFileUpdates, _apply_media_pha
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
-def _apply_path_phase(media: MediaFile) -> None:
+def _apply_path_phase(media: MediaFile, *, keep_mosaic: bool = False) -> None:
     """path 是真值, 相位列是投影; 创建与改 path 时必须回填.
 
     只回填 path 能推出的相位 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
     由调用方另经 ``handlers._common.refresh_external_subtitle`` 写入.
+
+    ``keep_mosaic``: 新 path 里没有版本标记时保留原值. 整理 / 还原改名按模板, 文件名不再带 流出 / 破解 / 无码,
+    版本 (查重依据) 是文件的属性, 不能因为改名被清成普通版.
     """
     phase = file_phase_from_path(media.path)
-    media.mosaic = phase["mosaic"]
+    if phase["mosaic"] is not None or not keep_mosaic:
+        media.mosaic = phase["mosaic"]
     media.has_subtitle_in_name = phase["has_subtitle"]
 
 
@@ -301,7 +305,7 @@ class MediaRepoMixin(RepositoryMixinBase):
             media.path = target
             if library_id is not None:
                 media.library_id = library_id
-            _apply_path_phase(media)
+            _apply_path_phase(media, keep_mosaic=True)
             await sync_definition(session, media)
             media.updated_at = _utcnow()
             session.add(media)
