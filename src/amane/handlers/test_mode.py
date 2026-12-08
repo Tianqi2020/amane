@@ -57,8 +57,8 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
     async def handle(self, payload: TestModeUndoPayload) -> TaskResult[TestModeUndoResult]:
         journal = get_journal()
         libraries = await self._repo.list_libraries()
-        first = journal.effective_entries()
-        wanted = sorted({lid for e in first if (lid := entry_library(e, libraries)) is not None})
+        # 库外条目 (链接树等) 没有所属库可锁, 所以像 commit 一样持全部库锁.
+        wanted = sorted(lib.id for lib in libraries if lib.id is not None)
         result = TestModeUndoResult()
         touched: set[int] = set()
         async with AsyncExitStack() as stack:
@@ -67,14 +67,16 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                 await stack.enter_async_context(await self._locks.get(lib_id))
             locked = set(wanted)
             entries = journal.effective_entries()
-            resolved: set[int] = set()
+            # 上次撤回中途中断时已处理完的条目: 不再动手, 只在收尾时从账本里去掉; 但配对判断要看整张账本.
+            resolved: set[int] = {e.seq for e in entries if e.undone}
+            entries_todo = [e for e in entries if not e.undone]
             processed: list[JournalEntry] = []
-            total = len(entries)
+            total = len(entries_todo)
             max_seq = max((e.seq for e in entries), default=0)
             blocked = await asyncio.to_thread(plan_undo, entries)
             # 文件条目先倒序撤回, 数据库路径 (MEDIA_PATH) 最后统一处理: 依据的是文件撤回之后的磁盘实况.
-            ordered = [e for e in reversed(entries) if e.op is not JournalOp.MEDIA_PATH]
-            ordered += [e for e in reversed(entries) if e.op is JournalOp.MEDIA_PATH]
+            ordered = [e for e in reversed(entries_todo) if e.op is not JournalOp.MEDIA_PATH]
+            ordered += [e for e in reversed(entries_todo) if e.op is JournalOp.MEDIA_PATH]
             await self.report_progress(0, total, "undo")
             try:
                 for index, entry in enumerate(ordered, start=1):
@@ -88,11 +90,13 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                         case UndoStatus.UNDONE:
                             result.undone += 1
                             resolved.add(entry.seq)
+                            await asyncio.to_thread(journal.mark_undone, entry.seq)
                             if lib_id is not None:
                                 touched.add(lib_id)
                         case UndoStatus.NOOP:
                             result.noop += 1
                             resolved.add(entry.seq)
+                            await asyncio.to_thread(journal.mark_undone, entry.seq)
                         case UndoStatus.SKIPPED | UndoStatus.FAILED:
                             if outcome.status is UndoStatus.SKIPPED:
                                 result.skipped += 1
