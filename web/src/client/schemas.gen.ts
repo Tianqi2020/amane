@@ -7129,7 +7129,7 @@ export const NfoConfigSchema = {
         series_folder_check: {
             type: 'boolean',
             title: 'Series Folder Check',
-            description: '整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或片商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查',
+            description: '整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查',
             default: false
         },
         lockdata: {
@@ -10074,7 +10074,7 @@ export const SeriesFolderMismatchResponseSchema = {
         'review'
     ],
     title: 'SeriesFolderMismatchResponse',
-    description: 'recheck 后仍不一致 (409) 的响应体.'
+    description: '409 的响应体: 原因与刷新后的待确认项.'
 } as const;
 
 export const SeriesFolderResolutionSchema = {
@@ -10091,6 +10091,17 @@ export const SeriesFolderResolveRequestSchema = {
     properties: {
         action: {
             $ref: '#/components/schemas/SeriesFolderAction'
+        },
+        expected: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expected'
         }
     },
     type: 'object',

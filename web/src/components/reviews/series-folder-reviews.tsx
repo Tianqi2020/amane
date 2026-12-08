@@ -13,6 +13,7 @@ import {
   resolveSeriesFolderReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
+  MetadataResponse,
   SeriesFolderAction,
   SeriesFolderResolution,
   SeriesFolderReviewItem,
@@ -40,14 +41,28 @@ const RESOLUTION_I18N_KEY = exhaustiveRecord<SeriesFolderResolution>()({
 
 const DASH = "—";
 
+/** 与后端 folder_name_for 同口径: 系列, 制作商, 发行商里第一个非空值. */
+function folderNameFor(item: SeriesFolderReviewItem): string | null {
+  for (const value of [item.series, item.studio, item.publisher]) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return null;
+}
+
 /** 系列文件夹审核: 整理时因系列与文件夹不一致而被拦下的文件. */
 export function SeriesFolderReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<SeriesFolderReviewStatus>("pending");
   const [page, setPage] = useState(1);
-  /** 正在换源的待确认项; 非空时取其完整元数据并打开对比框. */
-  const [mergeTarget, setMergeTarget] = useState<SeriesFolderReviewItem | null>(null);
+  /** 正在换源的待确认项与它的完整元数据; 非空时打开对比框. */
+  const [mergeTarget, setMergeTarget] = useState<{
+    item: SeriesFolderReviewItem;
+    metadata: MetadataResponse;
+  } | null>(null);
+  /** 正在取元数据的待确认项. */
+  const [loadingId, setLoadingId] = useState<number | null>(null);
 
   const { data, isLoading } = useQuery(
     listSeriesFolderReviewsOptions({
@@ -56,11 +71,6 @@ export function SeriesFolderReviews() {
   );
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
-
-  const metadataQuery = useQuery({
-    ...getMetadataOptions({ path: { metadata_id: mergeTarget?.metadata_id ?? 0 } }),
-    enabled: mergeTarget != null,
-  });
 
   const resolve = useMutation({
     ...resolveSeriesFolderReviewMutation(),
@@ -85,20 +95,37 @@ export function SeriesFolderReviews() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: listSeriesFolderReviewsQueryKey() }),
   });
 
-  function decide(item: SeriesFolderReviewItem, action: SeriesFolderAction) {
-    resolve.mutate({ path: { review_id: item.id }, body: { action } });
+  function decide(item: SeriesFolderReviewItem, action: SeriesFolderAction, expected?: string) {
+    resolve.mutate({ path: { review_id: item.id }, body: { action, expected } });
   }
 
   async function acceptNew(item: SeriesFolderReviewItem) {
-    if (item.series == null) return;
+    const name = folderNameFor(item);
+    if (name == null) return;
     const ok = await confirm({
-      message: t("series.confirmAccept", { series: item.series }),
+      message: t("series.confirmAccept", { name }),
       danger: false,
     });
-    if (ok) decide(item, "accept_new");
+    if (ok) decide(item, "accept_new", name);
   }
 
-  const merging = mergeTarget != null ? metadataQuery.data?.metadata : undefined;
+  async function changeSource(item: SeriesFolderReviewItem) {
+    setLoadingId(item.id);
+    try {
+      const res = await queryClient.fetchQuery({
+        ...getMetadataOptions({ path: { metadata_id: item.metadata_id } }),
+        staleTime: 0,
+      });
+      setMergeTarget({ item, metadata: res.metadata });
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setLoadingId(null);
+    }
+  }
 
   return (
     <Stack gap="md">
@@ -169,8 +196,9 @@ export function SeriesFolderReviews() {
                         <Button
                           size="compact-xs"
                           variant="light"
-                          disabled={resolve.isPending}
-                          onClick={() => setMergeTarget(item)}
+                          loading={loadingId === item.id}
+                          disabled={resolve.isPending || loadingId != null}
+                          onClick={() => void changeSource(item)}
                         >
                           {t("series.actions.changeSource")}
                         </Button>
@@ -185,7 +213,7 @@ export function SeriesFolderReviews() {
                         <Button
                           size="compact-xs"
                           variant="light"
-                          disabled={resolve.isPending || item.series == null}
+                          disabled={resolve.isPending || folderNameFor(item) == null}
                           onClick={() => void acceptNew(item)}
                         >
                           {t("series.actions.acceptNew")}
@@ -206,16 +234,16 @@ export function SeriesFolderReviews() {
         </Box>
       )}
       <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
-      {merging != null && (
+      {mergeTarget != null && (
         <MergeDialog
-          metadata={merging}
+          metadata={mergeTarget.metadata}
           opened
           onClose={() => setMergeTarget(null)}
           onMerged={() => {
             void queryClient.invalidateQueries({
-              queryKey: getMetadataQueryKey({ path: { metadata_id: merging.id } }),
+              queryKey: getMetadataQueryKey({ path: { metadata_id: mergeTarget.metadata.id } }),
             });
-            if (mergeTarget != null) decide(mergeTarget, "recheck");
+            decide(mergeTarget.item, "recheck");
           }}
         />
       )}
@@ -223,7 +251,7 @@ export function SeriesFolderReviews() {
   );
 }
 
-/** 各来源的系列 / 片商 / 标题; 系列与拦下时的系列不同的标橙色. */
+/** 各来源的系列 / 制作商 / 标题; 系列与拦下时的系列不同的标橙色. */
 function SourcesTable({ item }: { item: SeriesFolderReviewItem }) {
   const { t } = useTranslation("nfoReviews");
   const rows = Object.entries(item.sources);

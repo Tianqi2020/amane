@@ -3570,7 +3570,7 @@ export type NfoConfig = {
     /**
      * Series Folder Check
      *
-     * 整理前检查视频所在的「系列文件夹\番号文件夹」: 文件夹名与系列 (或片商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查
+     * 整理前检查视频所在的「系列文件夹\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查
      */
     series_folder_check?: boolean;
     /**
@@ -5304,7 +5304,7 @@ export type SeriesFolderAction = 'keep_folder' | 'accept_new' | 'recheck';
 /**
  * SeriesFolderMismatchResponse
  *
- * recheck 后仍不一致 (409) 的响应体.
+ * 409 的响应体: 原因与刷新后的待确认项.
  */
 export type SeriesFolderMismatchResponse = {
     /**
@@ -5324,6 +5324,10 @@ export type SeriesFolderResolution = 'source_changed' | 'keep_folder' | 'accept_
  */
 export type SeriesFolderResolveRequest = {
     action: SeriesFolderAction;
+    /**
+     * Expected
+     */
+    expected?: string | null;
 };
 
 /**
@@ -7645,7 +7649,7 @@ export type ResolveSeriesFolderReviewData = {
 
 export type ResolveSeriesFolderReviewErrors = {
     /**
-     * 系列仍与文件夹不一致, 或新系列为空
+     * 待确认项已过期, 或仍与文件夹不一致
      */
     409: SeriesFolderMismatchResponse;
     /**

@@ -797,7 +797,7 @@ class NfoConfig(BaseModel):
     series_folder_check: bool = Field(
         default=False,
         description=(
-            "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或片商、发行商) 都不一致时暂不整理, "
+            "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, "
             "转入冲突审核; 「(自定义)」开头的文件夹不检查"
         ),
     )

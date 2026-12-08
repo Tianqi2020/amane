@@ -2067,7 +2067,7 @@
           "series-folder-reviews"
         ],
         "summary": "Resolve Series Folder Review",
-        "description": "放行被拦下的文件并为它入队整理 (不看库的自动整理开关: 这条本来就是整理时被拦下的).\n\n``keep_folder`` 把系列写为文件夹名; ``accept_new`` 记下批准的系列值;\n``recheck`` 按当前元数据重算, 一致才放行, 否则 409.",
+        "description": "放行被拦下的文件并为它入队整理 (不看库的自动整理开关: 这条本来就是整理时被拦下的).\n\n``keep_folder`` 把系列写为文件夹名; ``accept_new`` 记下批准的名字 (``folder_name_for``);\n``recheck`` 按当前元数据重算, 一致才放行. 处理前先核对待确认项仍与文件 / 条目相符, 不符则 409.",
         "operationId": "resolve_series_folder_review",
         "parameters": [
           {
@@ -2102,7 +2102,7 @@
             }
           },
           "409": {
-            "description": "系列仍与文件夹不一致, 或新系列为空",
+            "description": "待确认项已过期, 或仍与文件夹不一致",
             "content": {
               "application/json": {
                 "schema": {
@@ -14098,7 +14098,7 @@
           "series_folder_check": {
             "type": "boolean",
             "title": "Series Folder Check",
-            "description": "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或片商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查",
+            "description": "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查",
             "default": false
           },
           "lockdata": {
@@ -16970,7 +16970,7 @@
           "review"
         ],
         "title": "SeriesFolderMismatchResponse",
-        "description": "recheck 后仍不一致 (409) 的响应体."
+        "description": "409 的响应体: 原因与刷新后的待确认项."
       },
       "SeriesFolderResolution": {
         "type": "string",
@@ -16985,6 +16985,17 @@
         "properties": {
           "action": {
             "$ref": "#/components/schemas/SeriesFolderAction"
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected"
           }
         },
         "type": "object",
