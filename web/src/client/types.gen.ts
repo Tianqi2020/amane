@@ -3865,6 +3865,12 @@ export type NfoConfig = {
      */
     write_set?: boolean;
     /**
+     * Series Folder Check
+     *
+     * 整理前检查视频所在的「系列文件夹\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查
+     */
+    series_folder_check?: boolean;
+    /**
      * Lockdata
      *
      * 写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖
@@ -4109,7 +4115,7 @@ export type OrganizeConflict = {
  *
  * 整理未处理的原因.
  */
-export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists';
+export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch';
 
 /**
  * OrganizeResult
@@ -5648,6 +5654,132 @@ export type SemanticStatusResponse = {
 };
 
 /**
+ * SeriesFolderAction
+ */
+export type SeriesFolderAction = 'keep_folder' | 'accept_new' | 'recheck';
+
+/**
+ * SeriesFolderMismatchResponse
+ *
+ * 409 的响应体: 原因与刷新后的待确认项.
+ */
+export type SeriesFolderMismatchResponse = {
+    /**
+     * Detail
+     */
+    detail: string;
+    review: SeriesFolderReviewItem;
+};
+
+/**
+ * SeriesFolderResolution
+ */
+export type SeriesFolderResolution = 'source_changed' | 'keep_folder' | 'accept_new';
+
+/**
+ * SeriesFolderResolveRequest
+ */
+export type SeriesFolderResolveRequest = {
+    action: SeriesFolderAction;
+    /**
+     * Expected
+     */
+    expected?: string | null;
+};
+
+/**
+ * SeriesFolderResolveResponse
+ */
+export type SeriesFolderResolveResponse = {
+    review: SeriesFolderReviewItem;
+    /**
+     * Organize Task Ids
+     */
+    organize_task_ids: Array<number>;
+};
+
+/**
+ * SeriesFolderReviewItem
+ */
+export type SeriesFolderReviewItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Media File Id
+     */
+    media_file_id: number;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Folder Name
+     */
+    folder_name: string;
+    /**
+     * Series
+     */
+    series: string | null;
+    /**
+     * Studio
+     */
+    studio: string | null;
+    /**
+     * Publisher
+     */
+    publisher: string | null;
+    status: SeriesFolderReviewStatus;
+    resolution: SeriesFolderResolution | null;
+    /**
+     * Approved Series
+     */
+    approved_series: string | null;
+    /**
+     * Sources
+     */
+    sources: {
+        [key: string]: SourceSeriesInfo;
+    };
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * SeriesFolderReviewListResponse
+ */
+export type SeriesFolderReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<SeriesFolderReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * SeriesFolderReviewStatus
+ */
+export type SeriesFolderReviewStatus = 'pending' | 'resolved';
+
+/**
  * SiteConfig
  */
 export type SiteConfig = {
@@ -5808,6 +5940,30 @@ export type SourceDescriptor = {
  * 来源类别, 供展示分组用. 插件来源的 ID 由插件命名空间决定, 不能从名字反推.
  */
 export type SourceKind = 'film' | 'actor' | 'plugin';
+
+/**
+ * SourceSeriesInfo
+ *
+ * 一个来源 (站点或 local_nfo) 的原始数据里与系列校验有关的字段.
+ */
+export type SourceSeriesInfo = {
+    /**
+     * Series
+     */
+    series: string | null;
+    /**
+     * Studio
+     */
+    studio: string | null;
+    /**
+     * Publisher
+     */
+    publisher: string | null;
+    /**
+     * Title
+     */
+    title: string | null;
+};
 
 /**
  * SrConfig
@@ -7965,6 +8121,78 @@ export type ResolveNfoReviewResponses = {
 };
 
 export type ResolveNfoReviewResponse = ResolveNfoReviewResponses[keyof ResolveNfoReviewResponses];
+
+export type ListSeriesFolderReviewsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: SeriesFolderReviewStatus | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/series-folder-reviews';
+};
+
+export type ListSeriesFolderReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListSeriesFolderReviewsError = ListSeriesFolderReviewsErrors[keyof ListSeriesFolderReviewsErrors];
+
+export type ListSeriesFolderReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesFolderReviewListResponse;
+};
+
+export type ListSeriesFolderReviewsResponse = ListSeriesFolderReviewsResponses[keyof ListSeriesFolderReviewsResponses];
+
+export type ResolveSeriesFolderReviewData = {
+    body: SeriesFolderResolveRequest;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/series-folder-reviews/{review_id}/resolve';
+};
+
+export type ResolveSeriesFolderReviewErrors = {
+    /**
+     * 待确认项已过期, 或仍与文件夹不一致
+     */
+    409: SeriesFolderMismatchResponse;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveSeriesFolderReviewError = ResolveSeriesFolderReviewErrors[keyof ResolveSeriesFolderReviewErrors];
+
+export type ResolveSeriesFolderReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesFolderResolveResponse;
+};
+
+export type ResolveSeriesFolderReviewResponse = ResolveSeriesFolderReviewResponses[keyof ResolveSeriesFolderReviewResponses];
 
 export type BrowserBackendsData = {
     body?: never;

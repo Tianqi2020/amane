@@ -55,5 +55,35 @@
   "empty_value": "Empty",
   "resolved": "Resolved",
   "organizeQueued": "Queued {{num}} organize tasks",
-  "pageSize": "Per page"
+  "pageSize": "Per page",
+  "tabs": {
+    "nfo": "NFO conflicts",
+    "series": "Series folders"
+  },
+  "series": {
+    "empty": "No series folders to confirm",
+    "rechecked": "Now consistent, queued for organizing",
+    "released": "Released, queued for organizing",
+    "confirmAccept": "The video will be reorganized under \"{{name}}\" and may move to a different folder. Continue?",
+    "studioPublisher": "Studio {{studio}} / Publisher {{publisher}}",
+    "status": {
+      "pending": "Pending",
+      "resolved": "Resolved"
+    },
+    "resolution": {
+      "source_changed": "Source changed",
+      "keep_folder": "Kept folder",
+      "accept_new": "Accepted new series"
+    },
+    "columns": {
+      "folder": "Current folder → new series",
+      "sources": "Sources",
+      "source": "Source"
+    },
+    "actions": {
+      "changeSource": "Change source",
+      "keepFolder": "Keep folder",
+      "acceptNew": "Accept new series"
+    }
+  }
 }

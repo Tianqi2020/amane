@@ -417,7 +417,8 @@
     "changedCount": "已修改 {{count}} 个字段",
     "noChanges": "无修改",
     "loadImages": "加载图片",
-    "loadAllImages": "加载全部图片"
+    "loadAllImages": "加载全部图片",
+    "useAll": "整列采用 {{source}}"
   },
   "lock": {
     "manage": "字段锁定",
