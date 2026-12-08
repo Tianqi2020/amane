@@ -39,7 +39,7 @@ def _populate(folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{NUMBER}.nfo").write_text("<movie/>", encoding="utf-8")
     (folder / "poster.jpg").write_bytes(b"p")
-    (folder / f"{NUMBER}-trailer.mp4.part").write_bytes(b"t")
+    (folder / f"{NUMBER}-trailer.mp4").write_bytes(b"t")
     (folder / f"{NUMBER}.srt").write_text("sub", encoding="utf-8")
     (folder / "extrafanart").mkdir(exist_ok=True)
     (folder / "extrafanart" / "1.jpg").write_bytes(b"x")
@@ -80,7 +80,7 @@ async def test_number_folder_trashed_whole_and_empty_series_removed(repo: Reposi
             f"{NUMBER}.mp4",
             f"{NUMBER}.nfo",
             f"{NUMBER}.srt",
-            f"{NUMBER}-trailer.mp4.part",
+            f"{NUMBER}-trailer.mp4",
             "extrafanart/1.jpg",
             "poster.jpg",
         )
@@ -158,6 +158,20 @@ async def test_folder_not_named_after_number_trashes_only_video(repo: Repository
 
     assert _trashed(root) == [f"inbox/{NUMBER}.mp4"]
     assert (folder / "notes.txt").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_folder_of_longer_number_trashes_only_video(repo: Repository, tmp_path: Path) -> None:
+    """番号是文件夹名的前缀但后面还接着数字时, 那是另一部片的文件夹."""
+    library, root = await _setup(repo, tmp_path)
+    folder = root / f"{NUMBER}9"
+    media = await _add(repo, library, folder / f"{NUMBER}.mp4")
+    _populate(folder)
+
+    await _trash(repo, media, library, number=NUMBER)
+
+    assert folder.exists()
+    assert _trashed(root) == [f"{NUMBER}9/{NUMBER}.mp4", f"{NUMBER}9/{NUMBER}.srt"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
