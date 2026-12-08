@@ -307,7 +307,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
 async def test_nfo_has_subtitle_tag(
     resource_store: ResourceStore, tmp_path: Path, src_name: str, has_external_subtitle: bool, expect_tag: bool
 ):
-    """整理写出的 NFO: 文件名带中字标记或有外挂字幕时带 subtitle_tag, 否则不带."""
+    """整理写出的 NFO: 文件名带中字标记或有外挂字幕时带中文字幕标签, 否则不带."""
     src = tmp_path / "src" / src_name
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
@@ -321,11 +321,12 @@ async def test_nfo_has_subtitle_tag(
         resource_store=resource_store,
         file_info=parse_file_info(src, has_external_subtitle=has_external_subtitle),
         download_images=False,
-        config=HotSettings(nfo=NfoConfig(subtitle_tag="中文字幕")),
+        config=HotSettings(nfo=NfoConfig()),
     )
     assert result.outcome is PlaceOutcome.PLACED
     content = paths.nfo.read_text(encoding="utf-8")
-    assert ("<genre>中文字幕</genre>" in content) is expect_tag
+    assert "<genre>中文字幕</genre>" not in content  # 默认写法只写 <tag>
+    assert "<tag>分辨率:" not in content  # 文件名没有分辨率标记
     assert ("<tag>中文字幕</tag>" in content) is expect_tag
 
 
@@ -990,3 +991,26 @@ async def test_write_failure_restores_replaced_file(
         await _organize_images(resource_store, src, paths, keep=False, batch=TrashBatch.start(), library=lib)
 
     assert paths.thumb.read_bytes() == old
+
+
+@pytest.mark.parametrize(("name", "label"), [("MIDV-123-1080p.mp4", "1080P"), ("MIDV-123-4K.mp4", "2160P")])
+@pytest.mark.asyncio
+async def test_nfo_has_definition_tag(resource_store: ResourceStore, tmp_path: Path, name: str, label: str):
+    """整理写出的 NFO 带文件名里检出的分辨率显示档位."""
+    src = tmp_path / "src" / name
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+
+    paths = _paths(tmp_path / "out")
+    result = await execute_file_operations(
+        media_file=MediaFile(path=str(src), library_id=1),
+        metadata=Metadata(number="MIDV-123", title="T"),
+        paths=paths,
+        move_mode=MoveMode.COPY,
+        resource_store=resource_store,
+        file_info=parse_file_info(src),
+        download_images=False,
+        config=HotSettings(nfo=NfoConfig()),
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+    assert f"<tag>分辨率:{label}</tag>" in paths.nfo.read_text(encoding="utf-8")

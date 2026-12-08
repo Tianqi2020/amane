@@ -199,6 +199,7 @@ async def execute_file_operations(
             nfo_options,
             has_subtitle=file_info.has_subtitle,
             definition_label=nfo_definition_label(file_info.definition, is_vr=is_vr(metadata.tags or [])),
+            frame_rate_label=None,
             format3d=None,
         )
 
