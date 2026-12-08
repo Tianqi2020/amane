@@ -184,6 +184,10 @@
   "fieldInitialRefresh": "创建后立即扫描",
   "advancedTemplates": "附属资源模板",
   "advancedTemplatesHint": "留空使用默认值",
+  "saveAsTemplate": "保存成模板",
+  "saveAsTemplateHint": "把当前的视频路径模板与高级模板整套存为新建媒体库的默认值, 不影响已有媒体库",
+  "saveAsTemplateDone": "已保存为新建媒体库的默认模板",
+  "saveAsTemplateFailed": "保存默认模板失败",
   "optionalTemplateDefault": "默认: {{default}}",
   "placeholders": {
     "label": "可用占位符",

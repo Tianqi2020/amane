@@ -70,6 +70,28 @@ class TestConfigHttp:
         for bad in ("", "   ", "\t"):
             assert (await client.patch("config", json={"feature_tags": {"favorite": bad}})).status_code == 422
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_library_defaults_roundtrip(self, client: AsyncClient):
+        """新建媒体库默认模板: 初始全 None, PATCH 后可读回, 传 null 还原单项, 类型错误 422."""
+        default = (await client.get("config")).json()["library_defaults"]
+        assert default["video_template"] is None
+        assert all(v is None for v in default.values())
+
+        patched = await client.patch(
+            "config", json={"library_defaults": {"video_template": "{number}/{number}.{ext}", "nfo_template": "a.nfo"}}
+        )
+        assert patched.status_code == 200
+        got = (await client.get("config")).json()["library_defaults"]
+        assert got["video_template"] == "{number}/{number}.{ext}"
+        assert got["nfo_template"] == "a.nfo"
+
+        await client.patch("config", json={"library_defaults": {"nfo_template": None}})
+        got = (await client.get("config")).json()["library_defaults"]
+        assert got["nfo_template"] is None
+        assert got["video_template"] == "{number}/{number}.{ext}"
+
+        assert (await client.patch("config", json={"library_defaults": {"video_template": 1}})).status_code == 422
+
 
 class TestConfigRebuild:
     """PUT /config 触发 runtime rebuild + event broadcast"""

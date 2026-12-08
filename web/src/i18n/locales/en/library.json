@@ -186,6 +186,10 @@
   "fieldInitialRefresh": "Refresh on Creation",
   "advancedTemplates": "Sidecar Templates",
   "advancedTemplatesHint": "Leave empty to use defaults",
+  "saveAsTemplate": "Save as template",
+  "saveAsTemplateHint": "Save the video path template and advanced templates as the defaults for new libraries. Existing libraries are unchanged",
+  "saveAsTemplateDone": "Saved as the default templates for new libraries",
+  "saveAsTemplateFailed": "Failed to save default templates",
   "optionalTemplateDefault": "Default: {{default}}",
   "placeholders": {
     "label": "Placeholders",
