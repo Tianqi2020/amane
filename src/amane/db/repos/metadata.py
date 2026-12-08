@@ -153,6 +153,8 @@ def _filter_locked(
     if not locked:
         return fields
     locked_columns = {_LOCK_FIELD_COLUMN[field] for field in locked}
+    if "release" in locked_columns:
+        locked_columns |= {"release_physical", "release_digital"}
     filtered = cast("MetadataFields", {key: value for key, value in fields.items() if key not in locked_columns})
     sources = filtered.get("field_sources")
     if sources is not None:
@@ -546,6 +548,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 metadata.publisher = updates["publisher"]
             if "release" in updates:
                 metadata.release = updates["release"]
+            if "release_physical" in updates:
+                metadata.release_physical = updates["release_physical"]
+            if "release_digital" in updates:
+                metadata.release_digital = updates["release_digital"]
             if "runtime" in updates:
                 metadata.runtime = updates["runtime"]
             if "tags" in updates:

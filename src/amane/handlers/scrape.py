@@ -230,6 +230,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             studio=result.metadata.studio,
             publisher=result.metadata.publisher,
             release=result.metadata.release,
+            release_physical=result.metadata.release_physical,
+            release_digital=result.metadata.release_digital,
             runtime=result.metadata.runtime,
             tags=result.metadata.tags,
             series=result.metadata.series,

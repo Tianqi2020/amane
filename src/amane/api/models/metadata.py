@@ -39,6 +39,8 @@ class MetadataListItem(BaseModel):
     studio: str | None = None
     publisher: str | None = None
     release: str | None = None
+    release_physical: str | None = None
+    release_digital: str | None = None
     runtime: int | None = None
     tags: list[str] = []
     series: str | None = None
@@ -89,7 +91,7 @@ class MetadataResponse(MetadataListItem):
 if TYPE_CHECKING:
     type PartialMetadata = Metadata
 
-# 外部可写字段: 排除只读列 (id/number/content_type/时间戳), 仅后端可写字段 (raw/field_sources 由刮削写入) 与锁列 (经 PUT locks 管理).
+# 外部可写字段: 排除只读列 (id/number/content_type/时间戳/实体日与配信日), 仅后端可写字段 (raw/field_sources 由刮削写入) 与锁列 (经 PUT locks 管理).
 PartialMetadata = create_partial_model(
     Metadata,
     ignore_fields=(
@@ -101,6 +103,8 @@ PartialMetadata = create_partial_model(
         "raw",
         "field_sources",
         "locked_fields",
+        "release_physical",
+        "release_digital",
     ),
     json_schema_extras={
         "extrafanart_urls": anyof_extras(kv({"v-x-long": True})),
