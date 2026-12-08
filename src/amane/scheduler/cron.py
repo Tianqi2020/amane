@@ -10,7 +10,14 @@ from croniter import croniter
 from structlog.contextvars import bound_contextvars
 
 from ..db import RoutineType, TaskType
-from ..handlers import CleanupPayload, R18ImportPayload, RescrapePayload, SemanticIndexPayload, UpscalePayload
+from ..handlers import (
+    CleanupPayload,
+    R18ImportPayload,
+    RescrapePayload,
+    SemanticIndexPayload,
+    SeriesRefreshPayload,
+    UpscalePayload,
+)
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -102,5 +109,7 @@ class CronScheduler:
                 await self._repo.create_task(TaskType.RESCRAPE, RescrapePayload.model_validate(payload))
             case RoutineType.SEMANTIC_INDEX:
                 await self._repo.create_task(TaskType.SEMANTIC_INDEX, SemanticIndexPayload.model_validate(payload))
+            case RoutineType.SERIES_REFRESH:
+                await self._repo.create_task(TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload))
             case _:
                 logger.warning("unknown task type", task_type=task_type)

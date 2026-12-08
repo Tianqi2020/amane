@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Self
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.status import HTTP_403_FORBIDDEN
 
 from ..db import Library, MediaFileStatus, Repository
@@ -485,3 +485,35 @@ class RescrapeResult(BaseModel):
     submitted: int
     metadata: int = 0
     actors: int = 0
+
+
+# --- SERIES REFRESH ---
+
+
+class SeriesRefreshPayload(BaseModel):
+    """刷新系列作品清单. 两个目标都不给 = 全部: 先为有影片却没清单的本地系列解析 DMM 系列 ID 并建清单, 再逐个刷新已有清单."""
+
+    series_id: int | None = Field(
+        default=None, description="本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
+    )
+    catalog_id: int | None = Field(default=None, description="只刷新这个清单")
+
+    @model_validator(mode="after")
+    def _one_target(self) -> Self:
+        if self.series_id is not None and self.catalog_id is not None:
+            raise ValueError("series_id 与 catalog_id 不能同时指定")
+        return self
+
+
+class SeriesRefreshResult(BaseModel):
+    type: Literal[TaskType.SERIES_REFRESH] = TaskType.SERIES_REFRESH
+    resolved: int
+    """本次新解析出 DMM 系列 ID 并建立清单的本地系列数."""
+    unresolved: int
+    """本次解析不出 DMM 系列 ID 的本地系列数."""
+    refreshed: int
+    """刷新成功的清单数."""
+    failed: int
+    """刷新失败的清单数; 原因记在清单上."""
+    new_works: int
+    """本次新出现在清单里的作品数 (含首次刷新带入的)."""
