@@ -124,12 +124,13 @@ _YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
 
 
 def nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSummary | None:
-    """视频旁第一份能解析的 NFO (或 ``.nfo.bak``) 的摘要; 没有 NFO、读不到或解析失败为 None, 任何失败都不抛.
+    """视频旁第一份能解析的 ``.nfo.bak`` 或 NFO (备份优先) 的摘要; 没有 NFO、读不到或解析失败为 None, 任何失败都不抛.
 
     读 NFO 是磁盘 I/O, 调用方应在线程里跑.
     """
     try:
-        for path in _nfo_candidates(Path(media.path), trailer_pattern):
+        # 备份 (.nfo.bak) 是整理前的旧 NFO, 反映文件本身是哪部片; amane 重写的 NFO 是网上数据, 放后面.
+        for path in reversed(_nfo_candidates(Path(media.path), trailer_pattern)):
             content = _read_limited(path)
             parsed = parse_nfo(content, media.number or "") if content is not None else None
             if parsed is None:

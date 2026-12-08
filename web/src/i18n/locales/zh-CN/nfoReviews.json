@@ -148,7 +148,7 @@
       "content_type": "条目类型",
       "none": "未标记"
     },
-    "looksDifferent": "两个文件内容明显不同，可能是同番号的两部片"
+    "looksDifferent": "两个文件内容明显不同, 可能是同番号的两部片"
   },
   "identity": {
     "empty": "没有待确认的视频身份",
