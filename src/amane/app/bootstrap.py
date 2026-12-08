@@ -20,9 +20,10 @@ from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LibraryTaskLocks
 from ..library import InventoryStore
+from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
 from ..media import ResourceStore
-from ..observability import setup_logging
+from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
@@ -102,6 +103,7 @@ class AppSession:
         if embeddings is not None:
             await embeddings.close()
         await self._engine.dispose()
+        set_journal(ChangeJournal(None))
         logger.info("amane service stopped")
 
 
@@ -116,6 +118,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     setup_logging(hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir)
 
     logger.info("starting amane service", data_dir=str(cold.data_dir))
+
+    # 测试模式账本: 随进程一份, 路径固定在数据目录下; 开关随热配置 (启动与每次 rebuild 同步).
+    journal = ChangeJournal(journal_path_for(cold.data_dir))
+    journal.task_id_source = get_task_id
+    journal.set_active(hot.test_mode.enabled)
+    set_journal(journal)
+    if hot.test_mode.enabled:
+        logger.warning("test mode enabled: library changes are journaled and originals are preserved")
 
     plugin_manager = PluginManager.discover(cold.data_dir)
     for failure in plugin_manager.failures:

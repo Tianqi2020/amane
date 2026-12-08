@@ -112,10 +112,13 @@ async def batch_restore_nfo(req: MediaBatchRestoreNfoRequest, repo: RepoDep) -> 
         RestoreOutcome.AMBIGUOUS: result.ambiguous,
         RestoreOutcome.FAILED: result.failed,
     }
+    # 测试模式下被挪走的 NFO 存放在所属库根的 .amane_undo 里.
+    roots = {lib.id: Path(lib.path) for lib in await repo.list_libraries()}
     for media in files:
         if media.id is None:
             continue
-        buckets[await restore_nfo_backup(Path(media.path))].append(media.id)
+        outcome = await restore_nfo_backup(Path(media.path), library_root=roots.get(media.library_id))
+        buckets[outcome].append(media.id)
     logger.info(
         "nfo backups restored",
         restored=len(result.restored),

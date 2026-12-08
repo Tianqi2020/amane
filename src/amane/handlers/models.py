@@ -267,6 +267,39 @@ class DeleteResult(BaseModel):
     文件 / 下载进度, 目录不再为空或无法读取), 这些条目同时计入 `failed`."""
 
 
+# --- TEST MODE UNDO ---
+
+
+class TestModeUndoPayload(BaseModel):
+    """留空: 撤回范围是账本里的全部条目, 只经 `POST /test-mode/undo` 提交."""
+
+    __test__ = False
+
+
+class UndoReportItem(BaseModel):
+    path: str
+    status: Literal["skipped", "failed"]
+    reason: str
+
+
+class TestModeUndoResult(BaseModel):
+    __test__ = False
+
+    type: Literal[TaskType.TEST_MODE_UNDO] = TaskType.TEST_MODE_UNDO
+    undone: int = 0
+    noop: int = 0
+    """磁盘上已是撤回后的样子, 或该操作当时没有生效的条目数."""
+    skipped: int = 0
+    """目标被占用 / 文件被改动过 / 目录非空而未处理的条目数; 仍留在账本里, 处理后可重试."""
+    failed: int = 0
+    items: list[UndoReportItem] = Field(default_factory=list)
+    """跳过与失败的清单, 最多 TEST_MODE_UNDO_REPORT_LIMIT 条; 全量见任务日志."""
+    truncated: bool = False
+
+
+TEST_MODE_UNDO_REPORT_LIMIT = 200
+
+
 # --- CLEANUP ---
 
 
