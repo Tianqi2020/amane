@@ -23,7 +23,7 @@ from ..utils.path import is_any_descendant, is_descendant
 if TYPE_CHECKING:
     from ..db.models import Metadata
 
-_UNKNOWN = "Unknown"
+UNKNOWN_FIELD = "Unknown"
 _DRIVE = re.compile(r"^[A-Za-z]:")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 PATH_FIELD_MAX_BYTES = 200
@@ -200,7 +200,7 @@ def _direct_placeholders(nodes: Sequence[_Node]) -> tuple[_Placeholder, ...]:
 def _lookup(name: str, variables: dict[str, str]) -> str:
     if name in variables:
         return variables[name]
-    return _UNKNOWN
+    return UNKNOWN_FIELD
 
 
 def _resolve(node: _Placeholder, variables: dict[str, str]) -> str:
@@ -335,15 +335,15 @@ def _build_variables(
         "prefix": prefix,
         "suffix": suffix,
         "title": _safe(metadata.title) or metadata.number,
-        "actor": _safe(actor) or _UNKNOWN,
-        "actors": ",".join(metadata.actors) if metadata.actors else _UNKNOWN,
-        "actress": _safe(actress) or _UNKNOWN,
-        "actresses": ",".join(actresses) if actresses else _UNKNOWN,
-        "studio": _safe(metadata.studio) or _UNKNOWN,
-        "publisher": _safe(metadata.publisher) or _UNKNOWN,
-        "series": _safe(metadata.series) or _UNKNOWN,
-        "year": year or _UNKNOWN,
-        "release": _safe(metadata.release) or _UNKNOWN,
+        "actor": _safe(actor) or UNKNOWN_FIELD,
+        "actors": ",".join(metadata.actors) if metadata.actors else UNKNOWN_FIELD,
+        "actress": _safe(actress) or UNKNOWN_FIELD,
+        "actresses": ",".join(actresses) if actresses else UNKNOWN_FIELD,
+        "studio": _safe(metadata.studio) or UNKNOWN_FIELD,
+        "publisher": _safe(metadata.publisher) or UNKNOWN_FIELD,
+        "series": _safe(metadata.series) or UNKNOWN_FIELD,
+        "year": year or UNKNOWN_FIELD,
+        "release": _safe(metadata.release) or UNKNOWN_FIELD,
         "ext": ext,
         "raw_dir": raw_dir,
         "raw_name": raw_name,
@@ -355,14 +355,14 @@ def _build_variables(
         if (nature := mosaic_nature(file_info.mosaic if file_info else None, metadata.content_type))
         else "",
         "def?": file_info.definition if file_info is not None and file_info.definition else "",
-        "video_dir": _UNKNOWN,
-        "video_name": _UNKNOWN,
-        "video_relpath": _UNKNOWN,
-        "link_dir": _UNKNOWN,
-        "link_name": _UNKNOWN,
-        "raw_srt_name": _UNKNOWN,
-        "index": _UNKNOWN,
-        "index_padded": _UNKNOWN,
+        "video_dir": UNKNOWN_FIELD,
+        "video_name": UNKNOWN_FIELD,
+        "video_relpath": UNKNOWN_FIELD,
+        "link_dir": UNKNOWN_FIELD,
+        "link_name": UNKNOWN_FIELD,
+        "raw_srt_name": UNKNOWN_FIELD,
+        "index": UNKNOWN_FIELD,
+        "index_padded": UNKNOWN_FIELD,
     }
 
 
