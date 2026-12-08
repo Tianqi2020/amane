@@ -91,7 +91,7 @@ class MetadataResponse(MetadataListItem):
 if TYPE_CHECKING:
     type PartialMetadata = Metadata
 
-# 外部可写字段: 排除只读列 (id/number/content_type/时间戳/实体日与配信日), 仅后端可写字段 (raw/field_sources 由刮削写入) 与锁列 (经 PUT locks 管理).
+# 外部可写字段: 排除只读列 (id/number/content_type/时间戳/实体日与配信日/派生的综合评分 rating), 仅后端可写字段 (raw/field_sources 由刮削写入) 与锁列 (经 PUT locks 管理).
 PartialMetadata = create_partial_model(
     Metadata,
     ignore_fields=(
@@ -103,6 +103,7 @@ PartialMetadata = create_partial_model(
         "raw",
         "field_sources",
         "locked_fields",
+        "rating",
         "release_physical",
         "release_digital",
     ),

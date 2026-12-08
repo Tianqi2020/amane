@@ -7,8 +7,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from . import repos
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.ext.asyncio import AsyncEngine
 
+    from ..config.manager import RatingConfig
     from .embeddings import EmbeddingStore
 
 
@@ -33,13 +36,19 @@ class Repository(
     repos.TasksRepoMixin,
 ):
     def __init__(
-        self, engine: AsyncEngine, *, embeddings: EmbeddingStore | None = None, write_lock: asyncio.Lock | None = None
+        self,
+        engine: AsyncEngine,
+        *,
+        embeddings: EmbeddingStore | None = None,
+        write_lock: asyncio.Lock | None = None,
+        rating_config: Callable[[], RatingConfig] | None = None,
     ):
         self._engine = engine
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
         # 向量在 sidecar 库, 本库不持有其 schema; 级联删除经它清理.
         self._embeddings = embeddings
         self._media_hook: MediaChangeHook | None = None
+        self._rating_config = rating_config
 
     @property
     def embeddings(self) -> EmbeddingStore | None:
