@@ -260,10 +260,8 @@ async def _update_one(
     if linked:
         nfo_outcome, nfo_added, nfo_removed = FileMarksNfoOutcome.SKIPPED_LINK, [], []
         notes = ["库设置了链接模板, NFO 位置不确定, 已跳过 NFO"]
-    elif path_error is not None:
-        nfo_outcome, nfo_added, nfo_removed = FileMarksNfoOutcome.FAILED, [], []
-        notes = [path_error]
     else:
+        # 模板渲染失败 (paths 为 None) 时 NFO 退回视频旁口径; 失败原因只在图片那边记一次.
         nfo = await patch_nfo_file_marks(
             video,
             has_subtitle=media.has_subtitle,
