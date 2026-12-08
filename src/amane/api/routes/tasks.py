@@ -217,8 +217,9 @@ async def pause_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
 @router.post("/worker/resume")
 async def resume_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
     # 启动时等待决定的暂停: 直接恢复等同选「继续」, 待决定状态一并清掉.
-    runtime.resume_pending = False
-    runtime.worker.set_paused(False)
+    async with runtime.resume_lock:
+        runtime.resume_pending = False
+        runtime.worker.set_paused(False)
     return TaskWorkerResponse(paused=False)
 
 
@@ -227,7 +228,7 @@ async def get_task_resume(runtime: RuntimeDep, repo: RepoDep) -> TaskResumeStatu
     """启动时上次没做完的任务数 (只数启动快照内的). 无副作用: worker 只在决定 / 恢复时才恢复."""
     if not runtime.resume_pending:
         return TaskResumeStatus(pending=False)
-    summary = await summarize_unfinished(repo, runtime.resume_cutoff)
+    summary = await summarize_unfinished(repo, runtime.resume_scope)
     return TaskResumeStatus(pending=True, **summary.model_dump())
 
 
@@ -240,9 +241,9 @@ async def decide_task_resume(
         if not runtime.resume_pending:
             raise HTTPException(status_code=409, detail="没有待决定的恢复")
         if req.action == "restart":
-            outcome = await restart_unfinished(repo, runtime.resume_cutoff)
+            outcome = await restart_unfinished(repo, runtime.resume_scope)
         elif req.action == "discard":
-            outcome = await discard_all(repo, runtime.resume_cutoff)
+            outcome = await discard_all(repo, runtime.resume_scope)
         else:
             outcome = ResumeOutcome(action="continue")
         runtime.resume_pending = False

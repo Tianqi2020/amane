@@ -53,6 +53,8 @@ export function ResumeBanner() {
     return t("resume.doneRestart", {
       cancelled: res.cancelled ?? 0,
       scrapes: res.resubmitted_scrapes ?? 0,
+      refreshes: res.resubmitted_refreshes ?? 0,
+      organizes: res.resubmitted_organizes ?? 0,
       kept: res.kept_organized ?? 0,
     });
   };
@@ -102,7 +104,7 @@ export function ResumeBanner() {
             actor: data.actor_scrape ?? 0,
           })}
           {(data.refresh ?? 0) > 0 ? t("resume.refreshExtra", { n: data.refresh }) : ""}
-          {". "}
+          {t("resume.sentenceEnd")}
           {t("resume.paused")}
         </Text>
         <Group gap="xs">

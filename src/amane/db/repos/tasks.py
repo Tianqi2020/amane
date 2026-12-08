@@ -1,5 +1,6 @@
 import json
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 from typing import NamedTuple
 
 from pydantic import BaseModel
@@ -620,35 +621,6 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return result.rowcount
 
-    async def max_task_id(self) -> int:
-        """现有任务的最大 id; 没有任务为 0."""
-        async with self._session() as session:
-            return int((await session.exec(select(func.max(col(Task.id))))).one() or 0)
-
-    async def queued_task_overview(
-        self, task_types: Iterable[TaskType] | None = None, *, max_id: int | None = None
-    ) -> tuple[dict[TaskType, int], list[int]]:
-        """排队中任务的各类型数量, 与它们所属链根的 id (升序, 裸任务取自身). 启动时问「继续还是重来」用.
-
-        ``max_id`` 非空时只算 id 不超过它的任务 (启动快照, 之后新提交的不算).
-        """
-        async with self._session() as session:
-            where = [col(Task.status) == TaskStatus.QUEUED]
-            if task_types:
-                where.append(col(Task.type).in_(list(task_types)))
-            if max_id is not None:
-                where.append(col(Task.id) <= max_id)
-            counts_stmt = select(col(Task.type), count()).where(*where).group_by(col(Task.type))
-            counts = {TaskType(kind): int(n) for kind, n in (await session.exec(counts_stmt)).all()}
-            roots_stmt = (
-                select(coalesce(col(Task.root_task_id), col(Task.id)))
-                .where(*where)
-                .distinct()
-                .order_by(coalesce(col(Task.root_task_id), col(Task.id)))
-            )
-            roots = [int(root) for root in (await session.exec(roots_stmt)).all()]
-            return counts, roots
-
     async def parent_scrape_tasks(self, child_task_ids: Iterable[int]) -> dict[int, Task]:
         """子任务 id -> 派生它的 SCRAPE 父任务 (经 TaskLink); 没有 SCRAPE 父任务的不在结果里."""
         out: dict[int, Task] = {}
@@ -673,6 +645,7 @@ class TasksRepoMixin(RepositoryMixinBase):
 
         两道时间闸防止旧记录误认: 整理完成时间须晚于该行 ``created_at`` (文件 id 删除后会被复用, 旧记录属于别的文件),
         且晚于最近一次 DONE 的测试模式撤回 (撤回把落盘的文件还原, 此前的整理记录作废).
+        还须晚于该文件最近一次 DONE 的刮削: 已落盘的影片被重刮后, 新元数据要等新的整理才写进磁盘, 在此之前算未落盘.
         """
         by_id = {mf.id: mf for mf in files if mf.id is not None}
         if not by_id:
@@ -687,7 +660,22 @@ class TasksRepoMixin(RepositoryMixinBase):
             placed > 0,
         )
         done: set[int] = set()
+        scrape_stmt_key = func.json_extract(col(Task.payload), "$.media_file_id")
         async with self._session() as session:
+            # 每个文件最近一次 DONE 刮削的完成时间: 整理须晚于它, 否则新刮的元数据还没写进磁盘.
+            last_scrape: dict[int, datetime] = {}
+            for chunk in chunks(sorted(by_id)):
+                rows = await session.exec(
+                    select(scrape_stmt_key, func.max(col(Task.finished_at)))
+                    .where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status) == TaskStatus.DONE,
+                        func.json_type(col(Task.payload), "$.media_file_id") == "integer",
+                        scrape_stmt_key.in_(chunk),
+                    )
+                    .group_by(scrape_stmt_key)
+                )
+                last_scrape.update({int(fid): at for fid, at in rows.all() if at is not None})
             undo_at = (
                 await session.exec(
                     select(func.max(col(Task.finished_at))).where(
@@ -703,7 +691,10 @@ class TasksRepoMixin(RepositoryMixinBase):
                     continue
                 for file_id in ids:
                     media = by_id.get(file_id) if isinstance(file_id, int) else None
-                    if media is not None and finished_at > media.created_at:
+                    if media is None or finished_at <= media.created_at:
+                        continue
+                    scraped_at = last_scrape.get(file_id)
+                    if scraped_at is None or finished_at > scraped_at:
                         done.add(file_id)
         return done
 
