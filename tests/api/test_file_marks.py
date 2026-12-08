@@ -13,13 +13,16 @@ from PIL import Image
 
 from amane.api.models import FileMarksImageCounts, FileMarksNfoCounts
 from amane.config import HotSettings, WatermarkConfig
-from amane.handlers import file_marks
+from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPayload, file_marks
 from amane.handlers.file_marks import FileMarksImageOutcome, _ImageOutcome, _ImageReport, summarize_images
 from amane.library import TRASH_DIRNAME
+from amane.library.journal import ChangeJournal, set_journal
+from amane.library.rules import UNDO_DIRNAME
 from amane.media import apply_cover_watermarks
 from amane.media.watermarks import user_watermark_dir
 from amane.parsing import ContentType, Mosaic, VideoSize, shows_uncensored
 from tests.api.conftest import make_app
+from tests.helpers import tree_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -789,3 +792,58 @@ async def test_definition_is_recomputed_when_vr_status_changed(
     fresh = await seed_library.get_media_file(case.media_id)
     assert fresh is not None
     assert fresh.definition == "4K"
+
+
+# ---------------------------------------------------------------- 测试模式
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_adding_and_removing_subtitle_then_undo(
+    client: AsyncClient,
+    make_case: Callable[..., Any],
+    seed_library: Repository,
+    test_mode_journal: ChangeJournal,
+) -> None:
+    """测试模式下: 加字幕点一次、去字幕再点一次 (NFO 补丁与旧图替换都记账), 撤回后目录树逐字节回到原样."""
+    case = await make_case(poster_urls=[POSTER_URL])
+    before = tree_snapshot(case.library_root)
+    srt = case.folder / "ABC-123.srt"
+    srt.write_text("1\n", encoding="utf-8")
+
+    added = (await _run(client, case.media_id))["results"][0]
+    assert (added["nfo"], added["images"]) == ("changed", "updated")
+    srt.unlink()
+    removed = (await _run(client, case.media_id))["results"][0]
+    assert (removed["nfo"], removed["images"]) == ("changed", "updated")
+
+    assert test_mode_journal.effective_entries()
+    assert not list(case.folder.glob("*.tmp"))  # 库内没有临时文件残留
+    assert tree_snapshot(case.library_root) != before
+
+    srt.write_text("1\n", encoding="utf-8")  # 撤回只管 amane 的改动, 字幕是用户的文件, 恢复到初始状态
+    srt.unlink()
+    result = await TestModeUndoHandler(seed_library, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert result.success is True and result.result is not None
+    assert (result.result.skipped, result.result.failed) == (0, 0)
+    assert tree_snapshot(case.library_root) == before
+    assert test_mode_journal.effective_entries() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_off_patches_nfo_atomically_without_journal(
+    client: AsyncClient, make_case: Callable[..., Any], tmp_path: Path
+) -> None:
+    """关闭测试模式: 不记账、不产生 .amane_undo, NFO 仍就地补丁."""
+    case = await make_case("ABC-123-C.mp4")
+    quiet = ChangeJournal(tmp_path / "_journal" / "off.jsonl")
+    previous = set_journal(quiet)
+    try:
+        item = (await _run(client, case.media_id))["results"][0]
+    finally:
+        set_journal(previous)
+    assert item["nfo"] == "changed"
+    assert "<tag>中文字幕</tag>" in case.nfo.read_text(encoding="utf-8")
+    assert quiet.path is not None and not quiet.path.exists()
+    assert not any(case.library_root.rglob(UNDO_DIRNAME))
+    assert not list(case.folder.glob("*.tmp"))

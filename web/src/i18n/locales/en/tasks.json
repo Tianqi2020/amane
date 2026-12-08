@@ -83,7 +83,8 @@
     "delete": "Delete",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
-    "actor_push": "Push actors"
+    "actor_push": "Push actors",
+    "test_mode_undo": "Undo test mode"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -175,7 +176,26 @@
     "actorPushNotFound": "Not found {{value}}",
     "actorPushNoImage": "No image {{value}}",
     "actorPushMissing": "Missing actors {{value}}",
-    "actorPushFailed": "Failed {{value}}"
+    "actorPushFailed": "Failed {{value}}",
+    "testModeUndo": {
+      "undone": "Restored {{value}}",
+      "noop": "Nothing to do {{value}}",
+      "skipped": "Skipped {{value}}",
+      "failed": "Failed {{value}}",
+      "truncated": "Only some items are listed; see the task log for the rest",
+      "status": {
+        "skipped": "Skipped",
+        "failed": "Failed"
+      },
+      "undone_one": "result.testModeUndo.undone",
+      "undone_other": "result.testModeUndo.undone",
+      "noop_one": "result.testModeUndo.noop",
+      "noop_other": "result.testModeUndo.noop",
+      "skipped_one": "result.testModeUndo.skipped",
+      "skipped_other": "result.testModeUndo.skipped",
+      "failed_one": "result.testModeUndo.failed",
+      "failed_other": "result.testModeUndo.failed"
+    }
   },
   "status": {
     "queued": "Queued",
@@ -199,7 +219,8 @@
       "delete": "Delete",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
-      "actor_push": "Push actors"
+      "actor_push": "Push actors",
+      "test_mode_undo": "Undo test mode"
     },
     "cleanup": {
       "remove_missing_files": {

@@ -167,6 +167,10 @@
     "retry": "重试",
     "switchServer": "切换服务器"
   },
+  "testMode": {
+    "badge": "测试模式",
+    "hint": "测试模式已开启: 文件改动可撤回. 点击查看"
+  },
   "fileMarks": {
     "nfoLine": "fileMarks.nfoLine",
     "imageLine": "fileMarks.imageLine",

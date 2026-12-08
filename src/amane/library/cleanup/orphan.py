@@ -21,7 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..rules import DEFAULT_SUBTITLE_EXTENSIONS, MEDIA_EXTENSIONS, compile_skip_patterns, is_in_trash
+from ..rules import DEFAULT_SUBTITLE_EXTENSIONS, MEDIA_EXTENSIONS, compile_skip_patterns, is_in_reserved_dir
 
 if TYPE_CHECKING:
     from re import Pattern
@@ -60,7 +60,9 @@ _JUNK_PREFIXES = ("._",)
 _JUNK_EXTENSIONS = frozenset({".tmp"})
 
 # 不可删除的子项: 命中即否决该目录. 目录名与文件扩展名分开, 效力与 kind 无关.
-_VETO_DIRNAMES = frozenset({".amane_trash", "#recycle", ".stversions", ".stfolder", "@eadir", ".appledouble"})
+_VETO_DIRNAMES = frozenset(
+    {".amane_trash", ".amane_undo", "#recycle", ".stversions", ".stfolder", "@eadir", ".appledouble"}
+)
 # 暂停或排队中的下载进度: 冷却期只保护正在写入的那一个, 删掉不可恢复.
 _VETO_EXTENSIONS = frozenset({".part", ".crdownload"})
 
@@ -163,7 +165,7 @@ class OrphanScan:
         写进 `subtitle_extensions`, 而 `patterns` 非空的库里不匹配 `patterns` 的 `.mp4` 不算媒体,
         于是白名单成员会被当成残留.
         """
-        if is_in_trash(path):
+        if is_in_reserved_dir(path):
             return False
         if path.suffix.lower() in self.media_extensions:
             return True

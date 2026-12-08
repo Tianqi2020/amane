@@ -115,7 +115,9 @@ async def batch_delete_media(req: MediaBatchDeleteRequest, repo: RepoDep) -> Med
 
 
 @router.post("/batch/restore-nfo")
-async def batch_restore_nfo(req: MediaBatchRestoreNfoRequest, repo: RepoDep) -> MediaBatchRestoreNfoResponse:
+async def batch_restore_nfo(
+    req: MediaBatchRestoreNfoRequest, repo: RepoDep, runtime: RuntimeDep
+) -> MediaBatchRestoreNfoResponse:
     """按视频当前路径找备份; 视频整理后搬离了原目录时备份留在原处, 这里找不到."""
     files = await repo.list_media_files(ids=req.ids, limit=None)
     found = {f.id for f in files}
@@ -132,10 +134,20 @@ async def batch_restore_nfo(req: MediaBatchRestoreNfoRequest, repo: RepoDep) -> 
         RestoreOutcome.AMBIGUOUS: result.ambiguous,
         RestoreOutcome.FAILED: result.failed,
     }
-    for media in files:
-        if media.id is None:
-            continue
-        buckets[await restore_nfo_backup(Path(media.path))].append(media.id)
+    # 测试模式下被挪走的 NFO 存放在所属库根的 .amane_undo 里.
+    roots = {lib.id: Path(lib.path) for lib in await repo.list_libraries()}
+    # 与同库的整理 / 删除 / 撤回互斥 (测试模式下还原会写账本): 任务持锁时返回 409, 不排队等待.
+    locks = [await runtime.library_locks.get(lib_id) for lib_id in sorted({f.library_id for f in files})]
+    if any(lock.locked() for lock in locks):
+        raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
+    async with AsyncExitStack() as stack:
+        for lock in locks:
+            await stack.enter_async_context(lock)
+        for media in files:
+            if media.id is None:
+                continue
+            outcome = await restore_nfo_backup(Path(media.path), library_root=roots.get(media.library_id))
+            buckets[outcome].append(media.id)
     logger.info(
         "nfo backups restored",
         restored=len(result.restored),
