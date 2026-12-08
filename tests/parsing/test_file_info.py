@@ -13,6 +13,7 @@ from amane.parsing import (
     is_amateur,
     is_uncensored,
     is_vr,
+    nfo_definition_label,
     parse_file_info,
     split_number,
 )
@@ -696,3 +697,30 @@ def test_is_vr(tags: list[str], expected: bool) -> None:
 )
 def test_canonical_definition(value: str, expected: str | None) -> None:
     assert canonical_definition(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("definition", "plain", "vr"),
+    [
+        ("8K", "2160P", "8K"),
+        ("6K", "2160P", "6K"),
+        ("5K", "2160P", "5K"),
+        ("4K", "2160P", "4K"),
+        ("1440p", "1080P", "1080P"),
+        ("1080p", "1080P", "1080P"),
+        ("720p", "720P", "720P"),
+        ("480p", "480P", "480P"),
+        # 旧别名与大小写先归一
+        ("SD", "480P", "480P"),
+        ("hd", "720P", "720P"),
+        ("4k", "2160P", "4K"),
+        # 未知值与缺失
+        ("2160P", None, None),
+        ("bogus", None, None),
+        ("", None, None),
+        (None, None, None),
+    ],
+)
+def test_nfo_definition_label(definition: str | None, plain: str | None, vr: str | None) -> None:
+    assert nfo_definition_label(definition, is_vr=False) == plain
+    assert nfo_definition_label(definition, is_vr=True) == vr

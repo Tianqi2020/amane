@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
-from .errors import FailureKind, FailureReason, RequestFailure, classify_block
+from .errors import SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestFailure, classify_block
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -480,7 +480,10 @@ class BskBackend:
             await self._navigate(session_id, tab_id, url, deadline)
             html = await self._settle(session_id, tab_id, deadline)
             if wait_for is not None:
-                await self._wait_for(session_id, tab_id, wait_for, deadline)
+                try:
+                    await self._wait_for(session_id, tab_id, wait_for, deadline)
+                except TimeoutError:
+                    return None, RequestFailure(kind=FailureKind.TIMEOUT, message=f"{SELECTOR_TIMEOUT}: {wait_for}")
                 html = strip_injected_html(await self._get_html(session_id, tab_id, deadline))
             return html, None
         except _ChallengeUnresolved:
