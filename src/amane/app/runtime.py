@@ -70,9 +70,10 @@ logger = structlog.get_logger()
 
 
 PROXY_DOWNLOAD_CONCURRENCY = 16
-# 改动即时生效 (见 ``_apply_instant_settings``) 或只被 API 层读取的热配置分区: 只改它们不重建 worker 与网络栈.
-REBUILD_INERT_SECTIONS = {"logging", "test_mode", "library_defaults"}
 """``GET /resources/proxy`` 的并发上限. 每个请求都起一次出站下载, 该端点由用户点击触发, 需要端点级上限."""
+
+REBUILD_INERT_SECTIONS = {"logging", "test_mode", "library_defaults"}
+"""改动即时生效 (见 ``_apply_instant_settings``) 或只被 API 层读取的热配置分区: 只改它们不重建 worker 与网络栈."""
 
 
 @dataclass

@@ -26,7 +26,7 @@ from pathlib import Path
 import structlog
 
 from .journal import JournalOp, fingerprint_of, get_journal
-from .rules import UNDO_DIRNAME
+from .rules import PART_SUFFIX, UNDO_DIRNAME
 
 logger = structlog.get_logger()
 
@@ -74,6 +74,51 @@ def raw_move(source: Path, dest: Path) -> None:
         dest.unlink(missing_ok=True)
         raise
     shutil.copystat(source, dest)
+    source.unlink()
+
+
+def part_path(dest: Path) -> Path:
+    """跨卷挪动时 ``dest`` 的临时文件路径 (同目录, ``.<名字>.amane-part``)."""
+    return dest.with_name(f".{dest.name}{PART_SUFFIX}")
+
+
+def staged_move(source: Path, dest: Path) -> None:
+    """``move(mover=...)`` 用的挪动: 目标上永远不会出现半截的正式文件.
+
+    同卷是一次原子改名. 跨卷先完整复制到目标目录的临时名 (``part_path``), flush 并 fsync 后再 ``os.replace``
+    成正式名, 最后删源. 目标已存在一律抛 ``FileExistsError``, 不覆盖. 中途失败只留临时文件 (已清掉自己的半成品),
+    源不动; 只有最后删源这一步失败才会两边都在, 启动对账按大小一致补删源.
+    账本里它仍是一条 MOVE (撤回把目标挪回源), 删源不另记.
+    """
+    if os.path.lexists(dest):
+        raise FileExistsError(errno.EEXIST, "目标已存在", str(dest))
+    try:
+        source.rename(dest)
+    except OSError as exc:
+        if not is_cross_device(exc):
+            raise
+    else:
+        return
+    if source.is_symlink():
+        dest.symlink_to(source.readlink())
+        source.unlink()
+        return
+    if source.is_dir():
+        raise OSError(errno.EXDEV, "不支持跨设备移动目录", str(source))
+    part = part_path(dest)
+    part.unlink(missing_ok=True)
+    try:
+        with source.open("rb") as reader, part.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+            writer.flush()
+            os.fsync(writer.fileno())
+        shutil.copystat(source, part)
+        if os.path.lexists(dest):
+            raise FileExistsError(errno.EEXIST, "目标已存在", str(dest))
+        part.replace(dest)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
     source.unlink()
 
 

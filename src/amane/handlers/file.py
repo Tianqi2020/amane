@@ -4,7 +4,7 @@ import hashlib
 import shutil
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..config import HotSettings, NfoConfig
-from ..db.models import Library, MediaFile
+from ..db.models import Library, MediaFile, OrganizeIntent, TaskType
 from ..db.repo_types import MediaFileUpdates
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import (
@@ -110,51 +110,160 @@ def _consume_exception(task: asyncio.Task[Any]) -> None:
         task.exception()
 
 
-async def reconcile_organize_intents(repo: Repository) -> tuple[int, int]:
-    """启动对账: 把被打断在「文件已挪、数据库路径未提交」的整理补提交, 返回 (补提交数, 清除数).
+class IntentWriteError(Exception):
+    """挪动之前写意图记录失败: 文件没动, 只算这一个文件失败."""
 
-    只在目标存在而源已不在时补提交 (移动方式才会出现这种状态); 数据库已指向目标、目标不存在、
-    源仍在 (没挪或复制 / 链接方式) 一律只清掉记录. 库内行已不存在时只能记错误.
+
+class IntentOutcome(StrEnum):
+    """``reconcile_organize_intent`` 对一条意图记录的处置."""
+
+    COMMITTED = "committed"
+    """文件已挪到目标, 路径已补提交 (记录已清)."""
+    CLEARED = "cleared"
+    """确认没挪 / 已提交 / 无从修复, 记录已清."""
+    KEPT = "kept"
+    """暂时无法判定 (库根不可达、两边内容对不上、提交出错): 记录保留, 下次再对账."""
+
+
+@in_thread
+def _unlink_quiet(path: Path) -> None:
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+@in_thread
+def _same_payload(source: Path, dest: Path) -> bool:
+    """两边是同一份内容的判据: 大小一致且修改时间相差不超过 2 秒 (跨卷复制会带上源的时间)."""
+    try:
+        src_stat, dest_stat = source.stat(), dest.stat()
+    except OSError:
+        return False
+    return src_stat.st_size == dest_stat.st_size and abs(src_stat.st_mtime - dest_stat.st_mtime) <= 2.0
+
+
+async def _note_intent_problem(
+    intent: OrganizeIntent, safe_dirs: Sequence[Path] | None, number: str | None, note: str
+) -> None:
+    """对账出的问题写进去向库根的工作文件 (写失败只记警告), 人在工作文件里也看得到."""
+    root = Path(intent.library_root)
+    if not await path_is_dir(root):
+        return
+    worklog = OrganizeWorklog(root, safe_dirs, "整理对账", intent.source_path)
+    await worklog.record(WorkResult.FAILED, number=number, source=intent.source_path, dest=intent.dest_path, note=note)
+
+
+async def reconcile_organize_intent(
+    repo: Repository, intent: OrganizeIntent, *, safe_dirs: Sequence[Path] | None = None
+) -> IntentOutcome:
+    """按磁盘实况处置一条整理意图 (启动对账、整理清理遇到有意图的行、挪动返回异常时共用).
+
+    先确认源所在库与去向库的根都能访问, 否则 (NAS 没连上) 原样保留, 不清记录. 然后:
+
+    - 目标的临时文件 (``.<名>.amane-part``) 一律删掉: 它只是没复制完的半成品, 不进账本.
+    - 数据库已指向目标: 清记录.
+    - 目标在、源不在: 补提交路径.
+    - 两边都在: 「移动」方式下大小与修改时间一致 (只差最后删源) 就补删源 (经 fsops) 再提交, 对不上记 error
+      并保留; 复制 / 链接方式两边都在是正常状态, 一致就提交路径, 对不上同样记 error 保留.
+    - 目标不在、源在: 没挪, 清记录. 两边都不在: 记 error, 清记录.
+    - 库内行已不存在: 记 error (源 / 目标路径一并写进工作文件), 清记录.
+    补提交成功后给该行所在库排一个只含这个文件的 ORGANIZE, 补写 NFO / 链接 / 字幕.
     """
-    committed = cleared = 0
-    for intent in await repo.list_organize_intents():
-        media = await repo.get_media_file(intent.media_file_id)
-        dest = Path(intent.dest_path)
-        resolved = False
-        if media is None:
+    media_id = intent.media_file_id
+    media = await repo.get_media_file(media_id)
+    source, dest = Path(intent.source_path), Path(intent.dest_path)
+    source_library = await repo.get_library(media.library_id) if media is not None else None
+    for root in (Path(intent.library_root), *([Path(source_library.path)] if source_library is not None else [])):
+        if not await path_is_dir(root):
+            logger.warning(
+                "organize intent kept, library root not reachable",
+                media_file_id=media_id,
+                root=str(root),
+                source=intent.source_path,
+                dest=intent.dest_path,
+            )
+            return IntentOutcome.KEPT
+    await _unlink_quiet(fsops.part_path(dest))
+
+    if media is None:
+        logger.error("organize intent has no database row", media_file_id=media_id, source=str(source), dest=str(dest))
+        await _note_intent_problem(intent, safe_dirs, None, "整理意图对应的库内记录已不存在, 文件位置请人工核对")
+        await repo.clear_organize_intent(media_id)
+        return IntentOutcome.CLEARED
+    if nfc_path(media.path) == nfc_path(str(dest)):
+        await repo.clear_organize_intent(media_id)
+        return IntentOutcome.CLEARED
+
+    source_there = await existing_disk_path(source, follow_symlinks=False) is not None
+    dest_there = await existing_disk_path(dest, follow_symlinks=False) is not None
+    if not dest_there:
+        if not source_there:
+            logger.error("organize intent: neither source nor dest on disk", media_file_id=media_id, dest=str(dest))
+            await _note_intent_problem(intent, safe_dirs, media.number, "整理中断后源文件与目标都不在磁盘上")
+        await repo.clear_organize_intent(media_id)
+        return IntentOutcome.CLEARED
+    if source_there:
+        if not await _same_payload(source, dest):
             logger.error(
-                "organize intent has no database row", media_file_id=intent.media_file_id, dest=intent.dest_path
+                "organize intent: source and dest both exist and differ, kept",
+                media_file_id=media_id,
+                source=str(source),
+                dest=str(dest),
             )
-        elif nfc_path(media.path) == nfc_path(intent.dest_path):
-            pass
-        elif (
-            await existing_disk_path(dest, follow_symlinks=False) is not None
-            and await existing_disk_path(Path(intent.source_path), follow_symlinks=False) is None
-        ):
-            dest_library = (
-                await repo.get_library(intent.dest_library_id) if intent.dest_library_id is not None else None
-            )
+            await _note_intent_problem(intent, safe_dirs, media.number, "源与目标都在且内容对不上, 未处理, 请人工核对")
+            return IntentOutcome.KEPT
+        if intent.move_mode == MoveMode.MOVE:
             try:
-                resolved = await commit_organized_media_file(repo, media, dest, Path(intent.library_root), dest_library)
-            except Exception as exc:
+                library_root = Path(source_library.path) if source_library is not None else None
+                await asyncio.to_thread(fsops.remove, source, library_root=library_root)
+            except OSError as exc:
                 logger.error(
-                    "organize intent reconcile failed, kept for the next start",
-                    media_file_id=intent.media_file_id,
-                    error=str(exc),
-                    exc_info=exc,
+                    "organize intent: removing the copied source failed", media_file_id=media_id, error=str(exc)
                 )
-                continue
-            if resolved:
-                committed += 1
-                logger.warning(
-                    "organize interrupted after move, path committed on startup",
-                    media_file_id=intent.media_file_id,
-                    source=intent.source_path,
-                    dest=intent.dest_path,
-                )
-        await repo.clear_organize_intent(intent.media_file_id)
-        cleared += 1
-    return committed, cleared
+                return IntentOutcome.KEPT
+    dest_library = await repo.get_library(intent.dest_library_id) if intent.dest_library_id is not None else None
+    try:
+        found = await commit_organized_media_file(repo, media, dest, Path(intent.library_root), dest_library)
+    except Exception as exc:
+        logger.error(
+            "organize intent reconcile commit failed, kept", media_file_id=media_id, error=str(exc), exc_info=exc
+        )
+        return IntentOutcome.KEPT
+    await repo.clear_organize_intent(media_id)
+    if not found:
+        await _note_intent_problem(intent, safe_dirs, media.number, "文件已在目标位置, 但库内记录已不存在")
+        return IntentOutcome.CLEARED
+    logger.warning(
+        "organize interrupted after move, path committed from intent",
+        media_file_id=media_id,
+        source=intent.source_path,
+        dest=intent.dest_path,
+    )
+    refreshed = await repo.get_media_file(media_id)
+    if refreshed is not None:
+        try:
+            await repo.create_task(
+                TaskType.ORGANIZE, OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id])
+            )
+        except Exception as exc:
+            logger.warning("organize follow-up enqueue failed", media_file_id=media_id, error=str(exc))
+    return IntentOutcome.COMMITTED
+
+
+async def reconcile_organize_intents(repo: Repository, safe_dirs: Sequence[Path] | None = None) -> tuple[int, int, int]:
+    """启动对账: 逐条处置遗留的整理意图, 返回 (补提交数, 清除数, 保留数)."""
+    counts = dict.fromkeys(IntentOutcome, 0)
+    for intent in await repo.list_organize_intents():
+        try:
+            counts[await reconcile_organize_intent(repo, intent, safe_dirs=safe_dirs)] += 1
+        except Exception as exc:
+            counts[IntentOutcome.KEPT] += 1
+            logger.error(
+                "organize intent reconcile crashed, kept",
+                media_file_id=intent.media_file_id,
+                error=str(exc),
+                exc_info=exc,
+            )
+    return counts[IntentOutcome.COMMITTED], counts[IntentOutcome.CLEARED], counts[IntentOutcome.KEPT]
 
 
 @dataclass
@@ -386,13 +495,17 @@ async def apply_file_operations(
     )
 
     async def _record_intent(source: Path, dest: Path) -> None:
-        await repo.begin_organize_intent(
-            media_file_id,
-            source_path=str(source),
-            dest_path=str(dest),
-            library_root=str(target_library.path),
-            dest_library_id=dest_library.id if dest_library is not None else None,
-        )
+        try:
+            await repo.begin_organize_intent(
+                media_file_id,
+                source_path=str(source),
+                dest_path=str(dest),
+                library_root=str(target_library.path),
+                dest_library_id=dest_library.id if dest_library is not None else None,
+                move_mode=str(library.move_mode),
+            )
+        except Exception as exc:
+            raise IntentWriteError(str(exc)) from exc
         if on_move_start is not None:
             on_move_start()
 
@@ -868,6 +981,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         self._safe_dirs = safe_dirs
         self._watermark_dir = watermark_dir
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
+        # 宽限超时后被丢下继续跑的单文件收尾任务 (media_file_id -> task): 下次整理同一文件前先等它结束.
+        self._detached: dict[int, asyncio.Task[Any]] = {}
 
     async def _load_scope(self, payload: OrganizePayload, library: Library) -> list[MediaFile]:
         assert library.id is not None
@@ -952,7 +1067,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     mf_path = Path(mf.path)
                     missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
                     if missing or not is_descendant(mf_path, library_root) or is_in_reserved_dir(mf_path):
-                        await self._repo.delete_media_file(mf.id)
+                        # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
+                        if not await self._repo.delete_missing_media_file(mf.id, mf.path):
+                            intent = await self._repo.get_organize_intent(mf.id)
+                            if intent is not None:
+                                await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs)
                     else:
                         kind = await _classify_indexed(mf_path, scan)
                         if kind is LibraryFileKind.UNWANTED or kind is LibraryFileKind.SKIP:
@@ -1080,6 +1199,29 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     copy_resources = (
                         target_library.copy_resources if payload.copy_resources is None else payload.copy_resources
                     )
+
+                    async def _record_settled(
+                        result: FileOperationsResult | None,
+                        *,
+                        _metadata: Metadata = metadata,
+                        _path: str = path_str,
+                        _misplaced: bool = is_misplaced,
+                        _dest_name: str = dest_library.name if dest_library is not None else "",
+                    ) -> None:
+                        """取消到来前已经挪走并提交的文件: 在取消传播之前补记工作文件 (只有挪成的才有记录)."""
+                        if worklog is None or result is None or result.dest is None:
+                            return
+                        placed = result.outcome is PlaceOutcome.PLACED
+                        await worklog.record(
+                            (WorkResult.MISFIT if _misplaced else WorkResult.ORGANIZED)
+                            if placed
+                            else WorkResult.FAILED,
+                            number=_metadata.number,
+                            source=_path,
+                            dest=result.dest,
+                            note=(f"到 {_dest_name}" if _dest_name else "") if placed else (result.error or ""),
+                        )
+
                     fop_result = await self._place_and_commit(
                         media_file,
                         metadata,
@@ -1088,6 +1230,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         trash_batch=trash_batch,
                         dest_library=dest_library,
                         target_library=target_library,
+                        on_cancel_settled=_record_settled,
                     )
                     if fop_result is None:
                         skipped += 1
@@ -1204,12 +1347,17 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         trash_batch: TrashBatch,
         dest_library: Library | None,
         target_library: Library,
+        on_cancel_settled: Callable[[FileOperationsResult | None], Awaitable[None]] | None = None,
     ) -> FileOperationsResult | None:
         """一个文件的「挪动 -> 附属文件 -> 提交数据库路径」: 取消到来时不会停在中间.
 
         挪动之前被取消照常中止; 一旦意图记录写下、视频即将 / 已经挪走, 取消只让外层等这一个文件做完
-        (最多 ``ORGANIZE_SHUTDOWN_GRACE`` 秒) 再传播. 超时仍未完成时意图记录留在库里, 由启动对账补提交.
+        (最多 ``ORGANIZE_SHUTDOWN_GRACE`` 秒) 再传播, 传播前把已做完的结果交给 ``on_cancel_settled`` 补记工作文件.
+        超时仍未完成时意图记录留在库里 (启动对账补提交), 收尾任务挂在 handler 上, 下次整理同一文件前先等它.
         """
+        media_id = media_file.id
+        if media_id is not None and (previous := self._detached.get(media_id)) is not None:
+            await asyncio.wait({previous})
         gate = _MoveGate()
         work = asyncio.create_task(
             self._place_and_commit_inner(
@@ -1223,14 +1371,22 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             if not gate.started:
                 work.cancel()
                 await asyncio.wait({work})
-            else:
-                done, _ = await asyncio.wait({work}, timeout=ORGANIZE_SHUTDOWN_GRACE)
-                if not done:
-                    logger.error(
-                        "organize file did not settle before the shutdown grace ran out; intent kept for reconcile",
-                        media_file_id=media_file.id,
-                        grace=ORGANIZE_SHUTDOWN_GRACE,
-                    )
+                raise
+            done, _ = await asyncio.wait({work}, timeout=ORGANIZE_SHUTDOWN_GRACE)
+            if not done:
+                logger.error(
+                    "organize file did not settle before the shutdown grace ran out; intent kept for reconcile",
+                    media_file_id=media_id,
+                    grace=ORGANIZE_SHUTDOWN_GRACE,
+                )
+                if media_id is not None:
+                    self._detached[media_id] = work
+                    work.add_done_callback(lambda _t, mid=media_id: self._detached.pop(mid, None))
+            elif on_cancel_settled is not None and not work.cancelled() and work.exception() is None:
+                try:
+                    await on_cancel_settled(work.result())
+                except Exception as exc:
+                    logger.warning("organize worklog write after cancel failed", error=str(exc))
             raise
 
     async def _place_and_commit_inner(
@@ -1244,24 +1400,32 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         dest_library: Library | None,
         target_library: Library,
     ) -> FileOperationsResult | None:
-        fop = await apply_file_operations(
-            self._repo,
-            media_file.id,
-            metadata,
-            self._config,
-            self._resource_store,
-            write_nfo=write_nfo,
-            copy_resources=copy_resources,
-            web_client=self._web_client,
-            safe_dirs=self._safe_dirs,
-            watermark_dir=self._watermark_dir,
-            trash_batch=trash_batch,
-            dest_library=dest_library,
-            on_move_start=gate.mark,
-        )
         media_id = media_file.id
+        try:
+            fop = await apply_file_operations(
+                self._repo,
+                media_id,
+                metadata,
+                self._config,
+                self._resource_store,
+                write_nfo=write_nfo,
+                copy_resources=copy_resources,
+                web_client=self._web_client,
+                safe_dirs=self._safe_dirs,
+                watermark_dir=self._watermark_dir,
+                trash_batch=trash_batch,
+                dest_library=dest_library,
+                on_move_start=gate.mark,
+            )
+        except IntentWriteError as exc:
+            # 意图没写成就没有挪动: 只这一个文件失败, 整批继续.
+            logger.error("organize intent write failed, file skipped", media_file_id=media_id, error=str(exc))
+            return FileOperationsResult(outcome=PlaceOutcome.FAILED, error=f"整理意图记录写入失败, 未挪动: {exc}")
         if media_id is None:
             return fop
+        if gate.started and (fop is None or (fop.dest is None and fop.outcome is not PlaceOutcome.CONFLICT)):
+            # 挪动已经开始, 不信 execute_organize 的返回值 (可能是挪完之后才出的错): 按磁盘实况单条对账.
+            return await self._settle_by_disk(media_id, fop)
         if fop is None or fop.dest is None:
             # 没有挪动 (冲突 / 失败 / 记录已消失): 意图作废.
             if gate.started:
@@ -1301,11 +1465,31 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             )
         return fop
 
+    async def _settle_by_disk(self, media_id: int, fop: FileOperationsResult | None) -> FileOperationsResult | None:
+        """挪动已开始但调用没给出目标: 按磁盘实况单条对账, 确认没挪才清意图."""
+        intent = await self._repo.get_organize_intent(media_id)
+        if intent is None:
+            return fop
+        outcome = await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs)
+        if outcome is IntentOutcome.COMMITTED:
+            return FileOperationsResult(
+                outcome=PlaceOutcome.FAILED,
+                dest=Path(intent.dest_path),
+                error=f"整理返回失败 ({fop.error if fop else '无结果'}), 但文件已在 {intent.dest_path}, 已按磁盘实况提交路径",
+            )
+        if outcome is IntentOutcome.KEPT:
+            return FileOperationsResult(
+                outcome=PlaceOutcome.FAILED,
+                error=f"整理被打断, 源与目标状态无法确认, 已保留意图记录待核对: {intent.dest_path}",
+            )
+        return fop
+
     async def _clear_intent(self, media_file_id: int) -> None:
         try:
             await self._repo.clear_organize_intent(media_file_id)
         except Exception as exc:
-            logger.warning("organize intent clear failed", media_file_id=media_file_id, error=str(exc))
+            # 记录残留不会丢数据 (对账按磁盘实况处置), 但会让监控 / 刷新绕过这一行, 必须留下痕迹.
+            logger.error("organize intent clear failed", media_file_id=media_file_id, error=str(exc), exc_info=exc)
 
     async def _remaining(self, library: Library) -> list[RemainingFile]:
         """本库仍有记录的文件 (没整理完的), 按路径排序."""
@@ -1370,9 +1554,9 @@ async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[st
 
 
 @in_thread
-def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[int]:
-    """不跟随符号链接判断存在."""
-    return [media_id for media_id, path in rows if existing_disk_path_sync(path, follow_symlinks=False) is None]
+def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[tuple[int, str]]:
+    """不跟随符号链接判断存在; 带上读到的路径, 删除时据此核对."""
+    return [(media_id, path) for media_id, path in rows if existing_disk_path_sync(path, follow_symlinks=False) is None]
 
 
 class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
@@ -1389,7 +1573,7 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
 
         # 删除磁盘上不存在的 MediaFile 记录.
         if payload.remove_missing_files:
-            missing_ids: list[int] = []
+            missing_ids: list[tuple[int, str]] = []
             offset = 0
             page = 500
             while True:
@@ -1400,9 +1584,10 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
                 offset += len(batch)
                 if len(batch) < page:
                     break
-            for media_id in missing_ids:
-                await self._repo.delete_media_file(media_id)
-                files_removed += 1
+            for media_id, media_path in missing_ids:
+                # 路径已被整理改走或有未收尾的整理意图的行不删.
+                if await self._repo.delete_missing_media_file(media_id, media_path):
+                    files_removed += 1
 
         # 删除不被 Metadata / Actor URL 引用的 Resource.
         if payload.remove_unreferenced_resources:
