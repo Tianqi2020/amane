@@ -33,6 +33,9 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
+# 标题取番号的任务类型: payload 带 `metadata_id` 的弃置任务.
+_METADATA_TASK_TYPES = (TaskType.DISCARD, TaskType.DISCARD_RESTORE)
+
 # 标题取库名的任务类型: payload 带 `library_id` 的库内任务.
 _LIBRARY_TASK_TYPES = (TaskType.REFRESH, TaskType.ORGANIZE, TaskType.SCAN_INVALID, TaskType.DELETE)
 
@@ -49,6 +52,12 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         for t in tasks
         if t.type in _LIBRARY_TASK_TYPES and isinstance((p := t.payload or {}).get("library_id"), int)
     }
+    metadata_ids = {
+        int(p["metadata_id"])
+        for t in tasks
+        if t.type in _METADATA_TASK_TYPES and isinstance((p := t.payload or {}).get("metadata_id"), int)
+    }
+    numbers = {m.id: m.number for m in await repo.get_metadata_by_ids(list(metadata_ids))}
     actor_names = await repo.get_actor_names(list(actor_ids))
     library_names = await repo.get_library_names(list(library_ids))
     out: dict[int, str | None] = {}
@@ -63,6 +72,9 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         elif t.type == TaskType.ACTOR_SCRAPE:
             actor_id = payload.get("actor_id")
             title = actor_names.get(int(actor_id)) if isinstance(actor_id, int) else None
+        elif t.type in _METADATA_TASK_TYPES:
+            metadata_id = payload.get("metadata_id")
+            title = numbers.get(int(metadata_id)) if isinstance(metadata_id, int) else None
         elif t.type in _LIBRARY_TASK_TYPES:
             library_id = payload.get("library_id")
             title = library_names.get(int(library_id)) if isinstance(library_id, int) else None

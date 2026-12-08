@@ -1,4 +1,6 @@
+import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import structlog
@@ -6,11 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
+from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
-from ...db.models import Metadata, MetadataSortField, SavedQueryEntity, SortOrder, TaskType
+from ...db.models import Metadata, MetadataSortField, SavedQueryEntity, SortOrder, TaskStatus, TaskType
 from ...db.repo_types import WriteMode
 from ...db.repos.media import file_phase_of
-from ...handlers import ScrapePayload
+from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
+from ...library.discard import DiscardError, check_archive_root
+from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
@@ -22,6 +27,7 @@ from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     CommentResponse,
     CropPosterRequest,
+    DiscardArchiveStatus,
     FilePhaseSummary,
     MergeRequest,
     MetadataBatchAction,
@@ -30,6 +36,10 @@ from ..models import (
     MetadataBatchScrapeRequest,
     MetadataBatchScrapeResponse,
     MetadataDetailResponse,
+    MetadataDiscardArchivesResponse,
+    MetadataDiscardRequest,
+    MetadataDiscardRestoreRequest,
+    MetadataDiscardTaskResponse,
     MetadataListItem,
     MetadataListResponse,
     MetadataLocksRequest,
@@ -151,6 +161,7 @@ async def list_metadata(
         library_ids=filters.library_id,
         has_files=filters.has_files,
         has_subtitle=filters.has_subtitle,
+        discarded=filters.discarded,
         vr=filters.vr,
         mosaic=filters.mosaic,
         uncensored=filters.uncensored,
@@ -195,6 +206,7 @@ async def _semantic_list(
             library_ids=filters.library_id,
             has_files=filters.has_files,
             has_subtitle=filters.has_subtitle,
+            discarded=filters.discarded,
             vr=filters.vr,
             mosaic=filters.mosaic,
             uncensored=filters.uncensored,
@@ -497,3 +509,103 @@ async def merge_metadata(metadata_id: int, req: MergeRequest, repo: RepoDep) -> 
     assert updated is not None
     logger.info("metadata merged", metadata_id=metadata_id, selections=req.selections)
     return to_resp(MetadataResponse, updated)
+
+
+_ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+_DISCARD_TASK_TYPES = (TaskType.DISCARD, TaskType.DISCARD_RESTORE)
+
+
+async def _require_no_discard_task(repo: RepoDep, metadata_id: int) -> None:
+    """同一部影片同时只允许一个弃置 / 撤销任务在排队或运行."""
+    active = await repo.list_tasks(statuses=_ACTIVE, task_types=_DISCARD_TASK_TYPES, limit=1000)
+    if any((task.payload or {}).get("metadata_id") == metadata_id for task in active):
+        raise HTTPException(status_code=409, detail="这部影片已有弃置 / 撤销任务在排队或运行")
+
+
+def _load_discard_record(metadata: Metadata) -> DiscardRecord:
+    try:
+        return DiscardRecord.model_validate(metadata.discard or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
+
+
+@router.post("/{metadata_id}/discard", status_code=202)
+async def discard_metadata(
+    metadata_id: int, req: MetadataDiscardRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> MetadataDiscardTaskResponse:
+    """弃置: 视频连同外挂字幕打成 rar 放进等待上传文件夹, 校验无误后从媒体库移走; 提交 ``DISCARD`` (只经此端点入队).
+
+    设置不全 (没设等待上传文件夹、找不到 rar) 时当场拒绝. 请求里不在预设里的原因自动加入预设.
+    """
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if metadata.discarded_at is not None:
+        raise HTTPException(status_code=409, detail="这部影片已是弃置状态")
+    if not await repo.get_media_by_metadata_id(metadata_id):
+        raise HTTPException(status_code=409, detail="这部影片没有挂载的视频文件, 没有可弃置的内容")
+    discard_config = config.hot.discard
+    libraries = await repo.list_libraries()
+    try:
+        await asyncio.to_thread(check_archive_root, discard_config.archive_root, [Path(lib.path) for lib in libraries])
+        await asyncio.to_thread(locate_rar, discard_config.rar_path)
+    except (DiscardError, RarError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await _require_no_discard_task(repo, metadata_id)
+    new_reasons = [reason for reason in req.reasons if reason not in discard_config.preset_reasons]
+    if new_reasons:
+        config.update({"discard": {"preset_reasons": [*discard_config.preset_reasons, *new_reasons]}})
+        await runtime.apply_rebuild()
+    task = await repo.create_task(
+        task_type=TaskType.DISCARD,
+        payload=DiscardPayload(metadata_id=metadata_id, reasons=req.reasons, comment=req.comment),
+    )
+    assert task.id is not None
+    logger.info("discard submitted", task_id=task.id, metadata_id=metadata_id, new_reasons=len(new_reasons))
+    return MetadataDiscardTaskResponse(task_id=task.id)
+
+
+@router.get("/{metadata_id}/discard/archives")
+async def get_discard_archives(metadata_id: int, repo: RepoDep) -> MetadataDiscardArchivesResponse:
+    """弃置记录里每个压缩包现在是否还在原位置."""
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if metadata.discarded_at is None:
+        raise HTTPException(status_code=409, detail="这部影片不是弃置状态")
+    record = _load_discard_record(metadata)
+    exists = await asyncio.gather(*(asyncio.to_thread(Path(a.archive_path).is_file) for a in record.archives))
+    return MetadataDiscardArchivesResponse(
+        archives=[
+            DiscardArchiveStatus(archive_path=a.archive_path, video_path=a.video.path, exists=found)
+            for a, found in zip(record.archives, exists, strict=True)
+        ]
+    )
+
+
+@router.post("/{metadata_id}/discard/restore", status_code=202)
+async def restore_discard(
+    metadata_id: int, req: MetadataDiscardRestoreRequest, repo: RepoDep
+) -> MetadataDiscardTaskResponse:
+    """撤销弃置: 压缩包校验后解压放回原位置并重新登记; 提交 ``DISCARD_RESTORE`` (只经此端点入队).
+
+    压缩包缺失时拒绝 (409), 须带 ``clear_only`` 才只清除状态. 压缩包本身不删.
+    """
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if metadata.discarded_at is None:
+        raise HTTPException(status_code=409, detail="这部影片不是弃置状态")
+    if not req.clear_only:
+        record = _load_discard_record(metadata)
+        for archive in record.archives:
+            if not await asyncio.to_thread(Path(archive.archive_path).is_file):
+                raise HTTPException(status_code=409, detail=f"压缩包不在原位置: {archive.archive_path}")
+    await _require_no_discard_task(repo, metadata_id)
+    task = await repo.create_task(
+        task_type=TaskType.DISCARD_RESTORE,
+        payload=DiscardRestorePayload(metadata_id=metadata_id, clear_only=req.clear_only),
+    )
+    assert task.id is not None
+    logger.info("discard restore submitted", task_id=task.id, metadata_id=metadata_id, clear_only=req.clear_only)
+    return MetadataDiscardTaskResponse(task_id=task.id)
