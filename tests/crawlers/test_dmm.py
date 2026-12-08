@@ -242,6 +242,7 @@ _DIGITAL_RESPONSE = {
     "data": {
         "ppvContent": {
             "title": "配信タイトル",
+            "maker": {"name": "SODクリエイト"},
             "deliveryStartDate": "2025-06-16T15:00:00Z",
             "duration": 7200,
             "description": "配信の紹介文",
@@ -331,11 +332,49 @@ async def test_fetch_digital_only_and_mono_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fetch_digital_failure_propagates() -> None:
+async def test_fetch_digital_failure_falls_back_to_mono_or_raises() -> None:
     client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html())
     client.post_json.side_effect = RequestError("u", "digital down")
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == ("2025-07-24", "2025-07-24", None)
+
+    # 配信页返回空 (无标题) 同样退回通販页.
+    empty = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital={"data": {"ppvContent": None}})
+    fallback = await DmmCrawler(empty).fetch(SearchQuery("START-331"))
+    assert fallback is not None and fallback.release_physical == "2025-07-24"
+
+    # 两页都失败时照旧抛配信页的错.
+    both = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=RequestError("m", "mono down"))
+    both.post_json.side_effect = RequestError("u", "digital down")
     with pytest.raises(RequestError):
-        await DmmCrawler(client).fetch(SearchQuery("START-331"))
+        await DmmCrawler(both).fetch(SearchQuery("START-331"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("digital_fields", "merged"),
+    [
+        # 标题不像、演员无交集、片商不同: 通販页是别的片, 只用配信页.
+        ({"title": "全く別の作品名", "maker": {"name": "別メーカー"}}, False),
+        # 只要片商相同就认定同一部.
+        ({"title": "全く別の作品名", "maker": {"name": "SODクリエイト"}}, True),
+        # 演员有交集.
+        ({"title": "全く別の作品名", "maker": {"name": "別メーカー"}, "actresses": [{"name": "__ACTOR__"}]}, True),
+    ],
+    ids=["different_film", "same_maker", "actor_overlap"],
+)
+async def test_fetch_requires_same_film_to_merge(digital_fields: dict[str, object], merged: bool) -> None:
+    mono = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono is not None
+    actor = mono.actors[0].name
+    fields = {k: ([{"name": actor}] if k == "actresses" else v) for k, v in digital_fields.items()}
+    response = {"data": {"ppvContent": {**_DIGITAL_RESPONSE["data"]["ppvContent"], **fields}}}
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital=response)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.release_physical is not None) is merged
+    assert meta.release_digital == "2025-06-17"
 
 
 @pytest.mark.parametrize(
@@ -363,6 +402,16 @@ async def test_fetch_digital_failure_propagates() -> None:
         ),
         # 主来源本身是通販页时没有伙伴.
         ("START-331", (_MONO_URL,), None),
+        # 普通版优先于 d\d+ 前缀的限定版, 与搜索排序无关.
+        (
+            "START-331",
+            (
+                _DIGITAL_URL,
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=d2start331/",
+                "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/",
+            ),
+            "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/",
+        ),
     ],
 )
 def test_mono_partner_is_exact_same_number_only(number: str, urls: tuple[str, ...], expected: str | None) -> None:
