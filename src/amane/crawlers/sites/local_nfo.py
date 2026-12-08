@@ -119,9 +119,9 @@ def _is_japanese(paragraph: str) -> bool:
 
 
 def _clean_plot(plot: str | None) -> str | None:
-    """旧工具写「中文译文 + 日文原文 + 翻译署名」: 去署名, 保留开头连续的非日文段落, 遇到第一段日文停止.
+    """旧工具写「中文译文 + 日文原文 + 翻译署名」(顺序不定): 去署名, 只留非日文段落, 日文段不要求在结尾.
 
-    段间可以是 ``<br>  <br>`` (中间有空白)、``<br>`` 换行 ``<br>`` 或空行. 开头就是日文 (没有译文) 时无从取舍:
+    段间可以是 ``<br>  <br>`` (中间有空白)、``<br>`` 换行 ``<br>`` 或空行. 全是日文 (没有译文) 时无从取舍:
     只有一段日文就取那一段原文交给本程序按设置翻译, 否则原样保留各段.
     """
     if plot is None:
@@ -137,13 +137,9 @@ def _clean_plot(plot: str | None) -> str | None:
             current = []
     if not paragraphs:
         return None
-    leading: list[str] = []
-    for paragraph in paragraphs:
-        if _is_japanese(paragraph):
-            break
-        leading.append(paragraph)
-    if leading:
-        return "\n\n".join(leading)
+    kept = [paragraph for paragraph in paragraphs if not _is_japanese(paragraph)]
+    if kept:
+        return "\n\n".join(kept)
     return paragraphs[0] if len(paragraphs) == 1 else "\n\n".join(paragraphs)
 
 
