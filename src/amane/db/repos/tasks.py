@@ -243,6 +243,35 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return tasks
 
+    async def queued_scrape_tasks_by_media(self, media_file_ids: Iterable[int]) -> dict[int, int]:
+        """排队中 (QUEUED) 的刮削任务: ``media_file_id`` → 任务 id; 同一文件有多条时取最早的一条."""
+        wanted = set(media_file_ids)
+        if not wanted:
+            return {}
+        async with self._session() as session:
+            rows = await session.exec(
+                select(Task)
+                .where(col(Task.type) == TaskType.SCRAPE, col(Task.status) == TaskStatus.QUEUED)
+                .order_by(col(Task.id).asc())
+            )
+            found: dict[int, int] = {}
+            for task in rows.all():
+                media_id = task.payload.get("media_file_id")
+                if task.id is not None and isinstance(media_id, int) and media_id in wanted:
+                    found.setdefault(media_id, task.id)
+            return found
+
+    async def overwrite_queued_payload(self, task_id: int, payload: dict[str, object] | BaseModel) -> bool:
+        """只在任务仍是 QUEUED 时换掉载荷, 返回是否命中 (已被认领则不动, 调用方照常另建)."""
+        async with self._write_session() as session:
+            updated = await session.exec(
+                update(Task)
+                .where(col(Task.id) == task_id, col(Task.status) == TaskStatus.QUEUED)
+                .values(payload=_payload_dict(payload))
+            )
+            await session.commit()
+            return bool(updated.rowcount)
+
     async def get_task(self, task_id: int) -> Task | None:
         async with self._session() as session:
             return await session.get(Task, task_id)
