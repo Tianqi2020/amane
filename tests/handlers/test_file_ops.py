@@ -296,6 +296,40 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
 
 
 @pytest.mark.parametrize(
+    ("src_name", "has_external_subtitle", "expect_tag"),
+    [
+        ("MIDV-123.mp4", False, False),
+        ("MIDV-123-C.mp4", False, True),
+        ("MIDV-123.mp4", True, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_nfo_has_subtitle_tag(
+    resource_store: ResourceStore, tmp_path: Path, src_name: str, has_external_subtitle: bool, expect_tag: bool
+):
+    """整理写出的 NFO: 文件名带中字标记或有外挂字幕时带 subtitle_tag, 否则不带."""
+    src = tmp_path / "src" / src_name
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+
+    paths = _paths(tmp_path / "out")
+    result = await execute_file_operations(
+        media_file=MediaFile(path=str(src), library_id=1),
+        metadata=Metadata(number="MIDV-123", title="T", tags=["A"]),
+        paths=paths,
+        move_mode=MoveMode.COPY,
+        resource_store=resource_store,
+        file_info=parse_file_info(src, has_external_subtitle=has_external_subtitle),
+        download_images=False,
+        config=HotSettings(nfo=NfoConfig(subtitle_tag="中文字幕")),
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+    content = paths.nfo.read_text(encoding="utf-8")
+    assert ("<genre>中文字幕</genre>" in content) is expect_tag
+    assert ("<tag>中文字幕</tag>" in content) is expect_tag
+
+
+@pytest.mark.parametrize(
     ("content_type", "cover_size", "verify_cover", "expected", "desc"),
     [
         (ContentType.CENSORED, (800, 538), True, True, "有码回退裁剪"),
