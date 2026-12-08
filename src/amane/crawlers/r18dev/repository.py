@@ -3,13 +3,18 @@
 导入期用同款 SELECT 做 schema 探针; 列被删除或改名则拒绝换名.
 """
 
+import difflib
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import R18Named, R18Person, R18Video, R18VideoDetail
+
+
+_TITLE_SIMILARITY = 0.5
 
 
 def _normalize(number: str) -> tuple[str, str] | None:
@@ -36,19 +41,41 @@ def content_id_candidates(number: str) -> list[str]:
     return out
 
 
-def pick_rows(rows: list[dict]) -> tuple[dict, dict | None] | None:
-    """同号多行中选主行与通販行: 配信 (digital) 行为主, 通販 (mono) 行只补实体日与封面.
+def _norm_title(value: object) -> str:
+    text = unicodedata.normalize("NFKC", value if isinstance(value, str) else "").casefold()
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
 
-    只有一种时它就是主行; 两种都没有 (レンタル / 电子书等) 时取第一行. 同种多行取最早发行的一条 (``rows`` 已排序).
+
+def _same_film(main: dict, other: dict) -> bool:
+    """通販行与主行是同一部片: 厂商 ID 相同, 或规范化后的日文标题相似 (相似度 >= 0.5 或前缀相同).
+
+    同一 dvd_id 在 DMM 上会被不同年代 / 不同厂商的作品复用, 只凭番号命中不足以认定同一部.
+    """
+    maker, other_maker = main.get("maker_id"), other.get("maker_id")
+    if maker is not None and maker == other_maker:
+        return True
+    a, b = _norm_title(main.get("title_ja")), _norm_title(other.get("title_ja"))
+    if not a or not b:
+        return False
+    return a[:6] == b[:6] or difflib.SequenceMatcher(None, a, b).ratio() >= _TITLE_SIMILARITY
+
+
+def pick_rows(rows: list[dict], content_ids: Sequence[str] = ()) -> tuple[dict, dict | None] | None:
+    """同号多行中选主行与通販行: 配信 (digital) 行为主, 通販 (mono) 行只在与主行是同一部片时补实体日与封面.
+
+    ``content_ids`` 是番号的 content_id 候选: 同类多行里 content_id 精确命中的排在只靠 dvd_id 命中的前面,
+    其余保持 ``rows`` 顺序 (最早发行在前). 只有一种时它就是主行; 两种都没有 (レンタル / 电子书等) 时取第一行.
     """
     if not rows:
         return None
-    digital = next((row for row in rows if row.get("service_code") == "digital"), None)
-    mono = next((row for row in rows if row.get("service_code") == "mono"), None)
+    exact = frozenset(content_ids)
+    ordered = sorted(rows, key=lambda row: 0 if row.get("content_id") in exact else 1)
+    digital = next((row for row in ordered if row.get("service_code") == "digital"), None)
+    monos = [row for row in ordered if row.get("service_code") == "mono"]
     if digital is not None:
-        return digital, mono
-    if mono is not None:
-        return mono, None
+        return digital, next((row for row in monos if _same_film(digital, row)), None)
+    if monos:
+        return monos[0], None
     return rows[0], None
 
 
@@ -78,7 +105,7 @@ class R18Repository:
 
     async def get_detail(self, number: str) -> R18VideoDetail | None:
         rows = await self.find_video_rows(number)
-        picked = pick_rows(rows)
+        picked = pick_rows(rows, content_id_candidates(number))
         if picked is None:
             return None
         row, mono_row = picked

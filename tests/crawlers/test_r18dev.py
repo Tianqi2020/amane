@@ -165,16 +165,19 @@ class TestPickRows:
             ([{"content_id": "a", "service_code": "digital"}], ("a", None)),
             # 配信为主, 通販只补; 与行顺序无关.
             (
-                [{"content_id": "m", "service_code": "mono"}, {"content_id": "d", "service_code": "digital"}],
+                [
+                    {"content_id": "m", "service_code": "mono", "maker_id": 1},
+                    {"content_id": "d", "service_code": "digital", "maker_id": 1},
+                ],
                 ("d", "m"),
             ),
             # 同种多行取排在最前 (最早发行) 的一条.
             (
                 [
-                    {"content_id": "m1", "service_code": "mono"},
-                    {"content_id": "m2", "service_code": "mono"},
-                    {"content_id": "d1", "service_code": "digital"},
-                    {"content_id": "d2", "service_code": "digital"},
+                    {"content_id": "m1", "service_code": "mono", "maker_id": 1},
+                    {"content_id": "m2", "service_code": "mono", "maker_id": 1},
+                    {"content_id": "d1", "service_code": "digital", "maker_id": 1},
+                    {"content_id": "d2", "service_code": "digital", "maker_id": 1},
                 ],
                 ("d1", "m1"),
             ),
@@ -191,6 +194,47 @@ class TestPickRows:
             assert picked is None
         else:
             assert (picked[0]["content_id"], picked[1]["content_id"] if picked[1] else None) == expected
+
+    def test_reused_dvd_id_pairs_only_the_same_film(self):
+        """AAD-004: 同一 dvd_id 被 2004 年动画 (厂商 40002) 与 2009 年作品 (厂商 40025) 复用."""
+        rows = [
+            {"content_id": "1aad004", "service_code": "mono", "maker_id": 40002, "title_ja": "魔法少女アニメ第一巻"},
+            {"content_id": "24aad00004", "service_code": "digital", "maker_id": 40025, "title_ja": "人妻の秘密"},
+            {"content_id": "24aad004", "service_code": "mono", "maker_id": 40025, "title_ja": "人妻の秘密 DVD"},
+        ]
+        picked = pick_rows(rows, ["aad00004", "aad004", "aad4"])
+        assert picked is not None
+        assert (picked[0]["content_id"], picked[1]["content_id"]) == ("24aad00004", "24aad004")
+
+    @pytest.mark.parametrize(
+        ("digital", "mono", "paired"),
+        [
+            ({"maker_id": 1, "title_ja": "あ"}, {"maker_id": 2, "title_ja": "全然違うタイトルです"}, False),
+            (
+                {"maker_id": None, "title_ja": "人妻の秘密を暴く"},
+                {"maker_id": None, "title_ja": "人妻の秘密を暴く 完全版"},
+                True,
+            ),
+            ({"maker_id": None, "title_ja": "ABCDEFGHI"}, {"maker_id": None, "title_ja": "ABCDEFxyz"}, True),
+            ({"maker_id": None, "title_ja": None}, {"maker_id": None, "title_ja": None}, False),
+        ],
+        ids=["different_maker_and_title", "similar_title", "same_prefix", "no_evidence"],
+    )
+    def test_pairing_evidence(self, digital: dict, mono: dict, paired: bool):
+        rows = [
+            {"content_id": "d", "service_code": "digital", **digital},
+            {"content_id": "m", "service_code": "mono", **mono},
+        ]
+        picked = pick_rows(rows)
+        assert picked is not None and (picked[1] is not None) is paired
+
+    def test_exact_content_id_ranks_before_dvd_id_only(self):
+        rows = [
+            {"content_id": "x1", "service_code": "digital", "maker_id": 1},
+            {"content_id": "aad00004", "service_code": "digital", "maker_id": 1},
+        ]
+        picked = pick_rows(rows, ["aad00004"])
+        assert picked is not None and picked[0]["content_id"] == "aad00004"
 
 
 class TestReleaseKinds:
