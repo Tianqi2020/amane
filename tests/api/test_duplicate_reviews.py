@@ -128,6 +128,36 @@ async def test_replace_trashes_existing_and_queues_new(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_replace_trashes_number_folder_whole(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """已有文件在番号文件夹里 (没有别的视频) 时, 整个文件夹连同 NFO、图片一起进回收目录."""
+    seed = await _seed(repo, tmp_path)
+    folder = seed.root / "Series" / NUMBER
+    folder.mkdir(parents=True)
+    old_media = await repo.get_media_file(seed.old_id)
+    assert old_media is not None
+    video = folder / f"{NUMBER}.mp4"
+    seed.old.replace(video)
+    seed.old_sub.unlink()
+    (folder / f"{NUMBER}.nfo").write_text("<movie/>", encoding="utf-8")
+    (folder / "extrafanart").mkdir()
+    (folder / "extrafanart" / "1.jpg").write_bytes(b"x")
+    await repo.update_media_file(seed.old_id, path=str(video))
+
+    resp = await client.post(seed.url, json={"action": "replace"})
+    assert resp.status_code == 200, resp.text
+    assert not folder.exists() and not folder.parent.exists()
+    assert _trashed(seed.root) == [
+        f"Series/{NUMBER}/{NUMBER}.mp4",
+        f"Series/{NUMBER}/{NUMBER}.nfo",
+        f"Series/{NUMBER}/extrafanart/1.jpg",
+    ]
+    assert resp.json()["review"]["other_path"].endswith(f"{NUMBER}.mp4")
+    assert seed.new.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_keep_old_trashes_new_and_keeps_record(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
 ) -> None:
