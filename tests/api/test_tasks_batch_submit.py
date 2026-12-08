@@ -153,3 +153,44 @@ class TestTaskBatchSubmit:
         for submissions in cases:
             resp = await client.post("tasks/batch/submit", json={"submissions": submissions})
             assert resp.status_code == 422, submissions
+
+
+class TestQueuedScrapeDedupe:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_resubmit_overwrites_queued_scrape(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        """同一文件已有排队中的刮削: 不再新建, 新参数覆盖旧载荷, id 仍在 task_ids 并计入 overwritten; 已被认领的才另建."""
+        media = await seed_library.create_media_file(library_id=1, path="/video/QDD-001.mp4")
+        assert media.id is not None
+        first = await client.post(
+            "tasks/batch/submit", json={"submissions": [{"type": "scrape", "media_id": media.id}]}
+        )
+        assert first.json()["submitted"] == 1
+        old_id = first.json()["task_ids"][0]
+
+        again = await client.post(
+            "tasks/batch/submit",
+            json={"submissions": [{"type": "scrape", "media_id": media.id, "use_cache": [], "legacy_nfo": True}]},
+        )
+        body = again.json()
+        assert (body["submitted"], body["overwritten"], body["skipped"]) == (1, 1, 0)
+        assert body["task_ids"] == [old_id]
+        queued = [t for t in await seed_library.list_tasks(task_types=[TaskType.SCRAPE]) if t.status.value == "queued"]
+        assert [t.id for t in queued] == [old_id]
+        assert queued[0].payload["use_cache"] == []
+        assert queued[0].payload["legacy_nfo"] is True
+
+        # 单条提交同样覆盖.
+        single = await client.post("tasks", json={"type": "scrape", "media_id": media.id, "use_cache": ["trans"]})
+        assert single.json()["id"] == old_id
+        assert single.json()["payload"]["use_cache"] == ["trans"]
+
+        # 旧任务已被认领 (RUNNING) 后再提交, 照常新建.
+        claimed = await seed_library.claim_next_task()
+        assert claimed is not None and claimed.id == old_id
+        third = await client.post(
+            "tasks/batch/submit", json={"submissions": [{"type": "scrape", "media_id": media.id}]}
+        )
+        assert (third.json()["submitted"], third.json()["overwritten"], third.json()["skipped"]) == (1, 0, 0)
+        assert third.json()["task_ids"] != [old_id]

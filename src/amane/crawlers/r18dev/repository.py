@@ -63,16 +63,24 @@ def pick_rows(rows: list[dict], content_ids: Sequence[str] = ()) -> tuple[dict, 
     """同号多行中选主行与通販行: 配信 (digital) 行为主, 通販 (mono) 行只在与主行是同一部片时补实体日与封面.
 
     ``content_ids`` 是番号的 content_id 候选: 同类多行里 content_id 精确命中的排在只靠 dvd_id 命中的前面,
-    其余保持 ``rows`` 顺序 (最早发行在前). 只有一种时它就是主行; 两种都没有 (レンタル / 电子书等) 时取第一行.
+    其余保持 ``rows`` 顺序 (最早发行在前). 多条配信行时优先选能配上通販行的; 只有一种时它就是主行; 两种都没有 (レンタル / 电子书等) 时取第一行.
     """
     if not rows:
         return None
     exact = frozenset(content_ids)
     ordered = sorted(rows, key=lambda row: 0 if row.get("content_id") in exact else 1)
-    digital = next((row for row in ordered if row.get("service_code") == "digital"), None)
+    digitals = [row for row in ordered if row.get("service_code") == "digital"]
     monos = [row for row in ordered if row.get("service_code") == "mono"]
-    if digital is not None:
-        return digital, next((row for row in monos if _same_film(digital, row)), None)
+    if digitals:
+        # 同号多条配信行 (不同年代的作品复用同一番号) 时, 优先选能配上同一部片通販行的那条; 都配不上取排序里第一条.
+        # 排在最前的配信行 content_id 已与番号原样精确命中时不再看别的行 (带前缀的是别片).
+        first = digitals[0]
+        candidates = digitals[:1] if first.get("content_id") in exact else digitals
+        for digital in candidates:
+            partner = next((row for row in monos if _same_film(digital, row)), None)
+            if partner is not None:
+                return digital, partner
+        return first, None
     if monos:
         return monos[0], None
     return rows[0], None

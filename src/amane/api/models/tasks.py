@@ -321,7 +321,9 @@ class TaskBatchSubmitRequest(BaseModel):
 
 class TaskBatchSubmitResponse(BaseModel):
     submitted: int
-    """实际入队的条数; ACTOR_SCRAPE 复用既有 queued/running 任务时也计入."""
+    """实际入队的条数; ACTOR_SCRAPE 复用既有 queued/running 任务、刮削覆盖既有排队任务时也计入."""
+    overwritten: int = 0
+    """``submitted`` 里属于「同一文件已有排队中的刮削任务, 载荷被新提交覆盖」的条数."""
     missing: int
     """目标实体不存在的条数 (404). 三个计数之和等于请求的条数."""
     skipped: int
