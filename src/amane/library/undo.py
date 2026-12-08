@@ -20,7 +20,7 @@ from pathlib import Path
 
 import structlog
 
-from .fsops import raw_move
+from .fsops import prune_undo_dirs, raw_move
 from .journal import ChangeJournal, JournalEntry, JournalOp, fingerprint_of, same_print
 from .rules import UNDO_DIRNAME
 
@@ -39,21 +39,6 @@ class UndoStatus(StrEnum):
 class UndoOutcome:
     status: UndoStatus
     reason: str | None = None
-
-
-def _prune_undo_dirs(start: Path, undo_root: Path | None) -> None:
-    """从存放位置的目录向上删除已空的目录, 到存放处根目录 (含) 为止."""
-    if undo_root is None:
-        return
-    current = start
-    while current.name and current != undo_root.parent:
-        try:
-            current.rmdir()
-        except OSError:
-            return
-        if current.name == UNDO_DIRNAME:
-            return
-        current = current.parent
 
 
 def _undo_move(entry: JournalEntry) -> UndoOutcome:
@@ -105,7 +90,7 @@ def _undo_preserve(entry: JournalEntry) -> UndoOutcome:
         return UndoOutcome(UndoStatus.SKIPPED, f"原位置已被占用, 原文件仍在 {stored}: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     raw_move(stored, path)
-    _prune_undo_dirs(stored.parent, undo_root)
+    prune_undo_dirs(stored.parent, undo_root)
     return UndoOutcome(UndoStatus.UNDONE)
 
 
