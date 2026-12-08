@@ -4,7 +4,7 @@ from enum import StrEnum
 from pydantic import BaseModel
 
 from ...db.models import DuplicateResolution, DuplicateReviewStatus
-from ...parsing import MosaicNature
+from ...organize.duplicates import DuplicateVersion, VersionSource
 
 
 class DuplicateFileInfo(BaseModel):
@@ -20,7 +20,8 @@ class DuplicateFileInfo(BaseModel):
     video_height: int | None
     duration: float | None
     has_subtitle: bool
-    mosaic_nature: MosaicNature | None
+    version: DuplicateVersion
+    version_source: VersionSource
     cd: int | None
     created_at: datetime
 

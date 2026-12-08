@@ -8,7 +8,6 @@ import pytest
 
 from amane.api.routes import duplicate_reviews as duplicate_reviews_route
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus, TaskType
-from amane.parsing import MosaicNature
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -91,20 +90,20 @@ async def test_list_has_both_files(client: AsyncClient, repo: Repository, tmp_pa
     assert (item["path"], item["other_path"]) == (str(seed.new), str(seed.old))
     assert item["file"]["media_file_id"] == seed.new_id and item["other"]["media_file_id"] == seed.old_id
     assert (item["other"]["library_name"], item["other"]["size"], item["other"]["cd"]) == ("主库", 5, None)
-    assert item["other"]["mosaic_nature"] == "censored"
+    assert (item["other"]["version"], item["other"]["version_source"]) == ("normal", "none")
     assert (await client.get("duplicate-reviews", params={"status": "resolved"})).json()["total"] == 0
     assert (await client.get("duplicate-reviews", params={"status": "bogus"})).status_code == 422
     assert (await client.get("duplicate-reviews", params={"limit": 0})).status_code == 422
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_list_shows_library_version(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
-    """本库版本只改列表里显示的版本, 文件自己带标记时以标记为准."""
+async def test_list_shows_nfo_version(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    """版本取自 NFO, 并标明来源; 两份同为流出版时仍重复, 处理不报 409."""
     seed = await _seed(repo, tmp_path)
-    assert await repo.update_library(seed.lib_id, default_mosaic=MosaicNature.LEAKED) is not None
+    for video in (seed.new, seed.old):
+        video.with_suffix(".nfo").write_text("<movie><genre>流出</genre></movie>", encoding="utf-8")
     item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
-    assert (item["file"]["mosaic_nature"], item["other"]["mosaic_nature"]) == ("leaked", "leaked")
-    # 两份仍同版本, 处理时不报 409.
+    assert [(f["version"], f["version_source"]) for f in (item["file"], item["other"])] == [("leaked", "nfo")] * 2
     assert (await client.post(seed.url, json={"action": "keep_both"})).status_code == 200
 
 
