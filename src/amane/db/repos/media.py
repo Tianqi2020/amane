@@ -247,7 +247,8 @@ class MediaRepoMixin(RepositoryMixinBase):
             # 显式赋值, 禁止 setattr; 字段集由 MediaFileUpdates 与 MediaFile 静态对齐.
             if "path" in updates:
                 media.path = nfc_path(updates["path"])
-                _apply_path_phase(media)
+                # 监控发现的改名 / CloudDrive 改前缀同样不能把版本清成普通版.
+                _apply_path_phase(media, keep_mosaic=True)
             if "number" in updates:
                 media.number = updates["number"]
             if "oshash" in updates:
@@ -276,6 +277,8 @@ class MediaRepoMixin(RepositoryMixinBase):
                 media.definition = updates["definition"]
             if "has_external_subtitle" in updates:
                 media.has_external_subtitle = updates["has_external_subtitle"]
+            if "mosaic" in updates:
+                media.mosaic = updates["mosaic"]
             media.updated_at = _utcnow()
             session.add(media)
             await session.commit()

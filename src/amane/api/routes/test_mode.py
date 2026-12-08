@@ -28,6 +28,7 @@ router = APIRouter(prefix="/test-mode", tags=["test-mode"])
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _BLOCKS_COMMIT = (TaskType.TEST_MODE_UNDO, TaskType.ORGANIZE, TaskType.DELETE)
+_BLOCKS_UNDO = (TaskType.ORGANIZE, TaskType.SCRAPE, TaskType.DELETE, TaskType.REFRESH)
 
 
 @router.get("")
@@ -63,6 +64,11 @@ async def undo_test_mode(repo: RepoDep) -> TestModeUndoResponse:
     """提交撤回任务; 同时只允许一个排队或运行."""
     if await repo.list_tasks(statuses=_ACTIVE, task_types=(TaskType.TEST_MODE_UNDO,), limit=1):
         raise HTTPException(status_code=409, detail="已有撤回任务在排队或运行")
+    # 排队中的整理 / 刮削 / 删除 / 刷新会在撤回期间或之后动同一批文件 (例如撤回刚挪回的文件又被整理走), 先暂停或清空队列.
+    if await repo.list_tasks(statuses=_ACTIVE, task_types=_BLOCKS_UNDO, limit=1):
+        raise HTTPException(
+            status_code=409, detail="有整理 / 刮削 / 删除 / 刷新任务在排队或运行, 请先暂停或清空任务队列再撤回"
+        )
     if not await asyncio.to_thread(get_journal().effective_entries):
         raise HTTPException(status_code=409, detail="没有可撤回的记录")
     task = await repo.create_task(task_type=TaskType.TEST_MODE_UNDO, payload=TestModeUndoPayload())

@@ -480,6 +480,18 @@ class TestMediaFileRepo:
         assert write.updated is not None and write.updated.mosaic is Mosaic.UNCENSORED
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_media_file_path_and_mosaic(self, repo: Repository):
+        """监控 / CloudDrive 改路径也保留版本; 也可显式写入 mosaic (整理前记下 NFO 里的版本)."""
+        from amane.parsing import Mosaic
+
+        media = await repo.create_media_file(library_id=1, path="/video/A.mp4", number="A")
+        assert media.id is not None and media.mosaic is None
+        updated = await repo.update_media_file(media.id, mosaic=Mosaic.CRACKED)
+        assert updated is not None and updated.mosaic is Mosaic.CRACKED
+        moved = await repo.update_media_file(media.id, path="/video/B.mp4")
+        assert moved is not None and moved.mosaic is Mosaic.CRACKED
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_update_path_after_row_deleted(self, repo: Repository):
         """本行已被删除时不重建记录: 写回拿到的是不存在的行."""
         media = await repo.create_media_file(library_id=1, path="/video/A.mp4", number="A")

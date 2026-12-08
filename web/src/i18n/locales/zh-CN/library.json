@@ -4,7 +4,9 @@
   "deleteLibrary": {
     "confirmTitle": "删除媒体库",
     "confirmDescEmpty": "此操作将永久删除媒体库「{{name}}」, 且无法撤销",
-    "tooltip": "删除此媒体库"
+    "tooltip": "删除此媒体库",
+    "autoOrganizeDisabled": "已关闭这些库的自动整理 (它们的整理去向被删了): {{names}}",
+    "seriesCheckDisabled": "这些库的系列检查已改为「不检查」 (它们的纠错去向被删了): {{names}}"
   },
   "scan": {
     "menuLabel": "选择扫描操作",
