@@ -116,6 +116,19 @@ class LibraryIngest(StrEnum):
     """CloudDrive file_system_watcher webhook; 不 schedule Observer."""
 
 
+class LibrarySeriesKind(StrEnum):
+    """库对「系列」的口径, 供 ORGANIZE 判定影片放错库."""
+
+    NONE = "none"
+    """不检查."""
+
+    SINGLE = "single"
+    """单集库: 只收单集片 (条目没有系列), 刮到系列的片按放错库处理."""
+
+    SERIES = "series"
+    """系列库: 只收系列片, 单集片按放错库处理 (``(自定义)`` 文件夹内除外)."""
+
+
 class DownloadableResource(StrEnum):
     """影片附属资源类型: 刮削写入 Resource, 整理时按库配置复制到库路径."""
 
