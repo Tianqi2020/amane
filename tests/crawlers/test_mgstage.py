@@ -223,12 +223,16 @@ async def test_index_picks_exact_entry_among_shared_tail() -> None:
         (None, ("2025-07-24", "2025-07-24", "2025-06-17")),
         ("商品発売日", ("2025-06-17", None, "2025-06-17")),
         ("配信開始日", ("2025-07-24", "2025-07-24", None)),
+        # 实体栏写法非法: 先归一再取实体优先, 退回配信日.
+        ("INVALID_PHYSICAL", ("2025-06-17", None, "2025-06-17")),
     ],
-    ids=["both", "digital_only", "physical_only"],
+    ids=["both", "digital_only", "physical_only", "invalid_physical"],
 )
 async def test_scrape_release_columns(replace: str | None, expected: tuple[str | None, ...]) -> None:
     html = (Path(__file__).parent / "fixtures" / "mgstage_start331.html").read_text(encoding="utf-8")
-    if replace is not None:
+    if replace == "INVALID_PHYSICAL":
+        html = html.replace("<td>2025/07/24</td>", "<td>未定</td>")
+    elif replace is not None:
         # 把其中一栏的表头改名, 模拟页面没有该栏.
         html = html.replace(f"{replace}：", "他の項目：")
     client = AsyncMock(spec=HttpClient)
