@@ -376,7 +376,8 @@ class ScrapingConfig(BaseModel):
     """仅有码与无码从封面自动裁切生成海报."""
 
     keep_existing_images: bool = Field(
-        default=True, description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的"
+        default=True,
+        description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原",
     )
 
     verify_cover: bool = True
