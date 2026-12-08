@@ -1392,7 +1392,11 @@ export const BrowserBackendNameSchema = {
 export const BrowserBackendReportResponseSchema = {
     properties: {
         selected: {
-            $ref: '#/components/schemas/BrowserBackendName'
+            items: {
+                $ref: '#/components/schemas/BrowserBackendName'
+            },
+            type: 'array',
+            title: 'Selected'
         },
         items: {
             items: {
@@ -1404,18 +1408,25 @@ export const BrowserBackendReportResponseSchema = {
     },
     additionalProperties: false,
     type: 'object',
-    required: [
-        'selected'
-    ],
     title: 'BrowserBackendReportResponse',
-    description: '``selected`` 是当前生效的后端, 供界面标出「已选但不可用」这一种组合.'
+    description: '``selected`` 是当前生效的后端, 按尝试顺序排列; 供界面标出顺位与「已选但不可用」.'
 } as const;
 
 export const BrowserConfigSchema = {
     properties: {
         backend: {
-            $ref: '#/components/schemas/BrowserBackendName',
-            default: 'off'
+            items: {
+                type: 'string',
+                enum: [
+                    'patchright',
+                    'camoufox',
+                    'bsk',
+                    'solver'
+                ]
+            },
+            type: 'array',
+            title: 'Backend',
+            'x-ordered': true
         },
         bsk_path: {
             anyOf: [
@@ -3856,7 +3867,7 @@ export const HotSettingsSchema = {
                 max_retries: 2,
                 max_clients: 50,
                 browser: {
-                    backend: 'off',
+                    backend: [],
                     solver_url: 'http://127.0.0.1:8191',
                     timeout: 30000
                 },
