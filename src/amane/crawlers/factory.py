@@ -15,7 +15,8 @@ from ..plugins.models import PluginConfig, SourceDescriptor
 from .actor import ActorFetcher, GFriendsActorCrawler, actor_registry
 from .base import Crawler
 from .registry import registry
-from .sites import R18DevCrawler
+from .series import SeriesCatalogSource
+from .sites import DmmCrawler, R18DevCrawler
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -146,6 +147,13 @@ class CrawlerFactory:
         )
         self._instances[name] = adapter
         return adapter
+
+    async def get_series_source(self) -> SeriesCatalogSource:
+        """系列补全的来源; 复用内置 DMM 爬虫实例 (同一份限速、代理与站点配置)."""
+        dmm = await self.get(SiteName.DMM)
+        if not isinstance(dmm, DmmCrawler):
+            raise RuntimeError("DMM 爬虫不可用")
+        return SeriesCatalogSource(dmm, self._r18_db)
 
     async def get_crawlers(self, names: Iterable[str]) -> dict[str, CrawlerLike]:
         result: dict[str, CrawlerLike] = {}
