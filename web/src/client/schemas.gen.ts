@@ -4509,7 +4509,8 @@ export const HotSettingsSchema = {
                 max_bytes_threshold: 2097152,
                 preset: 'waifu-photo-2x',
                 output_format: 'jpg',
-                tta: false
+                tta: false,
+                concurrency: 2
             }
         },
         semantic: {
@@ -4590,6 +4591,7 @@ export const HotSettingsSchema = {
             default: {
                 concurrency: 10,
                 poll_interval: 2,
+                start_interval: 0,
                 shutdown_timeout: 0
             }
         },
@@ -12321,6 +12323,13 @@ export const SrConfigSchema = {
             title: 'Tta',
             default: false,
             'x-hidden': true
+        },
+        concurrency: {
+            type: 'integer',
+            maximum: 16,
+            minimum: 1,
+            title: 'Concurrency',
+            default: 2
         }
     },
     type: 'object',
@@ -14232,6 +14241,13 @@ export const WorkerConfigSchema = {
             title: 'Poll Interval',
             default: 2,
             'x-hidden': true
+        },
+        start_interval: {
+            type: 'number',
+            maximum: 60,
+            minimum: 0,
+            title: 'Start Interval',
+            default: 0
         },
         shutdown_timeout: {
             type: 'number',
