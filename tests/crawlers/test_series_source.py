@@ -1,0 +1,121 @@
+"""系列清单来源: r18 镜像与 DMM 的取并集、缺口互补与降级 (r18 用替身, 不连数据库)."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import date
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from amane.crawlers import series as series_module
+from amane.crawlers.models import SeriesRef, SeriesWork
+from amane.crawlers.r18dev import R18Database
+from amane.crawlers.r18dev.models import R18Named, R18SeriesWork
+from amane.crawlers.series import SeriesCatalogSource
+from amane.crawlers.sites.dmm import DmmCrawler
+
+
+@asynccontextmanager
+async def _null_session() -> AsyncIterator[None]:
+    yield None
+
+
+def _fake_r18_database() -> R18Database:
+    database = MagicMock(spec=R18Database)
+    database.session.side_effect = _null_session
+    return database
+
+
+def _fake_repo(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    series: R18Named | Exception | None = None,
+    works: list[R18SeriesWork] | Exception | None = None,
+) -> None:
+    class _Repo:
+        def __init__(self, session: object) -> None:
+            pass
+
+        async def find_series(self, number: str) -> R18Named | None:
+            if isinstance(series, Exception):
+                raise series
+            return series
+
+        async def list_series_works(self, series_id: int) -> list[R18SeriesWork]:
+            if isinstance(works, Exception):
+                raise works
+            return works or []
+
+    monkeypatch.setattr(series_module, "R18Repository", _Repo)
+
+
+def _source(dmm_works: list[SeriesWork], *, with_r18: bool = True) -> SeriesCatalogSource:
+    dmm = AsyncMock(spec=DmmCrawler)
+    dmm.series_works.return_value = dmm_works
+    return SeriesCatalogSource(dmm, _fake_r18_database() if with_r18 else None)
+
+
+@pytest.mark.asyncio
+async def test_list_works_unions_by_number_and_dmm_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_repo(
+        monkeypatch,
+        works=[
+            # 同一部片的配信行与通販行 (无 dvd_id 靠 cid 换算) 合并为一条, 通販的 cid 去掉厂商前缀.
+            R18SeriesWork(content_id="1ymdd454", service_code="mono", title_ja="通販标题", jacket_thumb_url="mono.jpg"),
+            R18SeriesWork(content_id="ymdd00454", service_code="digital", dvd_id="ymdd-454", title_ja="r18 标题"),
+            # 只有 DVD 版的作品: DMM 配信没有.
+            R18SeriesWork(
+                content_id="ymds00100",
+                service_code="mono",
+                dvd_id="YMDS-100",
+                title_ja="只有 DVD",
+                release_date=date(2020, 1, 2),
+                jacket_full_url="full.jpg",
+            ),
+        ],
+    )
+    source = _source([SeriesWork(number="YMDD-454", content_id="ymdd00454", title="DMM 标题", release="2026-10-23")])
+
+    works = {w.number: w for w in await source.list_works("4592516")}
+
+    assert sorted(works) == ["YMDD-454", "YMDS-100"]
+    both = works["YMDD-454"]
+    assert (both.title, both.release, both.content_id) == ("DMM 标题", "2026-10-23", "ymdd00454")
+    assert both.cover_url == "mono.jpg"  # DMM 没给封面, 取 r18 补
+    only_dvd = works["YMDS-100"]
+    assert (only_dvd.title, only_dvd.release, only_dvd.cover_url) == ("只有 DVD", "2020-01-02", "full.jpg")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("series_id", ["4592516", "not-a-number"])
+async def test_list_works_r18_failure_or_bad_id_keeps_dmm_result(
+    monkeypatch: pytest.MonkeyPatch, series_id: str
+) -> None:
+    _fake_repo(monkeypatch, works=RuntimeError("connection refused"))
+    source = _source([SeriesWork(number="A-1")])
+    assert [w.number for w in await source.list_works(series_id)] == ["A-1"]
+
+
+@pytest.mark.asyncio
+async def test_list_works_without_r18_database() -> None:
+    source = _source([SeriesWork(number="A-1")], with_r18=False)
+    assert [w.number for w in await source.list_works("1")] == ["A-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("series", "with_r18", "expected"),
+    [
+        (R18Named(id=4592516, name_ja="系列名"), True, SeriesRef(id="4592516", name="系列名")),
+        (R18Named(id=7, name_en="English"), True, SeriesRef(id="7", name="English")),
+        (R18Named(id=None), True, None),
+        (None, True, None),
+        (RuntimeError("down"), True, None),
+        (R18Named(id=1), False, None),
+    ],
+)
+async def test_r18_series(
+    monkeypatch: pytest.MonkeyPatch, series: R18Named | Exception | None, with_r18: bool, expected: SeriesRef | None
+) -> None:
+    _fake_repo(monkeypatch, series=series)
+    assert await _source([], with_r18=with_r18).r18_series("YMDD-454") == expected
