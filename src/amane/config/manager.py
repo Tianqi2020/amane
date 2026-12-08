@@ -806,10 +806,23 @@ class NfoConfig(BaseModel):
         description="有字幕的影片在 NFO 里额外写入的标签 (按「标签写入元素」写 <genre> / <tag>); 留空不写",
     )
 
+    definition_tag: str = Field(
+        default="分辨率:{definition}",
+        description="分辨率标签的写法, {definition} 替换为 480P / 720P / 1080P / 2160P; 按「标签写入元素」写入, 留空不写",
+    )
+
     @field_validator("mpaa", "subtitle_tag")
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("definition_tag")
+    @classmethod
+    def _check_definition_tag(cls, value: str) -> str:
+        text = value.strip()
+        if text and text.count("{definition}") != 1:
+            raise ValueError("分辨率标签必须恰好包含一次 {definition} 占位符")
+        return text
 
 
 class NfoImportConfig(BaseModel):
