@@ -1289,6 +1289,23 @@ class TestMetadataRepo:
         assert result == []
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_release_lock_keeps_release_but_not_source_dates(self, repo: Repository):
+        """实体日 / 配信日是来源事实: release 被锁时 release 不变, 两个日期照常更新."""
+        meta = await repo.upsert_metadata(number="LOCK-002", release="2020-01-01")
+        assert meta.id is not None
+        await repo.set_metadata_locks(meta.id, [MetadataField.RELEASE])
+
+        updated = await repo.upsert_metadata(
+            number="LOCK-002", release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17"
+        )
+
+        assert (updated.release, updated.release_physical, updated.release_digital) == (
+            "2020-01-01",
+            "2025-07-24",
+            "2025-06-17",
+        )
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_upsert_skips_locked_fields_and_updates_raw(self, repo: Repository):
         meta = await repo.upsert_metadata(
             number="LOCK-001",

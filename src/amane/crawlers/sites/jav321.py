@@ -51,13 +51,15 @@ class Jav321Crawler(Crawler):
         # 没有快照区的条目退回面板图, 与本层补齐前的取值一致.
         cover = samples[0] if samples else panel_image
         plot = extract_text(html, '//div[@class="panel-body"]/div[@class="row"]/div[@class="col-md-12"]/text()')
+        release = _field_text(html, "配信開始日") or None
 
         return MediaMetadata(
             number=number,
             title=title,
             actors=film_actors(_field_links(html, "出演者")),
             studio=studio[0] if studio else None,
-            release=_field_text(html, "配信開始日") or None,
+            release=release,
+            release_digital=release,
             runtime=self._parse_runtime(_field_text(html, "収録時間")),
             tags=_field_links(html, "ジャンル"),
             series=series[0] if series else None,

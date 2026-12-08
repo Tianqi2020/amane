@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import gzip
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -211,3 +213,30 @@ async def test_index_picks_exact_entry_among_shared_tail() -> None:
         "https://www.mgstage.com/product/product_detail/902SGK-004/"
     )
     assert (await crawler._from_index("SGK-004")).ambiguous
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replace", "expected"),
+    [
+        # 真实页面: 配信開始日 与 商品発売日 两栏, 发行日期取实体优先.
+        (None, ("2025-07-24", "2025-07-24", "2025-06-17")),
+        ("商品発売日", ("2025-06-17", None, "2025-06-17")),
+        ("配信開始日", ("2025-07-24", "2025-07-24", None)),
+        # 实体栏写法非法: 先归一再取实体优先, 退回配信日.
+        ("INVALID_PHYSICAL", ("2025-06-17", None, "2025-06-17")),
+    ],
+    ids=["both", "digital_only", "physical_only", "invalid_physical"],
+)
+async def test_scrape_release_columns(replace: str | None, expected: tuple[str | None, ...]) -> None:
+    html = (Path(__file__).parent / "fixtures" / "mgstage_start331.html").read_text(encoding="utf-8")
+    if replace == "INVALID_PHYSICAL":
+        html = html.replace("<td>2025/07/24</td>", "<td>未定</td>")
+    elif replace is not None:
+        # 把其中一栏的表头改名, 模拟页面没有该栏.
+        html = html.replace(f"{replace}：", "他の項目：")
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = html
+    meta = await MGStageCrawler(client)._scrape("https://www.mgstage.com/product/product_detail/107START-331/")
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == expected

@@ -283,6 +283,9 @@ class Metadata(SQLModel, table=True):
     studio: str | None = Field(default=None, index=True)
     publisher: str | None = Field(default=None, index=True)
     release: str | None = None
+    # 实体版发售日与配信开始日, 来源事实, 只读展示, 不随 ``release`` 锁定; ``release`` 为实体优先的取值.
+    release_physical: str | None = None
+    release_digital: str | None = None
     runtime: int | None = None
     tags: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     series: str | None = Field(default=None, index=True)

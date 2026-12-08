@@ -41,3 +41,27 @@ def normalize_long_text(value: str | None) -> str | None:
     text = strip_illegal_xml_chars(text)
     text = "\n".join(line.strip() for line in text.split("\n"))
     return _BLANK_RUN.sub("\n\n", text).strip() or None
+
+
+# DMM 简介常见的宣传套话: 特集入口 (同一行出现「特集…はこちら」整行删除)、配信方法声明, 以及被一长串 ``-`` 夹住的特典 / キャンペーン通知段.
+_PROMO_FEATURE = re.compile(r"^[^\n]*特集[^\n]*?はこちら[^\n]*$", re.MULTILINE)
+_PROMO_DELIVERY = re.compile(r"[ \t]*※[ \t]*配信方法によって収録内容が異なる場合があります。?")
+# 两端必须是完整的横线段 (前后不再是 -), 一整条横线不会自己夹住自己.
+_PROMO_BOXED = re.compile(r"(?<!-)-{10,}(?!-)(.*?)(?<!-)-{10,}(?!-)", re.DOTALL)
+# 夹住的内容含这些词才是通知段; 正文里偶然用长横线分隔场景时不删.
+_PROMO_BOXED_KEYWORDS = ("特典", "キャンペーン", "セール", "プレゼント", "終了", "詳細", "配信", "期間")
+
+
+def _drop_promo_box(match: re.Match[str]) -> str:
+    return "" if any(word in match.group(1) for word in _PROMO_BOXED_KEYWORDS) else match.group(0)
+
+
+def strip_promo_boilerplate(value: str | None) -> str | None:
+    """去掉简介里的宣传套话 (翻译与比对之前); 清空后返回 None. 幂等, 只处理日文原文."""
+    if value is None:
+        return None
+    text = _PROMO_BOXED.sub(_drop_promo_box, value)
+    text = _PROMO_FEATURE.sub("", text)
+    text = _PROMO_DELIVERY.sub("", text)
+    text = "\n".join(line.rstrip() for line in text.split("\n"))
+    return _BLANK_RUN.sub("\n\n", text).strip() or None

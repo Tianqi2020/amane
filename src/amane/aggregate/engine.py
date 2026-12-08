@@ -24,7 +24,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..observability import current, invoke_source
-from ..utils.text import normalize_long_text
+from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -580,9 +580,35 @@ def _assemble_url_fields(
         setattr(result, dst, list(dict.fromkeys(urls)))
 
 
+def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
+    """沿 RELEASE 链分别取第一个非空的实体发售日与配信日, ``release`` 实体优先.
+
+    两个日期各自独立取值 (可来自不同站); ``release`` 取 实体日 > 配信日 > 已按链取到的原值,
+    ``field_sources["release"]`` 指向实际给出该日期的站. 没有任何站声明日期种类时保持原值与来源.
+    """
+    physical: tuple[str, SourceKey] | None = None
+    digital: tuple[str, SourceKey] | None = None
+    for node in graph.field_chains[MetadataField.RELEASE]:
+        data = state.fetched.get(node.cache_key)
+        if data is None:
+            continue
+        if physical is None and data.release_physical:
+            physical = (data.release_physical, node.cache_key)
+        if digital is None and data.release_digital:
+            digital = (data.release_digital, node.cache_key)
+    result = state.result
+    result.release_physical = physical[0] if physical else None
+    result.release_digital = digital[0] if digital else None
+    chosen = physical or digital
+    if chosen is not None:
+        result.release = chosen[0]
+        result.field_sources[MetadataField.RELEASE] = chosen[1]
+
+
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
     _assemble_url_fields(graph, state.fetched, state.result)
+    _resolve_release_dates(graph, state)
 
     extrafanart: dict[str, list[str]] = {}
     for node in graph.field_chains[MetadataField.EXTRAFANART]:
@@ -610,12 +636,12 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
 
 
 def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
-    """长文本在进入聚合前收成纯文本.
+    """长文本在进入聚合前收成纯文本并去掉宣传套话 (翻译之前).
 
     归一只有这一处, 因此字段选择、``raw`` 快照与 merge 拿到的都是同一份规范值;
     函数幂等, 与落库钩子重复调用安全.
     """
-    meta.plot = normalize_long_text(meta.plot)
+    meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
     return meta
 
 

@@ -7553,6 +7553,28 @@ export const MetadataListItemSchema = {
             ],
             title: 'Release'
         },
+        release_physical: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release Physical'
+        },
+        release_digital: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release Digital'
+        },
         runtime: {
             anyOf: [
                 {
@@ -8155,6 +8177,28 @@ export const MetadataResponseSchema = {
                 }
             ],
             title: 'Release'
+        },
+        release_physical: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release Physical'
+        },
+        release_digital: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release Digital'
         },
         runtime: {
             anyOf: [

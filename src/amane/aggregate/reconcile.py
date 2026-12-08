@@ -43,6 +43,8 @@ class Verdict(StrEnum):
     NFO_ONLY = "nfo_only"
     ONLINE_ONLY = "online_only"
     CONFLICT = "conflict"
+    RULED = "ruled"
+    """两边都有值且不同, 但字段有确定的取舍规则 (发行日期), 不交给大模型: 取值见 ``decided``."""
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,9 @@ class FieldComparison:
     online: FieldValue | None
     # 网上各站给出的非空原值, 按站点名; 只作判定证据, 不参与 verdict.
     evidence: dict[str, FieldValue] = field(default_factory=dict)
+    # 仅 ``Verdict.RULED``: 规则定下的值与依据 (写进判定记录的说明).
+    decided: FieldValue | None = None
+    rule: str = ""
 
     @property
     def resolved(self) -> FieldValue | None:
@@ -65,6 +70,8 @@ class FieldComparison:
                 return self.online
             case Verdict.NFO_ONLY:
                 return self.nfo
+            case Verdict.RULED:
+                return self.decided
             case Verdict.EMPTY | Verdict.CONFLICT:
                 return None
 
@@ -139,6 +146,45 @@ def compare_field(
     return FieldComparison(field=name, verdict=verdict, nfo=nfo, online=online, evidence=dict(evidence or {}))
 
 
+def compare_release(
+    nfo: str | None,
+    online: AggregatedMetadata | None,
+    evidence: Mapping[str, FieldValue] | None = None,
+) -> FieldComparison:
+    """发行日期按规则定值, 不调大模型.
+
+    旧 NFO 的日期等于网上实体日或配信日任一, 就算一致 (取网上 ``release``, 实体优先);
+    都不等时: 网上有实体日用实体日, 否则用 NFO (旧 MDCx 取自 DVD 页, 视为实体日), 否则用配信日.
+    """
+    physical = online.release_physical if online is not None else None
+    digital = online.release_digital if online is not None else None
+    online_release = online.release if online is not None else None
+    candidates = [value for value in (physical, digital, online_release) if value]
+    if nfo is None or not candidates:
+        return compare_field(MetadataField.RELEASE, nfo, online_release, evidence)
+    if any(values_agree(MetadataField.RELEASE, nfo, value) for value in candidates):
+        return FieldComparison(
+            field=MetadataField.RELEASE,
+            verdict=Verdict.AGREE,
+            nfo=nfo,
+            online=online_release,
+            evidence=dict(evidence or {}),
+        )
+    if physical:
+        decided, rule = physical, "网上有实体发售日, 取实体发售日"
+    else:
+        decided, rule = nfo, "网上只有配信日, 旧 NFO 的日期取自实体版, 沿用旧 NFO"
+    return FieldComparison(
+        field=MetadataField.RELEASE,
+        verdict=Verdict.RULED,
+        nfo=nfo,
+        online=online_release,
+        evidence=dict(evidence or {}),
+        decided=decided,
+        rule=rule,
+    )
+
+
 def reconcile(
     nfo: MediaMetadata,
     online: AggregatedMetadata | None,
@@ -155,10 +201,14 @@ def reconcile(
             value = _field_value(result, name)
             if value is not None:
                 evidence[site] = value
+        nfo_value = _field_value(nfo, name)
+        if name is MetadataField.RELEASE:
+            out.append(compare_release(nfo_value if isinstance(nfo_value, str) else None, online, evidence))
+            continue
         out.append(
             compare_field(
                 name,
-                _field_value(nfo, name),
+                nfo_value,
                 _field_value(online, name) if online is not None else None,
                 evidence,
             )
@@ -232,7 +282,8 @@ def assess_difference(
 
     for name in (MetadataField.RELEASE, MetadataField.RUNTIME):
         c = cmp.get(name)
-        if c is not None and c.verdict is Verdict.CONFLICT:
+        # 发行日期: 与网上实体日和配信日都不等 (RULED) 才算冲突.
+        if c is not None and c.verdict in (Verdict.CONFLICT, Verdict.RULED):
             fields.append(name)
     studio, publisher = cmp.get(MetadataField.STUDIO), cmp.get(MetadataField.PUBLISHER)
     nfo_makers = _norm_set(studio.nfo if studio else None) | _norm_set(publisher.nfo if publisher else None)

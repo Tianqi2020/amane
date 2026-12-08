@@ -3,13 +3,17 @@
 导入期用同款 SELECT 做 schema 探针; 列被删除或改名则拒绝换名.
 """
 
+import difflib
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import R18Named, R18Person, R18Video, R18VideoDetail
+
+_TITLE_SIMILARITY = 0.5
 
 
 def _normalize(number: str) -> tuple[str, str] | None:
@@ -36,6 +40,44 @@ def content_id_candidates(number: str) -> list[str]:
     return out
 
 
+def _norm_title(value: object) -> str:
+    text = unicodedata.normalize("NFKC", value if isinstance(value, str) else "").casefold()
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
+
+
+def _same_film(main: dict, other: dict) -> bool:
+    """通販行与主行是同一部片: 厂商 ID 相同, 或规范化后的日文标题相似 (相似度 >= 0.5 或前缀相同).
+
+    同一 dvd_id 在 DMM 上会被不同年代 / 不同厂商的作品复用, 只凭番号命中不足以认定同一部.
+    """
+    maker, other_maker = main.get("maker_id"), other.get("maker_id")
+    if maker is not None and maker == other_maker:
+        return True
+    a, b = _norm_title(main.get("title_ja")), _norm_title(other.get("title_ja"))
+    if not a or not b:
+        return False
+    return a[:6] == b[:6] or difflib.SequenceMatcher(None, a, b).ratio() >= _TITLE_SIMILARITY
+
+
+def pick_rows(rows: list[dict], content_ids: Sequence[str] = ()) -> tuple[dict, dict | None] | None:
+    """同号多行中选主行与通販行: 配信 (digital) 行为主, 通販 (mono) 行只在与主行是同一部片时补实体日与封面.
+
+    ``content_ids`` 是番号的 content_id 候选: 同类多行里 content_id 精确命中的排在只靠 dvd_id 命中的前面,
+    其余保持 ``rows`` 顺序 (最早发行在前). 只有一种时它就是主行; 两种都没有 (レンタル / 电子书等) 时取第一行.
+    """
+    if not rows:
+        return None
+    exact = frozenset(content_ids)
+    ordered = sorted(rows, key=lambda row: 0 if row.get("content_id") in exact else 1)
+    digital = next((row for row in ordered if row.get("service_code") == "digital"), None)
+    monos = [row for row in ordered if row.get("service_code") == "mono"]
+    if digital is not None:
+        return digital, next((row for row in monos if _same_film(digital, row)), None)
+    if monos:
+        return monos[0], None
+    return rows[0], None
+
+
 _VIDEO_COLS = (
     "content_id, service_code, dvd_id, title_en, title_ja, comment_en, comment_ja, "
     "runtime_mins, release_date, sample_url, maker_id, label_id, series_id, "
@@ -48,23 +90,24 @@ class R18Repository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def find_video_row(self, number: str) -> dict | None:
-        # dvd_id 精确 (大小写不敏感) 或 content_id 落在零填充变体集合内.
-        # 多行命中时取 release_date 最新的一条.
+    async def find_video_rows(self, number: str) -> list[dict]:
+        # dvd_id 精确 (大小写不敏感) 或 content_id 落在零填充变体集合内; 配信行常无 dvd_id, 靠 content_id 命中.
+        # 排序只为让结果确定: 最早发行的在前 (原版先于再发), 日期相同按 content_id.
         candidates = content_id_candidates(number)
         stmt = text(
             f"SELECT {_VIDEO_COLS} FROM derived_video "
             "WHERE upper(dvd_id) = upper(:number) OR content_id = ANY(:cids) "
-            "ORDER BY release_date DESC NULLS LAST LIMIT 1"
+            "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 50"
         )
         result = await self.session.execute(stmt, {"number": number, "cids": candidates})
-        row = result.mappings().first()
-        return dict(row) if row else None
+        return [dict(row) for row in result.mappings().all()]
 
     async def get_detail(self, number: str) -> R18VideoDetail | None:
-        row = await self.find_video_row(number)
-        if row is None:
+        rows = await self.find_video_rows(number)
+        picked = pick_rows(rows, content_id_candidates(number))
+        if picked is None:
             return None
+        row, mono_row = picked
 
         video = R18Video.model_validate(row)
         cid = video.content_id
@@ -80,6 +123,7 @@ class R18Repository:
 
         return R18VideoDetail(
             video=video,
+            mono_video=R18Video.model_validate(mono_row) if mono_row is not None else None,
             maker=maker,
             label=label,
             series=series,
@@ -138,6 +182,11 @@ class R18Repository:
         stmt = text("SELECT url FROM source_dmm_trailer WHERE content_id = :cid LIMIT 1")
         row = (await self.session.execute(stmt, {"cid": content_id})).first()
         return row[0] if row else None
+
+    @staticmethod
+    def index_statements() -> Sequence[str]:
+        # find_video_rows 按 upper(dvd_id) 匹配, 没有表达式索引就是全表扫描 (百万行级约 6 秒); 导入器在换名前补建.
+        return ("CREATE INDEX IF NOT EXISTS derived_video_upper_dvd_id_idx ON derived_video (upper(dvd_id))",)
 
     @staticmethod
     def schema_probes() -> Sequence[str]:
