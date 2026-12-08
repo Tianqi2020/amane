@@ -62,3 +62,17 @@ def test_invalid_payload_rejected(tmp_path: Path, bad: dict) -> None:
     mgr = _manager(tmp_path)
     with pytest.raises(ValueError, match="validation error"):
         mgr.update({"library_defaults": bad})
+
+
+def test_legacy_default_subtitle_template_is_replaced(tmp_path: Path) -> None:
+    """加载时只替换恰为旧默认的字幕模板; 自定义值与其它字段不动."""
+    old = "{link_dir}/{raw_srt_name}.{ext}"
+    new = "{link_dir}/{video_name}{srt_suffix}.{ext}"
+    assert LibraryDefaultsConfig.model_validate({"subtitle_template": old}).subtitle_template == new
+    custom = "{link_dir}/{raw_srt_name}.x.{ext}"
+    assert LibraryDefaultsConfig.model_validate({"subtitle_template": custom}).subtitle_template == custom
+    assert LibraryDefaultsConfig.model_validate({"nfo_template": old}).nfo_template == old
+    assert LibraryDefaultsConfig.model_validate({}).subtitle_template is None
+
+    (tmp_path / "config.toml").write_text(f'[library_defaults]\nsubtitle_template = "{old}"\n', encoding="utf-8")
+    assert _manager(tmp_path).hot.library_defaults.subtitle_template == new

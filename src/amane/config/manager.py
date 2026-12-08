@@ -1093,6 +1093,18 @@ class LibraryDefaultsConfig(BaseModel):
     trailer_template: str | None = Field(default=None, description="预告片路径模板")
     subtitle_template: str | None = Field(default=None, description="字幕路径模板")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_subtitle_default(cls, data: Any) -> Any:
+        """旧默认字幕模板 (字幕名取源文件名, 视频带 -C 改名后字幕失配) 恰好原样出现时换成新默认.
+
+        配置没有版本号, 这里按等值替换: 用户自定义过的值不会等于旧默认, 不受影响.
+        字面量写死而不引用 organize 常量, 避免迁移依据随常量再改而漂移.
+        """
+        if isinstance(data, dict) and data.get("subtitle_template") == "{link_dir}/{raw_srt_name}.{ext}":
+            return {**data, "subtitle_template": "{link_dir}/{video_name}{srt_suffix}.{ext}"}
+        return data
+
 
 class HotSettings(BaseModel):
     """运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败."""

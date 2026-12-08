@@ -724,3 +724,24 @@ def test_canonical_definition(value: str, expected: str | None) -> None:
 def test_nfo_definition_label(definition: str | None, plain: str | None, vr: str | None) -> None:
     assert nfo_definition_label(definition, is_vr=False) == plain
     assert nfo_definition_label(definition, is_vr=True) == vr
+
+
+@pytest.mark.parametrize(
+    ("video", "subtitle", "expected"),
+    [
+        ("XVSR-807.mp4", "XVSR-807.chs.srt", ".chs"),
+        ("XVSR-807.mp4", "XVSR-807.srt", ""),
+        ("XVSR-807.mp4", "xvsr-807.CHT.ass", ".CHT"),
+        ("XVSR-807-CD1.mp4", "XVSR-807-CD1.chs.srt", ".chs"),
+        # 不以视频主名开头: 取发现逻辑认定的尾部标记
+        ("XVSR-807.mp4", "[Group] XVSR-807 [中字].srt", "[中字]"),
+        ("XVSR-807.mp4", "[Group] XVSR-807.chs.srt", ".chs"),
+        # 实在算不出
+        ("XVSR-807.mp4", "[Group] XVSR-807.srt", ""),
+        ("XVSR-807.mp4", "other.srt", ""),
+    ],
+)
+def test_subtitle_suffix(video: str, subtitle: str, expected: str) -> None:
+    from amane.parsing.file_info import subtitle_suffix
+
+    assert subtitle_suffix(video, subtitle) == expected

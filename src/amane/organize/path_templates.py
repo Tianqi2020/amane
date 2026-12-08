@@ -43,7 +43,10 @@ EXTRAFANART_NAME_TEMPLATE_DEFAULT = "{index}.jpg"
 # 媒体服务器按视频文件名匹配 NFO, 所以默认跟随 {video_name} (含 CD / 中字段).
 NFO_TEMPLATE_DEFAULT = "{link_dir}/{video_name}.nfo"
 TRAILER_TEMPLATE_DEFAULT = "{link_dir}/trailer.mp4"
-SUBTITLE_TEMPLATE_DEFAULT = "{link_dir}/{raw_srt_name}.{ext}"
+# 字幕名跟随整理后的视频名 (Emby 要求字幕名以视频文件名开头), 语言标记由 {srt_suffix} 带过去.
+SUBTITLE_TEMPLATE_DEFAULT = "{link_dir}/{video_name}{srt_suffix}.{ext}"
+LEGACY_SUBTITLE_TEMPLATE_DEFAULT = "{link_dir}/{raw_srt_name}.{ext}"
+"""旧默认值, 只供迁移识别; 新建与回退都用 `SUBTITLE_TEMPLATE_DEFAULT`."""
 
 
 def normalize_link_template(value: str | None) -> str | None:
@@ -266,12 +269,14 @@ def resolve_subtitle_path(
     file_info: FileInfo | None = None,
     safe_dirs: Sequence[Path] | None = (),
     actor_genders: Mapping[str, ActorGender] | None = None,
+    template: str | None = None,
 ) -> Path:
-    """`{ext}` / `{raw_srt_name}` 取自该字幕源文件; `{raw_name}` / `{raw_dir}` / `{raw_relpath}` 仍是视频源.
+    """`{ext}` / `{raw_srt_name}` / `{srt_suffix}` 取自该字幕源文件; `{raw_name}` / `{raw_dir}` / `{raw_relpath}` 仍是视频源.
     `{video_dir}` / `{video_name}` 为整理后视频父目录与文件名 (不含扩展名);
     `{video_relpath}` 为整理后视频相对库根目录的路径 (`video_dest` 未传时为空);
     `{link_dir}` / `{link_name}` 为链接父目录与文件名 (未设置链接时分别与视频侧相同).
-    默认模板保持原文件名与扩展名.
+    `template` 非空时取代库的字幕模板 (撞名退回旧规则用).
+    默认模板让字幕名跟随整理后的视频名, 保留字幕源文件名里视频名之后的部分.
     """
     base_path = Path(library.path)
     ctx = TemplateContext.from_metadata(
@@ -293,5 +298,5 @@ def resolve_subtitle_path(
     if link_name is not None:
         ctx.variables["link_name"] = link_name
     ctx.apply_subtitle(subtitle_source)
-    template = library.subtitle_template or SUBTITLE_TEMPLATE_DEFAULT
+    template = template or library.subtitle_template or SUBTITLE_TEMPLATE_DEFAULT
     return PathEngine(template).resolve(ctx, base_path, safe_dirs)

@@ -242,6 +242,7 @@
       "link_dir": "链接所在目录; 未设置链接模板时同 {video_dir}",
       "link_name": "整理后链接文件名 (不含扩展名); 未设置链接模板时同 {video_name}",
       "raw_srt_name": "字幕源文件名. 例 A/foo.zh.srt → foo.zh",
+      "srt_suffix": "字幕文件名里跟在源视频名之后的部分. 例 foo.mp4 配 foo.zh.srt → .zh; 没有则为空. 只在字幕模板里可用",
       "index": "剧照序号, 从 1 开始. 只在剧照文件名模板里可用",
       "index_padded": "补零剧照序号, 宽度取剧照数量位数. 只在剧照文件名模板里可用"
     }

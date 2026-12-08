@@ -17,6 +17,7 @@ from ..parsing.file_info import (
     FileInfo,
     mosaic_nature,
     split_number,
+    subtitle_suffix,
 )
 from ..utils.path import is_any_descendant, is_descendant
 
@@ -63,6 +64,7 @@ TemplateVariables = TypedDict(
         "link_dir": str,
         "link_name": str,
         "raw_srt_name": str,
+        "srt_suffix": str,
         "index": str,
         "index_padded": str,
     },
@@ -361,6 +363,7 @@ def _build_variables(
         "link_dir": UNKNOWN_FIELD,
         "link_name": UNKNOWN_FIELD,
         "raw_srt_name": UNKNOWN_FIELD,
+        "srt_suffix": UNKNOWN_FIELD,
         "index": UNKNOWN_FIELD,
         "index_padded": UNKNOWN_FIELD,
     }
@@ -368,7 +371,7 @@ def _build_variables(
 
 @dataclass
 class TemplateContext:
-    """占位符取值. 相位顺序: metadata/file → apply_video → apply_link → (字幕再写入 ext / raw_srt_name)."""
+    """占位符取值. 相位顺序: metadata/file → apply_video → apply_link → (字幕再写入 ext / raw_srt_name / srt_suffix)."""
 
     variables: dict[str, str]
     library_root: Path | None = None
@@ -414,6 +417,9 @@ class TemplateContext:
     def apply_subtitle(self, subtitle_source: Path) -> None:
         self.variables["ext"] = subtitle_source.suffix.lstrip(".")
         self.variables["raw_srt_name"] = subtitle_source.stem
+        # 视频源名取自 {raw_name}; 缺失 (未传源视频路径) 时为空串, 退到字幕自身的尾部标记.
+        raw_name = self.variables.get("raw_name", "")
+        self.variables["srt_suffix"] = subtitle_suffix(raw_name, subtitle_source.name)
 
 
 def _template_keeps_absolute(template: str, variables: dict[str, str]) -> bool:
