@@ -458,3 +458,178 @@ class TestOrganizeTargets:
         stored = await repo.get_library(main["id"])
         assert stored is not None
         assert (stored.organize_target_id, stored.misfit_target_id) == (None, None)
+
+
+class TestOrganizeTargetPaths:
+    """整理去向填文件夹: 复用根目录相同的库, 否则自动建库."""
+
+    @staticmethod
+    async def _create(client: AsyncClient, path: Path, **extra: object) -> dict[str, object]:
+        path.mkdir(parents=True, exist_ok=True)
+        resp = await client.post("libraries", json={"path": str(path), "scan": False, **extra})
+        assert resp.status_code == 201, resp.text
+        return resp.json()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_reuse_existing_library_root(self, client: AsyncClient, safe_path: Path) -> None:
+        staged = await self._create(client, safe_path / "staged")
+        before = (await client.get("libraries")).json()["items"]
+        main = await self._create(client, safe_path / "main", organize_target_path=str(safe_path / "staged"))
+        assert main["organize_target_id"] == staged["id"]
+        assert main["organize_target_path"] == staged["path"]
+        assert main["misfit_target_path"] is None
+        assert len((await client.get("libraries")).json()["items"]) == len(before) + 1
+        # 回显同样出现在 GET 与列表里.
+        assert (await client.get(f"libraries/{main['id']}")).json()["organize_target_path"] == staged["path"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_auto_create_target_libraries(self, client: AsyncClient, safe_path: Path) -> None:
+        main = await self._create(
+            client,
+            safe_path / "main",
+            name="主库",
+            series_kind="single",
+            video_template="{series}/{number}/{number}.{ext}",
+            write_nfo=False,
+            copy_resources=["poster"],
+            subtitle_template="{link_dir}/sub.{ext}",
+            min_file_size=5,
+            automation="watch",
+            auto_organize=True,
+            link_template="{studio}/{number}.strm",
+            organize_target_path=str(safe_path / "new" / "done"),
+            misfit_target_path=str(safe_path / "new" / "pending"),
+        )
+        assert (safe_path / "new" / "done").is_dir()
+        assert (safe_path / "new" / "pending").is_dir()
+        libs = {lib["id"]: lib for lib in (await client.get("libraries")).json()["items"]}
+        done = libs[main["organize_target_id"]]
+        pending = libs[main["misfit_target_id"]]
+        assert (done["name"], pending["name"]) == ("主库-已整理", "主库-待移入系列")
+        assert main["organize_target_path"] == done["path"]
+        assert main["misfit_target_path"] == pending["path"]
+        assert Path(done["path"]) == (safe_path / "new" / "done").resolve()
+        # 单集库: 整理到的库去掉 {series}/, 纠错库是系列布局.
+        assert done["video_template"] == "{number}/{number}.{ext}"
+        assert pending["video_template"] == "{series}/{number}/{number}.{ext}"
+        for target in (done, pending):
+            assert (target["automation"], target["auto_organize"], target["series_kind"]) == ("none", False, "none")
+            assert (target["organize_target_id"], target["misfit_target_id"], target["link_template"]) == (
+                None,
+                None,
+                None,
+            )
+            assert target["write_nfo"] is False
+            assert target["copy_resources"] == ["poster"]
+            assert target["subtitle_template"] == "{link_dir}/sub.{ext}"
+            assert target["min_file_size"] == 5
+            assert target["move_mode"] == "move"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_series_library_layouts_and_name_collision(self, client: AsyncClient, safe_path: Path) -> None:
+        await self._create(client, safe_path / "x", name="库-已整理")
+        main = await self._create(
+            client,
+            safe_path / "main",
+            name="库",
+            series_kind="series",
+            video_template="{studio}/{number}.{ext}",
+            organize_target_path=str(safe_path / "o"),
+            misfit_target_path=str(safe_path / "m"),
+        )
+        libs = {lib["id"]: lib for lib in (await client.get("libraries")).json()["items"]}
+        done, pending = libs[main["organize_target_id"]], libs[main["misfit_target_id"]]
+        assert (done["name"], pending["name"]) == ("库-已整理 2", "库-待移入单集")
+        assert done["video_template"] == "{series}/{studio}/{number}.{ext}"
+        assert pending["video_template"] == "{studio}/{number}.{ext}"
+        # 不检查的库: 模板原样.
+        plain = await self._create(
+            client,
+            safe_path / "plain",
+            video_template="{series}/{number}.{ext}",
+            organize_target_path=str(safe_path / "p"),
+        )
+        assert {lib["id"]: lib for lib in (await client.get("libraries")).json()["items"]}[plain["organize_target_id"]][
+            "video_template"
+        ] == "{series}/{number}.{ext}"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_set_clear_and_unchanged(self, client: AsyncClient, safe_path: Path) -> None:
+        main = await self._create(client, safe_path / "main", series_kind="none")
+        resp = await client.patch(f"libraries/{main['id']}", json={"organize_target_path": str(safe_path / "dest")})
+        assert resp.status_code == 200, resp.text
+        target_id = resp.json()["organize_target_id"]
+        assert target_id is not None
+        assert (safe_path / "dest").is_dir()
+        # 不传 = 不改; 再填同一个文件夹 = 复用.
+        assert (await client.patch(f"libraries/{main['id']}", json={"name": "改"})).json()[
+            "organize_target_id"
+        ] == target_id
+        again = await client.patch(f"libraries/{main['id']}", json={"organize_target_path": str(safe_path / "dest")})
+        assert again.json()["organize_target_id"] == target_id
+        assert len((await client.get("libraries")).json()["items"]) == 2
+        # 空串与 null 都清空 (去向库本身保留).
+        for cleared in ("", None):
+            await client.patch(f"libraries/{main['id']}", json={"organize_target_path": str(safe_path / "dest")})
+            resp = await client.patch(f"libraries/{main['id']}", json={"organize_target_path": cleared})
+            assert resp.status_code == 200, resp.text
+            assert (resp.json()["organize_target_id"], resp.json()["organize_target_path"]) == (None, None)
+        assert len((await client.get("libraries")).json()["items"]) == 2
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_uses_updated_series_kind_for_layout(self, client: AsyncClient, safe_path: Path) -> None:
+        main = await self._create(client, safe_path / "main", video_template="{series}/{number}.{ext}")
+        resp = await client.patch(
+            f"libraries/{main['id']}",
+            json={
+                "series_kind": "single",
+                "organize_target_path": str(safe_path / "o"),
+                "misfit_target_path": str(safe_path / "m"),
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        libs = {lib["id"]: lib for lib in (await client.get("libraries")).json()["items"]}
+        assert libs[resp.json()["organize_target_id"]]["video_template"] == "{number}.{ext}"
+        assert libs[resp.json()["misfit_target_id"]]["video_template"] == "{series}/{number}.{ext}"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_rejections_leave_no_trace(self, client: AsyncClient, safe_path: Path, tmp_path: Path) -> None:
+        other = await self._create(client, safe_path / "other")
+        main_dir = safe_path / "main"
+        main_dir.mkdir()
+        outside = tmp_path / "outside" / "dest"
+        cases: list[tuple[dict[str, object], str]] = [
+            ({"organize_target_path": str(outside)}, "安全目录"),
+            ({"organize_target_path": str(safe_path / "n"), "organize_target_id": other["id"]}, "不能同时"),
+            ({"misfit_target_path": str(safe_path / "n"), "misfit_target_id": other["id"]}, "不能同时"),
+            ({"misfit_target_path": str(safe_path / "n")}, "不能设置「纠错到」"),
+            ({"organize_target_path": str(main_dir / "inside")}, "互相嵌套"),
+            ({"organize_target_path": str(safe_path)}, "互相嵌套"),
+            ({"organize_target_path": str(safe_path / "n"), "move_mode": "copy"}, "必须是「移动」"),
+            ({"organize_target_path": str(other["path"]) + "/../other/../../.."}, "安全目录"),
+        ]
+        for extra, detail in cases:
+            resp = await client.post("libraries", json={"path": str(main_dir), "scan": False, **extra})
+            assert resp.status_code == 422, (extra, resp.text)
+            assert detail in resp.text, (extra, resp.text)
+        file_path = safe_path / "a-file"
+        file_path.write_text("x")
+        resp = await client.post(
+            "libraries", json={"path": str(main_dir), "scan": False, "organize_target_path": str(file_path)}
+        )
+        assert resp.status_code == 422
+        # 失败的请求既不留库也不留目录.
+        assert [lib["id"] for lib in (await client.get("libraries")).json()["items"]] == [other["id"]]
+        assert not (safe_path / "n").exists()
+        assert not outside.exists()
+
+        main = await self._create(client, main_dir)
+        resp = await client.patch(
+            f"libraries/{main['id']}",
+            json={"organize_target_path": str(safe_path / "n"), "organize_target_id": other["id"]},
+        )
+        assert resp.status_code == 422
+        resp = await client.patch(f"libraries/{main['id']}", json={"organize_target_path": str(main_dir)})
+        assert resp.status_code == 422
+        assert "不能是本库自己" in resp.text
+        assert len((await client.get("libraries")).json()["items"]) == 2
