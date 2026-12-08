@@ -9,7 +9,15 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ..enums import ActorGender, DownloadableResource, LibraryAutomation, LibraryIngest, LibrarySeriesKind, LinkMode, MoveMode
+from ..enums import (
+    ActorGender,
+    DownloadableResource,
+    LibraryAutomation,
+    LibraryIngest,
+    LibrarySeriesKind,
+    LinkMode,
+    MoveMode,
+)
 from ..parsing import ContentType, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
