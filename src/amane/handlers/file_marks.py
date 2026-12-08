@@ -300,6 +300,17 @@ async def _update_one(
     return _item(media, is_vr, nfo_outcome, nfo_added, nfo_removed, images, [*notes, *image_notes])
 
 
+async def _best_effort_is_vr(repo: Repository, media: MediaFile) -> bool:
+    """出错结果里的立体排布要按 VR 状态算; 取不到 (含数据库出错) 按非 VR."""
+    if media.metadata_id is None:
+        return False
+    try:
+        metadata = await repo.get_metadata(media.metadata_id)
+    except Exception:  # 只是给出错结果补一个字段, 取不到不能再抛
+        return False
+    return metadata.vr if metadata is not None else False
+
+
 async def _update_guarded(
     repo: Repository,
     media: MediaFile,
@@ -312,6 +323,7 @@ async def _update_guarded(
     trash_batch: TrashBatch,
 ) -> FileMarksItem:
     """一个视频整体出错只记在它自己的结果里, 不中断整批; 已回收的旧图仍在共用批次里, 照常返回."""
+    is_vr = await _best_effort_is_vr(repo, media)
     try:
         return await _update_one(
             repo,
@@ -326,7 +338,7 @@ async def _update_guarded(
     except Exception as exc:
         logger.exception("file marks failed", media_id=media.id, path=media.path)
         return _item(
-            media, False, FileMarksNfoOutcome.FAILED, [], [], FileMarksImageOutcome.FAILED, [f"更新文件标记出错: {exc}"]
+            media, is_vr, FileMarksNfoOutcome.FAILED, [], [], FileMarksImageOutcome.FAILED, [f"更新文件标记出错: {exc}"]
         )
 
 
