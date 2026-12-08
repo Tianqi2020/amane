@@ -5983,6 +5983,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SemanticBenchmarkSubmission"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SeriesRefreshSubmission"
                   }
                 ],
                 "discriminator": {
@@ -6000,7 +6003,8 @@
                     "actor_push": "#/components/schemas/ActorPushSubmission",
                     "rescrape": "#/components/schemas/RescrapeSubmission",
                     "semantic_index": "#/components/schemas/SemanticIndexSubmission",
-                    "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission"
+                    "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
+                    "series_refresh": "#/components/schemas/SeriesRefreshSubmission"
                   }
                 },
                 "title": "Req"
@@ -7630,6 +7634,111 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SemanticStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/series-catalogs": {
+      "get": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "List Series Catalogs",
+        "operationId": "list_series_catalogs",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesCatalogListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/series-catalogs/by-series/{series_id}": {
+      "get": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "Get Series Catalog By Series",
+        "operationId": "get_series_catalog_by_series",
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesGapsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/series-catalogs/seen": {
+      "post": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "Mark Series Works Seen",
+        "description": "清除「新」标记. 作品本身与状态不变.",
+        "operationId": "mark_series_works_seen",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesSeenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesSeenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -17764,7 +17873,8 @@
           "upscale",
           "r18_import",
           "rescrape",
-          "semantic_index"
+          "semantic_index",
+          "series_refresh"
         ],
         "title": "RoutineType"
       },
@@ -18226,6 +18336,9 @@
               },
               {
                 "$ref": "#/components/schemas/SemanticIndexSubmission"
+              },
+              {
+                "$ref": "#/components/schemas/SeriesRefreshSubmission"
               }
             ],
             "title": "Submission",
@@ -18236,6 +18349,7 @@
                 "r18_import": "#/components/schemas/R18ImportSubmission",
                 "rescrape": "#/components/schemas/RescrapeSubmission",
                 "semantic_index": "#/components/schemas/SemanticIndexSubmission",
+                "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
                 "upscale": "#/components/schemas/UpscaleSubmission"
               }
             }
@@ -18309,6 +18423,9 @@
               },
               {
                 "$ref": "#/components/schemas/SemanticIndexSubmission"
+              },
+              {
+                "$ref": "#/components/schemas/SeriesRefreshSubmission"
               }
             ],
             "title": "Payload",
@@ -18319,6 +18436,7 @@
                 "r18_import": "#/components/schemas/R18ImportSubmission",
                 "rescrape": "#/components/schemas/RescrapeSubmission",
                 "semantic_index": "#/components/schemas/SemanticIndexSubmission",
+                "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
                 "upscale": "#/components/schemas/UpscaleSubmission"
               }
             }
@@ -19237,6 +19355,210 @@
         "title": "SemanticStatusResponse",
         "description": "语义检索的轻量状态: 页面据此决定入口与提示, 不读取存储统计."
       },
+      "SeriesCatalogCounts": {
+        "properties": {
+          "owned": {
+            "type": "integer",
+            "title": "Owned"
+          },
+          "metadata_only": {
+            "type": "integer",
+            "title": "Metadata Only"
+          },
+          "missing": {
+            "type": "integer",
+            "title": "Missing"
+          },
+          "new": {
+            "type": "integer",
+            "title": "New"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "owned",
+          "metadata_only",
+          "missing",
+          "new",
+          "total"
+        ],
+        "title": "SeriesCatalogCounts"
+      },
+      "SeriesCatalogDetailResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "dmm_series_id": {
+            "type": "string",
+            "title": "Dmm Series Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesCatalogSeries"
+            },
+            "type": "array",
+            "title": "Series"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SeriesCatalogCounts"
+          },
+          "refreshed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refreshed At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesWorkItem"
+            },
+            "type": "array",
+            "title": "Works"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "dmm_series_id",
+          "name",
+          "series",
+          "counts",
+          "refreshed_at",
+          "error",
+          "works"
+        ],
+        "title": "SeriesCatalogDetailResponse"
+      },
+      "SeriesCatalogItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "dmm_series_id": {
+            "type": "string",
+            "title": "Dmm Series Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesCatalogSeries"
+            },
+            "type": "array",
+            "title": "Series"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SeriesCatalogCounts"
+          },
+          "refreshed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refreshed At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "dmm_series_id",
+          "name",
+          "series",
+          "counts",
+          "refreshed_at",
+          "error"
+        ],
+        "title": "SeriesCatalogItem"
+      },
+      "SeriesCatalogListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesCatalogItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "unresolved": {
+            "items": {
+              "$ref": "#/components/schemas/UnresolvedSeriesItem"
+            },
+            "type": "array",
+            "title": "Unresolved"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "unresolved"
+        ],
+        "title": "SeriesCatalogListResponse"
+      },
+      "SeriesCatalogSeries": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "SeriesCatalogSeries",
+        "description": "清单挂着的本地系列实体."
+      },
       "SeriesFolderAction": {
         "type": "string",
         "enum": [
@@ -19471,6 +19793,243 @@
           "resolved"
         ],
         "title": "SeriesFolderReviewStatus"
+      },
+      "SeriesGapsResponse": {
+        "properties": {
+          "catalog": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SeriesCatalogDetailResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unresolved_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unresolved Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "catalog",
+          "unresolved_reason"
+        ],
+        "title": "SeriesGapsResponse",
+        "description": "一个本地系列的作品清单. 没有清单时 ``catalog`` 为空, 并在解析失败过时给出原因."
+      },
+      "SeriesRefreshResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "series_refresh",
+            "title": "Type",
+            "default": "series_refresh"
+          },
+          "resolved": {
+            "type": "integer",
+            "title": "Resolved"
+          },
+          "unresolved": {
+            "type": "integer",
+            "title": "Unresolved"
+          },
+          "refreshed": {
+            "type": "integer",
+            "title": "Refreshed"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "new_works": {
+            "type": "integer",
+            "title": "New Works"
+          }
+        },
+        "type": "object",
+        "required": [
+          "resolved",
+          "unresolved",
+          "refreshed",
+          "failed",
+          "new_works"
+        ],
+        "title": "SeriesRefreshResult"
+      },
+      "SeriesRefreshSubmission": {
+        "properties": {
+          "series_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id",
+            "description": "本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
+          },
+          "catalog_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Id",
+            "description": "只刷新这个清单"
+          },
+          "type": {
+            "type": "string",
+            "const": "series_refresh",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "SeriesRefreshSubmission"
+      },
+      "SeriesSeenRequest": {
+        "properties": {
+          "catalog_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Ids",
+            "description": "要标为已看的清单; 不给表示全部"
+          }
+        },
+        "type": "object",
+        "title": "SeriesSeenRequest"
+      },
+      "SeriesSeenResponse": {
+        "properties": {
+          "cleared": {
+            "type": "integer",
+            "title": "Cleared"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cleared"
+        ],
+        "title": "SeriesSeenResponse"
+      },
+      "SeriesWorkItem": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "content_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
+          },
+          "cover_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Url"
+          },
+          "actors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Actors"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SeriesWorkStatus"
+          },
+          "is_new": {
+            "type": "boolean",
+            "title": "Is New"
+          },
+          "in_source": {
+            "type": "boolean",
+            "title": "In Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "content_id",
+          "title",
+          "release",
+          "cover_url",
+          "actors",
+          "status",
+          "is_new",
+          "in_source"
+        ],
+        "title": "SeriesWorkItem"
+      },
+      "SeriesWorkStatus": {
+        "type": "string",
+        "enum": [
+          "owned",
+          "metadata_only",
+          "missing"
+        ],
+        "title": "SeriesWorkStatus",
+        "description": "清单作品相对本地库的状态; 读取时按番号现算, 不落库."
       },
       "SiteConfig": {
         "properties": {
@@ -20097,6 +20656,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/SemanticBenchmarkSubmission"
+                },
+                {
+                  "$ref": "#/components/schemas/SeriesRefreshSubmission"
                 }
               ],
               "discriminator": {
@@ -20114,6 +20676,7 @@
                   "scrape": "#/components/schemas/ScrapeSubmission",
                   "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
                   "semantic_index": "#/components/schemas/SemanticIndexSubmission",
+                  "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
                   "upscale": "#/components/schemas/UpscaleSubmission"
                 }
               }
@@ -20667,6 +21230,9 @@
                     "$ref": "#/components/schemas/SemanticBenchmarkResult"
                   },
                   {
+                    "$ref": "#/components/schemas/SeriesRefreshResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/TestModeUndoResult"
                   }
                 ],
@@ -20685,6 +21251,7 @@
                     "scrape": "#/components/schemas/ScrapeResult",
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkResult",
                     "semantic_index": "#/components/schemas/SemanticIndexResult",
+                    "series_refresh": "#/components/schemas/SeriesRefreshResult",
                     "test_mode_undo": "#/components/schemas/TestModeUndoResult",
                     "upscale": "#/components/schemas/UpscaleResult"
                   }
@@ -20744,7 +21311,8 @@
           "semantic_index",
           "semantic_benchmark",
           "actor_push",
-          "test_mode_undo"
+          "test_mode_undo",
+          "series_refresh"
         ],
         "title": "TaskType"
       },
@@ -21409,6 +21977,30 @@
           "reason"
         ],
         "title": "UndoReportItem"
+      },
+      "UnresolvedSeriesItem": {
+        "properties": {
+          "series": {
+            "$ref": "#/components/schemas/SeriesCatalogSeries"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "series",
+          "error",
+          "checked_at"
+        ],
+        "title": "UnresolvedSeriesItem",
+        "description": "名下有影片、却查不到 DMM 系列 ID 的本地系列."
       },
       "UpscaleResult": {
         "properties": {
