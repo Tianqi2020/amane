@@ -10,6 +10,8 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.rating import compute_rating, score_counts_from_raw
+from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
@@ -144,6 +146,20 @@ def _locked_fields_of(meta: Metadata) -> set[MetadataField]:
         except ValueError:
             continue
     return locked
+
+
+def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
+    """按当前 scores / raw 与锁定集合派生综合评分; 评分被锁定时取用户所定的首值."""
+    return compute_rating(
+        meta.scores or {},
+        score_counts_from_raw(meta.raw or {}),
+        cfg,
+        locked=MetadataField.SCORE in _locked_fields_of(meta),
+    )
+
+
+#: 全库重算每批行数, 每批各占一次写锁.
+_RATING_BATCH_SIZE = 500
 
 
 def _filter_locked(
@@ -482,6 +498,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 if merge_raw and incoming_raw is not None:
                     fields["raw"] = {**(existing.raw or {}), **incoming_raw}
                 _write_columns(existing, fields)
+                existing.rating = _derive_rating(existing, self._current_rating_config())
                 existing.updated_at = _utcnow()
                 session.add(existing)
                 await session.flush()
@@ -496,6 +513,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 metadata_id = existing.id
             else:
                 meta = Metadata(number=number, content_type=content_type or infer_content_type(number), **fields)
+                meta.rating = _derive_rating(meta, self._current_rating_config())
                 session.add(meta)
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
@@ -579,6 +597,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if "raw" in updates:
                 metadata.raw = updates["raw"]
             _flag_ordered(metadata, updates)
+            metadata.rating = _derive_rating(metadata, self._current_rating_config())
             metadata.updated_at = _utcnow()
             session.add(metadata)
             await session.flush()
@@ -593,6 +612,41 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if changed:
             await self.notify_media_changed(metadata_id)
         return metadata
+
+    def _current_rating_config(self) -> RatingConfig:
+        """未注入读取器时按 priority 派生, 与引入综合评分之前的取值一致."""
+        if self._rating_config is None:
+            return RatingConfig(mode=RatingMode.PRIORITY)
+        return self._rating_config()
+
+    async def recompute_ratings(self, cfg: RatingConfig) -> int:
+        """按 ``cfg`` 重算全库综合评分, 返回值发生变化的行数.
+
+        每批至多 ``_RATING_BATCH_SIZE`` 行, 每批单独取得写锁并提交, 批间释放写锁以免阻塞抓取任务的写入;
+        只写值变化的行, 不修改 ``updated_at``, 也不触发图片变化通知.
+        """
+        changed = 0
+        last_id = 0
+        while True:
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                result = await session.exec(
+                    select(Metadata)
+                    .where(col(Metadata.id) > last_id)
+                    .order_by(col(Metadata.id))
+                    .limit(_RATING_BATCH_SIZE)
+                )
+                batch = result.all()
+                for meta in batch:
+                    assert meta.id is not None
+                    last_id = meta.id
+                    rating = _derive_rating(meta, cfg)
+                    if rating != meta.rating:
+                        await session.exec(update(Metadata).where(col(Metadata.id) == meta.id).values(rating=rating))
+                        changed += 1
+                await session.commit()
+            if len(batch) < _RATING_BATCH_SIZE:
+                return changed
 
     async def merge_metadata_entries(self, target_id: int, source_ids: Sequence[int]) -> Metadata | None:
         """把来源条目的 raw 快照补入目标, 迁移关联记录后删除来源.
