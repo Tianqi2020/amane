@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -14,16 +15,18 @@ from ..aggregate import (
     compile_priority,
 )
 from ..aggregate.reconcile import Verdict, assess_difference, reconcile
-from ..crawlers.models import MediaMetadata, SearchQuery
+from ..crawlers.models import MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
-from ..db.models import NfoReviewStatus, TaskStatus, TaskType
+from ..db.models import Metadata, NfoReviewStatus, TaskStatus, TaskType
+from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..media import materialize_images
 from ..observability import current
 from ..observability.models import SiteOutcomeKind
+from ..organize.duplicates import NfoSummary, nfo_summary
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
@@ -93,17 +96,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         progress_total = len(SCALAR_FIELDS) + _PROGRESS_POST_STEPS
         rec = current()
 
+        file = None
+        if payload.media_file_id:
+            file = await self._repo.get_media_file(media_id=payload.media_file_id)
+        # 同号有多个条目时, 先定下这次刮的是哪一个, 以及要的是哪一部片; 没有兄弟条目时 variant 为空、hint 为 None.
+        variant, hint = await self._identify(payload, file)
+
         # 启用 metadata 缓存时读取 raw 快照.
         use_metadata_cache = CacheKind.metadata in payload.use_cache
-        db_data = await self._repo.get_metadata_by_number(payload.number) if use_metadata_cache else None
+        db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
         if db_data is not None and db_data.raw:
             rec.write_raw_cache(db_data.raw)
 
         # 校验 content_type 路由; 无资格站点则失败.
         route = self._config.scraping.content_routes.get(content_type)
-        file = None
-        if payload.media_file_id:
-            file = await self._repo.get_media_file(media_id=payload.media_file_id)
         # 设置 nfo_import.auto_on_scrape 开启时, 只要有对应的媒体文件就按旧 NFO 导入流程走,
         # 不依赖载荷标记 (库扫描与重启前已入队的任务载荷里没有它).
         read_legacy_nfo = payload.legacy_nfo or (self._config.nfo_import.auto_on_scrape and file is not None)
@@ -134,6 +140,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             file.path if file else None,
             file_hash,
             payload.content_type,
+            hint=hint,
         )
 
         field_priority = compile_priority(
@@ -159,6 +166,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
             load_rules=self._load_rules,
         )
+
+        if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
+            # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
+            result = await self._fallback_local_nfo(q, result, field_language)
 
         # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
         rec.update_summary(sites_queried=list(result.sites_queried))
@@ -224,6 +235,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         cast = result.metadata.actors
         meta = await self._repo.upsert_metadata(
             number=payload.number,
+            variant=variant,
             content_type=payload.content_type,
             actor_genders={item.name: item.gender for item in cast if item.gender != ActorGender.UNKNOWN},
             title=result.metadata.title,
@@ -292,6 +304,88 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ),
             followups=[*actor_followups, *organize_followups],
         )
+
+    async def _identify(self, payload: ScrapePayload, file: MediaFile | None) -> tuple[str, SearchHint | None]:
+        """同号有多个条目 (兄弟条目) 时定下刮哪一个, 以及要的是哪一部片; 否则 ``(payload.variant, None)``.
+
+        条目的选取: 载荷指明的 variant, 其次文件已绑定的同号条目, 其次文件旁旧 NFO 的年份与兄弟条目对得上者,
+        都没有就是主条目. hint 取自文件旁的旧 NFO (年份 / 片商 / 演员 / 标题); 无法读取时取条目自己已有的值.
+        """
+        siblings = await self._repo.list_metadata_by_number(payload.number)
+        if len(siblings) < 2:
+            return payload.variant, None
+        summary = await self._legacy_summary(file) if file is not None else None
+        chosen: Metadata | None = None
+        if payload.variant:
+            chosen = next((m for m in siblings if m.variant == payload.variant), None)
+        elif file is not None and file.metadata_id is not None:
+            chosen = next((m for m in siblings if m.id == file.metadata_id), None)
+        if chosen is None and not payload.variant and (file is None or file.metadata_id is None):
+            chosen = match_sibling(siblings, summary.year if summary is not None else None)
+        variant = chosen.variant if chosen is not None else payload.variant
+        hint = self._build_hint(summary, chosen, variant)
+        current().info(
+            "same number siblings",
+            siblings=[m.variant for m in siblings],
+            variant=variant,
+            hint_year=hint.year if hint is not None else None,
+        )
+        return variant, hint
+
+    async def _legacy_summary(self, file: MediaFile) -> NfoSummary | None:
+        library = await self._repo.get_library(file.library_id)
+        return await asyncio.to_thread(nfo_summary, file, library.trailer_pattern if library is not None else None)
+
+    @staticmethod
+    def _build_hint(summary: NfoSummary | None, chosen: Metadata | None, variant: str) -> SearchHint | None:
+        if summary is not None:
+            year = summary.year
+            if year is None and variant.isdigit() and len(variant) == 4:
+                year = int(variant)
+            hint = SearchHint(
+                year=year,
+                studio=summary.studio,
+                publisher=summary.publisher,
+                actors=tuple(summary.actors),
+                title=summary.title,
+            )
+        elif chosen is not None:
+            year = year_of(chosen.release) or (int(variant) if variant.isdigit() and len(variant) == 4 else None)
+            hint = SearchHint(
+                year=year,
+                studio=chosen.studio,
+                publisher=chosen.publisher,
+                actors=tuple(chosen.actors),
+                title=chosen.title,
+            )
+        elif variant.isdigit() and len(variant) == 4:
+            hint = SearchHint(year=int(variant))
+        else:
+            return None
+        return None if hint.is_empty else hint
+
+    async def _fallback_local_nfo(
+        self, query: SearchQuery, failed: AggregateResult, field_language: FieldLanguage
+    ) -> AggregateResult:
+        """全部站点都没有结果时, 以旧 NFO (local_nfo 站) 单站聚合; 没有该来源或无法读取 NFO 时原样返回."""
+        crawlers = await self._factory.get_crawlers([SiteName.LOCAL_NFO])
+        if not crawlers:
+            return failed
+        current().info("no site matched the hint, falling back to legacy nfo", number=query.number)
+        fallback = await aggregate(
+            query,
+            crawlers,
+            compile_priority([SiteName.LOCAL_NFO], {}, {}),
+            field_language,
+            None,
+            multi_lang_sites=self._multi_language_sources,
+            load_rules=self._load_rules,
+        )
+        if not fallback.raw:
+            return failed
+        fallback.failed_sites = [*failed.failed_sites, *fallback.failed_sites]
+        fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
+        return fallback
 
     async def _import_legacy_nfo(
         self, number: str, video_path: str, result: AggregateResult, file_duration: float | None = None
