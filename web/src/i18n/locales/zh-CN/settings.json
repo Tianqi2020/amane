@@ -595,6 +595,10 @@
       "backup_existing": {
         "label": "备份已有 NFO",
         "description": "覆盖前把已有 NFO 改名为 .nfo.bak (每个只备份一次), 可在媒体文件列表勾选后一键还原"
+      },
+      "subtitle_tag": {
+        "label": "字幕标签",
+        "description": "有字幕的影片在 NFO 里额外写入的标签, 按「标签写入元素」写 <genre> / <tag>; 留空不写"
       }
     },
     "nfo_import": {
