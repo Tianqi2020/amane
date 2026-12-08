@@ -2,6 +2,7 @@ import {
   Accordion,
   Anchor,
   Badge,
+  Button,
   Checkbox,
   Group,
   Input,
@@ -17,20 +18,26 @@ import {
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { getPathTemplateSchemaOptions } from "@/client/@tanstack/react-query.gen";
+import {
+  getConfigQueryKey,
+  getPathTemplateSchemaOptions,
+  updateConfigMutation,
+} from "@/client/@tanstack/react-query.gen";
 import { LibraryCreateRequestSchema, LibraryResponseSchema } from "@/client/schemas.gen";
 import type {
   DownloadableResource,
   LibraryAutomation,
   LibraryCreateRequest,
+  LibraryDefaultsConfig,
   LibraryIngest,
   LibraryResponse,
   LibraryUpdateRequest,
   OptionalPathTemplateDefaults,
   PathTemplateSchemaResponse,
 } from "@/client/types.gen";
+import { extractErrorMessage } from "@/lib/api-error";
 import { PathPicker } from "@/components/path-picker";
 import { copyText } from "@/lib/clipboard";
 import { encodeFormBody } from "@/components/schema-form/encode";
@@ -67,6 +74,8 @@ const OPTIONAL_TEMPLATE_KEYS = [
   "trailer_template",
   "subtitle_template",
 ] as const satisfies readonly (keyof OptionalPathTemplateDefaults)[];
+
+type OptionalTemplateKey = (typeof OPTIONAL_TEMPLATE_KEYS)[number];
 
 const MOVE_MODES: readonly LibraryResponse["move_mode"][] = ["move", "copy", "hardlink", "symlink"];
 
@@ -117,8 +126,16 @@ export interface LibraryFormState {
   scan: boolean;
 }
 
-export function emptyLibraryForm(schema?: PathTemplateSchemaResponse | null): LibraryFormState {
+/**
+ * 新建表单的初始值. 路径模板的优先级: 已保存的默认模板 > path-template schema 默认 > 内置兜底.
+ * saved 里为 null 的项视为未保存, 退回 schema 默认.
+ */
+export function emptyLibraryForm(
+  schema?: PathTemplateSchemaResponse | null,
+  saved?: LibraryDefaultsConfig | null,
+): LibraryFormState {
   const defaults = schema?.optional_defaults;
+  const pick = (key: OptionalTemplateKey): string => saved?.[key] ?? defaults?.[key] ?? "";
   return {
     name: "",
     path: "",
@@ -136,15 +153,18 @@ export function emptyLibraryForm(schema?: PathTemplateSchemaResponse | null): Li
     subtitle_extensions: (
       schema?.subtitle_extensions_default ?? [".srt", ".ass", ".ssa", ".vtt", ".sub"]
     ).join(", "),
-    video_template: schema?.video_default ?? "{studio}/{number}/{number}[-CD{cd?}][-{sub?}].{ext}",
-    thumb_template: defaults?.thumb_template ?? "",
-    poster_template: defaults?.poster_template ?? "",
-    fanart_template: defaults?.fanart_template ?? "",
-    extrafanart_template: defaults?.extrafanart_template ?? "",
-    extrafanart_name_template: defaults?.extrafanart_name_template ?? "",
-    nfo_template: defaults?.nfo_template ?? "",
-    trailer_template: defaults?.trailer_template ?? "",
-    subtitle_template: defaults?.subtitle_template ?? "",
+    video_template:
+      saved?.video_template ??
+      schema?.video_default ??
+      "{studio}/{number}/{number}[-CD{cd?}][-{sub?}].{ext}",
+    thumb_template: pick("thumb_template"),
+    poster_template: pick("poster_template"),
+    fanart_template: pick("fanart_template"),
+    extrafanart_template: pick("extrafanart_template"),
+    extrafanart_name_template: pick("extrafanart_name_template"),
+    nfo_template: pick("nfo_template"),
+    trailer_template: pick("trailer_template"),
+    subtitle_template: pick("subtitle_template"),
     automation: "scrape",
     auto_organize: false,
     ingest: "native",
@@ -246,6 +266,57 @@ export function libraryFormToCreateBody(form: LibraryFormState): LibraryCreateRe
 export function libraryFormToUpdateBody(form: LibraryFormState): LibraryUpdateRequest {
   // 故意不用 LibraryUpdateRequestSchema: partial 把非空列标成 T|null, 空 glob 会编成 JSON null.
   return encodeFormBody(LibraryResponseSchema, libraryFormValues(form)) as LibraryUpdateRequest;
+}
+
+function orNull(v: string): string | null {
+  return v.trim() || null;
+}
+
+/** 表单里的整套路径模板 → library_defaults 配置段; 去空白, 空串存成 null (沿用内置默认). */
+export function libraryDefaultsFromForm(form: LibraryFormState): LibraryDefaultsConfig {
+  return {
+    video_template: orNull(form.video_template),
+    thumb_template: orNull(form.thumb_template),
+    poster_template: orNull(form.poster_template),
+    fanart_template: orNull(form.fanart_template),
+    extrafanart_template: orNull(form.extrafanart_template),
+    extrafanart_name_template: orNull(form.extrafanart_name_template),
+    nfo_template: orNull(form.nfo_template),
+    trailer_template: orNull(form.trailer_template),
+    subtitle_template: orNull(form.subtitle_template),
+  };
+}
+
+/** 弹窗底部按钮: 把表单里的整套路径模板存为新建媒体库的默认值. 不依赖目录等其它字段. */
+export function SaveAsTemplateButton({ form }: { form: LibraryFormState }) {
+  const { t } = useTranslation("library");
+  const queryClient = useQueryClient();
+  const saveDefaults = useMutation({
+    ...updateConfigMutation(),
+    onSuccess: () => {
+      notifications.show({ message: t("saveAsTemplateDone"), color: "blue" });
+      void queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("saveAsTemplateFailed")),
+        color: "red",
+      }),
+  });
+  return (
+    <Tooltip label={t("saveAsTemplateHint")} multiline maw={320}>
+      <Button
+        variant="light"
+        loading={saveDefaults.isPending}
+        disabled={!form.video_template.trim()}
+        onClick={() =>
+          saveDefaults.mutate({ body: { library_defaults: libraryDefaultsFromForm(form) } })
+        }
+      >
+        {t("saveAsTemplate")}
+      </Button>
+    </Tooltip>
+  );
 }
 
 const TPL_I18N = {
