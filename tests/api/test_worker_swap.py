@@ -368,3 +368,31 @@ async def test_r18_handle_released_after_retire(
 
     await asyncio.gather(*list(runtime._retire_tasks), return_exceptions=True)
     assert handle_a.closed is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unrelated_config_change_does_not_rebuild_worker(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], safe_path: Path
+) -> None:
+    """只改日志级别 / 提交相同的值: 不重建 worker, 在跑的任务与认领不受影响; 改相关设置才重建."""
+    client, blocker, runtime = swap_client
+    library_id = await _create_library(client, safe_path)
+    task_id = await _submit_refresh(client, library_id)
+    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
+    worker = runtime.worker
+
+    resp = await client.patch("config", json={"logging": {"level": "DEBUG"}})
+    assert resp.status_code == 200
+    assert runtime.worker is worker and not runtime._retiring
+    assert len(blocker.generations) == 1
+
+    resp = await client.patch("config", json={"watermark": {"enabled": False}})  # 与当前值相同
+    assert resp.status_code == 200
+    assert runtime.worker is worker
+
+    resp = await client.patch("config", json={"watermark": {"enabled": True}})
+    assert resp.status_code == 200
+    assert runtime.worker is not worker and len(blocker.generations) == 2
+    assert (await client.get(f"tasks/{task_id}")).json()["status"] == "running"
+    blocker.generations[0][2].set()
+    await _await_status(client, task_id, "done")
