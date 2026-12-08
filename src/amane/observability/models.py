@@ -127,4 +127,8 @@ class HttpExchangeMeta(BaseModel):
     error: str | None = None
     content_type: str | None = None
     body_file: str | None = None
+    body_size: int | None = None
+    """响应正文字节数 (正文未落盘时也记录)."""
+    body_note: str | None = None
+    """正文未保存的原因, 如「正文未保存（二进制）」."""
     elapsed_ms: int | None = None

@@ -845,7 +845,15 @@
       },
       "debug_capture": {
         "label": "Debug Capture",
-        "description": "When on, record raw responses for every task; otherwise only failed ones"
+        "description": "When on, log requests/responses and text bodies for every task; otherwise only failed ones. Binary bodies are not stored by default"
+      },
+      "debug_capture_images": {
+        "label": "Also Save Images",
+        "description": "When on, debug and failure captures also store image bodies; by default only type and size are logged"
+      },
+      "debug_capture_videos": {
+        "label": "Also Save Videos",
+        "description": "When on, debug and failure captures also store video / segment bodies; by default only type and size are logged"
       }
     },
     "llm": {

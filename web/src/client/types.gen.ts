@@ -3233,6 +3233,14 @@ export type LoggingConfig = {
      * Debug Capture
      */
     debug_capture?: boolean;
+    /**
+     * Debug Capture Images
+     */
+    debug_capture_images?: boolean;
+    /**
+     * Debug Capture Videos
+     */
+    debug_capture_videos?: boolean;
 };
 
 /**
