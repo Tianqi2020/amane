@@ -134,6 +134,7 @@
   "organizeTarget": {
     "title": "Organize destination",
     "hint": "After organizing into another library, what is left in this library is what has not been organized yet; a rerun only handles those. The root of the destination library (this library's root when \"Organize to\" is empty) receives _amane整理记录.csv (the result for each file) and _amane整理进度.txt (what is left). The organize method must be Move once a destination is set.",
+    "seriesKindHint": "A single-title library only keeps single titles and a series library only keeps series titles; titles in the wrong library go to \"Correct to\"",
     "seriesKind": "Library kind",
     "kind": {
       "none": "No check",
@@ -141,9 +142,10 @@
       "series": "Series library"
     },
     "organizeTo": "Organize to",
-    "organizeToHint": "Leave empty to organize inside this library",
+    "organizeToHint": "Organized titles are moved into this folder; leave empty to organize inside this library. Pick an existing library, or browse for a new folder (a library is created on save, with no watching and no auto organize)",
     "misfitTo": "Correct to",
-    "misfitToHint": "Titles in the wrong library (a series title in a single-title library, a single title in a series library) are organized into this library"
+    "misfitToHint": "Titles in the wrong library (a series title in a single-title library, a single title in a series library) are organized into this folder. Pick an existing library, or browse for a new folder (a library is created on save)",
+    "pathPlaceholder": "Pick a library, or type / browse for a folder"
   },
   "ingest": {
     "label": "File discovery",
