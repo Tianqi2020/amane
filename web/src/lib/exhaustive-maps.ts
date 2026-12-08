@@ -18,6 +18,7 @@ import type {
   FeedItemState,
   LibraryAutomation,
   LibraryIngest,
+  LibrarySeriesKind,
   LinkMode,
   LoggingConfig,
   MediaFileStatus,
@@ -128,6 +129,12 @@ export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
 export const LIBRARY_AUTOMATIONS = exhaustiveTuple<LibraryAutomation>()("none", "watch", "scrape");
 
 export const LIBRARY_INGESTS = exhaustiveTuple<LibraryIngest>()("native", "clouddrive");
+
+export const LIBRARY_SERIES_KINDS = exhaustiveTuple<LibrarySeriesKind>()(
+  "none",
+  "single",
+  "series",
+);
 
 export const LINK_MODES = exhaustiveTuple<LinkMode>()("strm", "symlink");
 

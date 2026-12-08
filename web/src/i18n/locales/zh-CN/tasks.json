@@ -119,6 +119,7 @@
     },
     "organize": {
       "organized": "已整理 {{count}}",
+      "misfit": "纠错移出 {{count}}",
       "skipped": "跳过 {{count}}",
       "conflicted": "冲突 {{count}}",
       "failed": "失败 {{count}}",

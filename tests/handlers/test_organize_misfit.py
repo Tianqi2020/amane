@@ -1,0 +1,269 @@
+"""ORGANIZE 整理到别的库: 去向库的布局、记录回写、工作文件、中断续跑与测试模式撤回."""
+
+import csv
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import HotSettings
+from amane.db.models import MediaFileStatus
+from amane.enums import LibrarySeriesKind
+from amane.handlers import (
+    LibraryTaskLocks,
+    OrganizeHandler,
+    OrganizePayload,
+    TestModeUndoHandler,
+    TestModeUndoPayload,
+)
+from amane.handlers.models import OrganizeResult
+from amane.library.journal import ChangeJournal
+from amane.library.rules import WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME
+from tests.helpers import tree_snapshot
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+SERIES_TEMPLATE = "{series}/{number}/{number}.{ext}"
+SINGLE_TEMPLATE = "{number}/{number}.{ext}"
+
+
+class _Env:
+    """源库 (单集库) 与两个暂存库: 已整理库按单集结构, 待移入库按系列结构."""
+
+    def __init__(self, repo: Repository, store: ResourceStore, tmp_path: Path) -> None:
+        self.repo = repo
+        self.store = store
+        self.tmp = tmp_path
+        self.src_root = tmp_path / "src"
+        self.done_root = tmp_path / "done"
+        self.pending_root = tmp_path / "pending"
+        self.locks = LibraryTaskLocks()
+        self.src_id = 0
+        self.done_id = 0
+        self.pending_id = 0
+
+    async def build(
+        self,
+        *,
+        kind: LibrarySeriesKind = LibrarySeriesKind.SINGLE,
+        organize_to_done: bool = True,
+        src_template: str = "ZZZ/{number}.{ext}",
+    ) -> None:
+        for root in (self.src_root, self.done_root, self.pending_root):
+            root.mkdir()
+        done = await self.repo.create_library(
+            name="已整理", path=str(self.done_root), video_template=SINGLE_TEMPLATE, write_nfo=True
+        )
+        pending = await self.repo.create_library(
+            name="待移入", path=str(self.pending_root), video_template=SERIES_TEMPLATE, write_nfo=True
+        )
+        assert done.id is not None and pending.id is not None
+        self.done_id, self.pending_id = done.id, pending.id
+        src = await self.repo.create_library(
+            name="源库",
+            path=str(self.src_root),
+            video_template=src_template,
+            write_nfo=False,
+            series_kind=kind,
+            organize_target_id=self.done_id if organize_to_done else None,
+            misfit_target_id=self.pending_id,
+        )
+        assert src.id is not None
+        self.src_id = src.id
+
+    async def add(self, rel: str, number: str, *, series: str | None = None, scraped: bool = True) -> int:
+        path = self.src_root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"v")
+        meta_id = None
+        if scraped:
+            meta = await self.repo.upsert_metadata(number=number, series=series)
+            meta_id = meta.id
+        media = await self.repo.create_media_file(
+            self.src_id,
+            path=str(path),
+            number=number,
+            status=MediaFileStatus.SCRAPED if scraped else MediaFileStatus.PENDING,
+            metadata_id=meta_id,
+        )
+        assert media.id is not None
+        return media.id
+
+    async def organize(self) -> OrganizeResult:
+        handler = OrganizeHandler(self.repo, HotSettings(), self.store, None, library_locks=self.locks)
+        result = await handler.handle(OrganizePayload(library_id=self.src_id, path=str(self.src_root)))
+        assert result.success is True, result.error
+        assert result.result is not None
+        return result.result
+
+    def records(self, root: Path) -> list[dict[str, str]]:
+        with (root / WORK_LOG_FILENAME).open(encoding="utf-8-sig", newline="") as handle:
+            return list(csv.DictReader(handle))
+
+
+@pytest.fixture
+def env(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> _Env:
+    return _Env(repo, resource_store, tmp_path)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_single_library_sorts_into_staging_libraries(env: _Env) -> None:
+    await env.build()
+    series_id = await env.add("loose/S-001.mp4", "S-001", series="ABC系列")
+    single_id = await env.add("x/N-001.mp4", "N-001")
+    blank_id = await env.add("y/N-003.mp4", "N-003", series="　 ")
+    unscraped_id = await env.add("U-001.mp4", "U-001", scraped=False)
+    trailer_id = await env.add("N-009-trailer.mp4", "N-009")
+    # 去向上已被占用: 记为目标已存在, 留在原处.
+    occupied_id = await env.add("o/N-002.mp4", "N-002")
+    (env.done_root / "N-002").mkdir()
+    (env.done_root / "N-002" / "N-002.mp4").write_bytes(b"other")
+
+    result = await env.organize()
+
+    assert (result.organized, result.misfit, result.conflicted, result.skipped, result.failed) == (2, 1, 1, 2, 0)
+    pending_video = env.pending_root / "ABC系列" / "S-001" / "S-001.mp4"
+    assert pending_video.read_bytes() == b"v"
+    assert (pending_video.with_suffix(".nfo")).exists()  # 去向库的 write_nfo, 不是源库的
+    assert (env.done_root / "N-001" / "N-001.mp4").exists()
+    assert (env.done_root / "N-003" / "N-003.mp4").exists()
+    assert not (env.src_root / "ZZZ").exists()  # 源库自己的模板没有用
+    # 腾空的目录按本库根剪掉, 没动的留着.
+    assert not (env.src_root / "loose").exists() and not (env.src_root / "x").exists()
+    assert (env.src_root / "o" / "N-002.mp4").exists() and (env.src_root / "U-001.mp4").exists()
+
+    moved = {
+        series_id: (env.pending_id, pending_video),
+        single_id: (env.done_id, env.done_root / "N-001" / "N-001.mp4"),
+        blank_id: (env.done_id, env.done_root / "N-003" / "N-003.mp4"),
+    }
+    for media_id, (library_id, path) in moved.items():
+        row = await env.repo.get_media_file(media_id)
+        assert row is not None
+        assert (row.library_id, row.path) == (library_id, str(path))
+    for media_id in (unscraped_id, trailer_id, occupied_id):
+        row = await env.repo.get_media_file(media_id)
+        assert row is not None and row.library_id == env.src_id
+
+    # 工作文件写在整理到的库根, 暂存库的另一个库根没有.
+    assert not (env.pending_root / WORK_LOG_FILENAME).exists()
+    assert not (env.src_root / WORK_LOG_FILENAME).exists()
+    assert (env.done_root / WORK_LOG_FILENAME).read_bytes().startswith(b"\xef\xbb\xbf")
+    rows = env.records(env.done_root)
+    by_result = {row["结果"]: row for row in rows}
+    assert len(rows) == 6 and set(rows[0]) == {"时间", "来源库", "番号", "原路径", "结果", "新路径", "说明"}
+    assert {row["结果"] for row in rows} == {"已整理", "纠错移出", "未刮削跳过", "规则跳过", "目标已存在"}
+    assert [row["结果"] for row in rows].count("已整理") == 2
+    misfit_row = by_result["纠错移出"]
+    assert (misfit_row["来源库"], misfit_row["番号"], misfit_row["新路径"]) == ("源库", "S-001", str(pending_video))
+    assert misfit_row["原路径"] == str(env.src_root / "loose" / "S-001.mp4") and "待移入" in misfit_row["说明"]
+    assert by_result["目标已存在"]["新路径"] == str(env.done_root / "N-002" / "N-002.mp4")
+
+    progress = (env.done_root / WORK_PROGRESS_FILENAME).read_text(encoding="utf-8")
+    assert "已整理: 2" in progress and "纠错移出: 1" in progress and "本库还剩 3 条记录" in progress
+    assert f"未刮削\t{env.src_root / 'U-001.mp4'}" in progress
+    assert f"已刮削待处理\t{env.src_root / 'o' / 'N-002.mp4'}" in progress
+    assert str(pending_video) not in progress
+
+    # 中断后重跑: 只有留在原库的 3 条再被处理, 已经移走的不会再出现在记录里.
+    again = await env.organize()
+    assert (again.organized, again.misfit, again.conflicted, again.skipped) == (0, 0, 1, 2)
+    rerun = env.records(env.done_root)[len(rows) :]
+    assert sorted(row["结果"] for row in rerun) == ["未刮削跳过", "目标已存在", "规则跳过"]
+    assert {row["原路径"] for row in rerun} == {
+        str(env.src_root / "U-001.mp4"),
+        str(env.src_root / "N-009-trailer.mp4"),
+        str(env.src_root / "o" / "N-002.mp4"),
+    }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_series_library_direction_and_custom_folder_exemption(env: _Env) -> None:
+    await env.build(kind=LibrarySeriesKind.SERIES, organize_to_done=False, src_template=SERIES_TEMPLATE)
+    series_id = await env.add("ABC系列/S-001/S-001.mp4", "S-001", series="ABC系列")
+    single_id = await env.add("N-001/N-001.mp4", "N-001")
+    exempt_id = await env.add("(自定义)合集/N-002/N-002.mp4", "N-002")
+    full_width_id = await env.add("A/（自定义）合集/N-004.mp4", "N-004", series=" ")
+
+    result = await env.organize()
+
+    assert (result.misfit, result.failed, result.conflicted) == (1, 0, 0)
+    assert (env.pending_root / "N-001" / "N-001.mp4").exists() is False
+    # 系列库的放错片 (单集片) 进「纠错到」库.
+    row = await env.repo.get_media_file(single_id)
+    assert row is not None and row.library_id == env.pending_id
+    for media_id in (series_id, exempt_id, full_width_id):
+        kept = await env.repo.get_media_file(media_id)
+        assert kept is not None and kept.library_id == env.src_id
+    # 没设「整理到」: 工作文件写在本库根.
+    assert not (env.done_root / WORK_LOG_FILENAME).exists()
+    rows = env.records(env.src_root)
+    assert [r["结果"] for r in rows].count("纠错移出") == 1 and (env.src_root / WORK_PROGRESS_FILENAME).exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_targets_keeps_old_behaviour_and_writes_no_work_files(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    root = tmp_path / "lib"
+    video = root / "in" / "N-001.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"v")
+    lib = await repo.create_library(name="t", path=str(root), video_template=SINGLE_TEMPLATE, write_nfo=False)
+    assert lib.id is not None
+    meta = await repo.upsert_metadata(number="N-001", series="系列")
+    media = await repo.create_media_file(
+        lib.id, path=str(video), number="N-001", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+    )
+    handler = OrganizeHandler(repo, HotSettings(), resource_store, None, safe_dirs=None)
+
+    outcome = await handler.handle(OrganizePayload(library_id=lib.id, path=str(root)))
+
+    assert outcome.result is not None and (outcome.result.organized, outcome.result.misfit) == (1, 0)
+    moved = await repo.get_media_file(media.id)  # type: ignore[arg-type]
+    assert moved is not None and (moved.library_id, moved.path) == (lib.id, str(root / "N-001" / "N-001.mp4"))
+    assert sorted(p.name for p in root.iterdir()) == ["N-001"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_missing_target_directory_fails_before_touching_anything(env: _Env) -> None:
+    await env.build()
+    await env.add("x/N-001.mp4", "N-001")
+    env.done_root.rmdir()
+
+    handler = OrganizeHandler(env.repo, HotSettings(), env.store, None, safe_dirs=None, library_locks=env.locks)
+    outcome = await handler.handle(OrganizePayload(library_id=env.src_id, path=str(env.src_root)))
+
+    assert outcome.success is False
+    assert outcome.error is not None and "已整理" in outcome.error
+    assert (env.src_root / "x" / "N-001.mp4").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_undo_restores_files_path_and_library(env: _Env, test_mode_journal: ChangeJournal) -> None:
+    await env.build()
+    series_id = await env.add("loose/S-001.mp4", "S-001", series="ABC系列")
+    single_id = await env.add("x/N-001.mp4", "N-001")
+    before = tree_snapshot(env.src_root)
+    originals = {}
+    for media_id in (series_id, single_id):
+        row = await env.repo.get_media_file(media_id)
+        assert row is not None
+        originals[media_id] = (row.library_id, row.path)
+
+    await env.organize()
+
+    assert (env.pending_root / "ABC系列" / "S-001" / "S-001.mp4").exists()
+    undone = await TestModeUndoHandler(env.repo, library_locks=env.locks).handle(TestModeUndoPayload())
+
+    assert undone.success is True and undone.result is not None
+    assert (undone.result.skipped, undone.result.failed) == (0, 0)
+    assert tree_snapshot(env.src_root) == before
+    for media_id, (library_id, path) in originals.items():
+        row = await env.repo.get_media_file(media_id)
+        assert row is not None and (row.library_id, row.path) == (library_id, path)
+    # 去向库里被创建的文件与目录也撤回了; 工作文件是日志, 不在撤回之列.
+    assert not (env.pending_root / "ABC系列").exists() and not (env.done_root / "N-001").exists()
+    assert (env.done_root / WORK_LOG_FILENAME).exists()
