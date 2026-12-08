@@ -772,6 +772,15 @@
         "label": "Poll Interval",
         "description": "Task queue check interval (seconds)"
       },
+      "resume_on_start": {
+        "label": "Unfinished tasks on start",
+        "description": "What to do when the queue still holds scrape / organize tasks left from last run",
+        "options": {
+          "ask": "Ask me (worker paused, decide on the Tasks page)",
+          "continue": "Continue directly",
+          "restart": "Start over (cancel them and re-scrape films not yet organized)"
+        }
+      },
       "start_interval": {
         "label": "Start interval",
         "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait"

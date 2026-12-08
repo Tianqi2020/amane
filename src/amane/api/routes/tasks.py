@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, TypeAdapter
 
+from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summarize_unfinished
 from ...db import MediaFile, Repository
 from ...db.models import SortOrder, Task, TaskSortField, TaskStatus, TaskType
 from ...handlers import ActorScrapePayload, ScrapePayload
@@ -25,7 +26,14 @@ from ..models import (
     TaskResponse,
     TaskSubmission,
 )
-from ..models.tasks import TaskBatchRequest, TaskBatchResponse, TaskWorkerResponse
+from ..models.tasks import (
+    TaskBatchRequest,
+    TaskBatchResponse,
+    TaskResumeRequest,
+    TaskResumeResponse,
+    TaskResumeStatus,
+    TaskWorkerResponse,
+)
 from ..support.task_batch import execute_task_batch
 from ..support.task_resolve import resolve_submission
 
@@ -208,8 +216,41 @@ async def pause_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
 
 @router.post("/worker/resume")
 async def resume_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
+    # 启动时等待决定的暂停: 直接恢复等同选「继续」, 待决定状态一并清掉.
+    runtime.resume_pending = False
     runtime.worker.set_paused(False)
     return TaskWorkerResponse(paused=False)
+
+
+@router.get("/resume")
+async def get_task_resume(runtime: RuntimeDep, repo: RepoDep) -> TaskResumeStatus:
+    """启动时上次没做完的任务数. 数量取当前实况; 期间已被取消光了就自动结束等待."""
+    if not runtime.resume_pending:
+        return TaskResumeStatus(pending=False)
+    summary = await summarize_unfinished(repo)
+    if not summary.total:
+        runtime.resume_pending = False
+        runtime.worker.set_paused(False)
+        return TaskResumeStatus(pending=False)
+    return TaskResumeStatus(pending=True, **summary.model_dump())
+
+
+@router.post("/resume")
+async def decide_task_resume(
+    req: Annotated[TaskResumeRequest, Body(...)], runtime: RuntimeDep, repo: RepoDep
+) -> TaskResumeResponse:
+    """对启动时没做完的任务作决定; 没有待决定的事时 409. 处置完才恢复 worker."""
+    if not runtime.resume_pending:
+        raise HTTPException(status_code=409, detail="没有待决定的恢复")
+    if req.action == "restart":
+        outcome = await restart_unfinished(repo)
+    elif req.action == "discard":
+        outcome = await discard_all(repo)
+    else:
+        outcome = ResumeOutcome(action="continue")
+    runtime.resume_pending = False
+    runtime.worker.set_paused(False)
+    return TaskResumeResponse.model_validate(outcome.model_dump())
 
 
 @router.post("/batch")

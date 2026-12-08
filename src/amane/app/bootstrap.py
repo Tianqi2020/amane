@@ -34,6 +34,7 @@ from ..scheduler.worker import AsyncWorker
 from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
+from .resume import restart_unfinished, summarize_unfinished
 from .runtime import AppRuntime, build_handlers, build_network_stack, build_r18_db
 
 if TYPE_CHECKING:
@@ -233,6 +234,18 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
     )
+    resume_pending = False
+    policy = hot.worker.resume_on_start
+    if policy != "continue":
+        unfinished = await summarize_unfinished(repo)
+        if unfinished.total:
+            if policy == "restart":
+                await restart_unfinished(repo)
+            else:
+                # 决定之前不认领: 暂停是 worker 自带的, 手动 "恢复" 等同「继续」(见 resume_task_worker).
+                worker.set_paused(True)
+                resume_pending = True
+                logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     worker.start()
 
     cron_scheduler = CronScheduler(repo)
@@ -273,6 +286,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         proxy_failure_cache=ProxyFailureCache(),
         watcher_service=watcher_service,
         feed_service=feed_service,
+        resume_pending=resume_pending,
         safe_dirs=safe_dirs,
         api_token=api_token,
         image_token=image_token,

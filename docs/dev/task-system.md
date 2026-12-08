@@ -148,6 +148,10 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 进程内 `_paused`, 不写入 HotSettings. 暂停只停 `claim_next_task`, 循环仍在, 已认领的继续运行, 入队不受影响. `_rebuild()` 把 pause 复制到新 worker, 避免 PATCH 配置时意外恢复领队. 与退役不同: 退役不可逆且主循环退出.
 
+### 启动时恢复询问
+
+`worker.resume_on_start` (`ask` 默认 / `continue` / `restart`) 决定启动清扫 (`recover_interrupted_tasks`) 之后, 队列里仍排队的刮削 / 整理 / 演员刮削 / 刷新 (`app/resume.py::RESUME_TYPES`) 怎么办. `ask`: worker 以暂停状态启动, `AppRuntime.resume_pending` 置位, `GET /tasks/resume` 返回各类型数量, `POST /tasks/resume {action}` 决定; 普通的 `POST /tasks/worker/resume` 等同 `continue` 并清状态. `restart`: 取消这些排队任务 (FAILED + 取消原因), 对没整理落盘的影片重新提交刮削 (`use_cache` 只含 `trans`, 旧任务的 legacy_nfo / 优先级保留), 整理仍由刮削完成后照常派生. 「整理落盘」的依据是 DONE 的 ORGANIZE 记录 (`organized_media_file_ids`: 结果里 `organized + misfit` 计数, 单文件范围 ≥ 1, 多文件快照须 ≥ 文件数; 按目录 / 整库范围的整理不计入, 也不会被重提). `discard`: 取消全部排队任务.
+
 ### 取消
 
 `AsyncWorker.cancel_task(task_id)` 通过给运行中的 asyncio task 注入 `CancelledError`; `AppRuntime.cancel_task` 依次尝试当前与退役 worker, 批量接口与助理 bridge 都经由它.
