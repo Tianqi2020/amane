@@ -739,6 +739,28 @@ async def test_one_failing_video_does_not_stop_the_batch(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_failed_video_still_reports_vr_stereo_format(
+    client: AsyncClient,
+    make_case: Callable[..., Any],
+    probe: dict[str, VideoSize],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """VR 条目处理中整体出错: 结果里的立体排布仍按 VR 状态给出, 不写死非 VR."""
+    case = await make_case("ABC-123-C.mp4", tags=["VR"])
+    probe["ABC-123-C.mp4"] = VideoSize(width=7680, height=3840)
+
+    async def boom(video: Path, **kwargs: Any) -> Any:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(file_marks, "patch_nfo_file_marks", boom)
+
+    (item,) = (await _run(client, case.media_id))["results"]
+
+    assert item["nfo"] == "failed"
+    assert item["stereo_format"] is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_definition_is_recomputed_when_vr_status_changed(
     client: AsyncClient,
     make_case: Callable[..., Any],
