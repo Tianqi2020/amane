@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -328,8 +329,6 @@ def clear_residues(residues: list[Residue]) -> ClearResiduesResult:
             result.failed.append(str(path))
             continue
         result.removed += 1
-        try:
+        with contextlib.suppress(OSError):
             path.parent.rmdir()
-        except OSError:
-            pass
     return result
