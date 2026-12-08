@@ -942,8 +942,8 @@ async def test_organize_subtitles_follow_cd(repo: Repository, resource_store: Re
 
     dest_dir = lib_root / "Studio" / "NSFS-039"
     assert (dest_dir / "NSFS-039-CD1.srt").read_text() == "cd1sub"
-    # 无分集标记的字幕也归 CD1, 与 CD1 字幕没有后缀可区分: 撞名按冲突处理, 后到的留在源目录.
-    assert (src_dir / "NSFS-039.srt").read_text() == "unmarked"
+    # 无分集标记的字幕也归 CD1, 与 CD1 字幕撞名: 排序靠后的退回源字幕文件名, 两个都落盘.
+    assert (dest_dir / "NSFS-039.srt").read_text() == "unmarked"
     assert (dest_dir / "NSFS-039-CD2.ass").read_text() == "cd2sub"
 
 
