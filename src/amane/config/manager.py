@@ -2,6 +2,7 @@ import contextlib
 import importlib
 import os
 import re
+import sys
 import tempfile
 import tomllib
 from copy import copy
@@ -755,6 +756,68 @@ class TestModeConfig(BaseModel):
     )
 
 
+def _default_rar_path() -> str:
+    """Windows 取 WinRAR 的默认安装位置, 其余系统取 PATH 里的 ``rar``."""
+    return r"C:\Program Files\WinRAR\Rar.exe" if sys.platform == "win32" else "rar"
+
+
+def _default_preset_reasons() -> list[str]:
+    return ["不好看", "画质差", "有更好的版本", "不喜欢演员"]
+
+
+class DiscardConfig(BaseModel):
+    """弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走."""
+
+    rar_path: str = Field(
+        default_factory=_default_rar_path,
+        description="rar 命令行程序 (Rar.exe, 不是 WinRAR.exe); 只写程序名时到 PATH 里找",
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
+    )
+    archive_root: str = Field(
+        default="",
+        description=(
+            "等待上传文件夹: 弃置影片的 rar 放在这里. 必须是已存在的目录的绝对路径, 不能在任何媒体库之内, "
+            "也不能把媒体库包在里面; 留空时弃置功能不可用"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    password: str = Field(
+        default="",
+        description="rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它",
+    )
+    recovery_percent: int = Field(
+        default=3, ge=0, le=10, description="rar 恢复记录占比 (-rr), 抵御压缩包局部损坏; 0 关闭"
+    )
+    preset_reasons: list[str] = Field(
+        default_factory=_default_preset_reasons, description="弃置对话框里可选的原因; 填写新原因时会自动加入这里"
+    )
+
+    @field_validator("rar_path", "archive_root", "password")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("rar_path")
+    @classmethod
+    def _require_rar_path(cls, value: str) -> str:
+        if not value:
+            raise ValueError("rar 程序路径不能为空")
+        return value
+
+    @field_validator("archive_root")
+    @classmethod
+    def _require_absolute_root(cls, value: str) -> str:
+        if value and not Path(value).is_absolute():
+            raise ValueError("等待上传文件夹必须是绝对路径")
+        return value
+
+    @field_validator("preset_reasons")
+    @classmethod
+    def _clean_reasons(cls, value: list[str]) -> list[str]:
+        """去首尾空白、去空、去重 (保序)."""
+        return list(dict.fromkeys(item.strip() for item in value if item.strip()))
+
+
 class SrConfig(BaseModel):
     enabled: bool = False
 
@@ -882,6 +945,9 @@ _VALUE_PLACEHOLDER = "{value}"
 _PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
 
 
+_VALUELESS_CATEGORIES = frozenset({NfoTagCategory.SUBTITLE, NfoTagCategory.DISCARDED})
+"""没有值的类别: 写法原样写入, 不含 ``{value}``."""
+
 _FILE_VALUE_CATEGORIES = frozenset({NfoTagCategory.DEFINITION, NfoTagCategory.FRAME_RATE})
 """补丁要按写法认出自己写的标签, 因此写法不能只是 ``{value}``."""
 
@@ -918,6 +984,7 @@ def _default_nfo_tags() -> dict[NfoTagCategory, NfoTagRule]:
         NfoTagCategory.DEFINITION: NfoTagRule(element=tag, template="分辨率:{value}"),
         NfoTagCategory.FRAME_RATE: NfoTagRule(element=tag, template="帧率:{value}"),
         NfoTagCategory.SUBTITLE: NfoTagRule(element=tag, template="中文字幕"),
+        NfoTagCategory.DISCARDED: NfoTagRule(element=tag, template="弃置"),
     }
 
 
@@ -983,7 +1050,7 @@ class NfoConfig(BaseModel):
         for category, rule in tags.items():
             if not rule.template:
                 continue
-            if category is NfoTagCategory.SUBTITLE:
+            if category in _VALUELESS_CATEGORIES:
                 others = [p for p in _PLACEHOLDER_RE.findall(rule.template) if p != _VALUE_PLACEHOLDER]
                 if others:
                     raise ValueError(f"{category} 的写法不能含 {{value}} 以外的占位符: {others[0]}")
@@ -1223,6 +1290,7 @@ class HotSettings(BaseModel):
     worker: WorkerConfig = WorkerConfig()
     logging: LoggingConfig = LoggingConfig()
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
+    discard: DiscardConfig = Field(default_factory=DiscardConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
 

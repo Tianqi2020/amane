@@ -204,6 +204,8 @@ class NfoTagCategory(StrEnum):
     DEFINITION = "definition"
     FRAME_RATE = "frame_rate"
     SUBTITLE = "subtitle"
+    DISCARDED = "discarded"
+    """弃置影片 (视频已移走); 与中文字幕一样没有值, 写法原样写入."""
 
 
 class WatermarkCorner(StrEnum):
