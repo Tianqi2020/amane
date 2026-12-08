@@ -835,6 +835,49 @@ class SeriesFolderReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class DuplicateReviewStatus(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+
+
+class DuplicateResolution(StrEnum):
+    REPLACE = "replace"
+    """库里已有的文件移入回收目录, 被拦下的文件继续整理."""
+    KEEP_OLD = "keep_old"
+    """被拦下的文件移入回收目录."""
+    KEEP_BOTH = "keep_both"
+    """两份都保留, 被拦下的文件继续整理."""
+    SOURCE_CHANGED = "source_changed"
+    """已无重复 (已有文件被删除或换了条目)."""
+
+
+class DuplicateReview(SQLModel, table=True):
+    """整理前查重发现库里已有同番号同版本的文件而暂不整理的文件; 每个文件只有一行.
+
+    两个文件外键均为 SET NULL: ``KEEP_OLD`` 会删除被拦下文件的行, 记录仍须留在「已处理」里,
+    此时用 ``path`` / ``other_path`` 快照显示.
+    """
+
+    __tablename__ = "duplicate_reviews"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    media_file_id: int | None = Field(default=None, foreign_key="media_files.id", unique=True, ondelete="SET NULL")
+    """被拦下的文件."""
+    other_media_file_id: int | None = Field(default=None, foreign_key="media_files.id", ondelete="SET NULL")
+    """库里已有的文件; 有多个候选时取 id 最小的一个."""
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    path: str
+    other_path: str
+    """两份文件路径的快照: hold 时写入, resolve 时更新."""
+    status: DuplicateReviewStatus = Field(index=True)
+    resolution: DuplicateResolution | None = None
+    """``PENDING`` 时为 None."""
+    approved_other_ids: list[int] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    """``KEEP_BOTH`` 时记下批准时的全部候选 id; 之后出现新的候选就重新拦下."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class AgentSessionStatus(StrEnum):
     ACTIVE = "active"
     AWAITING_APPROVAL = "awaiting_approval"
