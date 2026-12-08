@@ -23,6 +23,7 @@ class Repository(
     repos.DuplicateReviewsRepoMixin,
     repos.FacetsRepoMixin,
     repos.FeedsRepoMixin,
+    repos.IdentityReviewsRepoMixin,
     repos.LibrariesRepoMixin,
     repos.MediaRepoMixin,
     repos.MetadataRepoMixin,

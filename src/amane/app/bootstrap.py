@@ -209,6 +209,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         semantic=semantic_service,
     )
 
+    # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
+    requeued, failed = await repo.recover_interrupted_tasks()
+    if requeued or failed:
+        logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
+
     worker = AsyncWorker(
         repo=repo,
         handlers=handlers,

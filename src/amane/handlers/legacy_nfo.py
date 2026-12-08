@@ -6,14 +6,15 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..aggregate.models import AggregatedMetadata
-from ..aggregate.reconcile import FieldComparison, FieldValue, Verdict
+from ..aggregate.reconcile import DifferenceAssessment, FieldComparison, FieldValue, Verdict
 from ..crawlers.models import FilmActor
-from ..db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from ..db.models import IdentityVerdict, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from ..db.repo_types import MetadataFields
 from ..enums import MetadataField, SiteName
-from ..llm.adjudicator import Choice, Ruling
+from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 
@@ -22,6 +23,8 @@ NFO_SOURCE = str(SiteName.LOCAL_NFO)
 class ImportOutcome:
     reviews: list[NfoFieldReview] = field(default_factory=list)
     locked: set[MetadataField] = field(default_factory=set)
+    identity: IdentityFinding | None = None
+    """差别很大且没能确认是同一部片时有值; 其余为 None."""
 
     @property
     def pending(self) -> int:
@@ -167,3 +170,74 @@ def metadata_update(name: MetadataField, value: FieldValue) -> MetadataFields:
             return {"actors": list(value)}
         case _:
             raise ValueError(f"字段 {name} 不接受 {type(value).__name__} 类型的值")
+
+
+# --- 身份核对: 旧 NFO 与网上差别很大时, 视频是不是刮到的这部片 ---
+
+_IDENTITY_SHOWN: tuple[MetadataField, ...] = (
+    MetadataField.ACTORS,
+    MetadataField.RELEASE,
+    MetadataField.RUNTIME,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+)
+
+
+@dataclass(frozen=True)
+class IdentityFinding:
+    """差别很大且没能确认是同一部片: 记身份待审所需的全部内容."""
+
+    verdict: IdentityVerdict
+    confidence: float | None
+    reason: str
+    file_duration: float | None
+    difference_reasons: list[str]
+    differences: list[dict[str, Any]]
+
+
+def difference_summary(comparisons: Sequence[FieldComparison]) -> list[dict[str, Any]]:
+    """差异摘要: 标题 (两边都有时, 仅供参考) 与身份相关字段里两边不一致的项."""
+    by_field = {c.field: c for c in comparisons}
+    out: list[dict[str, Any]] = []
+    title = by_field.get(MetadataField.TITLE)
+    if title is not None and title.nfo is not None and title.online is not None:
+        out.append({"field": str(MetadataField.TITLE), "nfo": title.nfo, "online": title.online})
+    for name in _IDENTITY_SHOWN:
+        c = by_field.get(name)
+        if c is not None and c.verdict is Verdict.CONFLICT:
+            out.append({"field": str(name), "nfo": c.nfo, "online": c.online})
+    return out
+
+
+def judge_identity(
+    assessment: DifferenceAssessment,
+    comparisons: Sequence[FieldComparison],
+    identity: IdentityRuling | None,
+    *,
+    file_duration: float | None,
+    min_confidence: float,
+) -> IdentityFinding | None:
+    """``None`` 表示可以照常: 差别不大, 或大模型判定是同一部且把握够高.
+
+    ``identity`` 为 None 表示没有能回答身份问题的裁决器.
+    """
+    if not assessment.large:
+        return None
+    if identity is None:
+        verdict, confidence, reason = IdentityVerdict.UNAVAILABLE, None, ""
+    elif identity.same_film is SameFilm.UNDECIDED:
+        verdict, confidence, reason = IdentityVerdict.UNDECIDED, None, identity.reason
+    elif identity.same_film is SameFilm.NO:
+        verdict, confidence, reason = IdentityVerdict.NO, identity.confidence, identity.reason
+    elif identity.confidence >= min_confidence:
+        return None
+    else:
+        verdict, confidence, reason = IdentityVerdict.LOW_CONFIDENCE, identity.confidence, identity.reason
+    return IdentityFinding(
+        verdict=verdict,
+        confidence=confidence,
+        reason=reason,
+        file_duration=file_duration,
+        difference_reasons=[str(r) for r in assessment.reasons],
+        differences=difference_summary(comparisons),
+    )

@@ -396,6 +396,38 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return result.rowcount
 
+    async def recover_interrupted_tasks(
+        self, requeue_types: Iterable[TaskType] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
+    ) -> tuple[int, int]:
+        """启动时清扫上次运行残留的 RUNNING (进程被强杀, 没走优雅关停), 须在 worker 认领前调用.
+
+        ``requeue_types`` 只读网络、重跑无副作用, 放回 QUEUED (清 started_at, 不加 retries) 自动重跑;
+        其余类型可能已半途改过文件, 标 FAILED 交人工处理. 返回 (放回队列数, 标失败数).
+        """
+        types = list(requeue_types)
+        async with self._write_session() as session:
+            requeued = 0
+            if types:
+                result = await session.exec(
+                    update(Task)
+                    .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types))
+                    .values({col(Task.status): TaskStatus.QUEUED, col(Task.started_at): None})
+                )
+                requeued = result.rowcount
+            result = await session.exec(
+                update(Task)
+                .where(col(Task.status) == TaskStatus.RUNNING)
+                .values(
+                    {
+                        col(Task.status): TaskStatus.FAILED,
+                        col(Task.error): "上次运行异常退出, 任务被中断",
+                        col(Task.finished_at): _utcnow(),
+                    }
+                )
+            )
+            await session.commit()
+            return requeued, result.rowcount
+
     async def list_tasks(
         self,
         statuses: Iterable[TaskStatus] | None = None,

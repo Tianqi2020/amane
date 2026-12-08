@@ -913,6 +913,10 @@ class NfoConfig(BaseModel):
     )
     """缺类别补默认; 未知类别丢弃."""
     write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
+    male_actors: bool = Field(
+        default=False,
+        description="NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)",
+    )
     series_folder_check: bool = Field(
         default=False,
         description=(
@@ -982,6 +986,10 @@ class NfoImportConfig(BaseModel):
     未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
     """
 
+    auto_on_scrape: bool = Field(
+        default=False,
+        description="刮削媒体库里的文件时自动读取旁边的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削",
+    )
     llm_enabled: bool = False
     api_key: str | None = None
     api_type: ApiType = ApiType.ANTHROPIC
