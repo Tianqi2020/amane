@@ -407,6 +407,7 @@ class OfficialCrawler(Crawler):
             actors=film_actors(actors),
             studio=studio or None,
             release=release or None,
+            release_physical=release or None,
             runtime=runtime,
             tags=tags,
             series=series or None,

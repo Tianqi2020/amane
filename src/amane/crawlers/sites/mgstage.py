@@ -283,8 +283,11 @@ class MGStageCrawler(Crawler):
         runtime_raw = extract_text(html, '//th[contains(text(),"収録時間")]/following-sibling::td/text()')
         runtime = self._parse_runtime(runtime_raw)
 
-        release_raw = extract_text(html, '//th[contains(text(),"配信開始日")]/following-sibling::td/text()')
-        release = release_raw.strip() if release_raw else None
+        # 同页两栏: 商品発売日 是实体版发售日, 配信開始日 是配信日; 发行日期取实体优先.
+        digital_raw = extract_text(html, '//th[contains(text(),"配信開始日")]/following-sibling::td/text()')
+        physical_raw = extract_text(html, '//th[contains(text(),"商品発売日")]/following-sibling::td/text()')
+        release_digital = digital_raw.strip() if digital_raw else None
+        release_physical = physical_raw.strip() if physical_raw else None
 
         cover = extract_text(html, '//a[@id="EnlargeImage"]/@href', '//img[@class="enlarge_image"]/@src')
         thumb_url = cover or None
@@ -304,7 +307,9 @@ class MGStageCrawler(Crawler):
             actors=film_actors(actors),
             studio=studio or None,
             publisher=publisher or None,
-            release=release,
+            release=release_physical or release_digital,
+            release_physical=release_physical,
+            release_digital=release_digital,
             runtime=runtime,
             tags=tags,
             series=series or None,

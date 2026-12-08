@@ -105,12 +105,14 @@ class GigaCrawler(Crawler):
             )
         )
 
+        release = extract_text(html, self._work_field("DVDリリース日")) or None
         return MediaMetadata(
             number=extract_text(html, self._work_field("作品番号")),
             title=title,
             actors=film_actors(actors),
             studio="GIGA",
-            release=extract_text(html, self._work_field("DVDリリース日")) or None,
+            release=release,
+            release_physical=release,
             runtime=self._parse_runtime(extract_text(html, self._work_field("収録時間"))),
             tags=tags,
             directors=directors,
