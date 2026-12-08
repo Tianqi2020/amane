@@ -1,8 +1,11 @@
 """视频画面大小与帧率读取: 各容器的真实样例 (ffmpeg 生成, 几 KB), 测试本身不依赖 ffmpeg."""
 
+import io
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pymediainfo import MediaInfo
 
 from amane.media.video_probe import probe_video_size
 from amane.parsing import VideoSize
@@ -62,3 +65,28 @@ async def test_probe_survives_library_errors(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_video_size_defaults() -> None:
     assert VideoSize(width=1, height=2).frame_rate is None
+
+
+@pytest.mark.asyncio
+async def test_transport_stream_reads_only_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TS 没有容器头, MediaInfo 会读完整个文件; 只给它看前段, 末尾追加的字节不可见."""
+    sample = (SAMPLES / "ts_1920x1080.ts").read_bytes()
+    big = tmp_path / "big.ts"
+    big.write_bytes(sample + bytes([0xFF]) * (len(sample) * 4))
+    monkeypatch.setattr("amane.media.video_probe._TRANSPORT_STREAM_READ_CAP", len(sample))
+    visible: list[int] = []
+    original = MediaInfo.parse
+
+    def spy(source: object, **kwargs: Any) -> MediaInfo:
+        assert isinstance(source, io.RawIOBase)
+        visible.append(source.seek(0, io.SEEK_END))
+        source.seek(0)
+        assert len(source.read()) == len(sample)
+        source.seek(0)
+        return original(source, **kwargs)
+
+    monkeypatch.setattr("amane.media.video_probe.MediaInfo.parse", spy)
+    size = await probe_video_size(big)
+    assert size is not None
+    assert (size.width, size.height) == (1920, 1080)
+    assert visible == [len(sample)]

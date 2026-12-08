@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import math
+from collections.abc import Buffer
 from pathlib import Path
+from typing import BinaryIO
 
 import structlog
 from pymediainfo import MediaInfo
@@ -17,6 +20,42 @@ logger = structlog.get_logger()
 # MediaInfo 的解析速度 (0 至 1). 0 只读容器头: 实测 mp4 (含 moov 在尾部) 与 mkv 约读取数百 KB,
 # 且已能取得宽高; 提高该值会让 MediaInfo 继续读取数十 MB 以上去统计码率与时长, 对 NAS 无益.
 _PARSE_SPEED = 0.0
+
+# MPEG-TS 没有容器头, MediaInfo 不论解析速度都会顺序读完整个文件; 画面参数在开头的码流里,
+# 因此只给它看文件前段. 实测 1080p 码流 2 MB 即可读出宽高.
+_TRANSPORT_STREAM_SUFFIXES = frozenset({".ts", ".m2ts", ".mts", ".m2t", ".tp", ".trp"})
+_TRANSPORT_STREAM_READ_CAP = 8 * 1024 * 1024
+
+
+class _HeadReader(io.RawIOBase):
+    """把文件截成前 ``cap`` 字节的只读视图: 读到 cap 即 EOF, 从末尾定位按 cap 计算."""
+
+    def __init__(self, raw: BinaryIO, cap: int) -> None:
+        super().__init__()
+        self._raw = raw
+        self._cap = cap
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._raw.tell()
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._raw.tell(), io.SEEK_END: self._cap}[whence]
+        return self._raw.seek(min(max(base + offset, 0), self._cap))
+
+    def readinto(self, buffer: Buffer, /) -> int:
+        view = memoryview(buffer).cast("B")
+        size = min(len(view), self._cap - self._raw.tell())
+        if size <= 0:
+            return 0
+        data = self._raw.read(size)
+        view[: len(data)] = data
+        return len(data)
 
 
 def _frame_rate(raw: object) -> float | None:
@@ -40,7 +79,12 @@ def probe_video_size(path: Path) -> VideoSize | None:
         if disk is None:
             logger.debug("video probe skipped: file missing", path=str(path))
             return None
-        tracks = MediaInfo.parse(str(disk), parse_speed=_PARSE_SPEED).video_tracks
+        if disk.suffix.lower() in _TRANSPORT_STREAM_SUFFIXES:
+            with disk.open("rb") as raw:
+                head = _HeadReader(raw, _TRANSPORT_STREAM_READ_CAP)
+                tracks = MediaInfo.parse(head, parse_speed=_PARSE_SPEED).video_tracks
+        else:
+            tracks = MediaInfo.parse(str(disk), parse_speed=_PARSE_SPEED).video_tracks
     except Exception:
         logger.debug("video probe failed", path=str(path), exc_info=True)
         return None
