@@ -606,6 +606,10 @@
         "label": "Write series as <set>",
         "description": "Emby creates a collection for every <set>; turn off to keep only <series>"
       },
+      "series_folder_check": {
+        "label": "Check series folder",
+        "description": "Before organizing, check the \"series folder\\number folder\" path: if the folder name matches none of the series, studio or publisher, hold the file and send it to conflict review. Folders starting with \"(自定义)\" are skipped"
+      },
       "lockdata": {
         "label": "Lock metadata",
         "description": "Write <lockdata>true</lockdata> so Emby does not overwrite the NFO metadata with online data on refresh"

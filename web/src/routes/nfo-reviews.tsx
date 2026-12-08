@@ -7,6 +7,7 @@ import {
   SegmentedControl,
   Stack,
   Table,
+  Tabs,
   Text,
   Textarea,
   Title,
@@ -29,6 +30,7 @@ import type {
   NfoReviewStatus,
 } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
+import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 
@@ -213,6 +215,27 @@ function CustomDialog({
 }
 
 function NfoReviewsPage() {
+  const { t } = useTranslation("nfoReviews");
+  return (
+    <Stack gap="md">
+      <Title order={2}>{t("title")}</Title>
+      <Tabs defaultValue="nfo" keepMounted={false}>
+        <Tabs.List>
+          <Tabs.Tab value="nfo">{t("tabs.nfo")}</Tabs.Tab>
+          <Tabs.Tab value="series">{t("tabs.series")}</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="nfo" pt="md">
+          <NfoConflicts />
+        </Tabs.Panel>
+        <Tabs.Panel value="series" pt="md">
+          <SeriesFolderReviews />
+        </Tabs.Panel>
+      </Tabs>
+    </Stack>
+  );
+}
+
+function NfoConflicts() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<NfoReviewStatus>("pending");
@@ -254,7 +277,6 @@ function NfoReviewsPage() {
 
   return (
     <Stack gap="md">
-      <Title order={2}>{t("title")}</Title>
       <SegmentedControl
         w="fit-content"
         value={status}

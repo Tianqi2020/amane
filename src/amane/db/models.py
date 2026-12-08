@@ -799,6 +799,42 @@ class NfoFieldReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class SeriesFolderReviewStatus(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+
+
+class SeriesFolderResolution(StrEnum):
+    SOURCE_CHANGED = "source_changed"
+    """换源后系列与文件夹一致."""
+    KEEP_FOLDER = "keep_folder"
+    """系列改写为文件夹名."""
+    ACCEPT_NEW = "accept_new"
+    """接受新系列, 视频随之移入新系列文件夹."""
+
+
+class SeriesFolderReview(SQLModel, table=True):
+    """整理前校验发现「系列文件夹」与条目系列不一致而暂不整理的文件; 每个文件只有一行."""
+
+    __tablename__ = "series_folder_reviews"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    media_file_id: int = Field(foreign_key="media_files.id", unique=True, ondelete="CASCADE")
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    folder_name: str
+    series: str | None = None
+    studio: str | None = None
+    publisher: str | None = None
+    """series / studio / publisher 是拦下时的快照."""
+    status: SeriesFolderReviewStatus = Field(index=True)
+    resolution: SeriesFolderResolution | None = None
+    """``PENDING`` 时为 None."""
+    approved_series: str | None = None
+    """``ACCEPT_NEW`` 时记下批准的系列值; 系列再变就不再算批准."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class AgentSessionStatus(StrEnum):
     ACTIVE = "active"
     AWAITING_APPROVAL = "awaiting_approval"
