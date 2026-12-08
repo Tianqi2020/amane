@@ -861,6 +861,48 @@
         }
       }
     },
+    "/api/media/batch/stereo-format": {
+      "post": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Batch Set Stereo Format",
+        "description": "批量写入手动立体排布并重算有效分辨率; 不存在的 id 计入 missing.",
+        "operationId": "batch_set_stereo_format",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaBatchStereoFormatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaBatchStereoFormatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media/{media_id}": {
       "get": {
         "tags": [
@@ -12464,6 +12506,64 @@
         ],
         "title": "MediaBatchRestoreNfoResponse"
       },
+      "MediaBatchStereoFormatRequest": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Ids",
+            "description": "MediaFile ID 列表; 上限防 SQLite 绑定变量超限"
+          },
+          "stereo_format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StereoFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "手动值; NONE 为明确设为非立体, 空为清除"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids",
+          "stereo_format"
+        ],
+        "title": "MediaBatchStereoFormatRequest",
+        "description": "批量设定手动立体排布; ``stereo_format`` 为空表示清除手动值 (恢复自动推导)."
+      },
+      "MediaBatchStereoFormatResponse": {
+        "properties": {
+          "updated": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Updated",
+            "description": "已更新的 MediaFile ID"
+          },
+          "missing": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Missing",
+            "description": "不存在的 id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "updated",
+          "missing"
+        ],
+        "title": "MediaBatchStereoFormatResponse"
+      },
       "MediaFileResponse": {
         "properties": {
           "id": {
@@ -12572,6 +12672,59 @@
             ],
             "title": "Definition"
           },
+          "video_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Width",
+            "description": "实测画面宽度 (像素), 读不出为空"
+          },
+          "video_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Height",
+            "description": "实测画面高度 (像素), 读不出为空"
+          },
+          "video_frame_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Frame Rate",
+            "description": "实测帧率 (fps, 容器原值), 读不出为空"
+          },
+          "stereo_format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StereoFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "有效立体排布: 手动值优先, 否则 VR 条目按宽高比猜测; 空为无 / 未知"
+          },
+          "stereo_format_manual": {
+            "type": "boolean",
+            "title": "Stereo Format Manual",
+            "description": "立体排布是否为手动设定",
+            "default": false
+          },
           "metadata_id": {
             "anyOf": [
               {
@@ -12655,6 +12808,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/MediaFileStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stereo_format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StereoFormat"
               },
               {
                 "type": "null"
@@ -17430,6 +17593,19 @@
           "waifu-photo-2x"
         ],
         "title": "SrPreset"
+      },
+      "StereoFormat": {
+        "type": "string",
+        "enum": [
+          "NONE",
+          "FSBS",
+          "HSBS",
+          "FTAB",
+          "HTAB",
+          "MVC"
+        ],
+        "title": "StereoFormat",
+        "description": "3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体."
       },
       "TaskBatchAction": {
         "type": "string",
