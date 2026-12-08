@@ -61,7 +61,12 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { metaSearchForFacet } from "@/lib/facets";
 import { ageFromBirthday } from "@/lib/format-birthday";
-import { BROWSE_GC_TIME, GRID_PREFETCH_MARGIN, nextOffsetPageParam } from "@/lib/infinite-list";
+import {
+  BROWSE_GC_TIME,
+  flattenUniquePages,
+  GRID_PREFETCH_MARGIN,
+  nextOffsetPageParam,
+} from "@/lib/infinite-list";
 import { DEFAULT_METADATA_SORT_PREFERENCE, sortOptionsWithoutSeeded } from "@/lib/media/browse";
 import { proxyImageUrl } from "@/lib/utils";
 import { ProxyImage } from "@/components/media/proxy-image";
@@ -358,7 +363,7 @@ function ActorDetailPage() {
     deleteMutation.mutate({ path: { kind: "actor" }, body: { facet_ids: [id], action: "delete" } });
   }
 
-  const items = useMemo(() => data?.pages.flatMap((p) => p.items) ?? [], [data]);
+  const items = useMemo(() => flattenUniquePages(data?.pages), [data]);
   const total = data?.pages[0]?.total ?? 0;
 
   if (!validId) {
