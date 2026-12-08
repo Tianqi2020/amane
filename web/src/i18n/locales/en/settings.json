@@ -1058,5 +1058,33 @@
         "description": "Log every change to library files, keep originals instead of deleting them, and undo or commit later. Database changes are not rolled back"
       }
     }
+  },
+  "testMode": {
+    "cardTitle": "Test mode records",
+    "stateOn": "On",
+    "stateOff": "Off",
+    "undoRunning": "Undo running",
+    "disabledWithEntries": "Test mode is off, but unresolved records remain. You can still restore or clear them.",
+    "summary": "{{value}} changes recorded, .amane_undo uses {{size}}",
+    "libraryRow": "{{name}}: {{value}}",
+    "unknownLibrary": "Not in any library",
+    "undoAll": "Restore all",
+    "commit": "Keep changes and clear records",
+    "loadError": "Failed to load test mode status",
+    "undoSubmitted": "Undo task submitted",
+    "commitDone": "Records cleared",
+    "undoConfirmTitle": "Restore everything?",
+    "undoConfirmBody": "All {{value}} recorded changes will be reverted. Files you modified yourself, or whose original location is occupied, are skipped and listed in the task result.",
+    "undoConfirmNote": "Metadata and settings in the database are not rolled back.",
+    "commitConfirmTitle": "Keep changes and clear records?",
+    "commitConfirmBody": "This permanently deletes the original files saved in .amane_undo and {{value}} records. They can no longer be restored.",
+    "undoConfirmBody_one": "testMode.undoConfirmBody",
+    "undoConfirmBody_other": "testMode.undoConfirmBody",
+    "commitConfirmBody_one": "testMode.commitConfirmBody",
+    "commitConfirmBody_other": "testMode.commitConfirmBody",
+    "summary_one": "testMode.summary",
+    "summary_other": "testMode.summary",
+    "libraryRow_one": "testMode.libraryRow",
+    "libraryRow_other": "testMode.libraryRow"
   }
 }

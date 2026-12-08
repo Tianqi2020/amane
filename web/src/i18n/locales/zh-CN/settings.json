@@ -1058,5 +1058,25 @@
         "description": "对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键撤回或确认后清空记录. 数据库不退回"
       }
     }
+  },
+  "testMode": {
+    "cardTitle": "测试模式记录",
+    "stateOn": "已开启",
+    "stateOff": "已关闭",
+    "undoRunning": "撤回进行中",
+    "disabledWithEntries": "测试模式已关闭, 但仍有未处理的记录, 可继续还原或清空.",
+    "summary": "已记录 {{value}} 项改动, .amane_undo 占用 {{size}}",
+    "libraryRow": "{{name}}: {{value}} 项",
+    "unknownLibrary": "未归属任何库",
+    "undoAll": "全部还原",
+    "commit": "保留改动并清空记录",
+    "loadError": "加载测试模式状态失败",
+    "undoSubmitted": "撤回任务已提交",
+    "commitDone": "已清空记录",
+    "undoConfirmTitle": "全部还原?",
+    "undoConfirmBody": "将把记录的 {{value}} 项改动全部撤回. 被你自己改过的文件、原位置已被占用的文件会跳过, 并在任务结果里列出.",
+    "undoConfirmNote": "数据库里的资料和设置不会退回.",
+    "commitConfirmTitle": "保留改动并清空记录?",
+    "commitConfirmBody": "会永久删除 .amane_undo 里保存的原文件与 {{value}} 项记录, 之后无法再还原."
   }
 }
