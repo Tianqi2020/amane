@@ -1,0 +1,248 @@
+"""SERIES_REFRESH: 解析本地系列的 DMM 系列 ID (快照 → r18 → DMM), 再把系列作品合并进清单. 来源用替身, 不联网."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+
+from amane.crawlers.factory import CrawlerFactory
+from amane.crawlers.models import SeriesRef, SeriesWork
+from amane.crawlers.series import SeriesCatalogSource
+from amane.db.models import SeriesWorkStatus
+from amane.db.repository import Repository
+from amane.handlers import SeriesRefreshHandler, SeriesRefreshPayload
+from amane.net.errors import FailureReason, SourceError
+
+DIGITAL_URL = "https://video.dmm.co.jp/av/content/?id=ymdd00454"
+MONO_URL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1ymdd454/"
+
+
+def _source() -> AsyncMock:
+    source = AsyncMock(spec=SeriesCatalogSource)
+    source.r18_series.return_value = None
+    source.dmm_series.return_value = None
+    source.list_works.return_value = [SeriesWork(number="A-1"), SeriesWork(number="A-2")]
+    return source
+
+
+def _handler(repo: Repository, source: AsyncMock) -> SeriesRefreshHandler:
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    return SeriesRefreshHandler(repo, factory)
+
+
+async def _series_id(repo: Repository, name: str) -> int:
+    return next(ref.id for ref in await repo.list_series_without_catalog() if ref.name == name)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("film", "r18", "expected_id", "r18_called", "dmm_calls"),
+    [
+        pytest.param({"raw": {"dmm": {"series_id": "111"}}}, SeriesRef(id="999"), "111", False, 0, id="raw-snapshot"),
+        pytest.param({"raw": {"r18dev": {"series_id": "222"}}}, None, "222", False, 0, id="raw-r18dev"),
+        pytest.param({"raw": {"dmm": {"series_id": ""}}}, SeriesRef(id="333", name="r18 名"), "333", True, 0, id="r18"),
+        pytest.param({"source_urls": {"dmm": DIGITAL_URL}}, None, "444", True, 1, id="dmm-digital-url"),
+    ],
+)
+async def test_resolution_order(
+    repo: Repository, film: dict, r18: SeriesRef | None, expected_id: str, r18_called: bool, dmm_calls: int
+) -> None:
+    """先看快照里记的 ID, 再查 r18 (不联网), 最后才联网问 DMM; 前一步命中就不做后面的."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", **film)
+    source = _source()
+    source.r18_series.return_value = r18
+    source.dmm_series.return_value = SeriesRef(id="444", name="DMM 名")
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    assert (result.result.resolved, result.result.unresolved) == (1, 0)
+    assert source.r18_series.await_count == (1 if r18_called else 0)
+    assert source.dmm_series.await_count == dmm_calls
+    catalog_ids = await repo.list_series_catalog_ids()
+    assert len(catalog_ids) == 1
+    catalog = await repo.get_series_catalog(catalog_ids[0])
+    assert catalog is not None
+    assert catalog.dmm_series_id == expected_id
+    source.list_works.assert_awaited_once_with(expected_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_dmm_lookup_skips_retail_urls_and_is_capped(repo: Repository) -> None:
+    for i in range(5):
+        await repo.upsert_metadata(
+            f"AAA-{i:03d}", series="系列甲", source_urls={"dmm": DIGITAL_URL.replace("454", str(i))}
+        )
+    await repo.upsert_metadata("ZZZ-001", series="系列乙", source_urls={"dmm": MONO_URL})
+    source = _source()
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.result is not None and result.result.unresolved == 2
+    # 系列甲最多联网 3 次; 系列乙只有通販链接, 不联网.
+    assert source.dmm_series.await_count == 3
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unresolved_keeps_reason_and_is_retried_next_time(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-001", series="系列甲")
+    source = _source()
+    handler = _handler(repo, source)
+
+    result = await handler.handle(SeriesRefreshPayload())
+    assert result.success and result.result is not None
+    assert (result.result.resolved, result.result.unresolved, result.result.refreshed) == (0, 1, 0)
+    series_id = await _series_id(repo, "系列甲")
+    reason = await repo.get_series_link_error(series_id)
+    assert reason is not None and "没有查到" in reason
+
+    source.r18_series.return_value = SeriesRef(id="5", name="系列甲")
+    result = await handler.handle(SeriesRefreshPayload())
+    assert result.result is not None and result.result.resolved == 1
+    assert await repo.get_series_link_error(series_id) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_network_failures_abort_after_consecutive_errors(repo: Repository) -> None:
+    for i in range(8):
+        await repo.upsert_metadata(f"AAA-{i:03d}", series=f"系列{i}", source_urls={"dmm": DIGITAL_URL})
+    source = _source()
+    source.dmm_series.side_effect = SourceError(FailureReason.NETWORK, detail="连不上")
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert not result.success
+    assert result.error is not None and "中止" in result.error
+    assert result.result is not None and result.result.unresolved == 5
+    # 中止时没轮到的系列不记失败, 下次刷新照常从头尝试.
+    assert len(await repo.list_series_without_catalog()) == 8
+    assert source.dmm_series.await_count == 5
+    first = await _series_id(repo, "系列0")
+    reason = await repo.get_series_link_error(first)
+    assert reason is not None and "连不上" in reason
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_flags_new_works_after_first_refresh(repo: Repository) -> None:
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "7"}})
+    source = _source()
+    handler = _handler(repo, source)
+
+    first = await handler.handle(SeriesRefreshPayload())
+    assert first.result is not None and (first.result.refreshed, first.result.new_works) == (1, 2)
+
+    source.list_works.return_value = [*source.list_works.return_value, SeriesWork(number="A-3")]
+    second = await handler.handle(SeriesRefreshPayload())
+    assert second.result is not None and (second.result.refreshed, second.result.new_works) == (1, 1)
+
+    detail = await repo.get_series_catalog_detail((await repo.list_series_catalog_ids())[0])
+    assert detail is not None
+    assert {row.work.number: (row.work.is_new, row.status) for row in detail.works} == {
+        "A-1": (False, SeriesWorkStatus.METADATA_ONLY),
+        "A-2": (False, SeriesWorkStatus.MISSING),
+        "A-3": (True, SeriesWorkStatus.MISSING),
+    }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_refresh_is_recorded_and_others_continue(repo: Repository) -> None:
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
+    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2"}})
+    source = _source()
+    source.list_works.side_effect = [SourceError(FailureReason.TIMEOUT, detail="超时"), source.list_works.return_value]
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    assert (result.result.refreshed, result.result.failed) == (1, 1)
+    errors: list[str] = []
+    for catalog_id in await repo.list_series_catalog_ids():
+        catalog = await repo.get_series_catalog(catalog_id)
+        assert catalog is not None
+        if catalog.refresh_error:
+            errors.append(catalog.refresh_error)
+    assert errors == ["DMM 请求失败: 超时"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_empty_listing_is_an_error_not_a_mass_delisting(repo: Repository) -> None:
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
+    source = _source()
+    handler = _handler(repo, source)
+    await handler.handle(SeriesRefreshPayload())
+
+    source.list_works.return_value = []
+    result = await handler.handle(SeriesRefreshPayload())
+
+    assert result.result is not None and (result.result.refreshed, result.result.failed) == (0, 1)
+    catalog_id = (await repo.list_series_catalog_ids())[0]
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    assert detail.catalog.refresh_error is not None
+    assert all(row.work.in_source for row in detail.works)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_targets_limit_the_scope(repo: Repository) -> None:
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
+    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2"}})
+    source = _source()
+    handler = _handler(repo, source)
+    await handler.handle(SeriesRefreshPayload())
+    source.list_works.reset_mock()
+
+    by_series = await handler.handle(SeriesRefreshPayload(series_id=await _linked_series(repo, "系列甲")))
+    assert by_series.result is not None and by_series.result.refreshed == 1
+    source.list_works.assert_awaited_once_with("1")
+    source.list_works.reset_mock()
+
+    ids = await repo.list_series_catalog_ids()
+    by_catalog = await handler.handle(SeriesRefreshPayload(catalog_id=ids[1]))
+    assert by_catalog.result is not None and by_catalog.result.refreshed == 1
+    source.list_works.assert_awaited_once_with("2")
+
+
+async def _linked_series(repo: Repository, name: str) -> int:
+    for catalog_id in await repo.list_series_catalog_ids():
+        detail = await repo.get_series_catalog_detail(catalog_id)
+        assert detail is not None
+        for series in detail.series:
+            if series.name == name:
+                return series.id
+    raise AssertionError(name)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_single_series_without_catalog_resolves_only_that_one(repo: Repository) -> None:
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "1"}})
+    await repo.upsert_metadata("B-1", series="系列乙", raw={"dmm": {"series_id": "2"}})
+    source = _source()
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload(series_id=await _series_id(repo, "系列甲")))
+
+    assert result.result is not None and (result.result.resolved, result.result.refreshed) == (1, 1)
+    assert [ref.name for ref in await repo.list_series_without_catalog()] == ["系列乙"]
+    source.list_works.assert_awaited_once_with("1")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (SeriesRefreshPayload(series_id=99999), "系列 99999 不存在"),
+        (SeriesRefreshPayload(catalog_id=99999), "清单 99999 不存在"),
+    ],
+)
+async def test_unknown_targets_fail_without_touching_sources(
+    repo: Repository, payload: SeriesRefreshPayload, message: str
+) -> None:
+    source = _source()
+    result = await _handler(repo, source).handle(payload)
+    assert not result.success and result.error == message
+    source.list_works.assert_not_awaited()
+
+
+def test_payload_rejects_two_targets() -> None:
+    with pytest.raises(ValidationError, match="不能同时指定"):
+        SeriesRefreshPayload(series_id=1, catalog_id=1)
