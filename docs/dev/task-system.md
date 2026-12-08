@@ -168,9 +168,9 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 关闭
 
-`AppRuntime.stop_workers()` 顺序: 对全部 worker (当前与退役中的) `retire()` → 逐个有界等待主循环退出 (超时 `MAIN_LOOP_STOP_TIMEOUT` 后取消主循环) → 统一 `shutdown_active()` (`worker.shutdown_timeout` 是等待活跃任务自然完成的秒数, `0` 表示立即超时并 cancel) → 单次 `fail_all_running_tasks()` → await 后台释放任务. 
+`AppRuntime.stop_workers()` 顺序: 对全部 worker (当前与退役中的) `retire()` → 逐个有界等待主循环退出 (超时 `MAIN_LOOP_STOP_TIMEOUT` 后取消主循环) → 统一 `shutdown_active()` (`worker.shutdown_timeout` 是等待活跃任务自然完成的秒数, `0` 表示立即超时并 cancel) → 单次 `recover_interrupted_tasks()` (`REQUEUE_ON_SHUTDOWN` 类型放回 QUEUED, 其余标失败; 这些类型被关停取消时 worker 不写终态, 保持 RUNNING 供清扫放回) → await 后台释放任务. 
 
-清扫必须只在全部 worker 处置完成后执行一次: `fail_all_running_tasks` 是全库操作, 逐个 worker 清扫会把其它 worker 的运行中任务标为失败, 其完成事务随后因状态不再是 RUNNING 而静默丢弃. 等待主循环退出须在清扫之前, 否则认领尚未提交的行可能晚于清扫提交而永久 RUNNING; 该行也可能因取消落在事务提交等待中而无法被清扫覆盖, 由人工取消处置. `stop_workers(closing=False)` 供测试夹具使用: 不置关闭态, 其余步骤相同.
+清扫必须只在全部 worker 处置完成后执行一次: `recover_interrupted_tasks` 是全库操作, 逐个 worker 清扫会把其它 worker 的运行中任务标为失败, 其完成事务随后因状态不再是 RUNNING 而静默丢弃. 等待主循环退出须在清扫之前, 否则认领尚未提交的行可能晚于清扫提交而永久 RUNNING; 该行也可能因取消落在事务提交等待中而无法被清扫覆盖, 由人工取消处置. `stop_workers(closing=False)` 供测试夹具使用: 不置关闭态, 其余步骤相同.
 
 ## 即时提交与定时提交
 

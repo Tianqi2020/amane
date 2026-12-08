@@ -378,31 +378,16 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return bool(updated.rowcount)
 
-    async def fail_all_running_tasks(self) -> int:
-        """将全部 RUNNING 标为 FAILED (进程重启后的僵尸任务)."""
-        async with self._write_session() as session:
-            stmt = (
-                update(Task)
-                .where(col(Task.status) == TaskStatus.RUNNING)
-                .values(
-                    {
-                        col(Task.status): TaskStatus.FAILED,
-                        col(Task.error): "Task marked as failed due to application restart",
-                        col(Task.finished_at): _utcnow(),
-                    }
-                )
-            )
-            result = await session.exec(stmt)
-            await session.commit()
-            return result.rowcount
-
     async def recover_interrupted_tasks(
-        self, requeue_types: Iterable[TaskType] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
+        self,
+        requeue_types: Iterable[TaskType] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE),
+        *,
+        error: str = "上次运行异常退出, 任务被中断",
     ) -> tuple[int, int]:
-        """启动时清扫上次运行残留的 RUNNING (进程被强杀, 没走优雅关停), 须在 worker 认领前调用.
+        """清扫残留的 RUNNING: 启动时 (进程被强杀, 没走优雅关停) 须在 worker 认领前调用; 优雅关停在全部 worker 处置完后调用.
 
         ``requeue_types`` 只读网络、重跑无副作用, 放回 QUEUED (清 started_at, 不加 retries) 自动重跑;
-        其余类型可能已半途改过文件, 标 FAILED 交人工处理. 返回 (放回队列数, 标失败数).
+        其余类型可能已半途改过文件, 标 FAILED (``error`` 为失败原因) 交人工处理. 返回 (放回队列数, 标失败数).
         """
         types = list(requeue_types)
         async with self._write_session() as session:
@@ -420,7 +405,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                 .values(
                     {
                         col(Task.status): TaskStatus.FAILED,
-                        col(Task.error): "上次运行异常退出, 任务被中断",
+                        col(Task.error): error,
                         col(Task.finished_at): _utcnow(),
                     }
                 )

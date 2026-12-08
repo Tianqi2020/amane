@@ -219,6 +219,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         handlers=handlers,
         concurrency=hot.worker.concurrency,
         poll_interval=hot.worker.poll_interval,
+        start_interval=hot.worker.start_interval,
         shutdown_timeout=hot.worker.shutdown_timeout,
         event_bus=event_bus,
         log_dir=cold.log_dir,

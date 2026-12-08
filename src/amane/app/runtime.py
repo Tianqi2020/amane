@@ -45,7 +45,7 @@ from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
-from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, AsyncWorker
+from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 
 if TYPE_CHECKING:
@@ -338,6 +338,7 @@ class AppRuntime:
             ),
             concurrency=hot.worker.concurrency,
             poll_interval=hot.worker.poll_interval,
+            start_interval=hot.worker.start_interval,
             shutdown_timeout=hot.worker.shutdown_timeout,
             event_bus=self.event_bus,
             log_dir=self.config.cold.log_dir,
@@ -494,7 +495,10 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
-            failed = await self.repo.fail_all_running_tasks()
+            # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.
+            requeued, failed = await self.repo.recover_interrupted_tasks(
+                REQUEUE_ON_SHUTDOWN, error="Task marked as failed due to application restart"
+            )
             for task in list(self._retire_tasks):
                 with suppress(Exception):
                     await task
@@ -503,7 +507,7 @@ class AppRuntime:
                 with suppress(Exception):
                     await self.r18_handle.engine.close()
             self._stopped = True
-            logger.info("workers stopped", marked_failed=failed)
+            logger.info("workers stopped", requeued=requeued, marked_failed=failed)
 
     def _ensure_open(self) -> None:
         if self._closing:

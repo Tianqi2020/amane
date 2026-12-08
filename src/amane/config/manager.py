@@ -698,6 +698,9 @@ class NetworkConfig(BaseModel):
 class WorkerConfig(BaseModel):
     concurrency: int = Field(default=10, ge=1, le=64)
     poll_interval: float = Field(default=2.0, ge=0.1, le=10, json_schema_extra={"x-hidden": True})
+    start_interval: float = Field(default=0, ge=0, le=60)
+    """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值."""
+
     shutdown_timeout: float = Field(default=0, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
 
 
@@ -747,6 +750,9 @@ class SrConfig(BaseModel):
     preset: SrPreset = SrPreset.WAIFU_PHOTO_2X
     output_format: Literal["jpg", "png", "webp"] = "jpg"
     tta: bool = Field(default=False, json_schema_extra={"x-hidden": True})
+
+    concurrency: int = Field(default=2, ge=1, le=16)
+    """同时运行的超分进程数上限 (全局, 跨任务). 热改后新值对之后的启动生效, 已在跑的不收缩."""
 
 
 PROMPT_MAX_LENGTH = 2000
