@@ -11956,10 +11956,11 @@ export const WatermarkCornerSchema = {
         'top_left',
         'top_right',
         'bottom_left',
-        'bottom_right'
+        'bottom_right',
+        'none'
     ],
     title: 'WatermarkCorner',
-    description: '角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐.'
+    description: '角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐. ``NONE`` 表示该类不加角标.'
 } as const;
 
 export const WatermarkKindSchema = {
