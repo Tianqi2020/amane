@@ -13416,16 +13416,16 @@ export const TaskResumeResponseSchema = {
             title: 'Resubmitted Refreshes',
             default: 0
         },
+        resubmitted_organizes: {
+            type: 'integer',
+            title: 'Resubmitted Organizes',
+            description: '无法改成重刮的整理 (审核页 / 手动提交、按目录或整库) 原样重提的条数',
+            default: 0
+        },
         kept_organized: {
             type: 'integer',
             title: 'Kept Organized',
-            description: '所属任务被取消、但已整理落盘而没有重刮的影片数',
-            default: 0
-        },
-        dropped_organize: {
-            type: 'integer',
-            title: 'Dropped Organize',
-            description: '按目录 / 整库范围的整理任务: 只取消不重提',
+            description: '已整理落盘而没有重刮的影片数',
             default: 0
         }
     },

@@ -235,13 +235,20 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
     )
     resume_pending = False
+    resume_cutoff = 0
     policy = hot.worker.resume_on_start
     if policy != "continue":
-        unfinished = await summarize_unfinished(repo)
+        resume_cutoff = await repo.max_task_id()
+        unfinished = await summarize_unfinished(repo, resume_cutoff)
         if unfinished.total:
             if policy == "restart":
-                await restart_unfinished(repo)
-            else:
+                try:
+                    await restart_unfinished(repo, resume_cutoff)
+                except Exception:
+                    # 重新开始出错不能让程序起不来: 退回询问, 旧任务原样留在队列里等用户决定.
+                    logger.error("resume restart failed, falling back to ask", exc_info=True)
+                    policy = "ask"
+            if policy == "ask":
                 # 决定之前不认领: 暂停是 worker 自带的, 手动 "恢复" 等同「继续」(见 resume_task_worker).
                 worker.set_paused(True)
                 resume_pending = True
@@ -287,6 +294,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         watcher_service=watcher_service,
         feed_service=feed_service,
         resume_pending=resume_pending,
+        resume_cutoff=resume_cutoff,
         safe_dirs=safe_dirs,
         api_token=api_token,
         image_token=image_token,
