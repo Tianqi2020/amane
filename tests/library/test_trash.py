@@ -280,3 +280,20 @@ def test_restore_prunes_only_emptied_chain(tmp_path: Path) -> None:
     assert not (batch_dir / "A" / "B").exists()
     assert (batch_dir / "A" / "other.jpg").exists()
     assert (batch_dir / "empty_elsewhere").is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="大小写不敏感的文件系统")
+@pytest.mark.parametrize(
+    "path", [BATCH_MANIFEST_NAME.upper(), TRASH_DIRNAME.upper() + "/x.jpg", "A/../" + BATCH_MANIFEST_NAME]
+)
+def test_restore_rejects_case_variants(tmp_path: Path, path: str) -> None:
+    """大小写变体指向清单或回收目录时同样拒绝, 清单不被移动."""
+    root = tmp_path / "lib"
+    batch_dir = _setup_batch(root, {"a.jpg": b"1"})
+    _write(root / TRASH_DIRNAME / "x.jpg")
+
+    (result,) = restore_from_trash.sync(root, [RestoreItem(batch="b1", path=path)], _batch())
+
+    assert result.outcome is RestoreOutcome.FAILED
+    assert (batch_dir / BATCH_MANIFEST_NAME).exists()
+    assert not (root / BATCH_MANIFEST_NAME).exists()
