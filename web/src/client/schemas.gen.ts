@@ -4443,6 +4443,16 @@ export const HotSettingsSchema = {
                 }
             }
         },
+        rating: {
+            $ref: '#/components/schemas/RatingConfig',
+            default: {
+                mode: 'weighted',
+                prior_mean: 8,
+                min_votes: 10,
+                assumed_votes: 20,
+                max_votes_per_site: 100
+            }
+        },
         media_server: {
             $ref: '#/components/schemas/MediaServerConfig',
             default: {
@@ -9796,6 +9806,58 @@ export const R18ImportSubmissionSchema = {
         'type'
     ],
     title: 'R18ImportSubmission'
+} as const;
+
+export const RatingConfigSchema = {
+    properties: {
+        mode: {
+            $ref: '#/components/schemas/RatingMode',
+            description: '综合: 各来源按评分人数加权并做贝叶斯修正; 按优先级: 只取字段优先级最高来源的评分',
+            default: 'weighted'
+        },
+        prior_mean: {
+            type: 'number',
+            maximum: 10,
+            minimum: 0,
+            title: 'Prior Mean',
+            description: '先验均分 (0-10), 评分人数不足时综合分向它靠拢',
+            default: 8
+        },
+        min_votes: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Min Votes',
+            description: '贝叶斯修正的先验权重 (等效票数); 0 表示不修正',
+            default: 10
+        },
+        assumed_votes: {
+            type: 'integer',
+            minimum: 1,
+            title: 'Assumed Votes',
+            description: '来源不提供评分人数时按多少人计',
+            default: 20
+        },
+        max_votes_per_site: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Max Votes Per Site',
+            description: '单个来源计入加权的人数上限, 避免大站压过其余来源; 0 表示不封顶',
+            default: 100
+        }
+    },
+    type: 'object',
+    title: 'RatingConfig',
+    description: '影片综合评分. 派生值只在写入元数据与本 section 变化时重算, 契约见 docs/dev/data-model.md.'
+} as const;
+
+export const RatingModeSchema = {
+    type: 'string',
+    enum: [
+        'weighted',
+        'priority'
+    ],
+    title: 'RatingMode',
+    description: '综合评分的取值方式.'
 } as const;
 
 export const ReasoningDeltaRowSchema = {

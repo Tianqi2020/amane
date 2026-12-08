@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
-from ..config import R18Config
+from ..config import R18Config, RatingConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -237,6 +237,8 @@ class AppRuntime:
     r18_handle: R18Handle | None = None
 
     _r18_config: R18Config | None = field(default=None, repr=False)
+    _rating_config: RatingConfig | None = field(default=None, repr=False)
+    _rating_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _browser_key: tuple[BrowserConfig, str | None] | None = field(default=None, repr=False)
     _rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _retiring: list[RetiringWorker] = field(default_factory=list, repr=False)
@@ -247,6 +249,8 @@ class AppRuntime:
     def __post_init__(self) -> None:
         if self._r18_config is None:
             self._r18_config = self.config.hot.r18.model_copy(deep=True)
+        if self._rating_config is None:
+            self._rating_config = self.config.hot.rating.model_copy(deep=True)
         if self.r18_handle is None and self.r18_db is not None:
             self.r18_handle = R18Handle(self.r18_db)
         self._browser_key = self._current_browser_key()
@@ -423,6 +427,7 @@ class AppRuntime:
         old_r18 = self.r18_handle
         old_browser = self.browser
         self._rebuild()
+        self._schedule_rating_recompute()
         old_worker.retire()
         self.worker.start()
         self._retire_worker(old_worker, old_r18, old_browser)
@@ -430,6 +435,31 @@ class AppRuntime:
             logger.warning("workers retiring", count=len(self._retiring))
         if old_playback is not None:
             await old_playback.aclose()
+
+    def _schedule_rating_recompute(self) -> None:
+        """``rating`` 段变化时在后台重算全库综合评分; 新一轮取代尚未结束的上一轮, 避免旧配置的结果后写入."""
+        rating = self.config.hot.rating
+        if rating == self._rating_config:
+            return
+        self._rating_config = rating.model_copy(deep=True)
+        if self._rating_task is not None:
+            self._rating_task.cancel()
+        self._rating_task = asyncio.create_task(self._recompute_ratings(self._rating_config))
+
+    async def _recompute_ratings(self, rating: RatingConfig) -> None:
+        try:
+            changed = await self.repo.recompute_ratings(rating)
+        except Exception:
+            logger.warning("rating recompute failed", exc_info=True)
+        else:
+            logger.info("ratings recomputed", changed=changed)
+
+    async def wait_rating_recompute(self) -> None:
+        """等待进行中的全库评分重算结束; 已被取代而取消的一轮不视为错误."""
+        task = self._rating_task
+        if task is not None:
+            with suppress(asyncio.CancelledError):
+                await task
 
     def _retire_worker(self, worker: AsyncWorker, r18: R18Handle | None, browser: BrowserPool | None) -> None:
         entry = RetiringWorker(worker=worker, r18=r18, browser=browser)
@@ -505,6 +535,9 @@ class AppRuntime:
             for task in list(self._retire_tasks):
                 with suppress(Exception):
                     await task
+            if self._rating_task is not None:
+                self._rating_task.cancel()
+                await self.wait_rating_recompute()
             if self.r18_handle is not None and not self.r18_handle.closed:
                 self.r18_handle.closed = True
                 with suppress(Exception):

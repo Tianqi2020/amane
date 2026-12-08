@@ -76,6 +76,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `AMANE_UPDATE_URL` 覆盖版本检查的 GitHub 地址 (空 = 官方 API 的发布列表; 指向镜像的 `/releases/latest` 也可以, 单条发布的响应同样接受).
 
+## `rating` (Hot)
+
+综合评分的取值方式与参数, 派生规则与重算时机见 [data-model.md](data-model.md). 配置经 `Repository` 构造时注入的读取器取得当前值, 写入路径不缓存; `AppRuntime._rebuild` 路径在 `rating` 段与上次不同时于后台重算全库, 新一轮取代未结束的上一轮.
+
 ## `scraping` 影片路由 (Hot)
 
 `content_routes` 是按内容类型的**有序站点链**: 资格真值 + 该类型默认字段顺序. 实际请求的站点 ⊆ 此表, 空表则该类型刮削直接失败. 关闭某类型刮削须把该项设为空列表, 不允许删除 key.

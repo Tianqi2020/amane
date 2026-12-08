@@ -2276,6 +2276,7 @@ export type HealthResponse = {
  */
 export type HotSettings = {
     scraping?: ScrapingConfig;
+    rating?: RatingConfig;
     media_server?: MediaServerConfig;
     nfo?: NfoConfig;
     nfo_import?: NfoImportConfig;
@@ -5015,6 +5016,49 @@ export type R18ImportSubmission = {
      */
     type: 'r18_import';
 };
+
+/**
+ * RatingConfig
+ *
+ * 影片综合评分. 派生值只在写入元数据与本 section 变化时重算, 契约见 docs/dev/data-model.md.
+ */
+export type RatingConfig = {
+    /**
+     * 综合: 各来源按评分人数加权并做贝叶斯修正; 按优先级: 只取字段优先级最高来源的评分
+     */
+    mode?: RatingMode;
+    /**
+     * Prior Mean
+     *
+     * 先验均分 (0-10), 评分人数不足时综合分向它靠拢
+     */
+    prior_mean?: number;
+    /**
+     * Min Votes
+     *
+     * 贝叶斯修正的先验权重 (等效票数); 0 表示不修正
+     */
+    min_votes?: number;
+    /**
+     * Assumed Votes
+     *
+     * 来源不提供评分人数时按多少人计
+     */
+    assumed_votes?: number;
+    /**
+     * Max Votes Per Site
+     *
+     * 单个来源计入加权的人数上限, 避免大站压过其余来源; 0 表示不封顶
+     */
+    max_votes_per_site?: number;
+};
+
+/**
+ * RatingMode
+ *
+ * 综合评分的取值方式.
+ */
+export type RatingMode = 'weighted' | 'priority';
 
 /**
  * ReasoningDeltaRow

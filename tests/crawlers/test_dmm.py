@@ -11,6 +11,7 @@ from parsel import Selector
 
 from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import SearchQuery
+from amane.crawlers.sites import dmm_api
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
 
@@ -435,3 +436,151 @@ async def test_mono_page_release_kind_follows_category(category_url: str, expect
     meta = await DmmCrawler(client)._scrape(category_url)
     assert meta is not None
     assert (meta.release, meta.release_physical, meta.release_digital) == expected
+
+
+# --- 评分人数 ---
+
+
+def _digital_response(review_summary: dict[str, object] | None) -> dict[str, object]:
+    return {
+        "data": {
+            "ppvContent": {"title": "T", "deliveryStartDate": "2026-10-22T15:00:00Z"},
+            "reviewSummary": review_summary,
+        }
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "response", "expected"),
+    [
+        (
+            "https://video.dmm.co.jp/av/content/?id=sone00308",
+            _digital_response({"average": 4.6, "total": 20}),
+            (4.6, 20),
+        ),
+        (
+            "https://video.dmm.co.jp/av/content/?id=sone00308",
+            _digital_response({"average": 4.6, "total": 0}),
+            (4.6, None),
+        ),
+        (
+            "https://video.dmm.co.jp/av/content/?id=sone00308",
+            _digital_response({"average": 4.6, "total": -3}),
+            (4.6, None),
+        ),
+        ("https://video.dmm.co.jp/av/content/?id=sone00308", _digital_response({"average": 4.6}), (4.6, None)),
+        ("https://video.dmm.co.jp/av/content/?id=sone00308", _digital_response(None), (None, None)),
+        (
+            "https://tv.dmm.co.jp/detail/?content=ssis00497",
+            {
+                "data": {
+                    "fanzaTvPlus": {
+                        "content": {"title": "T", "reviewSummary": {"averagePoint": 3.8, "reviewerCount": 7}}
+                    }
+                }
+            },
+            (3.8, 7),
+        ),
+        (
+            "https://tv.dmm.co.jp/detail/?content=ssis00497",
+            {
+                "data": {
+                    "fanzaTvPlus": {
+                        "content": {"title": "T", "reviewSummary": {"averagePoint": 3.8, "reviewerCount": None}}
+                    }
+                }
+            },
+            (3.8, None),
+        ),
+        (
+            "https://tv.dmm.com/vod/detail/?seasonId=123",
+            {"data": {"video": {"titleName": "T", "reviewSummary": {"averagePoint": 4.1, "reviewerCount": 12}}}},
+            (4.1, 12),
+        ),
+        (
+            "https://tv.dmm.com/vod/detail/?seasonId=123",
+            {"data": {"video": {"titleName": "T", "reviewSummary": None}}},
+            (None, None),
+        ),
+    ],
+    ids=[
+        "digital",
+        "digital_zero_total",
+        "digital_negative_total",
+        "digital_no_total",
+        "digital_no_summary",
+        "fanza_tv",
+        "fanza_tv_null_count",
+        "dmm_tv",
+        "dmm_tv_no_summary",
+    ],
+)
+async def test_graphql_score_count(
+    url: str, response: dict[str, object], expected: tuple[float | None, int | None]
+) -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.post_json.return_value = response
+    metadata = await DmmCrawler(client)._scrape(url)
+    assert metadata is not None
+    assert (metadata.score, metadata.score_count) == expected
+
+
+def test_graphql_queries_request_only_known_count_fields() -> None:
+    # GraphQL 对未知字段整条失败: 数字版只认 total, TV 两处只认 reviewerCount.
+    assert "total" in dmm_api.DIGITAL_QUERY and "reviewerCount" not in dmm_api.DIGITAL_QUERY
+    assert "total" not in dmm_api.FANZA_TV_QUERY and "reviewerCount" in dmm_api.FANZA_TV_QUERY
+    assert "total" not in dmm_api.DMM_TV_QUERY and dmm_api.DMM_TV_QUERY.count("reviewerCount") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("category_url", "html", "expected"),
+    [
+        ("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1start331/", _mono_html(), 33),
+        ("https://www.dmm.co.jp/rental/-/detail/=/cid=1start331/", "", None),
+        (
+            "https://www.dmm.co.jp/rental/-/detail/=/cid=1start331/",
+            '<h1 id="title">T</h1><p class="d-review__average"><strong>4</strong></p>'
+            '<p class="d-review__evaluates">総評価数<strong>1,204</strong></p>',
+            1204,
+        ),
+        (
+            "https://www.dmm.co.jp/rental/-/detail/=/cid=1start331/",
+            '<h1 id="title">T</h1><p class="d-review__evaluates">総評価数<strong>-</strong></p>',
+            None,
+        ),
+        (
+            "https://www.dmm.co.jp/rental/-/detail/=/cid=1start331/",
+            '<h1 id="title">T</h1><p class="d-review__evaluates">総評価数<strong>0</strong></p>',
+            None,
+        ),
+    ],
+    ids=["mono_fixture", "rental_empty", "rental_thousands_separator", "rental_dash", "rental_zero"],
+)
+async def test_page_score_count(category_url: str, html: str, expected: int | None) -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = html
+    meta = await DmmCrawler(client)._scrape(category_url)
+    if html == "":
+        assert meta is None or meta.score_count is None
+    else:
+        assert meta is not None
+        assert meta.score_count == expected
+
+
+@pytest.mark.asyncio
+async def test_merge_score_count_follows_selected_score() -> None:
+    digital_with_score = _digital_response({"average": 4.6, "total": 20})
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital=digital_with_score)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.score, meta.score_count) == (4.6, 20)
+
+    # 配信页无评分时评分与人数一起取通販页 (fixture: 4 分 33 人).
+    digital_without_score = _digital_response(None)
+    digital_without_score["data"]["ppvContent"] = _DIGITAL_RESPONSE["data"]["ppvContent"]  # type: ignore[index]
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital=digital_without_score)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.score, meta.score_count) == (4.0, 33)
