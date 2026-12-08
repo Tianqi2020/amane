@@ -273,7 +273,7 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
 
   const higherResolution =
     info != null && peer != null && isHigher(pixelCount(info), pixelCount(peer));
-  const differs = (name: ContentDifference) => item.differences.includes(name);
+  const differs = (name: ContentDifference) => (item.differences ?? []).includes(name);
   const larger = info != null && peer != null && isHigher(info.size, peer.size);
 
   return (
