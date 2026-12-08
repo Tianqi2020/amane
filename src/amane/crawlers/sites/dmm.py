@@ -128,6 +128,7 @@ def merge_digital_mono(digital: MediaMetadata, mono: MediaMetadata) -> MediaMeta
             "trailer_urls": digital.trailer_urls or mono.trailer_urls,
             "score": digital.score if digital.score is not None else mono.score,
             "score_max": digital.score_max if digital.score is not None else mono.score_max,
+            "score_count": digital.score_count if digital.score is not None else mono.score_count,
         }
     )
 
@@ -142,6 +143,9 @@ def _dmm_release_date(value: str) -> str | None:
         pass
     return normalize_calendar_date(value)
 
+
+# 通販与レンタル页的评价人数 (「総評価数」), 类名前缀随页面代际为 d- 或 dcd-.
+_REVIEW_COUNT_XPATH = "//p[contains(@class,'d-review__evaluates')]/strong/text()"
 
 # 样品图块三代布局的地址位置: 通販的旧块在 a/@href, 新块与月額在 img/@src, レンタル在 img/@src.
 _EXTRAFANART_SELECTORS = (
@@ -452,6 +456,7 @@ class DmmCrawler(Crawler):
             trailer_urls=trailer_urls,
             score=resp.data.reviewSummary.average if resp.data.reviewSummary else None,
             score_max=_SCORE_MAX,
+            score_count=resp.data.reviewSummary.total if resp.data.reviewSummary else None,
             directors=[d.name for d in data.directors if d.name],
             extrafanart=extrafanart,
             source_url=url,
@@ -592,6 +597,7 @@ class DmmCrawler(Crawler):
             '//script[@type="application/ld+json"]/text()',
         )
         score = self._parse_score(score_text)
+        score_count = self._parse_count(extract_text(html, _REVIEW_COUNT_XPATH))
         if score is None and json_ld_text:
             try:
                 ld = json.loads(json_ld_text)
@@ -618,6 +624,7 @@ class DmmCrawler(Crawler):
             poster_urls=poster_urls,
             score=score,
             score_max=_SCORE_MAX,
+            score_count=score_count,
             directors=directors,
             extrafanart=extrafanart,
             source_url=url,
@@ -658,6 +665,7 @@ class DmmCrawler(Crawler):
         plot = extract_text(html, CSSSelector(".clear p::text"))
         score_text = extract_text(html, "//p[contains(@class,'d-review__average')]/strong/text()")
         score = self._parse_score(score_text)
+        score_count = self._parse_count(extract_text(html, _REVIEW_COUNT_XPATH))
 
         return MediaMetadata(
             number=number,
@@ -674,6 +682,7 @@ class DmmCrawler(Crawler):
             poster_urls=poster_urls,
             score=score,
             score_max=_SCORE_MAX,
+            score_count=score_count,
             directors=directors,
             extrafanart=extrafanart,
             source_url=url,
@@ -728,6 +737,7 @@ class DmmCrawler(Crawler):
             trailer_urls=[trailer_url] if trailer_url else [],
             score=data.reviewSummary.averagePoint if data.reviewSummary else None,
             score_max=_SCORE_MAX,
+            score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,
             directors=[d.name for d in data.directors if d.name],
             extrafanart=extrafanart,
             source_url=url,
@@ -774,6 +784,7 @@ class DmmCrawler(Crawler):
             thumb_urls=[data.packageImage] if data.packageImage else [],
             score=data.reviewSummary.averagePoint if data.reviewSummary else None,
             score_max=_SCORE_MAX,
+            score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,
             directors=directors,
             source_url=url,
             external_id=url,
@@ -821,6 +832,15 @@ class DmmCrawler(Crawler):
         text = text.replace("/", "-")
         match = re.search(r"(\d{4}-\d{1,2}-\d{1,2})", text)
         return match.group(1) if match else None
+
+    @staticmethod
+    def _parse_count(text: str) -> int | None:
+        """评分人数: 非整数或非正数视为没有."""
+        try:
+            count = int(text.strip().replace(",", ""))
+        except ValueError:
+            return None
+        return count if count > 0 else None
 
     @staticmethod
     def _parse_score(text: str) -> float | None:
