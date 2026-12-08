@@ -127,11 +127,17 @@
       "version": "版本",
       "cd": "分段"
     },
-    "mosaic": {
-      "censored": "有码",
+    "version": {
+      "normal": "普通",
       "uncensored": "无码",
       "cracked": "破解",
       "leaked": "流出"
+    },
+    "versionSource": {
+      "nfo": "NFO",
+      "filename": "文件名",
+      "content_type": "条目类型",
+      "none": "未标记"
     }
   }
 }

@@ -16,7 +16,8 @@ import type {
   DuplicateResolution,
   DuplicateReviewItem,
   DuplicateReviewStatus,
-  MosaicNature,
+  DuplicateVersion,
+  VersionSource,
 } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -39,12 +40,19 @@ const RESOLUTION_I18N_KEY = exhaustiveRecord<DuplicateResolution>()({
   source_changed: "duplicates.resolution.source_changed",
 } as const satisfies Record<DuplicateResolution, ParseKeys<"nfoReviews">>);
 
-const MOSAIC_I18N_KEY = exhaustiveRecord<MosaicNature>()({
-  censored: "duplicates.mosaic.censored",
-  uncensored: "duplicates.mosaic.uncensored",
-  cracked: "duplicates.mosaic.cracked",
-  leaked: "duplicates.mosaic.leaked",
-} as const satisfies Record<MosaicNature, ParseKeys<"nfoReviews">>);
+const VERSION_I18N_KEY = exhaustiveRecord<DuplicateVersion>()({
+  normal: "duplicates.version.normal",
+  uncensored: "duplicates.version.uncensored",
+  cracked: "duplicates.version.cracked",
+  leaked: "duplicates.version.leaked",
+} as const satisfies Record<DuplicateVersion, ParseKeys<"nfoReviews">>);
+
+const VERSION_SOURCE_I18N_KEY = exhaustiveRecord<VersionSource>()({
+  nfo: "duplicates.versionSource.nfo",
+  filename: "duplicates.versionSource.filename",
+  content_type: "duplicates.versionSource.content_type",
+  none: "duplicates.versionSource.none",
+} as const satisfies Record<VersionSource, ParseKeys<"nfoReviews">>);
 
 const DASH = "—";
 
@@ -267,7 +275,7 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
             />
             <Field
               label={t("duplicates.field.version")}
-              value={info.mosaic_nature != null ? t(MOSAIC_I18N_KEY[info.mosaic_nature]) : DASH}
+              value={`${t(VERSION_I18N_KEY[info.version])} (${t(VERSION_SOURCE_I18N_KEY[info.version_source])})`}
             />
             <Field
               label={t("duplicates.field.cd")}
