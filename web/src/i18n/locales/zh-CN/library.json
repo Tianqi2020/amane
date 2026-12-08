@@ -284,5 +284,22 @@
     "noise": "系统文件",
     "noiseHint": "操作系统或同步工具生成的产物, 会随目录一起删除",
     "showNoise": "显示系统文件"
+  },
+  "stereo": {
+    "set": "设置 3D 格式",
+    "batch": "设置 3D 格式",
+    "manualHint": "手动设置",
+    "autoHint": "按画面宽高比自动判断",
+    "batchResult": "已更新 {{num}} 个",
+    "batchResultMissing": "已更新 {{num}} 个, {{missing}} 个不存在",
+    "options": {
+      "auto": "自动",
+      "NONE": "无",
+      "FSBS": "左右全宽",
+      "HSBS": "左右半宽",
+      "FTAB": "上下全高",
+      "HTAB": "上下半高",
+      "MVC": "MVC"
+    }
   }
 }
