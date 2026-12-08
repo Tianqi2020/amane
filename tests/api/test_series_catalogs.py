@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 async def _seed(repo: Repository) -> tuple[int, int]:
-    """系列「甲」有影片并挂了清单 (4 部: 有视频 / 只有资料 / 没有 / 来源已无), 系列「乙」解析失败. 返回 (甲, 乙) 的实体 id."""
+    """系列「甲」有影片并关联了清单 (4 部: 有视频 / 只有资料 / 没有 / 来源已无), 系列「乙」解析失败. 返回 (甲, 乙) 的实体 id."""
     owned = await repo.upsert_metadata("A-1", series="甲")
     await repo.upsert_metadata("A-2")
     await repo.upsert_metadata("B-1", series="乙")

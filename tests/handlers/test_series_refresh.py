@@ -95,7 +95,7 @@ async def test_unresolved_keeps_reason_and_is_retried_next_time(repo: Repository
     assert (result.result.resolved, result.result.unresolved, result.result.refreshed) == (0, 1, 0)
     series_id = await _series_id(repo, "系列甲")
     reason = await repo.get_series_link_error(series_id)
-    assert reason is not None and "没有查到" in reason
+    assert reason is not None and "没有找到" in reason
 
     source.r18_series.return_value = SeriesRef(id="5", name="系列甲")
     result = await handler.handle(SeriesRefreshPayload())

@@ -62,7 +62,7 @@ def _raw_series_id(film: Metadata) -> str | None:
 
 
 def _dmm_content_id(film: Metadata) -> str | None:
-    """条目来源链接里的 DMM 配信 cid; 通販等其它分类的链接查不到系列, 不取."""
+    """条目来源链接里的 DMM 配信 cid; 通販等其它分类的链接没有系列信息, 不取."""
     url = film.source_urls.get(SiteName.DMM, "")
     if "video.dmm.co.jp" not in url and "/digital/" not in url:
         return None
@@ -132,7 +132,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         return TaskResult(success=True, result=result)
 
     async def _resolve(self, source: SeriesCatalogSource, ref: SeriesRef, run: _Run) -> int | None:
-        """查出本地系列的 DMM 系列 ID 并挂上清单, 返回清单 id; 查不出则记下原因, 返回 None."""
+        """确定本地系列的 DMM 系列 ID 并关联清单, 返回清单 id; 无法确定则记下原因, 返回 None."""
         try:
             found = await self._find_series(source, ref)
         except SourceError as e:
@@ -144,7 +144,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         run.consecutive_failures = 0
         if found is None:
             run.unresolved += 1
-            await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有查到这个系列的 DMM 系列 ID")
+            await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有找到这个系列的 DMM 系列 ID")
             return None
         catalog = await self._repo.link_series_catalog(ref.id, found.id, found.name or ref.name)
         run.resolved += 1
