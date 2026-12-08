@@ -296,5 +296,22 @@
     "noiseHint": "Created by the OS or a sync tool; deleted along with the folder",
     "blocked": "{{count}} more folders were left out: unrecognized files",
     "showNoise": "Show system files"
+  },
+  "stereo": {
+    "set": "Set 3D format",
+    "batch": "Set 3D format",
+    "manualHint": "Set manually",
+    "autoHint": "Guessed from the frame aspect ratio",
+    "batchResult": "Updated {{num}}",
+    "batchResultMissing": "Updated {{num}}, {{missing}} not found",
+    "options": {
+      "auto": "Auto",
+      "NONE": "None",
+      "FSBS": "Full SBS",
+      "HSBS": "Half SBS",
+      "FTAB": "Full TAB",
+      "HTAB": "Half TAB",
+      "MVC": "MVC"
+    }
   }
 }
