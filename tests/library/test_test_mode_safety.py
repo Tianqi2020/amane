@@ -394,3 +394,26 @@ def test_large_files_use_size_and_mtime_with_tolerance(
 
     assert _undo_all(test_mode_journal) == [UndoStatus.SKIPPED, UndoStatus.UNDONE]
     assert far.exists() and not near.exists()
+
+
+# --- create 失败时原件放回 ---
+
+
+def test_create_failure_puts_preserved_original_back(test_mode_journal: ChangeJournal, tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    nfo = root / "a.nfo"
+    nfo.write_text("original")
+    before = tree_snapshot(root)
+
+    def broken() -> None:
+        nfo.write_text("half")
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        fsops.create(nfo, broken, library_root=root)
+
+    assert nfo.read_text() == "original"  # 与关闭测试模式时一致: 原件原样
+    assert tree_snapshot(root) == before
+    assert all(s is not UndoStatus.FAILED for s in _undo_all(test_mode_journal))
+    assert nfo.read_text() == "original"
