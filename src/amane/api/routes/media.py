@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -7,15 +8,24 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...db.models import MediaFile, MediaFileStatus, MediaSortField, SortOrder
+from ...handlers.file_marks import FileMarksImageOutcome, update_file_marks
 from ...media.nfo_backup import RestoreOutcome, restore_nfo_backup
+from ...media.nfo_marks import FileMarksNfoOutcome
+from ...media.watermarks import user_watermark_dir
 from ...parsing import ContentType, Mosaic
 from ...utils.path import nfc_path
 from ..deps import RepoDep, RuntimeDep
 from ..models import (
+    FileMarksImageCounts,
+    FileMarksNfoCounts,
     MediaBatchDeleteRequest,
     MediaBatchDeleteResponse,
     MediaBatchRestoreNfoRequest,
     MediaBatchRestoreNfoResponse,
+    MediaBatchStereoFormatRequest,
+    MediaBatchStereoFormatResponse,
+    MediaBatchUpdateFileMarksRequest,
+    MediaBatchUpdateFileMarksResponse,
     MediaFileResponse,
     MediaFileUpdateRequest,
     MediaListResponse,
@@ -34,8 +44,17 @@ router = APIRouter(prefix="/media", tags=["media"])
 
 async def _phase_responses(repo: Repository, items: Sequence[MediaFile]) -> list[MediaFileResponse]:
     """文件行的有码 / 无码取自所属条目类型, 因此要批量补一次条目类型."""
-    types = await repo.content_types_by_metadata_ids([m.metadata_id for m in items if m.metadata_id is not None])
-    return [to_media_file_response(m, types.get(m.metadata_id) if m.metadata_id is not None else None) for m in items]
+    ids = [m.metadata_id for m in items if m.metadata_id is not None]
+    types = await repo.content_types_by_metadata_ids(ids)
+    vr = await repo.vr_by_metadata_ids(ids)
+    return [
+        to_media_file_response(
+            m,
+            types.get(m.metadata_id) if m.metadata_id is not None else None,
+            is_vr=vr.get(m.metadata_id, False) if m.metadata_id is not None else False,
+        )
+        for m in items
+    ]
 
 
 @router.get("")
@@ -139,6 +158,62 @@ async def batch_restore_nfo(
     return result
 
 
+@router.post("/batch/update-file-marks")
+async def batch_update_file_marks(
+    req: MediaBatchUpdateFileMarksRequest, repo: RepoDep, runtime: RuntimeDep
+) -> MediaBatchUpdateFileMarksResponse:
+    """重新检测字幕与实测视频信息, 就地更新 NFO 的文件相关标签与 poster / thumb 水印; 旧图进可还原的回收批次.
+
+    与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.
+    """
+    # 先只为确定要取哪些库的锁而读一次; 文件行本身取到锁之后再读, 免得等锁期间别的任务改了路径或相位.
+    owners = await repo.list_media_files(ids=req.ids, limit=None)
+    library_ids = sorted({f.library_id for f in owners})
+    locks = [await runtime.library_locks.get(library_id) for library_id in library_ids]
+    if any(lock.locked() for lock in locks):
+        raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
+    async with AsyncExitStack() as stack:
+        # 按库 id 升序持有, 与别处同时取多把锁时顺序一致.
+        for lock in locks:
+            await stack.enter_async_context(lock)
+        files = await repo.list_media_files(ids=req.ids, limit=None)
+        by_id = {f.id: f for f in files}
+        ordered = [by_id[i] for i in dict.fromkeys(req.ids) if i in by_id]
+        missing = [i for i in dict.fromkeys(req.ids) if i not in by_id]
+        results = await update_file_marks(
+            repo,
+            ordered,
+            config=runtime.config.hot,
+            resource_store=runtime.resource_store,
+            web_client=runtime.web_client,
+            safe_dirs=runtime.safe_dirs,
+            watermark_dir=user_watermark_dir(runtime.config.cold.data_dir),
+        )
+    nfo = Counter(item.nfo for item in results)
+    images = Counter(item.images for item in results)
+    nfo_counts = FileMarksNfoCounts(**{k.value: nfo[k] for k in FileMarksNfoOutcome})
+    image_counts = FileMarksImageCounts(**{k.value: images[k] for k in FileMarksImageOutcome})
+    logger.info(
+        "file marks updated", nfo=nfo_counts.model_dump(), images=image_counts.model_dump(), missing=len(missing)
+    )
+    return MediaBatchUpdateFileMarksResponse(
+        results=results, nfo_counts=nfo_counts, image_counts=image_counts, missing=missing
+    )
+
+
+@router.post("/batch/stereo-format")
+async def batch_set_stereo_format(req: MediaBatchStereoFormatRequest, repo: RepoDep) -> MediaBatchStereoFormatResponse:
+    """批量写入手动立体排布并重算有效分辨率; 不存在的 id 计入 missing."""
+    result = MediaBatchStereoFormatResponse(updated=[], missing=[])
+    for media_id in dict.fromkeys(req.ids):
+        if await repo.update_media_file(media_id, stereo_format=req.stereo_format) is None:
+            result.missing.append(media_id)
+        else:
+            result.updated.append(media_id)
+    logger.info("media stereo format set", updated=len(result.updated), missing=len(result.missing))
+    return result
+
+
 @router.get("/{media_id}")
 async def get_media(media_id: int, repo: RepoDep) -> MediaFileResponse:
     media = await repo.get_media_file(media_id)
@@ -157,7 +232,11 @@ async def update_media(media_id: int, req: MediaFileUpdateRequest, repo: RepoDep
         if original is None:
             raise HTTPException(status_code=404, detail="媒体文件不存在")
         if nfc_path(updates["path"]) != original.path:
+            # 换了文件: 旧文件的大小与实测值作废, 下次扫描 / 更新文件标记再读.
             updates["size"] = None
+            updates["video_width"] = None
+            updates["video_height"] = None
+            updates["video_frame_rate"] = None
     media = await repo.update_media_file(media_id, **updates)
     if media is None:
         raise HTTPException(status_code=404, detail="媒体文件不存在")

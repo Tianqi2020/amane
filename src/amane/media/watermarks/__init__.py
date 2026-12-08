@@ -1,7 +1,8 @@
 """封面角标 PNG: `{data_dir}/watermarks/{stem}.png` 同名则覆盖包内文件.
 
 文件名与 FileInfo 相位对齐 (全小写): subtitle / uncensored / cracked / leaked,
-以及分辨率 `definition.casefold()` (内置覆盖 DEFINITION_VALUES 的每一档).
+以及分辨率 `definition.casefold()`. 内置只有 8k / 4k / 1440p / 1080p / 720p / 480p;
+DEFINITION_VALUES 的其余档位 (5K / 6K) 没有内置图片, 不打分辨率角标, 用户目录放同名文件即可启用.
 档位名先归一, 旧名 (`sd` / `hd`) 仍可作 stem 或文件名: 用户目录整层优先, 层内先规范名再别名,
 因此只替换了 `sd.png` 的用户不会被内置的 `480p.png` 抢先生效.
 缺文件则跳过该枚, 不回退文字. 有码 / VR / 3D 无对应相位, 不内置.

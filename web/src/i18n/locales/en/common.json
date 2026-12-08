@@ -180,5 +180,12 @@
   "testMode": {
     "badge": "Test mode",
     "hint": "Test mode is on: file changes can be undone. Click for details"
+  },
+  "fileMarks": {
+    "nfoLine": "",
+    "imageLine": "",
+    "missing": "",
+    "nothing": "",
+    "moreFailures": ""
   }
 }

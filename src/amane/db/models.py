@@ -25,7 +25,7 @@ from ..library import (
 )
 from ..organize.path_templates import VIDEO_TEMPLATE_DEFAULT, ExtrafanartNameTemplate, PathTemplate
 from ..organize.strm_content import StrmContentTemplate
-from ..parsing import VR_TAGS, ContentType, Mosaic, is_vr
+from ..parsing import VR_TAGS, ContentType, Mosaic, StereoFormat, is_vr
 
 
 def _utcnow() -> datetime:
@@ -209,6 +209,15 @@ class MediaFile(SQLModel, table=True):
     #: 同目录存在库 `subtitle_extensions` 命中的字幕; 登记 / 换 path / 库扫描时重新检查. 整理落盘时
     #: 作为 `parse_file_info` 的 `has_external_subtitle` 入参并入文件相位.
     has_external_subtitle: bool = Field(default=False, index=True)
+    #: 实测的视频画面宽高 (像素), 读不出为空. 登记时读取, 库扫描只对空值补读.
+    video_width: int | None = None
+    video_height: int | None = None
+    #: 实测帧率 (容器原值, 如 23.976); 标称整数值与显示见 `parsing/file_info.py::nominal_frame_rate`.
+    video_frame_rate: float | None = None
+    #: 用户手动设定的立体排布; 空为未设定, ``NONE`` 为明确设为非立体. 自动猜测不落库, 见
+    #: `parsing/file_info.py::effective_stereo_format`.
+    stereo_format: StereoFormat | None = None
+    #: 有效分辨率: 有实测宽高取其分档, 否则取文件名标记; 口径见 `parsing/file_info.py::effective_definition`.
     definition: str | None = Field(default=None, index=True)
     metadata_id: int | None = Field(default=None, foreign_key="metadata.id", index=True)
     library_id: int = Field(foreign_key="libraries.id", index=True)
@@ -328,7 +337,10 @@ class Metadata(SQLModel, table=True):
 
     @_VrProperty
     def vr(self) -> bool:
-        """判定口径与词表见 `parsing.is_vr`; 不物化列, 因此重命名 / 合并标签的路径都不需要重算."""
+        """判定口径与词表见 `parsing.is_vr`; 不物化列.
+
+        ``MediaFile.definition`` 依赖它: 合并条目与解绑时由仓库重算; 标签手动编辑、分类规则改名合并与重新刮削改了标签都不重算, 整理与更新文件标记按当前值现算兜底.
+        """
         return is_vr(self.tags or [])
 
 
