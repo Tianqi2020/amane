@@ -7,7 +7,7 @@ import pytest
 from amane.config import NfoConfig
 from amane.db.models import Metadata
 from amane.media import write_nfo
-from amane.media.nfo_subtitle import PatchOutcome, SubtitleNfoOutcome, patch_nfo_subtitle, patch_tags
+from amane.media.nfo_marks import FileMarksNfoOutcome, PatchOutcome, patch_nfo_file_marks, patch_tags
 
 EMBY_VIDEO = (
     "  <fileinfo>\n"
@@ -159,27 +159,27 @@ def test_patch_format3d(
 
 
 @pytest.mark.asyncio
-async def test_patch_nfo_subtitle_format3d_file(tmp_path: Path) -> None:
+async def test_patch_nfo_file_marks_format3d_file(tmp_path: Path) -> None:
     video = tmp_path / "ABC-123.mp4"
     video.write_bytes(b"v")
     nfo = tmp_path / "ABC-123.nfo"
     options = NfoConfig(backup_existing=False)
     nfo.write_bytes(_movie(EMBY_VIDEO).encode())
 
-    first = await patch_nfo_subtitle(
+    first = await patch_nfo_file_marks(
         video, has_subtitle=False, definition_label=None, frame_rate_label=None, format3d="FSBS", options=options
     )
-    assert first.outcome is SubtitleNfoOutcome.CHANGED
+    assert first.outcome is FileMarksNfoOutcome.CHANGED
     assert first.added == ["format3d:FSBS"]
     assert nfo.read_bytes() == _movie(EMBY_VIDEO_WITH_3D).encode()
 
     # 无变化不写盘
     nfo.touch()
     before = nfo.stat().st_mtime_ns
-    again = await patch_nfo_subtitle(
+    again = await patch_nfo_file_marks(
         video, has_subtitle=False, definition_label=None, frame_rate_label=None, format3d="FSBS", options=options
     )
-    assert again.outcome is SubtitleNfoOutcome.UNCHANGED
+    assert again.outcome is FileMarksNfoOutcome.UNCHANGED
     assert nfo.stat().st_mtime_ns == before
 
 

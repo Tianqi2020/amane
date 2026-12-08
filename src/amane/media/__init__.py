@@ -15,7 +15,7 @@ from .images import (
     validate_crop_box,
 )
 from .nfo import write_nfo
-from .nfo_subtitle import PatchOutcome, SubtitleNfoOutcome, SubtitleNfoResult, TagRule, patch_nfo_subtitle, patch_tags
+from .nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, PatchOutcome, TagRule, patch_nfo_file_marks, patch_tags
 from .pipeline import MaterializedImages, manual_crop_image, materialize_images
 from .resource_store import AcquireResult, ResourceStore, UpscaleOutcome, derived_locator
 
@@ -23,11 +23,11 @@ __all__ = [
     "AcquireResult",
     "CoverKind",
     "CropRotation",
+    "FileMarksNfoOutcome",
+    "FileMarksNfoResult",
     "MaterializedImages",
     "PatchOutcome",
     "ResourceStore",
-    "SubtitleNfoOutcome",
-    "SubtitleNfoResult",
     "TagRule",
     "UpscaleOutcome",
     "allows_poster_crop",
@@ -41,7 +41,7 @@ __all__ = [
     "manual_crop_image",
     "materialize_images",
     "needs_upscale",
-    "patch_nfo_subtitle",
+    "patch_nfo_file_marks",
     "patch_tags",
     "probe_oriented_size",
     "probe_size",
