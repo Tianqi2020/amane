@@ -121,7 +121,7 @@ NFO 为 Kodi 格式, 根元素为 `<movie>`. 内容不提供自定义模板, 部
 
 取自旧 NFO 或经裁决的字段会被锁定, 之后的普通刮削不会覆盖. 导入后整理写出新 NFO 时, 旧 NFO 按上表备份. 勾选影片后点「还原旧 NFO」, 把视频旁的 `.nfo.bak` 改回 NFO; 还原只动文件, 不改 Amane 中的数据. 视频整理后搬离原目录的, 备份留在原处, 不能从列表还原.
 
-保留原有布局 (视频不动, 图片按 `{视频名}-poster.jpg` 命名) 时, 库的视频模板设为 `{raw_relpath}`, 封面 / 海报 / 背景图 / 预告片模板分别设为 `{link_dir}/{video_name}-thumb.jpg`、`{link_dir}/{video_name}-poster.jpg`、`{link_dir}/{video_name}-fanart.jpg`、`{link_dir}/{video_name}-trailer.mp4`, 剧照文件名模板设为 `fanart{index}.jpg`. 「设置 → 刮削 → 保留已有图片」默认开启, 已有的图片、预告片与剧照不会被覆盖, 只补缺失的.
+保留原有布局 (视频不动, 图片按 `{视频名}-poster.jpg` 命名) 时, 库的视频模板设为 `{raw_relpath}`, 封面 / 海报 / 背景图 / 预告片模板分别设为 `{link_dir}/{video_name}-thumb.jpg`、`{link_dir}/{video_name}-poster.jpg`、`{link_dir}/{video_name}-fanart.jpg`、`{link_dir}/{video_name}-trailer.mp4`, 剧照文件名模板设为 `fanart{index}.jpg`. 「设置 → 刮削 → 保留已有图片」默认开启, 已有的图片、预告片与剧照不会被覆盖, 只补缺失的; 关闭后被替换的旧文件挪入 `.amane_trash`, 可在「旧图片回收站」还原.
 
 Emby 不读取 NFO 中演员的头像地址, 演员头像经 [人物推送](#push) 写入.
 

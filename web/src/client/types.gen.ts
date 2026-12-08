@@ -1959,6 +1959,54 @@ export type HotSettings = {
 };
 
 /**
+ * ImageTrashListing
+ */
+export type ImageTrashListing = {
+    /**
+     * Batches
+     */
+    batches: Array<TrashBatchListing>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+};
+
+/**
+ * ImageTrashRestoreRequest
+ *
+ * 还原请求: 条目取自列表接口, 一个请求共用一个还原批次.
+ */
+export type ImageTrashRestoreRequest = {
+    /**
+     * Items
+     */
+    items: Array<RestoreItem>;
+};
+
+/**
+ * ImageTrashRestoreResponse
+ */
+export type ImageTrashRestoreResponse = {
+    /**
+     * Results
+     */
+    results: Array<RestoreResult>;
+    /**
+     * Restored
+     */
+    restored: number;
+    /**
+     * Missing
+     */
+    missing: number;
+    /**
+     * Failed
+     */
+    failed: number;
+};
+
+/**
  * Interrupt
  *
  * A pause carried inside ``RunFinishedEvent.outcome`` when the outcome is
@@ -4393,6 +4441,44 @@ export type RescrapeSubmission = {
 export type RescrapeTarget = 'metadata' | 'actor';
 
 /**
+ * RestoreItem
+ */
+export type RestoreItem = {
+    /**
+     * Batch
+     */
+    batch: string;
+    /**
+     * Path
+     */
+    path: string;
+};
+
+/**
+ * RestoreOutcome
+ */
+export type RestoreOutcome = 'restored' | 'missing' | 'failed';
+
+/**
+ * RestoreResult
+ */
+export type RestoreResult = {
+    /**
+     * Batch
+     */
+    batch: string;
+    /**
+     * Path
+     */
+    path: string;
+    outcome: RestoreOutcome;
+    /**
+     * Error
+     */
+    error?: string | null;
+};
+
+/**
  * RetriedRow
  *
  * 一次失败请求的重试记录; 成功的那次不留行.
@@ -4897,7 +4983,7 @@ export type ScrapingConfig = {
     /**
      * Keep Existing Images
      *
-     * 整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的
+     * 整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原
      */
     keep_existing_images?: boolean;
     /**
@@ -6045,6 +6131,57 @@ export type ToolSummary = {
 };
 
 /**
+ * TrashBatchKind
+ */
+export type TrashBatchKind = 'organize' | 'restore' | 'unknown';
+
+/**
+ * TrashBatchListing
+ */
+export type TrashBatchListing = {
+    /**
+     * Name
+     */
+    name: string;
+    manifest: TrashBatchManifest;
+    /**
+     * Entries
+     */
+    entries: Array<TrashEntry>;
+};
+
+/**
+ * TrashBatchManifest
+ *
+ * 批次清单: 回收目录里批次目录的自描述, 随首次挪入创建.
+ */
+export type TrashBatchManifest = {
+    kind: TrashBatchKind;
+    /**
+     * Started At
+     */
+    started_at: string;
+};
+
+/**
+ * TrashEntry
+ */
+export type TrashEntry = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Size
+     */
+    size: number;
+    /**
+     * Original Exists
+     */
+    original_exists: boolean;
+};
+
+/**
  * TrashSummaryResponse
  *
  * 回收目录历史内容: 展开即产出清单, 面板套用同一套审查与删除.
@@ -6628,6 +6765,66 @@ export type ExpandCleanupSelectionResponses = {
 };
 
 export type ExpandCleanupSelectionResponse = ExpandCleanupSelectionResponses[keyof ExpandCleanupSelectionResponses];
+
+export type GetImageTrashData = {
+    body?: never;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+    };
+    query?: never;
+    url: '/api/libraries/{library_id}/image-trash';
+};
+
+export type GetImageTrashErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetImageTrashError = GetImageTrashErrors[keyof GetImageTrashErrors];
+
+export type GetImageTrashResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageTrashListing;
+};
+
+export type GetImageTrashResponse = GetImageTrashResponses[keyof GetImageTrashResponses];
+
+export type RestoreImageTrashData = {
+    body: ImageTrashRestoreRequest;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+    };
+    query?: never;
+    url: '/api/libraries/{library_id}/image-trash/restore';
+};
+
+export type RestoreImageTrashErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestoreImageTrashError = RestoreImageTrashErrors[keyof RestoreImageTrashErrors];
+
+export type RestoreImageTrashResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageTrashRestoreResponse;
+};
+
+export type RestoreImageTrashResponse = RestoreImageTrashResponses[keyof RestoreImageTrashResponses];
 
 export type ListFilesData = {
     body?: never;

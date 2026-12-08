@@ -22,6 +22,31 @@
   "organize": {
     "tooltip": "Organize"
   },
+  "imageTrash": {
+    "tooltip": "Replaced images trash",
+    "title": "Replaced images trash",
+    "hint": "When \"Keep existing images\" is off, images, trailers and stills replaced during organize are moved here. On restore, files currently at the original location are first moved into a new restore batch.",
+    "empty": "No replaced images to restore",
+    "truncated": "Too many files; showing only the most recent {{num}}",
+    "searchPlaceholder": "Search by path or file name",
+    "selectAll": "Select all",
+    "invert": "Invert",
+    "selected": "{{num}} selected",
+    "restoreSelected": "Restore selected",
+    "restore": "Restore",
+    "noMatch": "No matching files",
+    "groupTitle": "{{kind}} · {{time}} · {{num}} files",
+    "originalExists": "Original exists",
+    "confirmTitle": "Restore replaced images",
+    "confirmDesc": "{{num}} files will be restored. The {{existing}} files currently at their original locations will be moved into the trash first.",
+    "result": "{{restored}} restored, {{missing}} no longer exist, {{failed}} failed",
+    "failedTitle": "{{num}} files failed to restore",
+    "kinds": {
+      "organize": "Organize",
+      "restore": "Restore",
+      "unknown": "Other"
+    }
+  },
   "columns": {
     "number": "Number",
     "path": "Path",

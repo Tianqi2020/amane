@@ -11,6 +11,7 @@ from amane.config import HotSettings, NfoConfig, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.enums import DownloadableResource
 from amane.handlers.file import _write_into_library, execute_file_operations
+from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME, TrashBatch, TrashBatchKind, TrashBatchManifest
 from amane.media import ResourceStore
 from amane.organize import MoveMode, PlaceOutcome, ResolvedPaths, resolve_paths
 from amane.parsing import ContentType, parse_file_info
@@ -712,3 +713,246 @@ async def test_nfo_backup_before_overwrite(
     assert result.outcome is PlaceOutcome.PLACED
     assert "新标题" in paths.nfo.read_text(encoding="utf-8")
     assert (backup.read_text(encoding="utf-8") if backup.exists() else None) == expected_backup
+
+
+async def _organize_images(
+    resource_store: ResourceStore,
+    src: Path,
+    paths: ResolvedPaths,
+    *,
+    keep: bool,
+    batch: TrashBatch | None,
+    library: Library | None,
+    poster_urls: list[str] | None = None,
+    scraping: ScrapingConfig | None = None,
+    content_type: ContentType = ContentType.WESTERN,
+    watermark_dir: Path | None = None,
+) -> None:
+    """原地整理一次, 图片来源固定 (thumb / poster / trailer)."""
+    meta = Metadata(
+        number="MIDV-123",
+        content_type=content_type,
+        thumb_urls=["https://s/t.jpg"],
+        poster_urls=["https://s/p.jpg"] if poster_urls is None else poster_urls,
+        trailer_urls=["https://s/trailer.mp4"],
+    )
+    scraping = scraping or ScrapingConfig()
+    media = MediaFile(path=str(src), library_id=1, has_external_subtitle=watermark_dir is not None)
+    result = await execute_file_operations(
+        media_file=media,
+        metadata=meta,
+        paths=paths,
+        move_mode=MoveMode.MOVE,
+        resource_store=resource_store,
+        file_info=parse_file_info(src, has_external_subtitle=media.has_external_subtitle),
+        web_client=cast("WebClient", FakeClient()),
+        config=HotSettings(
+            scraping=scraping.model_copy(update={"keep_existing_images": keep}),
+            watermark=WatermarkConfig(enabled=watermark_dir is not None, scale=0.2),
+        ),
+        library=library,
+        trash_batch=batch,
+        watermark_dir=watermark_dir,
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+
+
+def _library_case(tmp_path: Path) -> tuple[Path, Path, Library, ResolvedPaths]:
+    root = tmp_path / "lib"
+    root.mkdir()
+    src = tmp_path / "src" / "MIDV-123.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+    lib = Library(name="t", path=str(root), video_template="{number}/{number}.{ext}")
+    paths = resolve_paths(lib, Metadata(number="MIDV-123"), ext="mp4", source_path=src)
+    paths.video.parent.mkdir(parents=True)
+    # 视频已在目标路径上 (重跑整理的常态): 可以对同一目标反复整理.
+    paths.video.write_bytes(b"movie")
+    return root, paths.video, lib, paths
+
+
+def _batch_dirs(trash: Path) -> list[Path]:
+    return sorted(p for p in trash.iterdir() if p.is_dir()) if trash.is_dir() else []
+
+
+@pytest.mark.parametrize("in_library", [True, False])
+@pytest.mark.asyncio
+async def test_replaced_images_move_to_trash(resource_store: ResourceStore, tmp_path: Path, in_library: bool) -> None:
+    """关闭保留时旧图与旧预告片按批次挪进回收目录: 库内在库根下并保留相对路径, 库外在目标目录旁."""
+    root, src, lib, paths = _library_case(tmp_path)
+    if not in_library:
+        out = tmp_path / "linktree"
+        paths = _paths(out)
+        paths.video.parent.mkdir(parents=True)
+    stale = (paths.thumb, paths.poster, paths.fanart)
+    before = {}
+    for image in stale:
+        Image.new("RGB", (800, 538), "red").save(image)
+        before[image] = _pixel(image)
+    paths.trailer.write_bytes(b"old trailer")
+    batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
+
+    await _organize_images(resource_store, src, paths, keep=False, batch=batch, library=lib)
+
+    trash = root / TRASH_DIRNAME if in_library else paths.thumb.parent / TRASH_DIRNAME
+    (batch_dir,) = _batch_dirs(trash)
+    assert batch_dir.name == batch.started_at.strftime("%Y%m%d-%H%M%S")
+    manifest = TrashBatchManifest.model_validate_json((batch_dir / BATCH_MANIFEST_NAME).read_bytes())
+    assert manifest.kind is TrashBatchKind.ORGANIZE
+    base = batch_dir / "MIDV-123" if in_library else batch_dir
+    for image in stale:
+        assert _pixel(base / image.name) == before[image]
+        assert _pixel(image) != before[image]
+    assert (base / "trailer.mp4").read_bytes() == b"old trailer"
+    assert paths.trailer.read_bytes() == b"video"
+
+
+@pytest.mark.parametrize("keep", [True, False])
+@pytest.mark.asyncio
+async def test_trash_not_created_when_nothing_replaced(
+    resource_store: ResourceStore, tmp_path: Path, keep: bool
+) -> None:
+    """keep 开启时不动旧图; 关闭但旧文件与新文件字节相同 (重跑整理) 时同样不进回收目录."""
+    root, src, lib, paths = _library_case(tmp_path)
+    await _organize_images(resource_store, src, paths, keep=False, batch=None, library=lib)
+    if keep:
+        Image.new("RGB", (800, 538), "red").save(paths.thumb)
+
+    await _organize_images(resource_store, src, paths, keep=keep, batch=TrashBatch.start(), library=lib)
+
+    assert not (root / TRASH_DIRNAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_trash_name_conflict_gets_suffix(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """同一批次内同一路径再次被替换时, 文件名在扩展名前加序号."""
+    root, src, lib, paths = _library_case(tmp_path)
+    batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
+    for color in ("red", "green"):
+        Image.new("RGB", (800, 538), color).save(paths.thumb)
+        await _organize_images(resource_store, src, paths, keep=False, batch=batch, library=lib)
+
+    (batch_dir,) = _batch_dirs(root / TRASH_DIRNAME)
+    names = sorted(p.name for p in (batch_dir / "MIDV-123").glob("thumb*"))
+    assert names == ["thumb (1).jpg", "thumb.jpg"]
+    assert _pixel(batch_dir / "MIDV-123" / "thumb.jpg")[0] > 200
+    assert _pixel(batch_dir / "MIDV-123" / "thumb (1).jpg")[1] > 100
+
+
+@pytest.mark.asyncio
+async def test_replaced_poster_crop_moves_old_poster(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """海报由封面裁切覆盖时, 不比较内容, 旧海报直接挪进回收目录."""
+    root, src, lib, paths = _library_case(tmp_path)
+    Image.new("RGB", (379, 538), "red").save(paths.poster)
+
+    await _organize_images(
+        resource_store,
+        src,
+        paths,
+        keep=False,
+        batch=TrashBatch.start(),
+        library=lib,
+        poster_urls=[],
+        scraping=ScrapingConfig(verify_cover=False),
+        content_type=ContentType.CENSORED,
+    )
+
+    (batch_dir,) = _batch_dirs(root / TRASH_DIRNAME)
+    assert _pixel(batch_dir / "MIDV-123" / "poster.jpg")[0] > 200
+    assert _pixel(paths.poster)[2] > 200
+
+
+@pytest.mark.asyncio
+async def test_trash_move_failure_keeps_original(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """挪进回收目录失败时抛错, 原图保持不变."""
+    _root, src, lib, paths = _library_case(tmp_path)
+    Image.new("RGB", (800, 538), "red").save(paths.thumb)
+
+    def broken(source: Path, dest: Path) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("amane.library.trash._move", broken)
+
+    with pytest.raises(OSError, match="denied"):
+        await _organize_images(resource_store, src, paths, keep=False, batch=TrashBatch.start(), library=lib)
+
+    assert _pixel(paths.thumb)[0] > 200
+
+
+@pytest.mark.parametrize("cropped", [False, True])
+@pytest.mark.asyncio
+async def test_rerun_does_not_pile_up_trash(resource_store: ResourceStore, tmp_path: Path, cropped: bool) -> None:
+    """水印开启或海报由封面裁切时, 重跑整理产物逐字节不变: 不进回收目录, 水印也只有一层."""
+    root, src, lib, paths = _library_case(tmp_path)
+    user_dir = tmp_path / "watermarks"
+    user_dir.mkdir()
+    Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
+    options: dict = {"watermark_dir": user_dir}
+    if cropped:
+        options |= {
+            "poster_urls": [],
+            "scraping": ScrapingConfig(verify_cover=False),
+            "content_type": ContentType.CENSORED,
+        }
+
+    snapshots = []
+    for _ in range(3):
+        await _organize_images(resource_store, src, paths, keep=False, batch=TrashBatch.start(), library=lib, **options)
+        snapshots.append((paths.thumb.read_bytes(), paths.poster.read_bytes()))
+
+    assert not (root / TRASH_DIRNAME).exists()
+    assert snapshots[0] == snapshots[1] == snapshots[2]
+    with Image.open(paths.thumb) as img:
+        stamped = img.convert("RGB").getpixel((20, 20))
+    assert isinstance(stamped, tuple)
+    assert stamped[0] > 180  # 水印确实打上了
+
+
+@pytest.mark.asyncio
+async def test_poster_crop_failure_keeps_existing_poster(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """裁切返回失败时旧海报原样留在库内, 不进回收目录, 也不写出半成品."""
+    root, src, lib, paths = _library_case(tmp_path)
+    Image.new("RGB", (379, 538), "red").save(paths.poster)
+    old = paths.poster.read_bytes()
+    monkeypatch.setattr("amane.handlers.file.crop_poster", lambda *args, **kwargs: False)
+
+    await _organize_images(
+        resource_store,
+        src,
+        paths,
+        keep=False,
+        batch=TrashBatch.start(),
+        library=lib,
+        poster_urls=[],
+        scraping=ScrapingConfig(verify_cover=False),
+        content_type=ContentType.CENSORED,
+    )
+
+    assert paths.poster.read_bytes() == old
+    assert not (root / TRASH_DIRNAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_write_failure_restores_replaced_file(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧文件已挪进回收目录后写入新文件失败: 旧文件放回原位, 异常继续抛出."""
+    _root, src, lib, paths = _library_case(tmp_path)
+    Image.new("RGB", (800, 538), "red").save(paths.thumb)
+    old = paths.thumb.read_bytes()
+
+    def broken(source: Path, target: Path) -> None:
+        target.unlink(missing_ok=True)
+        target.write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("amane.handlers.file._write_into_library", broken)
+
+    with pytest.raises(OSError, match="disk full"):
+        await _organize_images(resource_store, src, paths, keep=False, batch=TrashBatch.start(), library=lib)
+
+    assert paths.thumb.read_bytes() == old
