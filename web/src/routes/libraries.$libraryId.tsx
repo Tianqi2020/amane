@@ -346,7 +346,12 @@ function LibraryDetailPage() {
         centered
       >
         <Stack gap="md">
-          <LibraryFormFields value={editForm} onChange={setEditForm} showCreateOnly={false} />
+          <LibraryFormFields
+            value={editForm}
+            onChange={setEditForm}
+            showCreateOnly={false}
+            libraryId={library.id}
+          />
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setEditOpen(false)}>
               {t("common:actions.cancel")}

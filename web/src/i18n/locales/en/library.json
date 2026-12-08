@@ -131,6 +131,20 @@
     "label": "Auto organize",
     "hint": "Organize the file automatically once it is scraped"
   },
+  "organizeTarget": {
+    "title": "Organize destination",
+    "hint": "After organizing into another library, what is left in this library is what has not been organized yet; a rerun only handles those. The root of the destination library (this library's root when \"Organize to\" is empty) receives _amane整理记录.csv (the result for each file) and _amane整理进度.txt (what is left). The organize method must be Move once a destination is set.",
+    "seriesKind": "Library kind",
+    "kind": {
+      "none": "No check",
+      "single": "Single-title library",
+      "series": "Series library"
+    },
+    "organizeTo": "Organize to",
+    "organizeToHint": "Leave empty to organize inside this library",
+    "misfitTo": "Correct to",
+    "misfitToHint": "Titles in the wrong library (a series title in a single-title library, a single title in a series library) are organized into this library"
+  },
   "ingest": {
     "label": "File discovery",
     "hint": "Webhook requires a CloudDrive2 membership; performs better than watching the mount path",

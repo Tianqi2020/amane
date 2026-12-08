@@ -133,6 +133,9 @@
     },
     "organize": {
       "organized": "Organized {{count}}",
+      "misfit": "Misfit moved out {{count}}",
+      "misfit_one": "Misfit moved out {{count}}",
+      "misfit_other": "Misfit moved out {{count}}",
       "organized_one": "Organized {{count}}",
       "organized_other": "Organized {{count}}",
       "skipped": "Skipped {{count}}",

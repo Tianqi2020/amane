@@ -59,6 +59,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "organize": {
       const empty =
         result.organized === 0 &&
+        (result.misfit ?? 0) === 0 &&
         result.skipped === 0 &&
         result.conflicted === 0 &&
         result.failed === 0;
@@ -349,6 +350,11 @@ function OrganizeCounts({ result }: { result: OrganizeResult }) {
       <Badge color="teal" variant="light">
         {t("result.organize.organized", { count: result.organized })}
       </Badge>
+      {(result.misfit ?? 0) > 0 ? (
+        <Badge color="grape" variant="light">
+          {t("result.organize.misfit", { count: result.misfit })}
+        </Badge>
+      ) : null}
       {result.skipped > 0 ? (
         <Badge color="gray" variant="light">
           {t("result.organize.skipped", { count: result.skipped })}
