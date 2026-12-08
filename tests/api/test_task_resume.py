@@ -13,7 +13,7 @@ from sqlmodel import col
 
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
-from amane.app.resume import restart_unfinished
+from amane.app.resume import RESUME_TYPES, restart_unfinished, snapshot_unfinished
 from amane.config import HotSettings
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
 from amane.db.repository import Repository
@@ -246,7 +246,7 @@ class TestDecision:
             # 取消: 刮削 4 + 整理 4; 演员刮削不取消, 其他类型与快照之外的不动.
             assert body["cancelled"] == 8
             assert body["kept_organized"] == 1
-            assert body["resubmitted_scrapes"] == 3
+            assert body["resubmitted_scrapes"] == 4
             assert body["resubmitted_organizes"] == 2
             assert app.state.runtime.resume_pending is False
 
@@ -254,9 +254,9 @@ class TestDecision:
             new = [t for t in tasks if (t.id or 0) > late_scrape.id]
             scrapes = [t for t in new if t.type is TaskType.SCRAPE]
             by_file = {t.payload["media_file_id"]: t for t in scrapes}
-            # 已落盘的 "done" 不重刮; 排队刮削 (多条合一) / 被打断 / 派生整理的父刮削各一条.
-            assert len(scrapes) == 3
-            assert set(by_file) == {ids["queued"], ids["running"], ids["scraped"]}
+            # 排队中的刮削一律重提 (含已落盘的 "done": 手动重刮); 多条合一; 派生整理按父刮削重刮.
+            assert len(scrapes) == 4
+            assert set(by_file) == {ids["done"], ids["queued"], ids["running"], ids["scraped"]}
             for task in scrapes:
                 assert task.status is TaskStatus.QUEUED
                 assert sorted(task.payload["use_cache"]) == ["trans"]
@@ -285,20 +285,101 @@ class TestDecision:
             root = tmp_path / "files"
             lib = await repo.create_library(name="r", path=str(root))
             assert lib.id is not None
-            pending = await repo.create_media_file(lib.id, path=str(root / "PEND-001.mp4"))
+            pending = await repo.create_media_file(lib.id, path=str(root / "sub" / "PEND-001.mp4"))
+            outside = await repo.create_media_file(lib.id, path=str(root / "other" / "OUT-001.mp4"))
             scraped = await repo.create_media_file(lib.id, path=str(root / "SCR-001.mp4"))
-            assert pending.id is not None and scraped.id is not None
+            assert pending.id is not None and outside.id is not None and scraped.id is not None
             await repo.update_media_file(scraped.id, status=MediaFileStatus.SCRAPED)
-            cutoff = await repo.max_task_id()
-            await repo.create_task(TaskType.REFRESH, {"library_id": lib.id, "path": str(root)})
-            await repo.create_task(TaskType.SCRAPE, {"number": "PEND-001", "media_file_id": pending.id})
-            await repo.create_task(TaskType.SCRAPE, {"number": "SCR-001", "media_file_id": scraped.id})
-            outcome = await restart_unfinished(repo, cutoff + 3)
+            # 子目录刷新: 刷新派生刮削按库与状态取文件, 不按路径过滤, 目录外同库的 pending 文件也在范围内.
+            await repo.create_task(TaskType.REFRESH, {"library_id": lib.id, "path": str(root / "sub")})
+            for media, number in ((pending, "PEND-001"), (outside, "OUT-001"), (scraped, "SCR-001")):
+                await repo.create_task(TaskType.SCRAPE, {"number": number, "media_file_id": media.id})
+            scope = await snapshot_unfinished(repo)
+            outcome = await restart_unfinished(repo, scope)
             assert outcome.resubmitted_refreshes == 1
-            # pending 的文件在刷新的 scrape 范围内, 不单独重提; 已 scraped 的不在范围内, 仍重提.
             assert outcome.resubmitted_scrapes == 1
-            new = [t for t in await _tasks(repo) if (t.id or 0) > cutoff + 3]
+            new = [t for t in await _tasks(repo) if (t.id or 0) > max(scope)]
             assert [t.payload["media_file_id"] for t in new if t.type is TaskType.SCRAPE] == [scraped.id]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_restart_rescrapes_file_whose_new_organize_never_finished(self, tmp_path: Path):
+        """已落盘的影片被重刮后, 新的整理没跑完就中断: 新元数据没写进磁盘, 按未落盘处理."""
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            root = tmp_path / "files"
+            lib = await repo.create_library(name="r", path=str(root))
+            assert lib.id is not None
+            media = await repo.create_media_file(lib.id, path=str(root / "AA-001.mp4"))
+            assert media.id is not None
+            result = {"type": "organize", "organized": 1, "misfit": 0, "skipped": 0, "conflicted": 0, "failed": 0}
+            organize = await repo.create_task(TaskType.ORGANIZE, {"library_id": lib.id, "media_file_ids": [media.id]})
+            assert organize.id is not None
+            await finish_task(repo, organize.id, result)
+            assert await repo.organized_media_file_ids([media]) == {media.id}
+            # 手动重刮: 刮削完成 (晚于整理), 派生的新整理排队中.
+            rescrape = await repo.create_task(
+                TaskType.SCRAPE, {"number": "AA-001", "media_file_id": media.id, "legacy_nfo": True}
+            )
+            assert rescrape.id is not None
+            async with repo._session() as session:
+                await session.exec(update(Task).where(col(Task.id) == rescrape.id).values(status=TaskStatus.RUNNING))
+                await session.commit()
+            await repo.complete_task_with_followups(
+                rescrape.id,
+                None,
+                [("organize:x", TaskType.ORGANIZE, {"library_id": lib.id, "media_file_ids": [media.id]}, -1)],
+            )
+            assert await repo.organized_media_file_ids([media]) == set()
+            scope = await snapshot_unfinished(repo)
+            outcome = await restart_unfinished(repo, scope)
+            assert outcome.kept_organized == 0
+            assert outcome.resubmitted_scrapes == 1
+            new = [t for t in await _tasks(repo) if (t.id or 0) > max(scope) and t.type is TaskType.SCRAPE]
+            assert len(new) == 1
+            assert new[0].payload["legacy_nfo"] is True
+            assert sorted(new[0].payload["use_cache"]) == ["trans"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_restart_keeps_queued_manual_rescrape_of_organized_file(self, tmp_path: Path):
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            root = tmp_path / "files"
+            lib = await repo.create_library(name="r", path=str(root))
+            assert lib.id is not None
+            media = await repo.create_media_file(lib.id, path=str(root / "BB-001.mp4"))
+            assert media.id is not None
+            result = {"type": "organize", "organized": 1, "misfit": 0, "skipped": 0, "conflicted": 0, "failed": 0}
+            organize = await repo.create_task(TaskType.ORGANIZE, {"library_id": lib.id, "media_file_ids": [media.id]})
+            assert organize.id is not None
+            await finish_task(repo, organize.id, result)
+            await repo.create_task(TaskType.SCRAPE, {"number": "BB-001", "media_file_id": media.id})
+            scope = await snapshot_unfinished(repo)
+            outcome = await restart_unfinished(repo, scope)
+            assert outcome.resubmitted_scrapes == 1
+            assert outcome.cancelled == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_restart_failure_midway_cancels_new_tasks(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        async with _restarted(tmp_path, "ask") as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            scope = await snapshot_unfinished(repo)
+            real = repo.create_tasks
+            calls = 0
+
+            async def flaky(task_type, payloads, priority=0):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise RuntimeError("boom")
+                return await real(task_type, payloads, priority=priority)
+
+            monkeypatch.setattr(repo, "create_tasks", flaky)
+            with pytest.raises(RuntimeError):
+                await restart_unfinished(repo, scope)
+            monkeypatch.undo()
+            queued = {t.id for t in await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=RESUME_TYPES)}
+            assert scope <= queued
+            assert queued - scope == set()
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_restart_policy_failure_falls_back_to_ask(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
