@@ -14,7 +14,7 @@ from amane.handlers.file import _write_into_library, execute_file_operations
 from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME, TrashBatch, TrashBatchKind, TrashBatchManifest
 from amane.media import ResourceStore
 from amane.organize import MoveMode, PlaceOutcome, ResolvedPaths, resolve_paths
-from amane.parsing import ContentType, parse_file_info
+from amane.parsing import ContentType, StereoFormat, parse_file_info
 
 if TYPE_CHECKING:
     from amane.net.http import WebClient
@@ -1014,3 +1014,57 @@ async def test_nfo_has_definition_tag(resource_store: ResourceStore, tmp_path: P
     )
     assert result.outcome is PlaceOutcome.PLACED
     assert f"<tag>分辨率:{label}</tag>" in paths.nfo.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("fps", "tags", "size", "manual", "expect_fps", "expect_3d"),
+    [
+        (None, [], None, None, None, None),
+        (23.976, [], None, None, "帧率:24fps", None),
+        (59.94, [], (1920, 1080), None, "帧率:60fps", None),  # 2D 不猜测 3D
+        (30.0, ["VR"], (3840, 1920), None, "帧率:30fps", "FSBS"),  # VR 且宽高比 2:1 推导
+        (30.0, ["VR"], (1920, 1080), None, "帧率:30fps", None),  # 比例不像立体
+        (30.0, ["VR"], (3840, 1920), StereoFormat.NONE, "帧率:30fps", None),  # 手动 NONE 不写
+        (30.0, [], None, StereoFormat.HTAB, "帧率:30fps", "HTAB"),  # 手动值不依赖 VR
+        (0.0, [], None, None, None, None),  # 非正帧率无标称值
+    ],
+)
+@pytest.mark.asyncio
+async def test_nfo_has_frame_rate_and_format3d(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fps: float | None,
+    tags: list[str],
+    size: tuple[int, int] | None,
+    manual: StereoFormat | None,
+    expect_fps: str | None,
+    expect_3d: str | None,
+):
+    """整理写出的 NFO 带实测帧率标签与有效 3D 格式 (手动值优先, VR 才猜测, NONE 不写)."""
+    src = tmp_path / "src" / "MIDV-123.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+
+    paths = _paths(tmp_path / "out")
+    media = MediaFile(
+        path=str(src),
+        library_id=1,
+        video_frame_rate=fps,
+        video_width=size[0] if size else None,
+        video_height=size[1] if size else None,
+        stereo_format=manual,
+    )
+    result = await execute_file_operations(
+        media_file=media,
+        metadata=Metadata(number="MIDV-123", title="T", tags=tags),
+        paths=paths,
+        move_mode=MoveMode.COPY,
+        resource_store=resource_store,
+        file_info=parse_file_info(src),
+        download_images=False,
+        config=HotSettings(nfo=NfoConfig()),
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+    content = paths.nfo.read_text(encoding="utf-8")
+    assert (f"<tag>{expect_fps}</tag>" in content) if expect_fps else ("<tag>帧率:" not in content)
+    assert (f"<format3d>{expect_3d}</format3d>" in content) if expect_3d else ("<format3d>" not in content)
