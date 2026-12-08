@@ -77,7 +77,10 @@
     },
     "updateFileMarks": "Update file marks",
     "updateFileMarksTitle": "Update file marks",
-    "updateFileMarksDesc": "This re-detects subtitles, mosaic marks, resolution and frame rate of the {{num}} selected videos, and updates only the file-related tags in the NFO (Chinese subtitles, resolution, frame rate, 3D format) and the badge watermarks on poster / thumb. File names are not changed, nothing is scraped online, and replaced images go to the trash and can be restored. Continue?"
+    "updateFileMarksDesc": "This re-detects subtitles, mosaic marks, resolution and frame rate of the {{num}} selected videos, and updates only the file-related tags in the NFO (Chinese subtitles, resolution, frame rate, 3D format) and the badge watermarks on poster / thumb. File names are not changed, nothing is scraped online, and replaced images go to the trash and can be restored. Continue?",
+    "updateNfoRating": "Update NFO to new rating",
+    "updateNfoRatingTitle": "Update NFO to new rating",
+    "updateNfoRatingDesc": "This sets the <rating> element in the NFO of the {{num}} selected videos to the entry's current rating (your personal rating if set, otherwise the composite rating). Only that element is changed, and it is added if missing. File names and images are not touched, nothing goes online, and the entries are not modified. Continue?"
   },
   "scrapeOverride": {
     "title": "Scrape with number",
@@ -364,5 +367,18 @@
       "skipped_unbound": "{{num}} unbound",
       "failed": "{{num}} failed"
     }
+  },
+  "nfoRating": {
+    "missing": "{{num}} videos not found",
+    "nothing": "Nothing to process",
+    "moreFailures": "and {{num}} more",
+    "changed": "{{num}} updated",
+    "unchanged": "{{num}} unchanged",
+    "no_nfo": "{{num}} without NFO",
+    "ambiguous": "{{num}} with ambiguous NFO",
+    "skipped_link": "{{num}} skipped (link library)",
+    "skipped_unbound": "{{num}} unbound",
+    "skipped_no_rating": "{{num}} without rating",
+    "failed": "{{num}} failed"
   }
 }
