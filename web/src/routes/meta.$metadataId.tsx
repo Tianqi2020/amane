@@ -656,6 +656,11 @@ function TitleDetailPage() {
               <Title order={2} ff="monospace">
                 {item.number}
               </Title>
+              {item.variant ? (
+                <Text size="sm" c="dimmed" title={t("detail.variantHint")}>
+                  ({item.variant})
+                </Text>
+              ) : null}
               <FavoriteStarButton
                 isFavorite={item.is_favorite}
                 loading={favoriteMutation.isPending}

@@ -1623,7 +1623,7 @@ export type DownloadableResource = 'thumb' | 'poster' | 'extrafanart' | 'trailer
 /**
  * DuplicateAction
  */
-export type DuplicateAction = 'replace' | 'keep_old' | 'keep_both';
+export type DuplicateAction = 'replace' | 'keep_old' | 'keep_both' | 'different_films';
 
 /**
  * DuplicateFileInfo
@@ -1700,7 +1700,7 @@ export type DuplicateMismatchResponse = {
 /**
  * DuplicateResolution
  */
-export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source_changed';
+export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source_changed' | 'different_films';
 
 /**
  * DuplicateResolveRequest
@@ -1718,6 +1718,10 @@ export type DuplicateResolveResponse = {
      * Organize Task Ids
      */
     organize_task_ids: Array<number>;
+    /**
+     * Scrape Task Ids
+     */
+    scrape_task_ids?: Array<number>;
 };
 
 /**
@@ -4216,6 +4220,10 @@ export type MetadataListItem = {
      * Number
      */
     number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
     content_type: ContentType;
     /**
      * Title
@@ -4521,6 +4529,10 @@ export type MetadataResponse = {
      * Number
      */
     number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
     content_type: ContentType;
     /**
      * Title

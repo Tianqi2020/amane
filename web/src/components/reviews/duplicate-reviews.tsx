@@ -39,6 +39,7 @@ const RESOLUTION_I18N_KEY = exhaustiveRecord<DuplicateResolution>()({
   keep_old: "duplicates.resolution.keep_old",
   keep_both: "duplicates.resolution.keep_both",
   source_changed: "duplicates.resolution.source_changed",
+  different_films: "duplicates.resolution.different_films",
 } as const satisfies Record<DuplicateResolution, ParseKeys<"nfoReviews">>);
 
 const VERSION_I18N_KEY = exhaustiveRecord<DuplicateVersion>()({
@@ -108,6 +109,12 @@ export function DuplicateReviews() {
     ...resolveDuplicateReviewMutation(),
     onSuccess: (res) => {
       notifications.show({ message: t("duplicates.resolved"), color: "teal" });
+      if ((res.scrape_task_ids ?? []).length > 0) {
+        notifications.show({
+          message: t("duplicates.scrapeQueued", { num: res.scrape_task_ids?.length }),
+          color: "blue",
+        });
+      }
       if (res.organize_task_ids.length > 0) {
         notifications.show({
           message: t("organizeQueued", { num: res.organize_task_ids.length }),
@@ -128,11 +135,17 @@ export function DuplicateReviews() {
     resolve.mutate({ path: { review_id: item.id }, body: { action } });
   }
 
-  async function decideWithConfirm(item: DuplicateReviewItem, action: "replace" | "keep_old") {
+  async function decideWithConfirm(
+    item: DuplicateReviewItem,
+    action: "replace" | "keep_old" | "different_films",
+  ) {
     const ok = await confirm({
-      message: t(action === "replace" ? "duplicates.confirmReplace" : "duplicates.confirmKeepOld", {
-        path: action === "replace" ? item.other_path : item.path,
-      }),
+      message:
+        action === "different_films"
+          ? t("duplicates.confirmDifferentFilms", { number: item.number })
+          : t(action === "replace" ? "duplicates.confirmReplace" : "duplicates.confirmKeepOld", {
+              path: action === "replace" ? item.other_path : item.path,
+            }),
     });
     if (ok) decide(item, action);
   }
@@ -222,6 +235,16 @@ export function DuplicateReviews() {
                           onClick={() => void decideWithConfirm(item, "replace")}
                         >
                           {t("duplicates.actions.onlyNew")}
+                        </Button>
+                      </ActionGroup>
+                      <ActionGroup label={t("duplicates.actions.groupDifferent")}>
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={resolve.isPending}
+                          onClick={() => void decideWithConfirm(item, "different_films")}
+                        >
+                          {t("duplicates.actions.differentFilms")}
                         </Button>
                       </ActionGroup>
                     </Stack>

@@ -91,6 +91,7 @@
     "title": "Edit film"
   },
   "detail": {
+    "variantHint": "Another film with the same number, told apart by year or ordinal",
     "fields": {
       "title": "Title",
       "studio": "Studio",
