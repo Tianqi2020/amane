@@ -2382,7 +2382,7 @@
           "duplicate-reviews"
         ],
         "summary": "Resolve Duplicate Review",
-        "description": "人工决定被拦下的文件与库里已有文件的去留.\n\n``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入\n它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的文件带配套的外挂字幕, 行随之删除.\n入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.\n\n处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为\n``source_changed``). 与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.",
+        "description": "人工决定被拦下的文件与库里已有文件的去留.\n\n``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入\n它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的文件带配套的外挂字幕, 行随之删除.\n入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.\n\n处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为\n``source_changed``). 与涉及的库的整理 / 删除任务互斥: 等锁至多 ``_LOCK_WAIT_SECONDS``, 仍被占用返回 409.",
         "operationId": "resolve_duplicate_review",
         "parameters": [
           {
@@ -12771,6 +12771,16 @@
             "title": "Min File Size",
             "default": 0
           },
+          "default_mosaic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MosaicNature"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "scan": {
             "type": "boolean",
             "title": "Scan",
@@ -13122,6 +13132,16 @@
           "min_file_size": {
             "type": "integer",
             "title": "Min File Size"
+          },
+          "default_mosaic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MosaicNature"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -13451,6 +13471,16 @@
               }
             ],
             "title": "Min File Size"
+          },
+          "default_mosaic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MosaicNature"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

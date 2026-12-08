@@ -969,7 +969,7 @@ export const listDuplicateReviewsInfiniteOptions = (options?: Options<ListDuplic
  * 入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.
  *
  * 处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为
- * ``source_changed``). 与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.
+ * ``source_changed``). 与涉及的库的整理 / 删除任务互斥: 等锁至多 ``_LOCK_WAIT_SECONDS``, 仍被占用返回 409.
  */
 export const resolveDuplicateReviewMutation = (options?: Partial<Options<ResolveDuplicateReviewData>>): UseMutationOptions<ResolveDuplicateReviewResponse, ResolveDuplicateReviewError, Options<ResolveDuplicateReviewData>> => {
     const mutationOptions: UseMutationOptions<ResolveDuplicateReviewResponse, ResolveDuplicateReviewError, Options<ResolveDuplicateReviewData>> = {
