@@ -7,11 +7,19 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
-from ...db.models import SeriesFolderResolution, SeriesFolderReview, SeriesFolderReviewStatus, TaskType
+from ...db.models import (
+    MediaFile,
+    Metadata,
+    SeriesFolderResolution,
+    SeriesFolderReview,
+    SeriesFolderReviewStatus,
+    TaskType,
+)
 from ...db.repo_types import WriteMode
 from ...db.repos import SeriesFolderReviewRow
 from ...handlers.models import OrganizePayload
-from ...handlers.series_folder import mismatched_folder
+from ...handlers.series_folder import folder_name_for, mismatched_folder
+from ...organize.series_folder import folder_key
 from ..deps import RepoDep
 from ..models.series_folder_reviews import (
     SeriesFolderAction,
@@ -82,57 +90,96 @@ async def list_series_folder_reviews(
     return SeriesFolderReviewListResponse(items=[_row_item(row) for row in rows], total=total)
 
 
+def _conflict(detail: str, review: SeriesFolderReview, metadata: Metadata, media: MediaFile) -> JSONResponse:
+    body = SeriesFolderMismatchResponse(
+        detail=detail,
+        review=_item(review, number=metadata.number, title=metadata.title, path=media.path, raw=metadata.raw),
+    )
+    return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
+
+
+async def _refresh_and_conflict(
+    detail: str, repo: RepoDep, metadata: Metadata, media: MediaFile, folder: str
+) -> JSONResponse:
+    """按当前元数据刷新待确认项的快照, 再返回 409."""
+    assert media.id is not None and metadata.id is not None
+    refreshed = await repo.hold_series_folder(
+        media.id, metadata.id, folder, metadata.series, metadata.studio, metadata.publisher
+    )
+    return _conflict(detail, refreshed, metadata, media)
+
+
+async def _stale_conflict(
+    repo: RepoDep, review: SeriesFolderReview, metadata: Metadata, media: MediaFile, library_root: Path
+) -> JSONResponse | None:
+    """待确认项与当前文件 / 条目对不上时的 409 (不写元数据, 不入队); 对得上返回 None."""
+    assert review.id is not None
+    if review.status is not SeriesFolderReviewStatus.PENDING:
+        return _conflict("该项已处理", review, metadata, media)
+    folder = mismatched_folder(Path(media.path), metadata, library_root)
+    if folder is None:
+        resolved = await repo.resolve_series_folder(review.id, SeriesFolderResolution.SOURCE_CHANGED)
+        return _conflict("已无需确认", resolved or review, metadata, media)
+    if media.metadata_id != review.metadata_id or folder_key(folder) != folder_key(review.folder_name):
+        return await _refresh_and_conflict("情况已变化, 请重新确认", repo, metadata, media, folder)
+    return None
+
+
 @router.post(
     "/{review_id}/resolve",
     response_model=SeriesFolderResolveResponse,
-    responses={409: {"model": SeriesFolderMismatchResponse, "description": "系列仍与文件夹不一致, 或新系列为空"}},
+    responses={409: {"model": SeriesFolderMismatchResponse, "description": "待确认项已过期, 或仍与文件夹不一致"}},
 )
 async def resolve_series_folder_review(
     review_id: int, req: SeriesFolderResolveRequest, repo: RepoDep
 ) -> SeriesFolderResolveResponse | JSONResponse:
     """放行被拦下的文件并为它入队整理 (不看库的自动整理开关: 这条本来就是整理时被拦下的).
 
-    ``keep_folder`` 把系列写为文件夹名; ``accept_new`` 记下批准的系列值;
-    ``recheck`` 按当前元数据重算, 一致才放行, 否则 409.
+    ``keep_folder`` 把系列写为文件夹名; ``accept_new`` 记下批准的名字 (``folder_name_for``);
+    ``recheck`` 按当前元数据重算, 一致才放行. 处理前先核对待确认项仍与文件 / 条目相符, 不符则 409.
     """
     review = await repo.get_series_folder_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
-    metadata = await repo.get_metadata(review.metadata_id)
     media = await repo.get_media_file(review.media_file_id)
-    if metadata is None or media is None or media.id is None:
+    if media is None or media.id is None or media.metadata_id is None:
         raise HTTPException(status_code=404, detail="影片或文件不存在")
+    metadata = await repo.get_metadata(media.metadata_id)
+    library = await repo.get_library(media.library_id)
+    if metadata is None or metadata.id is None:
+        raise HTTPException(status_code=404, detail="影片或文件不存在")
+    if library is None:
+        raise HTTPException(status_code=404, detail="媒体库不存在")
+    library_root = Path(library.path)
 
     match req.action:
         case SeriesFolderAction.KEEP_FOLDER:
-            updated = await repo.update_metadata(metadata.id or 0, mode=WriteMode.MANUAL, series=review.folder_name)
+            stale = await _stale_conflict(repo, review, metadata, media, library_root)
+            if stale is not None:
+                return stale
+            updated = await repo.update_metadata(metadata.id, mode=WriteMode.MANUAL, series=review.folder_name)
             if updated is None:
                 raise HTTPException(status_code=404, detail="影片不存在")
             resolved = await repo.resolve_series_folder(review_id, SeriesFolderResolution.KEEP_FOLDER)
         case SeriesFolderAction.ACCEPT_NEW:
-            if not metadata.series:
-                raise HTTPException(status_code=409, detail="新系列为空, 不能以新系列为准")
+            stale = await _stale_conflict(repo, review, metadata, media, library_root)
+            if stale is not None:
+                return stale
+            name = folder_name_for(metadata)
+            if name is None:
+                return _conflict("系列, 制作商, 发行商都为空, 不能以新系列为准", review, metadata, media)
+            if req.expected is not None and folder_key(req.expected) != folder_key(name):
+                folder = mismatched_folder(Path(media.path), metadata, library_root) or review.folder_name
+                return await _refresh_and_conflict("系列已变化, 请重新确认", repo, metadata, media, folder)
             resolved = await repo.resolve_series_folder(
-                review_id, SeriesFolderResolution.ACCEPT_NEW, approved_series=metadata.series
+                review_id, SeriesFolderResolution.ACCEPT_NEW, approved_series=name
             )
         case SeriesFolderAction.RECHECK:
-            library = await repo.get_library(media.library_id)
-            if library is None:
-                raise HTTPException(status_code=404, detail="媒体库不存在")
-            folder = mismatched_folder(Path(media.path), metadata, Path(library.path))
+            folder = mismatched_folder(Path(media.path), metadata, library_root)
             if folder is not None:
-                refreshed = review
                 if review.status is SeriesFolderReviewStatus.PENDING:
-                    refreshed = await repo.hold_series_folder(
-                        media.id, metadata.id or 0, folder, metadata.series, metadata.studio, metadata.publisher
-                    )
-                body = SeriesFolderMismatchResponse(
-                    detail="系列文件夹仍与系列不一致",
-                    review=_item(
-                        refreshed, number=metadata.number, title=metadata.title, path=media.path, raw=metadata.raw
-                    ),
-                )
-                return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
+                    return await _refresh_and_conflict("系列文件夹仍与系列不一致", repo, metadata, media, folder)
+                return _conflict("系列文件夹仍与系列不一致", review, metadata, media)
             resolved = await repo.resolve_series_folder(review_id, SeriesFolderResolution.SOURCE_CHANGED)
     if resolved is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
