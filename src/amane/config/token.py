@@ -7,18 +7,18 @@ from __future__ import annotations
 import secrets
 from pathlib import Path
 
-_API_TOKEN_FILE = "token"
-_IMAGE_TOKEN_FILE = "image_token"
+API_TOKEN_FILE = "token"
+IMAGE_TOKEN_FILE = "image_token"
 
 
 def resolve_api_token(token_env: str | None, data_dir: Path) -> str | None:
     """``off`` 时返回 ``None``."""
-    return _resolve(token_env, data_dir / _API_TOKEN_FILE)
+    return _resolve(token_env, data_dir / API_TOKEN_FILE)
 
 
 def resolve_image_token(token_env: str | None, data_dir: Path) -> str | None:
     """``off`` 时返回 ``None``; 独立于 API token, 只用于资源端点."""
-    return _resolve(token_env, data_dir / _IMAGE_TOKEN_FILE)
+    return _resolve(token_env, data_dir / IMAGE_TOKEN_FILE)
 
 
 def _resolve(token_env: str | None, token_path: Path) -> str | None:

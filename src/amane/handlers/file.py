@@ -1119,7 +1119,8 @@ def _add_resource_ref(url: str, live_urls: set[str], live_hashes: set[str]) -> N
         live_urls.add(url)
 
 
-async def _collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:
+async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:
+    """Metadata 与 Actor 仍引用的资源: (外部 URL 集合, 内部 ``/api/resources/{hash}`` 的 hash 集合)."""
     live_urls: set[str] = set()
     live_hashes: set[str] = set()
     offset = 0
@@ -1191,7 +1192,7 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
 
         # 删除不被 Metadata / Actor URL 引用的 Resource.
         if payload.remove_unreferenced_resources:
-            live_urls, live_hashes = await _collect_live_resource_refs(self._repo)
+            live_urls, live_hashes = await collect_live_resource_refs(self._repo)
             resources_removed = await self._resource_store.purge_unreferenced(live_urls, live_hashes)
 
         logger.info("cleanup completed", files_removed=files_removed, resources_removed=resources_removed)

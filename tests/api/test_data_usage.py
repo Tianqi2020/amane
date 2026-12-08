@@ -1,0 +1,546 @@
+"""/data-usage: 占用统计与按条目清除."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import numpy as np
+import pytest
+import pytest_asyncio
+from PIL import Image
+
+from amane.app.data_usage import scan_data_usage
+from amane.app.data_usage.fs import remove_entry, walk_usage
+from amane.app.runtime import AppRuntime
+from amane.db.embeddings import EmbeddingKind, EmbeddingWrite
+from amane.db.models import TaskType
+from amane.enums import Language, MetadataField
+from amane.handlers.models import CleanupPayload
+from amane.library.journal import get_journal
+from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
+from amane.media import ResourceStore
+from amane.net.http import WebClient
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+
+def _jpeg(size: int) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buf, "JPEG")
+    return buf.getvalue().ljust(size, b"\0")
+
+
+def _mp4(size: int) -> bytes:
+    return (b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom").ljust(size, b"\0")
+
+
+IMAGE_URL = "https://img.example/poster.jpg"
+TRAILER_URL = "https://img.example/trailer.mp4"
+STALE_URL = "https://img.example/stale.jpg"
+
+DERIVED = _jpeg(150)
+PAYLOADS = {IMAGE_URL: _jpeg(300), TRAILER_URL: _mp4(5000), STALE_URL: _jpeg(70)}
+
+
+def _stub_client() -> WebClient:
+    """只写入预置字节的下载客户端, 资源经 ``ResourceStore.acquire`` 正常落盘与登记."""
+
+    async def download(url: str, dest: Path, **_kwargs: object) -> bool:
+        dest.write_bytes(PAYLOADS[url])
+        return True
+
+    async def resolve_final_url(url: str, **_kwargs: object) -> str:
+        return url
+
+    return AsyncMock(spec=WebClient, download=download, resolve_final_url=resolve_final_url)
+
+
+@dataclass
+class World:
+    data_dir: Path
+    log_dir: Path
+    running_task_id: int
+    queued_task_id: int
+    done_task_id: int
+
+
+def _write(path: Path, size: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    return path
+
+
+@pytest_asyncio.fixture
+async def world(app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: None) -> World:
+    runtime: AppRuntime = app.state.runtime
+    data_dir = tmp_path / "data"
+    log_dir = tmp_path / "logs"
+
+    # 数据目录里各类文件.
+    _write(data_dir / "amane.db.pre-migrate-0.1-20260101T000000Z.bak", 1000)
+    _write(data_dir / "amane.db.pre-migrate-0.2-20260102T000000Z.bak", 2000)
+    _write(data_dir / "gfriends.json", 40)
+    _write(data_dir / "gfriends.etag", 2)
+    _write(data_dir / "tools" / "realesrgan" / "bin.exe", 4000)
+    _write(data_dir / "models" / "m" / "v1" / "vision.onnx", 6000)
+    _write(data_dir / "plugins" / "p" / "main.py", 30)
+    _write(data_dir / "watermarks" / "x.png", 20)
+    _write(data_dir / "stray.txt", 5)
+
+    # 日志目录: 当前日志 + 轮转备份 + 三个任务目录.
+    _write(log_dir / "app.log", 700)
+    _write(log_dir / "app.log.1", 300)
+    _write(log_dir / "request.log", 50)
+    _write(log_dir / "request.log.2", 60)
+
+    repo = runtime.repo
+    done = await repo.create_task(TaskType.CLEANUP, CleanupPayload())
+    running = await repo.create_task(TaskType.CLEANUP, CleanupPayload())
+    queued = await repo.create_task(TaskType.CLEANUP, CleanupPayload())
+    assert done.id is not None and running.id is not None and queued.id is not None
+    # claim 按创建顺序认领: done 先认领并完成, running 保持执行中, queued 留在队列.
+    first = await repo.claim_next_task()
+    assert first is not None and first.id == done.id
+    assert await repo.complete_task(done.id)
+    second = await repo.claim_next_task()
+    assert second is not None and second.id == running.id
+    for task_id, size in ((done.id, 800), (running.id, 400), (queued.id, 200)):
+        _write(log_dir / "tasks" / f"task-{task_id}" / "task.log", size)
+
+    # 资源: 被引用的图片 / 预告片 (外部 URL)、被内部 URL 引用的派生图、未被引用的图、盘上没有记录的残留.
+    store = runtime.resource_store
+    client_stub = _stub_client()
+    for url in PAYLOADS:
+        assert await store.acquire(url, client_stub) is not None
+
+    async def producer(dest: Path) -> bool:
+        dest.write_bytes(DERIVED)
+        return True
+
+    derived = await store.acquire_derived("https://img.example/src.jpg", "crop", "0.7", producer)
+    assert derived is not None
+    await repo.upsert_metadata(
+        "ABC-001",
+        poster_urls=[IMAGE_URL],
+        thumb_urls=[f"/api/resources/{ResourceStore.url_hash(derived.url)}"],
+        trailer_urls=[TRAILER_URL],
+    )
+    _write(data_dir / "resources" / "zz" / "orphan.bin", 77)
+    return World(data_dir, log_dir, running.id, queued.id, done.id)
+
+
+def _by_key(body: dict) -> dict[str, dict]:
+    return {item["key"]: item for item in body["items"]}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: World) -> None:
+    body = (await client.get("data-usage")).json()
+    items = _by_key(body)
+
+    expected = {
+        "data_dir/database_backup": (3000, 2, "safe"),
+        "data_dir/gfriends_index": (42, 2, "redownload"),
+        "data_dir/sr_tools": (4000, 1, "redownload"),
+        "data_dir/semantic_models": (6000, 1, "redownload"),
+        "data_dir/plugins": (30, 1, "protected"),
+        "data_dir/watermarks": (20, 1, "protected"),
+        "data_dir/other_data": (5, 1, "protected"),
+        "log_dir/app_logs": (1110, 4, "safe"),
+        # 执行中与排队中的任务日志不计入, 只剩已完成的那个.
+        "log_dir/task_logs": (800, 1, "safe"),
+    }
+    for key, (size, files, level) in expected.items():
+        assert (items[key]["size_bytes"], items[key]["file_count"], items[key]["level"]) == (size, files, level), key
+    assert items["data_dir/database"]["level"] == "protected"
+    assert items["data_dir/database"]["clearable"] is False
+    assert items["data_dir/database_backup"]["clearable"] is True
+    assert items["data_dir/sr_tools"]["needs_idle_worker"] is True
+    assert items["data_dir/gfriends_index"]["needs_idle_worker"] is False
+    assert body["libraries_included"] is False
+    assert not [k for k in items if k.startswith("library:")]
+    locations = {loc["location"]: loc for loc in body["locations"]}
+    assert set(locations) == {"data_dir", "log_dir"}
+    assert locations["log_dir"]["total_bytes"] == 1110 + 800
+    assert isinstance(locations["data_dir"]["free_bytes"], int)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scan_partitions_resources(client: AsyncClient, world: World) -> None:
+    items = _by_key((await client.get("data-usage")).json())
+
+    assert (items["data_dir/image_cache"]["size_bytes"], items["data_dir/image_cache"]["file_count"]) == (
+        len(PAYLOADS[IMAGE_URL]) + len(DERIVED),  # 外部 URL 引用的图 + 内部 URL 引用的派生图
+        2,
+    )
+    assert items["data_dir/image_cache"]["level"] == "redownload"
+    assert (items["data_dir/trailer_cache"]["size_bytes"], items["data_dir/trailer_cache"]["file_count"]) == (5000, 1)
+    assert items["data_dir/unreferenced_resources"]["size_bytes"] == len(PAYLOADS[STALE_URL])
+    assert items["data_dir/unreferenced_resources"]["level"] == "safe"
+    assert (items["data_dir/untracked_resources"]["size_bytes"], items["data_dir/untracked_resources"]["level"]) == (
+        77,
+        "protected",
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "keys",
+    [
+        pytest.param([], id="empty"),
+        pytest.param(["data_dir/database"], id="protected-db"),
+        pytest.param(["data_dir/plugins"], id="protected-plugins"),
+        pytest.param(["data_dir/untracked_resources"], id="protected-untracked"),
+        pytest.param(["data_dir/database_backup", "data_dir/config"], id="mixed-with-protected"),
+        pytest.param(["data_dir/nonsense"], id="unknown-type"),
+        pytest.param(["log_dir/database_backup"], id="type-in-wrong-location"),
+        pytest.param(["somewhere/app_logs"], id="unknown-location"),
+        pytest.param(["library:abc/library_trash"], id="bad-library-id"),
+        pytest.param(["library:1/library_undo"], id="protected-undo"),
+        pytest.param(["../etc/passwd"], id="path-like"),
+        pytest.param(["database_backup"], id="no-location"),
+    ],
+)
+async def test_clear_rejects_invalid_and_protected_without_touching_anything(
+    client: AsyncClient, world: World, keys: list[str]
+) -> None:
+    resp = await client.post("data-usage/clear", json={"keys": keys})
+
+    assert resp.status_code == 422
+    assert len(list(world.data_dir.glob("amane.db.pre-migrate-*"))) == 2
+    assert (world.data_dir / "amane.db").is_file()
+    assert (world.log_dir / "app.log").stat().st_size == 700
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: AsyncClient, world: World) -> None:
+    resp = await client.post(
+        "data-usage/clear",
+        json={"keys": ["data_dir/database_backup", "data_dir/gfriends_index", "log_dir/app_logs", "log_dir/task_logs"]},
+    )
+
+    assert resp.status_code == 200
+    results = {r["key"]: r for r in resp.json()["results"]}
+    assert results["data_dir/database_backup"]["freed_bytes"] == 3000
+    assert results["data_dir/gfriends_index"]["freed_bytes"] == 42
+    assert results["log_dir/app_logs"]["freed_bytes"] == 1110
+    assert results["log_dir/task_logs"]["freed_bytes"] == 800
+    assert all(r["status"] == "cleared" for r in results.values())
+    assert resp.json()["freed_bytes"] == 3000 + 42 + 1110 + 800
+
+    assert not list(world.data_dir.glob("amane.db.pre-migrate-*"))
+    assert not (world.data_dir / "gfriends.json").exists()
+    # 数据库、配置、其它类别的东西原样保留.
+    assert (world.data_dir / "amane.db").is_file()
+    assert (world.data_dir / "config.toml").is_file()
+    assert (world.data_dir / "tools" / "realesrgan" / "bin.exe").is_file()
+    assert (world.data_dir / "stray.txt").is_file()
+    # 当前日志文件被清空而不是删除, 轮转备份被删.
+    assert (world.log_dir / "app.log").stat().st_size == 0
+    assert (world.log_dir / "request.log").stat().st_size == 0
+    assert not (world.log_dir / "app.log.1").exists()
+    assert not (world.log_dir / "request.log.2").exists()
+    # 执行中与排队中的任务日志保留.
+    assert (world.log_dir / "tasks" / f"task-{world.running_task_id}" / "task.log").is_file()
+    assert (world.log_dir / "tasks" / f"task-{world.queued_task_id}" / "task.log").is_file()
+    assert not (world.log_dir / "tasks" / f"task-{world.done_task_id}").exists()
+
+    again = await client.post("data-usage/clear", json={"keys": ["data_dir/database_backup", "log_dir/task_logs"]})
+    assert [r["status"] for r in again.json()["results"]] == ["nothing", "nothing"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncClient, world: World) -> None:
+    store = app.state.runtime.resource_store
+    trailer = await store.get_by_url(TRAILER_URL)
+    stale = await store.get_by_url(STALE_URL)
+    image = await store.get_by_url(IMAGE_URL)
+    assert trailer is not None and stale is not None and image is not None
+    trailer_file, stale_file, image_file = (store.full_path(r) for r in (trailer, stale, image))
+
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/trailer_cache", "data_dir/unreferenced_resources"]}
+    )
+
+    assert resp.status_code == 200
+    results = {r["key"]: r for r in resp.json()["results"]}
+    assert (results["data_dir/trailer_cache"]["removed"], results["data_dir/trailer_cache"]["freed_bytes"]) == (1, 5000)
+    assert results["data_dir/unreferenced_resources"]["freed_bytes"] == len(PAYLOADS[STALE_URL])
+    # 记录与文件一起没了; 其它类别的资源不动.
+    assert await store.get_by_url(TRAILER_URL) is None and not trailer_file.exists()
+    assert await store.get_by_url(STALE_URL) is None and not stale_file.exists()
+    assert await store.get_by_url(IMAGE_URL) is not None and image_file.is_file()
+    assert (world.data_dir / "resources" / "zz" / "orphan.bin").is_file()
+
+    images = await client.post("data-usage/clear", json={"keys": ["data_dir/image_cache"]})
+    assert images.json()["results"][0]["removed"] == 2
+    assert await store.get_by_url(IMAGE_URL) is None and not image_file.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_resource_file_locked_reports_failure_and_keeps_record(
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = app.state.runtime.resource_store
+    original = Path.unlink
+
+    def locked(self: Path, missing_ok: bool = False) -> None:
+        if self.name.endswith(".mp4"):
+            raise PermissionError("in use")
+        original(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/trailer_cache"]})
+
+    result = resp.json()["results"][0]
+    assert result["status"] == "failed"
+    assert "in use" in result["error"]
+    assert await store.get_by_url(TRAILER_URL) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_resources_refused_while_tasks_running(
+    client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AppRuntime, "running_task_count", property(lambda _self: 2))
+
+    for keys in (["data_dir/image_cache"], ["data_dir/database_backup", "data_dir/sr_tools"]):
+        resp = await client.post("data-usage/clear", json={"keys": keys})
+        assert resp.status_code == 409
+        assert "任务页" in resp.json()["detail"]
+    assert len(list(world.data_dir.glob("amane.db.pre-migrate-*"))) == 2
+    assert (world.data_dir / "tools").is_dir()
+
+    # 不涉及 worker 的条目不受影响.
+    ok = await client.post("data-usage/clear", json={"keys": ["data_dir/database_backup"]})
+    assert ok.status_code == 200
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_tools_and_models_directories(client: AsyncClient, world: World) -> None:
+    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/sr_tools", "data_dir/semantic_models"]})
+
+    assert [r["freed_bytes"] for r in resp.json()["results"]] == [4000, 6000]
+    assert not (world.data_dir / "tools").exists()
+    assert not (world.data_dir / "models").exists()
+    assert (world.data_dir / "plugins" / "p" / "main.py").is_file()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_translation_cache_and_semantic_index(app: FastAPI, client: AsyncClient, world: World) -> None:
+    runtime: AppRuntime = app.state.runtime
+    assert runtime.translation_cache is not None and runtime.repo.embeddings is not None
+    cache = runtime.translation_cache
+    for index in range(50):
+        await cache.put(f"text-{index}" * 50, Language.ZH_CN, MetadataField.TITLE, "prompt", "译文" * 200)
+    model = await runtime.repo.embeddings.ensure_model("m", "1", 4)
+    rows = [
+        EmbeddingWrite(index, EmbeddingKind.COVER, f"https://x/{index}.jpg", None, np.ones(4, dtype=np.float32))
+        for index in range(7)
+    ]
+    assert await runtime.repo.embeddings.upsert(model.id, rows) == 7
+    assert (world.data_dir / "translations.db").stat().st_size > 0
+
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/translation_cache", "data_dir/semantic_index"]}
+    )
+
+    results = {r["key"]: r for r in resp.json()["results"]}
+    assert results["data_dir/translation_cache"]["removed"] == 50
+    assert results["data_dir/translation_cache"]["freed_bytes"] > 0
+    assert await cache.get("text-0" * 50, Language.ZH_CN, MetadataField.TITLE, "prompt") is None
+    # 文件仍在 (连接保持打开), 只是内容清空; 清空后可继续写入.
+    assert (world.data_dir / "translations.db").is_file()
+    await cache.put("again", Language.ZH_CN, MetadataField.TITLE, "prompt", "x")
+    assert results["data_dir/semantic_index"]["removed"] == 7
+    # 模型登记保留, 向量清空.
+    assert await runtime.repo.embeddings.model_id("m", "1") == model.id
+    assert await runtime.repo.embeddings.row_count(model.id) == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_agent_sessions_removes_rows_and_directories(
+    app: FastAPI, client: AsyncClient, world: World
+) -> None:
+    runtime: AppRuntime = app.state.runtime
+    assert runtime.agent_service is not None
+    session = await runtime.repo.create_agent_session()
+    assert session.id is not None
+    store = runtime.agent_service.store_for(session.id)
+    _write(store.root / "events.jsonl", 900)
+
+    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/agent_sessions"]})
+
+    result = resp.json()["results"][0]
+    assert result["removed"] == 1 and result["freed_bytes"] >= 900
+    assert await runtime.repo.get_agent_session(session.id) is None
+    assert not store.root.exists()
+
+
+async def _library(client: AsyncClient, root: Path) -> int:
+    root.mkdir(parents=True, exist_ok=True)
+    created = await client.post("libraries", json={"path": str(root), "scan": False})
+    assert created.status_code == 201
+    return int(created.json()["id"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_entries_need_opt_in_and_clear_trash(client: AsyncClient, safe_path: Path) -> None:
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "20261207-223000" / "A" / "thumb.jpg", 120)
+    _write(root / TRASH_DIRNAME / "legacy" / "x.jpg", 30)
+    _write(root / UNDO_DIRNAME / "1-abcd" / "v.mp4", 999)
+    _write(root / "A" / "keep.mp4", 10)
+
+    assert not [k for k in _by_key((await client.get("data-usage")).json()) if k.startswith("library:")]
+
+    body = (await client.get("data-usage", params={"include_libraries": "true"})).json()
+    items = _by_key(body)
+    trash = items[f"library:{library_id}/library_trash"]
+    undo = items[f"library:{library_id}/library_undo"]
+    assert (trash["size_bytes"], trash["file_count"], trash["level"], trash["clearable"]) == (150, 2, "lossy", True)
+    assert (undo["size_bytes"], undo["level"], undo["clearable"]) == (999, "protected", False)
+    assert body["libraries_included"] is True
+    assert any(loc["location"] == f"library:{library_id}" for loc in body["locations"])
+
+    resp = await client.post("data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"]})
+
+    result = resp.json()["results"][0]
+    assert (result["status"], result["freed_bytes"], result["removed"], result["moved_to_undo"]) == (
+        "cleared",
+        150,
+        2,
+        False,
+    )
+    assert (root / TRASH_DIRNAME).is_dir() and not list((root / TRASH_DIRNAME).iterdir())
+    assert (root / "A" / "keep.mp4").is_file()
+    assert (root / UNDO_DIRNAME / "1-abcd" / "v.mp4").is_file()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_trash_clear_goes_through_fsops_in_test_mode(
+    client: AsyncClient, safe_path: Path, test_mode_journal: object
+) -> None:
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    kept = _write(root / TRASH_DIRNAME / "batch" / "old.jpg", 64)
+
+    resp = await client.post("data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"]})
+
+    result = resp.json()["results"][0]
+    # 测试模式: 没有真删, 整个批次目录挪进 .amane_undo 并记账, 不释放空间.
+    assert (result["status"], result["freed_bytes"], result["moved_to_undo"]) == ("cleared", 0, True)
+    assert not kept.exists()
+    undone = list((root / UNDO_DIRNAME).rglob("old.jpg"))
+    assert len(undone) == 1 and undone[0].stat().st_size == 64
+    assert get_journal().effective_entries()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unreachable_library_reports_error_per_item(client: AsyncClient, safe_path: Path) -> None:
+    good_root = safe_path / "good"
+    bad_root = safe_path / "bad"
+    good_id = await _library(client, good_root)
+    bad_id = await _library(client, bad_root)
+    _write(good_root / TRASH_DIRNAME / "b" / "x.jpg", 10)
+    bad_root.rmdir()
+
+    resp = await client.get("data-usage", params={"include_libraries": "true"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    items = _by_key(body)
+    bad = items[f"library:{bad_id}/library_trash"]
+    assert bad["error"] and bad["clearable"] is False and bad["size_bytes"] == 0
+    assert items[f"library:{good_id}/library_trash"]["error"] is None
+    assert items[f"library:{good_id}/library_trash"]["size_bytes"] == 10
+    assert items["data_dir/database"]["error"] is None
+    bad_location = next(loc for loc in body["locations"] if loc["location"] == f"library:{bad_id}")
+    assert bad_location["error"]
+
+    cleared = await client.post("data-usage/clear", json={"keys": [f"library:{bad_id}/library_trash"]})
+    assert cleared.status_code == 200
+    assert cleared.json()["results"][0]["status"] == "nothing"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_scan_timeout_is_per_library(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = safe_path / "slow"
+    library_id = await _library(client, root)
+
+    async def never(_root: Path) -> None:
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr("amane.app.data_usage.scan._scan_library_sync", never)
+    body = await scan_data_usage(app.state.runtime, include_libraries=True, library_timeout=0.05)
+
+    item = next(i for i in body.items if i.key == f"library:{library_id}/library_trash")
+    assert item.error is not None and "超时" in item.error
+    assert any(i.key == "data_dir/database" for i in body.items)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unknown_library_key_reports_failure_not_crash(client: AsyncClient, world: World) -> None:
+    resp = await client.post("data-usage/clear", json={"keys": ["library:999/library_trash", "log_dir/task_logs"]})
+
+    assert resp.status_code == 200
+    results = {r["key"]: r for r in resp.json()["results"]}
+    assert results["library:999/library_trash"]["status"] == "failed"
+    assert results["log_dir/task_logs"]["status"] == "cleared"
+
+
+def test_remove_entry_refuses_paths_outside_root(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    inside = _write(root / "a" / "f.txt", 3)
+    outside = _write(tmp_path / "rootx" / "f.txt", 3)  # 前缀相同但不在 root 内
+    escaped = root / ".." / "rootx" / "f.txt"
+
+    for bad in (outside, escaped, root, tmp_path):
+        with pytest.raises(OSError, match="不在允许的范围内"):
+            remove_entry(bad, root)
+    assert outside.is_file() and root.is_dir()
+
+    remove_entry(inside.parent, root)
+    assert not inside.parent.exists()
+
+
+def test_remove_entry_deletes_link_not_target(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    target_dir = tmp_path / "elsewhere"
+    keep = _write(target_dir / "keep.txt", 3)
+    root.mkdir()
+    link = root / "link"
+    try:
+        link.symlink_to(target_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("无法创建符号链接")
+
+    remove_entry(link, root)
+
+    assert not link.exists() and keep.is_file()
+    assert walk_usage(root) == (0, 0)
+
+
+def test_walk_usage_skips_links_and_handles_missing(tmp_path: Path) -> None:
+    root = tmp_path / "d"
+    _write(root / "a.bin", 10)
+    _write(root / "sub" / "b.bin", 5)
+    outside = _write(tmp_path / "out" / "big.bin", 1000)
+    with contextlib.suppress(OSError):
+        (root / "link").symlink_to(outside.parent, target_is_directory=True)
+
+    assert walk_usage(root) == (15, 2)
+    assert walk_usage(root / "a.bin") == (10, 1)
+    with pytest.raises(OSError):
+        walk_usage(tmp_path / "nope")
