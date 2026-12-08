@@ -170,5 +170,12 @@
   "testMode": {
     "badge": "测试模式",
     "hint": "测试模式已开启: 文件改动可撤回. 点击查看"
+  },
+  "fileMarks": {
+    "nfoLine": "fileMarks.nfoLine",
+    "imageLine": "fileMarks.imageLine",
+    "missing": "fileMarks.missing",
+    "nothing": "fileMarks.nothing",
+    "moreFailures": "fileMarks.moreFailures"
   }
 }

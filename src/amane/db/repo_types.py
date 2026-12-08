@@ -10,7 +10,7 @@ from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ..enums import ActorGender, DownloadableResource, LibraryAutomation, LibraryIngest, LinkMode, MoveMode
-from ..parsing import ContentType, Mosaic
+from ..parsing import ContentType, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorSortField,
@@ -365,6 +365,10 @@ class MediaFileUpdates(TypedDict, total=False):
     status: MediaFileStatus
     metadata_id: int | None
     definition: str | None
+    video_width: int | None
+    video_height: int | None
+    video_frame_rate: float | None
+    stereo_format: StereoFormat | None
     has_external_subtitle: bool
 
 

@@ -5,8 +5,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db import MediaFileStatus
+from amane.db import MediaFile, MediaFileStatus
 from amane.handlers._common import (
+    effective_format3d,
     ensure_oshash,
     finalize_media_file,
     refresh_external_subtitle,
@@ -14,6 +15,7 @@ from amane.handlers._common import (
     scan_library,
 )
 from amane.library import LibraryFileKind, LibraryHit, LibraryScan
+from amane.parsing import StereoFormat
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -213,3 +215,34 @@ class TestExternalSubtitle:
         assert media.has_subtitle_in_name is True
         assert media.has_external_subtitle is False
         assert media.has_subtitle is True
+
+
+@pytest.mark.parametrize(
+    ("manual", "size", "is_vr", "expected"),
+    [
+        # 具体格式: 手动值优先, 其次 VR 条目按宽高猜
+        (StereoFormat.HSBS, None, False, "HSBS"),
+        (StereoFormat.HSBS, (1000, 1000), True, "HSBS"),
+        (None, (3840, 1920), True, "FSBS"),
+        (None, (1920, 1920), True, "FTAB"),
+        # 手动设为 NONE: 明确没有, 写 "NONE" (补丁据此删除)
+        (StereoFormat.NONE, (3840, 1920), True, "NONE"),
+        (StereoFormat.NONE, None, False, "NONE"),
+        # 未知: None, 不碰 NFO 里已有的值
+        (None, (1920, 1080), True, None),  # VR 但猜不出排布
+        (None, None, True, None),  # VR 但没有实测宽高
+        (None, (3840, 1920), False, None),  # 非 VR 且没有手动值, 不猜
+        (None, None, False, None),
+    ],
+)
+def test_effective_format3d(
+    manual: StereoFormat | None, size: tuple[int, int] | None, is_vr: bool, expected: str | None
+) -> None:
+    media = MediaFile(
+        library_id=1,
+        path="/v/A-1.mp4",
+        stereo_format=manual,
+        video_width=size[0] if size else None,
+        video_height=size[1] if size else None,
+    )
+    assert effective_format3d(media, is_vr=is_vr) == expected

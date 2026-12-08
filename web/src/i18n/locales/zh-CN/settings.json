@@ -572,13 +572,34 @@
     },
     "nfo": {
       "label": "NFO",
-      "tag_elements": {
-        "label": "标签写入元素",
-        "description": "标签写入哪些 NFO 元素. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写时每个标签出现两次",
+      "tags": {
+        "label": "标签写入",
+        "description": "各类标签写进哪个 NFO 元素、写成什么. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; 写法里 {value} 代表该类的值, 留空或不写入则该类不写",
         "options": {
-          "both": "<genre> 与 <tag>",
-          "genre": "仅 <genre>",
-          "tag": "仅 <tag>"
+          "genres": "影片类型",
+          "studio": "片商",
+          "publisher": "发行商",
+          "definition": "分辨率",
+          "frame_rate": "帧率",
+          "subtitle": "中文字幕"
+        },
+        "$": {
+          "label": "类别",
+          "element": {
+            "label": "写入位置",
+            "options": {
+              "both": "<genre> 与 <tag>",
+              "genre": "仅 <genre>",
+              "tag": "仅 <tag>",
+              "none": "不写"
+            }
+          },
+          "template": {
+            "label": "写法"
+          }
+        },
+        "hints": {
+          "subtitle": "中文字幕没有 {value}, 写法按字面写入; 留空不写"
         }
       },
       "write_set": {
