@@ -448,7 +448,8 @@
     "changedCount_one": "{{count}} field(s) changed",
     "changedCount_other": "{{count}} field(s) changed",
     "loadImages": "Load images",
-    "loadAllImages": "Load all images"
+    "loadAllImages": "Load all images",
+    "useAll": "Use all from {{source}}"
   },
   "lock": {
     "manage": "Field Locks",
