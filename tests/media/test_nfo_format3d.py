@@ -6,11 +6,8 @@ import pytest
 
 from amane.config import NfoConfig
 from amane.db.models import Metadata
-from amane.enums import NfoTagElement
 from amane.media import write_nfo
 from amane.media.nfo_subtitle import PatchOutcome, SubtitleNfoOutcome, patch_nfo_subtitle, patch_tags
-
-GENRE = NfoTagElement.GENRE
 
 EMBY_VIDEO = (
     "  <fileinfo>\n"
@@ -152,7 +149,7 @@ PATCH_CASES: list[tuple[str, str, str | None, str, list[str], list[str]]] = [
 def test_patch_format3d(
     name: str, text: str, format3d: str | None, expected: str, added: list[str], removed: list[str]
 ) -> None:
-    result = patch_tags(text, [], GENRE, format3d=format3d)
+    result = patch_tags(text, [], format3d=format3d)
     assert result.text == expected
     if result.outcome is PatchOutcome.FAILED:
         assert result.reason
@@ -166,10 +163,12 @@ async def test_patch_nfo_subtitle_format3d_file(tmp_path: Path) -> None:
     video = tmp_path / "ABC-123.mp4"
     video.write_bytes(b"v")
     nfo = tmp_path / "ABC-123.nfo"
-    options = NfoConfig(tag_elements=GENRE, backup_existing=False, definition_tag="")
+    options = NfoConfig(backup_existing=False)
     nfo.write_bytes(_movie(EMBY_VIDEO).encode())
 
-    first = await patch_nfo_subtitle(video, has_subtitle=False, definition_label=None, format3d="FSBS", options=options)
+    first = await patch_nfo_subtitle(
+        video, has_subtitle=False, definition_label=None, frame_rate_label=None, format3d="FSBS", options=options
+    )
     assert first.outcome is SubtitleNfoOutcome.CHANGED
     assert first.added == ["format3d:FSBS"]
     assert nfo.read_bytes() == _movie(EMBY_VIDEO_WITH_3D).encode()
@@ -177,7 +176,9 @@ async def test_patch_nfo_subtitle_format3d_file(tmp_path: Path) -> None:
     # 无变化不写盘
     nfo.touch()
     before = nfo.stat().st_mtime_ns
-    again = await patch_nfo_subtitle(video, has_subtitle=False, definition_label=None, format3d="FSBS", options=options)
+    again = await patch_nfo_subtitle(
+        video, has_subtitle=False, definition_label=None, frame_rate_label=None, format3d="FSBS", options=options
+    )
     assert again.outcome is SubtitleNfoOutcome.UNCHANGED
     assert nfo.stat().st_mtime_ns == before
 

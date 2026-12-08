@@ -1,4 +1,4 @@
-"""NFO 原地补丁: 只增删 ``<genre>`` / ``<tag>`` 里归某条规则管的标签 (字幕标签、分辨率标签), 其它字节原样保留.
+"""NFO 原地补丁: 只增删 ``<genre>`` / ``<tag>`` 里归某条规则管的标签 (中文字幕、分辨率、帧率) 与 3D 格式, 其它字节原样保留.
 
 NFO 可能是 MDCx 等别的工具写的 (未转义的 ``&``、CDATA、CRLF、BOM), 因此按文本操作, 不经过 XML 解析再序列化.
 """
@@ -13,10 +13,9 @@ import structlog
 from pydantic import BaseModel, ConfigDict
 
 from ..config import NfoConfig
-from ..enums import NfoTagElement
+from ..enums import NfoTagCategory, NfoTagElement
 from ..parsing.nfo_files import nfo_backup_path
 from ..utils.threads import in_thread
-from .nfo import definition_tag_text
 from .nfo_backup import NfoLookup, backup_existing_nfo, find_nfo
 
 logger = structlog.get_logger()
@@ -35,15 +34,17 @@ class PatchOutcome(StrEnum):
 
 
 class TagRule(BaseModel):
-    """一条标签规则: ``owns`` 判定某个元素值是否归它管, ``wanted`` 是应有的值 (None = 一个都不该有).
+    """一类标签的规则: ``owns`` 判定某个元素值是否归它管, ``wanted`` 是应有的值 (None = 一个都不该有).
 
-    归它管而不等于 ``wanted`` 的元素一律删除, 再按 ``tag_elements`` 确保 ``wanted`` 存在.
+    ``element`` 是当前设置的写入位置. 归它管的元素, 只有「值等于 ``wanted`` 且所在元素属于 ``element``」的保留,
+    其余 (旧值, 或位置不对) 一律删除, 再在 ``element`` 里补缺的 ``wanted``.
     """
 
     model_config = ConfigDict(frozen=True)
 
     owns: Callable[[str], bool]
     wanted: str | None
+    element: NfoTagElement
 
 
 class TextPatch(BaseModel):
@@ -66,6 +67,7 @@ def _kinds(tag_elements: NfoTagElement) -> list[str]:
         NfoTagElement.BOTH: ["genre", "tag"],
         NfoTagElement.GENRE: ["genre"],
         NfoTagElement.TAG: ["tag"],
+        NfoTagElement.NONE: [],
     }[tag_elements]
 
 
@@ -268,12 +270,10 @@ def _drop_empty_sections(text: str, pos: int) -> str:
     return text
 
 
-def patch_tags(
-    text: str, rules: list[TagRule], tag_elements: NfoTagElement, *, format3d: str | None = None
-) -> TextPatch:
+def patch_tags(text: str, rules: list[TagRule], *, format3d: str | None = None) -> TextPatch:
     """纯文本变换.
 
-    标签: 各规则先删「归它管且不等于应有值」的 genre / tag (不论 ``tag_elements``), 再按 ``tag_elements`` 补应有值.
+    标签: 各规则先删归它管的 genre / tag (不论当前 ``element``; 值与位置都符合当前设置的保留), 再按 ``element`` 补应有值.
     3D 格式: ``format3d`` 为 None 或 "NONE" 时删去所有 ``<format3d>`` (删后变空的 video / streamdetails / fileinfo 段一并删),
     否则确保 video 段里恰有该值.
     """
@@ -282,12 +282,15 @@ def patch_tags(
     added: list[str] = []
     for rule in rules:
         for kind in ("genre", "tag"):
-            result, values, _ = _remove(result, kind, lambda v, r=rule: r.owns(v) and v != r.wanted)
+            keep_here = kind in _kinds(rule.element)
+            result, values, _ = _remove(
+                result, kind, lambda v, r=rule, k=keep_here: r.owns(v) and not (k and v == r.wanted)
+            )
             removed.extend(values)
     for rule in rules:
         if rule.wanted is None:
             continue
-        for kind in _kinds(tag_elements):
+        for kind in _kinds(rule.element):
             result, reason, inserted = _ensure(result, kind, rule.wanted)
             if reason is not None:
                 return TextPatch(outcome=PatchOutcome.FAILED, text=text, reason=reason)
@@ -315,21 +318,36 @@ def patch_tags(
     )
 
 
-def build_rules(options: NfoConfig, *, has_subtitle: bool, definition_label: str | None) -> list[TagRule]:
-    """字幕标签 (值恰好等于 ``subtitle_tag``) 与分辨率标签 (值符合 ``definition_tag`` 模板) 两条规则; 配置为空的不生成."""
-    rules: list[TagRule] = []
-    subtitle_tag = options.subtitle_tag
-    if subtitle_tag:
-        rules.append(TagRule(owns=lambda v: v == subtitle_tag, wanted=subtitle_tag if has_subtitle else None))
-    if options.definition_tag:
-        prefix, _, suffix = options.definition_tag.partition("{definition}")
-        rules.append(
-            TagRule(
-                owns=lambda v: v.startswith(prefix) and v.endswith(suffix) and len(v) > len(prefix) + len(suffix),
-                wanted=definition_tag_text(options, definition_label),
-            )
-        )
-    return rules
+def _rule(options: NfoConfig, category: NfoTagCategory, value: str | None, *, present: bool = True) -> TagRule | None:
+    """某类标签的规则; 该类不写 (写入位置为 none 或写法为空) 时返回 None, 补丁不碰它.
+
+    ``value`` 是该类的值 (None = 没有); 中文字幕没有值, 以 ``present`` 表示有无, 写法原样写入.
+    """
+    rule = options.tags[category]
+    if not rule.active:
+        return None
+    if category is NfoTagCategory.SUBTITLE:
+        template = rule.template
+        wanted = template if present else None
+        return TagRule(owns=lambda v: v == template, wanted=wanted, element=rule.element)
+    prefix, _, suffix = rule.template.partition("{value}")
+    return TagRule(
+        owns=lambda v: v.startswith(prefix) and v.endswith(suffix) and len(v) > len(prefix) + len(suffix),
+        wanted=None if value is None else rule.text(value),
+        element=rule.element,
+    )
+
+
+def build_rules(
+    options: NfoConfig, *, has_subtitle: bool, definition_label: str | None, frame_rate_label: str | None
+) -> list[TagRule]:
+    """文件相关的三类标签 (中文字幕、分辨率、帧率) 的规则; 该类不写的不生成. 影片类型、片商、发行商不在补丁范围."""
+    candidates = [
+        _rule(options, NfoTagCategory.SUBTITLE, None, present=has_subtitle),
+        _rule(options, NfoTagCategory.DEFINITION, definition_label),
+        _rule(options, NfoTagCategory.FRAME_RATE, frame_rate_label),
+    ]
+    return [rule for rule in candidates if rule is not None]
 
 
 class SubtitleNfoOutcome(StrEnum):
@@ -354,14 +372,22 @@ def _failed(path: Path | None, reason: str) -> SubtitleNfoResult:
 
 @in_thread
 def patch_nfo_subtitle(
-    video_path: Path, *, has_subtitle: bool, definition_label: str | None, format3d: str | None, options: NfoConfig
+    video_path: Path,
+    *,
+    has_subtitle: bool,
+    definition_label: str | None,
+    frame_rate_label: str | None,
+    format3d: str | None,
+    options: NfoConfig,
 ) -> SubtitleNfoResult:
-    """按视频是否有字幕、显示档位 (``nfo_definition_label`` 的结果) 与 3D 格式 (None / "NONE" = 无), 校正视频旁 NFO.
+    """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式 (None / "NONE" = 无), 校正视频旁 NFO.
 
     不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
     直接覆盖写原路径 (网络盘上写临时文件再改名不可靠), 写失败则还原备份.
     """
-    rules = build_rules(options, has_subtitle=has_subtitle, definition_label=definition_label)
+    rules = build_rules(
+        options, has_subtitle=has_subtitle, definition_label=definition_label, frame_rate_label=frame_rate_label
+    )
     found = find_nfo(video_path)
     if found is NfoLookup.NONE:
         return SubtitleNfoResult(outcome=SubtitleNfoOutcome.NO_NFO)
@@ -378,7 +404,7 @@ def patch_nfo_subtitle(
     except UnicodeDecodeError:
         return _failed(nfo, "NFO 不是 UTF-8 编码")
 
-    patch = patch_tags(text, rules, options.tag_elements, format3d=format3d)
+    patch = patch_tags(text, rules, format3d=format3d)
     if patch.outcome is PatchOutcome.FAILED:
         return _failed(nfo, patch.reason or "补丁失败")
     if patch.outcome is PatchOutcome.UNCHANGED:

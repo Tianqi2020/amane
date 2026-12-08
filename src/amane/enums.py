@@ -177,6 +177,20 @@ class NfoTagElement(StrEnum):
     BOTH = "both"
     GENRE = "genre"
     TAG = "tag"
+    NONE = "none"
+    """都不写."""
+
+
+class NfoTagCategory(StrEnum):
+    """NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``)."""
+
+    GENRES = "genres"
+    """影片类型, 即 ``Metadata.tags``."""
+    STUDIO = "studio"
+    PUBLISHER = "publisher"
+    DEFINITION = "definition"
+    FRAME_RATE = "frame_rate"
+    SUBTITLE = "subtitle"
 
 
 class WatermarkCorner(StrEnum):
