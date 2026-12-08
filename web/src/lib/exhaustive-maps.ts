@@ -32,6 +32,7 @@ import type {
   ScanMode,
   SiteOutcomeKind,
   SortOrder,
+  StereoFormat,
   SubmitTaskData,
   TaskStatus,
   TaskType,
@@ -87,6 +88,16 @@ export const LEGACY_FILE_DEFINITIONS: Record<string, (typeof FILE_DEFINITIONS)[n
   sd: "480p",
   hd: "720p",
 };
+
+/** 3D 格式 (立体排布); 顺序即菜单选项顺序. */
+export const STEREO_FORMATS = exhaustiveTuple<StereoFormat>()(
+  "NONE",
+  "FSBS",
+  "HSBS",
+  "FTAB",
+  "HTAB",
+  "MVC",
+);
 
 export const TASK_STATUSES = exhaustiveTuple<TaskStatus>()("queued", "running", "done", "failed");
 
