@@ -1,6 +1,8 @@
-"""浏览器后端: 协议、按来源会话复用与失败映射.
+"""浏览器后端: 协议、按顺序切换、按来源会话复用与失败映射.
 
 ``HttpClient`` 的渲染路径经 ``BrowserClient`` 协议调用; 本地引擎与外部 solver 服务可互换.
+``BrowserPool`` 按配置的顺序逐个尝试后端: 前一个失败 (超时、挑战未过、引擎出错) 就换下一个,
+并按来源记住上次成功的后端, 下次从它开始.
 后端不感知爬虫层: 结果以 ``BrowserPageResult`` 返回, 失败语义由 ``RequestFailure`` 表达, 由
 ``HttpClient`` 统一分类. 协议中的 ``timeout`` 与 ``BrowserPool`` 的超时参数均为毫秒 (与 Playwright 一致).
 """
@@ -18,7 +20,7 @@ import structlog
 
 from ..enums import BrowserBackendName
 from .bsk import BskBackend
-from .errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_block
+from .errors import SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestError, RequestFailure, classify_block
 from .recording import skip_body_recording
 
 if TYPE_CHECKING:
@@ -39,6 +41,27 @@ _MAX_CONCURRENCY = 2
 # solver 的 HTTP 调用在服务端等待挑战之外留出的余量 (秒), 以及会话建立 / 销毁的调用时限.
 _SOLVER_HTTP_SLACK_S = 10.0
 _SOLVER_SESSION_TIMEOUT_S = 15.0
+# solver 的错误应答也是 JSON 信封 (FlareSolverr 用 500, trawl 用 400 / 429), 一律读信封里的 message.
+_SOLVER_ENVELOPE_STATUSES = frozenset(range(400, 600))
+# 建会话命令回这些状态码表示服务不认该命令 (如 trawl 1.x 回 400): 永久不带会话. 其余拒绝只影响本次.
+_SOLVER_NO_SESSION_STATUSES = frozenset({400, 404, 405, 501})
+# 渲染拿到正文但仍是这些拦截页时换下一个后端: 换一个引擎或出口可能过得去.
+# 登录、年龄确认、地区限制等与引擎无关, 换后端也一样, 不切换.
+# 选择器等待超时: 页面已渲染但元素没出现, 换后端结果一样, 不切换.
+_SELECTOR_TIMEOUT = SELECTOR_TIMEOUT
+_FAILOVER_BLOCKS = frozenset(
+    {
+        FailureReason.CLOUDFLARE_CHALLENGE,
+        FailureReason.CLOUDFLARE_BLOCKED,
+        FailureReason.IP_BANNED,
+        FailureReason.EMPTY_RESPONSE,
+    }
+)
+
+
+def is_selector_timeout(failure: RequestFailure | None) -> bool:
+    """失败是否为 ``wait_for`` 选择器等待超时 (不触发后端切换)."""
+    return failure is not None and failure.kind is FailureKind.TIMEOUT and failure.message.startswith(_SELECTOR_TIMEOUT)
 
 
 class BrowserBackend(Protocol):
@@ -62,7 +85,7 @@ class BrowserBackend(Protocol):
 class BrowserClient(Protocol):
     """``HttpClient`` 依赖的浏览器通道: 按后端名解析实际引擎, 调用方不感知实现."""
 
-    def resolve(self, override: BrowserBackendName | None) -> BrowserBackendName | None: ...
+    def resolve(self, override: BrowserBackendName | None) -> tuple[BrowserBackendName, ...]: ...
 
     async def get_page(
         self,
@@ -79,36 +102,39 @@ class BrowserClient(Protocol):
 
 
 class BrowserPool:
-    """按配置解析并缓存后端实例; 引擎惰性启动, ``off`` 不产生任何实例.
+    """按配置解析并缓存后端实例; 引擎惰性启动, 空列表不产生任何实例.
 
-    来源覆盖优先于全局: ``SiteConfig.browser_backend`` 为 ``off`` 表示该来源显式禁用浏览器.
+    全局配置是有顺序的后端列表, 逐个尝试直到拿到可用正文. 来源覆盖优先于全局且只用那一个:
+    ``SiteConfig.browser_backend`` 为 ``off`` 表示该来源显式禁用浏览器.
     solver 经注入的 HTTP 通道出站, 因此复用本实例的调用方在热重建后须调用 ``rebind_web_client``.
     """
 
     def __init__(
         self,
         *,
-        default_backend: BrowserBackendName,
+        default_backends: Sequence[BrowserBackendName],
         solver_url: str,
         proxy: str | None,
         web_client: WebClient,
         timeout_ms: float,
         bsk_path: str | None = None,
     ) -> None:
-        self._default = default_backend
+        self._default = tuple(b for b in dict.fromkeys(default_backends) if b is not BrowserBackendName.OFF)
         self._solver_url = solver_url
         self._proxy = proxy
         self._web = web_client
         self._timeout_ms = timeout_ms
         self._bsk_path = bsk_path
         self._instances: dict[BrowserBackendName, BrowserBackend] = {}
+        # 来源 → 上次拿到可用正文的后端; 下次从它开始, 不必每次从头试一遍失败的后端.
+        self._preferred: dict[str, BrowserBackendName] = {}
         self._closed = False
 
-    def resolve(self, override: BrowserBackendName | None) -> BrowserBackendName | None:
-        """来源覆盖优先; 覆盖为 ``off`` 表示显式禁用, 结果为 None."""
+    def resolve(self, override: BrowserBackendName | None) -> tuple[BrowserBackendName, ...]:
+        """按尝试顺序给出后端; 空元组表示不使用浏览器. 来源覆盖优先, 覆盖为 ``off`` 表示显式禁用."""
         if override is not None:
-            return None if override is BrowserBackendName.OFF else override
-        return None if self._default is BrowserBackendName.OFF else self._default
+            return () if override is BrowserBackendName.OFF else (override,)
+        return self._default
 
     def rebind_web_client(self, web_client: WebClient) -> None:
         """热重建复用本实例时同步新的 HTTP 通道 (solver 经它出站)."""
@@ -126,24 +152,69 @@ class BrowserPool:
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
     ) -> BrowserPageResult:
-        name = self.resolve(backend)
-        if name is None:
+        chain = self.resolve(backend)
+        if not chain:
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled")
-        if self._closed:
-            return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser pool closed")
+        order = self._ordered(chain, scope)
+        last_failure: RequestFailure | None = None
+        blocked_html: str | None = None
+        for index, name in enumerate(order):
+            if self._closed:
+                return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser pool closed")
+            try:
+                html, failure = await self._instance(name).get_page(
+                    url,
+                    scope=scope,
+                    cookies=cookies,
+                    headers=headers,
+                    wait_for=wait_for,
+                    timeout=timeout if timeout is not None else self._timeout_ms,
+                    network_idle_timeout=network_idle_timeout,
+                )
+            except Exception as exc:
+                logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
+                html = None
+                failure = RequestFailure(
+                    kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
+                )
+            if is_selector_timeout(failure):
+                return html, failure
+            block = classify_block(html) if html is not None else None
+            if html is not None and block not in _FAILOVER_BLOCKS:
+                if self._preferred.get(scope) is not name:
+                    logger.info("browser backend selected", scope=scope, backend=str(name))
+                self._preferred[scope] = name
+                return html, None
+            if html is not None:
+                blocked_html = html
+            else:
+                last_failure = failure
+            if index + 1 < len(order):
+                logger.warning(
+                    "browser backend failed; trying next",
+                    scope=scope,
+                    backend=str(name),
+                    next=str(order[index + 1]),
+                    reason=str(block) if block is not None else None,
+                    error=failure.message if failure is not None else None,
+                )
+        # 全部失败: 拿到过拦截页正文就交还正文, 由 ``HttpClient`` 按正文归类; 否则交还最后一个失败.
+        if blocked_html is not None:
+            return blocked_html, None
+        return None, last_failure
+
+    def _ordered(self, chain: tuple[BrowserBackendName, ...], scope: str) -> tuple[BrowserBackendName, ...]:
+        preferred = self._preferred.get(scope)
+        if preferred is None or preferred not in chain or chain[0] is preferred:
+            return chain
+        return (preferred, *(name for name in chain if name is not preferred))
+
+    def _instance(self, name: BrowserBackendName) -> BrowserBackend:
         instance = self._instances.get(name)
         if instance is None:
             instance = self._create(name)
             self._instances[name] = instance
-        return await instance.get_page(
-            url,
-            scope=scope,
-            cookies=cookies,
-            headers=headers,
-            wait_for=wait_for,
-            timeout=timeout if timeout is not None else self._timeout_ms,
-            network_idle_timeout=network_idle_timeout,
-        )
+        return instance
 
     def _create(self, name: BrowserBackendName) -> BrowserBackend:
         match name:
@@ -324,7 +395,12 @@ class _LocalBackend(ABC):
                 content = await self._idle_content(page, content, network_idle_timeout, deadline)
             if wait_for is not None:
                 remaining = max(1.0, (deadline - time.monotonic()) * 1000)
-                await page.wait_for_selector(wait_for, timeout=remaining)
+                try:
+                    await page.wait_for_selector(wait_for, timeout=remaining)
+                except Exception as exc:
+                    if not _is_timeout(exc):
+                        raise
+                    return None, RequestFailure(kind=FailureKind.TIMEOUT, message=f"{_SELECTOR_TIMEOUT}: {wait_for}")
                 content = await page.content()
             return content, None
         except _BackendClosed:
@@ -516,6 +592,9 @@ class SolverBackend:
 
     只支持 ``request.get``; 请求头与选择器等待由 solver 自行决定,
     因此 ``headers`` / ``wait_for`` 不参与转发 (本地后端支持).
+
+    服务拒绝建会话时 (不支持会话命令, 如 trawl 1.x; 或会话数已满, 如 trawl 2.x 默认 4 个),
+    该来源改为不带会话请求: 这类服务自带验证结果缓存, 不依赖会话复用 clearance.
     """
 
     def __init__(self, *, web_provider: Callable[[], WebClient], url: str, default_timeout: float) -> None:
@@ -523,6 +602,8 @@ class SolverBackend:
         self._url = url.rstrip("/")
         self._default_timeout = default_timeout
         self._sessions: set[str] = set()
+        # 服务拒绝建会话的来源: 之后不带会话请求, 也不再尝试建会话.
+        self._sessionless: set[str] = set()
         self._semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
         self._scope_locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
@@ -544,17 +625,17 @@ class SolverBackend:
         effective = timeout if timeout is not None else self._default_timeout
         async with self._semaphore, self._lock_for(scope):
             try:
-                await self._ensure_session(scope)
-                data = await self._request_get(url, scope, effective, cookies)
+                session = await self._ensure_session(scope)
+                data = await self._request_get(url, session, effective, cookies)
             except RequestError as exc:
                 return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
             if not _solver_ok(data):
                 message = _solver_message(data)
-                if _is_missing_session(message):
+                if session is not None and _is_missing_session(message):
                     self._sessions.discard(scope)
                     try:
-                        await self._ensure_session(scope)
-                        data = await self._request_get(url, scope, effective, cookies)
+                        session = await self._ensure_session(scope)
+                        data = await self._request_get(url, session, effective, cookies)
                     except RequestError as exc:
                         return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
                     if not _solver_ok(data):
@@ -579,67 +660,113 @@ class SolverBackend:
         return lock
 
     async def _request_get(
-        self, url: str, scope: str, timeout_ms: float, cookies: Mapping[str, str] | None
+        self, url: str, session: str | None, timeout_ms: float, cookies: Mapping[str, str] | None
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "cmd": "request.get",
-            "url": url,
-            "session": scope,
-            "maxTimeout": int(timeout_ms),
-        }
+        payload: dict[str, Any] = {"cmd": "request.get", "url": url, "maxTimeout": int(timeout_ms)}
+        if session is not None:
+            payload["session"] = session
         if cookies:
             payload["cookies"] = [{"name": name, "value": value} for name, value in cookies.items()]
         return await self._post(payload, timeout_s=timeout_ms / 1000 + _SOLVER_HTTP_SLACK_S)
 
-    async def _ensure_session(self, scope: str) -> None:
+    async def _ensure_session(self, scope: str) -> str | None:
+        """返回请求要带的会话名; 服务拒绝建会话时返回 None, 本次请求不带会话.
+
+        服务不认会话命令 (400 / 404 / 405 / 501) 时该来源永久不带会话; 其他拒绝 (会话已满, 一时出错)
+        只影响本次, 下次仍会尝试建会话.
+
+        连不上服务 (``RequestError``) 照常抛出: 那不是「不支持会话」, 不能据此永久放弃会话.
+        """
         if scope in self._sessions:
-            return
+            return scope
+        if scope in self._sessionless:
+            if self._closed:
+                raise self._closed_error()
+            return None
         async with self._lock:
             if self._closed:
                 raise self._closed_error()
             if scope in self._sessions:
-                return
-            data = await self._post(
+                return scope
+            if scope in self._sessionless:
+                return None
+            status, data = await self._post_status(
                 {"cmd": "sessions.create", "session": scope},
                 timeout_s=_SOLVER_SESSION_TIMEOUT_S,
             )
             message = _solver_message(data)
             # 同名会话已存在同样可用, 不视为失败.
             if not _solver_ok(data) and not _is_existing_session(message):
-                raise RequestError(self._url, _solver_failure(message))
+                if status in _SOLVER_NO_SESSION_STATUSES:
+                    logger.warning(
+                        "solver does not support sessions; requesting without session from now on",
+                        session=scope,
+                        status=status,
+                        message=message,
+                    )
+                    self._sessionless.add(scope)
+                else:
+                    logger.warning(
+                        "solver refused session; requesting without session this time",
+                        session=scope,
+                        status=status,
+                        message=message,
+                    )
+                return None
             if self._closed:
                 # close 的销毁快照可能错过本次创建; 立即回收, 不写回 _sessions.
                 await self._destroy_session(scope)
                 raise self._closed_error()
             self._sessions.add(scope)
+            return scope
 
     def _closed_error(self) -> RequestError:
         return RequestError(self._url, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver backend closed"))
 
     async def _post(self, payload: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
+        return (await self._post_status(payload, timeout_s=timeout_s))[1]
+
+    async def _post_status(self, payload: dict[str, Any], *, timeout_s: float) -> tuple[int, dict[str, Any]]:
         web = self._web_provider()
         # solver 响应内嵌目标页 HTML, 只记 meta 避免任务记录膨胀.
         with skip_body_recording():
             resp = await web.request(
-                "POST", f"{self._url}/v1", json=payload, use_proxy=False, timeout=timeout_s, max_attempts=1
+                "POST",
+                f"{self._url}/v1",
+                json=payload,
+                use_proxy=False,
+                timeout=timeout_s,
+                max_attempts=1,
+                ok_statuses=_SOLVER_ENVELOPE_STATUSES,
             )
+        status = int(getattr(resp, "status_code", 200))
         try:
             data = resp.json()
         except Exception as exc:
+            if status >= 400:
+                raise self._status_error(status) from exc
             raise RequestError(
                 self._url,
                 RequestFailure(kind=FailureKind.UNEXPECTED, message=f"solver response is not JSON: {exc}"),
             ) from exc
         if not isinstance(data, dict):
+            if status >= 400:
+                raise self._status_error(status)
             raise RequestError(
                 self._url, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver response is not an object")
             )
-        return data
+        return status, data
+
+    def _status_error(self, status: int) -> RequestError:
+        return RequestError(
+            self._url, RequestFailure(kind=FailureKind.HTTP_STATUS, status=status, message=f"HTTP {status}")
+        )
 
     async def close(self) -> None:
         self._closed = True
         sessions = list(self._sessions)
         self._sessions.clear()
+        self._sessionless.clear()
         await asyncio.gather(*(self._destroy_session(scope) for scope in sessions))
 
     async def _destroy_session(self, scope: str) -> None:
