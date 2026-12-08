@@ -2,6 +2,7 @@
   "title": "设置",
   "tabs": {
     "scraping": "影片刮削",
+    "rating": "综合评分",
     "media_server": "媒体服务器",
     "nfo": "NFO",
     "nfo_import": "旧 NFO 导入",
@@ -20,6 +21,7 @@
     "test_mode": "测试模式"
   },
   "sections": {
+    "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变"
   },
@@ -1105,6 +1107,32 @@
       "config": {
         "label": "插件配置",
         "description": "由插件提供的配置项"
+      }
+    },
+    "rating": {
+      "mode": {
+        "label": "取值方式",
+        "description": "综合: 各来源按评分人数加权并做贝叶斯修正; 按优先级: 只取字段优先级最高来源的评分",
+        "options": {
+          "weighted": "综合",
+          "priority": "按优先级"
+        }
+      },
+      "prior_mean": {
+        "label": "先验均分",
+        "description": "0-10; 评分人数不足时综合分向它靠拢"
+      },
+      "min_votes": {
+        "label": "先验权重",
+        "description": "贝叶斯修正的等效票数; 0 表示不修正"
+      },
+      "assumed_votes": {
+        "label": "默认评分人数",
+        "description": "来源不提供评分人数时按多少人计"
+      },
+      "max_votes_per_site": {
+        "label": "单站人数上限",
+        "description": "单个来源计入加权的人数上限; 0 表示不封顶"
       }
     },
     "semantic": {
