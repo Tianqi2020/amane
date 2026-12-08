@@ -1,3 +1,4 @@
+import filecmp
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -10,7 +11,16 @@ from ..config import HotSettings, NfoConfig, WatermarkConfig
 from ..db.models import Library, MediaFile
 from ..db.repo_types import MediaFileUpdates
 from ..enums import ActorGender, DownloadableResource, LinkMode
-from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan, ancestor_dirs, prune_empty_dirs
+from ..library import (
+    MEDIA_EXTENSIONS,
+    LibraryFileKind,
+    LibraryScan,
+    TrashBatch,
+    TrashBatchKind,
+    ancestor_dirs,
+    move_to_trash,
+    prune_empty_dirs,
+)
 from ..library.rules import is_in_trash
 from ..media import (
     CoverKind,
@@ -94,10 +104,14 @@ async def execute_file_operations(
     safe_dirs: Sequence[Path] | None = (),
     watermark_dir: Path | None = None,
     actor_genders: dict[str, ActorGender] | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_external_subtitle``.
 
     未带库列时函数不报错, 直接少打中字角标 — 调用方负责构造.
+
+    ``trash_batch`` 是本次任务的回收批次: 关闭「保留已有图片」时被替换的旧图挪进其中.
+    未传入时按调用时刻生成一个类型为 unknown 的批次.
     """
     source_path = await existing_disk_path(Path(media_file.path))
     if source_path is None:
@@ -132,6 +146,7 @@ async def execute_file_operations(
             content_type=metadata.content_type,
             watermark_dir=watermark_dir,
             library=library,
+            trash_batch=trash_batch,
         )
 
     # 发现字幕: 必须在视频移动前检查同目录.
@@ -216,6 +231,7 @@ async def apply_file_operations(
     web_client: WebClient | None = None,
     safe_dirs: Sequence[Path] | None = (),
     watermark_dir: Path | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> FileOperationsResult | None:
     """缺少 media_file_id 或对应记录时返回 None (跳过, 不视为失败).
     Library 由 MediaFile.library_id 派生.
@@ -258,6 +274,7 @@ async def apply_file_operations(
         safe_dirs=safe_dirs,
         watermark_dir=watermark_dir,
         actor_genders=actor_genders,
+        trash_batch=trash_batch,
     )
 
 
@@ -360,16 +377,23 @@ def _place_library_images(
     file_info: FileInfo | None,
     content_type: ContentType,
     watermark_dir: Path | None,
+    library_root: Path | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> None:
     # 复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上,
     # 否则重跑整理会在旧图上叠加第二层水印.
     # fanart 没有刮削来源, 内容取 thumb, 随 thumb 一同重写.
+    # 不保留时, 被替换的旧文件先挪进回收目录 (挪动失败即抛错, 不覆盖原图); 与新文件字节相同的不挪.
     keep = config.scraping.keep_existing_images if config is not None else False
+    batch = trash_batch if trash_batch is not None else TrashBatch.start(TrashBatchKind.UNKNOWN)
     written: list[Path] = []
 
     def place(source: Path, target: Path) -> None:
-        if keep and target.exists():
-            return
+        if target.exists():
+            if keep:
+                return
+            if not filecmp.cmp(source, target, shallow=False):
+                move_to_trash(target, batch, library_root)
         target.parent.mkdir(parents=True, exist_ok=True)
         _write_into_library(source, target)
         written.append(target)
@@ -388,6 +412,8 @@ def _place_library_images(
             and allows_poster_crop(content_type)
             and _cover_croppable(paths.thumb, config)
         ):
+            if paths.poster.exists():
+                move_to_trash(paths.poster, batch, library_root)
             paths.poster.parent.mkdir(parents=True, exist_ok=True)
             crop_poster(
                 paths.thumb,
@@ -434,6 +460,7 @@ async def _download_images_via_store(
     content_type: ContentType,
     watermark_dir: Path | None = None,
     library: Library | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> None:
     """优先用 Resource 已有文件; 缺失则现场 acquire.
 
@@ -479,6 +506,8 @@ async def _download_images_via_store(
         file_info=file_info,
         content_type=content_type,
         watermark_dir=watermark_dir,
+        library_root=Path(library.path) if library is not None else None,
+        trash_batch=trash_batch,
     )
 
 
@@ -581,6 +610,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         conflicts: list[OrganizeConflict] = []
         failed = 0
         total = len(live)
+        # 本次任务共用一个回收批次: 关闭保留已有图片时, 被替换的旧图都归入同一个批次目录.
+        trash_batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
         # 只有移动方式会移走源文件, 复制 / 硬链接 / 符号链接不腾空目录.
         prune_candidates: set[Path] = set()
         collect_prune = payload.prune_empty_dirs and library.move_mode is MoveMode.MOVE
@@ -615,6 +646,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     web_client=self._web_client,
                     safe_dirs=self._safe_dirs,
                     watermark_dir=self._watermark_dir,
+                    trash_batch=trash_batch,
                 )
                 if fop_result is None:
                     skipped += 1
