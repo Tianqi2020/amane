@@ -60,7 +60,8 @@
       "manage": "管理",
       "ops": "运行"
     },
-    "nfoReviews": "冲突审核"
+    "nfoReviews": "冲突审核",
+    "seriesGaps": "系列补全"
   },
   "defaults": {
     "set": "设为默认",

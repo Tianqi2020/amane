@@ -22,6 +22,7 @@ import enNfoReviews from "./locales/en/nfoReviews.json";
 import enPlugins from "./locales/en/plugins.json";
 import enSavedQueries from "./locales/en/savedQueries.json";
 import enSchedules from "./locales/en/schedules.json";
+import enSeriesGaps from "./locales/en/seriesGaps.json";
 import enSettings from "./locales/en/settings.json";
 import enTasks from "./locales/en/tasks.json";
 // Chinese (Simplified) namespaces - source language
@@ -38,6 +39,7 @@ import zhCNNfoReviews from "./locales/zh-CN/nfoReviews.json";
 import zhCNPlugins from "./locales/zh-CN/plugins.json";
 import zhCNSavedQueries from "./locales/zh-CN/savedQueries.json";
 import zhCNSchedules from "./locales/zh-CN/schedules.json";
+import zhCNSeriesGaps from "./locales/zh-CN/seriesGaps.json";
 import zhCNSettings from "./locales/zh-CN/settings.json";
 import zhCNTasks from "./locales/zh-CN/tasks.json";
 
@@ -60,6 +62,7 @@ export const resources = {
     savedQueries: zhCNSavedQueries,
     logs: zhCNLogs,
     nfoReviews: zhCNNfoReviews,
+    seriesGaps: zhCNSeriesGaps,
     agent: zhCNAgent,
   },
   en: {
@@ -77,6 +80,7 @@ export const resources = {
     savedQueries: enSavedQueries,
     logs: enLogs,
     nfoReviews: enNfoReviews,
+    seriesGaps: enSeriesGaps,
     agent: enAgent,
   },
 } as const;

@@ -23,6 +23,7 @@ import { Route as NfoReviewsRouteImport } from './routes/nfo-reviews'
 import { Route as PluginsRouteImport } from './routes/plugins'
 import { Route as SavedQueriesRouteImport } from './routes/saved-queries'
 import { Route as SchedulesRouteImport } from './routes/schedules'
+import { Route as SeriesGapsRouteImport } from './routes/series-gaps'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as TasksRouteImport } from './routes/tasks'
 import { Route as ActorsIndexRouteImport } from './routes/actors.index'
@@ -107,6 +108,11 @@ const SavedQueriesRoute = SavedQueriesRouteImport.update({
 const SchedulesRoute = SchedulesRouteImport.update({
   id: '/schedules',
   path: '/schedules',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SeriesGapsRoute = SeriesGapsRouteImport.update({
+  id: '/series-gaps',
+  path: '/series-gaps',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -200,6 +206,7 @@ export interface FileRoutesByFullPath {
   '/plugins': typeof PluginsRoute
   '/saved-queries': typeof SavedQueriesRouteWithChildren
   '/schedules': typeof SchedulesRoute
+  '/series-gaps': typeof SeriesGapsRoute
   '/settings': typeof SettingsRoute
   '/tasks': typeof TasksRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
@@ -225,6 +232,7 @@ export interface FileRoutesByTo {
   '/nfo-reviews': typeof NfoReviewsRoute
   '/plugins': typeof PluginsRoute
   '/schedules': typeof SchedulesRoute
+  '/series-gaps': typeof SeriesGapsRoute
   '/settings': typeof SettingsRoute
   '/tasks': typeof TasksRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
@@ -257,6 +265,7 @@ export interface FileRoutesById {
   '/plugins': typeof PluginsRoute
   '/saved-queries': typeof SavedQueriesRouteWithChildren
   '/schedules': typeof SchedulesRoute
+  '/series-gaps': typeof SeriesGapsRoute
   '/settings': typeof SettingsRoute
   '/tasks': typeof TasksRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
@@ -290,6 +299,7 @@ export interface FileRouteTypes {
     | '/plugins'
     | '/saved-queries'
     | '/schedules'
+    | '/series-gaps'
     | '/settings'
     | '/tasks'
     | '/actors/$actorId'
@@ -315,6 +325,7 @@ export interface FileRouteTypes {
     | '/nfo-reviews'
     | '/plugins'
     | '/schedules'
+    | '/series-gaps'
     | '/settings'
     | '/tasks'
     | '/actors/$actorId'
@@ -346,6 +357,7 @@ export interface FileRouteTypes {
     | '/plugins'
     | '/saved-queries'
     | '/schedules'
+    | '/series-gaps'
     | '/settings'
     | '/tasks'
     | '/actors/$actorId'
@@ -378,6 +390,7 @@ export interface RootRouteChildren {
   PluginsRoute: typeof PluginsRoute
   SavedQueriesRoute: typeof SavedQueriesRouteWithChildren
   SchedulesRoute: typeof SchedulesRoute
+  SeriesGapsRoute: typeof SeriesGapsRoute
   SettingsRoute: typeof SettingsRoute
   TasksRoute: typeof TasksRoute
 }
@@ -480,6 +493,13 @@ declare module '@tanstack/react-router' {
       path: '/schedules'
       fullPath: '/schedules'
       preLoaderRoute: typeof SchedulesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/series-gaps': {
+      id: '/series-gaps'
+      path: '/series-gaps'
+      fullPath: '/series-gaps'
+      preLoaderRoute: typeof SeriesGapsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -685,6 +705,7 @@ const rootRouteChildren: RootRouteChildren = {
   PluginsRoute: PluginsRoute,
   SavedQueriesRoute: SavedQueriesRouteWithChildren,
   SchedulesRoute: SchedulesRoute,
+  SeriesGapsRoute: SeriesGapsRoute,
   SettingsRoute: SettingsRoute,
   TasksRoute: TasksRoute,
 }

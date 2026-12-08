@@ -17,6 +17,7 @@ import {
 import { useDisclosure } from "@mantine/hooks";
 import {
   IconBook,
+  IconBooks,
   IconBookmark,
   IconBrandGithub,
   IconCategory,
@@ -102,6 +103,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/tasks", labelKey: "nav.tasks", icon: IconListDetails },
       { to: "/schedules", labelKey: "nav.schedules", icon: IconClock },
+      { to: "/series-gaps", labelKey: "nav.seriesGaps", icon: IconBooks },
       { to: "/nfo-reviews", labelKey: "nav.nfoReviews", icon: IconGitCompare },
       { to: "/logs", labelKey: "nav.logs", icon: IconFileText },
       { to: "/network", labelKey: "nav.networkCheck", icon: IconWorldSearch },
