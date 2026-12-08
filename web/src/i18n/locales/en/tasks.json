@@ -508,6 +508,7 @@
     "title": "Unfinished tasks from last time",
     "summary": "Last time left {{scrape}} scrape, {{organize}} organize and {{actor}} actor scrape tasks unfinished",
     "refreshExtra": " (plus {{n}} refresh)",
+    "sentenceEnd": ". ",
     "paused": "The task queue is paused until you decide.",
     "continue": "Continue",
     "continueHint": "Keep running the remaining queued tasks",
@@ -517,7 +518,7 @@
     "discardTitle": "Discard all unfinished tasks?",
     "discardMessage": "All unfinished scrape, organize, actor scrape and refresh tasks will be cancelled and will not run automatically (other task types are left alone). Files already organized are not affected.",
     "doneContinue": "Queue resumed",
-    "doneRestart": "Started over: cancelled {{cancelled}} tasks, resubmitted {{scrapes}} scrapes, {{kept}} already organized and left alone",
+    "doneRestart": "Started over: cancelled {{cancelled}} tasks, resubmitted {{scrapes}} scrapes, {{refreshes}} refreshes, {{organizes}} organizes, {{kept}} already organized and left alone",
     "doneDiscard": "Discarded {{cancelled}} tasks",
     "badge": "Needs decision"
   },

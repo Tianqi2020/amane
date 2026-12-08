@@ -1,12 +1,12 @@
 """启动时对上次没做完的任务的处置: 摘要、继续 / 重新开始 / 全部放弃.
 
 「没做完」指仍排队的刮削、整理、演员刮削与刷新 (``RESUME_TYPES``). 三种处置都只动这几类, 且只动
-id 不超过启动快照 (``cutoff``, 启动清扫后的最大任务 id) 的任务: 等待决定期间新提交的不碰.
+在启动快照里 (``scope``, 启动清扫后排队任务的 id 集合) 的任务: 等待决定期间新提交的不碰.
 其余类型 (清理、超分、删除、演员推送等) 一概不动.
 所有写库经 Repository, 与手动取消 / 提交同路径 (本模块不碰文件).
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Literal
 
 import structlog
@@ -14,9 +14,7 @@ from pydantic import BaseModel, Field
 
 from ..db import MediaFile, Repository, Task, TaskStatus, TaskType
 from ..handlers import CacheKind, OrganizePayload, RefreshPayload, ScrapePayload
-from ..parsing import infer_content_type, parse_file_info
 from ..scheduler.worker import CANCEL_ERROR
-from ..utils.path import path_is_under
 
 logger = structlog.get_logger()
 
@@ -24,7 +22,7 @@ RESUME_TYPES = (TaskType.SCRAPE, TaskType.ORGANIZE, TaskType.ACTOR_SCRAPE, TaskT
 RESTART_CACHE = {CacheKind.trans}
 """重新开始时的缓存: 不复用元数据快照 (网页缓存), 译文缓存保留."""
 LATE_PRIORITY = -1
-"""原样重提的整理排在重刮之后 (与自动整理同优先级)."""
+"""原样重提的整理尽量排在重刮之后 (与自动整理同优先级; 优先级只是倾向, 不保证先后)."""
 
 ResumeAction = Literal["continue", "restart", "discard"]
 
@@ -54,22 +52,30 @@ class ResumeOutcome(BaseModel):
     """已整理落盘而没有重刮的影片数."""
 
 
-async def summarize_unfinished(repo: Repository, cutoff: int | None = None) -> ResumeSummary:
-    counts, roots = await repo.queued_task_overview(RESUME_TYPES, max_id=cutoff)
-    return ResumeSummary(
-        scrape=counts.get(TaskType.SCRAPE, 0),
-        organize=counts.get(TaskType.ORGANIZE, 0),
-        actor_scrape=counts.get(TaskType.ACTOR_SCRAPE, 0),
-        refresh=counts.get(TaskType.REFRESH, 0),
-        root_task_ids=roots,
-    )
-
-
-async def _queued_in_scope(repo: Repository, cutoff: int | None) -> list[Task]:
+async def snapshot_unfinished(repo: Repository) -> frozenset[int]:
+    """启动清扫后排队的刮削 / 整理 / 演员刮削 / 刷新的 id 集合: 待决定的恢复只处理它们 (按集合而非 id 上限, id 可能被复用)."""
     queued = await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=RESUME_TYPES)
-    queued = [task for task in queued if task.id is not None and (cutoff is None or task.id <= cutoff)]
+    return frozenset(task.id for task in queued if task.id is not None)
+
+
+async def _queued_in_scope(repo: Repository, scope: Collection[int]) -> list[Task]:
+    queued = await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=RESUME_TYPES)
+    queued = [task for task in queued if task.id in scope]
     queued.sort(key=lambda task: task.id or 0)
     return queued
+
+
+async def summarize_unfinished(repo: Repository, scope: Collection[int]) -> ResumeSummary:
+    queued = await _queued_in_scope(repo, scope)
+    by_type = {task_type: sum(task.type is task_type for task in queued) for task_type in RESUME_TYPES}
+    roots = sorted({root for task in queued if (root := task.root_task_id or task.id) is not None})
+    return ResumeSummary(
+        scrape=by_type[TaskType.SCRAPE],
+        organize=by_type[TaskType.ORGANIZE],
+        actor_scrape=by_type[TaskType.ACTOR_SCRAPE],
+        refresh=by_type[TaskType.REFRESH],
+        root_task_ids=roots,
+    )
 
 
 async def _cancel(repo: Repository, tasks: Sequence[Task]) -> int:
@@ -77,47 +83,30 @@ async def _cancel(repo: Repository, tasks: Sequence[Task]) -> int:
     return await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=ids)
 
 
-async def discard_all(repo: Repository, cutoff: int | None = None) -> ResumeOutcome:
+async def discard_all(repo: Repository, scope: Collection[int]) -> ResumeOutcome:
     """取消启动快照内排队的刮削 / 整理 / 演员刮削 / 刷新; 其余类型不动."""
-    cancelled = await _cancel(repo, await _queued_in_scope(repo, cutoff))
+    cancelled = await _cancel(repo, await _queued_in_scope(repo, scope))
     logger.info("resume discard", cancelled=cancelled)
     return ResumeOutcome(action="discard", cancelled=cancelled)
 
 
-def _scrape_payload_for_file(media: MediaFile) -> ScrapePayload | None:
-    """与手动提交刮削同口径 (``ScrapeRequest.build_payload``): 番号与内容类型按文件路径解析; 解析不出再用库里的番号."""
-    parsed = parse_file_info(media.path)
-    number = parsed.number or media.number
-    if number is None or media.id is None:
-        return None
-    return ScrapePayload(
-        number=number,
-        content_type=parsed.content_type if parsed.number else infer_content_type(number),
-        media_file_id=media.id,
-        use_cache=set(RESTART_CACHE),
-    )
-
-
 def _refresh_covers(refresh: RefreshPayload, media: MediaFile) -> bool:
-    """这条刷新会为该文件当前状态再派生刮削: 同库、路径在范围内、状态在 ``scrape`` 集合里."""
-    return (
-        refresh.library_id == media.library_id
-        and media.status in refresh.scrape
-        and path_is_under(media.path, refresh.path)
-    )
+    """这条刷新会为该文件当前状态再派生刮削. 与 ``handlers/refresh.py`` 同口径: 按库与状态取文件, 不按路径过滤."""
+    return refresh.library_id == media.library_id and media.status in refresh.scrape
 
 
-async def restart_unfinished(repo: Repository, cutoff: int | None = None) -> ResumeOutcome:
+async def restart_unfinished(repo: Repository, scope: Collection[int]) -> ResumeOutcome:
     """取消未完成的链上任务, 把还没整理落盘的影片重新刮削 (``use_cache`` 只含译文缓存).
 
     - 排队的刮削: 同一文件多条只留 id 最大的那条的载荷 (优先级取最大); 按番号刮削 (无文件) 同理按番号去重.
+      排队中的刮削一律重提, 即便文件已整理落盘 (那是用户手动要重刮, 新元数据还没写进磁盘).
     - 排队的整理: 由刮削派生的 (TaskLink 上有 SCRAPE 父任务) 改为按父刮削的载荷重刮, 整理随后照常派生;
-      没有父刮削的 (审核页 / 手动提交) 与按目录 / 整库范围的原样重提整理 (后者排在重刮之后), 不重刮.
+      没有父刮削的 (审核页 / 手动提交) 与按目录 / 整库范围的原样重提整理 (后者尽量排在重刮之后), 不重刮.
     - 排队的刷新: 原样重提 (``use_cache`` 只含 trans); 其范围已覆盖某文件时不再单独重提该文件的刮削.
     - 演员刮削不取消: 重新刮削的影片会按互斥键复用它们, 取消再提只会白费.
     已整理落盘的影片不动, 依据见 ``Repository.organized_media_file_ids``. 先建新任务再取消旧任务, 中途出错时旧任务仍在.
     """
-    queued = [task for task in await _queued_in_scope(repo, cutoff) if task.type is not TaskType.ACTOR_SCRAPE]
+    queued = [task for task in await _queued_in_scope(repo, scope) if task.type is not TaskType.ACTOR_SCRAPE]
 
     # 键: 文件 id, 或按番号刮削的 "number:content_type"; 值: (载荷, 优先级).
     scrapes: dict[int | str, tuple[ScrapePayload, int]] = {}
@@ -160,7 +149,7 @@ async def restart_unfinished(repo: Repository, cutoff: int | None = None) -> Res
     for task, organize in organizes:
         ids = organize.media_file_ids
         if not ids:
-            # 按目录 / 整库: 看不出涉及哪些影片, 原样重提并排在重刮之后.
+            # 按目录 / 整库: 看不出涉及哪些影片, 原样重提并尽量排在重刮之后.
             organize_resubmits.setdefault(organize.model_dump_json(), (organize, LATE_PRIORITY))
             continue
         live = [i for i in ids if i in files]
@@ -183,25 +172,27 @@ async def restart_unfinished(repo: Repository, cutoff: int | None = None) -> Res
             media = files.get(key)
             if media is None:
                 continue
-            if key in organized:
-                kept_organized.add(key)
-                continue
             if any(_refresh_covers(refresh, media) for refresh, _ in refreshes):
                 continue
         new_scrapes.append((scrape, priority))
 
-    for items, task_type in (
-        (new_scrapes, TaskType.SCRAPE),
-        (refreshes, TaskType.REFRESH),
-        (list(organize_resubmits.values()), TaskType.ORGANIZE),
-    ):
-        by_priority: dict[int, list[ScrapePayload | RefreshPayload | OrganizePayload]] = {}
-        for payload, priority in items:
-            by_priority.setdefault(priority, []).append(payload)
-        for priority, payloads in by_priority.items():
-            await repo.create_tasks(task_type, payloads, priority=priority)
-
-    cancelled = await _cancel(repo, queued)
+    created: list[Task] = []
+    try:
+        for items, task_type in (
+            (new_scrapes, TaskType.SCRAPE),
+            (refreshes, TaskType.REFRESH),
+            (list(organize_resubmits.values()), TaskType.ORGANIZE),
+        ):
+            by_priority: dict[int, list[ScrapePayload | RefreshPayload | OrganizePayload]] = {}
+            for payload, priority in items:
+                by_priority.setdefault(priority, []).append(payload)
+            for priority, payloads in by_priority.items():
+                created.extend(await repo.create_tasks(task_type, payloads, priority=priority))
+        cancelled = await _cancel(repo, queued)
+    except BaseException:
+        # 不留半批: 把本次已建的新任务取消, 旧任务仍在队列里 (取消旧任务是最后一步, 失败时多半一个也没取消).
+        await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=[task.id for task in created if task.id is not None])
+        raise
     outcome = ResumeOutcome(
         action="restart",
         cancelled=cancelled,

@@ -34,7 +34,7 @@ from ..scheduler.worker import AsyncWorker
 from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
-from .resume import restart_unfinished, summarize_unfinished
+from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
 from .runtime import AppRuntime, build_handlers, build_network_stack, build_r18_db
 
 if TYPE_CHECKING:
@@ -235,15 +235,15 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
     )
     resume_pending = False
-    resume_cutoff = 0
+    resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start
     if policy != "continue":
-        resume_cutoff = await repo.max_task_id()
-        unfinished = await summarize_unfinished(repo, resume_cutoff)
+        resume_scope = await snapshot_unfinished(repo)
+        unfinished = await summarize_unfinished(repo, resume_scope)
         if unfinished.total:
             if policy == "restart":
                 try:
-                    await restart_unfinished(repo, resume_cutoff)
+                    await restart_unfinished(repo, resume_scope)
                 except Exception:
                     # 重新开始出错不能让程序起不来: 退回询问, 旧任务原样留在队列里等用户决定.
                     logger.error("resume restart failed, falling back to ask", exc_info=True)
@@ -294,7 +294,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         watcher_service=watcher_service,
         feed_service=feed_service,
         resume_pending=resume_pending,
-        resume_cutoff=resume_cutoff,
+        resume_scope=resume_scope,
         safe_dirs=safe_dirs,
         api_token=api_token,
         image_token=image_token,
