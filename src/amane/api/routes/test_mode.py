@@ -41,7 +41,9 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
         key = entry_library(entry, libraries)
         counts[key] = counts.get(key, 0) + 1
     storage = await asyncio.to_thread(undo_storage_bytes, undo_roots(entries))
-    residues = await asyncio.to_thread(find_residues, [Path(lib.path) for lib in libraries], entries)
+    # 残留要对照账本的全部条目 (含明确失败的), 与清除接口用同一个范围.
+    all_entries = await asyncio.to_thread(journal.entries)
+    residues = await asyncio.to_thread(find_residues, [Path(lib.path) for lib in libraries], all_entries)
     running = await repo.list_tasks(statuses=_ACTIVE, task_types=(TaskType.TEST_MODE_UNDO,), limit=1)
     return TestModeStatusResponse(
         enabled=config.hot.test_mode.enabled,
