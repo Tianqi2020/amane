@@ -11,5 +11,6 @@ from .rescrape import *
 from .scan_invalid import *
 from .scrape import *
 from .semantic import *
+from .series_refresh import *
 from .test_mode import *
 from .upscale import *
