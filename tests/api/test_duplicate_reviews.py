@@ -1,0 +1,329 @@
+"""/duplicate-reviews: 列出被拦下的文件, 三种处理."""
+
+import asyncio
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.api.routes import duplicate_reviews as duplicate_reviews_route
+from amane.db.models import DuplicateResolution, DuplicateReviewStatus, TaskType
+from amane.parsing import MosaicNature
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+
+NUMBER = "AIAV-001"
+
+
+class Seed:
+    def __init__(self, review_id: int, meta_id: int, lib_id: int, new_id: int, old_id: int, root: Path) -> None:
+        self.review_id = review_id
+        self.meta_id = meta_id
+        self.lib_id = lib_id
+        self.new_id = new_id
+        self.old_id = old_id
+        self.root = root
+        self.new = root / "inbox" / f"{NUMBER} a.mp4"
+        self.old = root / "old" / f"{NUMBER}.mp4"
+        self.new_sub = self.new.with_suffix(".srt")
+        self.old_sub = self.old.with_suffix(".srt")
+
+    @property
+    def url(self) -> str:
+        return f"duplicate-reviews/{self.review_id}/resolve"
+
+
+async def _seed(repo: Repository, tmp_path: Path) -> Seed:
+    """库里已有 ``old/AIAV-001.mp4`` (带字幕), 新文件 ``inbox/AIAV-001 a.mp4`` (带字幕) 被拦下."""
+    root = tmp_path / "lib"
+    meta = await repo.upsert_metadata(NUMBER, title="标题")
+    library = await repo.create_library(name="主库", path=str(root))
+    assert meta.id is not None and library.id is not None
+    paths = [root / "old" / f"{NUMBER}.mp4", root / "inbox" / f"{NUMBER} a.mp4"]
+    ids: list[int] = []
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"video")
+        path.with_suffix(".srt").write_text("sub", encoding="utf-8")
+        media = await repo.create_media_file(library.id, path=str(path), metadata_id=meta.id, number=NUMBER, size=5)
+        assert media.id is not None
+        ids.append(media.id)
+    old_id, new_id = ids
+    review = await repo.hold_duplicate(new_id, old_id, meta.id, str(paths[1]), str(paths[0]))
+    assert review.id is not None
+    return Seed(review.id, meta.id, library.id, new_id, old_id, root)
+
+
+def _trashed(root: Path) -> list[str]:
+    """回收目录里除批次清单外的文件, 相对库根回收目录 (去掉批次名), `/` 分隔."""
+    trash = root / ".amane_trash"
+    if not trash.is_dir():
+        return []
+    return sorted(
+        "/".join(p.relative_to(trash).parts[1:])
+        for p in trash.rglob("*")
+        if p.is_file() and p.name != ".amane-batch.json"
+    )
+
+
+async def _queued(repo: Repository, body: dict, media_id: int) -> None:
+    assert len(body["organize_task_ids"]) == 1
+    task = await repo.get_task(body["organize_task_ids"][0])
+    assert task is not None and task.type is TaskType.ORGANIZE
+    assert task.payload["media_file_ids"] == [media_id]
+
+
+async def _no_organize(repo: Repository) -> None:
+    assert await repo.list_tasks(task_types=[TaskType.ORGANIZE]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_has_both_files(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    seed = await _seed(repo, tmp_path)
+    body = (await client.get("duplicate-reviews", params={"status": "pending"})).json()
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert (item["number"], item["title"], item["status"], item["resolution"]) == (NUMBER, "标题", "pending", None)
+    assert (item["path"], item["other_path"]) == (str(seed.new), str(seed.old))
+    assert item["file"]["media_file_id"] == seed.new_id and item["other"]["media_file_id"] == seed.old_id
+    assert (item["other"]["library_name"], item["other"]["size"], item["other"]["cd"]) == ("主库", 5, None)
+    assert item["other"]["mosaic_nature"] == "censored"
+    assert (await client.get("duplicate-reviews", params={"status": "resolved"})).json()["total"] == 0
+    assert (await client.get("duplicate-reviews", params={"status": "bogus"})).status_code == 422
+    assert (await client.get("duplicate-reviews", params={"limit": 0})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_shows_library_version(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    """本库版本只改列表里显示的版本, 文件自己带标记时以标记为准."""
+    seed = await _seed(repo, tmp_path)
+    assert await repo.update_library(seed.lib_id, default_mosaic=MosaicNature.LEAKED) is not None
+    item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
+    assert (item["file"]["mosaic_nature"], item["other"]["mosaic_nature"]) == ("leaked", "leaked")
+    # 两份仍同版本, 处理时不报 409.
+    assert (await client.post(seed.url, json={"action": "keep_both"})).status_code == 200
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replace_trashes_existing_and_queues_new(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    resp = await client.post(seed.url, json={"action": "replace"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["review"]["status"], body["review"]["resolution"]) == ("resolved", "replace")
+    await _queued(repo, body, seed.new_id)
+    # 已有视频与它的字幕进回收目录 (保留相对库根的路径), 行删除; 被拦下的文件不动.
+    assert not seed.old.exists() and not seed.old_sub.exists()
+    assert _trashed(seed.root) == [f"old/{NUMBER}.mp4", f"old/{NUMBER}.srt"]
+    assert await repo.get_media_file(seed.old_id) is None
+    assert seed.new.exists() and seed.new_sub.exists()
+    assert body["review"]["other"] is None and body["review"]["other_path"].endswith(f"{NUMBER}.mp4")
+    assert ".amane_trash" in body["review"]["other_path"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replace_trashes_number_folder_whole(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """已有文件在番号文件夹里 (没有别的视频) 时, 整个文件夹连同 NFO、图片一起进回收目录."""
+    seed = await _seed(repo, tmp_path)
+    folder = seed.root / "Series" / NUMBER
+    folder.mkdir(parents=True)
+    old_media = await repo.get_media_file(seed.old_id)
+    assert old_media is not None
+    video = folder / f"{NUMBER}.mp4"
+    seed.old.replace(video)
+    seed.old_sub.unlink()
+    (folder / f"{NUMBER}.nfo").write_text("<movie/>", encoding="utf-8")
+    (folder / "extrafanart").mkdir()
+    (folder / "extrafanart" / "1.jpg").write_bytes(b"x")
+    await repo.update_media_file(seed.old_id, path=str(video))
+
+    resp = await client.post(seed.url, json={"action": "replace"})
+    assert resp.status_code == 200, resp.text
+    assert not folder.exists() and not folder.parent.exists()
+    assert _trashed(seed.root) == [
+        f"Series/{NUMBER}/{NUMBER}.mp4",
+        f"Series/{NUMBER}/{NUMBER}.nfo",
+        f"Series/{NUMBER}/extrafanart/1.jpg",
+    ]
+    assert resp.json()["review"]["other_path"].endswith(f"{NUMBER}.mp4")
+    assert seed.new.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keep_old_trashes_new_and_keeps_record(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    resp = await client.post(seed.url, json={"action": "keep_old"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["organize_task_ids"] == []
+    assert (body["review"]["resolution"], body["review"]["file"]) == ("keep_old", None)
+    assert not seed.new.exists() and not seed.new_sub.exists()
+    assert _trashed(seed.root) == [f"inbox/{NUMBER} a.mp4", f"inbox/{NUMBER} a.srt"]
+    assert seed.old.exists() and seed.old_sub.exists()
+    assert await repo.get_media_file(seed.new_id) is None
+    await _no_organize(repo)
+    # 已处理列表里仍能看到, 路径取自快照.
+    listed = (await client.get("duplicate-reviews", params={"status": "resolved"})).json()
+    assert listed["total"] == 1
+    item = listed["items"][0]
+    assert item["file"] is None and ".amane_trash" in item["path"] and item["other"]["media_file_id"] == seed.old_id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keep_both_records_approval_and_queues(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    resp = await client.post(seed.url, json={"action": "keep_both"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["review"]["resolution"] == "keep_both"
+    await _queued(repo, body, seed.new_id)
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.approved_other_ids == [seed.old_id]
+    assert seed.old.exists() and seed.new.exists() and _trashed(seed.root) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("action", ["replace", "keep_old", "keep_both"])
+async def test_existing_file_row_gone_marks_source_changed(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, action: str
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    await repo.delete_media_file(seed.old_id)
+    resp = await client.post(seed.url, json={"action": action})
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "已无重复"
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None
+    assert (review.status, review.resolution) == (DuplicateReviewStatus.RESOLVED, DuplicateResolution.SOURCE_CHANGED)
+    assert seed.new.exists() and seed.old.exists() and _trashed(seed.root) == []
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_existing_file_missing_on_disk_marks_source_changed(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    seed.old.unlink()
+    resp = await client.post(seed.url, json={"action": "replace"})
+    assert resp.status_code == 409 and resp.json()["detail"] == "已无重复"
+    assert _trashed(seed.root) == []
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_new_file_row_gone_marks_source_changed(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    await repo.delete_media_file(seed.new_id)
+    resp = await client.post(seed.url, json={"action": "keep_both"})
+    assert resp.status_code == 409 and resp.json()["detail"] == "文件已不在库中"
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.resolution is DuplicateResolution.SOURCE_CHANGED
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_other_candidate_changed_refreshes_review(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    # 记录里的已有文件被删, 但库里还有另一份重复: 刷新为新的候选, 不处理.
+    third = seed.root / "third" / f"{NUMBER} c.mp4"
+    third.parent.mkdir()
+    third.write_bytes(b"v")
+    media = await repo.create_media_file(seed.lib_id, path=str(third), metadata_id=seed.meta_id, number=NUMBER)
+    assert media.id is not None
+    await repo.delete_media_file(seed.old_id)
+    resp = await client.post(seed.url, json={"action": "replace"})
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["detail"] == "情况已变化, 请重新确认"
+    assert body["review"]["status"] == "pending" and body["review"]["other"]["media_file_id"] == media.id
+    assert seed.old.exists() and third.exists() and _trashed(seed.root) == []
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resolved_review_rejects_everything(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    await repo.resolve_duplicate(seed.review_id, DuplicateResolution.KEEP_BOTH, [seed.old_id])
+    for action in ("replace", "keep_old", "keep_both"):
+        resp = await client.post(seed.url, json={"action": action})
+        assert resp.status_code == 409 and resp.json()["detail"] == "该项已处理"
+        assert resp.json()["review"]["resolution"] == "keep_both"
+    assert seed.old.exists() and seed.new.exists() and _trashed(seed.root) == []
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_lock_held_returns_409(
+    app: FastAPI,
+    client: AsyncClient,
+    repo: Repository,
+    tmp_path: Path,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(duplicate_reviews_route, "_LOCK_WAIT_SECONDS", 0.05)
+    seed = await _seed(repo, tmp_path)
+    lock = await app.state.runtime.library_locks.get(seed.lib_id)
+    async with lock:
+        resp = await client.post(seed.url, json={"action": "replace"})
+    assert resp.status_code == 409
+    assert seed.old.exists() and _trashed(seed.root) == []
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is DuplicateReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_waits_for_library_lock_release(
+    app: FastAPI, client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """上一条入队的整理短暂持锁时, 处理稍等而不是立刻 409."""
+    seed = await _seed(repo, tmp_path)
+    lock = await app.state.runtime.library_locks.get(seed.lib_id)
+    await lock.acquire()
+
+    async def release_soon() -> None:
+        await asyncio.sleep(0.1)
+        lock.release()
+
+    releaser = asyncio.create_task(release_soon())
+    resp = await client.post(seed.url, json={"action": "keep_both"})
+    await releaser
+    assert resp.status_code == 200
+    assert resp.json()["review"]["resolution"] == "keep_both"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resolve_rejects_invalid(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    seed = await _seed(repo, tmp_path)
+    cases = [
+        (999999, {"action": "keep_both"}, 404),
+        (seed.review_id, {"action": "bogus"}, 422),
+        (seed.review_id, {}, 422),
+    ]
+    for rid, body, status in cases:
+        resp = await client.post(f"duplicate-reviews/{rid}/resolve", json=body)
+        assert resp.status_code == status, (rid, body, resp.text)
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is DuplicateReviewStatus.PENDING
+    await _no_organize(repo)

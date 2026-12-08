@@ -37,6 +37,7 @@ IMAGE_TRASH_LIST_LIMIT = 5000
 class TrashBatchKind(StrEnum):
     ORGANIZE = "organize"
     FILE_MARKS = "file_marks"
+    DUPLICATE = "duplicate"
     RESTORE = "restore"
     UNKNOWN = "unknown"
 

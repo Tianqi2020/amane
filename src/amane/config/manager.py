@@ -920,6 +920,13 @@ class NfoConfig(BaseModel):
             "转入冲突审核; 「(自定义)」开头的文件夹不检查"
         ),
     )
+    duplicate_check: bool = Field(
+        default=True,
+        description=(
+            "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: "
+            "有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留"
+        ),
+    )
     lockdata: bool = Field(default=False, description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖")
     mpaa: str = Field(default="JP-18+", description="分级 <mpaa> 的取值; 留空不写")
     backup_existing: bool = Field(

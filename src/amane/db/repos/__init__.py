@@ -2,6 +2,7 @@
 
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
+from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
 from .libraries import LibrariesRepoMixin
@@ -14,6 +15,8 @@ from .tasks import TasksRepoMixin
 
 __all__ = [
     "AgentRepoMixin",
+    "DuplicateReviewRow",
+    "DuplicateReviewsRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
     "LibrariesRepoMixin",

@@ -63,6 +63,7 @@ from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
 from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle, sync_effective_definition
+from .duplicates import duplicate_gate
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
     CleanupPayload,
@@ -757,6 +758,21 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 metadata = await self._repo.get_metadata(media_file.metadata_id)
                 if metadata is None:
                     skipped += 1
+                    await self.report_progress(i, total, file_path.name)
+                    continue
+
+                if self._config.nfo.duplicate_check and (
+                    existing := await duplicate_gate(self._repo, media_file, metadata)
+                ):
+                    # 库里已有同番号同版本的文件: 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
+                    conflicted += _record_conflicts(
+                        conflicts,
+                        [
+                            OrganizeConflict(
+                                path=path_str, target=existing.path, reason=OrganizeConflictReason.duplicate
+                            )
+                        ],
+                    )
                     await self.report_progress(i, total, file_path.name)
                     continue
 

@@ -86,6 +86,8 @@ class OrganizeConflictReason(StrEnum):
     """字幕目标路径已被另一个文件占用."""
     series_mismatch = "series_mismatch"
     """系列文件夹与条目系列不一致, 待人工确认."""
+    duplicate = "duplicate"
+    """库里已有同番号同版本的文件, 待人工确认."""
 
 
 class OrganizeConflict(BaseModel):

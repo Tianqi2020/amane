@@ -2118,6 +2118,337 @@ export const DownloadableResourceSchema = {
     description: '影片附属资源类型: 刮削写入 Resource, 整理时按库配置复制到库路径.'
 } as const;
 
+export const DuplicateActionSchema = {
+    type: 'string',
+    enum: [
+        'replace',
+        'keep_old',
+        'keep_both'
+    ],
+    title: 'DuplicateAction'
+} as const;
+
+export const DuplicateFileInfoSchema = {
+    properties: {
+        media_file_id: {
+            type: 'integer',
+            title: 'Media File Id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        library_id: {
+            type: 'integer',
+            title: 'Library Id'
+        },
+        library_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Name'
+        },
+        size: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Size'
+        },
+        definition: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Definition'
+        },
+        video_width: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Width'
+        },
+        video_height: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Video Height'
+        },
+        duration: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Duration'
+        },
+        has_subtitle: {
+            type: 'boolean',
+            title: 'Has Subtitle'
+        },
+        mosaic_nature: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/MosaicNature'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        cd: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cd'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'media_file_id',
+        'path',
+        'library_id',
+        'library_name',
+        'size',
+        'definition',
+        'video_width',
+        'video_height',
+        'duration',
+        'has_subtitle',
+        'mosaic_nature',
+        'cd',
+        'created_at'
+    ],
+    title: 'DuplicateFileInfo',
+    description: '重复审核里一份文件的详情, 取自文件行的当前值.'
+} as const;
+
+export const DuplicateMismatchResponseSchema = {
+    properties: {
+        detail: {
+            type: 'string',
+            title: 'Detail'
+        },
+        review: {
+            $ref: '#/components/schemas/DuplicateReviewItem'
+        }
+    },
+    type: 'object',
+    required: [
+        'detail',
+        'review'
+    ],
+    title: 'DuplicateMismatchResponse',
+    description: '409 的响应体: 原因与刷新后的待确认项.'
+} as const;
+
+export const DuplicateResolutionSchema = {
+    type: 'string',
+    enum: [
+        'replace',
+        'keep_old',
+        'keep_both',
+        'source_changed'
+    ],
+    title: 'DuplicateResolution'
+} as const;
+
+export const DuplicateResolveRequestSchema = {
+    properties: {
+        action: {
+            $ref: '#/components/schemas/DuplicateAction'
+        }
+    },
+    type: 'object',
+    required: [
+        'action'
+    ],
+    title: 'DuplicateResolveRequest'
+} as const;
+
+export const DuplicateResolveResponseSchema = {
+    properties: {
+        review: {
+            $ref: '#/components/schemas/DuplicateReviewItem'
+        },
+        organize_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Organize Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'review',
+        'organize_task_ids'
+    ],
+    title: 'DuplicateResolveResponse'
+} as const;
+
+export const DuplicateReviewItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        status: {
+            $ref: '#/components/schemas/DuplicateReviewStatus'
+        },
+        resolution: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/DuplicateResolution'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        other_path: {
+            type: 'string',
+            title: 'Other Path'
+        },
+        file: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/DuplicateFileInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        other: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/DuplicateFileInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'metadata_id',
+        'number',
+        'title',
+        'status',
+        'resolution',
+        'path',
+        'other_path',
+        'file',
+        'other',
+        'created_at',
+        'updated_at'
+    ],
+    title: 'DuplicateReviewItem'
+} as const;
+
+export const DuplicateReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/DuplicateReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'DuplicateReviewListResponse'
+} as const;
+
+export const DuplicateReviewStatusSchema = {
+    type: 'string',
+    enum: [
+        'pending',
+        'resolved'
+    ],
+    title: 'DuplicateReviewStatus'
+} as const;
+
 export const EmbeddingKindSchema = {
     type: 'string',
     enum: [
@@ -4088,6 +4419,7 @@ export const HotSettingsSchema = {
                 },
                 write_set: true,
                 series_folder_check: false,
+                duplicate_check: true,
                 lockdata: false,
                 mpaa: 'JP-18+',
                 backup_existing: true
@@ -5046,6 +5378,16 @@ export const LibraryCreateRequestSchema = {
             title: 'Min File Size',
             default: 0
         },
+        default_mosaic: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/MosaicNature'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         scan: {
             type: 'boolean',
             title: 'Scan',
@@ -5401,6 +5743,16 @@ export const LibraryResponseSchema = {
         min_file_size: {
             type: 'integer',
             title: 'Min File Size'
+        },
+        default_mosaic: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/MosaicNature'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -5731,6 +6083,16 @@ export const LibraryUpdateRequestSchema = {
                 }
             ],
             title: 'Min File Size'
+        },
+        default_mosaic: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/MosaicNature'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -7689,6 +8051,18 @@ export const MosaicSchema = {
     description: '马赛克标记; 有码是条目类型, 不在此列.'
 } as const;
 
+export const MosaicNatureSchema = {
+    type: 'string',
+    enum: [
+        'censored',
+        'uncensored',
+        'cracked',
+        'leaked'
+    ],
+    title: 'MosaicNature',
+    description: '马赛克性质: 展示口径的 有码 / 无码 / 破解 / 流出, 不落库.\n\n比 ``Mosaic`` 多一个 ``CENSORED``: 标记是这一份文件自己的证据, 性质是标记与条目类型合成后的结果.'
+} as const;
+
 export const MoveModeSchema = {
     type: 'string',
     enum: [
@@ -7804,6 +8178,12 @@ export const NfoConfigSchema = {
             title: 'Series Folder Check',
             description: '整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查',
             default: false
+        },
+        duplicate_check: {
+            type: 'boolean',
+            title: 'Duplicate Check',
+            description: '整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留',
+            default: true
         },
         lockdata: {
             type: 'boolean',
@@ -8244,7 +8624,8 @@ export const OrganizeConflictReasonSchema = {
     enum: [
         'target_exists',
         'subtitle_target_exists',
-        'series_mismatch'
+        'series_mismatch',
+        'duplicate'
     ],
     title: 'OrganizeConflictReason',
     description: '整理未处理的原因.'
@@ -12816,6 +13197,7 @@ export const TrashBatchKindSchema = {
     enum: [
         'organize',
         'file_marks',
+        'duplicate',
         'restore',
         'unknown'
     ],

@@ -10,7 +10,7 @@ from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ..enums import ActorGender, DownloadableResource, LibraryAutomation, LibraryIngest, LinkMode, MoveMode
-from ..parsing import ContentType, Mosaic, StereoFormat
+from ..parsing import ContentType, Mosaic, MosaicNature, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorSortField,
@@ -400,6 +400,7 @@ class LibraryUpdates(TypedDict, total=False):
     trailer_pattern: str
     blacklist_patterns: list[str]
     min_file_size: int
+    default_mosaic: MosaicNature | None
 
 
 class ScheduleUpdates(TypedDict, total=False):

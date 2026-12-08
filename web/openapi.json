@@ -2304,6 +2304,141 @@
         }
       }
     },
+    "/api/duplicate-reviews": {
+      "get": {
+        "tags": [
+          "duplicate-reviews"
+        ],
+        "summary": "List Duplicate Reviews",
+        "operationId": "list_duplicate_reviews",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DuplicateReviewStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateReviewListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/duplicate-reviews/{review_id}/resolve": {
+      "post": {
+        "tags": [
+          "duplicate-reviews"
+        ],
+        "summary": "Resolve Duplicate Review",
+        "description": "人工决定被拦下的文件与库里已有文件的去留.\n\n``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入\n它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;\n视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,\n其父目录因此变空则一并删除.\n入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.\n\n处理前先核对现状: 记录须待确认, 两份文件仍在库且在磁盘上, 且仍互为重复, 不符返回 409 (已无重复时记为\n``source_changed``). 与涉及的库的整理 / 删除任务互斥: 等锁至多 ``_LOCK_WAIT_SECONDS``, 仍被占用返回 409.",
+        "operationId": "resolve_duplicate_review",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Review Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateResolveResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "待确认项已过期, 或已无重复",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateMismatchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/network/browser": {
       "get": {
         "tags": [
@@ -9439,6 +9574,328 @@
         "title": "DownloadableResource",
         "description": "影片附属资源类型: 刮削写入 Resource, 整理时按库配置复制到库路径."
       },
+      "DuplicateAction": {
+        "type": "string",
+        "enum": [
+          "replace",
+          "keep_old",
+          "keep_both"
+        ],
+        "title": "DuplicateAction"
+      },
+      "DuplicateFileInfo": {
+        "properties": {
+          "media_file_id": {
+            "type": "integer",
+            "title": "Media File Id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "library_id": {
+            "type": "integer",
+            "title": "Library Id"
+          },
+          "library_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Name"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "definition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Definition"
+          },
+          "video_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Width"
+          },
+          "video_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Height"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "has_subtitle": {
+            "type": "boolean",
+            "title": "Has Subtitle"
+          },
+          "mosaic_nature": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MosaicNature"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cd"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "media_file_id",
+          "path",
+          "library_id",
+          "library_name",
+          "size",
+          "definition",
+          "video_width",
+          "video_height",
+          "duration",
+          "has_subtitle",
+          "mosaic_nature",
+          "cd",
+          "created_at"
+        ],
+        "title": "DuplicateFileInfo",
+        "description": "重复审核里一份文件的详情, 取自文件行的当前值."
+      },
+      "DuplicateMismatchResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "review": {
+            "$ref": "#/components/schemas/DuplicateReviewItem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "review"
+        ],
+        "title": "DuplicateMismatchResponse",
+        "description": "409 的响应体: 原因与刷新后的待确认项."
+      },
+      "DuplicateResolution": {
+        "type": "string",
+        "enum": [
+          "replace",
+          "keep_old",
+          "keep_both",
+          "source_changed"
+        ],
+        "title": "DuplicateResolution"
+      },
+      "DuplicateResolveRequest": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/DuplicateAction"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "DuplicateResolveRequest"
+      },
+      "DuplicateResolveResponse": {
+        "properties": {
+          "review": {
+            "$ref": "#/components/schemas/DuplicateReviewItem"
+          },
+          "organize_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Organize Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "review",
+          "organize_task_ids"
+        ],
+        "title": "DuplicateResolveResponse"
+      },
+      "DuplicateReviewItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DuplicateReviewStatus"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DuplicateResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "other_path": {
+            "type": "string",
+            "title": "Other Path"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DuplicateFileInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DuplicateFileInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metadata_id",
+          "number",
+          "title",
+          "status",
+          "resolution",
+          "path",
+          "other_path",
+          "file",
+          "other",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "DuplicateReviewItem"
+      },
+      "DuplicateReviewListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DuplicateReviewItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "DuplicateReviewListResponse"
+      },
+      "DuplicateReviewStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "resolved"
+        ],
+        "title": "DuplicateReviewStatus"
+      },
       "EmbeddingKind": {
         "type": "string",
         "enum": [
@@ -11370,6 +11827,7 @@
               },
               "write_set": true,
               "series_folder_check": false,
+              "duplicate_check": true,
               "lockdata": false,
               "mpaa": "JP-18+",
               "backup_existing": true
@@ -12313,6 +12771,16 @@
             "title": "Min File Size",
             "default": 0
           },
+          "default_mosaic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MosaicNature"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "scan": {
             "type": "boolean",
             "title": "Scan",
@@ -12664,6 +13132,16 @@
           "min_file_size": {
             "type": "integer",
             "title": "Min File Size"
+          },
+          "default_mosaic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MosaicNature"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -12993,6 +13471,16 @@
               }
             ],
             "title": "Min File Size"
+          },
+          "default_mosaic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MosaicNature"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -14914,6 +15402,17 @@
         "title": "Mosaic",
         "description": "马赛克标记; 有码是条目类型, 不在此列."
       },
+      "MosaicNature": {
+        "type": "string",
+        "enum": [
+          "censored",
+          "uncensored",
+          "cracked",
+          "leaked"
+        ],
+        "title": "MosaicNature",
+        "description": "马赛克性质: 展示口径的 有码 / 无码 / 破解 / 流出, 不落库.\n\n比 ``Mosaic`` 多一个 ``CENSORED``: 标记是这一份文件自己的证据, 性质是标记与条目类型合成后的结果."
+      },
       "MoveMode": {
         "type": "string",
         "enum": [
@@ -15027,6 +15526,12 @@
             "title": "Series Folder Check",
             "description": "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查",
             "default": false
+          },
+          "duplicate_check": {
+            "type": "boolean",
+            "title": "Duplicate Check",
+            "description": "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留",
+            "default": true
           },
           "lockdata": {
             "type": "boolean",
@@ -15454,7 +15959,8 @@
         "enum": [
           "target_exists",
           "subtitle_target_exists",
-          "series_mismatch"
+          "series_mismatch",
+          "duplicate"
         ],
         "title": "OrganizeConflictReason",
         "description": "整理未处理的原因."
@@ -19910,6 +20416,7 @@
         "enum": [
           "organize",
           "file_marks",
+          "duplicate",
           "restore",
           "unknown"
         ],

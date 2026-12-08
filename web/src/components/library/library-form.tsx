@@ -7,6 +7,7 @@ import {
   Group,
   Input,
   NumberInput,
+  Select,
   SimpleGrid,
   Stack,
   Switch,
@@ -34,6 +35,7 @@ import type {
   LibraryIngest,
   LibraryResponse,
   LibraryUpdateRequest,
+  MosaicNature,
   OptionalPathTemplateDefaults,
   PathTemplateSchemaResponse,
 } from "@/client/types.gen";
@@ -76,6 +78,8 @@ const OPTIONAL_TEMPLATE_KEYS = [
 ] as const satisfies readonly (keyof OptionalPathTemplateDefaults)[];
 
 type OptionalTemplateKey = (typeof OPTIONAL_TEMPLATE_KEYS)[number];
+
+const MOSAIC_NATURES: readonly MosaicNature[] = ["censored", "uncensored", "cracked", "leaked"];
 
 const MOVE_MODES: readonly LibraryResponse["move_mode"][] = ["move", "copy", "hardlink", "symlink"];
 
@@ -121,6 +125,8 @@ export interface LibraryFormState {
   subtitle_template: string;
   automation: LibraryAutomation;
   auto_organize: boolean;
+  /** 本库版本; 空串为自动识别. */
+  default_mosaic: MosaicNature | "";
   ingest: LibraryIngest;
   cloud_path: string;
   scan: boolean;
@@ -167,6 +173,7 @@ export function emptyLibraryForm(
     subtitle_template: pick("subtitle_template"),
     automation: "scrape",
     auto_organize: false,
+    default_mosaic: "",
     ingest: "native",
     cloud_path: "",
     scan: true,
@@ -200,6 +207,7 @@ export function libraryFormFromResponse(lib: LibraryResponse): LibraryFormState 
     subtitle_template: lib.subtitle_template ?? "",
     automation: lib.automation,
     auto_organize: lib.auto_organize,
+    default_mosaic: lib.default_mosaic ?? "",
     ingest: lib.ingest,
     cloud_path: lib.cloud_path ?? "",
     scan: false,
@@ -248,6 +256,7 @@ function libraryFormValues(form: LibraryFormState): Record<string, unknown> {
     subtitle_template: form.subtitle_template.trim(),
     automation: form.automation,
     auto_organize: form.auto_organize,
+    default_mosaic: form.default_mosaic,
     ingest: form.ingest,
     cloud_path: form.ingest === "clouddrive" ? form.cloud_path.trim() : "",
   };
@@ -634,6 +643,27 @@ export function LibraryFormFields({ value, onChange, showCreateOnly }: LibraryFo
             checked={value.auto_organize}
             onChange={(e) => onChange({ ...value, auto_organize: e.currentTarget.checked })}
             aria-label={t("autoOrganize.label")}
+          />
+        </FieldChrome>
+        <FieldChrome label={t("defaultMosaic.label")} description={t("defaultMosaic.hint")}>
+          <Select
+            aria-label={t("defaultMosaic.label")}
+            allowDeselect={false}
+            comboboxProps={{ withinPortal: true }}
+            data={[
+              { value: "", label: t("defaultMosaic.auto") },
+              ...MOSAIC_NATURES.map((nature) => ({
+                value: nature,
+                label: t(`defaultMosaic.${nature}`),
+              })),
+            ]}
+            value={value.default_mosaic}
+            onChange={(next) =>
+              onChange({
+                ...value,
+                default_mosaic: MOSAIC_NATURES.find((nature) => nature === next) ?? "",
+              })
+            }
           />
         </FieldChrome>
         {showCreateOnly && (
