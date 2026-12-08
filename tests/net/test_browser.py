@@ -1413,7 +1413,7 @@ def _limited_solver(
 
 
 @pytest.mark.asyncio
-async def test_solver_clearance_reuse_goes_through_rate_limiter():
+async def test_solver_clearance_reuse_does_not_double_acquire_for_prepaid_request():
     fetcher = _FakeFetcher([(200, "<html>d1</html>"), (200, "<html>d2</html>")])
     acquired: list[str] = []
     solver, _ = _limited_solver(fetcher, _FakeClock(), acquired)
@@ -1422,7 +1422,8 @@ async def test_solver_clearance_reuse_goes_through_rate_limiter():
     await solver.get_page("https://www.javlibrary.com/b", scope="jl")
     await solver.get_page("https://www.javlibrary.com/c", scope="jl")
 
-    assert acquired == ["https://www.javlibrary.com/b", "https://www.javlibrary.com/c"]
+    # 调用方 (HttpClient._render) 已为每页取过一次许可, 直连的第一次不重复取; 单独驱动 solver 时因此没有 acquire.
+    assert acquired == []
 
 
 @pytest.mark.asyncio
@@ -1460,7 +1461,7 @@ async def test_solver_clearance_429_keeps_clearance_and_retries_once():
     assert result == ("<html>d</html>", None)
     assert clock.sleeps == [7.0]
     assert len(fetcher.calls) == 2
-    assert acquired == ["https://www.javlibrary.com/b"] * 2  # 重试也经限速器
+    assert acquired == ["https://www.javlibrary.com/b"]  # 首次直连由调用方已付, 429 后的重试经限速器
     assert web.requested_urls == ["https://www.javlibrary.com/a"]  # 没打 solver
     assert "jl" in solver._clearances
 
@@ -1543,7 +1544,7 @@ async def test_solver_clearance_429_concurrent_requests_queue_through_limiter():
 
     assert all(r[0] is not None for r in results)
     assert len(fetcher.calls) == 6
-    assert len(order) == 6
+    assert len(order) == 3  # 每个请求只有 429 后的那次重试取许可
     assert web.requested_urls == ["https://www.javlibrary.com/seed"]
 
 
@@ -1607,3 +1608,100 @@ async def test_solver_clearance_non_challenge_status_keeps_clearance(status: int
     assert third == ("<html>d</html>", None)  # clearance 没丢, 下一个仍直连
     assert solver._clearance_quick_failures.get("jl", 0) == 0
     assert web.requested_urls == ["https://www.javlibrary.com/a", "https://www.javlibrary.com/missing"]
+
+
+class _LimiterWeb(_SolverWeb):
+    """solver 通道 + 限速许可计数 (WebClient.acquire 的替身)."""
+
+    def __init__(self, handler: Callable[[dict[str, Any]], object]) -> None:
+        super().__init__(handler)
+        self.acquired: list[str] = []
+
+    async def acquire(self, url: str) -> None:
+        self.acquired.append(url)
+
+
+def _http_with_pool(monkeypatch: pytest.MonkeyPatch, fetcher: _FakeFetcher, web: _LimiterWeb):
+    from amane.crawlers.http import HttpClient
+    from amane.enums import BrowserMode
+
+    monkeypatch.setattr("amane.net.browser._curl_clearance_fetch", fetcher)
+    pool = BrowserPool(
+        default_backends=[BrowserBackendName.SOLVER],
+        solver_url="http://solver.test:8191",
+        proxy=None,
+        web_client=web,  # type: ignore[arg-type]
+        timeout_ms=1000,
+        solver_reuse_clearance=True,
+    )
+    return HttpClient(web=web, browser=pool, browser_mode=BrowserMode.ALWAYS, browser_timeout=1000), pool  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_http_client_page_acquires_once_when_clearance_reused(monkeypatch: pytest.MonkeyPatch):
+    """HttpClient + BrowserPool 接线: 每页只取一次许可; 复用直连成功时不再额外取."""
+    web = _LimiterWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(200, "<html>direct</html>")])
+    http, pool = _http_with_pool(monkeypatch, fetcher, web)
+
+    await http.get_html("https://www.javlibrary.com/a")  # solver 过盾
+    assert web.acquired == ["https://www.javlibrary.com/a"]
+    web.acquired.clear()
+    html = await http.get_html("https://www.javlibrary.com/b")  # 复用直连
+
+    assert "direct" in html
+    assert web.acquired == ["https://www.javlibrary.com/b"]
+    await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_http_client_page_acquires_twice_when_reuse_hits_429_then_retries(monkeypatch: pytest.MonkeyPatch):
+    web = _LimiterWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(429, "x", "0"), (200, "<html>direct</html>")])
+    http, pool = _http_with_pool(monkeypatch, fetcher, web)
+    monkeypatch.setattr("amane.net.browser.asyncio.sleep", _no_sleep, raising=False)
+
+    await http.get_html("https://www.javlibrary.com/a")
+    web.acquired.clear()
+    await http.get_html("https://www.javlibrary.com/b")
+
+    assert web.acquired == ["https://www.javlibrary.com/b"] * 2  # _render 一次 + 429 重试一次
+    await pool.close()
+
+
+async def _no_sleep(_seconds: float) -> None:
+    return None
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_second_reuse_inside_semaphore_does_not_wait_on_429():
+    """持有全局信号量时的第二次复用遇 429: 不睡 Retry-After, 直接走 solver; 且这次额外请求自己取许可."""
+    clock = _FakeClock()
+    acquired: list[str] = []
+    web = _SolverWeb(_sessionless_clearance_handler, delay=0.02)
+    fetcher = _FakeFetcher([(429, "x", "20")])
+
+    async def acquire(url: str) -> None:
+        acquired.append(url)
+
+    solver = _clearance_solver(web, fetcher, acquire=acquire, sleep=clock.sleep, concurrency=1)
+    results = await asyncio.gather(*(solver.get_page(f"https://www.javlibrary.com/{n}", scope="jl") for n in "ab"))
+
+    assert all(r[0] is not None for r in results)
+    assert clock.sleeps == []
+    assert acquired == ["https://www.javlibrary.com/b"]  # 第二次复用的额外请求
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_concurrent_failures_count_breaker_once():
+    """同一条 clearance 被并发请求同时判失效: 只有真正作废它的第一个计入熔断."""
+    web = _SolverWeb(_sessionless_clearance_handler)
+    solver = _clearance_solver(web, _FakeFetcher([]))
+    await solver.get_page("https://www.javlibrary.com/seed", scope="jl")
+    clearance = solver._clearances["jl"]
+
+    for _ in range(5):  # 五个并发请求先后对同一条记录报失效
+        solver._drop_clearance("jl", clearance, "status 403")
+
+    assert solver._clearance_quick_failures.get("jl") == 1
+    assert "jl" not in solver._clearance_disabled

@@ -612,6 +612,19 @@ class TestConfigManagerUpdate:
         mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1"}}}}})
         assert mgr.hot.scraping.site_config["javlibrary"].cookie == {"a": "1"}
 
+    def test_patch_one_plugin_keeps_other_plugins(self, mgr: ConfigManager):
+        """plugins 是 dict[str, 模型]: 按键合并, 只 PATCH 一个插件不冲掉其他插件."""
+        mgr.update({"plugins": {"acme.a": {"enabled": True}, "acme.b": {"enabled": True}}})
+        mgr.update({"plugins": {"acme.a": {"enabled": False}}})
+        assert mgr.hot.plugins["acme.a"].enabled is False
+        assert mgr.hot.plugins["acme.b"].enabled is True
+
+    def test_patch_one_site_config_entry_keeps_other_sites(self, mgr: ConfigManager):
+        mgr.update({"scraping": {"site_config": {"javlibrary": {"use_proxy": False}}}})
+        mgr.update({"scraping": {"site_config": {"javdb": {"use_proxy": False}}}})
+        assert mgr.hot.scraping.site_config["javlibrary"].use_proxy is False
+        assert mgr.hot.scraping.site_config["javdb"].use_proxy is False
+
     def test_empty_patch_noop(self, mgr: ConfigManager):
         """空 patch 不产生任何变化"""
         original = mgr.hot.model_dump()

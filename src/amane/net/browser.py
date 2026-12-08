@@ -761,7 +761,7 @@ class SolverBackend:
             logger.debug("solver ignores wait_for and network idle timeout", scope=scope)
         effective = timeout if timeout is not None else self._default_timeout
         tried = self._clearances.get(scope)  # 本请求已试过的 clearance (没有则为 None)
-        reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies)
+        reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, prepaid=True)
         if reused is not None:
             return reused, None
         # 加锁顺序固定: scope 锁 -> 全局信号量 -> _lock (会话创建). 先拿 scope 锁, 同来源排队的请求
@@ -777,7 +777,8 @@ class SolverBackend:
                 if current is not None and current is not tried:
                     # 排队期间别的请求已记下 / 刷新 clearance (含首批并发时原本没有的): 再试一次复用 (仅一次, 不循环),
                     # 免得一窝蜂都去打 solver.
-                    reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies)
+                    # 这是额外的站点请求 (调用方的许可已用于第一次直连), 须自己取许可; 持有信号量时不睡 429 等待.
+                    reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, retry_429=False)
                     if reused is not None:
                         return reused, None
                 try:
@@ -838,12 +839,21 @@ class SolverBackend:
             self._clearances[scope] = _Clearance(cookies, user_agent)
 
     async def _try_reuse_clearance(
-        self, url: str, scope: str, timeout_ms: float, extra_cookies: Mapping[str, str] | None
+        self,
+        url: str,
+        scope: str,
+        timeout_ms: float,
+        extra_cookies: Mapping[str, str] | None,
+        *,
+        prepaid: bool = False,
+        retry_429: bool = True,
     ) -> tuple[str | None, _Clearance | None]:
         """用上次过盾的 cookie / UA 直连取页; 返回 (正文, 失败的 clearance).
 
         正文为 None 表示未命中 / 失效 (调用方改走 solver); 第二项非 None 时是刚判定失效的那条记录.
         直连不占 solver 并发信号量与 scope 锁: 它不经过 solver 的浏览器标签.
+        ``prepaid``: 调用方 (``HttpClient._render``) 已为本次请求取过限速许可, 第一次直连不再取; 之后额外的站点请求
+        (429 重试) 照常取. ``retry_429=False`` 时遇 429 不等待重试, 直接回退 (用于占着全局信号量的场合).
         """
         clearance = self._clearances.get(scope) if self._reuse_clearance and not self._reuse_disabled(scope) else None
         host = urlsplit(url).hostname
@@ -860,7 +870,7 @@ class SolverBackend:
         for attempt in range(2):
             try:
                 # 直连不经 WebClient.request, 须自己按 host 取限速许可 (与 WebClient 同一个 RateLimiters).
-                if self._acquire is not None:
+                if self._acquire is not None and not (prepaid and attempt == 0):
                     await self._acquire(url)
                 status, text, retry_after = _normalize_fetch(
                     await self._clearance_fetcher(
@@ -878,12 +888,12 @@ class SolverBackend:
             if status != 429:
                 break
             # 限流不代表 clearance 失效: 保留记录、不计熔断; 按 Retry-After 等一下, 经限速器重试一次.
-            if attempt == 0:
+            if attempt == 0 and retry_429:
                 wait = parse_retry_after(retry_after)
                 logger.debug("solver clearance reuse rate limited; retrying once", scope=scope, wait=wait)
                 await self._sleep(wait)
                 continue
-            logger.debug("solver clearance reuse still rate limited; falling back to solver", scope=scope)
+            logger.debug("solver clearance reuse rate limited; falling back to solver", scope=scope)
             return None, None
         block = classify_block(text) if status == 200 else None
         if status in _CLEARANCE_INVALID_STATUSES or block in _FAILOVER_BLOCKS:
@@ -898,7 +908,8 @@ class SolverBackend:
         return text, None
 
     def _drop_clearance(self, scope: str, clearance: _Clearance, reason: str, *, expected: bool = True) -> None:
-        if self._clearances.get(scope) is clearance:
+        current = self._clearances.get(scope) is clearance
+        if current:
             del self._clearances[scope]
         if expected:
             logger.debug("solver clearance reuse failed; falling back to solver", scope=scope, reason=reason)
@@ -906,7 +917,8 @@ class SolverBackend:
             logger.warning(
                 "solver clearance reuse raised unexpectedly; falling back to solver", scope=scope, reason=reason
             )
-        if clearance.reused:
+        if not current or clearance.reused:
+            # 同一条 clearance 被并发请求同时判失效时, 只有第一个 (实际作废它的) 计入熔断.
             return
         failures = self._clearance_quick_failures.get(scope, 0) + 1
         self._clearance_quick_failures[scope] = failures

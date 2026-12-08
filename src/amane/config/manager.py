@@ -7,7 +7,8 @@ import tomllib
 from copy import copy
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Literal, get_args
+from types import UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from urllib.parse import urlsplit
 
 import tomli_w
@@ -1196,29 +1197,47 @@ class HotSettings(BaseModel):
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
 
-def _model_type(annotation: Any) -> type[BaseModel] | None:
-    """字段注解是 (可选的) pydantic 子模型时返回该模型; dict / list / 标量等返回 None."""
-    if isinstance(annotation, type):
-        return annotation if issubclass(annotation, BaseModel) else None
-    models = [m for arg in get_args(annotation) if (m := _model_type(arg)) is not None]
-    return models[0] if len(models) == 1 else None
+def _unwrap(annotation: Any) -> Any:
+    """剥掉 ``Annotated`` 与 (可选的) ``Union`` / ``X | None``: 只剩一个非 None 成员时返回它, 否则原样返回."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _unwrap(get_args(annotation)[0])
+    if origin is Union or origin is UnionType:
+        members = [arg for arg in get_args(annotation) if arg is not type(None)]
+        return _unwrap(members[0]) if len(members) == 1 else annotation
+    return annotation
+
+
+def _is_model(annotation: Any) -> bool:
+    return isinstance(annotation, type) and issubclass(annotation, BaseModel)
 
 
 def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseModel] | None = None) -> dict[str, Any]:
-    """按配置模型递归合并: 只对「字段类型是 pydantic 子模型」的段逐键合并, 任意深度不丢同段其他键.
+    """按配置模型合并补丁, 三种字段分别处理:
 
-    其余字段 (标量 / list / ``dict[str, ...]`` 如 ``network.rate_limits``、``scraping.site_config``、``plugins``)
-    整体替换, 这样补丁里省略的条目就是被删除. 没给 model 时 (顶层以外的未知段) 同样整体替换.
-    patch 中有而 base 中没有的 key 一并纳入.
+    - 字段类型是 pydantic 子模型 (含 Optional): 递归逐键合并, 任意深度不丢同段其他键.
+    - 字段类型是 ``dict[str, 模型]`` (``plugins``、``scraping.site_config``): 按键合并, 每个条目整体替换;
+      补丁只带一个条目时其余条目保留 (PATCH 单个插件不会冲掉别的插件).
+    - 其余 (标量 / list / ``dict[str, 标量]`` 如 ``network.rate_limits``): 整体替换, 补丁里省略的条目即被删除.
+
+    没给 model 时 (未知段) 同样整体替换. patch 中有而 base 中没有的 key 一并纳入.
     """
     result = dict(base)
     fields = model.model_fields if model is not None else {}
     for key, value in patch.items():
-        sub = _model_type(fields[key].annotation) if key in fields else None
-        if sub is not None and isinstance(base.get(key), dict) and isinstance(value, dict):
-            result[key] = _deep_merge(base[key], value, sub)
-        else:
-            result[key] = value
+        annotation = _unwrap(fields[key].annotation) if key in fields else None
+        if _is_model(annotation) and isinstance(base.get(key), dict) and isinstance(value, dict):
+            result[key] = _deep_merge(base[key], value, annotation)
+            continue
+        if (
+            get_origin(annotation) is dict
+            and _is_model(_unwrap(get_args(annotation)[-1]))
+            and isinstance(base.get(key), dict)
+            and isinstance(value, dict)
+        ):
+            result[key] = {**base[key], **value}
+            continue
+        result[key] = value
     return result
 
 
