@@ -9,7 +9,15 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ..enums import ActorGender, DownloadableResource, LibraryAutomation, LibraryIngest, LinkMode, MoveMode
+from ..enums import (
+    ActorGender,
+    DownloadableResource,
+    LibraryAutomation,
+    LibraryIngest,
+    LibrarySeriesKind,
+    LinkMode,
+    MoveMode,
+)
 from ..parsing import ContentType, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
@@ -400,6 +408,9 @@ class LibraryUpdates(TypedDict, total=False):
     trailer_pattern: str
     blacklist_patterns: list[str]
     min_file_size: int
+    series_kind: LibrarySeriesKind
+    organize_target_id: int | None
+    misfit_target_id: int | None
 
 
 class ScheduleUpdates(TypedDict, total=False):

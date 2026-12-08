@@ -6,7 +6,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .rules import MEDIA_EXTENSIONS, compile_skip_patterns, is_in_reserved_dir, is_undersized_video
+from .rules import MEDIA_EXTENSIONS, compile_skip_patterns, is_in_reserved_dir, is_undersized_video, is_work_file
 
 if TYPE_CHECKING:
     from re import Pattern
@@ -68,7 +68,7 @@ class LibraryScan:
         文件黑名单先于预告片与大小判定; 预告片不算无效, 否则低码率预告片会被判成小于最小视频大小.
         stat 失败 (含悬空链接) 不判大小, 见 `is_undersized_video`.
         """
-        if is_in_reserved_dir(path):
+        if is_in_reserved_dir(path) or is_work_file(path):
             return None
         name = path.name
         if self._matches(self._blacklist, name):
@@ -80,8 +80,8 @@ class LibraryScan:
         return None
 
     def classify(self, path: Path) -> LibraryFileKind | None:
-        """回收目录与无规则命中的其它文件返回 None."""
-        if is_in_reserved_dir(path):
+        """回收目录、整理工作文件与无规则命中的其它文件返回 None."""
+        if is_in_reserved_dir(path) or is_work_file(path):
             return None
         if self.unwanted_kind(path) is not None:
             return LibraryFileKind.UNWANTED

@@ -45,6 +45,11 @@ TRASH_DIRNAME = ".amane_trash"
 UNDO_DIRNAME = ".amane_undo"
 RESERVED_DIRNAMES = frozenset({TRASH_DIRNAME, UNDO_DIRNAME})
 
+# 整理到别的库时写在库根的工作文件 (记录与进度, 见 ``organize/worklog.py``): 不是媒体, 也不是清理对象.
+WORK_LOG_FILENAME = "_amane整理记录.csv"
+WORK_PROGRESS_FILENAME = "_amane整理进度.txt"
+WORK_FILENAMES = frozenset({WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME})
+
 POINTER_EXTENSIONS = frozenset({".strm"})
 """路径指针: 在扫描扩展名里 (当正片入口), 但内容是地址而不是视频字节, 大小过滤不按它算."""
 
@@ -169,6 +174,11 @@ def is_skipped_media(path: Path, pattern: str | None) -> bool:
 def is_in_reserved_dir(path: Path) -> bool:
     """路径任一深度组件为保留目录 (`.amane_trash` / `.amane_undo`) 则视为其内容: 不入库、不触发监控事件."""
     return any(part in RESERVED_DIRNAMES for part in path.parts)
+
+
+def is_work_file(path: Path) -> bool:
+    """整理工作文件 (按文件名, 不看目录): 扫描、监控与清理清单一律忽略."""
+    return path.name in WORK_FILENAMES
 
 
 @in_thread
