@@ -154,11 +154,9 @@ async def batch_update_file_marks(
 
     与涉及的库的整理 / 删除任务互斥: 任一库有任务持锁时返回 409, 不排队等待.
     """
-    files = await repo.list_media_files(ids=req.ids, limit=None)
-    by_id = {f.id: f for f in files}
-    ordered = [by_id[i] for i in dict.fromkeys(req.ids) if i in by_id]
-    missing = [i for i in dict.fromkeys(req.ids) if i not in by_id]
-    library_ids = sorted({f.library_id for f in ordered})
+    # 先只为确定要取哪些库的锁而读一次; 文件行本身取到锁之后再读, 免得等锁期间别的任务改了路径或相位.
+    owners = await repo.list_media_files(ids=req.ids, limit=None)
+    library_ids = sorted({f.library_id for f in owners})
     locks = [await runtime.library_locks.get(library_id) for library_id in library_ids]
     if any(lock.locked() for lock in locks):
         raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
@@ -166,6 +164,10 @@ async def batch_update_file_marks(
         # 按库 id 升序持有, 与别处同时取多把锁时顺序一致.
         for lock in locks:
             await stack.enter_async_context(lock)
+        files = await repo.list_media_files(ids=req.ids, limit=None)
+        by_id = {f.id: f for f in files}
+        ordered = [by_id[i] for i in dict.fromkeys(req.ids) if i in by_id]
+        missing = [i for i in dict.fromkeys(req.ids) if i not in by_id]
         results = await update_file_marks(
             repo,
             ordered,
@@ -218,7 +220,11 @@ async def update_media(media_id: int, req: MediaFileUpdateRequest, repo: RepoDep
         if original is None:
             raise HTTPException(status_code=404, detail="媒体文件不存在")
         if nfc_path(updates["path"]) != original.path:
+            # 换了文件: 旧文件的大小与实测值作废, 下次扫描 / 更新文件标记再读.
             updates["size"] = None
+            updates["video_width"] = None
+            updates["video_height"] = None
+            updates["video_frame_rate"] = None
     media = await repo.update_media_file(media_id, **updates)
     if media is None:
         raise HTTPException(status_code=404, detail="媒体文件不存在")
