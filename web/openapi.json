@@ -6090,6 +6090,28 @@
         }
       }
     },
+    "/api/test-mode/clear-residues": {
+      "post": {
+        "tags": [
+          "test-mode"
+        ],
+        "summary": "Clear Test Mode Residues",
+        "description": "永久删除 ``.amane_undo`` 里账本没记的存放目录 (清空记录时没删净的残留), 不可恢复.",
+        "operationId": "clear_test_mode_residues",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestModeClearResiduesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tools": {
       "get": {
         "tags": [
@@ -18860,6 +18882,27 @@
         ],
         "title": "TaskWorkerResponse"
       },
+      "TestModeClearResiduesResponse": {
+        "properties": {
+          "removed": {
+            "type": "integer",
+            "title": "Removed"
+          },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Failed",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "removed"
+        ],
+        "title": "TestModeClearResiduesResponse"
+      },
       "TestModeCommitResponse": {
         "properties": {
           "removed_stores": {
@@ -18927,6 +18970,24 @@
         ],
         "title": "TestModeLibraryCount"
       },
+      "TestModeResidue": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "bytes"
+        ],
+        "title": "TestModeResidue"
+      },
       "TestModeStatusResponse": {
         "properties": {
           "enabled": {
@@ -18951,6 +19012,14 @@
           "undo_running": {
             "type": "boolean",
             "title": "Undo Running"
+          },
+          "residues": {
+            "items": {
+              "$ref": "#/components/schemas/TestModeResidue"
+            },
+            "type": "array",
+            "title": "Residues",
+            "default": []
           }
         },
         "type": "object",
