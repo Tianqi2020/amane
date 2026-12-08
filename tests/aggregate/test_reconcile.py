@@ -238,3 +238,15 @@ def test_ruled_release_counts_as_conflict_in_identity_assessment() -> None:
     near = compare_release("2025-06-17", online)
     assert assess_difference([far, runtime]).reasons == (R.MULTIPLE_FIELDS,)
     assert assess_difference([near, runtime]).reasons == ()
+
+
+def test_dvd_date_vs_digital_only_is_explainable_not_conflict() -> None:
+    """NFO 是 DVD 日、网上只有配信日: 日期不同但可解释, 不计入身份差异; 网上有实体日且不符才计入."""
+    runtime = compare_field(F.RUNTIME, 100, 130)
+    digital_only = _online(release="2025-06-17", release_digital="2025-06-17")
+    explained = compare_release("2025-07-24", digital_only)
+    assert explained.verdict is Verdict.RULED
+    assert assess_difference([explained, runtime]).reasons == ()
+    with_physical = _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17")
+    real_conflict = compare_release("2020-01-01", with_physical)
+    assert assess_difference([real_conflict, runtime]).conflicting_fields == (F.RELEASE, F.RUNTIME)

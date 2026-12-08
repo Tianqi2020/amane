@@ -9,6 +9,7 @@
 
 import asyncio
 import copy
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
@@ -501,14 +502,22 @@ def _dedupe_film_actors(actors: list[FilmActor]) -> list[FilmActor]:
     return [seen[name] for name in order]
 
 
+def _gender_key(name: str) -> str:
+    """性别匹配键: 全半角与空格差异 (``成瀬 心美`` / ``成瀬心美``) 不当成两个人."""
+    return "".join(unicodedata.normalize("NFKC", name).split()).casefold()
+
+
 def _fill_actor_genders(result: AggregatedMetadata, fetched: Mapping[SourceKey, MediaMetadata | None]) -> None:
-    """名单已锁定后, 按展示名从各源填空性别. 不改名单与顺序."""
-    by_name = {item.name: item for item in result.actors}
+    """名单已锁定后, 按展示名从各源填空性别 (名字比较忽略全半角与空格). 不改名单与顺序.
+
+    DMM TV 一类来源演员全是未知, 靠这里借其它来源的男 / 女确定; 借不到的保持未知.
+    """
+    by_name = {_gender_key(item.name): item for item in result.actors}
     for data in fetched.values():
         if data is None:
             continue
         for src in data.actors:
-            dest = by_name.get(src.name)
+            dest = by_name.get(_gender_key(src.name))
             if dest is None:
                 continue
             if dest.gender == ActorGender.UNKNOWN and src.gender != ActorGender.UNKNOWN:

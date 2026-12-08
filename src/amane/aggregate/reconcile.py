@@ -265,7 +265,8 @@ def assess_difference(
 
     满足任一即为差别很大:
     - 演员两边都非空且没有交集;
-    - 发行日期、时长、片商 (片商与发行商合并为一项: 两边各取两者的并集, 没有交集才算冲突) 三项里
+    - 发行日期 (NFO 日期等于网上实体日或配信日任一不算; 网上只有配信日、NFO 是实体日这类可解释的差别也不算)、
+      时长、片商 (片商与发行商合并为一项: 两边各取两者的并集, 没有交集才算冲突) 三项里
       至少 ``IDENTITY_MIN_CONFLICTING_ITEMS`` 项冲突;
     - 文件时长已知、网上时长已知, 与网上相差超过 ``IDENTITY_FILE_RUNTIME_GAP_MINUTES`` 分钟, 同时与 NFO 时长
       相差不超过它.
@@ -282,8 +283,11 @@ def assess_difference(
 
     for name in (MetadataField.RELEASE, MetadataField.RUNTIME):
         c = cmp.get(name)
-        # 发行日期: 与网上实体日和配信日都不等 (RULED) 才算冲突.
-        if c is not None and c.verdict in (Verdict.CONFLICT, Verdict.RULED):
+        if c is None:
+            continue
+        # 发行日期: 与网上实体日和配信日都不等 (RULED) 才算冲突; 网上只有配信日、NFO 沿用实体日 (decided 即 NFO)
+        # 是日期不同但可解释, 不计入.
+        if c.verdict is Verdict.CONFLICT or (c.verdict is Verdict.RULED and c.decided != c.nfo):
             fields.append(name)
     studio, publisher = cmp.get(MetadataField.STUDIO), cmp.get(MetadataField.PUBLISHER)
     nfo_makers = _norm_set(studio.nfo if studio else None) | _norm_set(publisher.nfo if publisher else None)

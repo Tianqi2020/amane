@@ -175,9 +175,42 @@ async def get_task_children(
     )
 
 
+async def _overwrite_queued_scrapes(
+    repo: Repository, entries: Sequence[tuple[TaskType, BaseModel] | None]
+) -> dict[int, int]:
+    """同一文件已有排队中的刮削任务时, 用新提交的载荷 (``use_cache`` / ``legacy_nfo`` 等) 覆盖它, 不再新建.
+
+    返回 条目下标 → 被覆盖的任务 id; 任务已被认领 (不再是 QUEUED) 的不在其中, 照常新建.
+    """
+    indexed = {
+        index: payload.media_file_id
+        for index, entry in enumerate(entries)
+        if entry is not None
+        and entry[0] is TaskType.SCRAPE
+        and isinstance(payload := entry[1], ScrapePayload)
+        and payload.media_file_id is not None
+    }
+    if not indexed:
+        return {}
+    queued = await repo.queued_scrape_tasks_by_media(indexed.values())
+    overwritten: dict[int, int] = {}
+    for index, media_id in indexed.items():
+        task_id = queued.get(media_id) if media_id is not None else None
+        entry = entries[index]
+        if task_id is not None and entry is not None and await repo.overwrite_queued_payload(task_id, entry[1]):
+            overwritten[index] = task_id
+    return overwritten
+
+
 @router.post("", status_code=202)
 async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep) -> TaskResponse:
     task_type, payload = await resolve_submission(req, repo)
+    existing = await _overwrite_queued_scrapes(repo, [(task_type, payload)])
+    if existing:
+        task = await repo.get_task(next(iter(existing.values())))
+        if task is not None:
+            logger.info("queued scrape task overwritten", task_id=task.id)
+            return await _to_resp(repo, task)
     task = await repo.create_task(task_type=task_type, payload=payload)
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
@@ -270,6 +303,7 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep) -> Task
     """批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
 
     ``missing`` 只覆盖目标实体不存在 (404); 路径越界 / 参数互斥等仍是整批中断.
+    同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 计入 ``skipped``.
     """
     submissions = req.submissions
     media_ids = {s.media_id for s in submissions if isinstance(s, ScrapeSubmission) and s.media_id is not None}
@@ -305,6 +339,11 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep) -> Task
                 continue
             seen.add(key)
         entries.append(entry)
+
+    # 已有排队中的刮削任务: 覆盖其载荷而不新建, 计入 skipped.
+    for index in await _overwrite_queued_scrapes(repo, entries):
+        entries[index] = None
+        skipped += 1
 
     grouped: dict[TaskType, list[BaseModel]] = {}
     for entry in entries:
