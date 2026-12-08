@@ -57,7 +57,12 @@ import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { EMBEDDING_KINDS, FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_FILTER_PARAM, type FacetFilters, facetIdsOf, removeFacetId } from "@/lib/facets";
-import { BROWSE_GC_TIME, GRID_PREFETCH_MARGIN, nextOffsetPageParam } from "@/lib/infinite-list";
+import {
+  BROWSE_GC_TIME,
+  flattenUniquePages,
+  GRID_PREFETCH_MARGIN,
+  nextOffsetPageParam,
+} from "@/lib/infinite-list";
 import {
   clearMetadataBrowseFilters,
   isMetadataMatchKind,
@@ -242,10 +247,7 @@ function MetaIndexPage() {
     enabled: isList && listEnabled,
   });
 
-  const gridItems = useMemo(
-    () => gridQuery.data?.pages.flatMap((p) => p.items) ?? [],
-    [gridQuery.data],
-  );
+  const gridItems = useMemo(() => flattenUniquePages(gridQuery.data?.pages), [gridQuery.data]);
   const total = isList ? (listQuery.data?.total ?? 0) : (gridQuery.data?.pages[0]?.total ?? 0);
   const semanticHits = useMemo(() => {
     const map = new Map<number, SemanticHitInfo>();

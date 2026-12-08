@@ -28,7 +28,12 @@ import { PosterGrid } from "@/components/media/poster-grid";
 import { isOneOf } from "@/lib/exhaustive";
 import { CATALOG_FACET_KINDS, FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_FILTER_PARAM, metaSearchForFacet } from "@/lib/facets";
-import { BROWSE_GC_TIME, GRID_PREFETCH_MARGIN, nextOffsetPageParam } from "@/lib/infinite-list";
+import {
+  BROWSE_GC_TIME,
+  flattenUniquePages,
+  GRID_PREFETCH_MARGIN,
+  nextOffsetPageParam,
+} from "@/lib/infinite-list";
 
 const CHUNK = 30;
 
@@ -63,7 +68,7 @@ function FacetDetailPage() {
     gcTime: BROWSE_GC_TIME,
   });
 
-  const items = useMemo(() => data?.pages.flatMap((p) => p.items) ?? [], [data]);
+  const items = useMemo(() => flattenUniquePages(data?.pages), [data]);
   const total = data?.pages[0]?.total ?? 0;
 
   // 用户标签可挂在影片与演员两侧, 标签详情页同时列出两类; 某一类为空时整段不渲染.

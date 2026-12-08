@@ -41,7 +41,12 @@ import {
 } from "@/lib/actors/browse";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { ACTOR_SORT_FIELDS } from "@/lib/exhaustive-maps";
-import { BROWSE_GC_TIME, GRID_PREFETCH_MARGIN, nextOffsetPageParam } from "@/lib/infinite-list";
+import {
+  BROWSE_GC_TIME,
+  flattenUniquePages,
+  GRID_PREFETCH_MARGIN,
+  nextOffsetPageParam,
+} from "@/lib/infinite-list";
 import { actorListDefaults } from "@/lib/nav-defaults";
 import { useUIStore } from "@/stores/ui";
 
@@ -147,10 +152,7 @@ function ActorsIndexPage() {
 
   const listItems = listQuery.data?.items ?? [];
   const listTotal = listQuery.data?.total ?? 0;
-  const gridItems = useMemo(
-    () => gridQuery.data?.pages.flatMap((p) => p.items) ?? [],
-    [gridQuery.data],
-  );
+  const gridItems = useMemo(() => flattenUniquePages(gridQuery.data?.pages), [gridQuery.data]);
   const gridTotal = gridQuery.data?.pages[0]?.total ?? 0;
   const total = isList ? listTotal : gridTotal;
 

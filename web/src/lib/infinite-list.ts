@@ -22,3 +22,26 @@ export function nextOffsetPageParam<T extends { items: readonly unknown[]; total
   const loaded = allPages.reduce((sum, p) => sum + p.items.length, 0);
   return loaded < lastPage.total ? loaded : undefined;
 }
+
+/**
+ * 把 offset 分页的各页拼成一个列表, 同一 id 只留第一次出现的那条.
+ *
+ * 按更新时间排序的列表在刮削、整理进行时会不断有条目被顶到最前, 已加载的条目随之后移, 取下一页时
+ * 会再拿到一次, 网格里就出现两张一样的卡片. 下一页的 offset 仍按各页原始条数算 (见
+ * `nextOffsetPageParam`), 去重只影响显示.
+ */
+export function flattenUniquePages<T extends { id: number }>(
+  pages: readonly { items: readonly T[] }[] | undefined,
+): T[] {
+  if (!pages) return [];
+  const seen = new Set<number>();
+  const out: T[] = [];
+  for (const page of pages) {
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
