@@ -1,9 +1,11 @@
 """按 URL 分类路由到 digital / mono / rental / Fanza TV / DMM TV 解析器."""
 
 import asyncio
+import difflib
 import json
 import re
 import time
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
@@ -13,6 +15,7 @@ from pydantic import ValidationError
 
 from ...enums import ActorGender, SiteName
 from ...net.errors import FailureReason, SourceError, parse_detail
+from ...observability import current
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..http import RequestError
@@ -76,6 +79,21 @@ def _parse_category(url: str) -> Category:
 
 #: 与配信页同号时值得合并通販 (mono) 页的主来源分类; DMM TV 页没有番号, 不参与.
 _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PRIME, Category.MONTHLY})
+
+
+def _norm_text(value: str | None) -> str:
+    text = unicodedata.normalize("NFKC", value or "").casefold()
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
+
+
+def _same_film(digital: MediaMetadata, mono: MediaMetadata) -> bool:
+    """两页是同一部片: 标题相似度 >= 0.5、演员有交集、片商相同, 满足其一."""
+    a, b = _norm_text(digital.title), _norm_text(mono.title)
+    if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.5:
+        return True
+    if {_norm_text(x.name) for x in digital.actors} & {_norm_text(x.name) for x in mono.actors} - {""}:
+        return True
+    return bool(_norm_text(digital.studio)) and _norm_text(digital.studio) == _norm_text(mono.studio)
 
 
 def _dedupe(urls: Sequence[str]) -> list[str]:
@@ -220,13 +238,7 @@ class DmmCrawler(Crawler):
             primary_result, partner_result = await asyncio.gather(
                 self._scrape(primary, options), self._scrape(partner, options), return_exceptions=True
             )
-            if isinstance(primary_result, BaseException):
-                raise primary_result
-            result = primary_result
-            if isinstance(partner_result, BaseException):
-                self.logger.warning("mono page failed, digital only", url=partner, error=str(partner_result))
-            elif partner_result is not None and result is not None:
-                result = merge_digital_mono(result, partner_result)
+            result = self._combine(primary, partner, primary_result, partner_result)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
@@ -234,17 +246,49 @@ class DmmCrawler(Crawler):
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
 
+    def _combine(
+        self,
+        primary_url: str,
+        partner_url: str,
+        primary: MediaMetadata | BaseException | None,
+        partner: MediaMetadata | BaseException | None,
+    ) -> MediaMetadata | None:
+        """两页结果合并; 一页缺席时用另一页并记局部失败, 两页都不是同一部片时只用主来源."""
+        partner_usable = partner if isinstance(partner, MediaMetadata) else None
+        if not isinstance(primary, MediaMetadata):
+            if partner_usable is not None:
+                self._note_partial("digital page empty or failed, mono only", primary_url, primary)
+                return partner_usable
+            if isinstance(primary, BaseException):
+                raise primary
+            return None
+        if partner_usable is None:
+            self._note_partial("mono page failed, digital only", partner_url, partner)
+            return primary
+        if not _same_film(primary, partner_usable):
+            self._note_partial("mono page is not the same film, digital only", partner_url, None)
+            return primary
+        return merge_digital_mono(primary, partner_usable)
+
+    def _note_partial(self, message: str, url: str, error: BaseException | None) -> None:
+        detail = str(error) if error is not None else ""
+        self.logger.warning(message, url=url, error=detail)
+        current().warning(f"dmm: {message}", url=url, error=detail)
+
     def _mono_partner(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> str | None:
         """主来源之外与检索番号精确同号的通販页; 主来源本身是通販页或不适合合并时没有."""
         if _parse_category(primary) not in _MERGEABLE_PRIMARY:
             return None
+        matches: list[str] = []
         for url in urls:
             if _parse_category(url) is not Category.MONO:
                 continue
             content_id = self._url_content_id(url)
             if content_id is not None and self._strip_store_prefix(content_id) in exact_ids:
-                return url
-        return None
+                matches.append(url)
+        # 普通版优先于 d\d+ 前缀的限定版; 同类保持搜索排序.
+        matches.sort(key=lambda url: 1 if re.match(r"d\d+", self._url_content_id(url) or "") else 0)
+        return matches[0] if matches else None
 
     async def _search_urls(self, query: SearchQuery) -> list[str]:
         """按选择键从高到低排序的全部同号候选详情地址."""
