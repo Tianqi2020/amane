@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, override
 from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, nfo_backup_path
+from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -109,8 +110,11 @@ def _split_labelled(tags: list[str], number: str) -> tuple[list[str], dict[str, 
 
 
 def _clean_plot(plot: str | None) -> str | None:
-    """旧工具常写「译文 + 原文 + 翻译署名」, 段间用 ``<br>``: 去署名; 只有一段含假名时取那一段原文,
-    交给本程序按设置重新翻译, 机翻译文不进入比对."""
+    """旧工具写「中文译文 + 日文原文 + 翻译署名」, 段间用 ``<br>`` 隔开: 去署名, 只留第一段的中文译文.
+
+    第一段含假名 (没有译文, 写的是日文原文) 时无从取舍: 只有一段含假名就取那一段原文交给本程序按设置翻译,
+    多段都含假名则原样保留各段. 机翻译文不进入比对以外的流程.
+    """
     if plot is None:
         return None
     lines = [line.strip() for line in _BR_RE.sub("\n", plot).splitlines()]
@@ -124,6 +128,8 @@ def _clean_plot(plot: str | None) -> str | None:
             current = []
     if not paragraphs:
         return None
+    if not _KANA_RE.search(paragraphs[0]):
+        return paragraphs[0]
     original = [p for p in paragraphs if _KANA_RE.search(p)]
     if len(paragraphs) > 1 and len(original) == 1:
         return original[0]
@@ -195,7 +201,7 @@ def parse_nfo(content: bytes, number: str) -> MediaMetadata | None:
         runtime=_parse_int(_text(root, "runtime")),
         tags=tags,
         series=series,
-        plot=_clean_plot(_text(root, "plot", "outline")),
+        plot=strip_promo_boilerplate(_clean_plot(_text(root, "plot", "outline"))),
         score=_parse_float(_text(root, "rating")),
         score_max=10,
         # 旧工具把 URL 里的 & 写成了 JSON 转义的字面量 \u0026.

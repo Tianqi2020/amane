@@ -41,3 +41,21 @@ def normalize_long_text(value: str | None) -> str | None:
     text = strip_illegal_xml_chars(text)
     text = "\n".join(line.strip() for line in text.split("\n"))
     return _BLANK_RUN.sub("\n\n", text).strip() or None
+
+
+# DMM 简介常见的宣传套话: 特集入口、配信方法声明, 以及被一长串 ``-`` 夹住的特典 / キャンペーン通知段.
+_PROMO_FEATURE = re.compile(r"[ \t]*[▼▽◆◇■□●★☆]*[ \t]*特集[^\n]*?はこちら[！!]?")
+_PROMO_DELIVERY = re.compile(r"[ \t]*※[ \t]*配信方法によって収録内容が異なる場合があります。?")
+# 两端必须是完整的横线段 (前后不再是 -), 一整条横线不会自己夹住自己.
+_PROMO_BOXED = re.compile(r"(?<!-)-{10,}(?!-).*?(?<!-)-{10,}(?!-)", re.DOTALL)
+
+
+def strip_promo_boilerplate(value: str | None) -> str | None:
+    """去掉简介里的宣传套话 (翻译与比对之前); 清空后返回 None. 幂等, 只处理日文原文."""
+    if value is None:
+        return None
+    text = _PROMO_BOXED.sub("", value)
+    text = _PROMO_FEATURE.sub("", text)
+    text = _PROMO_DELIVERY.sub("", text)
+    text = "\n".join(line.rstrip() for line in text.split("\n"))
+    return _BLANK_RUN.sub("\n\n", text).strip() or None

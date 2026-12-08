@@ -340,7 +340,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             nfo_path=str(nfo_path),
             online_found=online_found,
             filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
-            decided_by_llm=[str(r.field) for r in outcome.reviews if r.status is NfoReviewStatus.LLM],
+            decided_by_llm=[
+                str(r.field) for r in outcome.reviews if r.status is NfoReviewStatus.LLM and r.confidence is not None
+            ],
             pending_review=[str(r.field) for r in outcome.reviews if r.status is NfoReviewStatus.PENDING],
             identity_held=outcome.identity is not None,
         )

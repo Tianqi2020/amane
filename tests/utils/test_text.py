@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from amane.utils.text import normalize_long_text
+from amane.utils.text import normalize_long_text, strip_promo_boilerplate
 
 CASES: list[tuple[str | None, str | None]] = [
     (None, None),
@@ -62,3 +62,38 @@ def test_double_encoded_entities_decode_per_pass() -> None:
     """双重编码是唯一的非幂等输入: 上游二次转义的实体每次调用再解一层."""
     assert normalize_long_text("AT&amp;amp;T") == "AT&amp;T"
     assert normalize_long_text(normalize_long_text("AT&amp;amp;T")) == "AT&T"
+
+
+_DASHES = "-" * 30
+PROMO_CASES: list[tuple[str | None, str | None]] = [
+    (None, None),
+    ("", None),
+    ("普通のあらすじです。", "普通のあらすじです。"),
+    # 特集入口: 行尾与独占一行; 全角感叹号与半角都认, 前缀符号一并去掉.
+    ("あらすじです。\n特集「人妻NTR」はこちら！", "あらすじです。"),
+    ("あらすじです。 ▼特集 巨乳作品一覧はこちら!", "あらすじです。"),
+    ("特集『ベスト』はこちら！\nあらすじです。", "あらすじです。"),
+    # 配信方法声明.
+    ("あらすじです。\n※配信方法によって収録内容が異なる場合があります。", "あらすじです。"),
+    ("あらすじです。※ 配信方法によって収録内容が異なる場合があります。", "あらすじです。"),
+    # 被一长串 - 夹住的特典 / キャンペーン通知段整段去掉, 夹住的多行内容也一并去掉.
+    (
+        f"あらすじです。\n{_DASHES}\n【特典映像付き】\nキャンペーン実施中！\n{_DASHES}\n続きです。",
+        "あらすじです。\n\n続きです。",
+    ),
+    (f"{_DASHES}特典のお知らせ{_DASHES}\nあらすじです。", "あらすじです。"),
+    # 三者并存, 清空后为 None.
+    (f"特集「A」はこちら！\n※配信方法によって収録内容が異なる場合があります。\n{_DASHES}\n通知\n{_DASHES}", None),
+    # 不成对的短横线与正文里的普通连字符不动; 少于十个的横线不是通知段.
+    ("A-B-C と --- だけ", "A-B-C と --- だけ"),
+    (f"{_DASHES} 开头没有收尾", f"{_DASHES} 开头没有收尾"),
+    # 只提到「特集」但不是入口句的正文保留.
+    ("特集番組のような企画です。", "特集番組のような企画です。"),
+]
+
+
+@pytest.mark.parametrize(("value", "expected"), PROMO_CASES)
+def test_strip_promo_boilerplate(value: str | None, expected: str | None) -> None:
+    assert strip_promo_boilerplate(value) == expected
+    # 幂等.
+    assert strip_promo_boilerplate(expected) == expected

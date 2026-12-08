@@ -24,7 +24,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..observability import current, invoke_source
-from ..utils.text import normalize_long_text
+from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -636,12 +636,12 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
 
 
 def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
-    """长文本在进入聚合前收成纯文本.
+    """长文本在进入聚合前收成纯文本并去掉宣传套话 (翻译之前).
 
     归一只有这一处, 因此字段选择、``raw`` 快照与 merge 拿到的都是同一份规范值;
     函数幂等, 与落库钩子重复调用安全.
     """
-    meta.plot = normalize_long_text(meta.plot)
+    meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
     return meta
 
 
