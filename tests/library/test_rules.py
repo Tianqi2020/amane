@@ -9,7 +9,7 @@ from amane.db.models import Library
 from amane.library.rules import (
     compile_skip_patterns,
     has_companion_subtitle,
-    is_in_trash,
+    is_in_reserved_dir,
     is_skipped_media,
     is_undersized_video,
     is_video_media,
@@ -83,14 +83,16 @@ TRASH_CASES = [
     ("/lib/.amane_trash/ad.mp4", True),
     ("/lib/sub/.amane_trash/other/ad.mp4", True),
     ("/lib/.amane_trash", True),
+    ("/lib/.amane_undo/3/Studio/ad.mp4", True),
+    ("/lib/sub/.amane_undo", True),
     ("/lib/ad.mp4", False),
     ("/lib/not-trash/ad.mp4", False),
 ]
 
 
 @pytest.mark.parametrize(("path", "in_trash"), TRASH_CASES)
-def test_is_in_trash(path: str, in_trash: bool):
-    assert is_in_trash(Path(path)) is in_trash
+def test_is_in_reserved_dir(path: str, in_trash: bool):
+    assert is_in_reserved_dir(Path(path)) is in_trash
 
 
 EXT_CASES = [

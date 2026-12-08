@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from ..enums import LinkMode
+from ..library import fsops
 from ..utils.threads import in_thread
 from .file import OrganizeResult, PlaceOutcome
 
@@ -18,7 +19,7 @@ def create_video_link(
     拒绝按失败上报: 链接缺失要能被后续整理重试补上.
     """
     try:
-        link_path.parent.mkdir(parents=True, exist_ok=True)
+        fsops.mkdir(link_path.parent)
         if mode == LinkMode.STRM:
             return _write_strm(target, link_path, content)
         return _write_symlink(target, link_path)
@@ -35,8 +36,8 @@ def _write_strm(target: Path, link_path: Path, content: str | None = None) -> Or
         else:
             return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"拒绝覆盖 {link_path}")
     if link_path.exists() or link_path.is_symlink():
-        link_path.unlink()
-    link_path.write_text(text, encoding="utf-8")
+        fsops.remove(link_path)
+    fsops.create(link_path, lambda: link_path.write_text(text, encoding="utf-8"))
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
 
 
@@ -47,8 +48,8 @@ def _write_symlink(target: Path, link_path: Path) -> OrganizeResult:
                 return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
         except OSError:
             pass
-        link_path.unlink()
+        fsops.remove(link_path)
     elif link_path.exists():
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"拒绝覆盖 {link_path}")
-    link_path.symlink_to(target)
+    fsops.create(link_path, lambda: link_path.symlink_to(target))
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)

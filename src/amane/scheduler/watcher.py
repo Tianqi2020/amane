@@ -8,7 +8,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers.polling import PollingObserver
 
 from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan
-from ..library.rules import is_in_trash
+from ..library.rules import is_in_reserved_dir
 from ..utils.path import path_is_under, path_key
 
 if sys.platform == "win32":
@@ -82,7 +82,7 @@ class _Handler(FileSystemEventHandler):
 
     def _record_prefix_delete(self, dir_str: str) -> None:
         """按路径前缀清未提交事件; 防抖后由服务端按索引前缀删除."""
-        if is_in_trash(Path(dir_str)):
+        if is_in_reserved_dir(Path(dir_str)):
             return
         # 已有更外层路径待删除时不必再记; 同一路径则刷新时间戳.
         if any(
