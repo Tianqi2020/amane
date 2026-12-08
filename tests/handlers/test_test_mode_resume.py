@@ -1,5 +1,6 @@
 """测试模式撤回中途崩溃后重跑: 已放回的原件不能被后面的 CREATE 删掉; 撤回进度落盘后重跑跳过已撤回的条目."""
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -129,3 +130,27 @@ async def test_undo_progress_is_persisted_so_rerun_skips_finished_entries(
     assert result.result is not None and (result.result.skipped, result.result.failed) == (0, 0)
     assert tree_snapshot(root) == before
     assert test_mode_journal.entries() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_of_link_tree_entries_waits_for_library_locks(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """库外条目 (链接树) 没有所属库, 撤回仍要持全部库锁, 与整理 / 删除互斥."""
+    library = await repo.create_library(name="t", path=str(tmp_path / "lib"))
+    assert library.id is not None
+    links = tmp_path / "emby"
+    links.mkdir()
+    link = links / "a.strm"
+    fsops.create(link, lambda: link.write_text("x"))  # library_root 为 None
+    locks = LibraryTaskLocks()
+    handler = TestModeUndoHandler(repo, library_locks=locks)
+
+    async with await locks.get(library.id):
+        task = asyncio.create_task(handler.handle(TestModeUndoPayload()))
+        await asyncio.sleep(0.3)
+        assert not task.done()
+        assert link.exists()  # 别的任务持库锁期间不动链接树
+    await asyncio.wait_for(task, timeout=10)
+
+    assert not link.exists()
