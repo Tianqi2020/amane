@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -245,3 +247,36 @@ def test_restore_move_failure_rolls_back_displaced_file(tmp_path: Path, monkeypa
     assert "denied" in result.error
     assert (root / "a.jpg").read_bytes() == b"current"
     assert (root / TRASH_DIRNAME / "b1" / "a.jpg").read_bytes() == b"old"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 只存在于 Windows")
+def test_junction_in_batch_is_not_listed_or_restored(tmp_path: Path) -> None:
+    """批次里的目录链接 (junction) 指向库外时: 不列出其内容, 还原经由它的路径被拒绝, 目标文件不动."""
+    root = tmp_path / "lib"
+    batch_dir = _setup_batch(root, {"keep/a.jpg": b"1"})
+    outside = tmp_path / "outside"
+    _write(outside / "secret.jpg", b"s")
+    link = batch_dir / "jct"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
+    assert link.is_junction()
+
+    listing = list_image_trash.sync(root)
+    (result,) = restore_from_trash.sync(root, [RestoreItem(batch="b1", path="jct/secret.jpg")], _batch())
+
+    assert [e.path for b in listing.batches for e in b.entries] == ["keep/a.jpg"]
+    assert result.outcome is RestoreOutcome.FAILED
+    assert (outside / "secret.jpg").read_bytes() == b"s"
+    assert not (root / "jct").exists()
+
+
+def test_restore_prunes_only_emptied_chain(tmp_path: Path) -> None:
+    """还原后只从该文件所在目录向上删除已空的目录; 批次里其它残留 (含空目录) 不被遍历清除."""
+    root = tmp_path / "lib"
+    batch_dir = _setup_batch(root, {"A/B/x.jpg": b"1", "A/other.jpg": b"2"})
+    (batch_dir / "empty_elsewhere").mkdir()
+
+    restore_from_trash.sync(root, [RestoreItem(batch="b1", path="A/B/x.jpg")], _batch())
+
+    assert not (batch_dir / "A" / "B").exists()
+    assert (batch_dir / "A" / "other.jpg").exists()
+    assert (batch_dir / "empty_elsewhere").is_dir()
