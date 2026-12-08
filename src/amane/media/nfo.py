@@ -70,12 +70,27 @@ def _title_with_number(number: str, title: str) -> str:
     return f"{number} {text}".strip()
 
 
+def definition_tag_text(options: NfoConfig, label: str | None) -> str | None:
+    """``definition_tag`` 模板套上显示档位 (``nfo_definition_label`` 的结果) 后的标签文本; 模板为空或没有档位时为 None."""
+    if not options.definition_tag or label is None:
+        return None
+    return options.definition_tag.replace("{definition}", label)
+
+
 async def write_nfo(
-    metadata: Metadata, nfo_path: Path, options: NfoConfig | None = None, *, has_subtitle: bool = False
+    metadata: Metadata,
+    nfo_path: Path,
+    options: NfoConfig | None = None,
+    *,
+    has_subtitle: bool = False,
+    definition_label: str | None = None,
+    format3d: str | None = None,
 ) -> bool:
     """``options`` 为 None 时按 ``NfoConfig`` 默认值写出.
 
-    ``has_subtitle`` 为真且 ``subtitle_tag`` 非空时, 把它作为一个标签写出 (``metadata.tags`` 已有同名则不重复).
+    ``has_subtitle`` 为真且 ``subtitle_tag`` 非空时写字幕标签; ``definition_label`` (显示档位) 按 ``definition_tag``
+    写分辨率标签. 都作为标签追加在 ``metadata.tags`` 之后, 已有同文本则不重复.
+    ``format3d`` 有值且不是 "NONE" 时写 Emby 认的 ``<fileinfo>`` 3D 标记.
     """
     opts = options if options is not None else NfoConfig()
     try:
@@ -139,8 +154,10 @@ async def write_nfo(
             code.write(f"  <label>{_escape_xml(metadata.publisher)}</label>\n")
 
         tags = list(metadata.tags or [])
-        if has_subtitle and opts.subtitle_tag and opts.subtitle_tag not in (t.strip() for t in tags):
-            tags.append(opts.subtitle_tag)
+        extra_tags = [opts.subtitle_tag if has_subtitle else "", definition_tag_text(opts, definition_label) or ""]
+        for extra in extra_tags:
+            if extra and extra not in (t.strip() for t in tags):
+                tags.append(extra)
         if tags:
             write_tag = opts.tag_elements in (NfoTagElement.BOTH, NfoTagElement.TAG)
             write_genre = opts.tag_elements in (NfoTagElement.BOTH, NfoTagElement.GENRE)
@@ -171,6 +188,11 @@ async def write_nfo(
                 if ext_id and tag is not None and tag not in written_tags:
                     written_tags.add(tag)
                     code.write(f"  <{tag}>{_escape_xml(str(ext_id))}</{tag}>\n")
+
+        if format3d and format3d != "NONE":
+            code.write("  <fileinfo>\n    <streamdetails>\n      <video>\n")
+            code.write(f"        <format3d>{_escape_xml(format3d)}</format3d>\n")
+            code.write("      </video>\n    </streamdetails>\n  </fileinfo>\n")
 
         if opts.lockdata:
             code.write("  <lockdata>true</lockdata>\n")

@@ -283,6 +283,32 @@ def canonical_definition(value: str) -> str | None:
     return _DEFINITION_BY_CASEFOLD.get(value.casefold())
 
 
+_NFO_DEFINITION_LABELS: dict[str, str] = {
+    "8K": "2160P",
+    "6K": "2160P",
+    "5K": "2160P",
+    "4K": "2160P",
+    "1440p": "1080P",
+    "1080p": "1080P",
+    "720p": "720P",
+    "480p": "480P",
+}
+_NFO_VR_KEEP_K = frozenset({"8K", "6K", "5K", "4K"})
+
+
+def nfo_definition_label(definition: str | None, *, is_vr: bool) -> str | None:
+    """NFO 分辨率标签用的显示档位; 旧别名先归一, 未知值与 None 返回 None.
+
+    VR 视频的 K 档位原样输出 (单眼分辨率不能按 2160P 折算), 其余档位两者相同.
+    """
+    canonical = definition and (canonical_definition(definition) or definition)
+    if canonical is None or not canonical:
+        return None
+    if is_vr and canonical in _NFO_VR_KEEP_K:
+        return canonical
+    return _NFO_DEFINITION_LABELS.get(canonical)
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------

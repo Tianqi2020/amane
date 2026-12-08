@@ -599,6 +599,10 @@
       "subtitle_tag": {
         "label": "Subtitle tag",
         "description": "Extra tag written to the NFO of videos that have subtitles, using the elements chosen above; leave empty to omit it"
+      },
+      "definition_tag": {
+        "label": "Definition tag",
+        "description": "Format of the resolution tag; {definition} is replaced by 480P / 720P / 1080P / 2160P and written using the elements chosen above; leave empty to omit it"
       }
     },
     "nfo_import": {
