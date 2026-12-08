@@ -132,6 +132,10 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 模板语言在 `organize/template.py`, 只约束以下几点: 占位符分相位注入 (`metadata` → file 相位 → `apply_video` → `apply_link`), file 相位未检出是**空串**不是 `Unknown`; `{index}` / `{index_padded}` 不在这些相位里, 只在剧照文件名模板的写盘渲染中有值 (补零宽度取本轮张数位数), 其它模板输出 `Unknown`, 因此剧照文件名由复制阶段渲染并依赖 `ResolvedPaths.context` 携带同一份取值, 不由 `resolve_paths` 产出; 渲染时把 `{title}` / `{actor}` 等分量截到 200 UTF-8 字节 (不切开多字节字符), 但不截断渲染后的路径分量; 可选组 `[...]` 内直接占位符全空则整段丢弃, 有一个非空时其余输出空串. 普通占位符缺失回退 `Unknown`. **段名按 Windows 创建结果对齐**: 每个路径段去掉段尾的 `.` 与空格, 控制字符替换为空格 — 创建与 `os.path.abspath` 对段尾字符的处理不同, 不对齐会让索引记录磁盘上不存在的名字; `.` / `..` 原样保留给逃逸检查. **逃逸防护**: 校验对渲染结果做 realpath (跟随符号链接), 相对模板的真实写出路径必须在本库内 (`ALLOW_ALL` 也不例外), 绝对模板必须位于本库或 `safe_dirs` 内, 否则 `ValueError`; 多盘分存要求目标盘在 `safe_dirs` 内. 细则见 `organize/path_templates.py`.
 
+## 系列补全
+
+三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
+
 ## Resource (一等存储, 非缓存)
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.

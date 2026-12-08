@@ -76,6 +76,11 @@
       "force": "Re-encode everything",
       "limit": "Up to {{limit}} entries",
       "kinds": "Sources {{kinds}}"
+    },
+    "series_refresh": {
+      "all": "All series",
+      "series": "Series #{{id}}",
+      "catalog": "Catalog #{{id}}"
     }
   },
   "labels": {

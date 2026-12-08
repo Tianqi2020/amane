@@ -24,6 +24,7 @@
 | **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/` |
 | **Ops** | `/schedules` | `routes/schedules.tsx` | `components/cron-picker/`, `lib/cron.ts` |
 | **Ops** | `/logs` | `routes/logs.tsx` | `components/log/`, `stores/logs.ts` |
+| **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览; 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
 | **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页: NFO 冲突、系列文件夹、重复影片 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
 | **Ops** | `/network` | `routes/network.tsx` | `components/network-check/`, `hooks/use-network-check.ts` |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |

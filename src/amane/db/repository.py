@@ -33,6 +33,7 @@ class Repository(
     repos.NfoReviewsRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
+    repos.SeriesCatalogsRepoMixin,
     repos.TasksRepoMixin,
 ):
     def __init__(

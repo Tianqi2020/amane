@@ -23,6 +23,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `series-folder-reviews` | `/series-folder-reviews` | 整理时因系列文件夹与系列不一致被拦下的文件; resolve 三种决定 (`keep_folder` / `accept_new` / `recheck`), 放行即入队 ORGANIZE, 处理前核对现状, 不符或仍不一致返回 409 |
 | `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本 (或内容明显不同) 文件被拦下的文件, 带 NFO 摘要与内容比对结果; resolve 三种决定 (`replace` / `keep_old` / `keep_both`), 前两者移入回收目录, 放行即入队 ORGANIZE; 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
 | `identity-reviews` | `/identity-reviews` | 旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被整理处理器搁置的文件; resolve 只有 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE), 已处理返回 409; 「不是」无操作, 保持搁置, 手动改番号重刮 |
+| `series-catalogs` | `/series-catalogs` | 系列补全: 按 DMM 系列的作品清单对照本地片库 (总览按缺片降序并列出未找到系列 ID 的系列、按本地系列取清单、标为已看); 刷新经 `POST /tasks` 的 `series_refresh`, 缺片刮削经 `POST /tasks/batch/submit` 的 `scrape` (只给 number) |
 | `metadata` | `/metadata` | 番号条目 + 字段 merge / 条目 merge / crop / facet 筛选 / user-tag / batch / schema |
 | `actors` | `/actors` | 演员浏览 (含用户标签筛选)、人物 PATCH / 锁、批量性别与批量清空、用户标签挂载; 单条刮削与单条清空已弃用; 身份治理经由 facets |
 | `facets` | `/facets` | 分类目录与规则 |

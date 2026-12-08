@@ -1,0 +1,196 @@
+"""刷新系列作品清单: 为本地系列解析 DMM 系列 ID, 再把系列全部作品合并进清单.
+
+只读写清单表, 不刮削、不下载、不动媒体库文件; 缺片是否刮削由用户在界面上点.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from ..crawlers.models import SeriesRef as SourceSeries
+from ..db.models import Metadata
+from ..db.repos import SeriesRef
+from ..enums import SiteName
+from ..net.errors import SourceError
+from .models import SeriesRefreshPayload, SeriesRefreshResult
+from .protocol import TaskHandler, TaskResult
+
+if TYPE_CHECKING:
+    from ..crawlers.factory import CrawlerFactory
+    from ..crawlers.series import SeriesCatalogSource
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+__all__ = ["SeriesRefreshHandler"]
+
+_PROBE_FILMS = 5
+"""解析一个系列时最多取名下几部影片做线索."""
+_DMM_LOOKUPS = 3
+"""解析一个系列时最多为几部影片联网查 DMM; r18 镜像不联网, 不受此限."""
+_MAX_CONSECUTIVE_FAILURES = 5
+"""连续这么多次请求失败就中止本次任务, 免得网络不通时逐个系列等超时."""
+
+_DMM_CID_RE = re.compile(r"(?:cid|id)=([^/&?]+)")
+_RAW_SERIES_SITES = (SiteName.DMM, SiteName.R18DEV)
+
+
+@dataclass
+class _Run:
+    resolved: int = 0
+    unresolved: int = 0
+    refreshed: int = 0
+    failed: int = 0
+    new_works: int = 0
+    consecutive_failures: int = 0
+
+    @property
+    def aborted(self) -> bool:
+        return self.consecutive_failures >= _MAX_CONSECUTIVE_FAILURES
+
+
+def _raw_series_id(film: Metadata) -> str | None:
+    """刮削时记进来源快照的 DMM 系列 ID; 该字段只有新刮的片才有."""
+    for site in _RAW_SERIES_SITES:
+        snapshot: dict[str, Any] = film.raw.get(site, {})
+        value = snapshot.get("series_id")
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _dmm_content_id(film: Metadata) -> str | None:
+    """条目来源链接里的 DMM 配信 cid; 通販等其它分类的链接没有系列信息, 不取."""
+    url = film.source_urls.get(SiteName.DMM, "")
+    if "video.dmm.co.jp" not in url and "/digital/" not in url:
+        return None
+    match = _DMM_CID_RE.search(url)
+    return match.group(1).lower() if match else None
+
+
+class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult]):
+    def __init__(self, repo: Repository, factory: CrawlerFactory) -> None:
+        super().__init__(SeriesRefreshPayload, SeriesRefreshResult)
+        self._repo = repo
+        self._factory = factory
+
+    async def handle(self, payload: SeriesRefreshPayload) -> TaskResult[SeriesRefreshResult]:
+        source = await self._factory.get_series_source()
+        run = _Run()
+        pending: list[SeriesRef] = []
+        catalog_ids: list[int] = []
+        refresh_all = payload.series_id is None and payload.catalog_id is None
+
+        if payload.catalog_id is not None:
+            if await self._repo.get_series_catalog(payload.catalog_id) is None:
+                return TaskResult(success=False, error=f"清单 {payload.catalog_id} 不存在")
+            catalog_ids = [payload.catalog_id]
+        elif payload.series_id is not None:
+            ref = await self._repo.get_series_ref(payload.series_id)
+            if ref is None:
+                return TaskResult(success=False, error=f"系列 {payload.series_id} 不存在")
+            existing = await self._repo.get_series_catalog_id(ref.id)
+            if existing is None:
+                pending = [ref]
+            else:
+                catalog_ids = [existing]
+        else:
+            pending = await self._repo.list_series_without_catalog()
+            catalog_ids = await self._repo.list_series_catalog_ids()
+
+        total = len(pending) + len(catalog_ids)
+        done = 0
+        resolved_ids: list[int] = []
+        for ref in pending:
+            if run.aborted:
+                break
+            await self.report_progress(done, total, ref.name)
+            done += 1
+            resolved = await self._resolve(source, ref, run)
+            if resolved is not None:
+                resolved_ids.append(resolved)
+        # 全部刷新: 刚建的清单也在内, 以解析之后的清单表为准; 单个系列只刷新它自己的.
+        catalog_ids = await self._repo.list_series_catalog_ids() if refresh_all else [*catalog_ids, *resolved_ids]
+        for catalog_id in catalog_ids:
+            if run.aborted:
+                break
+            await self.report_progress(done, total, str(catalog_id))
+            done += 1
+            await self._refresh(source, catalog_id, run)
+
+        result = SeriesRefreshResult(
+            resolved=run.resolved,
+            unresolved=run.unresolved,
+            refreshed=run.refreshed,
+            failed=run.failed,
+            new_works=run.new_works,
+        )
+        if run.aborted:
+            return TaskResult(success=False, result=result, error="DMM 连续请求失败, 已中止; 剩余系列留待下次刷新")
+        return TaskResult(success=True, result=result)
+
+    async def _resolve(self, source: SeriesCatalogSource, ref: SeriesRef, run: _Run) -> int | None:
+        """确定本地系列的 DMM 系列 ID 并关联清单, 返回清单 id; 无法确定则记下原因, 返回 None."""
+        try:
+            found = await self._find_series(source, ref)
+        except SourceError as e:
+            run.consecutive_failures += 1
+            run.unresolved += 1
+            await self._repo.mark_series_unresolved(ref.id, f"DMM 请求失败: {e}")
+            logger.warning("series id lookup failed", series=ref.name, error=str(e))
+            return None
+        run.consecutive_failures = 0
+        if found is None:
+            run.unresolved += 1
+            await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有找到这个系列的 DMM 系列 ID")
+            return None
+        catalog = await self._repo.link_series_catalog(ref.id, found.id, found.name or ref.name)
+        run.resolved += 1
+        return catalog.id
+
+    async def _find_series(self, source: SeriesCatalogSource, ref: SeriesRef) -> SourceSeries | None:
+        """先看影片来源快照里记的系列 ID, 再查 r18 镜像 (不联网), 最后才联网问 DMM."""
+        films = await self._repo.list_series_films(ref.name, _PROBE_FILMS)
+        for film in films:
+            series_id = _raw_series_id(film)
+            if series_id is not None:
+                return SourceSeries(id=series_id, name=ref.name)
+        for film in films:
+            found = await source.r18_series(film.number)
+            if found is not None:
+                return found
+        lookups = 0
+        for film in films:
+            content_id = _dmm_content_id(film)
+            if content_id is None:
+                continue
+            found = await source.dmm_series(content_id)
+            if found is not None:
+                return found
+            lookups += 1
+            if lookups >= _DMM_LOOKUPS:
+                break
+        return None
+
+    async def _refresh(self, source: SeriesCatalogSource, catalog_id: int, run: _Run) -> None:
+        catalog = await self._repo.get_series_catalog(catalog_id)
+        if catalog is None:
+            return
+        try:
+            works = await source.list_works(catalog.dmm_series_id)
+        except SourceError as e:
+            run.consecutive_failures += 1
+            run.failed += 1
+            await self._repo.record_series_refresh_error(catalog_id, f"DMM 请求失败: {e}")
+            logger.warning("series works fetch failed", catalog_id=catalog_id, error=str(e))
+            return
+        run.consecutive_failures = 0
+        if not works:
+            # 空结果多半是接口临时异常; 照单合并会把已有作品全标成「来源已无」.
+            run.failed += 1
+            await self._repo.record_series_refresh_error(catalog_id, "DMM 没有返回这个系列的任何作品")
+            return
+        run.new_works += await self._repo.apply_series_works(catalog_id, works)
+        run.refreshed += 1

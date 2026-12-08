@@ -41,6 +41,19 @@ function formatNumber(value: number): string {
   return value.toLocaleString();
 }
 
+function seriesRefreshScope(
+  payload: Extract<SchedulePayload, { type: "series_refresh" }>,
+  t: Translate,
+): string {
+  if (payload.series_id != null) {
+    return t("schedules:payload.series_refresh.series", { id: payload.series_id });
+  }
+  if (payload.catalog_id != null) {
+    return t("schedules:payload.series_refresh.catalog", { id: payload.catalog_id });
+  }
+  return t("schedules:payload.series_refresh.all");
+}
+
 function summaryParts(payload: SchedulePayload, t: Translate): string[] {
   switch (payload.type) {
     case "cleanup": {
@@ -116,6 +129,8 @@ function summaryParts(payload: SchedulePayload, t: Translate): string[] {
       }
       return parts;
     }
+    case "series_refresh":
+      return [seriesRefreshScope(payload, t)];
     default:
       return assertNever(payload, "SchedulePayload");
   }
@@ -202,6 +217,19 @@ function factRows(payload: SchedulePayload, t: Translate): { label: string; valu
         },
       ];
     }
+    case "series_refresh":
+      return [
+        {
+          label: t("tasks:submit.series_refresh.series_id.label"),
+          value:
+            payload.series_id == null ? t("schedules:payload.unset") : String(payload.series_id),
+        },
+        {
+          label: t("tasks:submit.series_refresh.catalog_id.label"),
+          value:
+            payload.catalog_id == null ? t("schedules:payload.unset") : String(payload.catalog_id),
+        },
+      ];
     default:
       return assertNever(payload, "SchedulePayload");
   }
