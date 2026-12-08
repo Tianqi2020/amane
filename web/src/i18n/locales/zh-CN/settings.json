@@ -730,6 +730,14 @@
         "solver_concurrency": {
           "label": "Solver 并发数",
           "description": "同时发给 solver 的页面请求数上限(所有网站合计); 仅在 solver 不支持会话时同一网站才会并行"
+        },
+        "solver_reuse_clearance": {
+          "label": "复用过盾结果",
+          "description": "solver 过盾后, 同一网站的后续请求用其 cookie 与 UA 直连取页; 失败时回退 solver"
+        },
+        "solver_reuse_proxy": {
+          "label": "复用直连代理",
+          "description": "直连复用所用代理; 留空不走代理(与 solver 同出口)"
         }
       },
       "chunked_threshold": {

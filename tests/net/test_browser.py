@@ -18,6 +18,8 @@ from amane.net.browser import (
     _Cookie,
     _is_timeout,
     _LocalBackend,
+    clearance_impersonate,
+    filter_clearance_cookies,
     is_selector_timeout,
 )
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_request_error
@@ -1013,6 +1015,171 @@ async def test_solver_concurrency_respects_configured_limit(limit: int):
     await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(8)))
 
     assert web.max_simultaneous == limit
+
+
+_CF_PAGE = "<html><script>window._cf_chl_opt = {};</script>Just a moment...</html>"
+
+
+def _clearance_ok(url_body: str = "ok") -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "solution": {
+            "response": f"<html>{url_body}</html>",
+            "status": 200,
+            "userAgent": "Mozilla/5.0 (Macintosh; rv:150.0) Gecko/20100101 Firefox/150.0",
+            "cookies": [
+                {"name": "cf_clearance", "value": "abc", "domain": ".javlibrary.com"},
+                {"name": "_jdb_session", "value": "zzz", "domain": "javdb.com"},
+            ],
+        },
+    }
+
+
+class _FakeFetcher:
+    def __init__(self, results: list[object]) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[str, str, dict[str, str], str, str | None]] = []
+
+    async def __call__(
+        self, url: str, ua: str, cookies: Any, impersonate: str, proxy: str | None, timeout_s: float
+    ) -> tuple[int, str]:
+        self.calls.append((url, ua, dict(cookies), impersonate, proxy))
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result  # type: ignore[return-value]
+
+
+def _clearance_solver(web: _SolverWeb, fetcher: _FakeFetcher, **kwargs: Any) -> SolverBackend:
+    return SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        reuse_clearance=kwargs.pop("reuse_clearance", True),
+        clearance_fetcher=fetcher,
+        **kwargs,
+    )
+
+
+def _sessionless_clearance_handler(payload: dict[str, Any]) -> object:
+    if payload["cmd"] == "sessions.create":
+        return (400, {"status": "error", "message": "unsupported"})
+    return _clearance_ok(payload["url"])
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_reused_without_calling_solver():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(200, "<html>direct</html>")])
+    solver = _clearance_solver(web, fetcher, reuse_proxy="")
+
+    first = await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    second = await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert first[0] == "<html>https://www.javlibrary.com/a</html>"
+    assert second == ("<html>direct</html>", None)
+    assert web.requested_urls == ["https://www.javlibrary.com/a"]
+    url, ua, cookies, impersonate, proxy = fetcher.calls[0]
+    assert url == "https://www.javlibrary.com/b"
+    assert "Firefox" in ua
+    assert cookies == {"cf_clearance": "abc"}  # 别站 cookie 已过滤
+    assert impersonate == "firefox"
+    assert proxy is None
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_passes_configured_proxy():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(200, "<html>direct</html>")])
+    solver = _clearance_solver(web, fetcher, reuse_proxy="http://127.0.0.1:1")
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert fetcher.calls[0][4] == "http://127.0.0.1:1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [(200, _CF_PAGE), (403, "forbidden"), (503, "x"), RuntimeError("net down")],
+    ids=["challenge-body", "403", "503", "network-error"],
+)
+async def test_solver_clearance_failure_falls_back_and_refreshes(outcome: object):
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([outcome, (200, "<html>direct2</html>")])
+    solver = _clearance_solver(web, fetcher)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    second = await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+    third = await solver.get_page("https://www.javlibrary.com/c", scope="jl")
+
+    assert second == ("<html>https://www.javlibrary.com/b</html>", None)  # 回退 solver
+    assert third == ("<html>direct2</html>", None)  # solver 成功后重新记下
+    assert web.requested_urls == ["https://www.javlibrary.com/a", "https://www.javlibrary.com/b"]
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_disabled_never_reuses():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([])
+    solver = _clearance_solver(web, fetcher, reuse_clearance=False)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert fetcher.calls == []
+    assert len(web.requested_urls) == 2
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_not_recorded_without_matching_cookie_or_known_ua():
+    def handler(payload: dict[str, Any]) -> object:
+        if payload["cmd"] == "sessions.create":
+            return (400, {"status": "error", "message": "unsupported"})
+        data = _clearance_ok()
+        data["solution"]["userAgent"] = "curl/8"  # 认不出族
+        return data
+
+    web = _SolverWeb(handler)
+    fetcher = _FakeFetcher([])
+    solver = _clearance_solver(web, fetcher)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert fetcher.calls == []
+
+    other = _clearance_solver(_SolverWeb(_sessionless_clearance_handler), fetcher)
+    await other.get_page("https://other.example/a", scope="o")  # cookie 域都不匹配
+    await other.get_page("https://other.example/b", scope="o")
+    assert fetcher.calls == []
+
+
+@pytest.mark.parametrize(
+    ("ua", "expected"),
+    [
+        ("Mozilla/5.0 (Macintosh; rv:150.0) Gecko/20100101 Firefox/150.0", "firefox"),
+        ("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36", "chrome"),
+        ("Mozilla/5.0 AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0", "chrome"),
+        ("Mozilla/5.0 (iPhone) AppleWebKit Safari/604.1", None),
+        ("curl/8", None),
+    ],
+)
+def test_clearance_impersonate_family(ua: str, expected: str | None):
+    assert clearance_impersonate(ua) == expected
+
+
+def test_filter_clearance_cookies_by_domain():
+    cookies = [
+        {"name": "a", "value": "1", "domain": ".javlibrary.com"},
+        {"name": "b", "value": "2", "domain": "www.javlibrary.com"},
+        {"name": "c", "value": "3", "domain": "javdb.com"},
+        {"name": "d", "value": "4", "domain": "evil-javlibrary.com"},
+        {"name": "e", "value": "5"},
+    ]
+    kept = filter_clearance_cookies(cookies, "www.javlibrary.com")
+    assert [c["name"] for c in kept] == ["a", "b"]
 
 
 _SOLVER_ERR = {"status": "error", "message": "boom"}
