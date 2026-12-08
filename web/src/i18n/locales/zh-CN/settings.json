@@ -584,6 +584,10 @@
         "label": "系列写为 <set>",
         "description": "Emby 会为每个 <set> 自动创建合集; 关闭后只写 <series>"
       },
+      "series_folder_check": {
+        "label": "检查系列文件夹",
+        "description": "整理前检查「系列文件夹\\番号文件夹」: 文件夹名与系列、片商、发行商都对不上时暂不整理, 转入冲突审核. 「(自定义)」开头的文件夹不检查"
+      },
       "lockdata": {
         "label": "锁定元数据",
         "description": "写入 <lockdata>true</lockdata>, Emby 刷新时不再用在线数据覆盖 NFO 中的元数据"
