@@ -51,6 +51,8 @@ class SeriesFolderAction(StrEnum):
 
 class SeriesFolderResolveRequest(BaseModel):
     action: SeriesFolderAction
+    expected: str | None = None
+    """``accept_new`` 时确认框里显示的名字; 与当前不一致则 409."""
 
 
 class SeriesFolderResolveResponse(BaseModel):
@@ -60,7 +62,7 @@ class SeriesFolderResolveResponse(BaseModel):
 
 
 class SeriesFolderMismatchResponse(BaseModel):
-    """recheck 后仍不一致 (409) 的响应体."""
+    """409 的响应体: 原因与刷新后的待确认项."""
 
     detail: str
     review: SeriesFolderReviewItem
