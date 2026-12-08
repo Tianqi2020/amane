@@ -9,7 +9,7 @@ import pytest
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.reconcile import FieldComparison, compare_field
-from amane.config import HotSettings
+from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.db.models import NfoReviewChoice, NfoReviewStatus
 from amane.enums import ActorGender, MetadataField
@@ -127,13 +127,18 @@ class FakeAdjudicator:
 
 
 def _handler(
-    repo: Repository, resource_store: ResourceStore, crawler: object, adjudicator: FakeAdjudicator | None
+    repo: Repository,
+    resource_store: ResourceStore,
+    crawler: object,
+    adjudicator: FakeAdjudicator | None,
+    *,
+    auto_on_scrape: bool = False,
 ) -> ScrapeHandler:
     return ScrapeHandler(
         repo=repo,
         factory=Factory(crawler),
         resource_store=resource_store,
-        pipeline_config=HotSettings(),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=auto_on_scrape)),
         adjudicator=adjudicator,
     )
 
@@ -236,3 +241,76 @@ async def test_import_edge_cases(repo: Repository, resource_store: ResourceStore
     result = await handler.handle(_payload(media_id))
     assert result.success is False
     assert result.error == f"未找到 ABC-123 的元数据; 旧 NFO 无法解析: {broken}"
+
+
+def _plain_payload(media_id: int | None) -> ScrapePayload:
+    """库扫描生成的刮削任务: 载荷里没有 legacy_nfo 标记."""
+    return ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, media_file_id=media_id)
+
+
+@pytest.mark.asyncio
+async def test_auto_on_scrape_reads_legacy_nfo_without_payload_flag(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.NFO), auto_on_scrape=True)
+
+    result = await handler.handle(_plain_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert (meta.title, meta.plot) == ("中文标题", "旧简介")
+    assert "local_nfo" in meta.raw
+    assert result.result is not None and result.result.legacy_nfo is not None
+
+
+@pytest.mark.asyncio
+async def test_auto_on_scrape_off_does_not_read_legacy_nfo(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    handler = _handler(repo, resource_store, OnlineCrawler(), FakeAdjudicator(Choice.NFO))
+
+    result = await handler.handle(_plain_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.title == "日本語タイトル"
+    assert "local_nfo" not in meta.raw
+    assert result.result is not None and result.result.legacy_nfo is None
+
+
+@pytest.mark.asyncio
+async def test_auto_on_scrape_without_nfo_scrapes_normally(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    handler = _handler(repo, resource_store, OnlineCrawler(), None, auto_on_scrape=True)
+
+    result = await handler.handle(_plain_payload(await _media(repo, tmp_path, with_nfo=False)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.title == "日本語タイトル"
+    assert result.result is not None and result.result.legacy_nfo is None
+
+
+@pytest.mark.asyncio
+async def test_auto_on_scrape_failure_does_not_mention_legacy_nfo(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """自动模式下旧 NFO 只是顺带读取: 网上也没有时, 错误里不拼接 "没有找到旧 NFO"."""
+    handler = _handler(repo, resource_store, EmptyCrawler(), None, auto_on_scrape=True)
+
+    result = await handler.handle(_plain_payload(await _media(repo, tmp_path, with_nfo=False)))
+
+    assert result.success is False
+    assert result.error == "未找到 ABC-123 的元数据"
+
+
+@pytest.mark.asyncio
+async def test_auto_on_scrape_without_file_scrapes_by_number(repo: Repository, resource_store: ResourceStore) -> None:
+    handler = _handler(repo, resource_store, OnlineCrawler(), None, auto_on_scrape=True)
+
+    result = await handler.handle(_plain_payload(None))
+
+    assert result.success is True
