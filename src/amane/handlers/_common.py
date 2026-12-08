@@ -76,14 +76,19 @@ async def register_media_file(
     )
 
 
-def effective_format3d(media: MediaFile, *, is_vr: bool) -> str | None:
-    """写进 NFO 的 3D 格式: 有效立体排布的值; 没有或明确为 NONE 时为 None."""
+def effective_stereo(media: MediaFile, *, is_vr: bool) -> StereoFormat | None:
+    """有效立体排布: 手动值优先, 否则仅 VR 条目且有实测宽高时按比例猜测."""
     size = (
         VideoSize(width=media.video_width, height=media.video_height)
         if media.video_width is not None and media.video_height is not None
         else None
     )
-    effective = effective_stereo_format(media.stereo_format, size, is_vr)
+    return effective_stereo_format(media.stereo_format, size, is_vr)
+
+
+def effective_format3d(media: MediaFile, *, is_vr: bool) -> str | None:
+    """写进 NFO 的 3D 格式: 有效立体排布的值; 没有或明确为 NONE 时为 None."""
+    effective = effective_stereo(media, is_vr=is_vr)
     return None if effective is None or effective is StereoFormat.NONE else effective.value
 
 
