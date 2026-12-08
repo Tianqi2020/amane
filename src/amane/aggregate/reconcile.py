@@ -6,7 +6,7 @@
 """
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -164,3 +164,96 @@ def reconcile(
             )
         )
     return out
+
+
+# --- 「是不是这部片」: 差别很大的判定 ---
+
+IDENTITY_FILE_RUNTIME_GAP_MINUTES = 5
+"""文件实际时长与网上时长相差超过它, 且与 NFO 时长相差不超过它: 文件站在 NFO 一边."""
+
+IDENTITY_MIN_CONFLICTING_ITEMS = 2
+"""发行日期 / 时长 / 片商发行商三项里至少这么多项冲突才算差别很大."""
+
+
+class DifferenceReason(StrEnum):
+    ACTORS_DISJOINT = "actors_disjoint"
+    """演员两边都非空, 归一后没有交集."""
+    MULTIPLE_FIELDS = "multiple_fields"
+    """发行日期 / 时长 / 片商发行商里多项冲突."""
+    FILE_RUNTIME = "file_runtime"
+    """视频文件的实际时长与 NFO 相符、与网上不符."""
+
+
+@dataclass(frozen=True)
+class DifferenceAssessment:
+    reasons: tuple[DifferenceReason, ...] = ()
+    conflicting_fields: tuple[MetadataField, ...] = ()
+    """多项冲突时是哪几项 (时长 / 发行日期 / 片商; 片商代表片商与发行商合并的一项)."""
+
+    @property
+    def large(self) -> bool:
+        return bool(self.reasons)
+
+
+def _by_field(comparisons: Sequence[FieldComparison]) -> dict[MetadataField, FieldComparison]:
+    return {c.field: c for c in comparisons}
+
+
+def _norm_set(value: FieldValue | None) -> set[str]:
+    if isinstance(value, list):
+        return {n for item in value if (n := _norm_text(item))}
+    if isinstance(value, str):
+        n = _norm_text(value)
+        return {n} if n else set()
+    return set()
+
+
+def assess_difference(
+    comparisons: Sequence[FieldComparison], file_duration_seconds: float | None = None
+) -> DifferenceAssessment:
+    """旧 NFO 与网上结果差别是否大到要先确认「刮到的是不是这部片」. 标题不计入 (译文差异是常态).
+
+    满足任一即为差别很大:
+    - 演员两边都非空且没有交集;
+    - 发行日期、时长、片商 (片商与发行商合并为一项: 两边各取两者的并集, 没有交集才算冲突) 三项里
+      至少 ``IDENTITY_MIN_CONFLICTING_ITEMS`` 项冲突;
+    - 文件时长已知、网上时长已知, 与网上相差超过 ``IDENTITY_FILE_RUNTIME_GAP_MINUTES`` 分钟, 同时与 NFO 时长
+      相差不超过它.
+    """
+    cmp = _by_field(comparisons)
+    reasons: list[DifferenceReason] = []
+    fields: list[MetadataField] = []
+
+    actors = cmp.get(MetadataField.ACTORS)
+    if actors is not None:
+        nfo_actors, online_actors = _norm_set(actors.nfo), _norm_set(actors.online)
+        if nfo_actors and online_actors and not nfo_actors & online_actors:
+            reasons.append(DifferenceReason.ACTORS_DISJOINT)
+
+    for name in (MetadataField.RELEASE, MetadataField.RUNTIME):
+        c = cmp.get(name)
+        if c is not None and c.verdict is Verdict.CONFLICT:
+            fields.append(name)
+    studio, publisher = cmp.get(MetadataField.STUDIO), cmp.get(MetadataField.PUBLISHER)
+    nfo_makers = _norm_set(studio.nfo if studio else None) | _norm_set(publisher.nfo if publisher else None)
+    online_makers = _norm_set(studio.online if studio else None) | _norm_set(publisher.online if publisher else None)
+    if nfo_makers and online_makers and not nfo_makers & online_makers:
+        fields.append(MetadataField.STUDIO)
+    if len(fields) >= IDENTITY_MIN_CONFLICTING_ITEMS:
+        reasons.append(DifferenceReason.MULTIPLE_FIELDS)
+    else:
+        fields = []
+
+    runtime = cmp.get(MetadataField.RUNTIME)
+    if (
+        file_duration_seconds is not None
+        and runtime is not None
+        and isinstance(runtime.nfo, int)
+        and isinstance(runtime.online, int)
+    ):
+        file_minutes = file_duration_seconds / 60
+        gap = IDENTITY_FILE_RUNTIME_GAP_MINUTES
+        if abs(file_minutes - runtime.online) > gap and abs(file_minutes - runtime.nfo) <= gap:
+            reasons.append(DifferenceReason.FILE_RUNTIME)
+
+    return DifferenceAssessment(reasons=tuple(reasons), conflicting_fields=tuple(fields))

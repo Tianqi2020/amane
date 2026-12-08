@@ -2427,3 +2427,40 @@ class TestMediaHookOutsideWriteSession:
             repo.set_media_hook(None)
 
         assert checked_out_during_hook == [0], "通知触发时写会话应已关闭"
+
+
+class TestRecoverInterruptedTasks:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_startup_sweep(self, repo: Repository):
+        """强杀后残留的 RUNNING: 刮削类放回队列自动重跑, 其余 (可能改过文件) 标失败; QUEUED / DONE 不动."""
+        scrape = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+        actor = await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload={})
+        organize = await repo.create_task(task_type=TaskType.ORGANIZE, payload={})
+        done = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+        queued = await repo.create_task(task_type=TaskType.ORGANIZE, payload={})
+        assert None not in (scrape.id, actor.id, organize.id, done.id, queued.id)
+        # 按优先级 / id 顺序认领前四个
+        for _ in range(4):
+            await repo.claim_next_task()
+        await repo.complete_task(done.id, result={})  # type: ignore[arg-type]
+
+        requeued, failed = await repo.recover_interrupted_tasks()
+        assert (requeued, failed) == (2, 1)
+
+        for task_id in (scrape.id, actor.id):
+            row = await repo.get_task(task_id)  # type: ignore[arg-type]
+            assert row is not None
+            assert row.status == TaskStatus.QUEUED
+            assert row.started_at is None and row.finished_at is None
+            assert row.retries == 0
+        row = await repo.get_task(organize.id)  # type: ignore[arg-type]
+        assert row is not None
+        assert row.status == TaskStatus.FAILED
+        assert row.error == "上次运行异常退出, 任务被中断"
+        assert row.finished_at is not None
+        assert (await repo.get_task(done.id)).status == TaskStatus.DONE  # type: ignore[arg-type, union-attr]
+        assert (await repo.get_task(queued.id)).status == TaskStatus.QUEUED  # type: ignore[arg-type, union-attr]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_sweep_when_nothing_running(self, repo: Repository):
+        assert await repo.recover_interrupted_tasks() == (0, 0)

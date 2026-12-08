@@ -616,6 +616,10 @@
         "label": "Write series as <set>",
         "description": "Emby creates a collection for every <set>; turn off to keep only <series>"
       },
+      "male_actors": {
+        "label": "Write male actors to NFO",
+        "description": "When off, the NFO lists only female and gender-unknown actors (gender comes from the actor library); turn on to write everyone"
+      },
       "series_folder_check": {
         "label": "Check series folder",
         "description": "Before organizing, check the \"series folder\\number folder\" path: if the folder name matches none of the series, studio or publisher, hold the file and send it to conflict review. Folders starting with \"(自定义)\" are skipped"
@@ -639,6 +643,10 @@
     },
     "nfo_import": {
       "label": "Legacy NFO import",
+      "auto_on_scrape": {
+        "label": "Read legacy NFO when scraping",
+        "description": "When scraping a file in a library, also read the legacy NFO next to the video and compare it with online data (same as the bulk \"import legacy NFO\"); without an NFO the scrape proceeds as usual"
+      },
       "llm_enabled": {
         "label": "Resolve conflicts with an LLM",
         "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"

@@ -88,6 +88,8 @@ class OrganizeConflictReason(StrEnum):
     """系列文件夹与条目系列不一致, 待人工确认."""
     duplicate = "duplicate"
     """库里已有同番号同版本的文件, 待人工确认."""
+    identity_unconfirmed = "identity_unconfirmed"
+    """旧 NFO 与网上数据差别很大, 视频是不是刮到的这部片没能确认, 待人工确认."""
 
 
 class OrganizeConflict(BaseModel):

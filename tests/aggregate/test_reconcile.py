@@ -3,7 +3,14 @@
 import pytest
 
 from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.reconcile import FieldValue, Verdict, compare_field, reconcile
+from amane.aggregate.reconcile import (
+    DifferenceReason,
+    FieldValue,
+    Verdict,
+    assess_difference,
+    compare_field,
+    reconcile,
+)
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.enums import MetadataField
 
@@ -69,3 +76,74 @@ def test_reconcile_attaches_per_site_evidence() -> None:
     assert by_field[F.ACTORS].verdict is Verdict.AGREE
     assert by_field[F.RELEASE].evidence == {"javdb": "2021-03-05"}
     assert by_field[F.PLOT].verdict is Verdict.EMPTY
+
+
+# --- 差别很大 ---
+
+
+def _cmps(**fields: tuple[FieldValue | None, FieldValue | None]) -> list:
+    return [compare_field(MetadataField(name), nfo, online) for name, (nfo, online) in fields.items()]
+
+
+R = DifferenceReason
+
+
+@pytest.mark.parametrize(
+    ("fields", "file_seconds", "reasons"),
+    [
+        # 标题不一致不计.
+        ({"title": ("中文标题", "日本語タイトル")}, None, []),
+        # 没有网上数据 / 只有一边有值: 不算.
+        ({"actors": (["甲"], None), "release": ("2020-01-01", None)}, None, []),
+        # 演员两边非空且无交集.
+        ({"actors": (["甲", "乙"], ["丙"])}, None, [R.ACTORS_DISJOINT]),
+        # 有交集 (含全半角归一后) 不算.
+        ({"actors": (["甲", "ＡＢＣ"], ["abc", "丙"])}, None, []),
+        # 一边为空不算.
+        ({"actors": ([], ["丙"])}, None, []),
+        # 日期 / 时长 / 片商三项里只有一项冲突: 不算.
+        ({"release": ("2020-01-01", "2021-01-01")}, None, []),
+        ({"runtime": (100, 130)}, None, []),
+        ({"studio": ("甲社", "乙社"), "publisher": ("甲发", "乙发")}, None, []),
+        # 两项冲突.
+        ({"release": ("2020-01-01", "2021-01-01"), "runtime": (100, 130)}, None, [R.MULTIPLE_FIELDS]),
+        ({"release": ("2020-01-01", "2021-01-01"), "studio": ("甲社", "乙社")}, None, [R.MULTIPLE_FIELDS]),
+        ({"runtime": (100, 130), "publisher": ("甲发", "乙发")}, None, [R.MULTIPLE_FIELDS]),
+        # 片商与发行商合并为一项: NFO 的片商等于网上的发行商 (写法互换) 就不冲突.
+        (
+            {"release": ("2020-01-01", "2021-01-01"), "studio": ("甲社", "乙社"), "publisher": ("乙社", "甲社")},
+            None,
+            [],
+        ),
+        # 日期写法差异、时长相差在容差内不算冲突.
+        ({"release": ("2020-01-01", "2020/01/01"), "runtime": (100, 101)}, None, []),
+        # 文件时长站在 NFO 一边: 与网上差 >5 分钟、与 NFO 差 <=5 分钟.
+        ({"runtime": (100, 130)}, 100 * 60, [R.FILE_RUNTIME]),
+        ({"runtime": (100, 130)}, 104 * 60, [R.FILE_RUNTIME]),
+        # 文件时长与网上相近, 或两边都不近, 或与 NFO 差 >5 分钟: 不算.
+        ({"runtime": (100, 130)}, 129 * 60, []),
+        ({"runtime": (100, 130)}, 115 * 60, []),
+        ({"runtime": (100, 130)}, 94 * 60, []),
+        # 文件时长未知, 或一边没有时长: 不算.
+        ({"runtime": (100, 130)}, None, []),
+        ({"runtime": (None, 130)}, 100 * 60, []),
+        ({"runtime": (100, None)}, 100 * 60, []),
+        # 多条规则同时命中.
+        (
+            {"actors": (["甲"], ["乙"]), "release": ("2020-01-01", "2021-01-01"), "runtime": (100, 130)},
+            100 * 60,
+            [R.ACTORS_DISJOINT, R.MULTIPLE_FIELDS, R.FILE_RUNTIME],
+        ),
+    ],
+)
+def test_assess_difference(
+    fields: dict[str, tuple[FieldValue | None, FieldValue | None]], file_seconds: float | None, reasons: list
+) -> None:
+    result = assess_difference(_cmps(**fields), file_seconds)
+    assert list(result.reasons) == reasons
+    assert result.large is bool(reasons)
+
+
+def test_assess_difference_reports_conflicting_fields() -> None:
+    result = assess_difference(_cmps(release=("2020-01-01", "2021-01-01"), runtime=(100, 130)))
+    assert set(result.conflicting_fields) == {MetadataField.RELEASE, MetadataField.RUNTIME}

@@ -1,0 +1,67 @@
+"""identity_reviews: 拦下 / 清除 / 列表."""
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+async def _seed(repo: Repository, number: str = "AIAV-001") -> tuple[int, int]:
+    meta = await repo.upsert_metadata(number, title="标题")
+    assert meta.id is not None
+    library = await repo.create_library(name="lib", path=f"/lib-{number}")
+    assert library.id is not None
+    media = await repo.create_media_file(library_id=library.id, path=f"/lib-{number}/{number}.mp4")
+    assert media.id is not None
+    return media.id, meta.id
+
+
+async def _hold(repo: Repository, media_id: int, meta_id: int, verdict: IdentityVerdict = IdentityVerdict.NO):
+    return await repo.hold_identity(
+        media_id,
+        meta_id,
+        verdict=verdict,
+        confidence=0.9,
+        reason="理由",
+        file_duration=6000,
+        difference_reasons=["actors_disjoint"],
+        differences=[{"field": "actors", "nfo": ["甲"], "online": ["乙"]}],
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hold_upserts_and_resolve_then_hold_returns_to_pending(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    first = await _hold(repo, media_id, meta_id)
+    second = await _hold(repo, media_id, meta_id, IdentityVerdict.UNDECIDED)
+    assert first.id == second.id and second.verdict is IdentityVerdict.UNDECIDED
+    assert (await repo.list_identity_reviews())[1] == 1
+
+    assert first.id is not None
+    resolved = await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    assert resolved is not None and resolved.status is IdentityReviewStatus.RESOLVED
+    held = await _hold(repo, media_id, meta_id)
+    assert (held.status, held.resolution) == (IdentityReviewStatus.PENDING, None)
+    assert held.differences == [{"field": "actors", "nfo": ["甲"], "online": ["乙"]}]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_pending_only_when_pending(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    assert await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED) is False
+    await _hold(repo, media_id, meta_id)
+    assert await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED) is True
+    assert await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED) is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_list_filters_by_status(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    await _hold(repo, media_id, meta_id)
+    rows, total = await repo.list_identity_reviews(status=IdentityReviewStatus.PENDING)
+    assert total == 1 and rows[0].number == "AIAV-001" and rows[0].path.endswith("AIAV-001.mp4")
+    assert (await repo.list_identity_reviews(status=IdentityReviewStatus.RESOLVED))[1] == 0

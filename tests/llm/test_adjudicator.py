@@ -3,12 +3,28 @@
 import json
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.aggregate.reconcile import FieldComparison, compare_field
 from amane.enums import MetadataField
-from amane.llm.adjudicator import Choice, LLMAdjudicator, parse_rulings
+from amane.llm.adjudicator import (
+    SYSTEM_PROMPT,
+    Choice,
+    IdentityQuestion,
+    LLMAdjudicator,
+    SameFilm,
+    build_user_prompt,
+    parse_identity,
+    parse_rulings,
+)
 
 F = MetadataField
 
@@ -95,3 +111,125 @@ async def test_adjudicate_failure_and_empty() -> None:
     assert {r.choice for r in rulings.values()} == {Choice.UNDECIDED}
     # 没有冲突不发请求.
     assert await adjudicator.adjudicate("ABC-123", []) == {}
+
+
+# --- 身份问题 ---
+
+QUESTION = IdentityQuestion(
+    file_duration_minutes=100.4,
+    comparisons=[
+        compare_field(F.TITLE, "中文标题", "日本語タイトル"),
+        compare_field(F.ACTORS, ["甲"], ["乙"]),
+        compare_field(F.RELEASE, "2020-01-01", "2021-01-01"),
+        compare_field(F.RUNTIME, 100, 130),
+        compare_field(F.STUDIO, "甲社", "乙社"),
+    ],
+)
+
+
+def _identity(same_film: str, confidence: float = 0.9, reason: str = "理由") -> dict[str, object]:
+    return {"same_film": same_film, "confidence": confidence, "reason": reason}
+
+
+def _with_identity(identity: object, *rulings: dict[str, object]) -> str:
+    return json.dumps({"rulings": list(rulings), "identity": identity}, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (_with_identity(_identity("yes", 0.95)), (SameFilm.YES, 0.95)),
+        (_with_identity(_identity("no", 0.8)), (SameFilm.NO, 0.8)),
+        (_with_identity(_identity("undecided", 0.1)), (SameFilm.UNDECIDED, 0.1)),
+        # 带思维链与说明文字仍能取出.
+        ("<think>x</think>结论:\n" + _with_identity(_identity("yes", 0.7)), (SameFilm.YES, 0.7)),
+        # 缺答 / 坏 JSON / 非法取值 / 越界置信度 / 请求失败: 无法判断.
+        (_answer(), (SameFilm.UNDECIDED, 0)),
+        (_with_identity(None), (SameFilm.UNDECIDED, 0)),
+        (_with_identity("yes"), (SameFilm.UNDECIDED, 0)),
+        ("不是 JSON", (SameFilm.UNDECIDED, 0)),
+        ('{"identity": ', (SameFilm.UNDECIDED, 0)),
+        ("[1, 2]", (SameFilm.UNDECIDED, 0)),
+        (_with_identity(_identity("maybe")), (SameFilm.UNDECIDED, 0)),
+        (_with_identity(_identity("yes", 1.5)), (SameFilm.UNDECIDED, 0)),
+        (None, (SameFilm.UNDECIDED, 0)),
+    ],
+)
+def test_parse_identity(text: str | None, expected: tuple[SameFilm, float]) -> None:
+    ruling = parse_identity(text)
+    assert (ruling.same_film, ruling.confidence) == expected
+
+
+def _capture(answer: str) -> tuple[FunctionModel, list[tuple[str, str]]]:
+    requests: list[tuple[str, str]] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        request = messages[0]
+        assert isinstance(request, ModelRequest)
+        system = "".join(str(p.content) for p in request.parts if isinstance(p, SystemPromptPart))
+        user = "".join(str(p.content) for p in request.parts if isinstance(p, UserPromptPart))
+        requests.append((system, user))
+        return ModelResponse(parts=[TextPart(answer)])
+
+    return FunctionModel(respond), requests
+
+
+@pytest.mark.asyncio
+async def test_adjudicate_identity_is_one_request_with_both_answers() -> None:
+    answer = _with_identity(
+        _identity("no", 0.9, "演员完全不同"), {"field": "title", "choice": "nfo", "confidence": 0.9}
+    )
+    model, requests = _capture(answer)
+
+    result = await LLMAdjudicator(model, rate_limit=100).adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
+
+    assert len(requests) == 1
+    system, user = requests[0]
+    assert system.startswith(SYSTEM_PROMPT) and "identity" in system
+    # 字段冲突的请求照旧, 身份问题附在后面: 番号、文件实际时长、两边的身份字段.
+    assert user.startswith(build_user_prompt("ABC-123", CONFLICTS))
+    assert "视频文件实际时长: 100 分钟" in user
+    assert 'nfo = ["甲"]; online = ["乙"]' in user
+    assert "nfo = 甲社; online = 乙社" in user
+    assert result.identity.same_film is SameFilm.NO
+    assert result.identity.reason == "演员完全不同"
+    assert result.rulings[F.TITLE].choice is Choice.NFO
+    assert result.rulings[F.TAGS].choice is Choice.UNDECIDED
+
+
+@pytest.mark.asyncio
+async def test_adjudicate_identity_without_field_conflicts() -> None:
+    model, requests = _capture(_with_identity(_identity("yes", 0.9)))
+
+    result = await LLMAdjudicator(model, rate_limit=100).adjudicate_identity("ABC-123", [], QUESTION)
+
+    assert len(requests) == 1
+    assert result.rulings == {}
+    assert result.identity.same_film is SameFilm.YES
+    assert "番号: ABC-123" in requests[0][1]
+
+
+@pytest.mark.asyncio
+async def test_adjudicate_identity_failure_is_undecided() -> None:
+    def boom(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise RuntimeError("upstream down")
+
+    result = await LLMAdjudicator(FunctionModel(boom), rate_limit=100).adjudicate_identity(
+        "ABC-123", CONFLICTS, QUESTION
+    )
+    assert result.identity.same_film is SameFilm.UNDECIDED
+    assert {r.choice for r in result.rulings.values()} == {Choice.UNDECIDED}
+
+
+@pytest.mark.asyncio
+async def test_adjudicate_without_identity_request_is_unchanged() -> None:
+    """差别不大时走原来的 adjudicate: 系统提示与用户提示逐字不变, 不提身份."""
+    model, requests = _capture(_answer({"field": "title", "choice": "nfo", "confidence": 0.9}))
+
+    await LLMAdjudicator(model, rate_limit=100).adjudicate("ABC-123", CONFLICTS)
+
+    [(system, user)] = requests
+    assert system == SYSTEM_PROMPT
+    assert user == build_user_prompt("ABC-123", CONFLICTS)
+    assert "身份" not in system + user and "identity" not in system
+    assert user.startswith("番号: ABC-123\n\n字段 title (标题, 单值)\n  nfo: 中文标题\n  online: 日本語タイトル\n")

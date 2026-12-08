@@ -616,6 +616,10 @@
         "label": "系列写为 <set>",
         "description": "Emby 会为每个 <set> 自动创建合集; 关闭后只写 <series>"
       },
+      "male_actors": {
+        "label": "NFO 写入男演员",
+        "description": "关闭时 NFO 只写女演员与性别未知的演员, 男演员不写 (性别以演员库为准); 开启则全部写入"
+      },
       "series_folder_check": {
         "label": "检查系列文件夹",
         "description": "整理前检查「系列文件夹\\番号文件夹」: 文件夹名与系列、制作商、发行商都对不上时暂不整理, 转入冲突审核. 「(自定义)」开头的文件夹不检查"
@@ -639,6 +643,10 @@
     },
     "nfo_import": {
       "label": "旧 NFO 导入",
+      "auto_on_scrape": {
+        "label": "刮削时自动读取旧 NFO",
+        "description": "刮削媒体库里的文件时, 自动读取视频旁的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削"
+      },
       "llm_enabled": {
         "label": "大模型裁决冲突",
         "description": "旧 NFO 与网上数据不一致时由大模型判断; 关闭或缺密钥时冲突全部转人工审核"

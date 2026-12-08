@@ -31,6 +31,7 @@ import type {
 } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
+import { IdentityReviews } from "@/components/reviews/identity-reviews";
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -225,6 +226,7 @@ function NfoReviewsPage() {
           <Tabs.Tab value="nfo">{t("tabs.nfo")}</Tabs.Tab>
           <Tabs.Tab value="series">{t("tabs.series")}</Tabs.Tab>
           <Tabs.Tab value="duplicates">{t("tabs.duplicates")}</Tabs.Tab>
+          <Tabs.Tab value="identity">{t("tabs.identity")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts />
@@ -234,6 +236,9 @@ function NfoReviewsPage() {
         </Tabs.Panel>
         <Tabs.Panel value="duplicates" pt="md">
           <DuplicateReviews />
+        </Tabs.Panel>
+        <Tabs.Panel value="identity" pt="md">
+          <IdentityReviews />
         </Tabs.Panel>
       </Tabs>
     </Stack>
