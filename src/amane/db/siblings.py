@@ -1,0 +1,45 @@
+"""同号兄弟条目的挑选规则: 与 ``Metadata`` 同号的多个条目按年份或序号区分, 见 docs/dev/data-model.md."""
+
+import re
+from collections.abc import Iterable, Sequence
+
+from .models import Metadata
+
+_YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+
+
+def year_of(value: str | None) -> int | None:
+    """日期串或年份串里第一个四位年份; 没有为 None."""
+    match = _YEAR_RE.search(value or "")
+    return int(match.group(1)) if match else None
+
+
+def years_of(meta: Metadata) -> set[int]:
+    """条目的发行年份集合: 发行日、实体版发售日与配信日里出现的年份."""
+    years = (year_of(value) for value in (meta.release, meta.release_physical, meta.release_digital))
+    return {year for year in years if year is not None}
+
+
+def match_sibling(siblings: Sequence[Metadata], year: int | None, *, exclude_id: int | None = None) -> Metadata | None:
+    """与 ``year`` 对得上的兄弟条目: variant 就是该年份的优先, 其次发行年份相符的 (按 id 升序先到先得).
+
+    ``year`` 为 None 时没有可比的依据, 返回 None. ``exclude_id`` 用来排除文件当前所属的条目.
+    """
+    if year is None:
+        return None
+    pool = sorted((m for m in siblings if m.id is not None and m.id != exclude_id), key=lambda m: m.id or 0)
+    for meta in pool:
+        if meta.variant == str(year):
+            return meta
+    return next((meta for meta in pool if year in years_of(meta)), None)
+
+
+def new_variant_label(existing: Iterable[str], year: int | None) -> str:
+    """新兄弟条目的区分值: 年份未被占用时用年份, 否则取最小的未占用序号 (从 "2" 起)."""
+    taken = set(existing)
+    if year is not None and str(year) not in taken:
+        return str(year)
+    index = 2
+    while str(index) in taken:
+        index += 1
+    return str(index)
