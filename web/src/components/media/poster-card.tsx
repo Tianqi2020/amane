@@ -1,5 +1,5 @@
 import { AspectRatio, Box, Card, Center, Group, Stack, Text } from "@mantine/core";
-import { IconArchive, IconCalendar, IconStar, IconUser } from "@tabler/icons-react";
+import { IconArchive, IconCalendar, IconStar, IconUser, IconUserStar } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -96,12 +96,18 @@ export const PosterCard = memo(function PosterCard({
                   )}
                   {item.vr && <VrOverlayChip />}
                   {item.score != null && (
-                    <OverlayChip>
-                      <IconStar
-                        size={11}
-                        color="var(--mantine-color-yellow-4)"
-                        fill="var(--mantine-color-yellow-4)"
-                      />
+                    <OverlayChip
+                      title={item.user_rating != null ? t("columns.scorePersonal") : undefined}
+                    >
+                      {item.user_rating != null ? (
+                        <IconUserStar size={12} color="var(--mantine-color-grape-3)" />
+                      ) : (
+                        <IconStar
+                          size={11}
+                          color="var(--mantine-color-yellow-4)"
+                          fill="var(--mantine-color-yellow-4)"
+                        />
+                      )}
                       <OverlayChipLabel>{item.score.toFixed(2)}</OverlayChipLabel>
                     </OverlayChip>
                   )}
