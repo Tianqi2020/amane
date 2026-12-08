@@ -113,6 +113,7 @@ class FileMarksNfoCounts(BaseModel):
     unchanged: int = 0
     no_nfo: int = 0
     ambiguous: int = 0
+    skipped_link: int = 0
     failed: int = 0
 
 

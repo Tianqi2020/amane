@@ -60,7 +60,7 @@ from ..parsing import ContentType, FileInfo, frame_rate_label, nfo_definition_la
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
-from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle
+from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle, sync_effective_definition
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
     CleanupPayload,
@@ -259,9 +259,9 @@ async def apply_file_operations(
     # 渲染路径后执行落盘.
     ext = Path(media_file.path).suffix.lstrip(".")
     # 分辨率取有效值 (实测优先, 回退文件名标记), {def?}、分辨率水印与 NFO 同口径.
+    definition = await sync_effective_definition(repo, media_file, is_vr=metadata.vr)
     file_info = replace(
-        parse_file_info(media_file.path, has_external_subtitle=media_file.has_external_subtitle),
-        definition=media_file.definition,
+        parse_file_info(media_file.path, has_external_subtitle=media_file.has_external_subtitle), definition=definition
     )
     actor_genders = {a.name: a.gender for a in await repo.get_actors_by_names(metadata.actors)}
     paths = resolve_paths(
@@ -341,7 +341,7 @@ async def _resolve_local(url: str, store: ResourceStore, client: WebClient) -> P
     return await store.acquire(url, client)
 
 
-async def _acquire_first_local(urls: list[str], store: ResourceStore, client: WebClient) -> Path | None:
+async def acquire_first_local(urls: list[str], store: ResourceStore, client: WebClient) -> Path | None:
     for url in urls:
         path = await _resolve_local(url, store, client)
         if path:
@@ -575,17 +575,17 @@ async def _download_images_via_store(
     thumb_local = None
     if DownloadableResource.thumb in kinds:
         thumb_urls = metadata.thumb_urls
-        thumb_local = await _acquire_first_local(thumb_urls, store, client) if thumb_urls else None
+        thumb_local = await acquire_first_local(thumb_urls, store, client) if thumb_urls else None
 
     poster_local = None
     if DownloadableResource.poster in kinds:
         poster_urls = metadata.poster_urls
-        poster_local = await _acquire_first_local(poster_urls, store, client) if poster_urls else None
+        poster_local = await acquire_first_local(poster_urls, store, client) if poster_urls else None
 
     trailer_local = None
     if DownloadableResource.trailer in kinds:
         trailer_urls = metadata.trailer_urls
-        trailer_local = await _acquire_first_local(trailer_urls, store, client) if trailer_urls else None
+        trailer_local = await acquire_first_local(trailer_urls, store, client) if trailer_urls else None
 
     extrafanart: list[Path] = []
     if DownloadableResource.extrafanart in kinds:

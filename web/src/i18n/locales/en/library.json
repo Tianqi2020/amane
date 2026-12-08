@@ -329,6 +329,7 @@
       "unchanged": "{{num}} unchanged",
       "no_nfo": "{{num}} without NFO",
       "ambiguous": "{{num}} with ambiguous NFO",
+      "skipped_link": "{{num}} skipped (link library)",
       "failed": "{{num}} failed"
     },
     "image": {

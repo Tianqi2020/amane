@@ -11,7 +11,12 @@ import type {
 const MAX_FAILURES = 5;
 
 /** NFO 桶里属于「需要留意」的; changed / unchanged 以外都算. */
-const NFO_PROBLEMS: ReadonlyArray<keyof FileMarksNfoCounts> = ["no_nfo", "ambiguous", "failed"];
+const NFO_PROBLEMS: ReadonlyArray<keyof FileMarksNfoCounts> = [
+  "no_nfo",
+  "ambiguous",
+  "skipped_link",
+  "failed",
+];
 const IMAGE_PROBLEMS: ReadonlyArray<keyof FileMarksImageCounts> = [
   "skipped_no_source",
   "skipped_no_target",
