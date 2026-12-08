@@ -138,8 +138,10 @@ from .tasks import (
     UpscaleSubmission,
 )
 from .test_mode import (
+    TestModeClearResiduesResponse,
     TestModeCommitResponse,
     TestModeLibraryCount,
+    TestModeResidue,
     TestModeStatusResponse,
     TestModeUndoResponse,
 )
@@ -268,8 +270,10 @@ __all__ = [
     "TaskResponse",
     "TaskSubmission",
     "TaskWorkerResponse",
+    "TestModeClearResiduesResponse",
     "TestModeCommitResponse",
     "TestModeLibraryCount",
+    "TestModeResidue",
     "TestModeStatusResponse",
     "TestModeUndoResponse",
     "UpscaleSubmission",

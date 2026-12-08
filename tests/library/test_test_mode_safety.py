@@ -417,3 +417,21 @@ def test_create_failure_puts_preserved_original_back(test_mode_journal: ChangeJo
     assert tree_snapshot(root) == before
     assert all(s is not UndoStatus.FAILED for s in _undo_all(test_mode_journal))
     assert nfo.read_text() == "original"
+
+
+def test_commit_only_deletes_directories_named_like_store_slots(
+    test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    root = tmp_path / "lib"
+    undo_root = root / UNDO_DIRNAME
+    precious = undo_root / "notes"  # 名字不是 {seq}-{8 位十六进制}: 账本里写成这样也不当存放目录删
+    precious.mkdir(parents=True)
+    (precious / "keep.txt").write_text("keep")
+    seq = test_mode_journal.begin(
+        JournalOp.PRESERVE, path=root / "a.mp4", dest=precious / "a.mp4", undo_root=undo_root, library_root=root
+    )
+    test_mode_journal.done(seq)
+
+    commit_journal(test_mode_journal)
+
+    assert (precious / "keep.txt").read_text() == "keep"
