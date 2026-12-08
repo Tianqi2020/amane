@@ -130,9 +130,15 @@ Cloudflare managed challenge 只能执行 JS 越过, 因此受保护的来源由
 
 **导入流程** (`importer.py`, 经 `TaskType.R18_IMPORT` 由 worker 非内联执行): HEAD 探测 ETag → 与已导入版本比对 (相同则跳过) → 下载 → gunzip → 写入临时库 (`psql -f` 子进程) → schema 探针校验 → DROP 旧库 + RENAME 临时库 → 创建 / 授权只读角色. 依赖外部 `psql` (容器需 `postgresql-client`). **定时导入无专属配置**: 通过 Schedule API 手动创建 `r18_import` 例行任务, 与 cleanup / upscale 无区别.
 
+**同号配信 / 通販两条**: 同一番号库里有 `service_code` 为 digital 与 mono 的两行时都取 (`repository.py::pick_rows`: 配信行为主, 通販行补实体发售日与封面, 封面通販排前), 不再按日期最新碰巧取一行; 导入器在换名前补建 `upper(dvd_id)` 表达式索引, 没有它 `find_video_rows` 是全表扫描.
+
 **番号 → content_id 匹配**: r18 主键是 DMM `content_id` (`midv00123`), 输入是标准番号 (`MIDV-123`), 当前为基础实现 (dvd_id 精确 + content_id 三种零填充变体). 检索类查询的扩展点在 `R18Repository`, 不影响爬虫接口.
 
 **图片 URL 补全** (`mapper.py`): dump 中所有图片 URL 均为无域名、无扩展名的相对路径, 映射层负责补全并生成剧照全量列表; 单图标记见该文件, 域名与路径改写见下节.
+
+## 实体发售日与配信日
+
+`MediaMetadata.release_physical` / `release_digital` 由来源按各自日期含义声明, 无从区分的来源只填 `release`; 聚合沿 RELEASE 链各自取第一个非空值, `release` 实体优先, `field_sources["release"]` 指向给出该日期的站 (`aggregate/engine.py::_resolve_release_dates`). DMM 同号的配信页与通販页两页都抓并合并 (`sites/dmm.py::merge_digital_mono`): 通販页只补充, 失败回退配信页, 通販 cid 去掉厂商前缀后须与检索番号精确相等才合并. 旧 NFO 比对里发行日期不进大模型, 规则见 `aggregate/reconcile.py::compare_release`.
 
 ## DMM 图片 CDN
 
