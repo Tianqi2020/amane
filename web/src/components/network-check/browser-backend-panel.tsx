@@ -112,9 +112,11 @@ export function BrowserBackendPanel() {
                 <Text size="sm" fw={500}>
                   {backendLabel(item.backend)}
                 </Text>
-                {item.backend === data.selected && (
+                {(data.selected ?? []).includes(item.backend) && (
                   <Badge size="xs" variant="light">
-                    {t("backend.selected")}
+                    {t("backend.selected", {
+                      order: (data.selected ?? []).indexOf(item.backend) + 1,
+                    })}
                   </Badge>
                 )}
                 <Badge size="xs" color={item.available ? "teal" : "gray"} variant="light">

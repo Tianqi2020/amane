@@ -70,6 +70,9 @@ async def probe_solver(
 
     只做端口探测会把「别的服务占了这个端口」误判为可用; 真渲染一次又要起浏览器,
     代价和语义都不适合放在环境自检里. ``transport`` 仅测试注入用.
+
+    不支持会话命令的兼容服务 (如 trawl 1.x) 会回一个 ``status: error`` 的 FlareSolverr 信封 (常带 4xx):
+    信封形状本身足以确认协议, 判为可用; 后端随后改用不带会话的请求.
     """
     endpoint = f"{url.rstrip('/')}/v1"
     try:
@@ -79,21 +82,36 @@ async def probe_solver(
         return BackendProbe(
             backend=BrowserBackendName.SOLVER, available=False, detail=f"无法连接 solver: {type(exc).__name__}: {exc}"
         )
-    if response.status_code >= 400:
-        return BackendProbe(
-            backend=BrowserBackendName.SOLVER, available=False, detail=f"solver 返回 HTTP {response.status_code}"
-        )
     try:
         payload = response.json()
     except ValueError:
+        payload = None
+    if response.status_code >= 400 and not _is_envelope(payload):
+        return BackendProbe(
+            backend=BrowserBackendName.SOLVER, available=False, detail=f"solver 返回 HTTP {response.status_code}"
+        )
+    if payload is None:
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail="solver 应答不是 JSON")
     if not isinstance(payload, dict):
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail="solver 应答不是对象")
+    if payload.get("status") != "ok" and _is_envelope(payload):
+        return BackendProbe(
+            backend=BrowserBackendName.SOLVER, available=True, detail=f"{endpoint} (不支持会话, 按无会话方式请求)"
+        )
     if payload.get("status") != "ok":
         message = payload.get("message")
         detail = message if isinstance(message, str) and message else "solver 应答不是 ok"
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail=detail)
     return BackendProbe(backend=BrowserBackendName.SOLVER, available=True, detail=endpoint)
+
+
+def _is_envelope(payload: object) -> bool:
+    """FlareSolverr 应答信封: ``status`` 为 ok / error 且带协议版本号."""
+    return (
+        isinstance(payload, dict)
+        and payload.get("status") in ("ok", "error")
+        and isinstance(payload.get("version"), str)
+    )
 
 
 async def probe_backends(*, solver_url: str, bsk_path: str | None = None) -> tuple[BackendProbe, ...]:

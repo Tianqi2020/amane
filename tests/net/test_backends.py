@@ -45,6 +45,18 @@ async def test_solver_probe_reports_protocol_errors(response: httpx2.Response, e
 
 
 @pytest.mark.asyncio
+async def test_solver_probe_accepts_envelope_without_session_support() -> None:
+    """不支持会话命令的兼容服务 (trawl 1.x): 400 + FlareSolverr 错误信封, 判为可用并注明无会话."""
+    envelope = {"status": "error", "message": "url must be a non-empty string", "version": "2.0.0", "solution": {}}
+    probe = await probe_solver(
+        "http://192.168.5.51:8191", transport=_transport(lambda request: httpx2.Response(400, json=envelope))
+    )
+
+    assert probe.available
+    assert probe.detail is not None and "无会话" in probe.detail
+
+
+@pytest.mark.asyncio
 async def test_solver_probe_reports_unreachable() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("connection refused")

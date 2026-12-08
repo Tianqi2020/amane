@@ -150,7 +150,7 @@ async def test_browser_backend_report(client: HttpxClient, app: FastAPI, monkeyp
     assert resp.status_code == 200
     body = resp.json()
     browser = app.state.runtime.config.hot.network.browser
-    assert body["selected"] == browser.backend.value
+    assert body["selected"] == [backend.value for backend in browser.backend]
     assert seen["args"] == (browser.solver_url, browser.bsk_path)
     assert [item["backend"] for item in body["items"]] == ["bsk", "solver"]
     bsk, solver = body["items"]

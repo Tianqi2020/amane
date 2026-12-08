@@ -675,12 +675,21 @@
         },
         "backend": {
           "label": "浏览器后端",
+          "description": "按顺序尝试, 前一个失败 (超时、验证没过、浏览器出错) 就换下一个; 每个站点记住上次成功的后端. 留空表示不使用浏览器",
           "options": {
             "off": "关闭",
             "patchright": "Patchright",
             "camoufox": "Camoufox",
             "bsk": "BrowserSkill",
             "solver": "Solver 服务"
+          },
+          "$": {
+            "options": {
+              "patchright": "Patchright",
+              "camoufox": "Camoufox",
+              "bsk": "BrowserSkill",
+              "solver": "Solver 服务"
+            }
           }
         },
         "timeout": {
