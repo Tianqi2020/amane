@@ -3,6 +3,7 @@ from enum import StrEnum
 from typing import Any, NoReturn
 
 from sqlalchemy import Boolean, Column, Index, String, Text, UniqueConstraint, exists, func, or_, text
+from sqlalchemy.orm import Mapped
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import JSON, Field, SQLModel, col, select
 
@@ -55,6 +56,7 @@ class TaskType(StrEnum):
     SEMANTIC_BENCHMARK = "semantic_benchmark"
     ACTOR_PUSH = "actor_push"
     TEST_MODE_UNDO = "test_mode_undo"
+    SERIES_REFRESH = "series_refresh"
 
 
 class RoutineType(StrEnum):
@@ -63,6 +65,7 @@ class RoutineType(StrEnum):
     R18_IMPORT = "r18_import"
     RESCRAPE = "rescrape"
     SEMANTIC_INDEX = "semantic_index"
+    SERIES_REFRESH = "series_refresh"
 
 
 class TaskStatus(StrEnum):
@@ -368,6 +371,11 @@ def metadata_number_predicate(number: str) -> ColumnElement[bool]:
     比较必须带 ``COLLATE NOCASE`` 才能命中 ``ix_metadata_number``; 等价式 ``lower(number) = lower(?)``
     无法命中该索引, 计划退化为覆盖索引扫描, 成本随表行数增长.
     """
+    return col(Metadata.number).collate("NOCASE") == number
+
+
+def metadata_number_matches(number: Mapped[str]) -> ColumnElement[bool]:
+    """``metadata_number_predicate`` 的连接形态: 外表的番号列与 ``Metadata.number`` 大小写不敏感相等, 同样命中 ``ix_metadata_number``."""
     return col(Metadata.number).collate("NOCASE") == number
 
 
@@ -987,3 +995,65 @@ class SavedQuery(SQLModel, table=True):
     persisted: bool = Field(default=False, index=True)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+# --- 系列补全 ---
+
+
+class SeriesWorkStatus(StrEnum):
+    """清单作品相对本地库的状态; 读取时按番号现算, 不落库."""
+
+    OWNED = "owned"
+    """有 Metadata 且至少关联一个 MediaFile."""
+    METADATA_ONLY = "metadata_only"
+    """有 Metadata 但没有 MediaFile."""
+    MISSING = "missing"
+    """本地没有这个番号的 Metadata."""
+
+
+class SeriesCatalog(SQLModel, table=True):
+    """一个 DMM 系列的作品清单; 按 DMM 系列 ID 唯一, 与本地 ``Series`` 实体经 ``SeriesCatalogLink`` 关联."""
+
+    __tablename__ = "series_catalogs"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    dmm_series_id: str = Field(unique=True, nullable=False)
+    name: str = Field(nullable=False)
+    """日文系列名."""
+    refreshed_at: datetime | None = None
+    """最近一次刷新的时间, 成败都记."""
+    refresh_error: str | None = None
+    """最近一次刷新的错误; 成功则清空."""
+    initialized: bool = Field(default=False, nullable=False)
+    """首次刷新已完成. 之后新出现的作品才标 ``is_new``."""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class SeriesCatalogLink(SQLModel, table=True):
+    """本地 ``Series`` 实体与清单的关联; 每个实体一行. ``catalog_id`` 为空表示解析不出 DMM 系列 ID, ``error`` 记原因."""
+
+    __tablename__ = "series_catalog_links"  # type: ignore[assignment]
+
+    series_id: int = Field(foreign_key="series.id", primary_key=True, ondelete="CASCADE")
+    catalog_id: int | None = Field(default=None, foreign_key="series_catalogs.id", index=True, ondelete="CASCADE")
+    error: str | None = None
+    checked_at: datetime = Field(default_factory=_utcnow)
+
+
+class SeriesCatalogWork(SQLModel, table=True):
+    """清单里的一部作品. 刷新只增不删; 来源不再给出的作品保留并标 ``in_source = False``."""
+
+    __tablename__ = "series_catalog_works"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("catalog_id", "number", name="uq_series_catalog_works_number"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    catalog_id: int = Field(foreign_key="series_catalogs.id", index=True, ondelete="CASCADE")
+    number: str = Field(nullable=False, index=True)
+    content_id: str | None = None
+    title: str | None = None
+    release: str | None = None
+    cover_url: str | None = None
+    actors: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    first_seen_at: datetime = Field(default_factory=_utcnow)
+    is_new: bool = Field(default=False, nullable=False)
+    in_source: bool = Field(default=True, nullable=False)
