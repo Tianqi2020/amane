@@ -45,11 +45,23 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         difference_reasons: list[str],
         differences: list[dict[str, Any]],
     ) -> IdentityReview:
-        """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果."""
+        """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果.
+
+        人工已确认「是同一部」的文件不再回到待审, 除非这次的差别比确认时多出了新的字段, 或条目已换成另一部:
+        同一份旧 NFO 每次重刮都会产生同样的差别, 不记住确认就会让人反复确认同一件事.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             stmt = select(IdentityReview).where(col(IdentityReview.media_file_id) == media_file_id)
             review = (await session.exec(stmt)).first()
+            if (
+                review is not None
+                and review.status is IdentityReviewStatus.RESOLVED
+                and review.resolution is IdentityResolution.CONFIRMED
+                and review.metadata_id == metadata_id
+                and {str(d.get("field")) for d in differences} <= {str(d.get("field")) for d in review.differences}
+            ):
+                return review
             if review is None:
                 review = IdentityReview(
                     media_file_id=media_file_id,

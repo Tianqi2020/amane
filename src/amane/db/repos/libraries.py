@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Unpack
 
+import structlog
 from sqlalchemy import or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -37,6 +38,8 @@ from ...utils.path import path_is_under, path_key, resolved_path
 from ..models import Library, MediaFile
 from ..repo_types import LibraryUpdates
 from .base import RepositoryMixinBase
+
+logger = structlog.get_logger()
 
 
 def _path_template_or_none(value: str | None) -> str | None:
@@ -375,8 +378,24 @@ class LibrariesRepoMixin(RepositoryMixinBase):
             for other in pointing.all():
                 if other.organize_target_id == library_id:
                     other.organize_target_id = None
+                    # 去向没了就不能退化成在源库原地整理 (自动整理会按模板改动原库); 关掉自动整理, 手动整理仍可用.
+                    if other.auto_organize:
+                        other.auto_organize = False
+                        logger.warning(
+                            "organize target library deleted, auto organize turned off",
+                            library_id=other.id,
+                            deleted_library_id=library_id,
+                        )
                 if other.misfit_target_id == library_id:
                     other.misfit_target_id = None
+                    # 单集 / 系列库必须有「纠错到」; 失去去向就回到「不检查」, 不再按系列判定去向.
+                    if other.series_kind is not LibrarySeriesKind.NONE:
+                        other.series_kind = LibrarySeriesKind.NONE
+                        logger.warning(
+                            "misfit target library deleted, series check turned off",
+                            library_id=other.id,
+                            deleted_library_id=library_id,
+                        )
                 session.add(other)
             await session.delete(lib)
             await session.commit()
