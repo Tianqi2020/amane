@@ -6,7 +6,14 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from ...library import FootprintNoticeKind, InventoryEntryKind, InventoryReason
+from ...library import (
+    IMAGE_TRASH_LIST_LIMIT,
+    FootprintNoticeKind,
+    InventoryEntryKind,
+    InventoryReason,
+    RestoreItem,
+    RestoreResult,
+)
 
 
 class InventoryNodeResponse(BaseModel):
@@ -107,3 +114,16 @@ class SelectionSummaryResponse(BaseModel):
     """未能纳入的部分与原因 (例如作品目录不满足整目录删除的条件)."""
     truncated: bool = False
     dropped: int = 0
+
+
+class ImageTrashRestoreRequest(BaseModel):
+    """还原请求: 条目取自列表接口, 一个请求共用一个还原批次."""
+
+    items: list[RestoreItem] = Field(min_length=1, max_length=IMAGE_TRASH_LIST_LIMIT)
+
+
+class ImageTrashRestoreResponse(BaseModel):
+    results: list[RestoreResult]
+    restored: int
+    missing: int
+    failed: int

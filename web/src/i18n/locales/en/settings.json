@@ -63,7 +63,7 @@
       },
       "keep_existing_images": {
         "label": "Keep existing images",
-        "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones"
+        "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
       },
       "verify_cover": {
         "label": "Verify Cover",
@@ -571,13 +571,34 @@
     },
     "nfo": {
       "label": "NFO",
-      "tag_elements": {
-        "label": "Tag elements",
-        "description": "Which NFO elements tags are written to. Emby shows <genre> as genres and <tag> as tags, so writing both shows every tag twice",
+      "tags": {
+        "label": "Tag output",
+        "description": "Which NFO element each kind of tag is written to and how it is worded. Emby shows <genre> as genres and <tag> as tags, so writing both shows every tag twice; {value} stands for the value of that kind; leave it empty or choose not to write to skip the kind",
         "options": {
-          "both": "Both <genre> and <tag>",
-          "genre": "<genre> only",
-          "tag": "<tag> only"
+          "genres": "Genres",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "definition": "Resolution",
+          "frame_rate": "Frame rate",
+          "subtitle": "Chinese subtitles"
+        },
+        "$": {
+          "label": "Kind",
+          "element": {
+            "label": "Written to",
+            "options": {
+              "both": "Both <genre> and <tag>",
+              "genre": "<genre> only",
+              "tag": "<tag> only",
+              "none": "Not written"
+            }
+          },
+          "template": {
+            "label": "Wording"
+          }
+        },
+        "hints": {
+          "subtitle": "Chinese subtitles have no {value}; the wording is written as is; leave empty to skip"
         }
       },
       "write_set": {
@@ -658,12 +679,21 @@
         },
         "backend": {
           "label": "Browser backend",
+          "description": "Tried in order; when one fails (timeout, challenge not solved, browser error) the next one is used, and each site remembers the backend that last worked. Leave empty to disable browser rendering",
           "options": {
             "off": "Off",
             "patchright": "Patchright",
             "camoufox": "Camoufox",
             "bsk": "BrowserSkill",
             "solver": "Solver"
+          },
+          "$": {
+            "options": {
+              "patchright": "Patchright",
+              "camoufox": "Camoufox",
+              "bsk": "BrowserSkill",
+              "solver": "Solver"
+            }
           }
         },
         "timeout": {
@@ -971,7 +1001,8 @@
             "top_left": "Top left",
             "top_right": "Top right",
             "bottom_left": "Bottom left",
-            "bottom_right": "Bottom right"
+            "bottom_right": "Bottom right",
+            "none": "None"
           }
         }
       }

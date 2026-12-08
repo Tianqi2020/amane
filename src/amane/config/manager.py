@@ -1,6 +1,7 @@
 import contextlib
 import importlib
 import os
+import re
 import tempfile
 import tomllib
 from copy import copy
@@ -31,6 +32,7 @@ from ..enums import (
     DownloadableResource,
     Language,
     MetadataField,
+    NfoTagCategory,
     NfoTagElement,
     SiteName,
     WatermarkCorner,
@@ -309,9 +311,9 @@ class SiteConfig(BaseModel):
     proxy: str | None = None
     """该站点的专用代理; 留空使用 ``network.proxy``."""
     use_browser: BrowserMode = BrowserMode.AUTO
-    """``auto`` 先直连, 首次命中 Cloudflare 挑战后该来源改用浏览器; 后端由 ``network.browser.backend`` 决定."""
+    """``auto`` 先直连, 首次命中 Cloudflare 挑战后该来源改用浏览器; 后端按 ``network.browser.backend`` 的顺序尝试."""
     browser_backend: BrowserBackendName | None = Field(default=None, json_schema_extra={"x-hidden": True})
-    """覆盖 ``network.browser.backend``; 仅在改用浏览器后生效, ``off`` 表示该来源禁用浏览器."""
+    """覆盖 ``network.browser.backend`` (只用这一个, 不再按顺序切换); 仅在改用浏览器后生效, ``off`` 表示该来源禁用浏览器."""
     cookie: dict[str, str] = {}
 
     @field_validator("proxy")
@@ -376,7 +378,8 @@ class ScrapingConfig(BaseModel):
     """仅有码与无码从封面自动裁切生成海报."""
 
     keep_existing_images: bool = Field(
-        default=True, description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的"
+        default=True,
+        description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原",
     )
 
     verify_cover: bool = True
@@ -602,8 +605,18 @@ def _require_browser_engine(
     return backend
 
 
+def _backend_chain_schema(schema: dict[str, Any]) -> None:
+    """有顺序的后端列表: 可选项不含 ``off`` (空列表即不使用浏览器)."""
+    schema["items"] = {
+        "type": "string",
+        "enum": [str(b) for b in BrowserBackendName if b is not BrowserBackendName.OFF],
+    }
+    schema["x-ordered"] = True
+
+
 class BrowserConfig(BaseModel):
-    backend: BrowserBackendName = BrowserBackendName.OFF
+    backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
+    """按顺序尝试的渲染后端: 前一个失败 (超时、挑战未过、引擎出错) 换下一个; 空表示不使用浏览器."""
     bsk_path: str | None = Field(
         default=None,
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
@@ -614,9 +627,25 @@ class BrowserConfig(BaseModel):
     solver_url: str = Field(default="http://127.0.0.1:8191", pattern=r"^https?://.+")
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
 
+    @field_validator("backend", mode="before")
+    @classmethod
+    def _migrate_single_backend(cls, v: object) -> object:
+        """旧单选值: ``off`` → 空列表, 其余 → 只含它的列表."""
+        if isinstance(v, str):
+            return [] if v == BrowserBackendName.OFF else [v]
+        return v
+
+    @field_validator("backend")
+    @classmethod
+    def _normalize_backends(cls, v: list[BrowserBackendName]) -> list[BrowserBackendName]:
+        """去重并丢弃 ``off``, 保持顺序."""
+        return [b for b in dict.fromkeys(v) if b is not BrowserBackendName.OFF]
+
     @model_validator(mode="after")
     def _engine_available(self) -> BrowserConfig:
-        _require_browser_engine(self.backend, bsk_path=self.bsk_path)
+        # 只严格校验首选后端; 其余后端运行期启动失败会被当作该后端失败并切到下一个.
+        if self.backend:
+            _require_browser_engine(self.backend[0], bsk_path=self.bsk_path)
         return self
 
 
@@ -787,12 +816,61 @@ class AgentConfig(BaseModel):
         return data
 
 
+_VALUE_PLACEHOLDER = "{value}"
+_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
+
+
+_FILE_VALUE_CATEGORIES = frozenset({NfoTagCategory.DEFINITION, NfoTagCategory.FRAME_RATE})
+"""补丁要按写法认出自己写的标签, 因此写法不能只是 ``{value}``."""
+
+
+class NfoTagRule(BaseModel):
+    """一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).
+
+    元素为 ``none`` 或模板为空都表示该类不写.
+    """
+
+    element: NfoTagElement
+    template: str = ""
+
+    @field_validator("template")
+    @classmethod
+    def _strip_template(cls, value: str) -> str:
+        return value.strip()
+
+    @property
+    def active(self) -> bool:
+        return self.element is not NfoTagElement.NONE and bool(self.template)
+
+    def text(self, value: str) -> str:
+        """模板套上值后的标签文本 (未转义)."""
+        return self.template.replace(_VALUE_PLACEHOLDER, value)
+
+
+def _default_nfo_tags() -> dict[NfoTagCategory, NfoTagRule]:
+    tag = NfoTagElement.TAG
+    return {
+        NfoTagCategory.GENRES: NfoTagRule(element=NfoTagElement.BOTH, template=_VALUE_PLACEHOLDER),
+        NfoTagCategory.STUDIO: NfoTagRule(element=tag, template="片商:{value}"),
+        NfoTagCategory.PUBLISHER: NfoTagRule(element=tag, template="发行商:{value}"),
+        NfoTagCategory.DEFINITION: NfoTagRule(element=tag, template="分辨率:{value}"),
+        NfoTagCategory.FRAME_RATE: NfoTagRule(element=tag, template="帧率:{value}"),
+        NfoTagCategory.SUBTITLE: NfoTagRule(element=tag, template="中文字幕"),
+    }
+
+
 class NfoConfig(BaseModel):
     """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
 
-    tag_elements: NfoTagElement = Field(
-        default=NfoTagElement.BOTH, description="标签写入的元素; Emby 同时显示两者, 只选一种可避免重复"
+    tags: dict[NfoTagCategory, NfoTagRule] = Field(
+        default_factory=_default_nfo_tags,
+        description=(
+            "各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; "
+            "写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写"
+        ),
+        json_schema_extra={"x-frozen-keys": True},
     )
+    """缺类别补默认; 未知类别丢弃."""
     write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
     series_folder_check: bool = Field(
         default=False,
@@ -806,6 +884,43 @@ class NfoConfig(BaseModel):
     backup_existing: bool = Field(
         default=True, description="覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_tag_elements(cls, data: Any) -> Any:
+        """旧配置的单一 ``tag_elements`` 迁到 ``tags.genres.element`` (``tags`` 里已显式给出 genres 时以后者为准), 旧键丢弃."""
+        if not isinstance(data, dict) or "tag_elements" not in data:
+            return data
+        migrated = dict(data)
+        legacy = migrated.pop("tag_elements")
+        tags = dict(migrated["tags"]) if isinstance(migrated.get("tags"), dict) else {}
+        if not any(_site_value(key) == NfoTagCategory.GENRES for key in tags):
+            tags[NfoTagCategory.GENRES.value] = {"element": legacy, "template": _VALUE_PLACEHOLDER}
+        migrated["tags"] = tags
+        return migrated
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _complete_tags(cls, v: Any) -> Any:
+        return _complete_frozen_dict(v, {key.value: rule for key, rule in _default_nfo_tags().items()})
+
+    @field_validator("tags")
+    @classmethod
+    def _check_templates(cls, tags: dict[NfoTagCategory, NfoTagRule]) -> dict[NfoTagCategory, NfoTagRule]:
+        for category, rule in tags.items():
+            if not rule.template:
+                continue
+            if category is NfoTagCategory.SUBTITLE:
+                others = [p for p in _PLACEHOLDER_RE.findall(rule.template) if p != _VALUE_PLACEHOLDER]
+                if others:
+                    raise ValueError(f"{category} 的写法不能含 {{value}} 以外的占位符: {others[0]}")
+                if _VALUE_PLACEHOLDER in rule.template:
+                    raise ValueError(f"{category} 没有值, 写法不能含 {_VALUE_PLACEHOLDER} 占位符")
+            elif rule.template.count(_VALUE_PLACEHOLDER) != 1:
+                raise ValueError(f"{category} 的写法必须恰好包含一次 {_VALUE_PLACEHOLDER} 占位符")
+            elif category in _FILE_VALUE_CATEGORIES and rule.template.replace(_VALUE_PLACEHOLDER, "").strip() == "":
+                raise ValueError(f"{category} 的写法需要在 {_VALUE_PLACEHOLDER} 前后加上文字, 以便与影片类型标签区分")
+        return tags
 
     @field_validator("mpaa")
     @classmethod
