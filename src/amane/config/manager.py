@@ -705,6 +705,10 @@ class NetworkConfig(BaseModel):
 
 
 class WorkerConfig(BaseModel):
+    resume_on_start: Literal["ask", "continue", "restart"] = "ask"
+    """启动时队列里还有上次没做完的刮削 / 整理任务怎么办. ask: worker 先暂停, 在任务页问你; continue: 直接接着跑;
+    restart: 取消它们, 把还没整理落盘的影片重新刮削 (不复用网页缓存, 译文缓存保留)."""
+
     concurrency: int = Field(default=10, ge=1, le=64)
     poll_interval: float = Field(default=2.0, ge=0.1, le=10, json_schema_extra={"x-hidden": True})
     start_interval: float = Field(default=0, ge=0, le=60)

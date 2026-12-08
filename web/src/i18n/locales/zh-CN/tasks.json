@@ -461,6 +461,24 @@
     "retry": "重试",
     "linkKey": "子任务"
   },
+  "resume": {
+    "title": "上次有任务没做完",
+    "summary": "上次有 {{scrape}} 个刮削、{{organize}} 个整理、{{actor}} 个演员刮削没做完",
+    "refreshExtra": "（另有 {{n}} 个刷新）",
+    "paused": "任务队列已暂停，等你决定。",
+    "continue": "继续",
+    "continueHint": "接着跑队列里剩下的任务",
+    "restart": "重新开始",
+    "restartHint": "取消这些任务，未整理的影片全部重新刮削，不用旧的网页缓存（译文缓存保留）；已整理落盘的不动",
+    "discard": "全部放弃",
+    "discardTitle": "放弃全部未完成任务？",
+    "discardMessage": "队列里排队的任务会全部取消，不会再自动执行。已整理的文件不受影响。",
+    "doneContinue": "已继续执行队列",
+    "doneRestart": "已重新开始：取消 {{cancelled}} 个任务，重新提交 {{scrapes}} 个刮削",
+    "doneRestartDropped": "（{{n}} 个按目录或整库的整理任务只取消、没有重提）",
+    "doneDiscard": "已放弃 {{cancelled}} 个任务",
+    "badge": "待决定"
+  },
   "worker": {
     "pause": "暂停",
     "resume": "恢复"
