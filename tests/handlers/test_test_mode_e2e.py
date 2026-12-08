@@ -19,11 +19,11 @@ from amane.handlers import (
     TestModeUndoPayload,
 )
 from amane.handlers.protocol import TaskResult
-from amane.library import InventoryStore, LibraryScan, TrashBatch, TrashBatchKind, scan_inventory
+from amane.library import InventoryStore, LibraryScan, TrashBatch, TrashBatchKind, fsops, scan_inventory
 from amane.library.journal import ChangeJournal, set_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
-from amane.library.trash import RestoreItem, restore_from_trash
-from amane.media.nfo_backup import RestoreOutcome, restore_nfo_backup
+from amane.library.trash import RestoreItem, move_to_trash, restore_from_trash
+from amane.media.nfo_backup import RestoreOutcome, backup_existing_nfo, restore_nfo_backup
 from tests.helpers import tree_snapshot
 
 if TYPE_CHECKING:
@@ -400,3 +400,52 @@ async def test_nfo_restore_then_undo_restores_tree(world: _World) -> None:
     assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
     assert world.snapshot() == before
     assert (world.dest_dir / "MIDV-123.nfo.bak").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nfo_update_then_batch_restore_then_undo_restores_in_one_pass(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """更新 NFO (备份 + 新建) → NFO 批量还原 → 撤回: 第一次撤回就完整复原, 不留下需要二次撤回的东西."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    video = root / "X.mp4"
+    video.write_bytes(b"v")
+    nfo = root / "X.nfo"
+    nfo.write_text("user nfo")
+    before = tree_snapshot(root)
+    assert backup_existing_nfo.sync(nfo, library_root=root) is True
+    fsops.create(nfo, lambda: nfo.write_text("amane nfo"), library_root=root)
+    assert await restore_nfo_backup(video, library_root=root) is RestoreOutcome.RESTORED
+    assert nfo.read_text() == "user nfo"
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert tree_snapshot(root) == before
+    assert test_mode_journal.entries() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_image_replace_then_trash_restore_then_undo_restores_in_one_pass(
+    repo: Repository, test_mode_journal: ChangeJournal, tmp_path: Path
+) -> None:
+    """图片替换 (旧图进回收目录, 新图落位) → 回收站还原 → 撤回: 一次完整复原."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    poster = root / "poster.jpg"
+    poster.write_bytes(b"old image")
+    before = tree_snapshot(root)
+    batch = TrashBatch.start(TrashBatchKind.UNKNOWN)
+    trashed = move_to_trash(poster, batch, root)
+    fsops.create(poster, lambda: poster.write_bytes(b"new image"), library_root=root)
+    batch_dir = next(p for p in trashed.parents if p.parent.name == TRASH_DIRNAME)
+    items = [RestoreItem(batch=batch_dir.name, path=trashed.relative_to(batch_dir).as_posix())]
+    results = restore_from_trash.sync(root, items, TrashBatch.start(TrashBatchKind.RESTORE))
+    assert all(r.outcome.value == "restored" for r in results)
+    assert poster.read_bytes() == b"old image"
+
+    undo = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert undo.result is not None and (undo.result.skipped, undo.result.failed) == (0, 0)
+    assert tree_snapshot(root) == before
