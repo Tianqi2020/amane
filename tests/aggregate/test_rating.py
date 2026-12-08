@@ -64,7 +64,9 @@ def test_compute_rating(
             {"a": None, "b": None, "c": None, "d": None},
         ),
         ({"a": {"score_count": "12"}, "b": {"score_count": 3.5}, "c": {"score_count": True}}, dict.fromkeys("abc")),
+        # 存量坏数据: 快照不是字典
+        ({"a": None, "b": ["x"], "c": {"score_count": 7}}, {"a": None, "b": None, "c": 7}),
     ],
 )
-def test_score_counts_from_raw(raw: dict[str, dict[str, object]], expected: dict[str, int | None]) -> None:
+def test_score_counts_from_raw(raw: dict[str, object], expected: dict[str, int | None]) -> None:
     assert score_counts_from_raw(raw) == expected
