@@ -204,7 +204,7 @@ async def _update_images(
     return summarize_images(reports), [report.note for report in reports if report.note is not None]
 
 
-async def _resolve_paths(
+async def render_companion_paths(
     repo: Repository,
     metadata: Metadata,
     library: Library,
@@ -253,7 +253,7 @@ async def _update_one(
     path_error: str | None = None
     if metadata is not None and not linked:
         try:
-            paths = await _resolve_paths(repo, metadata, library, video, file_info, safe_dirs)
+            paths = await render_companion_paths(repo, metadata, library, video, file_info, safe_dirs)
         except ValueError as exc:
             path_error = f"附属文件路径渲染失败: {exc}"
 
