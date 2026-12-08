@@ -6,10 +6,7 @@
 
 from __future__ import annotations
 
-import errno
 import os
-import shutil
-import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -119,36 +116,12 @@ def _unique(path: Path) -> Path:
         counter += 1
 
 
-def _is_cross_device(exc: OSError) -> bool:
-    """改名因源与目标不在同一设备而失败 (POSIX 的 EXDEV, Windows 的 ERROR_NOT_SAME_DEVICE)."""
-    if exc.errno == errno.EXDEV:
-        return True
-    return sys.platform == "win32" and exc.winerror == _WIN_NOT_SAME_DEVICE
+_is_cross_device = fsops.is_cross_device
 
 
 def _move(source: Path, dest: Path) -> None:
-    """同盘改名. 只有跨设备时才回退为复制再删除源; 其它 ``OSError`` 原样抛出.
-
-    复制以独占方式创建目标 (``xb``): 目标已存在时失败而不是覆盖, 即使改名与复制之间被外部写入也不丢数据.
-    """
-    try:
-        source.rename(dest)
-    except OSError as exc:
-        if not _is_cross_device(exc):
-            raise
-    else:
-        return
-    try:
-        with source.open("rb") as reader, dest.open("xb") as writer:
-            shutil.copyfileobj(reader, writer)
-    except FileExistsError:
-        raise
-    except OSError:
-        # 复制中途失败: 删除自己创建的半成品, 源保持不动.
-        dest.unlink(missing_ok=True)
-        raise
-    shutil.copystat(source, dest)
-    source.unlink()
+    """同盘改名, 只有跨设备时才复制; 目标已存在抛 ``FileExistsError``. 实现见 ``fsops.raw_move``."""
+    fsops.raw_move(source, dest)
 
 
 def move_to_trash(target: Path, batch: TrashBatch, library_root: Path | None) -> Path:
