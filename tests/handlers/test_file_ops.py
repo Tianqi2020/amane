@@ -790,7 +790,7 @@ async def test_replaced_images_move_to_trash(resource_store: ResourceStore, tmp_
         Image.new("RGB", (800, 538), "red").save(image)
         before[image] = _pixel(image)
     paths.trailer.write_bytes(b"old trailer")
-    batch = TrashBatch.start(TrashBatchKind.ORGANIZE, task_id=7)
+    batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
 
     await _organize_images(resource_store, src, paths, keep=False, batch=batch, library=lib)
 
@@ -798,7 +798,7 @@ async def test_replaced_images_move_to_trash(resource_store: ResourceStore, tmp_
     (batch_dir,) = _batch_dirs(trash)
     assert batch_dir.name == batch.started_at.strftime("%Y%m%d-%H%M%S")
     manifest = TrashBatchManifest.model_validate_json((batch_dir / BATCH_MANIFEST_NAME).read_bytes())
-    assert (manifest.kind, manifest.task_id) == (TrashBatchKind.ORGANIZE, 7)
+    assert manifest.kind is TrashBatchKind.ORGANIZE
     base = batch_dir / "MIDV-123" if in_library else batch_dir
     for image in stale:
         assert _pixel(base / image.name) == before[image]

@@ -11636,7 +11636,6 @@ export const TrashBatchKindSchema = {
     type: 'string',
     enum: [
         'organize',
-        'scrape',
         'restore',
         'unknown'
     ],
@@ -11673,17 +11672,6 @@ export const TrashBatchManifestSchema = {
     properties: {
         kind: {
             $ref: '#/components/schemas/TrashBatchKind'
-        },
-        task_id: {
-            anyOf: [
-                {
-                    type: 'integer'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Task Id'
         },
         started_at: {
             type: 'string',

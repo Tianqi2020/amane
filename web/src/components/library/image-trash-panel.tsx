@@ -110,7 +110,6 @@ export function ImageTrashPanel({ library, opened, onClose }: ImageTrashPanelPro
 
   const kindLabels: Record<TrashBatchKind, string> = {
     organize: t("imageTrash.kinds.organize"),
-    scrape: t("imageTrash.kinds.scrape"),
     restore: t("imageTrash.kinds.restore"),
     unknown: t("imageTrash.kinds.unknown"),
   };

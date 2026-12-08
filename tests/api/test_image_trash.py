@@ -28,7 +28,7 @@ def _batch(root: Path, name: str, **files: bytes) -> Path:
     batch_dir.mkdir(parents=True)
     started = datetime(2026, 12, 7, 22, 30).astimezone().isoformat()
     (batch_dir / BATCH_MANIFEST_NAME).write_text(
-        json.dumps({"kind": "organize", "task_id": None, "started_at": started}), encoding="utf-8"
+        json.dumps({"kind": "organize", "started_at": started}), encoding="utf-8"
     )
     for rel, content in files.items():
         (batch_dir / rel).parent.mkdir(parents=True, exist_ok=True)

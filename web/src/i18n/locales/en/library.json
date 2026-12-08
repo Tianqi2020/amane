@@ -43,7 +43,6 @@
     "failedTitle": "{{num}} files failed to restore",
     "kinds": {
       "organize": "Organize",
-      "scrape": "Scrape",
       "restore": "Restore",
       "unknown": "Other"
     }
