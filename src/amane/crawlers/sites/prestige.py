@@ -457,6 +457,7 @@ class PrestigeCrawler(Crawler):
             studio=studio,
             publisher=label_name or maker_name or None,
             release=release or None,
+            release_digital=release or None,
             runtime=runtime,
             tags=tags,
             series=series_name or None,
