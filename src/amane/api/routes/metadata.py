@@ -11,7 +11,7 @@ from ...aggregate import compute_merge_updates
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.models import Metadata, MetadataSortField, SavedQueryEntity, SortOrder, TaskStatus, TaskType
-from ...db.repo_types import WriteMode
+from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
 from ...library.discard import DiscardError, check_archive_root
@@ -414,6 +414,10 @@ async def update_metadata(metadata_id: int, req: PartialMetadata, repo: RepoDep)
             updates["release"] = normalized
         else:
             raise HTTPException(status_code=422, detail="发行日期必须为 YYYY-MM-DD")
+    try:
+        check_user_rating(updates.get("user_rating"))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     metadata = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, **updates)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")

@@ -52,6 +52,10 @@ class MetadataListItem(BaseModel):
     trailer_url: str | None = None
     extrafanart: list[str] = []
     score: float | None = None
+    """生效分: 个人评分优先, 其次综合评分."""
+    user_rating: float | None = None
+    rating: float | None = None
+    """综合评分 (只读)."""
     vr: bool = False
     poster_urls: list[str] = []
     thumb_urls: list[str] = []
