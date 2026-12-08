@@ -1,4 +1,7 @@
+import asyncio
 import time
+from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -28,8 +31,58 @@ class SrResult:
     stderr: str = ""
 
 
+class _ConcurrencyGate:
+    """进程内同时运行数的闸门, 上限随每次调用传入, 因而热改配置后对之后的启动立即生效.
+
+    不用 ``asyncio.Semaphore``: 其容量不可变, 且跨事件循环复用会出错. 已在跑的不收缩, 只影响后续放行.
+    """
+
+    def __init__(self) -> None:
+        self._active = 0
+        self._waiters: deque[asyncio.Future[None]] = deque()
+
+    @property
+    def active(self) -> int:
+        return self._active
+
+    async def acquire(self, limit: int) -> None:
+        while self._active >= limit:
+            waiter = asyncio.get_running_loop().create_future()
+            self._waiters.append(waiter)
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                with suppress(ValueError):
+                    self._waiters.remove(waiter)
+                self._wake()  # 被唤醒的同时被取消: 把名额让给下一个
+                raise
+        self._active += 1
+
+    def release(self) -> None:
+        self._active -= 1
+        self._wake()
+
+    def _wake(self) -> None:
+        while self._waiters:
+            waiter = self._waiters.popleft()
+            if not waiter.done():
+                waiter.set_result(None)
+                return
+
+
+_gate = _ConcurrencyGate()
+
+
 async def run_SR(input: Path, output: Path, config: SrConfig, data_dir: Path, *, timeout: float = 600) -> SrResult:
-    """不抛异常; 失败时 SrResult.success 为 False."""
+    """不抛异常; 失败时 SrResult.success 为 False. 同时运行数受 ``config.concurrency`` 限制, 排队时间不计入 timeout."""
+    await _gate.acquire(config.concurrency)
+    try:
+        return await _run_SR(input, output, config, data_dir, timeout=timeout)
+    finally:
+        _gate.release()
+
+
+async def _run_SR(input: Path, output: Path, config: SrConfig, data_dir: Path, *, timeout: float) -> SrResult:
     started = time.monotonic()
     pm = get_preset_meta(config.preset)
     tool = pm.tool
