@@ -212,6 +212,7 @@ async def execute_file_operations(
             frame_rate_label=frame_rate_label(media_file.video_frame_rate),
             format3d=effective_format3d(media_file, is_vr=metadata.vr),
             library_root=library_root,
+            actor_genders=actor_genders,
         )
 
     # 字幕按模板落到 video_dest 侧.

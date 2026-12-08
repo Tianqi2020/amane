@@ -913,6 +913,10 @@ class NfoConfig(BaseModel):
     )
     """缺类别补默认; 未知类别丢弃."""
     write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
+    male_actors: bool = Field(
+        default=False,
+        description="NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)",
+    )
     series_folder_check: bool = Field(
         default=False,
         description=(
