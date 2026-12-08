@@ -17,8 +17,10 @@ import {
   IconDots,
   IconFileImport,
   IconFolderDown,
+  IconCube3dSphere,
   IconForms,
   IconRefresh,
+  IconTag,
   IconTrash,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -29,9 +31,12 @@ import { listMediaQueryKey } from "@/client/@tanstack/react-query.gen";
 import {
   batchDeleteMedia,
   batchRestoreNfo,
+  batchSetStereoFormat,
   batchSubmitTasks,
+  batchUpdateFileMarks,
   deleteMedia,
   submitTask,
+  updateMedia,
 } from "@/client/sdk.gen";
 import type {
   ContentType,
@@ -53,6 +58,8 @@ import { confirm } from "@/lib/confirm";
 import { assertNever } from "@/lib/exhaustive";
 import { formatFileSize } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui";
+import { formatVideoSpec, StereoCell, StereoMenuItems, type StereoChoice } from "./stereo-format";
+import { buildFileMarksNotice } from "./file-marks-result";
 import classes from "./library-media-table.module.css";
 
 function statusColor(status: MediaFileStatus): string {
@@ -186,6 +193,9 @@ export function LibraryMediaTable({
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [batchImporting, setBatchImporting] = useState(false);
   const [batchRestoring, setBatchRestoring] = useState(false);
+  const [batchMarks, setBatchMarks] = useState(false);
+  const [batchStereo, setBatchStereo] = useState(false);
+  const [stereoSavingId, setStereoSavingId] = useState<number | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<{ ids: number[]; workDir: boolean } | null>(
     null,
   );
@@ -327,6 +337,88 @@ export function LibraryMediaTable({
     clear();
   }
 
+  /** 重新检测文件标记并原地更新 NFO 标签与 poster / thumb 水印; 库忙时后端返回 409 与说明. */
+  async function handleBatchUpdateFileMarks() {
+    const ok = await confirm({
+      title: t("actions.updateFileMarksTitle"),
+      message: t("actions.updateFileMarksDesc", { num: selected.size }),
+      confirmLabel: t("actions.updateFileMarks"),
+      danger: false,
+    });
+    if (!ok) return;
+    const ids = selectedIds;
+    setBatchMarks(true);
+    try {
+      const { data } = await batchUpdateFileMarks({ body: { ids }, throwOnError: true });
+      const { message, warn } = buildFileMarksNotice(data, t);
+      notifications.show({
+        message,
+        color: warn ? "yellow" : "teal",
+        autoClose: warn ? 15000 : 6000,
+      });
+      invalidate();
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setBatchMarks(false);
+    }
+    clear();
+  }
+
+  /** 批量设定 3D 格式; `null` = 清除手动值, 恢复自动. 一次请求, 完成后刷新列表. */
+  async function handleBatchStereo(choice: StereoChoice) {
+    const ids = selectedIds;
+    setBatchStereo(true);
+    try {
+      const { data } = await batchSetStereoFormat({
+        body: { ids, stereo_format: choice },
+        throwOnError: true,
+      });
+      notifications.show({
+        message:
+          data.missing.length > 0
+            ? t("stereo.batchResultMissing", {
+                num: data.updated.length,
+                missing: data.missing.length,
+              })
+            : t("stereo.batchResult", { num: data.updated.length }),
+        color: data.missing.length > 0 ? "yellow" : "teal",
+      });
+      invalidate();
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setBatchStereo(false);
+    }
+    clear();
+  }
+
+  /** 单行设定 3D 格式; `null` = 清除手动值 (PATCH 的 null 即清除). */
+  async function handleStereoOne(mediaId: number, choice: StereoChoice) {
+    setStereoSavingId(mediaId);
+    try {
+      await updateMedia({
+        path: { media_id: mediaId },
+        body: { stereo_format: choice },
+        throwOnError: true,
+      });
+      invalidate();
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+    } finally {
+      setStereoSavingId(null);
+    }
+  }
+
   async function handleBatchDelete() {
     const ok = await confirm({
       title: t("batch.confirmDeleteTitle"),
@@ -405,7 +497,13 @@ export function LibraryMediaTable({
   const effectiveSortBy = sortBy ?? "updated_at";
   const effectiveOrder = order ?? "desc";
   const busy =
-    batchScraping || batchOrganizing || batchDeleting || batchImporting || batchRestoring;
+    batchScraping ||
+    batchOrganizing ||
+    batchDeleting ||
+    batchImporting ||
+    batchRestoring ||
+    batchMarks ||
+    batchStereo;
 
   function openMediaDelete(ids: number[], includeWorkDir: boolean) {
     setDeleteTargets({ ids, workDir: includeWorkDir });
@@ -465,6 +563,32 @@ export function LibraryMediaTable({
             >
               {t("actions.restoreNfo")}
             </Button>
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconTag size={14} />}
+              loading={batchMarks}
+              disabled={selected.size === 0}
+              onClick={() => void handleBatchUpdateFileMarks()}
+            >
+              {t("actions.updateFileMarks")}
+            </Button>
+            <Menu position="bottom-end" withinPortal>
+              <Menu.Target>
+                <Button
+                  size="xs"
+                  variant="light"
+                  leftSection={<IconCube3dSphere size={14} />}
+                  loading={busy}
+                  disabled={selected.size === 0}
+                >
+                  {t("stereo.batch")}
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <StereoMenuItems onPick={(choice) => void handleBatchStereo(choice)} />
+              </Menu.Dropdown>
+            </Menu>
             <Menu position="bottom-end" withinPortal>
               <Menu.Target>
                 <Button
@@ -523,6 +647,23 @@ export function LibraryMediaTable({
                 >
                   {t("actions.restoreNfo")}
                 </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconTag size={14} />}
+                  disabled={busy}
+                  onClick={() => void handleBatchUpdateFileMarks()}
+                >
+                  {t("actions.updateFileMarks")}
+                </Menu.Item>
+                <Menu.Sub>
+                  <Menu.Sub.Target>
+                    <Menu.Sub.Item leftSection={<IconCube3dSphere size={14} />} disabled={busy}>
+                      {t("stereo.batch")}
+                    </Menu.Sub.Item>
+                  </Menu.Sub.Target>
+                  <Menu.Sub.Dropdown>
+                    <StereoMenuItems onPick={(choice) => void handleBatchStereo(choice)} />
+                  </Menu.Sub.Dropdown>
+                </Menu.Sub>
                 <Menu.Divider />
                 <DeleteMenuItems
                   disabled={busy}
@@ -610,7 +751,19 @@ export function LibraryMediaTable({
                     <Text size="sm" ff="monospace" truncate title={rel}>
                       {rel}
                     </Text>
-                    <FilePhaseBadges phase={item} />
+                    <Group gap="xs" wrap="wrap">
+                      <FilePhaseBadges phase={item} />
+                      <StereoCell
+                        item={item}
+                        disabled={stereoSavingId === item.id}
+                        onPick={(choice) => void handleStereoOne(item.id, choice)}
+                      />
+                      {formatVideoSpec(item) && (
+                        <Text size="xs" c="dimmed" ff="monospace">
+                          {formatVideoSpec(item)}
+                        </Text>
+                      )}
+                    </Group>
                   </Stack>
                 </Table.Td>
                 <Table.Td style={CELL_OVERFLOW}>

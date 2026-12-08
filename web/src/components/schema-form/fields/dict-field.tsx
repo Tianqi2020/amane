@@ -25,6 +25,7 @@ import {
 } from "../schema";
 import classes from "./dict-field.module.css";
 import { asDict, DictEntryScope, dictEntryForm } from "./dict-entry-form";
+import { DictTable, isTableDictValue } from "./dict-table";
 import { FieldRouter } from "./field-router";
 
 export function DictField({
@@ -45,6 +46,8 @@ export function DictField({
   // list with a scrollbar; complex values (object/array/dict/multiline)
   // continue to use the tabbed layout.
   const simpleMode = isSimpleScalar(valueSchema);
+  // 键固定且值是一组单行标量属性: 渲染成表格 (行 = key, 列 = 属性), 如 nfo.tags.
+  const tableSchema = frozenKeys && isTableDictValue(valueSchema) ? valueSchema : null;
 
   const [newKey, setNewKey] = useState("");
   const [activeTab, setActiveTab] = useState("");
@@ -174,6 +177,14 @@ export function DictField({
               <Text size="sm" c="dimmed" ta="center" py="md">
                 No entries
               </Text>
+            ) : tableSchema ? (
+              <DictTable
+                field={field}
+                keys={allKeys}
+                valueSchema={tableSchema}
+                i18nPath={i18nPath}
+                i18nPrefix={i18nPrefix}
+              />
             ) : simpleMode ? (
               <Paper withBorder radius="md" style={{ overflow: "hidden" }}>
                 <ScrollArea.Autosize mah={384} type="auto">

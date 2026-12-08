@@ -1876,6 +1876,146 @@ export type FileListResponse = {
 };
 
 /**
+ * FileMarksImageCounts
+ *
+ * 各图片结果的视频数.
+ */
+export type FileMarksImageCounts = {
+    /**
+     * Updated
+     */
+    updated?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Skipped No Source
+     */
+    skipped_no_source?: number;
+    /**
+     * Skipped No Target
+     */
+    skipped_no_target?: number;
+    /**
+     * Skipped Watermark Off
+     */
+    skipped_watermark_off?: number;
+    /**
+     * Skipped Link
+     */
+    skipped_link?: number;
+    /**
+     * Skipped Unbound
+     */
+    skipped_unbound?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+};
+
+/**
+ * FileMarksImageOutcome
+ */
+export type FileMarksImageOutcome = 'updated' | 'unchanged' | 'skipped_no_source' | 'skipped_no_target' | 'skipped_watermark_off' | 'skipped_link' | 'skipped_unbound' | 'failed';
+
+/**
+ * FileMarksItem
+ *
+ * 一个视频的处理结果.
+ */
+export type FileMarksItem = {
+    /**
+     * Id
+     */
+    id: number | null;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Has Subtitle
+     *
+     * 重新检测后的中字相位 (文件名标记或同目录外挂字幕)
+     */
+    has_subtitle: boolean;
+    /**
+     * Definition
+     *
+     * 有效分辨率档位 (实测优先, 否则文件名标记)
+     */
+    definition: string | null;
+    /**
+     * Frame Rate
+     *
+     * 标称帧率 (整数 fps), 读不出为空
+     */
+    frame_rate: number | null;
+    /**
+     * 有效立体排布, 无 / 未知为空
+     */
+    stereo_format: StereoFormat | null;
+    nfo: FileMarksNfoOutcome;
+    /**
+     * Nfo Added
+     *
+     * NFO 新增的标签值
+     */
+    nfo_added?: Array<string>;
+    /**
+     * Nfo Removed
+     *
+     * NFO 删除的标签值
+     */
+    nfo_removed?: Array<string>;
+    images: FileMarksImageOutcome;
+    /**
+     * Notes
+     *
+     * 失败或跳过的原因
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * FileMarksNfoCounts
+ *
+ * 各 NFO 结果的视频数.
+ */
+export type FileMarksNfoCounts = {
+    /**
+     * Changed
+     */
+    changed?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * No Nfo
+     */
+    no_nfo?: number;
+    /**
+     * Ambiguous
+     */
+    ambiguous?: number;
+    /**
+     * Skipped Link
+     */
+    skipped_link?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+};
+
+/**
+ * FileMarksNfoOutcome
+ */
+export type FileMarksNfoOutcome = 'changed' | 'unchanged' | 'no_nfo' | 'ambiguous' | 'skipped_link' | 'failed';
+
+/**
  * FilePhaseSummary
  *
  * 条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.
@@ -2731,6 +2871,76 @@ export type MediaBatchRestoreNfoResponse = {
 };
 
 /**
+ * MediaBatchStereoFormatRequest
+ *
+ * 批量设定手动立体排布; ``stereo_format`` 为空表示清除手动值 (恢复自动推导).
+ */
+export type MediaBatchStereoFormatRequest = {
+    /**
+     * Ids
+     *
+     * MediaFile ID 列表; 上限防 SQLite 绑定变量超限
+     */
+    ids: Array<number>;
+    /**
+     * 手动值; NONE 为明确设为非立体, 空为清除
+     */
+    stereo_format: StereoFormat | null;
+};
+
+/**
+ * MediaBatchStereoFormatResponse
+ */
+export type MediaBatchStereoFormatResponse = {
+    /**
+     * Updated
+     *
+     * 已更新的 MediaFile ID
+     */
+    updated: Array<number>;
+    /**
+     * Missing
+     *
+     * 不存在的 id
+     */
+    missing: Array<number>;
+};
+
+/**
+ * MediaBatchUpdateFileMarksRequest
+ *
+ * 重新检测勾选视频的字幕、分辨率等文件相位, 就地更新 NFO 的文件相关标签与 poster / thumb 角标水印.
+ */
+export type MediaBatchUpdateFileMarksRequest = {
+    /**
+     * Ids
+     *
+     * MediaFile ID 列表; 上限防 SQLite 绑定变量超限
+     */
+    ids: Array<number>;
+};
+
+/**
+ * MediaBatchUpdateFileMarksResponse
+ */
+export type MediaBatchUpdateFileMarksResponse = {
+    /**
+     * Results
+     *
+     * 每个存在的视频一项, 按请求顺序
+     */
+    results: Array<FileMarksItem>;
+    nfo_counts: FileMarksNfoCounts;
+    image_counts: FileMarksImageCounts;
+    /**
+     * Missing
+     *
+     * 不存在的 id
+     */
+    missing: Array<number>;
+};
+
+/**
  * MediaFileResponse
  */
 export type MediaFileResponse = {
@@ -2785,6 +2995,34 @@ export type MediaFileResponse = {
      */
     definition?: string | null;
     /**
+     * Video Width
+     *
+     * 实测画面宽度 (像素), 读不出为空
+     */
+    video_width?: number | null;
+    /**
+     * Video Height
+     *
+     * 实测画面高度 (像素), 读不出为空
+     */
+    video_height?: number | null;
+    /**
+     * Video Frame Rate
+     *
+     * 实测帧率 (fps, 容器原值), 读不出为空
+     */
+    video_frame_rate?: number | null;
+    /**
+     * 有效立体排布: 手动值优先, 否则 VR 条目按宽高比猜测; 空为无 / 未知
+     */
+    stereo_format?: StereoFormat | null;
+    /**
+     * Stereo Format Manual
+     *
+     * 立体排布是否为手动设定
+     */
+    stereo_format_manual?: boolean;
+    /**
      * Metadata Id
      */
     metadata_id?: number | null;
@@ -2816,6 +3054,7 @@ export type MediaFileUpdateRequest = {
      */
     number?: string | null;
     status?: MediaFileStatus | null;
+    stereo_format?: StereoFormat | null;
     /**
      * Metadata Id
      */
@@ -3613,9 +3852,13 @@ export type NetworkConfig = {
  */
 export type NfoConfig = {
     /**
-     * 标签写入的元素; Emby 同时显示两者, 只选一种可避免重复
+     * Tags
+     *
+     * 各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; 写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写
      */
-    tag_elements?: NfoTagElement;
+    tags?: {
+        [key in NfoTagCategory]?: NfoTagRule;
+    };
     /**
      * Write Set
      *
@@ -3777,11 +4020,33 @@ export type NfoReviewResolveResponse = {
 export type NfoReviewStatus = 'pending' | 'llm' | 'manual';
 
 /**
+ * NfoTagCategory
+ *
+ * NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``).
+ */
+export type NfoTagCategory = 'genres' | 'studio' | 'publisher' | 'definition' | 'frame_rate' | 'subtitle';
+
+/**
  * NfoTagElement
  *
  * 标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份.
  */
-export type NfoTagElement = 'both' | 'genre' | 'tag';
+export type NfoTagElement = 'both' | 'genre' | 'tag' | 'none';
+
+/**
+ * NfoTagRule
+ *
+ * 一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).
+ *
+ * 元素为 ``none`` 或模板为空都表示该类不写.
+ */
+export type NfoTagRule = {
+    element: NfoTagElement;
+    /**
+     * Template
+     */
+    template?: string;
+};
 
 /**
  * OptionalPathTemplateDefaults
@@ -5578,6 +5843,13 @@ export type SrConfig = {
 export type SrPreset = 'realesr-photo-4x' | 'waifu-photo-2x';
 
 /**
+ * StereoFormat
+ *
+ * 3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.
+ */
+export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
+
+/**
  * TaskBatchAction
  */
 export type TaskBatchAction = 'cancel' | 'delete' | 'retry';
@@ -6256,7 +6528,7 @@ export type ToolSummary = {
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'restore' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -7150,6 +7422,56 @@ export type BatchRestoreNfoResponses = {
 };
 
 export type BatchRestoreNfoResponse = BatchRestoreNfoResponses[keyof BatchRestoreNfoResponses];
+
+export type BatchUpdateFileMarksData = {
+    body: MediaBatchUpdateFileMarksRequest;
+    path?: never;
+    query?: never;
+    url: '/api/media/batch/update-file-marks';
+};
+
+export type BatchUpdateFileMarksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchUpdateFileMarksError = BatchUpdateFileMarksErrors[keyof BatchUpdateFileMarksErrors];
+
+export type BatchUpdateFileMarksResponses = {
+    /**
+     * Successful Response
+     */
+    200: MediaBatchUpdateFileMarksResponse;
+};
+
+export type BatchUpdateFileMarksResponse = BatchUpdateFileMarksResponses[keyof BatchUpdateFileMarksResponses];
+
+export type BatchSetStereoFormatData = {
+    body: MediaBatchStereoFormatRequest;
+    path?: never;
+    query?: never;
+    url: '/api/media/batch/stereo-format';
+};
+
+export type BatchSetStereoFormatErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchSetStereoFormatError = BatchSetStereoFormatErrors[keyof BatchSetStereoFormatErrors];
+
+export type BatchSetStereoFormatResponses = {
+    /**
+     * Successful Response
+     */
+    200: MediaBatchStereoFormatResponse;
+};
+
+export type BatchSetStereoFormatResponse = BatchSetStereoFormatResponses[keyof BatchSetStereoFormatResponses];
 
 export type DeleteMediaData = {
     body?: never;

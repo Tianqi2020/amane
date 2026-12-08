@@ -1,0 +1,107 @@
+"""读取视频实际画面大小与帧率: 只解析容器头, 不解码画面."""
+
+from __future__ import annotations
+
+import io
+import math
+from collections.abc import Buffer
+from pathlib import Path
+from typing import BinaryIO
+
+import structlog
+from pymediainfo import MediaInfo
+
+from ..library.rules import POINTER_EXTENSIONS
+from ..parsing import VideoSize
+from ..utils.threads import existing_disk_path, in_thread
+
+logger = structlog.get_logger()
+
+# MediaInfo 的解析速度 (0 至 1). 0 只读容器头: 实测 mp4 (含 moov 在尾部) 与 mkv 约读取数百 KB,
+# 且已能取得宽高; 提高该值会让 MediaInfo 继续读取数十 MB 以上去统计码率与时长, 对 NAS 无益.
+_PARSE_SPEED = 0.0
+
+# MPEG-TS 没有容器头, MediaInfo 不论解析速度都会顺序读完整个文件; 画面参数在开头的码流里,
+# 因此只给它看文件前段. 实测 1080p 码流 2 MB 即可读出宽高.
+_TRANSPORT_STREAM_SUFFIXES = frozenset({".ts", ".m2ts", ".mts", ".m2t", ".tp", ".trp"})
+_TRANSPORT_STREAM_READ_CAP = 8 * 1024 * 1024
+
+
+class _HeadReader(io.RawIOBase):
+    """把文件截成前 ``cap`` 字节的只读视图: 读到 cap 即 EOF, 从末尾定位与报告的大小都按 ``min(cap, 实际大小)`` 计算."""
+
+    def __init__(self, raw: BinaryIO, cap: int) -> None:
+        super().__init__()
+        self._raw = raw
+        here = raw.tell()
+        actual = raw.seek(0, io.SEEK_END)
+        raw.seek(here)
+        self._cap = min(cap, actual)
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._raw.tell()
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._raw.tell(), io.SEEK_END: self._cap}[whence]
+        return self._raw.seek(min(max(base + offset, 0), self._cap))
+
+    def readinto(self, buffer: Buffer, /) -> int:
+        view = memoryview(buffer).cast("B")
+        size = min(len(view), self._cap - self._raw.tell())
+        if size <= 0:
+            return 0
+        data = self._raw.read(size)
+        view[: len(data)] = data
+        return len(data)
+
+
+def _frame_rate(raw: object) -> float | None:
+    """MediaInfo 给出数字字符串或数值; 缺失或不可解析为 None."""
+    if isinstance(raw, int | float | str):
+        try:
+            value = float(raw)
+        except ValueError:
+            return None
+        return value if math.isfinite(value) and value > 0 else None
+    return None
+
+
+@in_thread
+def probe_video_size(path: Path) -> VideoSize | None:
+    """读取失败、没有视频轨、宽高无效、指针文件 (``.strm``) 均返回 None, 不抛出."""
+    if path.suffix.lower() in POINTER_EXTENSIONS:
+        return None
+    try:
+        disk = existing_disk_path.sync(path)
+        if disk is None:
+            logger.debug("video probe skipped: file missing", path=str(path))
+            return None
+        if disk.suffix.lower() in _TRANSPORT_STREAM_SUFFIXES:
+            try:
+                raw = disk.open("rb")
+            except OSError:
+                logger.debug("video probe: cannot open file", path=str(path), exc_info=True)
+                return None
+            with raw:
+                head = _HeadReader(raw, _TRANSPORT_STREAM_READ_CAP)
+                tracks = MediaInfo.parse(head, parse_speed=_PARSE_SPEED).video_tracks
+        else:
+            tracks = MediaInfo.parse(str(disk), parse_speed=_PARSE_SPEED).video_tracks
+    except Exception:
+        # 文件缺失 / 打不开 / 没有视频轨都已按 debug 处理; 走到这里多半是 libmediainfo 加载或解析本身出错, 所有视频都会读不出.
+        logger.warning("video probe failed", path=str(path), exc_info=True)
+        return None
+    if not tracks:
+        logger.debug("video probe: no video track", path=str(path))
+        return None
+    width, height = tracks[0].width, tracks[0].height
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        logger.debug("video probe: invalid size", path=str(path), width=width, height=height)
+        return None
+    return VideoSize(width=width, height=height, frame_rate=_frame_rate(tracks[0].frame_rate))

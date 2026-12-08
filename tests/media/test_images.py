@@ -394,9 +394,9 @@ class TestCoverWatermarks:
         with Image.open(dest) as img:
             assert img.size == (200, 280)
 
-    @pytest.mark.parametrize("definition", DEFINITION_VALUES)
+    @pytest.mark.parametrize("definition", [value for value in DEFINITION_VALUES if value not in ("5K", "6K")])
     def test_paints_each_definition(self, definition: str, tmp_path: Path):
-        """只带分辨率标记的文件也要画出一枚角标."""
+        """只带分辨率标记的文件也要画出一枚角标 (5K / 6K 没有内置图片, 见下一条)."""
         dest = tmp_path / "cover.jpg"
         Image.new("RGB", (200, 280), "blue").save(dest)
         before = dest.read_bytes()
@@ -414,8 +414,9 @@ class TestCoverWatermarks:
         )
         assert dest.read_bytes() != before
 
-    def test_skips_when_definition_has_no_stamp(self, tmp_path: Path):
-        """档位之外的取值没有内置 PNG: 整张图不动."""
+    @pytest.mark.parametrize("definition", ["vhs", "5K", "6K"])
+    def test_skips_when_definition_has_no_stamp(self, definition: str, tmp_path: Path):
+        """没有内置 PNG 的取值 (档位之外, 以及未提供图片的 5K / 6K): 整张图不动, 不打分辨率角标."""
         dest = tmp_path / "cover.jpg"
         Image.new("RGB", (200, 280), "blue").save(dest)
         before = dest.read_bytes()
@@ -425,7 +426,7 @@ class TestCoverWatermarks:
                 has_subtitle=False,
                 uncensored=False,
                 mosaic=None,
-                definition="vhs",
+                definition=definition,
                 jpeg_quality=_TEST_JPEG_QUALITY,
                 scale=_TEST_SCALE,
             )

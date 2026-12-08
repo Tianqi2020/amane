@@ -1224,6 +1224,33 @@ class TestMetadataRepo:
         assert await repo.list_metadata_user_tags(source_b.id) == []
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_merge_and_unbind_recompute_definition(self, repo: Repository):
+        """有效分辨率依赖条目的 VR 状态: 合并到非 VR 条目、条目被删 (解绑) 后按 2D 重算."""
+        vr = await repo.upsert_metadata(number="VRD-001", tags=["VR"])
+        plain = await repo.upsert_metadata(number="VRD-002")
+        assert vr.id is not None and plain.id is not None
+        media = await repo.create_media_file(
+            library_id=1, path="/video/VRD-001.mp4", video_width=7680, video_height=3840, metadata_id=vr.id
+        )
+        assert media.id is not None
+        assert media.definition == "8K"
+
+        await repo.merge_metadata_entries(plain.id, [vr.id])
+        merged = await repo.get_media_file(media.id)
+        assert merged is not None
+        assert (merged.metadata_id, merged.definition) == (plain.id, "4K")
+
+        vr_again = await repo.upsert_metadata(number="VRD-003", tags=["VR"])
+        assert vr_again.id is not None
+        bound = await repo.update_media_file(media.id, metadata_id=vr_again.id)
+        assert bound is not None
+        assert bound.definition == "8K"
+        assert await repo.delete_metadata(vr_again.id) is True
+        unbound = await repo.get_media_file(media.id)
+        assert unbound is not None
+        assert (unbound.metadata_id, unbound.definition) == (None, "4K")
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_merge_metadata_entries_rejects_invalid_sources(self, repo: Repository):
         target = await repo.upsert_metadata(number="MRG-010")
         source = await repo.upsert_metadata(number="MRG-0011")
