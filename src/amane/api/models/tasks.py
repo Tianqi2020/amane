@@ -159,6 +159,32 @@ class TaskWorkerResponse(BaseModel):
     paused: bool
 
 
+class TaskResumeStatus(BaseModel):
+    """启动时发现上次没做完的任务, worker 暂停等用户决定; ``pending`` 为假时其余字段为 0."""
+
+    pending: bool
+    scrape: int = 0
+    organize: int = 0
+    actor_scrape: int = 0
+    refresh: int = 0
+    root_task_ids: list[int] = Field(default_factory=list, description="涉及的根任务 id (升序)")
+
+
+class TaskResumeRequest(BaseModel):
+    action: Literal["continue", "restart", "discard"] = Field(
+        description="continue: 接着跑; restart: 取消未完成任务, 未整理落盘的影片重新刮削; discard: 全部取消"
+    )
+
+
+class TaskResumeResponse(BaseModel):
+    action: Literal["continue", "restart", "discard"]
+    cancelled: int = 0
+    resubmitted_scrapes: int = 0
+    resubmitted_refreshes: int = 0
+    kept_organized: int = Field(default=0, description="所属任务被取消、但已整理落盘而没有重刮的影片数")
+    dropped_organize: int = Field(default=0, description="按目录 / 整库范围的整理任务: 只取消不重提")
+
+
 class ScrapeRequest(BaseModel):
     number: str | None = Field(default=None)
     media_id: int | None = Field(default=None, description="MediaFile ID. 通常仅用于内部提交任务，手动提交无需指定")
