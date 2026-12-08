@@ -4427,6 +4427,7 @@ export const HotSettingsSchema = {
                     }
                 },
                 write_set: true,
+                male_actors: false,
                 series_folder_check: false,
                 duplicate_check: true,
                 lockdata: false,
@@ -8302,6 +8303,12 @@ export const NfoConfigSchema = {
             title: 'Write Set',
             description: '系列同时写为 <set>; Emby 会据此自动创建合集',
             default: true
+        },
+        male_actors: {
+            type: 'boolean',
+            title: 'Male Actors',
+            description: 'NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)',
+            default: false
         },
         series_folder_check: {
             type: 'boolean',
