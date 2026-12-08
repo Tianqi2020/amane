@@ -10,15 +10,26 @@ from typing import Any
 import pytest
 
 from amane.enums import BrowserBackendName
-from amane.net.browser import BrowserPageResult, BrowserPool, SolverBackend, _Cookie, _is_timeout, _LocalBackend
+from amane.net.browser import (
+    BrowserPageResult,
+    BrowserPool,
+    SolverBackend,
+    _Cookie,
+    _is_timeout,
+    _LocalBackend,
+    is_selector_timeout,
+)
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_request_error
 
 
 class _Resp:
-    def __init__(self, payload: object) -> None:
+    def __init__(self, payload: object, status_code: int = 200) -> None:
         self._payload = payload
+        self.status_code = status_code
 
     def json(self) -> object:
+        if isinstance(self._payload, ValueError):
+            raise self._payload
         return self._payload
 
 
@@ -34,6 +45,8 @@ class _FakeWeb:
         result = self._responses.pop(0)
         if isinstance(result, Exception):
             raise result
+        if isinstance(result, tuple):
+            return _Resp(result[1], result[0])
         return _Resp(result)
 
 
@@ -101,6 +114,8 @@ class _SolverWeb:
                 self.running -= 1
         if isinstance(result, Exception):
             raise result
+        if isinstance(result, tuple):
+            return _Resp(result[1], result[0])
         return _Resp(result)
 
 
@@ -259,7 +274,60 @@ async def test_pool_returns_last_outcome_when_all_fail(monkeypatch: pytest.Monke
         other,
         {_P: _ScriptedBackend([(None, _TIMEOUT)]), _C: _ScriptedBackend([(_CHALLENGE_HTML, None)])},
     )
-    assert await other.get_page("https://a.example/", scope="site-a") == (None, _TIMEOUT)
+    assert await other.get_page("https://a.example/", scope="site-a") == (_CHALLENGE_HTML, None)
+
+    failures = _make_pool([_P, _C])
+    other_failure = RequestFailure(kind=FailureKind.UNEXPECTED, message="boom")
+    _install(
+        monkeypatch,
+        failures,
+        {_P: _ScriptedBackend([(None, _TIMEOUT)]), _C: _ScriptedBackend([(None, other_failure)])},
+    )
+    assert await failures.get_page("https://a.example/", scope="site-a") == (None, other_failure)
+
+
+@pytest.mark.asyncio
+async def test_pool_does_not_fail_over_on_selector_timeout(monkeypatch: pytest.MonkeyPatch):
+    """选择器等待超时直接交还, 不切换后端, 也不改记住的后端."""
+    pool = _make_pool([_P, _S])
+    selector_timeout = RequestFailure(kind=FailureKind.TIMEOUT, message="browser selector timeout: #x")
+    patchright = _ScriptedBackend([(None, selector_timeout)])
+    solver = _ScriptedBackend([("<html>ok</html>", None)])
+    _install(monkeypatch, pool, {_P: patchright, _S: solver})
+
+    result = await pool.get_page("https://a.example/", scope="site-a", wait_for="#x")
+
+    assert result == (None, selector_timeout)
+    assert solver.calls == 0
+    assert "site-a" not in pool._preferred
+
+
+@pytest.mark.asyncio
+async def test_pool_treats_backend_exception_as_failure(monkeypatch: pytest.MonkeyPatch):
+    """后端创建或运行抛异常记为该后端失败, 继续下一个."""
+    pool = _make_pool([_P, _S])
+
+    class _Boom:
+        async def get_page(self, url: str, **kwargs: Any) -> BrowserPageResult:
+            raise ModuleNotFoundError("patchright")
+
+    solver = _ScriptedBackend([("<html>ok</html>", None)])
+    _install(monkeypatch, pool, {_P: _Boom(), _S: solver})
+
+    assert await pool.get_page("https://a.example/", scope="site-a") == ("<html>ok</html>", None)
+
+
+@pytest.mark.asyncio
+async def test_local_backend_selector_timeout_is_marked():
+    page = _FakePage(["<html>ok</html>"])
+    page.raise_on_selector = TimeoutError()
+    backend = _FakeLocalBackend(page)
+
+    html, failure = await backend.get_page("https://a.example/", scope="site-a", wait_for="#x")
+
+    assert html is None
+    assert is_selector_timeout(failure)
+    assert failure is not None and failure.message == "browser selector timeout: #x"
 
 
 _POOL_UNAVAILABLE_CASES: list[tuple[BrowserBackendName | list[BrowserBackendName], bool, str]] = [
@@ -318,6 +386,7 @@ class _FakePage:
         self.idle_waits: list[tuple[str, float]] = []
         self.raise_on_goto: BaseException | None = None
         self.raise_on_idle: BaseException | None = None
+        self.raise_on_selector: BaseException | None = None
         self.content_error: BaseException | None = None
         self.fail_content_on_call: int | None = None
         self._content_calls = 0
@@ -345,6 +414,8 @@ class _FakePage:
 
     async def wait_for_selector(self, selector: str, *, timeout: float) -> None:
         self.waited.append(selector)
+        if self.raise_on_selector is not None:
+            raise self.raise_on_selector
 
     async def close(self) -> None:
         self.closed = True
@@ -858,7 +929,7 @@ async def test_solver_releases_scope_lock_on_session_failure():
 @pytest.mark.asyncio
 async def test_solver_requests_without_session_when_service_refuses_sessions():
     """服务不支持会话命令 (trawl 1.x 回 400 信封): 该来源改为不带会话请求, 且不再尝试建会话."""
-    unsupported = {"status": "error", "message": "url must be a non-empty string", "version": "2.0.0"}
+    unsupported = (400, {"status": "error", "message": "url must be a non-empty string", "version": "2.0.0"})
 
     def handler(payload: dict[str, Any]) -> object:
         return unsupported if payload["cmd"] == "sessions.create" else _SOLVER_OK
@@ -875,6 +946,68 @@ async def test_solver_requests_without_session_when_service_refuses_sessions():
 
     await solver.close()
     assert [call["cmd"] for call in web.calls].count("sessions.destroy") == 0
+
+
+_SOLVER_ERR = {"status": "error", "message": "boom"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "permanent"),
+    [(400, True), (404, True), (405, True), (501, True), (429, False), (500, False), (200, False)],
+)
+async def test_solver_session_refusal_permanence_by_status(status: int, permanent: bool):
+    """不认会话命令的状态码永久不带会话; 会话满 / 一时出错只影响本次, 下次再试建会话."""
+    responses: list[object] = [(status, _SOLVER_ERR), _SOLVER_OK]
+    responses += [_SOLVER_OK] if permanent else [(status, _SOLVER_ERR), _SOLVER_OK]
+    web = _FakeWeb(responses)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
+
+    first = await solver.get_page("https://a.example/1", scope="site-a")
+    second = await solver.get_page("https://a.example/2", scope="site-a")
+
+    assert first == second == ("<html>ok</html>", None)
+    cmds = [call[2]["json"]["cmd"] for call in web.calls]
+    if permanent:
+        assert cmds == ["sessions.create", "request.get", "request.get"]
+    else:
+        assert cmds == ["sessions.create", "request.get", "sessions.create", "request.get"]
+
+
+@pytest.mark.asyncio
+async def test_solver_non_json_error_status_keeps_status_code():
+    web = _FakeWeb([{"status": "ok"}, (502, ValueError("not json"))])
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
+
+    html, failure = await solver.get_page("https://a.example/", scope="site-a")
+
+    assert html is None
+    assert failure is not None
+    assert (failure.kind, failure.status, failure.message) == (FailureKind.HTTP_STATUS, 502, "HTTP 502")
+
+
+@pytest.mark.asyncio
+async def test_solver_non_json_ok_status_reports_not_json():
+    web = _FakeWeb([{"status": "ok"}, (200, ValueError("not json"))])
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
+
+    html, failure = await solver.get_page("https://a.example/", scope="site-a")
+
+    assert html is None
+    assert failure is not None and "not JSON" in failure.message
+
+
+@pytest.mark.asyncio
+async def test_solver_sessionless_fast_path_respects_close():
+    web = _FakeWeb([(400, _SOLVER_ERR), _SOLVER_OK])
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
+    await solver.get_page("https://a.example/1", scope="site-a")
+    await solver.close()
+
+    html, failure = await solver.get_page("https://a.example/2", scope="site-a")
+
+    assert html is None
+    assert failure is not None and failure.message == "solver backend closed"
 
 
 @pytest.mark.asyncio

@@ -319,7 +319,10 @@ class TestBrowserBackendAvailability:
         with pytest.raises(ValidationError, match="请改用 solver"):
             BrowserConfig(backend=[BrowserBackendName.CAMOUFOX])
         with pytest.raises(ValidationError, match="请改用 solver"):
-            BrowserConfig(backend=[BrowserBackendName.SOLVER, BrowserBackendName.CAMOUFOX])
+            BrowserConfig(backend=[BrowserBackendName.CAMOUFOX, BrowserBackendName.SOLVER])
+        # 非首选后端不可用不拒绝整份配置: 运行期按失败切换.
+        config = BrowserConfig(backend=[BrowserBackendName.SOLVER, BrowserBackendName.CAMOUFOX])
+        assert config.backend == [BrowserBackendName.SOLVER, BrowserBackendName.CAMOUFOX]
         with pytest.raises(ValidationError, match="请改用 solver"):
             SiteConfig(browser_backend=BrowserBackendName.PATCHRIGHT)
 
