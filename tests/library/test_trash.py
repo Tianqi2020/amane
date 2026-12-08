@@ -123,7 +123,7 @@ def test_list_image_trash_without_trash_dir(tmp_path: Path) -> None:
     assert list_image_trash.sync(tmp_path).batches == []
 
 
-def _setup_batch(root: Path, name: str = "b1", **files: bytes) -> Path:
+def _setup_batch(root: Path, files: dict[str, bytes] | None = None, name: str = "b1") -> Path:
     batch_dir = root / TRASH_DIRNAME / name
     _manifest(batch_dir, datetime(2026, 12, 7).astimezone())
     for rel, content in files.items():
@@ -134,7 +134,7 @@ def _setup_batch(root: Path, name: str = "b1", **files: bytes) -> Path:
 def test_restore_success_displaces_existing_and_prunes_batch(tmp_path: Path) -> None:
     """原位置已有文件时先挪进还原批次; 批次里只剩清单时整个批次目录删除; 父目录按需创建."""
     root = tmp_path / "lib"
-    batch_dir = _setup_batch(root, **{"A/thumb.jpg": b"old", "B/C/poster.jpg": b"oldp"})
+    batch_dir = _setup_batch(root, {"A/thumb.jpg": b"old", "B/C/poster.jpg": b"oldp"})
     _write(root / "A" / "thumb.jpg", b"current")
     restore = _batch(TrashBatchKind.RESTORE)
     items = [RestoreItem(batch="b1", path="A/thumb.jpg"), RestoreItem(batch="b1", path="B/C/poster.jpg")]
@@ -153,7 +153,7 @@ def test_restore_success_displaces_existing_and_prunes_batch(tmp_path: Path) -> 
 
 def test_restore_partial_keeps_batch(tmp_path: Path) -> None:
     root = tmp_path / "lib"
-    batch_dir = _setup_batch(root, **{"a.jpg": b"1", "b.jpg": b"2"})
+    batch_dir = _setup_batch(root, {"a.jpg": b"1", "b.jpg": b"2"})
 
     results = restore_from_trash.sync(root, [RestoreItem(batch="b1", path="a.jpg")], _batch())
 
@@ -188,7 +188,7 @@ def test_restore_rejects_invalid_items(
 ) -> None:
     """目录穿越、绝对路径、清单本身、无清单批次等一律不动磁盘."""
     root = tmp_path / "lib"
-    _setup_batch(root, **{"a.jpg": b"1", "A/a.jpg": b"2"})
+    _setup_batch(root, {"a.jpg": b"1", "A/a.jpg": b"2"})
     _write(root / TRASH_DIRNAME / "legacy" / "x.jpg")
     _write(tmp_path / "outside.jpg", b"keep")
     before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
@@ -227,7 +227,7 @@ def test_restore_rejects_symlink_escape(tmp_path: Path) -> None:
 def test_restore_move_failure_rolls_back_displaced_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """还原时回收文件移不回去, 已挪走的现有文件放回原位, 并报告失败."""
     root = tmp_path / "lib"
-    _setup_batch(root, **{"a.jpg": b"old"})
+    _setup_batch(root, {"a.jpg": b"old"})
     _write(root / "a.jpg", b"current")
     real_move = trash._move
 
