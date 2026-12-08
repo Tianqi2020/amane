@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from ...db import MediaFile, MediaFileStatus
 from ...handlers.file_marks import FileMarksItem
+from ...handlers.nfo_rating import NfoRatingItem
 from ...parsing import (
     ContentType,
     Mosaic,
@@ -134,6 +135,31 @@ class MediaBatchUpdateFileMarksResponse(BaseModel):
     results: list[FileMarksItem] = Field(description="每个存在的视频一项, 按请求顺序")
     nfo_counts: FileMarksNfoCounts
     image_counts: FileMarksImageCounts
+    missing: list[int] = Field(description="不存在的 id")
+
+
+class MediaBatchUpdateNfoRatingRequest(BaseModel):
+    """把勾选视频 NFO 的 ``<rating>`` 就地校正为所属条目的生效分 (个人评分优先, 其次综合评分)."""
+
+    ids: list[int] = Field(min_length=1, max_length=1000, description="MediaFile ID 列表; 上限防 SQLite 绑定变量超限")
+
+
+class NfoRatingCounts(BaseModel):
+    """各结果的视频数."""
+
+    changed: int = 0
+    unchanged: int = 0
+    no_nfo: int = 0
+    ambiguous: int = 0
+    skipped_link: int = 0
+    skipped_unbound: int = 0
+    skipped_no_rating: int = 0
+    failed: int = 0
+
+
+class MediaBatchUpdateNfoRatingResponse(BaseModel):
+    results: list[NfoRatingItem] = Field(description="每个存在的视频一项, 按请求顺序")
+    counts: NfoRatingCounts
     missing: list[int] = Field(description="不存在的 id")
 
 
