@@ -15,6 +15,7 @@ from ..db.models import Library, TaskType
 from ..db.repository import Repository
 from ..library.journal import JournalEntry, JournalOp, get_journal
 from ..library.undo import UndoOutcome, UndoStatus, plan_undo, sweep_undo_roots, undo_fs_entry
+from ..library.watch_suspension import get_watch_suspension
 from ..utils.path import nfc_path, path_is_under, path_key
 from ._common import LibraryTaskLocks
 from .file import wait_detached_organize
@@ -44,6 +45,16 @@ def entry_library(entry: JournalEntry, libraries: list[Library]) -> int | None:
         for lib in libraries:
             if path_is_under(candidate, lib.path):
                 return lib.id
+    return None
+
+
+def _dest_library(entry: JournalEntry, libraries: list[Library]) -> int | None:
+    """条目去向 (``dest``) 所属库的 id; 整理到别的库时与 ``entry_library`` 不同."""
+    if not entry.dest:
+        return None
+    for lib in libraries:
+        if path_is_under(entry.dest, lib.path):
+            return lib.id
     return None
 
 
@@ -80,56 +91,68 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             ordered = [e for e in reversed(entries_todo) if e.op is not JournalOp.MEDIA_PATH]
             ordered += [e for e in reversed(entries_todo) if e.op is JournalOp.MEDIA_PATH]
             await self.report_progress(0, total, "undo")
-            try:
-                for index, entry in enumerate(ordered, start=1):
-                    lib_id = entry_library(entry, libraries)
-                    if lib_id is not None and lib_id not in locked:
-                        # 拿锁之后才出现的库: 留在账本里等下一次.
-                        continue
-                    outcome = await self._undo_one(entry, blocked.get(entry.seq))
-                    processed.append(entry)
-                    match outcome.status:
-                        case UndoStatus.UNDONE:
-                            result.undone += 1
-                            resolved.add(entry.seq)
-                            await asyncio.to_thread(journal.mark_undone, entry.seq)
-                            if lib_id is not None:
-                                touched.add(lib_id)
-                        case UndoStatus.NOOP:
-                            result.noop += 1
-                            resolved.add(entry.seq)
-                            await asyncio.to_thread(journal.mark_undone, entry.seq)
-                        case UndoStatus.SKIPPED | UndoStatus.FAILED:
-                            if outcome.status is UndoStatus.SKIPPED:
-                                result.skipped += 1
-                            else:
-                                result.failed += 1
-                            reason = outcome.reason or ""
-                            logger.warning(
-                                "test mode undo not applied",
-                                seq=entry.seq,
-                                op=str(entry.op),
-                                path=entry.path,
-                                status=str(outcome.status),
-                                reason=reason,
-                            )
-                            if len(result.items) < TEST_MODE_UNDO_REPORT_LIMIT:
-                                result.items.append(
-                                    UndoReportItem(
-                                        path=entry.path or entry.dest or "",
-                                        status="skipped" if outcome.status is UndoStatus.SKIPPED else "failed",
-                                        reason=reason,
-                                    )
+            # 文件先挪回、数据库路径最后才改回: 这段时间监控会把挪回来的文件当新文件重新登记 / 刮削 / 整理,
+            # 原行成幽灵. 还原期间让监控忽略涉及的库; 数据库路径改回后, 涉及的库另排 REFRESH 补上真正的新增.
+            involved = {
+                lib_id
+                for e in entries_todo
+                for lib_id in (entry_library(e, libraries), _dest_library(e, libraries))
+                if lib_id is not None
+            }
+            suspend_roots = [lib.path for lib in libraries if lib.id in involved]
+            async with get_watch_suspension().suspend(suspend_roots):
+                try:
+                    for index, entry in enumerate(ordered, start=1):
+                        lib_id = entry_library(entry, libraries)
+                        if lib_id is not None and lib_id not in locked:
+                            # 拿锁之后才出现的库: 留在账本里等下一次.
+                            continue
+                        outcome = await self._undo_one(entry, blocked.get(entry.seq))
+                        processed.append(entry)
+                        match outcome.status:
+                            case UndoStatus.UNDONE:
+                                result.undone += 1
+                                resolved.add(entry.seq)
+                                await asyncio.to_thread(journal.mark_undone, entry.seq)
+                                if lib_id is not None:
+                                    touched.add(lib_id)
+                            case UndoStatus.NOOP:
+                                result.noop += 1
+                                resolved.add(entry.seq)
+                                await asyncio.to_thread(journal.mark_undone, entry.seq)
+                            case UndoStatus.SKIPPED | UndoStatus.FAILED:
+                                if outcome.status is UndoStatus.SKIPPED:
+                                    result.skipped += 1
+                                else:
+                                    result.failed += 1
+                                reason = outcome.reason or ""
+                                logger.warning(
+                                    "test mode undo not applied",
+                                    seq=entry.seq,
+                                    op=str(entry.op),
+                                    path=entry.path,
+                                    status=str(outcome.status),
+                                    reason=reason,
                                 )
-                            else:
-                                result.truncated = True
-                    await self.report_progress(index, total, entry.path or "")
-            finally:
-                # 取消 / 异常时也要把已撤回的条目从账本里去掉, 未处理的原样留下.
-                journal.retain(
-                    lambda current: [e for e in current if e.seq not in resolved and (e.effective or e.seq > max_seq)]
-                )
-                sweep_undo_roots(processed)
+                                if len(result.items) < TEST_MODE_UNDO_REPORT_LIMIT:
+                                    result.items.append(
+                                        UndoReportItem(
+                                            path=entry.path or entry.dest or "",
+                                            status="skipped" if outcome.status is UndoStatus.SKIPPED else "failed",
+                                            reason=reason,
+                                        )
+                                    )
+                                else:
+                                    result.truncated = True
+                        await self.report_progress(index, total, entry.path or "")
+                finally:
+                    # 取消 / 异常时也要把已撤回的条目从账本里去掉, 未处理的原样留下.
+                    journal.retain(
+                        lambda current: [
+                            e for e in current if e.seq not in resolved and (e.effective or e.seq > max_seq)
+                        ]
+                    )
+                    sweep_undo_roots(processed)
         followups = []
         for lib_id in sorted(touched):
             library = next(lib for lib in libraries if lib.id == lib_id)
