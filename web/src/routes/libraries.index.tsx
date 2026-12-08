@@ -7,6 +7,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createLibraryMutation,
+  getConfigOptions,
+  getPathTemplateSchemaOptions,
   listLibrariesOptions,
   listLibrariesQueryKey,
   updateLibraryMutation,
@@ -21,6 +23,7 @@ import {
   LibraryFormFields,
   libraryFormToCreateBody,
   libraryFormToUpdateBody,
+  SaveAsTemplateButton,
   type LibraryFormState,
 } from "@/components/library/library-form";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -81,9 +84,13 @@ function LibrariesPage() {
   const { t } = useTranslation(["library", "common"]);
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery(listLibrariesOptions());
+  const { data: config } = useQuery(getConfigOptions());
+  const { data: templateSchema } = useQuery(getPathTemplateSchemaOptions());
+  /** 新建表单的初始值: 已保存的默认模板优先于 schema 默认. */
+  const blankForm = () => emptyLibraryForm(templateSchema, config?.library_defaults);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [createForm, setCreateForm] = useState<LibraryFormState>(emptyLibraryForm());
+  const [createForm, setCreateForm] = useState<LibraryFormState>(blankForm());
   const [editing, setEditing] = useState<LibraryResponse | null>(null);
   const [editForm, setEditForm] = useState<LibraryFormState>(emptyLibraryForm());
 
@@ -95,7 +102,7 @@ function LibrariesPage() {
     onSuccess: () => {
       notifications.show({ message: t("common:toast.watchPathAdded"), color: "blue" });
       setCreateOpen(false);
-      setCreateForm(emptyLibraryForm());
+      setCreateForm(blankForm());
       invalidate();
     },
     onError: (err) =>
@@ -121,7 +128,7 @@ function LibrariesPage() {
   function openCreate(source?: LibraryResponse) {
     setCreateForm(
       source == null
-        ? emptyLibraryForm()
+        ? blankForm()
         : {
             ...libraryFormFromResponse(source),
             name: source.name ? t("common:copyName", { name: source.name }) : "",
@@ -183,6 +190,7 @@ function LibrariesPage() {
         <Stack gap="md">
           <LibraryFormFields value={createForm} onChange={setCreateForm} showCreateOnly />
           <Group justify="flex-end">
+            <SaveAsTemplateButton form={createForm} />
             <Button variant="default" onClick={() => setCreateOpen(false)}>
               {t("common:actions.cancel")}
             </Button>
@@ -207,6 +215,7 @@ function LibrariesPage() {
         <Stack gap="md">
           <LibraryFormFields value={editForm} onChange={setEditForm} showCreateOnly={false} />
           <Group justify="flex-end">
+            <SaveAsTemplateButton form={editForm} />
             <Button variant="default" onClick={() => setEditing(null)}>
               {t("common:actions.cancel")}
             </Button>
