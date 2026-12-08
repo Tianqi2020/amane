@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, Self
 from pydantic import BaseModel, Field, model_validator
 
 from ...db import Library
-from ...enums import DownloadableResource, LibraryAutomation, LibraryIngest, LinkMode, MoveMode
+from ...enums import DownloadableResource, LibraryAutomation, LibraryIngest, LibrarySeriesKind, LinkMode, MoveMode
 from ...library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
     DEFAULT_TRAILER_PATTERN,
@@ -64,6 +64,12 @@ class LibraryCreateRequest(BaseModel):
     """文件名正则列表; 命中任一则扫描/监控跳过, 并作为无效文件进入清理清单."""
     min_file_size: MinFileSize = 0
     """最小视频大小 (字节). 小于此值的扫描视频跳过入库, 并作为无效文件进入清理清单. 0 关闭."""
+    series_kind: LibrarySeriesKind = LibrarySeriesKind.NONE
+    """库类型: 单集库 / 系列库下, 放错库的影片整理到 ``misfit_target_id``."""
+    organize_target_id: int | None = None
+    """不需纠错的影片整理到该库; 空则整理在本库."""
+    misfit_target_id: int | None = None
+    """放错库的影片整理到该库; series_kind 不是 none 时必填, none 时必须为空."""
     scan: bool = True
 
     @model_validator(mode="after")
@@ -108,6 +114,9 @@ class LibraryResponse(BaseModel):
     trailer_pattern: str
     blacklist_patterns: list[str]
     min_file_size: int
+    series_kind: LibrarySeriesKind
+    organize_target_id: int | None = None
+    misfit_target_id: int | None = None
 
 
 class LibraryListResponse(BaseModel):
