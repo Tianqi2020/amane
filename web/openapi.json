@@ -5941,6 +5941,71 @@
         }
       }
     },
+    "/api/test-mode": {
+      "get": {
+        "tags": [
+          "test-mode"
+        ],
+        "summary": "Get Test Mode",
+        "operationId": "get_test_mode",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestModeStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/test-mode/undo": {
+      "post": {
+        "tags": [
+          "test-mode"
+        ],
+        "summary": "Undo Test Mode",
+        "description": "提交撤回任务; 同时只允许一个排队或运行.",
+        "operationId": "undo_test_mode",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestModeUndoResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/test-mode/commit": {
+      "post": {
+        "tags": [
+          "test-mode"
+        ],
+        "summary": "Commit Test Mode",
+        "description": "保留改动并清空记录: 永久删除各存放处里的原文件与账本, 不可恢复.",
+        "operationId": "commit_test_mode",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestModeCommitResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tools": {
       "get": {
         "tags": [
@@ -10953,6 +11018,9 @@
               "level": "INFO",
               "debug_capture": false
             }
+          },
+          "test_mode": {
+            "$ref": "#/components/schemas/TestModeConfig"
           },
           "plugins": {
             "additionalProperties": {
@@ -18148,6 +18216,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SemanticBenchmarkResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TestModeUndoResult"
                   }
                 ],
                 "discriminator": {
@@ -18165,6 +18236,7 @@
                     "scrape": "#/components/schemas/ScrapeResult",
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkResult",
                     "semantic_index": "#/components/schemas/SemanticIndexResult",
+                    "test_mode_undo": "#/components/schemas/TestModeUndoResult",
                     "upscale": "#/components/schemas/UpscaleResult"
                   }
                 }
@@ -18222,7 +18294,8 @@
           "delete",
           "semantic_index",
           "semantic_benchmark",
-          "actor_push"
+          "actor_push",
+          "test_mode_undo"
         ],
         "title": "TaskType"
       },
@@ -18238,6 +18311,158 @@
           "paused"
         ],
         "title": "TaskWorkerResponse"
+      },
+      "TestModeCommitResponse": {
+        "properties": {
+          "removed_stores": {
+            "type": "integer",
+            "title": "Removed Stores"
+          }
+        },
+        "type": "object",
+        "required": [
+          "removed_stores"
+        ],
+        "title": "TestModeCommitResponse"
+      },
+      "TestModeConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键全部撤回或确认后清空记录. 数据库不退回"
+          }
+        },
+        "type": "object",
+        "title": "TestModeConfig"
+      },
+      "TestModeLibraryCount": {
+        "properties": {
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id"
+          },
+          "library_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Name"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "title": "TestModeLibraryCount"
+      },
+      "TestModeStatusResponse": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "libraries": {
+            "items": {
+              "$ref": "#/components/schemas/TestModeLibraryCount"
+            },
+            "type": "array",
+            "title": "Libraries"
+          },
+          "storage_bytes": {
+            "type": "integer",
+            "title": "Storage Bytes"
+          },
+          "undo_running": {
+            "type": "boolean",
+            "title": "Undo Running"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "entries",
+          "libraries",
+          "storage_bytes",
+          "undo_running"
+        ],
+        "title": "TestModeStatusResponse"
+      },
+      "TestModeUndoResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "TestModeUndoResponse"
+      },
+      "TestModeUndoResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "test_mode_undo",
+            "title": "Type",
+            "default": "test_mode_undo"
+          },
+          "undone": {
+            "type": "integer",
+            "title": "Undone",
+            "default": 0
+          },
+          "noop": {
+            "type": "integer",
+            "title": "Noop",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UndoReportItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "TestModeUndoResult"
       },
       "TextDeltaRow": {
         "properties": {
@@ -18651,6 +18876,33 @@
         ],
         "title": "TurnUsageRow",
         "description": "回合收尾: 聚合用量归属当前助手消息, 同时标志本轮结束.\n\n正文不在此行重复: 适配器对每段正文都发 `TEXT_MESSAGE_CONTENT`, 故正文必然已由\n`TextDeltaRow` 落盘, 无须回退到整段文本."
+      },
+      "UndoReportItem": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "skipped",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "status",
+          "reason"
+        ],
+        "title": "UndoReportItem"
       },
       "UpscaleResult": {
         "properties": {

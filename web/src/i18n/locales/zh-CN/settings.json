@@ -15,7 +15,8 @@
     "llm": "LLM 翻译",
     "watermark": "水印",
     "semantic": "语义检索",
-    "feature_tags": "功能标签"
+    "feature_tags": "功能标签",
+    "test_mode": "测试模式"
   },
   "sections": {
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变"
@@ -1049,6 +1050,12 @@
       "favorite": {
         "label": "收藏标签",
         "description": "用于标记影片与演员收藏的用户标签"
+      }
+    },
+    "test_mode": {
+      "enabled": {
+        "label": "启用",
+        "description": "对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键撤回或确认后清空记录. 数据库不退回"
       }
     }
   }

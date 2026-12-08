@@ -15,7 +15,8 @@
     "llm": "LLM Translation",
     "watermark": "Watermark",
     "semantic": "Semantic Search",
-    "feature_tags": "Feature tags"
+    "feature_tags": "Feature tags",
+    "test_mode": "Test mode"
   },
   "sections": {
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
@@ -1049,6 +1050,12 @@
       "favorite": {
         "label": "Favorite tag",
         "description": "User tag used to mark favorited titles and actors"
+      }
+    },
+    "test_mode": {
+      "enabled": {
+        "label": "Enabled",
+        "description": "Log every change to library files, keep originals instead of deleting them, and undo or commit later. Database changes are not rolled back"
       }
     }
   }

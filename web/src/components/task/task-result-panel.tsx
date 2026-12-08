@@ -88,6 +88,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "rescrape":
     case "scan_invalid":
     case "delete":
+    case "test_mode_undo":
       return <EmptyHint visible={!failed} />;
     default:
       return assertNever(result, "TaskResult");
