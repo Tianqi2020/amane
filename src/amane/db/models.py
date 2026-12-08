@@ -1004,7 +1004,7 @@ class SeriesWorkStatus(StrEnum):
     """清单作品相对本地库的状态; 读取时按番号现算, 不落库."""
 
     OWNED = "owned"
-    """有 Metadata 且至少挂一个 MediaFile."""
+    """有 Metadata 且至少关联一个 MediaFile."""
     METADATA_ONLY = "metadata_only"
     """有 Metadata 但没有 MediaFile."""
     MISSING = "missing"

@@ -6,7 +6,7 @@ from ...db.models import SeriesWorkStatus
 
 
 class SeriesCatalogSeries(BaseModel):
-    """清单挂着的本地系列实体."""
+    """已关联清单的本地系列实体."""
 
     id: int
     name: str
@@ -37,7 +37,7 @@ class SeriesCatalogItem(BaseModel):
 
 
 class UnresolvedSeriesItem(BaseModel):
-    """名下有影片、却查不到 DMM 系列 ID 的本地系列."""
+    """名下有影片、却未找到 DMM 系列 ID 的本地系列."""
 
     series: SeriesCatalogSeries
     error: str

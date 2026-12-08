@@ -75,7 +75,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
     # --- 解析: 本地系列 ↔ DMM 系列 ID ---
 
     async def list_series_without_catalog(self) -> list[SeriesRef]:
-        """名下有影片、却还没挂到清单的本地系列 (含上次解析失败的)."""
+        """名下有影片、却还没关联清单的本地系列 (含上次解析失败的)."""
         has_films = exists(select(col(Metadata.id)).where(col(Metadata.series) == col(Series.name)))
         linked = exists(
             select(col(SeriesCatalogLink.series_id)).where(
@@ -105,7 +105,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             return link.catalog_id if link is not None else None
 
     async def link_series_catalog(self, series_id: int, dmm_series_id: str, name: str) -> SeriesCatalog:
-        """按 DMM 系列 ID 取回或新建清单, 并把本地系列挂上去 (覆盖此前的未解析记录)."""
+        """按 DMM 系列 ID 取回或新建清单, 并把本地系列关联上去 (覆盖此前的未解析记录)."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             catalog = (

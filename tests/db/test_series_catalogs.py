@@ -31,7 +31,7 @@ def _works(*numbers: str) -> list[SeriesWork]:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_series_without_catalog_needs_films_and_no_link(repo: Repository) -> None:
-    """只列名下有影片、还没挂清单的系列; 解析失败的继续列出, 挂上清单后不再列出."""
+    """只列名下有影片、还没关联清单的系列; 解析失败的继续列出, 关联清单后不再列出."""
     await repo.upsert_metadata("AAA-001", series="系列甲")
     await repo.upsert_metadata("BBB-001", series="系列乙")
     await repo.upsert_metadata("CCC-001")  # 无系列
@@ -39,9 +39,9 @@ async def test_series_without_catalog_needs_films_and_no_link(repo: Repository) 
     assert names == {"系列甲", "系列乙"}
 
     by_name = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
-    await repo.mark_series_unresolved(by_name["系列甲"], "查不到")
+    await repo.mark_series_unresolved(by_name["系列甲"], "未找到")
     assert {ref.name for ref in await repo.list_series_without_catalog()} == {"系列甲", "系列乙"}
-    assert await repo.get_series_link_error(by_name["系列甲"]) == "查不到"
+    assert await repo.get_series_link_error(by_name["系列甲"]) == "未找到"
     assert await repo.get_series_catalog_id(by_name["系列甲"]) is None
 
     catalog = await repo.link_series_catalog(by_name["系列甲"], "100", "系列甲")
@@ -52,7 +52,7 @@ async def test_series_without_catalog_needs_films_and_no_link(repo: Repository) 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_two_local_series_share_one_catalog(repo: Repository) -> None:
-    """同一 DMM 系列 ID 只有一张清单, 名字写法不同的本地系列都挂上去."""
+    """同一 DMM 系列 ID 只有一张清单, 名字写法不同的本地系列都关联上去."""
     first = await _series_id(repo, "系列 A")
     second = await _series_id(repo, "系列　A")
     one = await repo.link_series_catalog(first, "100", "系列 A")
@@ -172,12 +172,12 @@ async def test_summaries_count_and_order_by_gap(repo: Repository) -> None:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unresolved_listing_and_orphan_cleanup(repo: Repository) -> None:
-    series_id = await _series_id(repo, "查不到")
+    series_id = await _series_id(repo, "未找到")
     await repo.mark_series_unresolved(series_id, "没有线索")
     unresolved = await repo.list_unresolved_series()
-    assert [(row.series.name, row.error) for row in unresolved] == [("查不到", "没有线索")]
+    assert [(row.series.name, row.error) for row in unresolved] == [("未找到", "没有线索")]
 
-    await repo.link_series_catalog(series_id, "9", "查不到")
+    await repo.link_series_catalog(series_id, "9", "未找到")
     assert await repo.list_unresolved_series() == []
 
     unknown = 999_999

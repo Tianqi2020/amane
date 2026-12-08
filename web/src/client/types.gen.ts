@@ -6333,7 +6333,7 @@ export type SeriesCatalogListResponse = {
 /**
  * SeriesCatalogSeries
  *
- * 清单挂着的本地系列实体.
+ * 已关联清单的本地系列实体.
  */
 export type SeriesCatalogSeries = {
     /**
@@ -7705,7 +7705,7 @@ export type UndoReportItem = {
 /**
  * UnresolvedSeriesItem
  *
- * 名下有影片、却查不到 DMM 系列 ID 的本地系列.
+ * 名下有影片、却未找到 DMM 系列 ID 的本地系列.
  */
 export type UnresolvedSeriesItem = {
     series: SeriesCatalogSeries;

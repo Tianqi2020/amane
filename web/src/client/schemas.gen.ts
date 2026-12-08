@@ -12070,7 +12070,7 @@ export const SeriesCatalogSeriesSchema = {
         'name'
     ],
     title: 'SeriesCatalogSeries',
-    description: '清单挂着的本地系列实体.'
+    description: '已关联清单的本地系列实体.'
 } as const;
 
 export const SeriesFolderActionSchema = {
@@ -14581,7 +14581,7 @@ export const UnresolvedSeriesItemSchema = {
         'checked_at'
     ],
     title: 'UnresolvedSeriesItem',
-    description: '名下有影片、却查不到 DMM 系列 ID 的本地系列.'
+    description: '名下有影片、却未找到 DMM 系列 ID 的本地系列.'
 } as const;
 
 export const UpscaleResultSchema = {
