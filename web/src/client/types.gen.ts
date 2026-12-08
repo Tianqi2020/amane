@@ -3766,6 +3766,14 @@ export type MetadataListItem = {
      */
     release?: string | null;
     /**
+     * Release Physical
+     */
+    release_physical?: string | null;
+    /**
+     * Release Digital
+     */
+    release_digital?: string | null;
+    /**
      * Runtime
      */
     runtime?: number | null;
@@ -4046,6 +4054,14 @@ export type MetadataResponse = {
      * Release
      */
     release?: string | null;
+    /**
+     * Release Physical
+     */
+    release_physical?: string | null;
+    /**
+     * Release Digital
+     */
+    release_digital?: string | null;
     /**
      * Runtime
      */
