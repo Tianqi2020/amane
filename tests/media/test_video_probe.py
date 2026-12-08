@@ -1,0 +1,64 @@
+"""视频画面大小与帧率读取: 各容器的真实样例 (ffmpeg 生成, 几 KB), 测试本身不依赖 ffmpeg."""
+
+from pathlib import Path
+
+import pytest
+
+from amane.media.video_probe import probe_video_size
+from amane.parsing import VideoSize
+
+SAMPLES = Path(__file__).parent / "video_samples"
+
+
+@pytest.mark.parametrize(
+    ("name", "width", "height", "frame_rate"),
+    [
+        pytest.param("mp4_tail_3840x2160.mp4", 3840, 2160, 23.976, id="mp4_moov在尾部"),
+        pytest.param("mp4_faststart_1920x1080.mp4", 1920, 1080, 29.97, id="mp4_faststart"),
+        pytest.param("mp4_portrait_1080x1920.mp4", 1080, 1920, 59.94, id="mp4竖屏"),
+        pytest.param("mkv_1280x720.mkv", 1280, 720, 25.0, id="mkv"),
+        pytest.param("avi_640x480.avi", 640, 480, 30.0, id="avi"),
+        pytest.param("wmv_854x480.wmv", 854, 480, None, id="wmv_无标称帧率"),
+        pytest.param("ts_1920x1080.ts", 1920, 1080, 25.0, id="ts"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_probe_samples(name: str, width: int, height: int, frame_rate: float | None) -> None:
+    size = await probe_video_size(SAMPLES / name)
+    assert size is not None
+    assert (size.width, size.height) == (width, height)
+    if frame_rate is None:
+        assert size.frame_rate is None
+    else:
+        assert size.frame_rate == pytest.approx(frame_rate, abs=0.001)
+
+
+@pytest.mark.asyncio
+async def test_probe_returns_none_when_unreadable(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.mp4"
+    empty.touch()
+    text = tmp_path / "not-video.mkv"
+    text.write_text("hello, not a video", encoding="utf-8")
+    audio_only = tmp_path / "noise.mp4"
+    audio_only.write_bytes(b"\x00" * 4096)
+    pointer = tmp_path / "cloud.strm"
+    # 指针文件内容是视频地址, 即使内容是合法视频字节也不读取.
+    pointer.write_bytes((SAMPLES / "mkv_1280x720.mkv").read_bytes())
+    directory = tmp_path / "dir.mp4"
+    directory.mkdir()
+    cases: list[Path] = [empty, text, audio_only, pointer, directory, tmp_path / "missing.mp4"]
+    for case in cases:
+        assert await probe_video_size(case) is None, case
+
+
+@pytest.mark.asyncio
+async def test_probe_survives_library_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("libmediainfo failure")
+
+    monkeypatch.setattr("amane.media.video_probe.MediaInfo.parse", boom)
+    assert await probe_video_size(SAMPLES / "mkv_1280x720.mkv") is None
+
+
+def test_video_size_defaults() -> None:
+    assert VideoSize(width=1, height=2).frame_rate is None
