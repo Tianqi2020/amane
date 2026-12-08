@@ -4023,10 +4023,6 @@ export type MetadataPartial = {
         [key: string]: number;
     } | null;
     /**
-     * Rating
-     */
-    rating?: number | null;
-    /**
      * External Ids
      */
     external_ids?: {

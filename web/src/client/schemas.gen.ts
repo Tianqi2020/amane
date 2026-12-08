@@ -8126,17 +8126,6 @@ export const MetadataPartialSchema = {
             ],
             title: 'Scores'
         },
-        rating: {
-            anyOf: [
-                {
-                    type: 'number'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Rating'
-        },
         external_ids: {
             anyOf: [
                 {
