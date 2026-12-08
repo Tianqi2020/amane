@@ -84,7 +84,8 @@ _LABEL_FIELDS: dict[str, str] = {
     **dict.fromkeys(("分辨率", "解析度", "清晰度", "演员", "演員", "女优", "女優"), "drop"),
 }
 _LABEL_RE = re.compile(r"^\s*([^\s:：]{1,4})\s*[:：]\s*(.*?)\s*$")
-_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+_HIRAGANA_RE = re.compile(r"[぀-ゟ]")
+_JAPANESE_HIRAGANA_RATIO = 0.04
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 # 机翻工具追加的署名行.
 _CREDIT_RE = re.compile(r"^(由\s*\S+\s*提供翻译|Translated by .+)$", re.IGNORECASE)
@@ -109,11 +110,19 @@ def _split_labelled(tags: list[str], number: str) -> tuple[list[str], dict[str, 
     return plain, labelled
 
 
-def _clean_plot(plot: str | None) -> str | None:
-    """旧工具写「中文译文 + 日文原文 + 翻译署名」, 段间用 ``<br>`` 隔开: 去署名, 只留第一段的中文译文.
+def _is_japanese(paragraph: str) -> bool:
+    """平假名占非空白字符的比例 >= 4% 算日文; 片假名不算 (中文里的外来词与人名常用片假名)."""
+    chars = [ch for ch in paragraph if not ch.isspace()]
+    if not chars:
+        return False
+    return sum(1 for ch in chars if _HIRAGANA_RE.match(ch)) / len(chars) >= _JAPANESE_HIRAGANA_RATIO
 
-    第一段含假名 (没有译文, 写的是日文原文) 时无从取舍: 只有一段含假名就取那一段原文交给本程序按设置翻译,
-    多段都含假名则原样保留各段. 机翻译文不进入比对以外的流程.
+
+def _clean_plot(plot: str | None) -> str | None:
+    """旧工具写「中文译文 + 日文原文 + 翻译署名」: 去署名, 保留开头连续的非日文段落, 遇到第一段日文停止.
+
+    段间可以是 ``<br>  <br>`` (中间有空白)、``<br>`` 换行 ``<br>`` 或空行. 开头就是日文 (没有译文) 时无从取舍:
+    只有一段日文就取那一段原文交给本程序按设置翻译, 否则原样保留各段.
     """
     if plot is None:
         return None
@@ -128,12 +137,14 @@ def _clean_plot(plot: str | None) -> str | None:
             current = []
     if not paragraphs:
         return None
-    if not _KANA_RE.search(paragraphs[0]):
-        return paragraphs[0]
-    original = [p for p in paragraphs if _KANA_RE.search(p)]
-    if len(paragraphs) > 1 and len(original) == 1:
-        return original[0]
-    return "\n\n".join(paragraphs)
+    leading: list[str] = []
+    for paragraph in paragraphs:
+        if _is_japanese(paragraph):
+            break
+        leading.append(paragraph)
+    if leading:
+        return "\n\n".join(leading)
+    return paragraphs[0] if len(paragraphs) == 1 else "\n\n".join(paragraphs)
 
 
 def _parse_int(value: str | None) -> int | None:
