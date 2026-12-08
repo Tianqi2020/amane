@@ -1,0 +1,81 @@
+"""数据管理用的磁盘原语: 只统计、只删条目范围内的东西, 不跟随链接."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+from pathlib import Path
+
+from ...utils.path import is_name_surrogate_dir, path_is_under
+
+
+def walk_usage(path: Path, *, strict: bool = False) -> tuple[int, int]:
+    """目录 (或单个文件) 的 (字节数, 文件数). 不跟随符号链接与目录链接.
+
+    ``strict`` 时根目录读不开直接抛 ``OSError`` (调用方据此报该条出错); 子目录读不开一律跳过.
+    """
+    if not path.is_dir() or path.is_symlink():
+        st = path.lstat()
+        return (st.st_size, 1) if stat.S_ISREG(st.st_mode) else (0, 0)
+    size = 0
+    files = 0
+    stack = [os.fspath(path)]
+    first = True
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if not entry.is_junction():
+                                stack.append(entry.path)
+                        else:
+                            size += entry.stat(follow_symlinks=False).st_size
+                            files += 1
+                    except OSError:
+                        continue
+        except OSError:
+            if strict and first:
+                raise
+        first = False
+    return size, files
+
+
+def files_usage(paths: list[Path]) -> tuple[int, int]:
+    """若干条目 (文件或目录) 合计的 (字节数, 文件数); 不存在的跳过."""
+    size = 0
+    files = 0
+    for path in paths:
+        try:
+            part_size, part_files = walk_usage(path)
+        except OSError:
+            continue
+        size += part_size
+        files += part_files
+    return size, files
+
+
+def remove_entry(path: Path, root: Path) -> None:
+    """删除 ``root`` 之下的一个文件或目录; 路径必须字面落在 ``root`` 内且不是 ``root`` 自身.
+
+    符号链接与目录链接只删链接自身. 失败抛 ``OSError``, 不吞.
+    """
+    if not path_is_under(path, root) or path_is_under(root, path):
+        raise OSError(f"路径不在允许的范围内: {path}")
+    if path.is_symlink():
+        path.unlink()
+    elif is_name_surrogate_dir(path):
+        path.rmdir()
+    elif path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def disk_free(path: Path) -> int | None:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
