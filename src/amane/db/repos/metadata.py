@@ -54,6 +54,7 @@ from .facet_helpers import (
     select_facet_link_ids,
     sync_metadata_facets,
 )
+from .media import sync_definition
 
 logger = structlog.get_logger()
 
@@ -651,6 +652,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.exec(sqla_delete(MetadataUserTag).where(col(MetadataUserTag.metadata_id) == source_id))
                 await cascade_delete_metadata(session, source)
 
+            # 目标与来源的 VR 状态可能不同: 迁来的文件按目标重算有效分辨率.
+            moved = await session.exec(select(MediaFile).where(col(MediaFile.metadata_id) == target_id))
+            for media in moved.all():
+                await sync_definition(session, media)
+                session.add(media)
             await session.commit()
             await session.refresh(target)
         await self._drop_embeddings(source_id_list)

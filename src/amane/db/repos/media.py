@@ -28,7 +28,7 @@ from .base import RepositoryMixinBase, acquire_write_lock, chunks
 def _apply_path_phase(media: MediaFile) -> None:
     """path 是真值, 相位列是投影; 创建与改 path 时必须回填.
 
-    只回填 path 能推出的相位 (有效分辨率另由 ``_sync_definition`` 回填). 同目录字幕不是 path 的投影,
+    只回填 path 能推出的相位 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
     由调用方另经 ``handlers._common.refresh_external_subtitle`` 写入.
     """
     phase = file_phase_from_path(media.path)
@@ -36,7 +36,7 @@ def _apply_path_phase(media: MediaFile) -> None:
     media.has_subtitle_in_name = phase["has_subtitle"]
 
 
-async def _sync_definition(session: AsyncSession, media: MediaFile) -> None:
+async def sync_definition(session: AsyncSession, media: MediaFile) -> None:
     """重算 ``definition`` (有效分辨率): 实测宽高优先 (VR 条目与 2D 分档不同), 回退文件名标记.
 
     实测宽高、手动立体排布、所属条目 (VR 状态) 与 path 任一变化后必须调用.
@@ -87,7 +87,7 @@ class MediaRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             media = MediaFile(library_id=library_id, **updates)
             _apply_path_phase(media)
-            await _sync_definition(session, media)
+            await sync_definition(session, media)
             session.add(media)
             await session.commit()
             await session.refresh(media)
@@ -256,7 +256,7 @@ class MediaRepoMixin(RepositoryMixinBase):
             if "stereo_format" in updates:
                 media.stereo_format = updates["stereo_format"]
             if updates.keys() & {"path", "video_width", "video_height", "stereo_format", "metadata_id"}:
-                await _sync_definition(session, media)
+                await sync_definition(session, media)
             if "definition" in updates:
                 media.definition = updates["definition"]
             if "has_external_subtitle" in updates:
@@ -285,7 +285,7 @@ class MediaRepoMixin(RepositoryMixinBase):
                 return MediaFilePathWrite(updated=None, occupant=None)
             media.path = target
             _apply_path_phase(media)
-            await _sync_definition(session, media)
+            await sync_definition(session, media)
             media.updated_at = _utcnow()
             session.add(media)
             await session.commit()
