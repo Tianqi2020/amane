@@ -31,6 +31,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `tasks` | `/tasks` | 队列 + `POST /batch`(操作既有) + `POST /batch/submit`(批量入队) + worker 暂停领队 + 终态 `record` + 日志尾部 |
 | `schedules` | `/schedules` | cron CRUD + trigger |
 | `test-mode` | `/test-mode` | 测试模式状态 / 撤回 (202, 提交 `TEST_MODE_UNDO`, 只经此端点入队) / 确认 (清空记录与存放处, 持全部库锁) |
+| `data-usage` | `/data-usage` | 数据目录 / 日志目录 / 库内回收目录的占用与分级 (`app/data_usage/`); 清除按条目 key, 含受保护项整批 422, 有任务执行时含资源类 / 工具 / 模型整批 409; 资源经 `ResourceStore`, 库内回收目录经 `library/delete.py`, 译文与向量经各自 `clear()`, 其余只删 `data_dir` / `log_dir` 内的条目 |
 | `config` | `/config` | HotSettings + schema |
 | `plugins` | `/plugins` | 插件目录、安装 / 卸载 / 热扫描、配置 schema 与启用状态 |
 | `network` | `/network` | 刮削来源连通性探测 / 浏览器后端可用性 |

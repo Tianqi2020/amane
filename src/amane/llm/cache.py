@@ -88,6 +88,19 @@ class TranslationCache:
         )
         await conn.commit()
 
+    async def clear(self) -> int:
+        """清空全部译文并回收文件空间, 返回删除的条数. 沿用已打开的连接, 不删文件; 文件不存在时不创建."""
+        if self._conn is None and not Path(self._db_path).is_file():
+            return 0
+        conn = await self._ensure()
+        cur = await conn.execute("DELETE FROM translations")
+        removed = max(0, cur.rowcount)
+        await conn.commit()
+        # VACUUM 不能在事务内; WAL 模式下还要截断日志文件, 否则空间不会还给磁盘.
+        await conn.execute("VACUUM")
+        await conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return removed
+
     async def close(self) -> None:
         if self._conn is not None:
             await self._conn.close()
