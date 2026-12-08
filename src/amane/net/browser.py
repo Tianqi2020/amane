@@ -51,6 +51,10 @@ _SOLVER_SESSION_TIMEOUT_S = 15.0
 _CLEARANCE_TIMEOUT_CAP_S = 15.0
 # 同一来源连续这么多次「刚记下就复用失败」后停用复用 (直到池重建): 说明出口 / 指纹对不上, 复用只是白费一次直连.
 _CLEARANCE_BREAKER_LIMIT = 3
+# 熔断后的冷却时间 (秒): 到期重新允许复用 (出口 / 指纹问题可能已恢复), 再连续失败则立即重新熔断.
+_CLEARANCE_BREAKER_COOLDOWN_S = 600.0
+# 这些状态码说明 clearance 失效 (被拦); 其余非 200 (404 等) 与挑战无关, 只是这个 URL 不能直连取到, 不作废.
+_CLEARANCE_INVALID_STATUSES = frozenset({403, 503})
 # 直连复用遇 429: 无 Retry-After 时等这么久 (秒), 最长不超过上限; 之后经限速器重试一次.
 _CLEARANCE_429_DEFAULT_WAIT_S = 5.0
 _CLEARANCE_429_MAX_WAIT_S = 30.0
@@ -720,7 +724,9 @@ class SolverBackend:
         | None = None,
         acquire: Callable[[str], Awaitable[None]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._monotonic = monotonic
         self._acquire = acquire
         self._sleep = sleep
         self._reuse_clearance = reuse_clearance
@@ -728,7 +734,7 @@ class SolverBackend:
         self._clearance_fetcher = clearance_fetcher or _curl_clearance_fetch
         self._clearances: dict[str, _Clearance] = {}
         self._clearance_quick_failures: dict[str, int] = {}
-        self._clearance_disabled: set[str] = set()
+        self._clearance_disabled: dict[str, float] = {}  # 来源 -> 冷却到期时刻 (monotonic)
         self._web_provider = web_provider
         self._url = url.rstrip("/")
         self._default_timeout = default_timeout
@@ -754,7 +760,8 @@ class SolverBackend:
         if wait_for is not None or network_idle_timeout is not None:
             logger.debug("solver ignores wait_for and network idle timeout", scope=scope)
         effective = timeout if timeout is not None else self._default_timeout
-        reused, failed = await self._try_reuse_clearance(url, scope, effective, cookies)
+        tried = self._clearances.get(scope)  # 本请求已试过的 clearance (没有则为 None)
+        reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies)
         if reused is not None:
             return reused, None
         # 加锁顺序固定: scope 锁 -> 全局信号量 -> _lock (会话创建). 先拿 scope 锁, 同来源排队的请求
@@ -767,8 +774,9 @@ class SolverBackend:
         try:
             async with self._semaphore:
                 current = self._clearances.get(scope)
-                if failed is not None and current is not None and current is not failed:
-                    # 排队期间别的请求已刷新 clearance: 再试一次复用 (仅一次, 不循环), 免得一窝蜂都去打 solver.
+                if current is not None and current is not tried:
+                    # 排队期间别的请求已记下 / 刷新 clearance (含首批并发时原本没有的): 再试一次复用 (仅一次, 不循环),
+                    # 免得一窝蜂都去打 solver.
                     reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies)
                     if reused is not None:
                         return reused, None
@@ -822,7 +830,7 @@ class SolverBackend:
         host = urlsplit(url).hostname
         if not (isinstance(user_agent, str) and user_agent and host) or clearance_impersonate(user_agent) is None:
             return
-        if scope in self._clearance_disabled:
+        if self._reuse_disabled(scope):
             return
         cookies = filter_clearance_cookies(solution.get("cookies"), host)
         # 没有 cf_clearance 说明该页没过 Cloudflare 盾 (如 use_browser=always 的 JS 渲染站): 直连拿到的是原始 HTML, 不能替代渲染.
@@ -837,9 +845,7 @@ class SolverBackend:
         正文为 None 表示未命中 / 失效 (调用方改走 solver); 第二项非 None 时是刚判定失效的那条记录.
         直连不占 solver 并发信号量与 scope 锁: 它不经过 solver 的浏览器标签.
         """
-        clearance = (
-            self._clearances.get(scope) if self._reuse_clearance and scope not in self._clearance_disabled else None
-        )
+        clearance = self._clearances.get(scope) if self._reuse_clearance and not self._reuse_disabled(scope) else None
         host = urlsplit(url).hostname
         if clearance is None or not host:
             return None, None
@@ -880,9 +886,13 @@ class SolverBackend:
             logger.debug("solver clearance reuse still rate limited; falling back to solver", scope=scope)
             return None, None
         block = classify_block(text) if status == 200 else None
-        if status != 200 or block in _FAILOVER_BLOCKS:
+        if status in _CLEARANCE_INVALID_STATUSES or block in _FAILOVER_BLOCKS:
             self._drop_clearance(scope, clearance, f"status {status}" + (f", {block}" if block is not None else ""))
             return None, clearance
+        if status != 200:
+            # 404 等与挑战无关: 这个 URL 直连取不到, 交给 solver 走常规路径; clearance 仍有效, 不计熔断.
+            logger.debug("solver clearance reuse got non-challenge status; falling back", scope=scope, status=status)
+            return None, None
         clearance.reused = True
         self._clearance_quick_failures.pop(scope, None)
         return text, None
@@ -901,13 +911,24 @@ class SolverBackend:
         failures = self._clearance_quick_failures.get(scope, 0) + 1
         self._clearance_quick_failures[scope] = failures
         if failures >= _CLEARANCE_BREAKER_LIMIT and scope not in self._clearance_disabled:
-            self._clearance_disabled.add(scope)
+            self._clearance_disabled[scope] = self._monotonic() + _CLEARANCE_BREAKER_COOLDOWN_S
             logger.warning(
                 "solver clearance reuse disabled for scope after repeated immediate failures "
                 "(egress IP or TLS fingerprint likely differs from the solver's)",
                 scope=scope,
                 failures=failures,
             )
+
+    def _reuse_disabled(self, scope: str) -> bool:
+        """熔断中返回 True; 冷却到期则解除, 并把失败计数留在阈值前一格 (探测再失败立即重新熔断)."""
+        until = self._clearance_disabled.get(scope)
+        if until is None:
+            return False
+        if self._monotonic() < until:
+            return True
+        del self._clearance_disabled[scope]
+        self._clearance_quick_failures[scope] = _CLEARANCE_BREAKER_LIMIT - 1
+        return False
 
     def _lock_for(self, scope: str) -> asyncio.Lock:
         """会话级互斥: 一个会话只有一个浏览器标签, 并发请求会互相读到对方导航的正文."""
