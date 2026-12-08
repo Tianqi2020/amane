@@ -22,7 +22,7 @@ FANZA_TV_QUERY = """query FetchFanzaTvPlusContent($id: ID!, $device: Device!, $i
       maker { name }
       label { name }
       genres { name }
-      reviewSummary { averagePoint }
+      reviewSummary { averagePoint reviewerCount }
       playInfo { duration }
     }
   }
@@ -56,6 +56,8 @@ class _SampleMovie(ResponseModel):
 class _ReviewSummary(ResponseModel):
     # 缺评分以 None 表示; 0.0 会被聚合当作真实评分.
     averagePoint: float | None = None
+    # 评分人数; FANZA TV 与 DMM TV 的字段名, 数字版另见 ``_DigitalReviewSummary.total``.
+    reviewerCount: int | None = None
 
 
 class _PlayInfo(ResponseModel):
@@ -110,10 +112,10 @@ DMM_TV_QUERY = """query FetchVideo($seasonId: ID!, $device: Device!) {
     staffs { roleName staffName }
     genres { name }
     ... on VideoSeason {
-      reviewSummary { averagePoint }
+      reviewSummary { averagePoint reviewerCount }
     }
     ... on VideoLegacySeason {
-      reviewSummary { averagePoint }
+      reviewSummary { averagePoint reviewerCount }
     }
   }
 }"""
@@ -182,6 +184,7 @@ DIGITAL_QUERY = """query FetchDigitalContent($id: ID!) {
   }
   reviewSummary(contentId: $id) {
     average
+    total
   }
 }"""
 
@@ -212,6 +215,7 @@ class _DigitalSampleMovie(ResponseModel):
 class _DigitalReviewSummary(ResponseModel):
     # 缺评分以 None 表示; 0.0 会被聚合当作真实评分.
     average: float | None = None
+    total: int | None = None
 
 
 class DigitalContent(ResponseModel):

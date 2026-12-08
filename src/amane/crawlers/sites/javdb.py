@@ -26,6 +26,9 @@ def _parse_actors(html: Selector) -> list[FilmActor]:
     return actors
 
 
+#: 评分文本里的人数: 中文 ``由1074人評價`` 与英文 ``by 1074 users`` 两种界面语言.
+_SCORE_COUNT_PATTERN = re.compile(r"(?:由\s*|by\s+)(\d[\d,]*)\s*(?:人|users?)", re.IGNORECASE)
+
 #: 登录面板整页渲染时的表单. 其余页面把同一份表单放进导航的模态框, 两处都带密码框, 只有模态框祖先能区分.
 _LOGIN_FORM = (
     '//form[contains(@class, "auth-view")][.//input[@type="password"]][not(ancestor::div[contains(@class, "modal")])]'
@@ -141,6 +144,7 @@ class JavDBCrawler(Crawler):
         score_text = extract_text(html, "//span[@class='score-stars']/following-sibling::text()[1]")
         # 站内评分是五分制.
         score = self._parse_score(score_text)
+        score_count = self._parse_score_count(score_text)
 
         extrafanart = extract_all_texts(html, "//div[@class='tile-images preview-images']/a[@class='tile-item']/@href")
         trailer_url = extract_text(html, "//video[@id='preview-video']/source/@src")
@@ -160,6 +164,7 @@ class JavDBCrawler(Crawler):
             thumb_urls=[thumb_url] if thumb_url else [],
             score=score,
             score_max=5.0,
+            score_count=score_count,
             extrafanart=extrafanart,
             trailer_urls=[trailer_url] if trailer_url else [],
             source_url=url,
@@ -172,6 +177,15 @@ class JavDBCrawler(Crawler):
             return None
         match = re.search(r"(\d+)", text)
         return int(match.group(1)) if match else None
+
+    @staticmethod
+    def _parse_score_count(text: str) -> int | None:
+        """评分人数: 中文界面形如 ``由1074人評價``, 英文界面形如 ``by 1074 users``; 认不出返回 None."""
+        match = _SCORE_COUNT_PATTERN.search(text)
+        if match is None:
+            return None
+        count = int(match.group(1).replace(",", ""))
+        return count if count > 0 else None
 
     @staticmethod
     def _parse_score(text: str) -> float | None:
