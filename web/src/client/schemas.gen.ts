@@ -4438,6 +4438,7 @@ export const HotSettingsSchema = {
         nfo_import: {
             $ref: '#/components/schemas/NfoImportConfig',
             default: {
+                auto_on_scrape: false,
                 llm_enabled: false,
                 api_type: 'anthropic',
                 base_url: 'https://api.anthropic.com',
@@ -8348,6 +8349,12 @@ export const NfoConfigSchema = {
 
 export const NfoImportConfigSchema = {
     properties: {
+        auto_on_scrape: {
+            type: 'boolean',
+            title: 'Auto On Scrape',
+            description: '刮削媒体库里的文件时自动读取旁边的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削',
+            default: false
+        },
         llm_enabled: {
             type: 'boolean',
             title: 'Llm Enabled',
