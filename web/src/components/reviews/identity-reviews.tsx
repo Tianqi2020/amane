@@ -1,0 +1,249 @@
+import { Badge, Box, Button, Group, SegmentedControl, Stack, Table, Text } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import type { ParseKeys } from "i18next";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  listIdentityReviewsOptions,
+  listIdentityReviewsQueryKey,
+  resolveIdentityReviewMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type {
+  IdentityDifference,
+  IdentityResolution,
+  IdentityReviewItem,
+  IdentityReviewStatus,
+  IdentityVerdict,
+} from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
+import { extractErrorMessage } from "@/lib/api-error";
+import { exhaustiveRecord } from "@/lib/exhaustive";
+
+const PAGE_SIZE = 50;
+const STATUSES = ["pending", "resolved"] as const satisfies readonly IdentityReviewStatus[];
+
+const STATUS_I18N_KEY = exhaustiveRecord<IdentityReviewStatus>()({
+  pending: "identity.status.pending",
+  resolved: "identity.status.resolved",
+} as const satisfies Record<IdentityReviewStatus, ParseKeys<"nfoReviews">>);
+
+const RESOLUTION_I18N_KEY = exhaustiveRecord<IdentityResolution>()({
+  confirmed: "identity.resolution.confirmed",
+  recheck_passed: "identity.resolution.recheck_passed",
+} as const satisfies Record<IdentityResolution, ParseKeys<"nfoReviews">>);
+
+const VERDICT_I18N_KEY = exhaustiveRecord<IdentityVerdict>()({
+  no: "identity.verdict.no",
+  undecided: "identity.verdict.undecided",
+  low_confidence: "identity.verdict.low_confidence",
+  unavailable: "identity.verdict.unavailable",
+} as const satisfies Record<IdentityVerdict, ParseKeys<"nfoReviews">>);
+
+const DASH = "—";
+
+function show(value: IdentityDifference["nfo"]): string {
+  if (value == null) return DASH;
+  return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+/** 身份审核: 旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被搁置整理的文件. */
+export function IdentityReviews() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const [status, setStatus] = useState<IdentityReviewStatus>("pending");
+  const [page, setPage] = useState(1);
+
+  const { data, isLoading } = useQuery(
+    listIdentityReviewsOptions({
+      query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+    }),
+  );
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+
+  const resolve = useMutation({
+    ...resolveIdentityReviewMutation(),
+    onSuccess: (res) => {
+      notifications.show({ message: t("identity.confirmed"), color: "teal" });
+      if (res.organize_task_ids.length > 0) {
+        notifications.show({
+          message: t("organizeQueued", { num: res.organize_task_ids.length }),
+          color: "blue",
+        });
+      }
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: listIdentityReviewsQueryKey() }),
+  });
+
+  return (
+    <Stack gap="md">
+      <SegmentedControl
+        w="fit-content"
+        value={status}
+        onChange={(v) => {
+          const next = STATUSES.find((s) => s === v);
+          if (next == null) return;
+          setStatus(next);
+          setPage(1);
+        }}
+        data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
+      />
+      {items.length === 0 && !isLoading ? (
+        <Text c="dimmed" ta="center" py="xl">
+          {t("identity.empty")}
+        </Text>
+      ) : (
+        <Box style={{ overflowX: "auto" }}>
+          <Table verticalSpacing="sm" highlightOnHover miw={900}>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th w={170}>{t("columns.number")}</Table.Th>
+                <Table.Th w={260}>{t("identity.columns.path")}</Table.Th>
+                <Table.Th>{t("identity.columns.differences")}</Table.Th>
+                <Table.Th w={220}>{t("identity.columns.verdict")}</Table.Th>
+                <Table.Th w={status === "pending" ? 220 : 160}>{t("columns.actions")}</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {items.map((item) => (
+                <ReviewRow
+                  key={item.id}
+                  item={item}
+                  busy={resolve.isPending}
+                  onSame={() =>
+                    resolve.mutate({ path: { review_id: item.id }, body: { action: "same" } })
+                  }
+                />
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Box>
+      )}
+      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
+    </Stack>
+  );
+}
+
+function ReviewRow({
+  item,
+  busy,
+  onSame,
+}: {
+  item: IdentityReviewItem;
+  busy: boolean;
+  onSame: () => void;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Link
+          to="/meta/$metadataId"
+          params={{ metadataId: String(item.metadata_id) }}
+          style={{
+            color: "var(--mantine-color-anchor)",
+            fontWeight: 600,
+            fontSize: "var(--mantine-font-size-sm)",
+          }}
+        >
+          {item.number}
+        </Link>
+        {item.title != null && (
+          <Text size="xs" c="dimmed" lineClamp={2}>
+            {item.title}
+          </Text>
+        )}
+      </Table.Td>
+      <Table.Td>
+        <Text size="sm" style={{ wordBreak: "break-all" }}>
+          {item.path}
+        </Text>
+        {item.file_duration != null && (
+          <Text size="xs" c="dimmed">
+            {t("identity.fileDuration", { minutes: Math.round(item.file_duration / 60) })}
+          </Text>
+        )}
+      </Table.Td>
+      <Table.Td>
+        <Table withRowBorders={false} verticalSpacing={2} horizontalSpacing="xs">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th />
+              <Table.Th>{t("columns.nfo")}</Table.Th>
+              <Table.Th>{t("columns.online")}</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {item.differences.map((d) => (
+              <Table.Tr key={d.field}>
+                <Table.Td>
+                  <Text size="xs">{t(`fields.${d.field}`)}</Text>
+                </Table.Td>
+                <Table.Td>
+                  <Text size="xs" style={{ wordBreak: "break-word" }}>
+                    {show(d.nfo)}
+                  </Text>
+                </Table.Td>
+                <Table.Td>
+                  <Text size="xs" style={{ wordBreak: "break-word" }}>
+                    {show(d.online)}
+                  </Text>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.Td>
+      <Table.Td>
+        <Stack gap={2}>
+          <Badge size="sm" variant="light" color="orange">
+            {t(VERDICT_I18N_KEY[item.verdict])}
+          </Badge>
+          {item.confidence != null && (
+            <Text size="xs" c="dimmed">
+              {t("confidence", { value: item.confidence.toFixed(2) })}
+            </Text>
+          )}
+          {item.reason !== "" && (
+            <Text size="xs" c="dimmed" style={{ wordBreak: "break-word" }}>
+              {item.reason}
+            </Text>
+          )}
+        </Stack>
+      </Table.Td>
+      <Table.Td>
+        {item.status === "pending" ? (
+          <Stack gap={4}>
+            <Group gap={4}>
+              <Button size="compact-xs" variant="light" disabled={busy} onClick={onSame}>
+                {t("identity.actions.same")}
+              </Button>
+              <Button
+                size="compact-xs"
+                variant="default"
+                onClick={() =>
+                  notifications.show({ message: t("identity.differentHint"), color: "blue" })
+                }
+              >
+                {t("identity.actions.different")}
+              </Button>
+            </Group>
+          </Stack>
+        ) : (
+          item.resolution != null && (
+            <Badge size="sm" variant="light">
+              {t(RESOLUTION_I18N_KEY[item.resolution])}
+            </Badge>
+          )
+        )}
+      </Table.Td>
+    </Table.Tr>
+  );
+}
