@@ -3977,6 +3977,80 @@ export const HotSettingsSchema = {
     description: '运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败.'
 } as const;
 
+export const ImageTrashListingSchema = {
+    properties: {
+        batches: {
+            items: {
+                $ref: '#/components/schemas/TrashBatchListing'
+            },
+            type: 'array',
+            title: 'Batches'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'batches'
+    ],
+    title: 'ImageTrashListing'
+} as const;
+
+export const ImageTrashRestoreRequestSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/RestoreItem'
+            },
+            type: 'array',
+            maxItems: 5000,
+            minItems: 1,
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'ImageTrashRestoreRequest',
+    description: '还原请求: 条目取自列表接口, 一个请求共用一个还原批次.'
+} as const;
+
+export const ImageTrashRestoreResponseSchema = {
+    properties: {
+        results: {
+            items: {
+                $ref: '#/components/schemas/RestoreResult'
+            },
+            type: 'array',
+            title: 'Results'
+        },
+        restored: {
+            type: 'integer',
+            title: 'Restored'
+        },
+        missing: {
+            type: 'integer',
+            title: 'Missing'
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed'
+        }
+    },
+    type: 'object',
+    required: [
+        'results',
+        'restored',
+        'missing',
+        'failed'
+    ],
+    title: 'ImageTrashRestoreResponse'
+} as const;
+
 export const InterruptSchema = {
     properties: {
         id: {
@@ -8480,6 +8554,69 @@ export const RescrapeTargetSchema = {
     description: '滚动补刮选取的实体种类. 每个已选项各自选取 limit 条.'
 } as const;
 
+export const RestoreItemSchema = {
+    properties: {
+        batch: {
+            type: 'string',
+            title: 'Batch'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        }
+    },
+    type: 'object',
+    required: [
+        'batch',
+        'path'
+    ],
+    title: 'RestoreItem'
+} as const;
+
+export const RestoreOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'restored',
+        'missing',
+        'failed'
+    ],
+    title: 'RestoreOutcome'
+} as const;
+
+export const RestoreResultSchema = {
+    properties: {
+        batch: {
+            type: 'string',
+            title: 'Batch'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        outcome: {
+            $ref: '#/components/schemas/RestoreOutcome'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        }
+    },
+    type: 'object',
+    required: [
+        'batch',
+        'path',
+        'outcome'
+    ],
+    title: 'RestoreResult'
+} as const;
+
 export const RetriedRowSchema = {
     properties: {
         seq: {
@@ -9330,7 +9467,7 @@ export const ScrapingConfigSchema = {
         keep_existing_images: {
             type: 'boolean',
             title: 'Keep Existing Images',
-            description: '整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的',
+            description: '整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原',
             default: true
         },
         verify_cover: {
@@ -11493,6 +11630,86 @@ export const ToolSummarySchema = {
     ],
     title: 'ToolSummary',
     description: '目录索引里的一条: 够选工具, 不够直接构造复杂入参.'
+} as const;
+
+export const TrashBatchKindSchema = {
+    type: 'string',
+    enum: [
+        'organize',
+        'restore',
+        'unknown'
+    ],
+    title: 'TrashBatchKind'
+} as const;
+
+export const TrashBatchListingSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        manifest: {
+            $ref: '#/components/schemas/TrashBatchManifest'
+        },
+        entries: {
+            items: {
+                $ref: '#/components/schemas/TrashEntry'
+            },
+            type: 'array',
+            title: 'Entries'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'manifest',
+        'entries'
+    ],
+    title: 'TrashBatchListing'
+} as const;
+
+export const TrashBatchManifestSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/TrashBatchKind'
+        },
+        started_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Started At'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'started_at'
+    ],
+    title: 'TrashBatchManifest',
+    description: '批次清单: 回收目录里批次目录的自描述, 随首次挪入创建.'
+} as const;
+
+export const TrashEntrySchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        },
+        original_exists: {
+            type: 'boolean',
+            title: 'Original Exists'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'size',
+        'original_exists'
+    ],
+    title: 'TrashEntry'
 } as const;
 
 export const TrashSummaryResponseSchema = {

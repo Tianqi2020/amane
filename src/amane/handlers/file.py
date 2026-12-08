@@ -1,4 +1,6 @@
+import filecmp
 import shutil
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6,11 +8,21 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..config import HotSettings, NfoConfig, WatermarkConfig
+from ..config import HotSettings, NfoConfig
 from ..db.models import Library, MediaFile
 from ..db.repo_types import MediaFileUpdates
 from ..enums import ActorGender, DownloadableResource, LinkMode
-from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan, ancestor_dirs, prune_empty_dirs
+from ..library import (
+    MEDIA_EXTENSIONS,
+    LibraryFileKind,
+    LibraryScan,
+    TrashBatch,
+    TrashBatchKind,
+    ancestor_dirs,
+    move_to_trash,
+    prune_empty_dirs,
+    undo_trash,
+)
 from ..library.rules import is_in_trash
 from ..media import (
     CoverKind,
@@ -94,10 +106,14 @@ async def execute_file_operations(
     safe_dirs: Sequence[Path] | None = (),
     watermark_dir: Path | None = None,
     actor_genders: dict[str, ActorGender] | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_external_subtitle``.
 
     未带库列时函数不报错, 直接少打中字角标 — 调用方负责构造.
+
+    ``trash_batch`` 是本次任务的回收批次: 关闭「保留已有图片」时被替换的旧图挪进其中.
+    未传入时按调用时刻生成一个类型为 unknown 的批次.
     """
     source_path = await existing_disk_path(Path(media_file.path))
     if source_path is None:
@@ -132,6 +148,7 @@ async def execute_file_operations(
             content_type=metadata.content_type,
             watermark_dir=watermark_dir,
             library=library,
+            trash_batch=trash_batch,
         )
 
     # 发现字幕: 必须在视频移动前检查同目录.
@@ -216,6 +233,7 @@ async def apply_file_operations(
     web_client: WebClient | None = None,
     safe_dirs: Sequence[Path] | None = (),
     watermark_dir: Path | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> FileOperationsResult | None:
     """缺少 media_file_id 或对应记录时返回 None (跳过, 不视为失败).
     Library 由 MediaFile.library_id 派生.
@@ -258,6 +276,7 @@ async def apply_file_operations(
         safe_dirs=safe_dirs,
         watermark_dir=watermark_dir,
         actor_genders=actor_genders,
+        trash_batch=trash_batch,
     )
 
 
@@ -360,67 +379,102 @@ def _place_library_images(
     file_info: FileInfo | None,
     content_type: ContentType,
     watermark_dir: Path | None,
+    library_root: Path | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> None:
-    # 复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上,
-    # 否则重跑整理会在旧图上叠加第二层水印.
+    # 复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上.
     # fanart 没有刮削来源, 内容取 thumb, 随 thumb 一同重写.
+    # 最终产物 (复制 → 裁切 → 水印) 先在库外的临时目录生成, 再与库内目标逐字节比较:
+    # 相同则不写入也不回收, 重跑整理既不堆积回收目录, 也不会在旧图上叠加第二层水印;
+    # 不同才把旧文件挪进回收目录 (挪动失败即抛错, 不覆盖原图), 再写入新文件.
     keep = config.scraping.keep_existing_images if config is not None else False
-    written: list[Path] = []
+    batch = trash_batch if trash_batch is not None else TrashBatch.start(TrashBatchKind.UNKNOWN)
+    # 无配置时按水印默认关闭处理.
+    stamps = config is not None and config.watermark.enabled and file_info is not None
 
-    def place(source: Path, target: Path) -> None:
-        if keep and target.exists():
-            return
-        target.parent.mkdir(parents=True, exist_ok=True)
-        _write_into_library(source, target)
-        written.append(target)
+    with tempfile.TemporaryDirectory(prefix="amane-place-") as tmp_name:
+        tmp_dir = Path(tmp_name)
+        staged_count = 0
 
-    if thumb_local is not None and DownloadableResource.thumb in kinds:
-        place(thumb_local, paths.thumb)
-        place(thumb_local, paths.fanart)
+        def staging(suffix: str) -> Path:
+            nonlocal staged_count
+            staged_count += 1
+            return tmp_dir / f"{staged_count}{suffix}"
 
-    if DownloadableResource.poster in kinds and not (keep and paths.poster.exists()):
-        if poster_local is not None:
-            place(poster_local, paths.poster)
-        elif (
-            thumb_local is not None
-            and config is not None
-            and config.scraping.crop_poster
-            and allows_poster_crop(content_type)
-            and _cover_croppable(paths.thumb, config)
-        ):
-            paths.poster.parent.mkdir(parents=True, exist_ok=True)
-            crop_poster(
-                paths.thumb,
-                paths.poster,
-                poster_ratio=config.scraping.poster_ratio,
+        def apply_watermark(path: Path) -> None:
+            if config is None or file_info is None or not stamps:
+                return
+            apply_cover_watermarks_from_info(
+                path,
+                file_info,
+                content_type,
                 jpeg_quality=config.scraping.jpeg_quality,
+                watermark_dir=watermark_dir,
+                scale=config.watermark.scale,
+                corners=config.watermark.corners,
             )
-            written.append(paths.poster)
 
-    if trailer_local is not None and DownloadableResource.trailer in kinds:
-        place(trailer_local, paths.trailer)
+        def install(final: Path, target: Path) -> None:
+            trashed: Path | None = None
+            if target.exists():
+                if filecmp.cmp(final, target, shallow=False):
+                    return
+                trashed = move_to_trash(target, batch, library_root)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _write_into_library(final, target)
+            except OSError:
+                # 写入失败: 旧文件放回原位, 异常继续向上抛, 任务按失败上报.
+                if trashed is not None:
+                    undo_trash(trashed, target)
+                raise
 
-    # 已有剧照目录视为一整套, 不往里混入命名规则不同的新图.
-    extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
-    if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
-        for name, p in extrafanart_targets:
-            place(p, paths.extrafanart_dir / name)
+        def place(source: Path, target: Path, *, cover: bool = False) -> None:
+            if keep and target.exists():
+                return
+            final = source
+            if cover and stamps:
+                final = staging(target.suffix)
+                shutil.copyfile(source, final)
+                apply_watermark(final)
+            install(final, target)
 
-    # 叠加水印 (thumb / poster). 无配置时按水印默认关闭处理.
-    wm = config.watermark if config is not None else WatermarkConfig()
-    if config is not None and wm.enabled and file_info is not None:
-        jpeg_quality = config.scraping.jpeg_quality
-        for target in (paths.thumb, paths.poster):
-            if target in written and target.exists():
-                apply_cover_watermarks_from_info(
-                    target,
-                    file_info,
-                    content_type,
-                    jpeg_quality=jpeg_quality,
-                    watermark_dir=watermark_dir,
-                    scale=wm.scale,
-                    corners=wm.corners,
-                )
+        if thumb_local is not None and DownloadableResource.thumb in kinds:
+            place(thumb_local, paths.thumb, cover=True)
+            place(thumb_local, paths.fanart)
+
+        if DownloadableResource.poster in kinds and not (keep and paths.poster.exists()):
+            if poster_local is not None:
+                place(poster_local, paths.poster, cover=True)
+            elif (
+                thumb_local is not None
+                and config is not None
+                and config.scraping.crop_poster
+                and allows_poster_crop(content_type)
+                and _cover_croppable(thumb_local, config)
+            ):
+                # 从未打水印的封面源文件裁切, 水印只在裁出的海报上打一层.
+                cropped = staging(".jpg")
+                if crop_poster(
+                    thumb_local,
+                    cropped,
+                    poster_ratio=config.scraping.poster_ratio,
+                    jpeg_quality=config.scraping.jpeg_quality,
+                ):
+                    apply_watermark(cropped)
+                    install(cropped, paths.poster)
+                else:
+                    # 裁切失败是软失败 (与刮削期一致): 库内现有海报原样保留, 只记错误日志, 不使整理失败.
+                    logger.error("poster crop failed, existing poster kept", poster=str(paths.poster))
+
+        if trailer_local is not None and DownloadableResource.trailer in kinds:
+            place(trailer_local, paths.trailer)
+
+        # 已有剧照目录视为一整套, 不往里混入命名规则不同的新图.
+        extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
+        if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
+            for name, p in extrafanart_targets:
+                place(p, paths.extrafanart_dir / name)
 
 
 async def _download_images_via_store(
@@ -434,6 +488,7 @@ async def _download_images_via_store(
     content_type: ContentType,
     watermark_dir: Path | None = None,
     library: Library | None = None,
+    trash_batch: TrashBatch | None = None,
 ) -> None:
     """优先用 Resource 已有文件; 缺失则现场 acquire.
 
@@ -479,6 +534,8 @@ async def _download_images_via_store(
         file_info=file_info,
         content_type=content_type,
         watermark_dir=watermark_dir,
+        library_root=Path(library.path) if library is not None else None,
+        trash_batch=trash_batch,
     )
 
 
@@ -581,6 +638,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         conflicts: list[OrganizeConflict] = []
         failed = 0
         total = len(live)
+        # 本次任务共用一个回收批次: 关闭保留已有图片时, 被替换的旧图都归入同一个批次目录.
+        trash_batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
         # 只有移动方式会移走源文件, 复制 / 硬链接 / 符号链接不腾空目录.
         prune_candidates: set[Path] = set()
         collect_prune = payload.prune_empty_dirs and library.move_mode is MoveMode.MOVE
@@ -615,6 +674,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     web_client=self._web_client,
                     safe_dirs=self._safe_dirs,
                     watermark_dir=self._watermark_dir,
+                    trash_batch=trash_batch,
                 )
                 if fop_result is None:
                     skipped += 1
