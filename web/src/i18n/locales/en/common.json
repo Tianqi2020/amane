@@ -60,7 +60,8 @@
       "manage": "Manage",
       "ops": "Run"
     },
-    "nfoReviews": "NFO conflict review"
+    "nfoReviews": "NFO conflict review",
+    "seriesGaps": "Series gaps"
   },
   "defaults": {
     "set": "Set as default",

@@ -32,6 +32,7 @@ from ..handlers import (
     ScrapeHandler,
     SemanticBenchmarkHandler,
     SemanticIndexHandler,
+    SeriesRefreshHandler,
     TestModeUndoHandler,
     UpscaleHandler,
 )
@@ -636,6 +637,7 @@ def build_handlers(
         TaskType.RESCRAPE: RescrapeHandler(repo),
         TaskType.SEMANTIC_INDEX: SemanticIndexHandler(semantic),
         TaskType.SEMANTIC_BENCHMARK: SemanticBenchmarkHandler(semantic),
+        TaskType.SERIES_REFRESH: SeriesRefreshHandler(repo, factory),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(

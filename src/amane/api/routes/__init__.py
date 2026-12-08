@@ -24,6 +24,7 @@ from .resources import router as resources_router
 from .saved_queries import router as saved_queries_router
 from .schedules import router as schedules_router
 from .semantic import router as semantic_router
+from .series_catalogs import router as series_catalogs_router
 from .series_folder_reviews import router as series_folder_reviews_router
 from .system import router as system_router
 from .tasks import router as tasks_router
@@ -65,4 +66,5 @@ router.include_router(agent_router)
 router.include_router(agent_agui_router)
 router.include_router(saved_queries_router)
 router.include_router(semantic_router)
+router.include_router(series_catalogs_router)
 router.include_router(ws_router)
