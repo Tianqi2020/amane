@@ -243,6 +243,55 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return tasks
 
+    async def submit_scrape_tasks(self, payloads: Sequence[BaseModel]) -> list[tuple[Task, bool]]:
+        """刮削任务入队, 与 ``payloads`` 同序返回 ``(任务, 是否覆盖了既有排队任务)``.
+
+        带 ``media_file_id`` 的载荷若该文件已有 QUEUED 的刮削任务, 就用新载荷 (``use_cache`` / ``legacy_nfo`` 等)
+        覆盖它, 不再新建. 查找、覆盖与新建在同一个 ``BEGIN IMMEDIATE`` 事务里, 并发提交与 worker 认领都不会插进中间;
+        已被认领 (RUNNING) 的不覆盖, 照常新建. 查询只取命中的文件 id, 不读全部排队行.
+        """
+        if not payloads:
+            return []
+        dumped = [_payload_dict(payload) for payload in payloads]
+        media_ids = sorted(
+            {v for d in dumped if isinstance(v := d.get("media_file_id"), int) and not isinstance(v, bool)}
+        )
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            queued: dict[int, int] = {}
+            extracted = func.json_extract(col(Task.payload), "$.media_file_id")
+            for chunk in chunks(media_ids):
+                rows = await session.exec(
+                    select(extracted, col(Task.id))
+                    .where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status) == TaskStatus.QUEUED,
+                        extracted.in_(chunk),
+                    )
+                    .order_by(col(Task.id).asc())
+                )
+                for media_id, task_id in rows.all():
+                    if task_id is not None:
+                        queued.setdefault(int(media_id), task_id)
+            slots: list[tuple[Task, bool] | None] = [None] * len(dumped)
+            fresh: list[int] = []
+            for index, data in enumerate(dumped):
+                media_id = data.get("media_file_id")
+                task_id = queued.get(media_id) if isinstance(media_id, int) else None
+                task = await session.get(Task, task_id) if task_id is not None else None
+                if task is None:
+                    fresh.append(index)
+                    continue
+                task.payload = data
+                session.add(task)
+                slots[index] = (task, True)
+            created = await _insert_tasks(session, [_PendingTask(TaskType.SCRAPE, dumped[i], 0) for i in fresh])
+            for index, task in zip(fresh, created, strict=True):
+                slots[index] = (task, False)
+            await session.commit()
+            return [slot for slot in slots if slot is not None]
+
     async def get_task(self, task_id: int) -> Task | None:
         async with self._session() as session:
             return await session.get(Task, task_id)

@@ -25,6 +25,7 @@ from ..media import materialize_images
 from ..observability import current
 from ..observability.models import SiteOutcomeKind
 from ..plugins.models import SourceDescriptor, SourceTrait
+from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
 from .identity import record_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, judge_identity
@@ -453,6 +454,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata.title = translated
         if MetadataField.PLOT in fields and metadata.plot:
             translated = await self._translate_field(metadata.plot, field_language, MetadataField.PLOT, use_cache)
+            # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
+            translated = strip_promo_boilerplate(translated)
             if translated:
                 metadata.plot = translated
 

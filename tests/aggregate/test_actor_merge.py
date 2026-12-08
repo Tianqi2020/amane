@@ -259,3 +259,20 @@ class TestMergeActorScrapeResult:
         fetched = AggregatedActor(overview="x")
         merge_actor_scrape_result(fetched, AggregatedActor(height=155))
         assert fetched.height is None
+
+
+def test_fill_actor_genders_ignores_width_and_spacing() -> None:
+    """DMM TV 的演员全是未知性别, 借其它来源填: 全半角 / 空格差异的同名也算同一人, 借不到的保持未知."""
+    from amane.aggregate.engine import _fill_actor_genders
+    from amane.aggregate.models import AggregatedMetadata
+    from amane.crawlers.models import FilmActor, MediaMetadata
+
+    result = AggregatedMetadata(
+        number="X-1", actors=[FilmActor(name="男 優"), FilmActor(name="未知人"), FilmActor(name="ＡＢＣ")]
+    )
+    fetched = {
+        "r18dev": MediaMetadata(number="X-1", actors=[FilmActor(name="男優", gender=ActorGender.MALE)]),
+        "dmm": MediaMetadata(number="X-1", actors=[FilmActor(name="ABC", gender=ActorGender.FEMALE)]),
+    }
+    _fill_actor_genders(result, fetched)  # type: ignore[arg-type]
+    assert [a.gender for a in result.actors] == [ActorGender.MALE, ActorGender.UNKNOWN, ActorGender.FEMALE]

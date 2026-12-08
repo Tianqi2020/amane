@@ -43,25 +43,91 @@ def normalize_long_text(value: str | None) -> str | None:
     return _BLANK_RUN.sub("\n\n", text).strip() or None
 
 
-# DMM 简介常见的宣传套话: 特集入口 (同一行出现「特集…はこちら」整行删除)、配信方法声明, 以及被一长串 ``-`` 夹住的特典 / キャンペーン通知段.
-_PROMO_FEATURE = re.compile(r"^[^\n]*特集[^\n]*?はこちら[^\n]*$", re.MULTILINE)
+# DMM 简介常见的宣传套话: 特集入口 (「特集…はこちら」从特集处删到行尾, 之前的正文保留)、配信方法声明, 以及被一长串 ``-`` 夹住的特典 / キャンペーン通知段.
+# 特集必须在行首或标点 / 空白 / 符号之后, 正文里的「この特集はこちら…」不算.
+_PROMO_FEATURE = re.compile(
+    r"(?:^|(?<=[。！!？?\s▼▽■□◆◇●○★☆]))[▼▽■□◆◇●○★☆※ \t]*特集[^\n]*?はこちら[^\n]*", re.MULTILINE
+)
 _PROMO_DELIVERY = re.compile(r"[ \t]*※[ \t]*配信方法によって収録内容が異なる場合があります。?")
 # 两端必须是完整的横线段 (前后不再是 -), 一整条横线不会自己夹住自己.
 _PROMO_BOXED = re.compile(r"(?<!-)-{10,}(?!-)(.*?)(?<!-)-{10,}(?!-)", re.DOTALL)
-# 夹住的内容含这些词才是通知段; 正文里偶然用长横线分隔场景时不删.
-_PROMO_BOXED_KEYWORDS = ("特典", "キャンペーン", "セール", "プレゼント", "終了", "詳細", "配信", "期間")
+# 夹住的内容含这些明确的宣传词才是通知段; 正文里偶然用长横线分隔场景时不删.
+_PROMO_BOXED_KEYWORDS = ("特典", "キャンペーン", "セール", "プレゼント", "期間限定")
+# 日文クーポン / キャンペーン通知: 从【…クーポン…】标题删到行尾 (其后常紧跟特集入口); 标题之后必须出现通知句式才删.
+_PROMO_COUPON = re.compile(r"【[^】\n]{0,40}(?:クーポン|キャンペーン)[^】\n]{0,15}】[^\n]*")
+_PROMO_COUPON_MARKERS = ("ご確認ください", "終了しました", "利用できません", "エントリー", "プレゼント")
+
+# 中文机翻版的同一批套话. 一律锚定在两类明确的东西上, 不凭泛泛的字眼删正文:
+# 1) 配信声明: 一句话里同时有「内容」、配信类词 (分发 / 发行 / 交付…)、「方式 / 方法」与「不同 / 而异 / 差异 / 取决于」;
+# 2) 入口句: 以特辑 / 特色 / 实时聊天等开头、近处带「点击」类用语.
+_ZH_DELIVERY_SENTENCE = re.compile(
+    r"(?<![^\s。！!？?…*＊※，,])(?:[*＊※][ \t]*)?(?:根据[^\s，,。]{1,8}[，,]?\s*)?(?:录制的?|录音|视频|收录)?内容"
+    r"[^。！!\n]{0,40}?(?:不同的情况|不同|而异|差异|取决于[^。！!\n]{0,12})(?=[。！!\s]|$)。?(?:方法。)?",
+    re.MULTILINE,
+)
+_ZH_DELIVERY_WORDS = ("分发", "发行", "分布", "发布", "交付", "传输", "配送", "发送", "送信", "播放", "配信", "分配")
+_ZH_ENTRY_START = re.compile(
+    r"\s*(?:特别)?(?:特辑|特集|特别报道|特殊的?专题|特殊功能|特别的?功能|特色|实时聊天|现场聊天|实况聊天)"
+)
+# 活动结束通知 (「[第 1 部分 50% 折扣] 已结束。…添加时不会进行单独联系。 *特典信息等详情请点击此处」), 前后的横线同样被机翻打散.
+_ZH_SALE_NOTICE = re.compile(
+    r"(?:-[\s-]*)?[\[【][^\]】\n]{0,40}[\]】]\s*已经?结束。.{0,200}?(?:单独|另行)(?:联系|通知)[^。\n]{0,6}。?"
+    r"(?:\s*[*＊][^\n*-]{0,40}(?:详情|详细|更多)[^\n*-]{0,30}?(?:点击此处|点击这里|访问)[\s-]*)?",
+    re.DOTALL,
+)
+# 活动通知的零散句 (开头的括号已丢失时): 「对于符合…条件的客户…」「添加日期和时间…不会…通知。」.
+_ZH_SALE_SENTENCES = re.compile(
+    r"对于符合获得[^。\n]{0,20}条件的(?:顾客|客户)[^。\n]*。\s*|添加日期和时间[^。\n]*。\s*"
+)
+# 入口句不带配信声明时单独出现: 从入口词删到行尾. 入口词必须在行首或标点 / 空白之后, 且 40 字内带「点击」类用语.
+_ZH_FEATURE = re.compile(
+    r"(?:(?:^|(?<=[。！!？?…\s*＊]))(?:特别)?(?:特辑|特集|特别报道|实时聊天)|特殊的?专题|特殊功能|特别的?功能)"
+    r"[^\n]{0,40}?(?:请?点击|单击|点此)[^\n]*",
+    re.MULTILINE,
+)
+# 「特典」被译成「特权」的整段通知: 横线被机翻打散成 ``---- - ----``.
+_ZH_PRIVILEGE = re.compile(r"[*＊]?[ \t]*(?:特权|奖金|奖励|特典)信息等详情请点击此处[\s-]*")
 
 
 def _drop_promo_box(match: re.Match[str]) -> str:
     return "" if any(word in match.group(1) for word in _PROMO_BOXED_KEYWORDS) else match.group(0)
 
 
+def _drop_promo_coupon(match: re.Match[str]) -> str:
+    return "" if any(marker in match.group() for marker in _PROMO_COUPON_MARKERS) else match.group()
+
+
+def _is_zh_delivery(sentence: str) -> bool:
+    return any(word in sentence for word in _ZH_DELIVERY_WORDS) and (
+        "方式" in sentence or "方法" in sentence or "发行而" in sentence
+    )
+
+
+def _drop_zh_delivery(text: str) -> str:
+    """去掉配信声明; 声明后紧接着的入口句 (含点击类用语) 连同其后到末尾一并去掉, 其余后文保留."""
+    for match in _ZH_DELIVERY_SENTENCE.finditer(text):
+        if not _is_zh_delivery(match.group()):
+            continue
+        tail = text[match.end() :]
+        entry = _ZH_ENTRY_START.match(tail)
+        if entry is not None or not tail.strip():
+            return text[: match.start()]
+        return text[: match.start()] + tail
+    return text
+
+
 def strip_promo_boilerplate(value: str | None) -> str | None:
-    """去掉简介里的宣传套话 (翻译与比对之前); 清空后返回 None. 幂等, 只处理日文原文."""
+    """去掉简介里的宣传套话 (翻译与比对之前); 清空后返回 None. 幂等, 日文原文与中文机翻版都处理."""
     if value is None:
         return None
     text = _PROMO_BOXED.sub(_drop_promo_box, value)
+    text = _PROMO_COUPON.sub(_drop_promo_coupon, text)
     text = _PROMO_FEATURE.sub("", text)
     text = _PROMO_DELIVERY.sub("", text)
+    text = _ZH_SALE_NOTICE.sub("", text)
+    text = _ZH_SALE_SENTENCES.sub("", text)
+    text = _ZH_PRIVILEGE.sub("", text)
+    text = _drop_zh_delivery(text)
+    text = _ZH_FEATURE.sub("", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     return _BLANK_RUN.sub("\n\n", text).strip() or None
