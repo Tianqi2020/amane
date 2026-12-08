@@ -127,11 +127,17 @@
       "version": "Version",
       "cd": "Part"
     },
-    "mosaic": {
-      "censored": "Censored",
+    "version": {
+      "normal": "Normal",
       "uncensored": "Uncensored",
       "cracked": "Cracked",
       "leaked": "Leaked"
+    },
+    "versionSource": {
+      "nfo": "NFO",
+      "filename": "File name",
+      "content_type": "Item type",
+      "none": "untagged"
     }
   }
 }

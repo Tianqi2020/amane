@@ -131,15 +131,6 @@
     "label": "Auto organize",
     "hint": "Organize the file automatically once it is scraped"
   },
-  "defaultMosaic": {
-    "label": "Library version",
-    "hint": "When the file name carries no version tag, duplicates are judged by this version",
-    "auto": "Auto-detect",
-    "censored": "Censored",
-    "uncensored": "Uncensored",
-    "cracked": "Cracked",
-    "leaked": "Leaked"
-  },
   "ingest": {
     "label": "File discovery",
     "hint": "Webhook requires a CloudDrive2 membership; performs better than watching the mount path",

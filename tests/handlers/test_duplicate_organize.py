@@ -10,7 +10,6 @@ from amane.db.models import DuplicateResolution, DuplicateReviewStatus, MediaFil
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.media import ResourceStore
 from amane.observability.models import OrganizeConflictReason
-from amane.parsing import MosaicNature
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -19,14 +18,10 @@ if TYPE_CHECKING:
 NUMBER = "AIAV-001"
 
 
-async def _library(
-    repo: Repository, tmp_path: Path, name: str = "lib", default_mosaic: MosaicNature | None = None
-) -> tuple[int, Path]:
+async def _library(repo: Repository, tmp_path: Path, name: str = "lib") -> tuple[int, Path]:
     root = tmp_path / name
     root.mkdir()
-    lib = await repo.create_library(
-        name=name, path=str(root), write_nfo=False, copy_resources=[], default_mosaic=default_mosaic
-    )
+    lib = await repo.create_library(name=name, path=str(root), write_nfo=False, copy_resources=[])
     assert lib.id is not None
     return lib.id, root
 
@@ -204,28 +199,36 @@ async def test_existing_file_removed_marks_source_changed(
     assert (review.status, review.resolution) == (DuplicateReviewStatus.RESOLVED, DuplicateResolution.SOURCE_CHANGED)
 
 
+def _nfo(video: Path, tag: str | None) -> None:
+    body = f"<tag>{tag}</tag>" if tag else ""
+    video.with_suffix(".nfo").write_text(f"<movie><title>t</title>{body}</movie>", encoding="utf-8")
+
+
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
-    ("new_version", "old_version", "held"),
+    ("new_tag", "old_tag", "held"),
     [
-        (MosaicNature.LEAKED, MosaicNature.LEAKED, True),  # 两库同为流出版
-        (MosaicNature.LEAKED, None, False),  # 已有文件的库自动识别 (有码)
-        (MosaicNature.LEAKED, MosaicNature.CRACKED, False),  # 两库版本不同
+        ("流出", None, False),  # NFO 标流出与普通版不是同一版本
+        ("流出", "leaked", True),
+        (None, None, True),  # 都没有标记
+        ("无码", "破解", False),
     ],
 )
-async def test_library_version_across_libraries(
+async def test_version_from_nfo_across_libraries(
     repo: Repository,
     resource_store: ResourceStore,
     tmp_path: Path,
-    new_version: MosaicNature,
-    old_version: MosaicNature | None,
+    new_tag: str | None,
+    old_tag: str | None,
     held: bool,
 ) -> None:
-    lib_id, root = await _library(repo, tmp_path, "new", new_version)
-    other_lib, other_root = await _library(repo, tmp_path, "old", old_version)
+    lib_id, root = await _library(repo, tmp_path, "new")
+    other_lib, other_root = await _library(repo, tmp_path, "old")
     meta_id = await _metadata(repo)
-    await _file(repo, other_lib, other_root, meta_id, f"{NUMBER}.mp4")
-    new_id, _ = await _file(repo, lib_id, root, meta_id, f"inbox/{NUMBER} a.mp4")
+    _, old_video = await _file(repo, other_lib, other_root, meta_id, f"{NUMBER}.mp4")
+    _nfo(old_video, old_tag)
+    new_id, new_video = await _file(repo, lib_id, root, meta_id, f"inbox/{NUMBER} a.mp4")
+    _nfo(new_video, new_tag)
     result = await _run(repo, resource_store, lib_id, new_id)
     assert result.conflicted == int(held)
     assert (await repo.get_duplicate_review_by_media(new_id) is not None) is held

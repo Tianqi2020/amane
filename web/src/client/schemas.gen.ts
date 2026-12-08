@@ -2212,15 +2212,11 @@ export const DuplicateFileInfoSchema = {
             type: 'boolean',
             title: 'Has Subtitle'
         },
-        mosaic_nature: {
-            anyOf: [
-                {
-                    $ref: '#/components/schemas/MosaicNature'
-                },
-                {
-                    type: 'null'
-                }
-            ]
+        version: {
+            $ref: '#/components/schemas/DuplicateVersion'
+        },
+        version_source: {
+            $ref: '#/components/schemas/VersionSource'
         },
         cd: {
             anyOf: [
@@ -2251,7 +2247,8 @@ export const DuplicateFileInfoSchema = {
         'video_height',
         'duration',
         'has_subtitle',
-        'mosaic_nature',
+        'version',
+        'version_source',
         'cd',
         'created_at'
     ],
@@ -2447,6 +2444,18 @@ export const DuplicateReviewStatusSchema = {
         'resolved'
     ],
     title: 'DuplicateReviewStatus'
+} as const;
+
+export const DuplicateVersionSchema = {
+    type: 'string',
+    enum: [
+        'normal',
+        'uncensored',
+        'cracked',
+        'leaked'
+    ],
+    title: 'DuplicateVersion',
+    description: '影片版本: 同一版本的文件才可能互为重复. 有码与类型未知都是普通版; 中文字幕不区分版本.'
 } as const;
 
 export const EmbeddingKindSchema = {
@@ -5378,16 +5387,6 @@ export const LibraryCreateRequestSchema = {
             title: 'Min File Size',
             default: 0
         },
-        default_mosaic: {
-            anyOf: [
-                {
-                    $ref: '#/components/schemas/MosaicNature'
-                },
-                {
-                    type: 'null'
-                }
-            ]
-        },
         scan: {
             type: 'boolean',
             title: 'Scan',
@@ -5743,16 +5742,6 @@ export const LibraryResponseSchema = {
         min_file_size: {
             type: 'integer',
             title: 'Min File Size'
-        },
-        default_mosaic: {
-            anyOf: [
-                {
-                    $ref: '#/components/schemas/MosaicNature'
-                },
-                {
-                    type: 'null'
-                }
-            ]
         }
     },
     type: 'object',
@@ -6083,16 +6072,6 @@ export const LibraryUpdateRequestSchema = {
                 }
             ],
             title: 'Min File Size'
-        },
-        default_mosaic: {
-            anyOf: [
-                {
-                    $ref: '#/components/schemas/MosaicNature'
-                },
-                {
-                    type: 'null'
-                }
-            ]
         }
     },
     type: 'object',
@@ -8049,18 +8028,6 @@ export const MosaicSchema = {
     ],
     title: 'Mosaic',
     description: '马赛克标记; 有码是条目类型, 不在此列.'
-} as const;
-
-export const MosaicNatureSchema = {
-    type: 'string',
-    enum: [
-        'censored',
-        'uncensored',
-        'cracked',
-        'leaked'
-    ],
-    title: 'MosaicNature',
-    description: '马赛克性质: 展示口径的 有码 / 无码 / 破解 / 流出, 不落库.\n\n比 ``Mosaic`` 多一个 ``CENSORED``: 标记是这一份文件自己的证据, 性质是标记与条目类型合成后的结果.'
 } as const;
 
 export const MoveModeSchema = {
@@ -13699,6 +13666,18 @@ export const ValidationErrorSchema = {
         'type'
     ],
     title: 'ValidationError'
+} as const;
+
+export const VersionSourceSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'filename',
+        'content_type',
+        'none'
+    ],
+    title: 'VersionSource',
+    description: '版本是从哪里判出来的, 按优先级: NFO、文件自己的标记、条目类型; 都没有就是普通版.'
 } as const;
 
 export const WatcherConfigSchema = {
