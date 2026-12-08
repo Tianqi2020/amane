@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Annotated, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -70,6 +70,10 @@ class LibraryCreateRequest(BaseModel):
     """不需纠错的影片整理到该库; 空则整理在本库."""
     misfit_target_id: int | None = None
     """放错库的影片整理到该库; series_kind 不是 none 时必填, none 时必须为空."""
+    organize_target_path: str | None = None
+    """只写: 整理到的文件夹. 正好是某媒体库的根目录就用那个库, 否则自动新建去向库; 与 ``organize_target_id`` 互斥."""
+    misfit_target_path: str | None = None
+    """只写: 纠错到的文件夹, 规则同 ``organize_target_path``; 与 ``misfit_target_id`` 互斥."""
     scan: bool = True
 
     @model_validator(mode="after")
@@ -77,12 +81,32 @@ class LibraryCreateRequest(BaseModel):
         self.cloud_path = resolve_ingest_cloud_path(self.ingest, self.cloud_path)
         return self
 
+    @model_validator(mode="after")
+    def _target_id_xor_path(self) -> Self:
+        if self.organize_target_id is not None and self.organize_target_path is not None:
+            raise ValueError("「整理到」不能同时指定媒体库 id 与文件夹路径")
+        if self.misfit_target_id is not None and self.misfit_target_path is not None:
+            raise ValueError("「纠错到」不能同时指定媒体库 id 与文件夹路径")
+        return self
+
 
 if TYPE_CHECKING:
     type LibraryUpdateRequest = Library
 
 # 外部可写字段: 除主键 id 外的全部库配置列.
-LibraryUpdateRequest = create_partial_model(Library, ignore_fields=("id",), partial_cls_name="LibraryUpdateRequest")
+LibraryUpdateRequest = create_partial_model(
+    Library,
+    ignore_fields=("id",),
+    partial_cls_name="LibraryUpdateRequest",
+    extra_fields={
+        "organize_target_path": Annotated[
+            str | None, Field(description="只写: 整理到的文件夹, 规则同创建请求; 空串或 null 清空.")
+        ],
+        "misfit_target_path": Annotated[
+            str | None, Field(description="只写: 纠错到的文件夹, 规则同创建请求; 空串或 null 清空.")
+        ],
+    },
+)
 
 
 class LibraryResponse(BaseModel):
@@ -117,6 +141,10 @@ class LibraryResponse(BaseModel):
     series_kind: LibrarySeriesKind
     organize_target_id: int | None = None
     misfit_target_id: int | None = None
+    organize_target_path: str | None = None
+    """整理到的库的根目录 (未设为 null), 供表单回显."""
+    misfit_target_path: str | None = None
+    """纠错到的库的根目录 (未设为 null)."""
 
 
 class LibraryListResponse(BaseModel):
