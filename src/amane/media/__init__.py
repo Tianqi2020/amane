@@ -18,10 +18,13 @@ from .nfo import write_nfo
 from .nfo_marks import (
     FileMarksNfoOutcome,
     FileMarksNfoResult,
+    NfoRatingOutcome,
+    NfoRatingResult,
     PatchOutcome,
     TagRule,
     patch_nfo_discard_mark,
     patch_nfo_file_marks,
+    patch_nfo_rating,
     patch_tags,
 )
 from .pipeline import MaterializedImages, manual_crop_image, materialize_images
@@ -34,6 +37,8 @@ __all__ = [
     "FileMarksNfoOutcome",
     "FileMarksNfoResult",
     "MaterializedImages",
+    "NfoRatingOutcome",
+    "NfoRatingResult",
     "PatchOutcome",
     "ResourceStore",
     "TagRule",
@@ -50,6 +55,7 @@ __all__ = [
     "materialize_images",
     "needs_upscale",
     "patch_nfo_file_marks",
+    "patch_nfo_rating",
     "patch_tags",
     "probe_oriented_size",
     "probe_size",
