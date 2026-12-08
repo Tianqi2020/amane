@@ -41,7 +41,7 @@ def _write(path: Path, content: bytes = b"x") -> Path:
 def _manifest(batch_dir: Path, started_at: datetime, kind: str = "organize") -> None:
     batch_dir.mkdir(parents=True, exist_ok=True)
     (batch_dir / BATCH_MANIFEST_NAME).write_text(
-        json.dumps({"kind": kind, "task_id": None, "started_at": started_at.isoformat()}), encoding="utf-8"
+        json.dumps({"kind": kind, "started_at": started_at.isoformat()}), encoding="utf-8"
     )
 
 

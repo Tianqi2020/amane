@@ -43,7 +43,6 @@
     "failedTitle": "{{num}} 个文件还原失败",
     "kinds": {
       "organize": "整理",
-      "scrape": "刮削",
       "restore": "还原",
       "unknown": "其它"
     }

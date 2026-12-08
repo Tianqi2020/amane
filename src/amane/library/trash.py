@@ -38,7 +38,6 @@ IMAGE_TRASH_LIST_LIMIT = 5000
 
 class TrashBatchKind(StrEnum):
     ORGANIZE = "organize"
-    SCRAPE = "scrape"
     RESTORE = "restore"
     UNKNOWN = "unknown"
 
@@ -47,7 +46,6 @@ class TrashBatchManifest(BaseModel):
     """批次清单: 回收目录里批次目录的自描述, 随首次挪入创建."""
 
     kind: TrashBatchKind
-    task_id: int | None = None
     started_at: datetime
 
 
@@ -61,13 +59,12 @@ class TrashBatch:
 
     kind: TrashBatchKind
     started_at: datetime
-    task_id: int | None = None
     _names: dict[str, str] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
-    def start(cls, kind: TrashBatchKind = TrashBatchKind.UNKNOWN, task_id: int | None = None) -> TrashBatch:
-        return cls(kind=kind, started_at=datetime.now().astimezone(), task_id=task_id)
+    def start(cls, kind: TrashBatchKind = TrashBatchKind.UNKNOWN) -> TrashBatch:
+        return cls(kind=kind, started_at=datetime.now().astimezone())
 
     def directory(self, trash_dir: Path) -> Path:
         """``trash_dir`` 下本批次的目录; 不存在时创建并写入清单."""
@@ -85,7 +82,7 @@ class TrashBatch:
                     except FileExistsError:
                         suffix += 1
                         name = f"{base}-{suffix}"
-                manifest = TrashBatchManifest(kind=self.kind, task_id=self.task_id, started_at=self.started_at)
+                manifest = TrashBatchManifest(kind=self.kind, started_at=self.started_at)
                 (trash_dir / name / BATCH_MANIFEST_NAME).write_text(manifest.model_dump_json(), encoding="utf-8")
                 self._names[key] = name
             return trash_dir / name
