@@ -1,5 +1,6 @@
 import {
   type Icon,
+  IconArrowBackUp,
   IconArrowsDiagonal,
   IconCloudUpload,
   IconDatabase,
@@ -41,6 +42,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   semantic_index: IconSparkles,
   semantic_benchmark: IconGauge,
   actor_push: IconCloudUpload,
+  test_mode_undo: IconArrowBackUp,
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {

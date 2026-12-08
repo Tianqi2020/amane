@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from amane.db.embeddings import EmbeddingStore
 from amane.db.models import Resource
 from amane.db.repository import Repository
+from amane.library.journal import ChangeJournal, set_journal
 from amane.media import ResourceStore
 from tests.schema_template import copy_schema
 
@@ -25,6 +26,16 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncEngine
+
+
+@pytest.fixture
+def test_mode_journal(tmp_path: Path) -> Iterator[ChangeJournal]:
+    """已启用的测试模式账本 (文件在 tmp_path/_journal), 用例结束后还原进程内的当前账本; 快照比较请只取子目录."""
+    journal = ChangeJournal(tmp_path / "_journal" / "journal.jsonl")
+    journal.set_active(True)
+    previous = set_journal(journal)
+    yield journal
+    set_journal(previous)
 
 
 @pytest.fixture

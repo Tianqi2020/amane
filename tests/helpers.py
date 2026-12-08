@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import subprocess
 import threading
 import time
@@ -262,3 +263,22 @@ def write_text(path: Path, text: str) -> None:
 def read_text(path: Path) -> str:
     """按 utf-8 读文本文件, 与 write_text 对称."""
     return path.read_text(encoding="utf-8")
+
+
+def tree_snapshot(root: Path) -> dict[str, dict[str, str]]:
+    """目录树的完整快照: 目录集合, 文件 (相对路径 → 内容哈希), 符号链接 (相对路径 → 目标文本).
+
+    撤回类用例用它断言「逐字节回到改动前」; 不含时间戳, 不跟随符号链接.
+    """
+    dirs: dict[str, str] = {}
+    files: dict[str, str] = {}
+    links: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            links[rel] = str(path.readlink())
+        elif path.is_dir():
+            dirs[rel] = ""
+        else:
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {"dirs": dirs, "files": files, "links": links}

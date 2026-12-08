@@ -89,9 +89,59 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "scan_invalid":
     case "delete":
       return <EmptyHint visible={!failed} />;
+    case "test_mode_undo":
+      return <TestModeUndoSummary result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
+}
+
+function TestModeUndoSummary({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "test_mode_undo" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const items = result.items ?? [];
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.testModeUndo.undone", { value: result.undone ?? 0 })}
+        </Badge>
+        {(result.noop ?? 0) > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.testModeUndo.noop", { value: result.noop })}
+          </Badge>
+        )}
+        {(result.skipped ?? 0) > 0 && (
+          <Badge variant="light" color="orange">
+            {t("result.testModeUndo.skipped", { value: result.skipped })}
+          </Badge>
+        )}
+        {(result.failed ?? 0) > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.testModeUndo.failed", { value: result.failed })}
+          </Badge>
+        )}
+      </Group>
+      {items.map((item, index) => (
+        <div key={`${item.path}|${index}`} style={{ minWidth: 0 }}>
+          <Text size="xs" style={{ wordBreak: "break-all" }}>
+            {item.path}
+          </Text>
+          <Text size="xs" c={item.status === "failed" ? "red" : "orange"}>
+            {t(`result.testModeUndo.status.${item.status}`)} · {item.reason}
+          </Text>
+        </div>
+      ))}
+      {result.truncated ? (
+        <Text size="xs" c="dimmed">
+          {t("result.testModeUndo.truncated")}
+        </Text>
+      ) : null}
+    </Stack>
+  );
 }
 
 function SemanticCounts({ result }: { result: Extract<TaskResult, { type: "semantic_index" }> }) {

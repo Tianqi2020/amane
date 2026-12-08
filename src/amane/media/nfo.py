@@ -1,5 +1,6 @@
 """Kodi ``<movie>`` NFO, 供 Emby / Jellyfin / Kodi 读取."""
 
+import asyncio
 import re
 from io import StringIO
 from typing import TYPE_CHECKING
@@ -9,6 +10,8 @@ import structlog
 
 from ..config import NfoConfig
 from ..enums import NfoTagCategory, NfoTagElement
+from ..library import fsops
+from ..library.journal import get_journal
 from ..utils.text import strip_illegal_xml_chars
 
 if TYPE_CHECKING:
@@ -111,16 +114,19 @@ async def write_nfo(
     definition_label: str | None = None,
     frame_rate_label: str | None = None,
     format3d: str | None = None,
+    library_root: Path | None = None,
 ) -> bool:
     """``options`` 为 None 时按 ``NfoConfig`` 默认值写出.
 
     标签按 ``options.tags`` 的各类写法写入 ``<genre>`` / ``<tag>``: 影片类型 (``metadata.tags``)、片商、发行商,
     以及调用方算好的显示值 ``definition_label`` (分辨率档位)、``frame_rate_label`` (如 "60fps") 与 ``has_subtitle``.
     同一元素内文本相同的只写一次. ``format3d`` 有值且不是 "NONE" 时写 Emby 认的 ``<fileinfo>`` 3D 标记.
+
+    测试模式开启时, 已有的 NFO 先挪进存放处再新建 (见 ``library/fsops.py``); 关闭时原地覆盖.
     """
     opts = options if options is not None else NfoConfig()
     try:
-        nfo_path.parent.mkdir(parents=True, exist_ok=True)
+        fsops.mkdir(nfo_path.parent, library_root=library_root)
 
         code = StringIO()
         code.write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n')
@@ -221,8 +227,18 @@ async def write_nfo(
 
         code.write("</movie>\n")
 
-        async with aiofiles.open(nfo_path, "w", encoding="UTF-8") as f:
-            await f.write(code.getvalue())
+        if get_journal().active:
+            text = code.getvalue()
+            # 与下面的文本模式写入同一换行与编码规则.
+            await asyncio.to_thread(
+                fsops.create,
+                nfo_path,
+                lambda: nfo_path.write_text(text, encoding="UTF-8"),
+                library_root=library_root,
+            )
+        else:
+            async with aiofiles.open(nfo_path, "w", encoding="UTF-8") as f:
+                await f.write(code.getvalue())
 
         logger.debug("nfo written", path=str(nfo_path))
         return True
