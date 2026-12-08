@@ -45,6 +45,11 @@ function entryKey(batch: string, path: string): string {
   return `${batch}/${path}`;
 }
 
+/** 选中键对应的原位置相对路径; 批次名不含 `/`, 第一个 `/` 之后即相对路径. */
+function pathOf(key: string): string {
+  return key.slice(key.indexOf("/") + 1);
+}
+
 function splitPath(path: string): { dir: string; name: string } {
   const index = path.lastIndexOf("/");
   return index < 0
@@ -61,6 +66,27 @@ function formatBatchTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function removeKeys(selected: ReadonlySet<string>, keys: string[]): Set<string> {
+  const next = new Set(selected);
+  for (const key of keys) next.delete(key);
+  return next;
+}
+
+function addKeys(selected: ReadonlySet<string>, keys: string[]): Set<string> {
+  const next = new Set(selected);
+  const claimed = new Set<string>();
+  for (const key of keys) {
+    const path = pathOf(key);
+    if (claimed.has(path)) continue;
+    claimed.add(path);
+    for (const other of next) {
+      if (pathOf(other) === path) next.delete(other);
+    }
+    next.add(key);
+  }
+  return next;
 }
 
 interface VisibleBatch {
@@ -113,25 +139,17 @@ export function ImageTrashPanel({ library, opened, onClose }: ImageTrashPanelPro
   // 已选数量与还原范围都只含当前显示的行, 搜索隐藏的行不会被误还原.
   const selectedVisible = visibleKeys.filter((key) => selected.has(key));
 
+  // 同一原位置只能还原一个版本: 勾选某个版本时取消其它批次里同一路径的版本;
+  // 一次勾选多个且其中含同一路径时, 保留靠前 (较新批次) 的一个.
   function setKeys(keys: string[], checked: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const key of keys) {
-        if (checked) next.add(key);
-        else next.delete(key);
-      }
-      return next;
-    });
+    setSelected((prev) => (checked ? addKeys(prev, keys) : removeKeys(prev, keys)));
   }
 
   function invertVisible() {
     setSelected((prev) => {
-      const next = new Set(prev);
-      for (const key of visibleKeys) {
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
-      }
-      return next;
+      const removed = visibleKeys.filter((key) => prev.has(key));
+      const added = visibleKeys.filter((key) => !prev.has(key));
+      return addKeys(removeKeys(prev, removed), added);
     });
   }
 
