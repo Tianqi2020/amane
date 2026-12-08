@@ -4,7 +4,9 @@ from typing import TYPE_CHECKING, cast
 import structlog
 from fastapi import APIRouter, HTTPException, Response
 
-from ...db.models import TaskType
+from ...app.runtime import AppRuntime
+from ...db.models import Library, TaskType
+from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
@@ -16,7 +18,7 @@ from ..models import (
     PathTemplateSchemaResponse,
     path_template_schema,
 )
-from ..support.path_validation import validate_directory_path
+from ..support.path_validation import check_creatable_directory_path, validate_directory_path
 
 if TYPE_CHECKING:
     from ...db.repo_types import LibraryUpdates
@@ -24,6 +26,31 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/libraries", tags=["libraries"])
+
+
+async def _library_responses(repo: Repository, libs: list[Library]) -> list[LibraryResponse]:
+    """响应里的去向路径来自去向库的根目录, 要连同全部库一起查."""
+    paths = {lib.id: lib.path for lib in await repo.list_libraries()}
+    items: list[LibraryResponse] = []
+    for lib in libs:
+        resp = to_resp(LibraryResponse, lib)
+        if lib.organize_target_id is not None:
+            resp.organize_target_path = paths.get(lib.organize_target_id)
+        if lib.misfit_target_id is not None:
+            resp.misfit_target_path = paths.get(lib.misfit_target_id)
+        items.append(resp)
+    return items
+
+
+async def _check_target_paths(runtime: AppRuntime, *raw_paths: str | None) -> None:
+    """去向文件夹可以还不存在 (保存时自动建), 但必须在安全目录内; 不合格按 422 报告."""
+    for raw in raw_paths:
+        if raw is None or not raw.strip():
+            continue
+        try:
+            await check_creatable_directory_path(raw, runtime.safe_dirs)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/path-template-schema")
@@ -34,14 +61,14 @@ async def get_path_template_schema() -> PathTemplateSchemaResponse:
 
 @router.get("")
 async def list_libraries(repo: RepoDep) -> LibraryListResponse:
-    items = await repo.list_libraries()
-    return LibraryListResponse(items=[to_resp(LibraryResponse, lib) for lib in items])
+    return LibraryListResponse(items=await _library_responses(repo, await repo.list_libraries()))
 
 
 @router.post("", status_code=201)
 async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: RuntimeDep) -> LibraryResponse:
     # 校验路径: 须存在、是目录、位于 safe_dirs 内
     await validate_directory_path(req.path, runtime.safe_dirs)
+    await _check_target_paths(runtime, req.organize_target_path, req.misfit_target_path)
 
     name = req.name or Path(req.path).name
 
@@ -77,6 +104,8 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
             series_kind=req.series_kind,
             organize_target_id=req.organize_target_id,
             misfit_target_id=req.misfit_target_id,
+            organize_target_path=req.organize_target_path,
+            misfit_target_path=req.misfit_target_path,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -109,7 +138,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
             ),
         )
 
-    return to_resp(LibraryResponse, lib)
+    return (await _library_responses(repo, [lib]))[0]
 
 
 @router.get("/{library_id}")
@@ -117,7 +146,7 @@ async def get_library(library_id: int, repo: RepoDep) -> LibraryResponse:
     lib = await repo.get_library(library_id)
     if lib is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
-    return to_resp(LibraryResponse, lib)
+    return (await _library_responses(repo, [lib]))[0]
 
 
 @router.patch("/{library_id}")
@@ -134,6 +163,7 @@ async def update_library(
     # 仅 path 被显式更新时才校验
     if "path" in updates and updates["path"] is not None:
         await validate_directory_path(updates["path"], runtime.safe_dirs)
+    await _check_target_paths(runtime, updates.get("organize_target_path"), updates.get("misfit_target_path"))
 
     try:
         lib = await repo.update_library(library_id, **updates)
@@ -160,7 +190,7 @@ async def update_library(
     if "path" in updates:
         runtime.inventory_store.drop_library(library_id)
 
-    return to_resp(LibraryResponse, lib)
+    return (await _library_responses(repo, [lib]))[0]
 
 
 @router.delete("/{library_id}", status_code=204)

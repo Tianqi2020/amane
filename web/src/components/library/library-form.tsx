@@ -7,7 +7,6 @@ import {
   Group,
   Input,
   NumberInput,
-  Select,
   SimpleGrid,
   Stack,
   Switch,
@@ -128,8 +127,9 @@ export interface LibraryFormState {
   ingest: LibraryIngest;
   cloud_path: string;
   series_kind: LibrarySeriesKind;
-  organize_target_id: number | null;
-  misfit_target_id: number | null;
+  /** 整理到 / 纠错到的文件夹; 空为不设. 不是已有媒体库的根目录时, 保存时后端自动建库. */
+  organize_target_path: string;
+  misfit_target_path: string;
   scan: boolean;
 }
 
@@ -177,8 +177,8 @@ export function emptyLibraryForm(
     ingest: "native",
     cloud_path: "",
     series_kind: "none",
-    organize_target_id: null,
-    misfit_target_id: null,
+    organize_target_path: "",
+    misfit_target_path: "",
     scan: true,
   };
 }
@@ -213,8 +213,8 @@ export function libraryFormFromResponse(lib: LibraryResponse): LibraryFormState 
     ingest: lib.ingest,
     cloud_path: lib.cloud_path ?? "",
     series_kind: lib.series_kind,
-    organize_target_id: lib.organize_target_id ?? null,
-    misfit_target_id: lib.misfit_target_id ?? null,
+    organize_target_path: lib.organize_target_path ?? "",
+    misfit_target_path: lib.misfit_target_path ?? "",
     scan: false,
   };
 }
@@ -264,8 +264,8 @@ function libraryFormValues(form: LibraryFormState): Record<string, unknown> {
     ingest: form.ingest,
     cloud_path: form.ingest === "clouddrive" ? form.cloud_path.trim() : "",
     series_kind: form.series_kind,
-    organize_target_id: form.organize_target_id,
-    misfit_target_id: form.series_kind === "none" ? null : form.misfit_target_id,
+    organize_target_path: form.organize_target_path.trim(),
+    misfit_target_path: form.series_kind === "none" ? "" : form.misfit_target_path.trim(),
   };
 }
 
@@ -364,11 +364,11 @@ export function LibraryFormFields({
   const { t } = useTranslation("library");
   const { data: schema } = useQuery(getPathTemplateSchemaOptions());
   const { data: libraries } = useQuery(listLibrariesOptions());
-  const targetOptions = useMemo(
+  const targetSuggestions = useMemo(
     () =>
       (libraries?.items ?? [])
         .filter((lib) => lib.id !== libraryId)
-        .map((lib) => ({ value: String(lib.id), label: lib.name })),
+        .map((lib) => ({ path: lib.path, name: lib.name })),
     [libraries?.items, libraryId],
   );
   const [sidecarOpen, setSidecarOpen] = useState<string | null>(null);
@@ -658,47 +658,42 @@ export function LibraryFormFields({
         <Text size="xs" c="dimmed">
           {t("organizeTarget.hint")}
         </Text>
-        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
-          <FieldChrome label={t("organizeTarget.seriesKind")}>
-            <EnumToggle
-              options={LIBRARY_SERIES_KINDS}
-              value={value.series_kind}
-              onChange={(series_kind) =>
-                onChange({
-                  ...value,
-                  series_kind,
-                  misfit_target_id: series_kind === "none" ? null : value.misfit_target_id,
-                })
-              }
-              getLabel={(kind) => t(`organizeTarget.kind.${kind}`)}
-            />
-          </FieldChrome>
-          <Select
-            label={t("organizeTarget.organizeTo")}
-            description={t("organizeTarget.organizeToHint")}
-            data={targetOptions}
-            value={value.organize_target_id === null ? null : String(value.organize_target_id)}
-            onChange={(v) =>
-              onChange({ ...value, organize_target_id: v === null ? null : Number(v) })
+        <FieldChrome
+          label={t("organizeTarget.seriesKind")}
+          description={t("organizeTarget.seriesKindHint")}
+        >
+          <EnumToggle
+            options={LIBRARY_SERIES_KINDS}
+            value={value.series_kind}
+            onChange={(series_kind) =>
+              onChange({
+                ...value,
+                series_kind,
+                misfit_target_path: series_kind === "none" ? "" : value.misfit_target_path,
+              })
             }
-            clearable
-            searchable
-            comboboxProps={{ withinPortal: true }}
+            getLabel={(kind) => t(`organizeTarget.kind.${kind}`)}
           />
-          <Select
-            label={t("organizeTarget.misfitTo")}
-            description={t("organizeTarget.misfitToHint")}
-            data={targetOptions}
-            value={value.misfit_target_id === null ? null : String(value.misfit_target_id)}
-            onChange={(v) =>
-              onChange({ ...value, misfit_target_id: v === null ? null : Number(v) })
-            }
-            disabled={value.series_kind === "none"}
-            clearable
-            searchable
-            comboboxProps={{ withinPortal: true }}
-          />
-        </SimpleGrid>
+        </FieldChrome>
+        <PathPicker
+          label={t("organizeTarget.organizeTo")}
+          description={t("organizeTarget.organizeToHint")}
+          placeholder={t("organizeTarget.pathPlaceholder")}
+          value={value.organize_target_path}
+          onChange={(organize_target_path) => onChange({ ...value, organize_target_path })}
+          suggestions={targetSuggestions}
+          pathType="directory"
+        />
+        <PathPicker
+          label={t("organizeTarget.misfitTo")}
+          description={t("organizeTarget.misfitToHint")}
+          placeholder={t("organizeTarget.pathPlaceholder")}
+          value={value.misfit_target_path}
+          onChange={(misfit_target_path) => onChange({ ...value, misfit_target_path })}
+          suggestions={targetSuggestions}
+          disabled={value.series_kind === "none"}
+          pathType="directory"
+        />
       </Stack>
 
       <SimpleGrid cols={{ base: 1, sm: showCreateOnly ? 2 : 1 }} spacing="sm">
