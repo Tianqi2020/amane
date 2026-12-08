@@ -44,6 +44,7 @@
     "kinds": {
       "organize": "Organize",
       "file_marks": "Update file marks",
+      "duplicate": "Duplicate review",
       "restore": "Restore",
       "unknown": "Other"
     }

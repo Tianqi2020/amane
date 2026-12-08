@@ -151,7 +151,8 @@
       "reason": {
         "target_exists": "Target path already holds another file",
         "subtitle_target_exists": "Subtitle target path already holds another file",
-        "series_mismatch": "Series folder does not match the series, awaiting review"
+        "series_mismatch": "Series folder does not match the series, awaiting review",
+        "duplicate": "The library already has the same number and version, awaiting review"
       },
       "conflictsTruncated_one": "{{count}} more not listed — see the task log",
       "conflictsTruncated_other": "{{count}} more not listed — see the task log"
