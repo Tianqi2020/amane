@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.enums import BrowserBackendName
 from amane.net.browser import (
@@ -15,9 +16,12 @@ from amane.net.browser import (
     BrowserPageResult,
     BrowserPool,
     SolverBackend,
+    _Clearance,
     _Cookie,
     _is_timeout,
     _LocalBackend,
+    clearance_impersonate,
+    filter_clearance_cookies,
     is_selector_timeout,
 )
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_request_error
@@ -958,6 +962,356 @@ async def test_solver_requests_without_session_when_service_refuses_sessions():
 
     await solver.close()
     assert [call["cmd"] for call in web.calls].count("sessions.destroy") == 0
+
+
+def _sessionless_handler(payload: dict[str, Any]) -> object:
+    if payload["cmd"] == "sessions.create":
+        return (400, {"status": "error", "message": "unsupported"})
+    return _SOLVER_OK
+
+
+@pytest.mark.asyncio
+async def test_solver_sessionless_scope_runs_in_parallel():
+    """服务不支持会话时, 同一来源的请求不再串行 (探测之后不占 scope 锁)."""
+    web = _SolverWeb(_sessionless_handler, delay=0.02)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=4)  # type: ignore[arg-type]
+
+    await solver.get_page("https://a.example/0", scope="site-a")  # 探测, 确认无会话
+    pages = await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(1, 5)))
+
+    assert all(page == ("<html>ok</html>", None) for page in pages)
+    assert web.max_simultaneous == 4
+
+
+@pytest.mark.asyncio
+async def test_solver_sessionless_probe_queue_does_not_stay_serial():
+    """探测期间排队的同来源请求, 在确认无会话后一并并行."""
+    web = _SolverWeb(_sessionless_handler, delay=0.02)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=4)  # type: ignore[arg-type]
+
+    await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(4)))
+
+    assert web.max_simultaneous >= 3
+    assert [c["cmd"] for c in web.calls].count("sessions.create") == 1
+
+
+@pytest.mark.asyncio
+async def test_solver_with_session_stays_serial_even_with_high_concurrency():
+    web = _SolverWeb(_solver_responder, delay=0.01)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=8)  # type: ignore[arg-type]
+
+    await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(4)))
+
+    assert web.max_simultaneous == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 3])
+async def test_solver_concurrency_respects_configured_limit(limit: int):
+    web = _SolverWeb(_sessionless_handler, delay=0.02)
+    solver = SolverBackend(
+        web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=limit
+    )  # type: ignore[arg-type]
+    await solver.get_page("https://a.example/probe", scope="site-a")
+
+    await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(8)))
+
+    assert web.max_simultaneous == limit
+
+
+_CF_PAGE = "<html><script>window._cf_chl_opt = {};</script>Just a moment...</html>"
+
+
+def _clearance_ok(url_body: str = "ok") -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "solution": {
+            "response": f"<html>{url_body}</html>",
+            "status": 200,
+            "userAgent": "Mozilla/5.0 (Macintosh; rv:150.0) Gecko/20100101 Firefox/150.0",
+            "cookies": [
+                {"name": "cf_clearance", "value": "abc", "domain": ".javlibrary.com"},
+                {"name": "_jdb_session", "value": "zzz", "domain": "javdb.com"},
+            ],
+        },
+    }
+
+
+class _FakeFetcher:
+    def __init__(self, results: list[object]) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[str, str, dict[str, str], str, str | None]] = []
+        self.timeouts: list[float] = []
+
+    async def __call__(
+        self, url: str, ua: str, cookies: Any, impersonate: str, proxy: str | None, timeout_s: float
+    ) -> tuple[int, str]:
+        self.calls.append((url, ua, dict(cookies), impersonate, proxy))
+        self.timeouts.append(timeout_s)
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result  # type: ignore[return-value]
+
+
+def _clearance_solver(web: _SolverWeb, fetcher: _FakeFetcher, **kwargs: Any) -> SolverBackend:
+    return SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        reuse_clearance=kwargs.pop("reuse_clearance", True),
+        clearance_fetcher=fetcher,
+        **kwargs,
+    )
+
+
+def _sessionless_clearance_handler(payload: dict[str, Any]) -> object:
+    if payload["cmd"] == "sessions.create":
+        return (400, {"status": "error", "message": "unsupported"})
+    return _clearance_ok(payload["url"])
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_reused_without_calling_solver():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(200, "<html>direct</html>")])
+    solver = _clearance_solver(web, fetcher, reuse_proxy="")
+
+    first = await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    second = await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert first[0] == "<html>https://www.javlibrary.com/a</html>"
+    assert second == ("<html>direct</html>", None)
+    assert web.requested_urls == ["https://www.javlibrary.com/a"]
+    url, ua, cookies, impersonate, proxy = fetcher.calls[0]
+    assert url == "https://www.javlibrary.com/b"
+    assert "Firefox" in ua
+    assert cookies == {"cf_clearance": "abc"}  # 别站 cookie 已过滤
+    assert impersonate == "firefox"
+    assert proxy is None
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_passes_configured_proxy():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(200, "<html>direct</html>")])
+    solver = _clearance_solver(web, fetcher, reuse_proxy="http://127.0.0.1:1")
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert fetcher.calls[0][4] == "http://127.0.0.1:1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [(200, _CF_PAGE), (403, "forbidden"), (503, "x"), RuntimeError("net down")],
+    ids=["challenge-body", "403", "503", "network-error"],
+)
+async def test_solver_clearance_failure_falls_back_and_refreshes(outcome: object):
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([outcome, (200, "<html>direct2</html>")])
+    solver = _clearance_solver(web, fetcher)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    second = await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+    third = await solver.get_page("https://www.javlibrary.com/c", scope="jl")
+
+    assert second == ("<html>https://www.javlibrary.com/b</html>", None)  # 回退 solver
+    assert third == ("<html>direct2</html>", None)  # solver 成功后重新记下
+    assert web.requested_urls == ["https://www.javlibrary.com/a", "https://www.javlibrary.com/b"]
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_disabled_never_reuses():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([])
+    solver = _clearance_solver(web, fetcher, reuse_clearance=False)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert fetcher.calls == []
+    assert len(web.requested_urls) == 2
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_not_recorded_without_matching_cookie_or_known_ua():
+    def handler(payload: dict[str, Any]) -> object:
+        if payload["cmd"] == "sessions.create":
+            return (400, {"status": "error", "message": "unsupported"})
+        data = _clearance_ok()
+        data["solution"]["userAgent"] = "curl/8"  # 认不出族
+        return data
+
+    web = _SolverWeb(handler)
+    fetcher = _FakeFetcher([])
+    solver = _clearance_solver(web, fetcher)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert fetcher.calls == []
+
+    other = _clearance_solver(_SolverWeb(_sessionless_clearance_handler), fetcher)
+    await other.get_page("https://other.example/a", scope="o")  # cookie 域都不匹配
+    await other.get_page("https://other.example/b", scope="o")
+    assert fetcher.calls == []
+
+
+@pytest.mark.parametrize(
+    ("ua", "expected"),
+    [
+        ("Mozilla/5.0 (Macintosh; rv:150.0) Gecko/20100101 Firefox/150.0", "firefox"),
+        ("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36", "chrome"),
+        ("Mozilla/5.0 AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0", "chrome"),
+        ("Mozilla/5.0 (iPhone) AppleWebKit Safari/604.1", None),
+        ("curl/8", None),
+    ],
+)
+def test_clearance_impersonate_family(ua: str, expected: str | None):
+    assert clearance_impersonate(ua) == expected
+
+
+def test_filter_clearance_cookies_by_domain():
+    cookies = [
+        {"name": "a", "value": "1", "domain": ".javlibrary.com"},
+        {"name": "b", "value": "2", "domain": "www.javlibrary.com"},
+        {"name": "c", "value": "3", "domain": "javdb.com"},
+        {"name": "d", "value": "4", "domain": "evil-javlibrary.com"},
+        {"name": "e", "value": "5"},
+    ]
+    kept = filter_clearance_cookies(cookies, "www.javlibrary.com")
+    assert [c["name"] for c in kept] == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_not_recorded_without_cf_clearance():
+    """没有 cf_clearance 说明页面没过盾 (JS 渲染站), 直连只会拿到原始 HTML: 不记录."""
+
+    def handler(payload: dict[str, Any]) -> object:
+        if payload["cmd"] == "sessions.create":
+            return (400, {"status": "error", "message": "unsupported"})
+        data = _clearance_ok()
+        data["solution"]["cookies"] = [{"name": "sid", "value": "1", "domain": ".javlibrary.com"}]
+        return data
+
+    web = _SolverWeb(handler)
+    fetcher = _FakeFetcher([])
+    solver = _clearance_solver(web, fetcher)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert fetcher.calls == []
+    assert len(web.requested_urls) == 2
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_retries_reuse_once_when_refreshed_while_queued():
+    """复用失败后若 clearance 已被别的请求刷新, 拿到信号量后先再试一次直连, 命中就不打 solver."""
+    web = _SolverWeb(_sessionless_clearance_handler)
+    holder: dict[str, SolverBackend] = {}
+
+    class _RefreshingFetcher(_FakeFetcher):
+        async def __call__(
+            self, url: str, ua: str, cookies: Any, impersonate: str, proxy: str | None, timeout_s: float
+        ):
+            if not self.calls:
+                # 本次判定失效之前, 别的请求已刷新了记录.
+                holder["s"]._clearances["jl"] = _Clearance(
+                    [{"name": "cf_clearance", "value": "new", "domain": ".javlibrary.com"}], "Firefox"
+                )
+            return await super().__call__(url, ua, cookies, impersonate, proxy, timeout_s)
+
+    fetcher = _RefreshingFetcher([(403, "no"), (200, "<html>retry</html>")])
+    solver = _clearance_solver(web, fetcher)
+    holder["s"] = solver
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+    second = await solver.get_page("https://www.javlibrary.com/b", scope="jl")
+
+    assert second == ("<html>retry</html>", None)
+    assert len(fetcher.calls) == 2
+    assert web.requested_urls == ["https://www.javlibrary.com/a"]
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_breaker_disables_scope_after_repeated_quick_failures():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(403, "x")] * 3)
+    solver = _clearance_solver(web, fetcher)
+
+    with capture_logs() as logs:
+        for name in "abcde":
+            await solver.get_page(f"https://www.javlibrary.com/{name}", scope="jl")
+
+    assert len(fetcher.calls) == 3  # 第 3 次失败后熔断, d / e 不再直连
+    assert len(web.requested_urls) == 5
+    warnings = [log for log in logs if log["log_level"] == "warning" and "disabled" in log["event"]]
+    assert len(warnings) == 1
+    # 其他来源不受影响.
+    await solver.get_page("https://www.javlibrary.com/z", scope="other")
+    assert "other" in solver._clearances
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_breaker_reset_by_successful_reuse():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(403, "x"), (403, "x"), (200, "<html>ok</html>"), (403, "x"), (403, "x")])
+    solver = _clearance_solver(web, fetcher)
+
+    for name in "abcdefg":
+        await solver.get_page(f"https://www.javlibrary.com/{name}", scope="jl")
+
+    assert "jl" not in solver._clearance_disabled  # 成功复用后计数清零, 复用过的记录再失效不算「刚记下」
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_unexpected_exception_logged_as_warning():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([ValueError("boom"), OSError("net")])
+    solver = _clearance_solver(web, fetcher)
+
+    with capture_logs() as logs:
+        await solver.get_page("https://www.javlibrary.com/a", scope="jl")
+        await solver.get_page("https://www.javlibrary.com/b", scope="jl")  # ValueError: warning
+        await solver.get_page("https://www.javlibrary.com/c", scope="jl")  # OSError: debug
+
+    levels = [log["log_level"] for log in logs if "clearance reuse" in log["event"]]
+    assert levels == ["warning", "debug"]
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_direct_timeout_is_capped():
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(200, "<html>d</html>"), (200, "<html>d</html>")])
+    solver = _clearance_solver(web, fetcher)
+
+    await solver.get_page("https://www.javlibrary.com/a", scope="jl", timeout=60000)
+    await solver.get_page("https://www.javlibrary.com/b", scope="jl", timeout=60000)
+    await solver.get_page("https://www.javlibrary.com/c", scope="jl", timeout=2000)
+
+    assert fetcher.timeouts == [15.0, 2.0]
+
+
+@pytest.mark.asyncio
+async def test_solver_scope_queue_does_not_starve_other_scopes():
+    """有会话的来源排队请求先等 scope 锁, 不各自占着全局信号量: 别的来源仍能拿到并发名额."""
+    web = _SolverWeb(_solver_responder, gate_cmd="request.get")
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=2)  # type: ignore[arg-type]
+
+    first = asyncio.create_task(solver.get_page("https://a.example/1", scope="site-a"))
+    await asyncio.wait_for(web.gated.wait(), timeout=5)
+    queued = [asyncio.create_task(solver.get_page(f"https://a.example/{i}", scope="site-a")) for i in (2, 3)]
+    await asyncio.sleep(0.05)
+
+    other = await asyncio.wait_for(solver.get_page("https://b.example/1", scope="site-b"), timeout=2)
+    assert other == ("<html>https://b.example/1</html>", None)
+
+    web.release.set()
+    await asyncio.wait_for(asyncio.gather(first, *queued), timeout=5)
 
 
 _SOLVER_ERR = {"status": "error", "message": "boom"}

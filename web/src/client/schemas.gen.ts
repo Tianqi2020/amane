@@ -1453,6 +1453,23 @@ export const BrowserConfigSchema = {
             pattern: '^https?://.+',
             title: 'Solver Url',
             default: 'http://127.0.0.1:8191'
+        },
+        solver_concurrency: {
+            type: 'integer',
+            maximum: 16,
+            minimum: 1,
+            title: 'Solver Concurrency',
+            default: 2
+        },
+        solver_reuse_clearance: {
+            type: 'boolean',
+            title: 'Solver Reuse Clearance',
+            default: true
+        },
+        solver_reuse_proxy: {
+            type: 'string',
+            title: 'Solver Reuse Proxy',
+            default: ''
         }
     },
     type: 'object',
@@ -4491,6 +4508,9 @@ export const HotSettingsSchema = {
                 max_clients: 50,
                 browser: {
                     backend: [],
+                    solver_concurrency: 2,
+                    solver_reuse_clearance: true,
+                    solver_reuse_proxy: '',
                     solver_url: 'http://127.0.0.1:8191',
                     timeout: 60000
                 },

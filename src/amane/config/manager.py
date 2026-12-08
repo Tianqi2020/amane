@@ -649,6 +649,14 @@ class BrowserConfig(BaseModel):
     """页面导航默认超时 (毫秒); 单次渲染可覆盖."""
     solver_url: str = Field(default="http://127.0.0.1:8191", pattern=r"^https?://.+")
     """FlareSolverr 兼容服务地址; 仅 ``solver`` 后端使用. 服务不允许暴露到公网."""
+    solver_concurrency: int = Field(default=2, ge=1, le=16)
+    """同时发给 solver 的页面请求数上限 (全站合计). 服务不支持会话时同一网站也并行; 支持会话时同一网站仍串行.
+    改动后浏览器池重建, 已解决的会话随之丢弃."""
+    solver_reuse_clearance: bool = True
+    """solver 过盾成功后记下 cookie 与 UA, 同来源后续请求由本机直连 (同 UA、同族 TLS 指纹) 取页, 不再经 solver;
+    遇到挑战或出错时丢弃并回退 solver. cf_clearance 绑定出口 IP, 须与 solver 同出口."""
+    solver_reuse_proxy: str = ""
+    """直连复用所用代理; 留空不走代理 (与 solver 同出口, 如 solver 与本程序在同一网络)."""
 
     @field_validator("backend", mode="before")
     @classmethod
