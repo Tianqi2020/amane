@@ -1,0 +1,292 @@
+import { Badge, Button, Card, Group, SegmentedControl, Stack, Text } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import type { ParseKeys } from "i18next";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  listDuplicateReviewsOptions,
+  listDuplicateReviewsQueryKey,
+  resolveDuplicateReviewMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type {
+  DuplicateAction,
+  DuplicateFileInfo,
+  DuplicateResolution,
+  DuplicateReviewItem,
+  DuplicateReviewStatus,
+  MosaicNature,
+} from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
+import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
+import { exhaustiveRecord } from "@/lib/exhaustive";
+import { formatFileSize } from "@/lib/utils";
+
+const PAGE_SIZE = 50;
+const STATUSES = ["pending", "resolved"] as const satisfies readonly DuplicateReviewStatus[];
+
+const STATUS_I18N_KEY = exhaustiveRecord<DuplicateReviewStatus>()({
+  pending: "duplicates.status.pending",
+  resolved: "duplicates.status.resolved",
+} as const satisfies Record<DuplicateReviewStatus, ParseKeys<"nfoReviews">>);
+
+const RESOLUTION_I18N_KEY = exhaustiveRecord<DuplicateResolution>()({
+  replace: "duplicates.resolution.replace",
+  keep_old: "duplicates.resolution.keep_old",
+  keep_both: "duplicates.resolution.keep_both",
+  source_changed: "duplicates.resolution.source_changed",
+} as const satisfies Record<DuplicateResolution, ParseKeys<"nfoReviews">>);
+
+const MOSAIC_I18N_KEY = exhaustiveRecord<MosaicNature>()({
+  censored: "duplicates.mosaic.censored",
+  uncensored: "duplicates.mosaic.uncensored",
+  cracked: "duplicates.mosaic.cracked",
+  leaked: "duplicates.mosaic.leaked",
+} as const satisfies Record<MosaicNature, ParseKeys<"nfoReviews">>);
+
+const DASH = "—";
+
+/** 分辨率的可比像素数; 缺宽高时为 null. */
+function pixelCount(info: DuplicateFileInfo): number | null {
+  const { video_width: w, video_height: h } = info;
+  return w != null && h != null ? w * h : null;
+}
+
+/** 严格更高 (两边都有值才比). */
+function isHigher(a: number | null, b: number | null): boolean {
+  return a != null && b != null && a > b;
+}
+
+function formatRuntime(seconds: number | null): string {
+  if (seconds == null) return DASH;
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+function formatResolution(info: DuplicateFileInfo): string {
+  const size =
+    info.video_width != null && info.video_height != null
+      ? `${info.video_width}×${info.video_height}`
+      : null;
+  if (info.definition != null && size != null) return `${info.definition} (${size})`;
+  return info.definition ?? size ?? DASH;
+}
+
+type FileSide = "file" | "other";
+
+/** 重复影片审核: 整理时库里已有同番号同版本文件而被拦下的文件. */
+export function DuplicateReviews() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const [status, setStatus] = useState<DuplicateReviewStatus>("pending");
+  const [page, setPage] = useState(1);
+
+  const { data, isLoading } = useQuery(
+    listDuplicateReviewsOptions({
+      query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+    }),
+  );
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+
+  const resolve = useMutation({
+    ...resolveDuplicateReviewMutation(),
+    onSuccess: (res) => {
+      notifications.show({ message: t("duplicates.resolved"), color: "teal" });
+      if (res.organize_task_ids.length > 0) {
+        notifications.show({
+          message: t("organizeQueued", { num: res.organize_task_ids.length }),
+          color: "blue",
+        });
+      }
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+    // 409 时后台也可能刷新了待确认项, 成败都重取列表.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: listDuplicateReviewsQueryKey() }),
+  });
+
+  function decide(item: DuplicateReviewItem, action: DuplicateAction) {
+    resolve.mutate({ path: { review_id: item.id }, body: { action } });
+  }
+
+  async function decideWithConfirm(item: DuplicateReviewItem, action: "replace" | "keep_old") {
+    const ok = await confirm({
+      message: t(action === "replace" ? "duplicates.confirmReplace" : "duplicates.confirmKeepOld", {
+        path: action === "replace" ? item.other_path : item.path,
+      }),
+    });
+    if (ok) decide(item, action);
+  }
+
+  return (
+    <Stack gap="md">
+      <SegmentedControl
+        w="fit-content"
+        value={status}
+        onChange={(v) => {
+          const next = STATUSES.find((s) => s === v);
+          if (next == null) return;
+          setStatus(next);
+          setPage(1);
+        }}
+        data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
+      />
+      {items.length === 0 && !isLoading ? (
+        <Text c="dimmed" ta="center" py="xl">
+          {t("duplicates.empty")}
+        </Text>
+      ) : (
+        <Stack gap="md">
+          {items.map((item) => (
+            <Card key={item.id} withBorder padding="sm">
+              <Stack gap="sm">
+                <Group justify="space-between" align="flex-start" wrap="nowrap">
+                  <div style={{ minWidth: 0 }}>
+                    <Link
+                      to="/meta/$metadataId"
+                      params={{ metadataId: String(item.metadata_id) }}
+                      style={{
+                        color: "var(--mantine-color-anchor)",
+                        fontWeight: 600,
+                        fontSize: "var(--mantine-font-size-sm)",
+                      }}
+                    >
+                      {item.number}
+                    </Link>
+                    {item.title != null && (
+                      <Text size="xs" c="dimmed" lineClamp={2}>
+                        {item.title}
+                      </Text>
+                    )}
+                  </div>
+                  {item.status === "pending" ? (
+                    <Group gap={4} wrap="wrap" justify="flex-end">
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => void decideWithConfirm(item, "replace")}
+                      >
+                        {t("duplicates.actions.replace")}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => void decideWithConfirm(item, "keep_old")}
+                      >
+                        {t("duplicates.actions.keepOld")}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => decide(item, "keep_both")}
+                      >
+                        {t("duplicates.actions.keepBoth")}
+                      </Button>
+                    </Group>
+                  ) : (
+                    item.resolution != null && (
+                      <Badge size="sm" variant="light">
+                        {t(RESOLUTION_I18N_KEY[item.resolution])}
+                      </Badge>
+                    )
+                  )}
+                </Group>
+                <Group grow align="stretch" gap="sm" wrap="wrap">
+                  <FileCard item={item} side="file" />
+                  <FileCard item={item} side="other" />
+                </Group>
+              </Stack>
+            </Card>
+          ))}
+        </Stack>
+      )}
+      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
+    </Stack>
+  );
+}
+
+/** 一侧文件的详情卡; 文件行已不在库里时只显示路径快照. */
+function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide }) {
+  const { t } = useTranslation("nfoReviews");
+  const info = side === "file" ? item.file : item.other;
+  const peer = side === "file" ? item.other : item.file;
+  const path = side === "file" ? item.path : item.other_path;
+  const title = side === "file" ? t("duplicates.file.new") : t("duplicates.file.existing");
+
+  const higherResolution =
+    info != null && peer != null && isHigher(pixelCount(info), pixelCount(peer));
+  const larger = info != null && peer != null && isHigher(info.size, peer.size);
+
+  return (
+    <Card withBorder padding="xs" miw={260} style={{ flex: "1 1 260px" }}>
+      <Stack gap={4}>
+        <Group gap={6}>
+          <Text size="sm" fw={600}>
+            {title}
+          </Text>
+          {higherResolution && (
+            <Badge size="xs" color="teal" variant="light">
+              {t("duplicates.badge.higherResolution")}
+            </Badge>
+          )}
+          {larger && (
+            <Badge size="xs" color="blue" variant="light">
+              {t("duplicates.badge.larger")}
+            </Badge>
+          )}
+        </Group>
+        <Text size="xs" style={{ wordBreak: "break-all" }}>
+          {info?.path ?? path}
+        </Text>
+        {info == null ? (
+          <Text size="xs" c="dimmed">
+            {t("duplicates.gone")}
+          </Text>
+        ) : (
+          <Stack gap={2}>
+            <Field label={t("duplicates.field.library")} value={info.library_name ?? DASH} />
+            <Field label={t("duplicates.field.size")} value={formatFileSize(info.size)} />
+            <Field label={t("duplicates.field.resolution")} value={formatResolution(info)} />
+            <Field label={t("duplicates.field.duration")} value={formatRuntime(info.duration)} />
+            <Field
+              label={t("duplicates.field.subtitle")}
+              value={info.has_subtitle ? t("duplicates.yes") : t("duplicates.no")}
+            />
+            <Field
+              label={t("duplicates.field.version")}
+              value={info.mosaic_nature != null ? t(MOSAIC_I18N_KEY[info.mosaic_nature]) : DASH}
+            />
+            <Field
+              label={t("duplicates.field.cd")}
+              value={info.cd != null ? `CD${info.cd}` : DASH}
+            />
+          </Stack>
+        )}
+      </Stack>
+    </Card>
+  );
+}
+
+function Field({ label, value }: { label: string; value: string }) {
+  return (
+    <Group gap={6} wrap="nowrap" align="baseline">
+      <Text size="xs" c="dimmed" w={56} style={{ flexShrink: 0 }}>
+        {label}
+      </Text>
+      <Text size="xs">{value}</Text>
+    </Group>
+  );
+}

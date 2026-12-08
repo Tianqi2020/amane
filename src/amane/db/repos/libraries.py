@@ -22,6 +22,7 @@ from ...organize.path_templates import (
     validate_path_template,
 )
 from ...organize.strm_content import normalize_strm_content_template, validate_strm_content_template
+from ...parsing import MosaicNature
 from ...utils.path import resolved_path
 from ..models import Library, MediaFile
 from ..repo_types import LibraryUpdates
@@ -90,6 +91,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         trailer_pattern: str | None = None,
         blacklist_patterns: list[str] | None = None,
         min_file_size: int = 0,
+        default_mosaic: MosaicNature | None = None,
     ) -> Library:
         min_file_size = validate_min_file_size(min_file_size)
         cloud_path = resolve_ingest_cloud_path(ingest, cloud_path)
@@ -140,6 +142,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 ),
                 blacklist_patterns=[validate_blacklist_pattern(p) for p in (blacklist_patterns or [])],
                 min_file_size=min_file_size,
+                default_mosaic=default_mosaic,
             )
             session.add(lib)
             await session.commit()
@@ -265,6 +268,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 lib.blacklist_patterns = [validate_blacklist_pattern(p) for p in (patterns or [])]
             if "min_file_size" in updates:
                 lib.min_file_size = validate_min_file_size(updates["min_file_size"])
+            if "default_mosaic" in updates:
+                lib.default_mosaic = updates["default_mosaic"]
             session.add(lib)
             await session.commit()
             await session.refresh(lib)
