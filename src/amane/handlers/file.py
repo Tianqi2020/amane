@@ -193,7 +193,7 @@ async def execute_file_operations(
         nfo_options = config.nfo if config is not None else NfoConfig()
         if nfo_options.backup_existing:
             await backup_existing_nfo(paths.nfo)
-        await write_nfo_file(metadata, paths.nfo, nfo_options)
+        await write_nfo_file(metadata, paths.nfo, nfo_options, has_subtitle=file_info.has_subtitle)
 
     # 字幕按模板落到 video_dest 侧.
     subtitle_conflicts: list[SubtitleConflict] = []

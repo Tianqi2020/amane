@@ -70,8 +70,13 @@ def _title_with_number(number: str, title: str) -> str:
     return f"{number} {text}".strip()
 
 
-async def write_nfo(metadata: Metadata, nfo_path: Path, options: NfoConfig | None = None) -> bool:
-    """``options`` 为 None 时按 ``NfoConfig`` 默认值写出."""
+async def write_nfo(
+    metadata: Metadata, nfo_path: Path, options: NfoConfig | None = None, *, has_subtitle: bool = False
+) -> bool:
+    """``options`` 为 None 时按 ``NfoConfig`` 默认值写出.
+
+    ``has_subtitle`` 为真且 ``subtitle_tag`` 非空时, 把它作为一个标签写出 (``metadata.tags`` 已有同名则不重复).
+    """
     opts = options if options is not None else NfoConfig()
     try:
         nfo_path.parent.mkdir(parents=True, exist_ok=True)
@@ -133,10 +138,13 @@ async def write_nfo(metadata: Metadata, nfo_path: Path, options: NfoConfig | Non
             code.write(f"  <publisher>{_escape_xml(metadata.publisher)}</publisher>\n")
             code.write(f"  <label>{_escape_xml(metadata.publisher)}</label>\n")
 
-        if metadata.tags:
+        tags = list(metadata.tags or [])
+        if has_subtitle and opts.subtitle_tag and opts.subtitle_tag not in (t.strip() for t in tags):
+            tags.append(opts.subtitle_tag)
+        if tags:
             write_tag = opts.tag_elements in (NfoTagElement.BOTH, NfoTagElement.TAG)
             write_genre = opts.tag_elements in (NfoTagElement.BOTH, NfoTagElement.GENRE)
-            for tag in metadata.tags:
+            for tag in tags:
                 if tag:
                     if write_tag:
                         code.write(f"  <tag>{_escape_xml(tag)}</tag>\n")
