@@ -75,3 +75,91 @@ class TestMediaBatchRestoreNfo:
     async def test_rejects_invalid_id_lists(self, client: AsyncClient) -> None:
         for ids in ([], list(range(1001))):
             assert (await client.post("media/batch/restore-nfo", json={"ids": ids})).status_code == 422
+
+
+class TestMediaStereoFormat:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_set_clear_and_missing(self, client: AsyncClient, seed_library: Repository) -> None:
+        vr = await seed_library.upsert_metadata(number="VR-001", tags=["VR専用"])
+        first = await seed_library.create_media_file(
+            library_id=1, path="/v/VR-001.mp4", video_width=3000, video_height=3000, metadata_id=vr.id
+        )
+        second = await seed_library.create_media_file(library_id=1, path="/v/B-2.mp4")
+        assert first.id is not None and second.id is not None
+
+        resp = await client.post(
+            "media/batch/stereo-format", json={"ids": [first.id, 999_999, second.id, first.id], "stereo_format": "FSBS"}
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {"updated": [first.id, second.id], "missing": [999_999]}
+        got = (await client.get(f"media/{first.id}")).json()
+        assert (got["stereo_format"], got["stereo_format_manual"], got["definition"]) == ("FSBS", True, "4K")
+
+        # 清除手动值后恢复自动推导: VR 条目 3000x3000 猜测为上下.
+        cleared = await client.post("media/batch/stereo-format", json={"ids": [first.id], "stereo_format": None})
+        assert cleared.json() == {"updated": [first.id], "missing": []}
+        got = (await client.get(f"media/{first.id}")).json()
+        assert (got["stereo_format"], got["stereo_format_manual"], got["definition"]) == ("FTAB", False, "1080p")
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_rejects_invalid_requests(self, client: AsyncClient) -> None:
+        bad_bodies = [
+            {"ids": [], "stereo_format": "FSBS"},
+            {"ids": list(range(1001)), "stereo_format": "FSBS"},
+            {"ids": [1], "stereo_format": "SBS"},
+            {"ids": [1]},
+        ]
+        for body in bad_bodies:
+            assert (await client.post("media/batch/stereo-format", json=body)).status_code == 422, body
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_response_fields_and_patch(self, client: AsyncClient, seed_library: Repository) -> None:
+        """列表响应批量取 VR 判定: 非 VR 与未绑定不猜测, 手动 NONE 不被猜测覆盖; PATCH 可设置与清除."""
+        vr = await seed_library.upsert_metadata(number="VR-002", tags=["VR専用"])
+        plain = await seed_library.upsert_metadata(number="ABC-002", tags=["単体作品"])
+        rows = {
+            "vr": await seed_library.create_media_file(
+                library_id=1,
+                path="/v/VR-002.mp4",
+                video_width=3840,
+                video_height=1920,
+                metadata_id=vr.id,
+                video_frame_rate=59.94,
+            ),
+            "plain": await seed_library.create_media_file(
+                library_id=1, path="/v/ABC-002.mp4", video_width=3840, video_height=1920, metadata_id=plain.id
+            ),
+            "unbound": await seed_library.create_media_file(
+                library_id=1, path="/v/X-1.mp4", video_width=3840, video_height=1920
+            ),
+        }
+        listed = {item["id"]: item for item in (await client.get("media")).json()["items"]}
+        vr_item = listed[rows["vr"].id]
+        assert (vr_item["video_width"], vr_item["video_height"], vr_item["video_frame_rate"]) == (3840, 1920, 59.94)
+        assert (vr_item["stereo_format"], vr_item["stereo_format_manual"]) == ("FSBS", False)
+        assert vr_item["definition"] == "4K"
+        for key in ("plain", "unbound"):
+            assert listed[rows[key].id]["stereo_format"] is None
+
+        vr_id = rows["vr"].id
+        patched = await client.patch(f"media/{vr_id}", json={"stereo_format": "NONE"})
+        assert patched.status_code == 200
+        assert (patched.json()["stereo_format"], patched.json()["stereo_format_manual"]) == ("NONE", True)
+        assert (await client.patch(f"media/{vr_id}", json={"stereo_format": None})).json()["stereo_format"] == "FSBS"
+        assert (await client.patch(f"media/{vr_id}", json={"stereo_format": "bogus"})).status_code == 422
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_filter_accepts_5k_and_6k(self, client: AsyncClient, seed_library: Repository) -> None:
+        vr = await seed_library.upsert_metadata(number="VR-003", tags=["VR専用"])
+        six = await seed_library.create_media_file(
+            library_id=1, path="/v/VR-003.mp4", video_width=5760, video_height=2880, metadata_id=vr.id
+        )
+        await seed_library.create_media_file(
+            library_id=1, path="/v/VR-004.mp4", video_width=4800, video_height=2400, metadata_id=vr.id
+        )
+        for value, expected in (("6K", [six.id]), ("6k", [six.id])):
+            resp = await client.get("media", params={"definition": value})
+            assert [item["id"] for item in resp.json()["items"]] == expected
+        assert len((await client.get("media", params={"definition": "5K"})).json()["items"]) == 1
+        meta_resp = await client.get("metadata", params={"definition": "6K"})
+        assert meta_resp.status_code == 200

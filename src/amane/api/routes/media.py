@@ -15,6 +15,8 @@ from ..models import (
     MediaBatchDeleteResponse,
     MediaBatchRestoreNfoRequest,
     MediaBatchRestoreNfoResponse,
+    MediaBatchStereoFormatRequest,
+    MediaBatchStereoFormatResponse,
     MediaFileResponse,
     MediaFileUpdateRequest,
     MediaListResponse,
@@ -33,8 +35,17 @@ router = APIRouter(prefix="/media", tags=["media"])
 
 async def _phase_responses(repo: Repository, items: Sequence[MediaFile]) -> list[MediaFileResponse]:
     """文件行的有码 / 无码取自所属条目类型, 因此要批量补一次条目类型."""
-    types = await repo.content_types_by_metadata_ids([m.metadata_id for m in items if m.metadata_id is not None])
-    return [to_media_file_response(m, types.get(m.metadata_id) if m.metadata_id is not None else None) for m in items]
+    ids = [m.metadata_id for m in items if m.metadata_id is not None]
+    types = await repo.content_types_by_metadata_ids(ids)
+    vr = await repo.vr_by_metadata_ids(ids)
+    return [
+        to_media_file_response(
+            m,
+            types.get(m.metadata_id) if m.metadata_id is not None else None,
+            is_vr=vr.get(m.metadata_id, False) if m.metadata_id is not None else False,
+        )
+        for m in items
+    ]
 
 
 @router.get("")
@@ -123,6 +134,19 @@ async def batch_restore_nfo(req: MediaBatchRestoreNfoRequest, repo: RepoDep) -> 
         ambiguous=len(result.ambiguous),
         failed=len(result.failed),
     )
+    return result
+
+
+@router.post("/batch/stereo-format")
+async def batch_set_stereo_format(req: MediaBatchStereoFormatRequest, repo: RepoDep) -> MediaBatchStereoFormatResponse:
+    """批量写入手动立体排布并重算有效分辨率; 不存在的 id 计入 missing."""
+    result = MediaBatchStereoFormatResponse(updated=[], missing=[])
+    for media_id in dict.fromkeys(req.ids):
+        if await repo.update_media_file(media_id, stereo_format=req.stereo_format) is None:
+            result.missing.append(media_id)
+        else:
+            result.updated.append(media_id)
+    logger.info("media stereo format set", updated=len(result.updated), missing=len(result.missing))
     return result
 
 
