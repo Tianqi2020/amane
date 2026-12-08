@@ -20,6 +20,7 @@ import {
   IconRefresh,
   IconStar,
   IconStarOff,
+  IconUserStar,
   IconTag,
   IconTrash,
 } from "@tabler/icons-react";
@@ -170,7 +171,12 @@ const MetaTableRow = memo(function MetaTableRow({
       })}
       <Table.Td style={CELL_OVERFLOW} visibleFrom={COLUMN_VISIBLE_FROM.score}>
         {item.score != null && (
-          <Badge variant="light" color="yellow">
+          <Badge
+            variant="light"
+            color={item.user_rating != null ? "grape" : "yellow"}
+            leftSection={item.user_rating != null ? <IconUserStar size={12} /> : undefined}
+            title={item.user_rating != null ? t("columns.scorePersonal") : undefined}
+          >
             {item.score.toFixed(2)}
           </Badge>
         )}
