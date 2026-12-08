@@ -431,6 +431,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
             return {row_id: content_type for row_id, content_type in rows if row_id is not None}
 
+    async def vr_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, bool]:
+        """文件行的 VR 判定用 (口径同 ``Metadata.vr``); 不存在的 id 不在结果里, 调用方按非 VR 处理."""
+        unique = list(dict.fromkeys(metadata_ids))
+        if not unique:
+            return {}
+        async with self._session() as session:
+            stmt = select(col(Metadata.id), metadata_vr_predicate()).where(col(Metadata.id).in_(unique))
+            rows = (await session.exec(stmt)).all()
+            return {row_id: bool(vr) for row_id, vr in rows if row_id is not None}
+
     async def load_rules_for_names(self, names: Mapping[FacetKind, Sequence[str]]) -> RulesByKind:
         """按候选名定向读取治理规则; 刮削在取值前用它折叠分类字段.
 
