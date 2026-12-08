@@ -963,6 +963,26 @@ class IdentityReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class OrganizeIntent(SQLModel, table=True):
+    """整理要挪动一个文件的意图记录: 移动前写入, 路径提交 (或确认没挪) 后清除; 每个文件只有一行.
+
+    关停或崩溃把整理打断在「文件已挪、数据库未提交」时, 启动对账按它补提交路径.
+    不设外键: 库内行被刷新删除时记录必须留着, 对账才找得到.
+    """
+
+    __tablename__ = "organize_intents"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    media_file_id: int = Field(unique=True)
+    source_path: str
+    dest_path: str
+    """视频的目标路径 (``video_dest`` 的结果)."""
+    library_root: str
+    """提交路径用的库根: 整理到别的库时是去向库的根."""
+    dest_library_id: int | None = None
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
 class AgentSessionStatus(StrEnum):
     ACTIVE = "active"
     AWAITING_APPROVAL = "awaiting_approval"
