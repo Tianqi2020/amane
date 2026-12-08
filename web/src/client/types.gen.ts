@@ -4158,6 +4158,12 @@ export type NfoConfig = {
      */
     write_set?: boolean;
     /**
+     * Male Actors
+     *
+     * NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)
+     */
+    male_actors?: boolean;
+    /**
      * Series Folder Check
      *
      * 整理前检查视频所在的「系列文件夹\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, 转入冲突审核; 「(自定义)」开头的文件夹不检查

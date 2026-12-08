@@ -361,3 +361,34 @@ async def test_write_nfo_external_ids_are_valid_xml(
     assert written == expected
     for tag in absent:
         assert root.find(tag) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_skips_male_actors_by_default(tmp_path: Path, metadata: Metadata):
+    """默认只写女演员与性别未知者, 男优不写."""
+    from amane.enums import ActorGender
+
+    nfo_path = tmp_path / "MIDV-123.nfo"
+    metadata.actors = ["Actor A", "Actor B", "Actor C"]
+    genders = {"Actor A": ActorGender.FEMALE, "Actor B": ActorGender.MALE}  # C 未入表 = 未知
+    assert await write_nfo(metadata, nfo_path, actor_genders=genders)
+    names = [e.text for e in ET.parse(nfo_path).getroot().iter("name")]
+    assert "Actor A" in names
+    assert "Actor C" in names
+    assert "Actor B" not in names
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_nfo_male_actors_setting_true_writes_all(tmp_path: Path, metadata: Metadata):
+    from amane.enums import ActorGender
+
+    nfo_path = tmp_path / "MIDV-123.nfo"
+    genders = {"Actor A": ActorGender.FEMALE, "Actor B": ActorGender.MALE}
+    assert await write_nfo(metadata, nfo_path, NfoConfig(male_actors=True), actor_genders=genders)
+    content = nfo_path.read_text(encoding="utf-8")
+    assert "<name>Actor A</name>" in content
+    assert "<name>Actor B</name>" in content
+
+
+def test_nfo_config_male_actors_defaults_false():
+    assert NfoConfig().male_actors is False
