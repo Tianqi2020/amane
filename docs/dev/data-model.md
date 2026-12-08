@@ -134,7 +134,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## 系列补全
 
-三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
+三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
 
 ## Resource (一等存储, 非缓存)
 

@@ -13,6 +13,7 @@ from amane.crawlers.r18dev import R18Database
 from amane.crawlers.r18dev.models import R18Named, R18SeriesWork
 from amane.crawlers.series import SeriesCatalogSource
 from amane.crawlers.sites.dmm import DmmCrawler
+from amane.crawlers.work_number import canonical_number, limited_edition_numbers
 
 
 @asynccontextmanager
@@ -93,13 +94,13 @@ async def test_list_works_r18_failure_or_bad_id_keeps_dmm_result(
 ) -> None:
     _fake_repo(monkeypatch, works=RuntimeError("connection refused"))
     source = _source([SeriesWork(number="A-1")])
-    assert [w.number for w in await source.list_works(series_id)] == ["A-1"]
+    assert [w.number for w in await source.list_works(series_id)] == ["A-001"]
 
 
 @pytest.mark.asyncio
 async def test_list_works_without_r18_database() -> None:
     source = _source([SeriesWork(number="A-1")], with_r18=False)
-    assert [w.number for w in await source.list_works("1")] == ["A-1"]
+    assert [w.number for w in await source.list_works("1")] == ["A-001"]
 
 
 @pytest.mark.asyncio
@@ -119,3 +120,75 @@ async def test_r18_series(
 ) -> None:
     _fake_repo(monkeypatch, series=series)
     assert await _source([], with_r18=with_r18).r18_series("YMDD-454") == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("YUJ-5", "YUJ-005"),
+        ("YUJ-005", "YUJ-005"),
+        ("YUJ-028", "YUJ-028"),
+        ("YUJ-28", "YUJ-028"),
+        ("1START-331", "START-331"),
+        ("START-331", "START-331"),
+        ("1SDMF-11", "SDMF-011"),
+        ("414MOON-20", "MOON-020"),
+        ("2ROYD157", "ROYD-157"),
+        ("2WSA-1", "WSA-001"),
+        ("1SGKI-110", "SGKI-110"),
+        ("h_1324yuj00005", "YUJ-005"),
+        ("h_1324yuj00005so", "YUJ-005"),
+        ("13dss00123tk", "DSS-123"),
+        ("ssis00001hd", "SSIS-001"),
+        ("abp1000", "ABP-1000"),
+        ("  yuj-5 ", "YUJ-005"),
+        ("", ""),
+        ("   ", ""),
+        ("12345", "12345"),
+        ("abc", "ABC"),
+        ("a-b-c", "A-B-C"),
+    ],
+)
+def test_canonical_number(raw: str, expected: str) -> None:
+    assert canonical_number(raw) == expected
+
+
+@pytest.mark.asyncio
+async def test_list_works_merges_number_spellings(monkeypatch: pytest.MonkeyPatch) -> None:
+    dmm = MagicMock(spec=DmmCrawler)
+    dmm.series_works = AsyncMock(
+        return_value=[
+            SeriesWork(number="YUJ-28", content_id="yuj00028", title="DMM"),
+            SeriesWork(number="1START-331", content_id="1start00331"),
+        ]
+    )
+    _fake_repo(
+        monkeypatch,
+        works=[
+            R18SeriesWork(
+                content_id="yuj00028", dvd_id="YUJ-028", title_ja=None, release_date=None, service_code="digital"
+            )
+        ],
+    )
+    source = SeriesCatalogSource(dmm, _fake_r18_database())
+    works = await source.list_works("1")
+    assert sorted(w.number for w in works) == ["START-331", "YUJ-028"]
+    assert next(w for w in works if w.number == "YUJ-028").title == "DMM"
+
+
+@pytest.mark.parametrize(
+    ("numbers", "expected"),
+    [
+        (["XVSR-886", "DKXVSR-886", "TKXVSR-886"], {"DKXVSR-886", "TKXVSR-886"}),
+        (["XVSR-886", "dkxvsr-886"], {"DKXVSR-886"}),
+        (["DKXVSR-886"], set()),  # 主作品不在清单里: 仍是独立作品
+        (["XVSR-886", "DKXVSR-887"], set()),  # 番号不同
+        (["DK-886", "-886"], set()),  # 去掉前缀后没有字母
+        (["DKS-1", "S-1"], {"DKS-001"}),
+        (["TKTK-5", "TK-5"], {"TKTK-005"}),
+        ([], set()),
+        (["", "12345"], set()),
+    ],
+)
+def test_limited_edition_numbers(numbers: list[str], expected: set[str]) -> None:
+    assert limited_edition_numbers(numbers) == expected

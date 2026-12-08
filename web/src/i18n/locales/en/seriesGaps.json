@@ -42,6 +42,9 @@
     "noCatalog": "No work listing for this series yet.",
     "empty": "The listing has no works.",
     "unresolved": "Series ID not found: {{reason}}",
-    "refreshError": "Last refresh failed: {{reason}}"
-  }
+    "refreshError": "Last refresh failed: {{reason}}",
+    "showLimited_one": "Show limited editions ({{count}})",
+    "showLimited_other": "Show limited editions ({{count}})"
+  },
+  "limited": "Limited"
 }

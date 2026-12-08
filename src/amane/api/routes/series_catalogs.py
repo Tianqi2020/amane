@@ -23,13 +23,14 @@ from ..models.series_catalogs import (
 router = APIRouter(prefix="/series-catalogs", tags=["series-catalogs"])
 
 
-def _counts(counts: Counter[SeriesWorkStatus], new: int, total: int) -> SeriesCatalogCounts:
+def _counts(counts: Counter[SeriesWorkStatus], new: int, total: int, limited: int) -> SeriesCatalogCounts:
     return SeriesCatalogCounts(
         owned=counts[SeriesWorkStatus.OWNED],
         metadata_only=counts[SeriesWorkStatus.METADATA_ONLY],
         missing=counts[SeriesWorkStatus.MISSING],
         new=new,
         total=total,
+        limited=limited,
     )
 
 
@@ -41,7 +42,7 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
         dmm_series_id=catalog.dmm_series_id,
         name=catalog.name,
         series=[SeriesCatalogSeries(id=s.id, name=s.name) for s in summary.series],
-        counts=_counts(summary.counts, summary.new, summary.total),
+        counts=_counts(summary.counts, summary.new, summary.total, summary.limited),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
     )
@@ -50,15 +51,18 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
 def _detail_response(detail: SeriesCatalogDetail) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
+    regular = [row for row in detail.works if not row.limited]
     counts: Counter[SeriesWorkStatus] = Counter(
-        row.status for row in detail.works if row.status is not SeriesWorkStatus.MISSING or row.work.in_source
+        row.status for row in regular if row.status is not SeriesWorkStatus.MISSING or row.work.in_source
     )
     return SeriesCatalogDetailResponse(
         id=catalog.id,
         dmm_series_id=catalog.dmm_series_id,
         name=catalog.name,
         series=[SeriesCatalogSeries(id=s.id, name=s.name) for s in detail.series],
-        counts=_counts(counts, sum(1 for row in detail.works if row.work.is_new), len(detail.works)),
+        counts=_counts(
+            counts, sum(1 for row in regular if row.work.is_new), len(regular), len(detail.works) - len(regular)
+        ),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
         works=[
@@ -72,6 +76,7 @@ def _detail_response(detail: SeriesCatalogDetail) -> SeriesCatalogDetailResponse
                 status=row.status,
                 is_new=row.work.is_new,
                 in_source=row.work.in_source,
+                limited=row.limited,
             )
             for row in detail.works
         ],

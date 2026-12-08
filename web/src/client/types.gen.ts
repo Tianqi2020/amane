@@ -6248,6 +6248,10 @@ export type SeriesCatalogCounts = {
      * Total
      */
     total: number;
+    /**
+     * Limited
+     */
+    limited: number;
 };
 
 /**
@@ -6596,6 +6600,10 @@ export type SeriesWorkItem = {
      * In Source
      */
     in_source: boolean;
+    /**
+     * Limited
+     */
+    limited: boolean;
 };
 
 /**

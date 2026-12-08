@@ -22,6 +22,9 @@ class SeriesCatalogCounts(BaseModel):
     new: int
     """上次刷新后新出现、用户还没标为已看的作品."""
     total: int
+    """不含限定版."""
+    limited: int
+    """FANZA 限定版 (DK / TK 开头、主作品也在清单里) 的部数, 不计入以上各项."""
 
 
 class SeriesCatalogItem(BaseModel):
@@ -56,11 +59,13 @@ class SeriesWorkItem(BaseModel):
     title: str | None
     release: str | None
     cover_url: str | None
-    """DMM 外链图, 不下载; 前端经 ``/resources/proxy`` 显示."""
+    """DMM 外链图, 不下载; 浏览器直接加载."""
     actors: list[str]
     status: SeriesWorkStatus
     is_new: bool
     in_source: bool
+    limited: bool
+    """FANZA 限定版: 不计数、不进「刮削缺的全部」, 前端默认折叠."""
     """来源 (DMM / r18) 本次仍给出该作品; 否则为已下架或改号."""
 
 
