@@ -15,11 +15,13 @@ from ...db.models import (
     DuplicateReviewStatus,
     Library,
     MediaFile,
+    Metadata,
     TaskType,
 )
 from ...db.repos import DuplicateReviewRow
+from ...db.siblings import match_sibling, new_variant_label
 from ...handlers.duplicates import find_duplicates, trash_media_file
-from ...handlers.models import OrganizePayload
+from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
 from ...organize.duplicates import NfoSummary, compare_content, file_version, nfo_summary
 from ...parsing import ContentType, parse_file_info
@@ -164,6 +166,43 @@ async def _source_changed(
     return await _conflict(detail, repo, resolved or review, media, other)
 
 
+async def _split_into_siblings(repo: RepoDep, media: MediaFile, other: MediaFile, metadata: Metadata) -> list[int]:
+    """两个文件是同号的两部片: 被拦下的文件重新绑定兄弟条目, 并为两个文件入队重新刮削, 返回刮削任务 id.
+
+    兄弟条目: 发行年份或 variant 与被拦下文件旧 NFO 年份相符的 (不含它现在绑的条目), 没有就新建一个空条目
+    (variant 取年份, 年份未知或已被占用时取序号). 刮削不读旧 raw 快照 (主条目的快照可能是另一部片的),
+    读取文件旁的旧 NFO 作 hint 选出对的那一部.
+    """
+    assert media.id is not None and other.id is not None
+    library = await repo.get_library(media.library_id)
+    summary = await asyncio.to_thread(nfo_summary, media, library.trailer_pattern if library is not None else None)
+    year = summary.year if summary is not None else None
+    siblings = await repo.list_metadata_by_number(metadata.number)
+    target = match_sibling(siblings, year, exclude_id=metadata.id)
+    if target is None:
+        target = await repo.upsert_metadata(
+            metadata.number,
+            variant=new_variant_label((m.variant for m in siblings), year),
+            content_type=metadata.content_type,
+        )
+    assert target.id is not None
+    await repo.update_media_file(media.id, metadata_id=target.id)
+    use_cache = {CacheKind.trans}
+    tasks = await repo.create_tasks(
+        TaskType.SCRAPE,
+        [
+            ScrapePayload(
+                number=metadata.number,
+                content_type=metadata.content_type,
+                media_file_id=file_id,
+                use_cache=use_cache,
+            )
+            for file_id in (media.id, other.id)
+        ],
+    )
+    return [task.id for task in tasks if task.id is not None]
+
+
 async def _resolve_locked(
     review_id: int, action: DuplicateAction, repo: RepoDep, config: ConfigDep
 ) -> DuplicateResolveResponse | JSONResponse:
@@ -204,6 +243,7 @@ async def _resolve_locked(
 
     media_extensions = frozenset(config.hot.watcher.media_extensions) or MEDIA_EXTENSIONS
     queue_organize = True
+    scrape_task_ids: list[int] = []
     batch = TrashBatch.start(TrashBatchKind.DUPLICATE)
     match action:
         case DuplicateAction.REPLACE:
@@ -236,6 +276,11 @@ async def _resolve_locked(
         case DuplicateAction.KEEP_BOTH:
             approved = [d.id for d in duplicates if d.id is not None]
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
+        case DuplicateAction.DIFFERENT_FILMS:
+            scrape_task_ids = await _split_into_siblings(repo, media, other, metadata)
+            resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.DIFFERENT_FILMS)
+            # 整理等刮削完成: 库开自动整理时由刮削的后继接上, 这里不抢在刮削之前入队.
+            queue_organize = False
     if resolved is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
@@ -246,7 +291,13 @@ async def _resolve_locked(
         )
         assert task.id is not None
         task_ids.append(task.id)
-    logger.info("duplicate review resolved", review_id=review_id, action=str(action), organize_tasks=task_ids)
+    logger.info(
+        "duplicate review resolved",
+        review_id=review_id,
+        action=str(action),
+        organize_tasks=task_ids,
+        scrape_tasks=scrape_task_ids,
+    )
     item = await asyncio.to_thread(
         _item,
         resolved,
@@ -257,7 +308,7 @@ async def _resolve_locked(
         other=other,
         libraries=await _libraries(repo),
     )
-    return DuplicateResolveResponse(review=item, organize_task_ids=task_ids)
+    return DuplicateResolveResponse(review=item, organize_task_ids=task_ids, scrape_task_ids=scrape_task_ids)
 
 
 @router.post(
@@ -271,7 +322,8 @@ async def resolve_duplicate_review(
     """人工决定被拦下的文件与库里已有文件的去留.
 
     ``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入
-    它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
+    它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理; ``different_films`` 认定两个文件是同号的两部片:
+    被拦下的文件重新绑定同号的另一个条目 (没有就新建), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
     视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,
     其父目录因此变空则一并删除.
     入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.

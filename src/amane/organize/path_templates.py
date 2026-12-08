@@ -147,8 +147,13 @@ def resolve_paths(
     file_info: FileInfo | None = None,
     safe_dirs: Sequence[Path] | None = (),
     actor_genders: Mapping[str, ActorGender] | None = None,
+    number_dir: str | None = None,
 ) -> ResolvedPaths:
-    """``safe_dirs is None`` 时不限制绝对模板写出的路径; 相对模板仍须在 base_path 下."""
+    """``safe_dirs is None`` 时不限制绝对模板写出的路径; 相对模板仍须在 base_path 下.
+
+    ``number_dir`` 给出时 (同号两部片整理撞名后重算), 视频与链接路径里由 ``{number}`` 渲染出的**目录**那一段按它渲染
+    (如 ``ABC-123 (2009)``), 文件名与 ``{number}`` 的其它用法不变.
+    """
     base_path = Path(library.path)
     ctx = TemplateContext.from_metadata(
         metadata,
@@ -165,8 +170,16 @@ def resolve_paths(
     if path_key(video) == path_key(base_path):
         # 空模板或唯一占位符取值落空时, 视频路径退化为库根目录; 后续会以与原因无关的错误失败, 或按库根名在库外落盘.
         raise ValueError(f"视频模板解析为库根目录: {library.video_template!r}")
+    if number_dir is not None:
+        alt = TemplateContext(variables={**ctx.variables, "number": number_dir}, library_root=base_path)
+        video = PathEngine(library.video_template).resolve(alt, base_path, safe_dirs).parent / video.name
     ctx.apply_video(video, base_path)
     link = _resolve_link_path(library, ctx, base_path, safe_dirs)
+    if number_dir is not None and link is not None:
+        alt = TemplateContext(variables={**ctx.variables, "number": number_dir}, library_root=base_path)
+        shifted = _resolve_link_path(library, alt, base_path, safe_dirs)
+        assert shifted is not None
+        link = shifted.parent / link.name
     ctx.apply_link(link)
 
     companions = _render_companions(library, ctx, base_path, safe_dirs)
