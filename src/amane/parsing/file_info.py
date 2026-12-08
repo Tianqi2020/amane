@@ -525,6 +525,26 @@ def subtitle_stem(name: str) -> str:
     return stem.casefold()
 
 
+def subtitle_suffix(video_name: str, subtitle_name: str) -> str:
+    """外挂字幕文件名里跟在视频主名之后的部分, 用来让字幕在视频改名后仍以新视频名开头.
+
+    ``XVSR-807.chs.srt`` 配 ``XVSR-807.mp4`` 得 ``.chs``, 同名字幕得空串; 比对不分大小写, 返回值保留字幕原写法.
+    字幕主名不以视频主名开头 (按 ``subtitle_stem`` 的规则关联进来的其它写法) 时取首部标签之后的尾部标记
+    (与 ``subtitle_stem`` 剥掉的同一段), 没有则空串.
+    """
+    video_stem = Path(video_name).stem
+    stem = Path(subtitle_name).stem
+    if video_stem and stem.casefold().startswith(video_stem.casefold()):
+        return stem[len(video_stem) :]
+    head = _HEAD_TAG.search(stem)
+    if head is not None:
+        stem = stem[head.end() :].strip()
+    tag = _BRACKET_TAIL.search(stem) or _TAG_TAIL.search(stem)
+    if tag is None or not stem[: tag.start()].strip():
+        return ""
+    return stem[tag.start() :]
+
+
 @dataclass(frozen=True, slots=True)
 class _SubtitleKey:
     """一个候选字幕的比对键: 番号、主名与分集, 各自只解析一次."""
