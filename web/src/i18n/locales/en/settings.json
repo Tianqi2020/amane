@@ -16,9 +16,11 @@
     "watermark": "Watermark",
     "semantic": "Semantic Search",
     "feature_tags": "Feature tags",
+    "library_defaults": "Library templates",
     "test_mode": "Test mode"
   },
   "sections": {
+    "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
   },
   "config": {
@@ -1077,6 +1079,44 @@
       "auto_maintain": {
         "label": "Auto-maintain",
         "description": "Recompute an entry's vectors as soon as its images change; keeps the model resident"
+      }
+    },
+    "library_defaults": {
+      "video_template": {
+        "label": "Video path template",
+        "description": "Empty uses the built-in default"
+      },
+      "thumb_template": {
+        "label": "Thumb path template",
+        "description": "Empty uses the built-in default"
+      },
+      "poster_template": {
+        "label": "Poster path template",
+        "description": "Empty uses the built-in default"
+      },
+      "fanart_template": {
+        "label": "Fanart path template",
+        "description": "Empty uses the built-in default"
+      },
+      "extrafanart_template": {
+        "label": "Extrafanart directory template",
+        "description": "Empty uses the built-in default"
+      },
+      "extrafanart_name_template": {
+        "label": "Extrafanart file name template",
+        "description": "Empty uses the built-in default"
+      },
+      "nfo_template": {
+        "label": "NFO path template",
+        "description": "Empty uses the built-in default"
+      },
+      "trailer_template": {
+        "label": "Trailer path template",
+        "description": "Empty uses the built-in default"
+      },
+      "subtitle_template": {
+        "label": "Subtitle path template",
+        "description": "Empty uses the built-in default"
       }
     },
     "feature_tags": {
