@@ -1,7 +1,7 @@
 """identity_reviews
 
 Revision ID: a9072f74757d
-Revises: b550255e252f
+Revises: a7c41d9e5b02
 Create Date: 2026-12-08 16:59:36.447834
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a9072f74757d"
-down_revision: str | None = "b550255e252f"
+down_revision: str | None = "a7c41d9e5b02"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
