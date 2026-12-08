@@ -4983,7 +4983,7 @@ export type ScrapingConfig = {
     /**
      * Keep Existing Images
      *
-     * 整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的
+     * 整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原
      */
     keep_existing_images?: boolean;
     /**
