@@ -1,7 +1,7 @@
 """organize_intents
 
 Revision ID: f3a91c7d2b46
-Revises: c8a631dd9286
+Revises: aaeaf5996ffa
 Create Date: 2026-12-08 23:30:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "f3a91c7d2b46"
-down_revision: str | None = "c8a631dd9286"
+down_revision: str | None = "aaeaf5996ffa"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -27,6 +27,7 @@ def upgrade() -> None:
         sa.Column("dest_path", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("library_root", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("dest_library_id", sa.Integer(), nullable=True),
+        sa.Column("move_mode", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("media_file_id"),

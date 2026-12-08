@@ -157,7 +157,7 @@ async def test_reconcile_commits_moved_file(repo: Repository, tmp_path: Path) ->
     )
     dest.parent.mkdir(parents=True)
     src.rename(dest)
-    assert await reconcile_organize_intents(repo) == (1, 1)
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
     row = await repo.get_media_file(media.id)
     assert row is not None and Path(row.path) == dest
     assert await repo.list_organize_intents() == []
@@ -171,7 +171,7 @@ async def test_reconcile_clears_intent_when_not_moved(repo: Repository, tmp_path
     await repo.begin_organize_intent(
         media.id, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
     )
-    assert await reconcile_organize_intents(repo) == (0, 1)
+    assert await reconcile_organize_intents(repo) == (0, 1, 0)
     row = await repo.get_media_file(media.id)
     assert row is not None and Path(row.path) == src
     assert await repo.list_organize_intents() == []
@@ -216,3 +216,302 @@ async def test_watcher_ignores_delete_of_row_with_intent(repo: Repository, tmp_p
     await repo.clear_organize_intent(media.id)
     await service._on_file_deleted(src)
     assert await repo.get_media_file(media.id) is None
+
+
+# --- 修补轮: 库根不可达 / 带条件删除 / 跨卷挪动 / 磁盘实况对账 ---
+
+
+def _force_cross_device(monkeypatch: pytest.MonkeyPatch, source: Path) -> None:
+    """让指定源的 ``Path.rename`` 报跨设备错误, 触发 staged_move 的复制路径."""
+    import errno
+
+    real_rename = Path.rename
+
+    def fake_rename(self: Path, target: Path | str) -> Path:
+        if self == source:
+            raise OSError(errno.EXDEV, "cross-device", str(self))
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fake_rename)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_keeps_intent_when_library_root_unreachable(repo: Repository, tmp_path: Path) -> None:
+    """NAS 没连上: 去向库根不可达时原样保留意图记录, 不清, 不动数据库."""
+    _lib, media, src, _dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    gone_root = tmp_path / "offline-nas"
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(gone_root / "Studio" / "NSFS-039.mp4"),
+        library_root=str(gone_root),
+        dest_library_id=None,
+    )
+    assert await reconcile_organize_intents(repo) == (0, 0, 1)
+    assert len(await repo.list_organize_intents()) == 1
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == src
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_keeps_intent_when_source_library_unreachable(repo: Repository, tmp_path: Path) -> None:
+    """源所在库的根不可达同样保留 (去向库在本地也一样)."""
+    import shutil
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=str(tmp_path), dest_library_id=None
+    )
+    moved = tmp_path / "lib-away"
+    shutil.move(str(lib.path), str(moved))
+    try:
+        assert await reconcile_organize_intents(repo) == (0, 0, 1)
+    finally:
+        shutil.move(str(moved), str(lib.path))
+    assert len(await repo.list_organize_intents()) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_missing_media_file_conditions(repo: Repository, tmp_path: Path) -> None:
+    """按缺失删行: 路径变了不删、有意图记录不删、条件满足才删."""
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    assert await repo.delete_missing_media_file(media.id, str(dest)) is False  # 路径不是行里的那条
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
+    )
+    assert await repo.delete_missing_media_file(media.id, media.path) is False  # 有意图
+    assert await repo.get_media_file(media.id) is not None
+    await repo.clear_organize_intent(media.id)
+    assert await repo.delete_missing_media_file(media.id, media.path) is True
+    assert await repo.get_media_file(media.id) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_prune_does_not_delete_row_with_intent(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """整理的 prune 遇到源已不在、但有意图记录的行: 按磁盘实况就地对账 (补提交), 不删行."""
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert lib.id is not None and media.id is not None
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
+    )
+    dest.parent.mkdir(parents=True)
+    src.rename(dest)
+    result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, path=lib.path)
+    )
+    assert result.success is True
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == dest
+    assert await repo.list_organize_intents() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cleanup_does_not_delete_row_with_intent(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    from amane.handlers import CleanupHandler
+    from amane.handlers.models import CleanupPayload
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
+    )
+    src.unlink()
+    result = await CleanupHandler(repo, resource_store).handle(
+        CleanupPayload(remove_missing_files=True, remove_unreferenced_resources=False)
+    )
+    assert result.result is not None and result.result.files_removed == 0
+    assert await repo.get_media_file(media.id) is not None
+
+
+def test_part_files_are_ignored_by_scans() -> None:
+    from amane.library import LibraryScan
+    from amane.library.fsops import part_path
+
+    scan = LibraryScan(media_extensions=frozenset({".mp4", ".amane-part"}))
+    part = part_path(Path("/lib/A/NSFS-039.mp4"))
+    assert part.name == ".NSFS-039.mp4.amane-part"
+    assert scan.classify(part) is None
+
+
+def test_staged_move_cross_volume_copies_then_replaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.library import fsops
+
+    src = tmp_path / "a" / "x.mp4"
+    src.parent.mkdir()
+    src.write_bytes(b"0123456789")
+    dest = tmp_path / "b" / "x.mp4"
+    dest.parent.mkdir()
+    _force_cross_device(monkeypatch, src)
+    fsops.staged_move(src, dest)
+    assert dest.read_bytes() == b"0123456789" and not src.exists()
+    assert not fsops.part_path(dest).exists()
+
+
+def test_staged_move_cross_volume_half_copy_leaves_no_dest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """复制中途失败: 目标目录里没有正式文件, 半成品被清掉, 源不动."""
+    import shutil
+
+    from amane.library import fsops
+
+    src = tmp_path / "a" / "x.mp4"
+    src.parent.mkdir()
+    src.write_bytes(b"0123456789")
+    dest = tmp_path / "b" / "x.mp4"
+    dest.parent.mkdir()
+    _force_cross_device(monkeypatch, src)
+
+    def broken_copy(reader: object, writer: object, *_a: object) -> None:
+        writer.write(b"0123")  # type: ignore[attr-defined]
+        raise OSError("network dropped")
+
+    monkeypatch.setattr(shutil, "copyfileobj", broken_copy)
+    with pytest.raises(OSError, match="network dropped"):
+        fsops.staged_move(src, dest)
+    assert src.read_bytes() == b"0123456789"
+    assert not dest.exists() and not fsops.part_path(dest).exists()
+
+
+def test_staged_move_never_overwrites(tmp_path: Path) -> None:
+    from amane.library import fsops
+
+    src = tmp_path / "x.mp4"
+    src.write_bytes(b"new")
+    dest = tmp_path / "y.mp4"
+    dest.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        fsops.staged_move(src, dest)
+    assert dest.read_bytes() == b"old" and src.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_finishes_cross_volume_move(repo: Repository, tmp_path: Path) -> None:
+    """跨卷挪动只差删源: 两边大小一致 -> 删临时文件、补删源、提交路径, 并排一个补写 NFO 的整理任务."""
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(src.read_bytes())
+    import shutil
+
+    shutil.copystat(src, dest)
+    part = dest.with_name(f".{dest.name}.amane-part")
+    part.write_bytes(b"junk")
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert dest.exists() and not part.exists() and not src.exists()
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == dest
+    tasks = await repo.list_tasks()
+    assert any(str(t.type) == "organize" for t in tasks)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_conflict_when_both_exist_and_differ(repo: Repository, tmp_path: Path) -> None:
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"truncated")
+    assert await reconcile_organize_intents(repo) == (0, 0, 1)
+    assert src.exists() and dest.exists()
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == src
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_return_after_move_is_settled_by_disk(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """execute_organize 挪完之后才出错并返回 FAILED (无 dest): 按磁盘实况提交路径, 不丢文件."""
+    from amane.organize import OrganizeResult, PlaceOutcome
+    from amane.organize import execute_organize as real_execute
+
+    lib, media, _src, dest = await _setup(repo, tmp_path, write_nfo=False)
+
+    async def moved_then_failed(*args: object, **kwargs: object) -> OrganizeResult:
+        real = await real_execute(*args, **kwargs)  # type: ignore[arg-type]
+        assert real.outcome is PlaceOutcome.PLACED
+        return OrganizeResult(outcome=PlaceOutcome.FAILED, error="journal write failed")
+
+    monkeypatch.setattr("amane.handlers.file.execute_organize", moved_then_failed)
+    assert lib.id is not None and media.id is not None
+    result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, path=lib.path)
+    )
+    assert result.result is not None and result.result.failed == 1
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == dest and dest.exists()
+    assert await repo.list_organize_intents() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_intent_write_failure_fails_only_that_file(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib, _media, src, dest = await _setup(repo, tmp_path, write_nfo=False)
+
+    async def broken(*_a: object, **_k: object) -> None:
+        raise RuntimeError("db locked")
+
+    monkeypatch.setattr(repo, "begin_organize_intent", broken)
+    assert lib.id is not None
+    result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, path=lib.path)
+    )
+    assert result.success is True and result.result is not None and result.result.failed == 1
+    assert src.exists() and not dest.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_after_move_records_worklog(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消到来前已挪走并提交的文件, 在取消传播之前补记进工作文件."""
+    lib, _media, _src, _dest = await _setup(repo, tmp_path)
+    target_root = tmp_path / "target"
+    target_root.mkdir()
+    target = await repo.create_library(name="dst", path=str(target_root), write_nfo=False)
+    assert lib.id is not None and target.id is not None
+    await repo.update_library(lib.id, organize_target_id=target.id)
+    in_nfo = asyncio.Event()
+
+    async def slow_nfo(*_a: object, **_k: object) -> None:
+        in_nfo.set()
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr("amane.handlers.file.write_nfo_file", slow_nfo)
+    task = asyncio.create_task(
+        OrganizeHandler(repo, HotSettings(), resource_store, safe_dirs=None).handle(
+            OrganizePayload(library_id=lib.id, path=lib.path, write_nfo=True)
+        )
+    )
+    await asyncio.wait_for(in_nfo.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    csv_files = list(target_root.glob("*.csv"))
+    assert csv_files and "NSFS-039" in csv_files[0].read_text(encoding="utf-8-sig")

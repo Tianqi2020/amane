@@ -980,6 +980,8 @@ class OrganizeIntent(SQLModel, table=True):
     library_root: str
     """提交路径用的库根: 整理到别的库时是去向库的根."""
     dest_library_id: int | None = None
+    move_mode: str | None = None
+    """挪动方式 (``MoveMode`` 的值): 对账时只有「移动」才会补删源, 复制 / 链接方式两边都在是正常状态."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 
