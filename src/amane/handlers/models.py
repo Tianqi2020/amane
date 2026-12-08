@@ -198,6 +198,8 @@ ORGANIZE_CONFLICT_LIMIT = 200
 class OrganizeResult(BaseModel):
     type: Literal[TaskType.ORGANIZE] = TaskType.ORGANIZE
     organized: int
+    misfit: int = 0
+    """放错库而整理到纠错库的影片数, 不计入 ``organized``."""
     skipped: int
     conflicted: int
     failed: int
