@@ -75,9 +75,9 @@ class BrowserBackendItemResponse(BaseModel):
 
 
 class BrowserBackendReportResponse(BaseModel):
-    """``selected`` 是当前生效的后端, 供界面标出「已选但不可用」这一种组合."""
+    """``selected`` 是当前生效的后端, 按尝试顺序排列; 供界面标出顺位与「已选但不可用」."""
 
     model_config = ConfigDict(extra="forbid")
 
-    selected: BrowserBackendName
+    selected: list[BrowserBackendName] = Field(default_factory=list)
     items: list[BrowserBackendItemResponse] = Field(default_factory=list)

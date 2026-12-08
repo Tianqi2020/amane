@@ -5,9 +5,19 @@ from sqlalchemy import delete as sqla_delete
 from sqlalchemy import func, or_
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...parsing import ContentType, FilePhase, FilePhaseSummary, Mosaic, file_phase_from_path, summarize_file_phases
+from ...parsing import (
+    ContentType,
+    FilePhase,
+    FilePhaseSummary,
+    Mosaic,
+    VideoSize,
+    effective_definition,
+    file_phase_from_path,
+    summarize_file_phases,
+)
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path
 from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, SortOrder
@@ -18,13 +28,34 @@ from .base import RepositoryMixinBase, acquire_write_lock, chunks
 def _apply_path_phase(media: MediaFile) -> None:
     """path 是真值, 相位列是投影; 创建与改 path 时必须回填.
 
-    只回填 path 能推出的相位. 同目录字幕不是 path 的投影, 由调用方另经
-    ``handlers._common.refresh_external_subtitle`` 写入.
+    只回填 path 能推出的相位 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
+    由调用方另经 ``handlers._common.refresh_external_subtitle`` 写入.
     """
     phase = file_phase_from_path(media.path)
     media.mosaic = phase["mosaic"]
     media.has_subtitle_in_name = phase["has_subtitle"]
-    media.definition = phase["definition"]
+
+
+async def sync_definition(session: AsyncSession, media: MediaFile) -> None:
+    """重算 ``definition`` (有效分辨率): 实测宽高优先 (VR 条目与 2D 分档不同), 回退文件名标记.
+
+    实测宽高、手动立体排布、所属条目 (VR 状态) 与 path 任一变化后必须调用.
+    """
+    is_vr = False
+    if media.metadata_id is not None:
+        metadata = await session.get(Metadata, media.metadata_id)
+        is_vr = metadata is not None and metadata.vr
+    size = (
+        VideoSize(width=media.video_width, height=media.video_height)
+        if media.video_width is not None and media.video_height is not None
+        else None
+    )
+    media.definition = effective_definition(
+        size,
+        file_phase_from_path(media.path)["definition"],
+        is_vr=is_vr,
+        manual_stereo_format=media.stereo_format,
+    )
 
 
 def file_phase_of(media: MediaFile) -> FilePhase:
@@ -56,6 +87,7 @@ class MediaRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             media = MediaFile(library_id=library_id, **updates)
             _apply_path_phase(media)
+            await sync_definition(session, media)
             session.add(media)
             await session.commit()
             await session.refresh(media)
@@ -215,6 +247,16 @@ class MediaRepoMixin(RepositoryMixinBase):
                 media.status = updates["status"]
             if "metadata_id" in updates:
                 media.metadata_id = updates["metadata_id"]
+            if "video_width" in updates:
+                media.video_width = updates["video_width"]
+            if "video_height" in updates:
+                media.video_height = updates["video_height"]
+            if "video_frame_rate" in updates:
+                media.video_frame_rate = updates["video_frame_rate"]
+            if "stereo_format" in updates:
+                media.stereo_format = updates["stereo_format"]
+            if updates.keys() & {"path", "video_width", "video_height", "stereo_format", "metadata_id"}:
+                await sync_definition(session, media)
             if "definition" in updates:
                 media.definition = updates["definition"]
             if "has_external_subtitle" in updates:
@@ -243,6 +285,7 @@ class MediaRepoMixin(RepositoryMixinBase):
                 return MediaFilePathWrite(updated=None, occupant=None)
             media.path = target
             _apply_path_phase(media)
+            await sync_definition(session, media)
             media.updated_at = _utcnow()
             session.add(media)
             await session.commit()

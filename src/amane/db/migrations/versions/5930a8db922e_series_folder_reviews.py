@@ -1,7 +1,7 @@
 """series_folder_reviews
 
 Revision ID: 5930a8db922e
-Revises: 0be4eedc5266
+Revises: 3287585ce514
 Create Date: 2026-12-07 22:42:59.897015
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "5930a8db922e"
-down_revision: str | None = "0be4eedc5266"
+down_revision: str | None = "3287585ce514"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

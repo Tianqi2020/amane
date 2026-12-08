@@ -10,6 +10,9 @@ from enum import StrEnum
 
 from pydantic import ValidationError
 
+# 浏览器 wait_for 选择器等待超时的消息前缀: 页面已渲染, 换后端结果一样, 浏览器后端据此不切换.
+SELECTOR_TIMEOUT = "browser selector timeout"
+
 
 class FailureKind(StrEnum):
     """语义在 kind/status, message 仅供展示."""

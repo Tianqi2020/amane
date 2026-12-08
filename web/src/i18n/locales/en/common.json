@@ -176,5 +176,12 @@
     "description": "Rendering this page threw an uncaught exception; details below",
     "retry": "Retry",
     "switchServer": "Switch server"
+  },
+  "fileMarks": {
+    "nfoLine": "",
+    "imageLine": "",
+    "missing": "",
+    "nothing": "",
+    "moreFailures": ""
   }
 }

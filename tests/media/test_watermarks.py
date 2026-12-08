@@ -37,10 +37,16 @@ def test_load_builtin_subtitle() -> None:
     assert img.getbbox() is not None
 
 
+_NO_BUILTIN_STAMP = frozenset({"5k", "6k"})
+
+
 @pytest.mark.parametrize("stem", [value.casefold() for value in DEFINITION_VALUES])
 def test_load_builtin_definition(stem: str) -> None:
-    """每个分辨率档都要有内置角标: 缺一枚就静默不画."""
+    """除 5K / 6K 外每个分辨率档都有内置角标; 5K / 6K 没有图片, 不打角标 (用户目录可补)."""
     img = load_stamp(stem, None)
+    if stem in _NO_BUILTIN_STAMP:
+        assert img is None
+        return
     assert img is not None
     assert img.getbbox() is not None
 

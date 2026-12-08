@@ -177,12 +177,27 @@ class NfoTagElement(StrEnum):
     BOTH = "both"
     GENRE = "genre"
     TAG = "tag"
+    NONE = "none"
+    """都不写."""
+
+
+class NfoTagCategory(StrEnum):
+    """NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``)."""
+
+    GENRES = "genres"
+    """影片类型, 即 ``Metadata.tags``."""
+    STUDIO = "studio"
+    PUBLISHER = "publisher"
+    DEFINITION = "definition"
+    FRAME_RATE = "frame_rate"
+    SUBTITLE = "subtitle"
 
 
 class WatermarkCorner(StrEnum):
-    """角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐."""
+    """角标锚点. 同角多枚按相位顺序向内叠 (上往下 / 下往上), 右角右对齐. ``NONE`` 表示该类不加角标."""
 
     TOP_LEFT = "top_left"
     TOP_RIGHT = "top_right"
     BOTTOM_LEFT = "bottom_left"
     BOTTOM_RIGHT = "bottom_right"
+    NONE = "none"

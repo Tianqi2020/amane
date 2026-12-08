@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
+import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import TaskStatus, TaskType
@@ -14,17 +16,26 @@ from ...library import (
     TRASH_DIRNAME,
     CleanupInventory,
     FootprintNotice,
+    ImageTrashListing,
     InventoryEntryKind,
     InventoryNode,
     InventorySource,
     InventoryStore,
+    RestoreOutcome,
+    TrashBatch,
+    TrashBatchKind,
     build_footprint,
     find_inventory_node,
     inventory_tree,
+    list_image_trash,
+    restore_from_trash,
     scan_trash,
 )
+from ...utils.threads import path_is_dir
 from ..deps import RepoDep, RuntimeDep
 from ..models.cleanup import (
+    ImageTrashRestoreRequest,
+    ImageTrashRestoreResponse,
     InventoryNodePage,
     InventoryNodeResponse,
     InventorySummaryResponse,
@@ -37,6 +48,7 @@ from ..models.cleanup import (
 if TYPE_CHECKING:
     from ...db.repository import Repository
 
+logger = structlog.get_logger()
 router = APIRouter(prefix="/libraries", tags=["cleanup"])
 
 _SCAN_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
@@ -257,4 +269,44 @@ async def expand_cleanup_selection(
         notices=_notices(outcome.inventory, outcome.notices),
         truncated=outcome.inventory.truncated,
         dropped=outcome.inventory.dropped,
+    )
+
+
+async def _library_root(repo: Repository, library_id: int) -> Path:
+    library = await repo.get_library(library_id)
+    if library is None:
+        raise HTTPException(status_code=404, detail="Library not found")
+    root = Path(library.path)
+    if not await path_is_dir(root):
+        raise HTTPException(status_code=404, detail=f"Library root not found: {library.path}")
+    return root
+
+
+@router.get("/{library_id}/image-trash")
+async def get_image_trash(library_id: int, repo: RepoDep) -> ImageTrashListing:
+    """列出回收目录里带批次清单的旧图片, 批次按时间倒序; 无清单的历史内容不列出, 归清理面板处置."""
+    return await list_image_trash(await _library_root(repo, library_id))
+
+
+@router.post("/{library_id}/image-trash/restore")
+async def restore_image_trash(
+    library_id: int, req: ImageTrashRestoreRequest, repo: RepoDep, runtime: RuntimeDep
+) -> ImageTrashRestoreResponse:
+    """逐条还原旧图片. 原位置已有文件先挪进新的还原批次, 因此还原可撤销.
+
+    与同库的整理 / 删除任务互斥: 任务持锁时返回 409, 不排队等待.
+    """
+    root = await _library_root(repo, library_id)
+    lock = await runtime.library_locks.get(library_id)
+    if lock.locked():
+        raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
+    async with lock:
+        results = await restore_from_trash(root, req.items, TrashBatch.start(TrashBatchKind.RESTORE))
+    tally = Counter(result.outcome for result in results)
+    logger.info("image trash restored", library_id=library_id, **{k.value: v for k, v in tally.items()})
+    return ImageTrashRestoreResponse(
+        results=results,
+        restored=tally[RestoreOutcome.RESTORED],
+        missing=tally[RestoreOutcome.MISSING],
+        failed=tally[RestoreOutcome.FAILED],
     )

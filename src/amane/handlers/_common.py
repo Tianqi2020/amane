@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from ..db import Library, MediaFileStatus
 from ..library import LibraryHit, LibraryScan, has_companion_subtitle
 from ..library.rules import media_file_size
+from ..media.video_probe import VideoSize, probe_video_size
+from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path
 from ..utils.oshash import compute_oshash
 from ..utils.threads import existing_disk_path, in_thread
 
@@ -55,19 +57,83 @@ def scan_library(scan_dir: Path, *, recursive: bool, scan: LibraryScan) -> list[
 async def register_media_file(
     repo: Repository, library_id: int, path: Path, *, library: Library | None = None, scan_hit: LibraryHit | None = None
 ) -> MediaFile:
-    """登记不读取视频内容, 指纹由刮削按需计算."""
+    """登记时读取一次视频画面大小 (只读容器头, 读不出留空); 指纹由刮削按需计算."""
     if scan_hit is not None:
         size = scan_hit.size
         has_external_subtitle = scan_hit.has_companion_subtitle
     else:
         size = await media_file_size(path)
         has_external_subtitle = await has_companion_subtitle(path, library.subtitle_extensions) if library else False
+    video_size = await probe_video_size(path)
     return await repo.create_media_file(
         library_id=library_id,
         path=str(path),
         size=size,
         has_external_subtitle=has_external_subtitle,
+        video_width=video_size.width if video_size is not None else None,
+        video_height=video_size.height if video_size is not None else None,
+        video_frame_rate=video_size.frame_rate if video_size is not None else None,
     )
+
+
+def effective_stereo(media: MediaFile, *, is_vr: bool) -> StereoFormat | None:
+    """有效立体排布: 手动值优先, 否则仅 VR 条目且有实测宽高时按比例猜测."""
+    size = (
+        VideoSize(width=media.video_width, height=media.video_height)
+        if media.video_width is not None and media.video_height is not None
+        else None
+    )
+    return effective_stereo_format(media.stereo_format, size, is_vr)
+
+
+def effective_format3d(media: MediaFile, *, is_vr: bool) -> str | None:
+    """写进 NFO 的 3D 格式三态: 具体格式的值 / ``"NONE"`` (只有手动设为 NONE) / None (未知, 不碰 NFO 里已有的值).
+
+    非 VR 条目没有手动值时也是未知: 别的工具写的 ``<format3d>`` 可能是对的, 只是条目没打 VR 标签.
+    """
+    effective = effective_stereo(media, is_vr=is_vr)
+    return None if effective is None else effective.value
+
+
+async def sync_effective_definition(repo: Repository, media: MediaFile, *, is_vr: bool) -> str | None:
+    """按条目当前的 VR 状态与实测宽高现算有效分辨率; 与存的列不同时顺手写回, 并返回现算值.
+
+    VR 标签可在手动编辑、分类规则改名合并、重新刮削改了标签后变化, 那些路径不重算列, 要用到分辨率的整理与更新文件标记在这里兜底.
+    """
+    size = (
+        VideoSize(width=media.video_width, height=media.video_height)
+        if media.video_width is not None and media.video_height is not None
+        else None
+    )
+    current = effective_definition(
+        size, file_phase_from_path(media.path)["definition"], is_vr=is_vr, manual_stereo_format=media.stereo_format
+    )
+    if current != media.definition and media.id is not None:
+        await repo.update_media_file(media.id, definition=current)
+        media.definition = current
+    return current
+
+
+async def refresh_video_info(repo: Repository, media: MediaFile) -> VideoSize | None:
+    """强制重读视频画面大小与帧率并写回 (同步重算有效分辨率); 读不出时保留原有实测值并返回 None.
+
+    登记与库扫描由 ``register_media_file`` 与 ``RefreshHandler`` 自行读取; 本函数供显式更新文件标记使用.
+    """
+    video_size = await probe_video_size(Path(media.path))
+    if video_size is None or media.id is None:
+        return None
+    updated = await repo.update_media_file(
+        media.id,
+        video_width=video_size.width,
+        video_height=video_size.height,
+        video_frame_rate=video_size.frame_rate,
+    )
+    if updated is not None:
+        media.video_width = updated.video_width
+        media.video_height = updated.video_height
+        media.video_frame_rate = updated.video_frame_rate
+        media.definition = updated.definition
+    return video_size
 
 
 async def refresh_external_subtitle(repo: Repository, media: MediaFile, library: Library) -> None:
