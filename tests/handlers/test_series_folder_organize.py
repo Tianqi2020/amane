@@ -21,14 +21,22 @@ def _settings(check: bool) -> HotSettings:
     return HotSettings(nfo=NfoConfig(series_folder_check=check))
 
 
-async def _setup(repo: Repository, tmp_path: Path, folder: str = "旧系列", **meta: str) -> tuple[int, int, int, Path]:
+async def _setup(
+    repo: Repository,
+    tmp_path: Path,
+    folder: str = "旧系列",
+    *,
+    series: str | None = None,
+    studio: str | None = None,
+    publisher: str | None = None,
+) -> tuple[int, int, int, Path]:
     """库根下建 ``folder/AIAV-001/AIAV-001.mp4``; 返回 (库, 条目, 文件, 视频)."""
     root = tmp_path / "lib"
     video = root / folder / NUMBER / f"{NUMBER}.mp4"
     video.parent.mkdir(parents=True)
     video.write_bytes(b"v")
     lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
-    metadata = await repo.upsert_metadata(number=NUMBER, **meta)
+    metadata = await repo.upsert_metadata(number=NUMBER, series=series, studio=studio, publisher=publisher)
     assert lib.id is not None and metadata.id is not None
     media = await repo.create_media_file(
         lib.id, path=str(video), number=NUMBER, status=MediaFileStatus.SCRAPED, metadata_id=metadata.id
@@ -87,9 +95,16 @@ async def test_mismatch_holds_file(repo: Repository, resource_store: ResourceSto
     ],
 )
 async def test_consistent_or_exempt_organizes(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, folder: str, meta: dict[str, str]
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, folder: str, meta: dict[str, str | None]
 ) -> None:
-    lib_id, _, media_id, _ = await _setup(repo, tmp_path, folder=folder, **meta)
+    lib_id, _, media_id, _ = await _setup(
+        repo,
+        tmp_path,
+        folder=folder,
+        series=meta.get("series"),
+        studio=meta.get("studio"),
+        publisher=meta.get("publisher"),
+    )
     result = await _run(repo, resource_store, lib_id, media_id)
     assert (result.organized, result.conflicted) == (1, 0)
     assert await repo.get_series_folder_review_by_media(media_id) is None

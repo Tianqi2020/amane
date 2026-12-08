@@ -100,7 +100,7 @@ class SeriesFolderReviewsRepoMixin(RepositoryMixinBase):
         """按更新时间倒序; 返回本页与总数."""
         async with self._session() as session:
             base = (
-                select(SeriesFolderReview, Metadata.number, Metadata.title, MediaFile.path, Metadata.raw)
+                select(SeriesFolderReview, Metadata, MediaFile)
                 .join(Metadata, col(Metadata.id) == col(SeriesFolderReview.metadata_id))
                 .join(MediaFile, col(MediaFile.id) == col(SeriesFolderReview.media_file_id))
             )
@@ -116,6 +116,6 @@ class SeriesFolderReviewsRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
             total = (await session.exec(count_stmt)).one()
             return [
-                SeriesFolderReviewRow(review=r, number=number, title=title, path=path, raw=raw)
-                for r, number, title, path, raw in rows
+                SeriesFolderReviewRow(review=r, number=meta.number, title=meta.title, path=media.path, raw=meta.raw)
+                for r, meta, media in rows
             ], total
