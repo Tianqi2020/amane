@@ -92,6 +92,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <EmptyHint visible={!failed} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
+    case "series_refresh":
+      return <SeriesRefreshCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -163,6 +165,39 @@ function SemanticCounts({ result }: { result: Extract<TaskResult, { type: "seman
       {result.failed > 0 && (
         <Badge variant="light" color="red">
           {t("result.semanticFailed", { value: result.failed })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+function SeriesRefreshCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "series_refresh" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.seriesRefreshed", { value: result.refreshed })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.seriesNewWorks", { value: result.new_works })}
+      </Badge>
+      {result.resolved > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.seriesResolved", { value: result.resolved })}
+        </Badge>
+      )}
+      {result.unresolved > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.seriesUnresolved", { value: result.unresolved })}
+        </Badge>
+      )}
+      {result.failed > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.seriesFailed", { value: result.failed })}
         </Badge>
       )}
     </Group>
