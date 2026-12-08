@@ -845,7 +845,15 @@
       },
       "debug_capture": {
         "label": "调试捕获",
-        "description": "打开则为所有任务记录原始响应, 否则只记录失败任务"
+        "description": "打开则为所有任务记录请求/响应日志与文本类正文, 否则只记录失败任务; 二进制正文默认不存"
+      },
+      "debug_capture_images": {
+        "label": "同时保存图片",
+        "description": "打开后调试抓包与失败任务的抓包会一并保存图片正文; 默认只记录类型与大小"
+      },
+      "debug_capture_videos": {
+        "label": "同时保存视频",
+        "description": "打开后调试抓包与失败任务的抓包会一并保存视频 / 分片正文; 默认只记录类型与大小"
       }
     },
     "llm": {
