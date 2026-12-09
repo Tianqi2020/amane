@@ -6,13 +6,29 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import FacetKind
+from amane.db.models import FacetKind, Metadata
 from amane.db.repo_types import FacetRename, MetadataFacetChange
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio
+
+
+async def _film(repo: Repository, number: str, kind: FacetKind, value: str) -> Metadata:
+    match kind:
+        case FacetKind.STUDIO:
+            return await repo.upsert_metadata(number, studio=value)
+        case FacetKind.PUBLISHER:
+            return await repo.upsert_metadata(number, publisher=value)
+        case FacetKind.SERIES:
+            return await repo.upsert_metadata(number, series=value)
+        case FacetKind.ACTOR:
+            return await repo.upsert_metadata(number, actors=[value])
+        case FacetKind.TAG:
+            return await repo.upsert_metadata(number, tags=[value])
+        case _:
+            raise AssertionError(kind)
 
 
 async def _id(repo: Repository, kind: FacetKind, name: str) -> int:
@@ -22,11 +38,10 @@ async def _id(repo: Repository, kind: FacetKind, name: str) -> int:
 
 @pytest.mark.parametrize("kind", [FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES])
 async def test_scalar_merge_and_rename_report_changes(repo: Repository, kind: FacetKind) -> None:
-    field = kind.value
-    first = await repo.upsert_metadata("CHG-1", **{field: "Alpha"})
-    second = await repo.upsert_metadata("CHG-2", **{field: "Beta"})
-    third = await repo.upsert_metadata("CHG-3", **{field: "Beta"})
-    await repo.upsert_metadata("CHG-4", **{field: "Other"})
+    first = await _film(repo, "CHG-1", kind, "Alpha")
+    second = await _film(repo, "CHG-2", kind, "Beta")
+    third = await _film(repo, "CHG-3", kind, "Beta")
+    await _film(repo, "CHG-4", kind, "Other")
     assert first.id and second.id and third.id
 
     merged = await repo.merge_facets_change(kind, await _id(repo, kind, "Alpha"), [await _id(repo, kind, "Beta")])
