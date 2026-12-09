@@ -1,0 +1,130 @@
+"""/api/config/sites/{site}/cookies: 导入、列出、测试登录. 全部用自造假值; 响应与日志不得含 cookie 值."""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient as HttpxClient
+
+SECRET = "FAKE-SECRET-VALUE"
+FUTURE = int(time.time()) + 90 * 86400
+PAST = int(time.time()) - 3600
+
+
+def _export(*items: dict[str, Any]) -> str:
+    return json.dumps({"url": "https://www.javlibrary.com", "cookies": list(items)})
+
+
+def _c(name: str, domain: str = ".javlibrary.com", **kw: Any) -> dict[str, Any]:
+    return {"name": name, "value": SECRET, "domain": domain, "path": "/", **kw}
+
+
+class _Resp:
+    def __init__(self, text: str) -> None:
+        self.status_code = 200
+        self.url = "https://www.javlibrary.com/cn/"
+        self.headers: dict[str, str] = {}
+        self.text = text
+
+
+def _stub(app: FastAPI, monkeypatch: pytest.MonkeyPatch, html: str) -> list[dict[str, str] | None]:
+    seen: list[dict[str, str] | None] = []
+
+    async def request(method: str, url: str, **kwargs: Any) -> _Resp:
+        seen.append(kwargs.get("cookies"))
+        return _Resp(html)
+
+    monkeypatch.setattr(app.state.runtime.web_client, "request", request)
+    return seen
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_import_list_and_replace_merge(client: HttpxClient, app: FastAPI) -> None:
+    text = _export(_c("dm", expirationDate=FUTURE), _c("tmp", session=True), _c("NID", ".google.com"))
+    resp = await client.post("config/sites/javlibrary/cookies/import", json={"text": text})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert {i["name"]: i["status"] for i in body["imported"]} == {"dm": "valid", "tmp": "session"}
+    assert body["skipped"] == [{"name": "NID", "domain": ".google.com", "reason": "domain_mismatch"}]
+    assert SECRET not in resp.text
+
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    assert site.cookie == {"dm": SECRET, "tmp": SECRET}
+    assert site.cookie_expires == {"dm": float(FUTURE)}
+
+    listed = await client.get("config/sites/javlibrary/cookies")
+    assert listed.status_code == 200 and SECRET not in listed.text
+    assert {i["name"]: i["status"] for i in listed.json()["items"]} == {"dm": "valid", "tmp": "session"}
+
+    # merge 保留旧项; replace (默认) 清掉旧项与旧过期记录.
+    merged = await client.post(
+        "config/sites/javlibrary/cookies/import",
+        json={"text": _export(_c("b", expirationDate=PAST)), "mode": "merge"},
+    )
+    assert {i["name"]: i["status"] for i in merged.json()["imported"]} == {"b": "expired"}
+    listed = await client.get("config/sites/javlibrary/cookies")
+    assert {i["name"] for i in listed.json()["items"]} == {"dm", "tmp", "b"}
+
+    await client.post("config/sites/javlibrary/cookies/import", json={"text": "a=1; b=2"})
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    assert site.cookie == {"a": "1", "b": "2"} and site.cookie_expires == {}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_import_errors_and_unknown_site(client: HttpxClient) -> None:
+    bad = await client.post("config/sites/javlibrary/cookies/import", json={"text": _export(_c("x", ".other.com"))})
+    assert bad.status_code == 422 and "other.com" in bad.json()["detail"]
+    assert SECRET not in bad.text
+    unknown = await client.get("config/sites/nope/cookies")
+    assert unknown.status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_test_reports_state_marker_and_sent_cookie_names(
+    client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await client.post(
+        "config/sites/javlibrary/cookies/import",
+        json={"text": _export(_c("dm", expirationDate=FUTURE), _c("old", expirationDate=PAST))},
+    )
+
+    seen = _stub(app, monkeypatch, '<a href="logout.php">x</a><a href="login.php">y</a>')
+    resp = await client.post("config/sites/javlibrary/cookies/test")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert (body["state"], body["marker"], body["sent_cookies"]) == ("logged_in", "logout.php", ["dm"])
+    assert body["url"].endswith("/cn/") and SECRET not in resp.text
+    assert seen == [{"dm": SECRET}]  # 过期项没有发出
+
+    _stub(app, monkeypatch, '<a href="login.php">y</a>')
+    body = (await client.post("config/sites/javlibrary/cookies/test")).json()
+    assert (body["state"], body["marker"]) == ("logged_out", "login.php")
+
+    _stub(app, monkeypatch, "<html>nothing</html>")
+    body = (await client.post("config/sites/javlibrary/cookies/test")).json()
+    assert (body["state"], body["reason"], body["marker"]) == ("unknown", "no_marker", None)
+
+    # 不走浏览器 (本机没有浏览器后端): 挑战页直接报被拦住.
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    patched = await client.patch(
+        "config",
+        json={"scraping": {"site_config": {"javlibrary": {**site.model_dump(mode="json"), "use_browser": "off"}}}},
+    )
+    assert patched.status_code == 200
+    _stub(app, monkeypatch, "<html>Just a moment...<script>window._cf_chl_opt={}</script></html>")
+    body = (await client.post("config/sites/javlibrary/cookies/test")).json()
+    assert (body["state"], body["reason"]) == ("unknown", "blocked")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_test_unsupported_site_and_no_cookie(client: HttpxClient) -> None:
+    body = (await client.post("config/sites/dmm/cookies/test")).json()
+    assert (body["state"], body["reason"]) == (None, "unsupported")
+    body = (await client.post("config/sites/javlibrary/cookies/test")).json()
+    assert (body["state"], body["reason"]) == ("unknown", "no_cookie")

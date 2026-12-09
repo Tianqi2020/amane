@@ -6,6 +6,7 @@ from parsel import Selector
 from ...enums import ActorGender, SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
+from ..login_probe import LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
 
@@ -49,10 +50,16 @@ def reject_login_page(html: Selector, *, url: str) -> None:
         )
 
 
+#: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出 / 个人页链接, 未登录有登录链接), 未用真实账号验证.
+JAVDB_LOGIN_PROBE = LoginProbe(
+    path="/", logged_in_markers=("/users/sign_out", "/users/profile"), logged_out_markers=("/login",)
+)
+
+
 class JavDBCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.JAVDB, base_url="https://javdb.com")
+        return CrawlerProfile(name=SiteName.JAVDB, base_url="https://javdb.com", login_probe=JAVDB_LOGIN_PROBE)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """结果番号取自条目声明的 ``div.video-title/strong``, 与入参同一部才命中.
