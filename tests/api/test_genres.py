@@ -23,7 +23,7 @@ ATTR = next(g.code for g in load_genres() if g.zh == "单体作品")
 @pytest.mark.asyncio(loop_scope="function")
 async def test_catalog_lists_effective_names(client: AsyncClient) -> None:
     body = (await client.get("genres")).json()
-    assert len(body["items"]) == 286
+    assert len(body["items"]) == 313
     ntr = next(i for i in body["items"] if i["code"] == NTR)
     assert (ntr["zh_cn"], ntr["jl_zh"], ntr["overridden"]) == ("NTR", "白天出轨", False)
 
@@ -160,11 +160,11 @@ async def test_review_rows_of_the_same_tag_merge_and_judgement_reaches_raw_names
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_keep_can_join_an_existing_group_only(client: AsyncClient, repo: Repository) -> None:
-    ok = await client.put("genres/mappings", json={"source_name": "某种奇幻", "action": "keep", "keep_as": "奇幻"})
+    ok = await client.put("genres/mappings", json={"source_name": "某种后宫", "action": "keep", "keep_as": "后宫"})
     assert ok.status_code == 204
-    row = (await repo.get_genre_mappings([genre_key("某种奇幻")]))[genre_key("某种奇幻")]
-    assert (row.action, row.keep_name) == (GenreMappingAction.KEEP, "奇幻")
-    bad = await client.put("genres/mappings", json={"source_name": "某种奇幻", "action": "keep", "keep_as": "没有的组"})
+    row = (await repo.get_genre_mappings([genre_key("某种后宫")]))[genre_key("某种后宫")]
+    assert (row.action, row.keep_name) == (GenreMappingAction.KEEP, "后宫")
+    bad = await client.put("genres/mappings", json={"source_name": "某种后宫", "action": "keep", "keep_as": "没有的组"})
     assert bad.status_code == 400
 
 
