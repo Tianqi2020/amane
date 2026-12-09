@@ -223,7 +223,9 @@ async def test_undo_conflict_returns_409_with_reason(client: AsyncClient, repo: 
     from amane.db.models import FacetRule
 
     review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
-    assert (await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})).status_code == 200
+    assert (
+        await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+    ).status_code == 200
     async with repo._write_session() as session:
         rule = (await session.exec(select(FacetRule).where(col(FacetRule.source_name) == "FooBar"))).one()
         rule.target_name = "Elsewhere"
