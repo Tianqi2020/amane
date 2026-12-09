@@ -24,6 +24,8 @@ from amane.net.browser import (
     filter_clearance_cookies,
     is_selector_timeout,
     parse_retry_after,
+    playwright_proxy,
+    solver_proxy,
 )
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_request_error
 
@@ -439,8 +441,10 @@ class _FakePage:
 
 
 class _FakeContext:
-    def __init__(self, page: _FakePage) -> None:
+    def __init__(self, page: _FakePage, proxy: dict[str, str] | None = None) -> None:
         self.page = page
+        self.proxy = proxy
+        self.closed = False
         self.cookies: list[_Cookie] = []
         self.headers: dict[str, str] = {}
         self.pages = 0
@@ -455,14 +459,17 @@ class _FakeContext:
         self.pages += 1
         return self.page
 
+    async def close(self) -> None:
+        self.closed = True
+
 
 class _FakeBrowser:
     def __init__(self, page: _FakePage) -> None:
         self.page = page
         self.contexts: list[_FakeContext] = []
 
-    async def new_context(self) -> _FakeContext:
-        context = _FakeContext(self.page)
+    async def new_context(self, *, proxy: dict[str, str] | None = None) -> _FakeContext:
+        context = _FakeContext(self.page, proxy)
         self.contexts.append(context)
         return context
 
@@ -1705,3 +1712,77 @@ async def test_solver_clearance_concurrent_failures_count_breaker_once():
 
     assert solver._clearance_quick_failures.get("jl") == 1
     assert "jl" not in solver._clearance_disabled
+
+
+# 站点代理: 本地引擎按来源 context 设置, solver 写入请求体与建会话命令, 池逐请求透传.
+
+
+@pytest.mark.parametrize(
+    ("proxy", "playwright", "solver"),
+    [
+        ("http://127.0.0.1:25980", {"server": "http://127.0.0.1:25980"}, {"url": "http://127.0.0.1:25980"}),
+        (
+            "socks5://u%40x:p%3Aw@10.0.0.1:1080",
+            {"server": "socks5://10.0.0.1:1080", "username": "u@x", "password": "p:w"},
+            {"url": "socks5://10.0.0.1:1080", "username": "u@x", "password": "p:w"},
+        ),
+    ],
+    ids=["plain", "credentials"],
+)
+def test_proxy_option_formats(proxy: str, playwright: dict[str, str], solver: dict[str, str]):
+    assert playwright_proxy(proxy) == playwright
+    assert solver_proxy(proxy) == solver
+
+
+@pytest.mark.asyncio
+async def test_pool_forwards_site_proxy_to_backend():
+    pool = _make_pool(_P)
+    backend = _RecordingBackend()
+    pool._instances[_P] = backend
+    await pool.get_page("https://a.example/", scope="a", proxy="http://127.0.0.1:1")
+    await pool.get_page("https://a.example/", scope="a")
+    assert [call[1]["proxy"] for call in backend.calls] == ["http://127.0.0.1:1", None]
+
+
+@pytest.mark.asyncio
+async def test_local_backend_creates_context_with_site_proxy_and_rebuilds_on_change():
+    page = _FakePage(["<html>ok</html>"])
+    backend = _FakeLocalBackend(page)
+
+    await backend.get_page("https://a.example/1", scope="a", proxy="http://p1:1")
+    await backend.get_page("https://a.example/2", scope="a", proxy="http://p1:1")
+    await backend.get_page("https://a.example/3", scope="a", proxy="http://p2:2")
+    await backend.get_page("https://b.example/1", scope="b")
+
+    contexts = backend.browser.contexts
+    assert [c.proxy for c in contexts] == [{"server": "http://p1:1"}, {"server": "http://p2:2"}, None]
+    assert [c.closed for c in contexts] == [True, False, False]
+
+
+@pytest.mark.asyncio
+async def test_solver_sends_site_proxy_in_session_and_request():
+    solver, web = _make_solver([{"status": "ok"}, _SOLVER_OK])
+
+    await solver.get_page("https://a.example/", scope="site-a", proxy="http://u:p@127.0.0.1:9")
+
+    expected = {"url": "http://127.0.0.1:9", "username": "u", "password": "p"}
+    assert [(c[2]["json"]["cmd"], c[2]["json"].get("proxy")) for c in web.calls] == [
+        ("sessions.create", expected),
+        ("request.get", expected),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_solver_without_site_proxy_sends_none_and_recreates_session_when_proxy_changes():
+    solver, web = _make_solver([{"status": "ok"}, _SOLVER_OK, {"status": "ok"}, {"status": "ok"}, _SOLVER_OK])
+
+    await solver.get_page("https://a.example/1", scope="site-a")
+    await solver.get_page("https://a.example/2", scope="site-a", proxy="http://127.0.0.1:9")
+
+    assert [(c[2]["json"]["cmd"], "proxy" in c[2]["json"]) for c in web.calls] == [
+        ("sessions.create", False),
+        ("request.get", False),
+        ("sessions.destroy", False),
+        ("sessions.create", True),
+        ("request.get", True),
+    ]
