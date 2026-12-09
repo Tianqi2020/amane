@@ -181,6 +181,65 @@ async def test_latest_name_switches_display_name_and_syncs_nfo(repo: Repository)
     assert await _name(repo, actor_id) == "河北彩伽"
 
 
+@pytest.mark.asyncio
+async def test_undone_rename_is_not_applied_again(repo: Repository) -> None:
+    actor_id = await _actor(repo, "河北彩伽", ["SNOS-1", "SNOS-2"])
+    meta = _meta(names=["河北彩伽", "河北彩花"], current="河北彩花", films=["SNOS-1", "SNOS-2"], page_name="河北彩花")
+    await _scrape(repo, _hot(), actor_id, meta)
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.id is not None
+    await repo.undo_facet_group(review.id)
+    assert await _name(repo, actor_id) == "河北彩伽"
+    # 撤销后新名挂回别名 (改名前的状态).
+    assert await repo.get_actor_aliases(actor_id) == ["河北彩花"]
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "河北彩伽"
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1 and rows[0].status is FacetDedupStatus.UNDONE
+    assert await repo.get_actor_aliases(actor_id) == ["河北彩花"]
+    # 存量核对同样不再改回去.
+    await repo.update_actor(actor_id, raw={})
+    result = await _check(_dedup(repo, _ScriptedCrawler({"河北彩伽": meta, "河北彩花": meta})))
+    assert (result.name_renamed, result.name_merged, result.name_pending) == (0, 0, 0)
+    assert await _name(repo, actor_id) == "河北彩伽"
+
+
+@pytest.mark.asyncio
+async def test_undone_merge_is_not_redone(repo: Repository) -> None:
+    await repo.upsert_metadata("SNOS-0", actors=["河北彩伽"])
+    await repo.upsert_metadata("SNOS-2", actors=["彩花"])
+    await repo.upsert_metadata("SNOS-3", actors=["彩花"])
+    actor_id = await _female(repo, "河北彩伽")
+    await _female(repo, "彩花")
+    meta = _meta(names=["河北彩伽", "彩花"], current=None, films=["SNOS-0", "SNOS-2", "SNOS-3"])
+    await _scrape(repo, _hot(), actor_id, meta)
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.status is FacetDedupStatus.AUTO_MERGED and review.id is not None
+    await repo.undo_facet_group(review.id)
+    assert sorted(a.name for a in await repo.list_actors()) == ["彩花", "河北彩伽"]
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert sorted(a.name for a in await repo.list_actors()) == ["彩花", "河北彩伽"]
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1 and rows[0].status is FacetDedupStatus.UNDONE
+
+
+@pytest.mark.asyncio
+async def test_manual_display_name_is_not_overridden(repo: Repository) -> None:
+    actor_id = await _actor(repo, "旧名", ["MY-1"])
+    await repo.rename_facet_change(FacetKind.ACTOR, actor_id, "我定的名字")
+    meta = _meta(names=["旧名", "新名"], current="新名", films=["MY-1"], page_name="旧名")
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "我定的名字"
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED]))[1] == 0
+    assert await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC]) == []
+
+
 @pytest.mark.parametrize(
     ("case", "hot", "current", "locked", "expected_name", "sync_tasks"),
     [

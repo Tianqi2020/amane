@@ -200,14 +200,16 @@
       "key": "Differs only in symbols or spaces",
       "rule": "Similar names",
       "llm": "Model judgment",
-      "sougouwiki": "Source: sougouwiki"
+      "sougouwiki": "Source: sougouwiki",
+      "manual": "Manual action"
     },
     "status": {
       "pending": "To review",
       "merged": "Merged",
       "rejected": "Not the same",
       "auto_merged": "Merged automatically",
-      "undone": "Undone"
+      "undone": "Undone",
+      "renamed": "Renamed manually"
     },
     "columns": {
       "kind": "Kind",

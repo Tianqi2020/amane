@@ -71,11 +71,18 @@ class StageNameUpdater:
             return outcome
         listed = meta.film_numbers
         page_ids = await self._page_entity_ids(meta)
+        declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         final = actor.name
         handled: set[int] = set()
 
         current = (meta.current_name or "").strip()
-        if current and current != actor.name and match_key(current) != match_key(actor.name):
+        if (
+            current
+            and current != actor.name
+            and match_key(current) != match_key(actor.name)
+            and not self._declined([actor.name, current], declined)
+            and not await self._repo.facet_name_pinned(FacetKind.ACTOR, actor.name)
+        ):
             holders = await self._repo.find_actors_like_name(current, exclude_id=actor_id)
             holder = next((a for a in holders if a.name == current), holders[0] if holders else None)
             if holder is None:
@@ -89,25 +96,26 @@ class StageNameUpdater:
             else:
                 assert holder.id is not None
                 handled.add(holder.id)
-                if await self._evidence(holder.id, page_ids, listed) >= MIN_MERGE_FILMS:
-                    merged = await self._repo.merge_facet_group(
-                        FacetKind.ACTOR,
-                        [actor.name, holder.name],
-                        current,
-                        review=(
-                            self._draft(
-                                [actor.name, holder.name], "sougouwiki 记载的最新艺名已是另一个演员的名字", current
+                if not self._declined([actor.name, holder.name], declined):
+                    if await self._evidence(holder.id, page_ids, listed) >= MIN_MERGE_FILMS:
+                        merged = await self._repo.merge_facet_group(
+                            FacetKind.ACTOR,
+                            [actor.name, holder.name],
+                            current,
+                            review=(
+                                self._draft(
+                                    [actor.name, holder.name], "sougouwiki 记载的最新艺名已是另一个演员的名字", current
+                                ),
+                                FacetDedupStatus.AUTO_MERGED,
                             ),
-                            FacetDedupStatus.AUTO_MERGED,
-                        ),
-                    )
-                    if merged is not None:
-                        final = current
-                        outcome.merged += 1
-                        outcome.actor_id = holder.id
-                        await self._queue_sync(merged.change)
-                else:
-                    await self._add_pending(outcome, [actor.name, holder.name])
+                        )
+                        if merged is not None:
+                            final = current
+                            outcome.merged += 1
+                            outcome.actor_id = holder.id
+                            await self._queue_sync(merged.change)
+                    else:
+                        await self._add_pending(outcome, [actor.name, holder.name])
 
         for name in dict.fromkeys([meta.name or "", *meta.aliases]):
             if not name:
@@ -117,6 +125,8 @@ class StageNameUpdater:
                 if other.id in handled or other.id == actor_id:
                     continue
                 handled.add(other.id)
+                if self._declined([final, other.name], declined):
+                    continue
                 if await self._evidence(other.id, page_ids, listed) >= MIN_MERGE_FILMS:
                     merged = await self._repo.merge_facet_group(
                         FacetKind.ACTOR,
@@ -143,6 +153,12 @@ class StageNameUpdater:
             pending=outcome.pending,
         )
         return outcome
+
+    @staticmethod
+    def _declined(names: list[str], declined: Iterable[frozenset[str]]) -> bool:
+        """用户判过不是同一个、或合并后又撤销的名字集合: 不再改名也不再合并 (与 ``add_pending_facet_dedup`` 同一口径)."""
+        wanted = frozenset(names)
+        return any(wanted <= known for known in declined)
 
     @staticmethod
     def _title_names(meta: ActorMetadata) -> list[str]:

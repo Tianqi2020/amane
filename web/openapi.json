@@ -11969,7 +11969,8 @@
           "key",
           "rule",
           "llm",
-          "sougouwiki"
+          "sougouwiki",
+          "manual"
         ],
         "title": "FacetDedupSource"
       },
@@ -11980,7 +11981,8 @@
           "merged",
           "rejected",
           "auto_merged",
-          "undone"
+          "undone",
+          "renamed"
         ],
         "title": "FacetDedupStatus"
       },

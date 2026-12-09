@@ -2103,12 +2103,12 @@ export type FacetDedupReviewListResponse = {
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual';
 
 /**
  * FacetDedupStatus
  */
-export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone';
+export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone' | 'renamed';
 
 /**
  * FacetDedupSubmission
