@@ -119,7 +119,7 @@ async def _apply_found(
             affected += await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=queued_ids)
         if running:
             affected += await _cancel_running(cancel_task, repo, running)
-        return TaskBatchResponse(affected=affected, skipped=skipped, missing=missing)
+        return TaskBatchResponse(affected=affected, skipped=skipped, skipped_status=skipped, missing=missing)
 
     if action == TaskBatchAction.DELETE:
         ids = [task.id for task in eligible if task.id is not None]
@@ -132,13 +132,21 @@ async def _apply_found(
                 if task.id is not None and task.id not in leftover_ids:
                     cleanup_task_artifacts(task, log_dir)
         # 有集合外后裔的行被跳过, 计入 skipped (与 status 不合格的 skipped 相加).
-        return TaskBatchResponse(affected=deleted, skipped=skipped + (len(eligible) - deleted), missing=missing)
+        blocked = len(eligible) - deleted
+        return TaskBatchResponse(
+            affected=deleted,
+            skipped=skipped + blocked,
+            skipped_status=skipped,
+            skipped_pending_descendants=blocked,
+            missing=missing,
+        )
 
     created = await repo.retry_tasks(eligible)
     new_ids = [task.id for task in created if task.id is not None]
     return TaskBatchResponse(
         affected=len(new_ids),
         skipped=skipped,
+        skipped_status=skipped,
         missing=missing,
         submitted=len(new_ids),
         task_ids=new_ids,

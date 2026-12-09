@@ -302,8 +302,12 @@ function TasksPage() {
     ...batchTasksMutation(),
     onSuccess: (res, vars) => {
       const action: TaskBatchAction = vars.body.action;
+      const blocked = res.skipped_pending_descendants ?? 0;
       notifications.show({
-        message: t(`batch.${action}`, { count: res.affected ?? 0 }),
+        message:
+          action === "delete" && blocked > 0
+            ? t("batch.deleteSkipped", { count: res.affected ?? 0, skipped: blocked })
+            : t(`batch.${action}`, { count: res.affected ?? 0 }),
         color: "blue",
       });
       invalidate();

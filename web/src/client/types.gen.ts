@@ -8144,6 +8144,14 @@ export type TaskBatchResponse = {
      */
     skipped?: number;
     /**
+     * Skipped Status
+     */
+    skipped_status?: number;
+    /**
+     * Skipped Pending Descendants
+     */
+    skipped_pending_descendants?: number;
+    /**
      * Missing
      */
     missing?: number;
@@ -8230,6 +8238,10 @@ export type TaskChildItem = {
      */
     child_count?: number;
     child_status?: TaskChildStatusCounts;
+    /**
+     * Pending Descendants
+     */
+    pending_descendants?: number;
     /**
      * Created At
      */
@@ -8323,6 +8335,10 @@ export type TaskListItem = {
      */
     child_count?: number;
     child_status?: TaskChildStatusCounts;
+    /**
+     * Pending Descendants
+     */
+    pending_descendants?: number;
     /**
      * Created At
      */
@@ -8434,6 +8450,10 @@ export type TaskResponse = {
      */
     child_count?: number;
     child_status?: TaskChildStatusCounts;
+    /**
+     * Pending Descendants
+     */
+    pending_descendants?: number;
     /**
      * Created At
      */
