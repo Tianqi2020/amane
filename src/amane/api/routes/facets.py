@@ -39,8 +39,12 @@ async def _follow_tag_translations(repo: Repository, kind: FacetKind, change: Fa
     """标签改名或合并后, 译名表里译名为旧名的行跟着改成新名, 之后刮削同一个原文得到的就是新名."""
     if kind is not FacetKind.TAG:
         return
+    # 译名表跟随只是顺带: 失败不能挡住后面的 NFO 同步.
     for rename in change.renames:
-        await repo.sync_tag_translation_rename(rename.old, rename.new)
+        try:
+            await repo.sync_tag_translation_rename(rename.old, rename.new)
+        except Exception as e:
+            logger.warning("tag translation follow failed", old=rename.old, new=rename.new, error=str(e))
 
 
 @router.post("/user_tag")
