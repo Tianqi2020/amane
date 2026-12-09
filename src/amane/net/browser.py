@@ -284,6 +284,8 @@ class BrowserPool:
         self._instances: dict[BrowserBackendName, BrowserBackend] = {}
         # 来源 → 上次拿到可用正文的后端; 下次从它开始, 不必每次从头试一遍失败的后端.
         self._preferred: dict[str, BrowserBackendName] = {}
+        self.challenged_scopes: set[str] = set()
+        """已确认被 Cloudflare 质询挡住的来源; 随池存活, 网络栈热重建 (池保留) 后不必再直连试探一次."""
         self._closed = False
 
     def resolve(self, site_backends: Sequence[BrowserBackendName] | None = None) -> tuple[BrowserBackendName, ...]:
