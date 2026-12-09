@@ -71,6 +71,9 @@ class FakeJudge:
         self.calls.append((list(items), with_evidence))
         return self.rounds.pop(0) if self.rounds else None
 
+    async def aclose(self) -> None:
+        return None
+
 
 def _handler(
     repo: Repository, *, judge: FakeJudge | None = None, language: Language = Language.ZH_CN
