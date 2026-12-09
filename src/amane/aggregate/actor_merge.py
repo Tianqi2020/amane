@@ -5,7 +5,7 @@
 """
 
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
@@ -116,6 +116,8 @@ class ActorMerge:
     primary_actors: list[FilmActor]
     added_by: dict[str, list[str]] = field(default_factory=dict)
     """补入的人 (展示名) → 给出他的来源 (排序后的来源键)."""
+    warnings: list[str] = field(default_factory=list)
+    """合并时遇到分不清的情形 (如平票分不出谁是改名), 不猜而记下的提示."""
 
 
 @dataclass
@@ -178,7 +180,49 @@ def _extend_to_superset(
             return source, support
 
 
-def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]]) -> None:
+def _pick_renamed(
+    ctx: _Context,
+    group: str,
+    extras: Sequence[tuple[FilmActor, set[str]]],
+    backing: Callable[[FilmActor], int],
+    unmatched: Sequence[FilmActor],
+    warnings: list[str],
+) -> set[int]:
+    """从该组的多出者里挑出与没对上的当前名单人 (``unmatched``) 一一对应的改名者, 返回下标集合.
+
+    先取被别的组佐证最少的; 平票时看有没有任何来源 (不限组) 同时列出「没对上的人」和候选人 ——
+    同时出现过就不可能是改名, 排除; 仍分不出谁是改名就整批平票者都不投票并记一条 warning (不猜).
+    """
+    k = len(unmatched)
+    if k >= len(extras):
+        return set(range(len(extras)))
+    if k == 0:
+        return set()
+    ranked = sorted(range(len(extras)), key=lambda i: (backing(extras[i][0]), i))
+    cutoff = backing(extras[ranked[k - 1]][0])
+    sure = [i for i in ranked if backing(extras[i][0]) < cutoff]
+    tie = [i for i in ranked if backing(extras[i][0]) == cutoff]
+    need = k - len(sure)
+    if need == len(tie):
+        return {*sure, *tie}
+
+    def listed_together(item: FilmActor) -> bool:
+        return any(
+            _find(ctx.matcher, item, actors) is not None
+            and any(_find(ctx.matcher, other, actors) is not None for other in unmatched)
+            for _, actors in ctx.sources
+        )
+
+    candidates = [i for i in tie if not listed_together(extras[i][0])]
+    if len(candidates) == need:
+        return {*sure, *candidates}
+    names = "、".join(extras[i][0].name for i in tie)
+    lost = "、".join(item.name for item in unmatched)
+    warnings.append(f"演员合并: {group} 多出 {names} 与未对上的 {lost} 分不清哪个是改名, 这些人都没有补入")
+    return {*sure, *tie}
+
+
+def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:
     """交叉验证步骤 (规则 4): 把被至少两个有资格的站点组独立给出的、当前名单之外的人补进 ``current``."""
     matcher = ctx.matcher
     per_group: dict[str, list[tuple[str, FilmActor]]] = {}
@@ -208,11 +252,9 @@ def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, 
     pending: list[tuple[FilmActor, set[str], set[str]]] = []  # 人, 站点组, 来源键
     for group, entries in per_group.items():
         group_actors = [item for _, item in entries]
-        missing = sum(1 for item in current if not ctx.is_male(item) and _find(matcher, item, group_actors) is None)
-        # 与没对上的当前名单人数一一对应的部分视为改名 / 别名差异: 取被别的组佐证最少的 (同样多取该组名单里靠前的),
-        # 只让多出的部分投票.
-        ranked = sorted(range(len(group_extras[group])), key=lambda i: (backing(group_extras[group][i][0]), i))
-        renamed = set(ranked[:missing])
+        # 与没对上的当前名单人数一一对应的部分视为改名 / 别名差异, 只让多出的部分投票.
+        unmatched = [item for item in current if not ctx.is_male(item) and _find(matcher, item, group_actors) is None]
+        renamed = _pick_renamed(ctx, group, group_extras[group], backing, unmatched, warnings)
         for i, (item, keys) in enumerate(group_extras[group]):
             if i in renamed:
                 continue
@@ -246,6 +288,8 @@ def merge_actor_lists(
     5. 男优 (任一来源或演员库标男) 不因 3、4 补入; 性别未知的人补入前同样要两个站点组.
     6. 顺序: 主选来源的顺序在前, 补进的人按来源链序接在后面.
 
+       平票时看有没有任何来源同时列出「没对上的人」和候选人, 同时出现即非改名; 仍分不出就都不补入并记 warning.
+
     名字是否同一人按名字写法加演员库别名表判断 (``_Matcher``). ``added_by`` 记补入者的来源键 (超集来源、
     投票的各组来源), 佐证站一并在内.
     """
@@ -258,12 +302,24 @@ def merge_actor_lists(
     ctx = _Context(sources, matcher, _Genders(sources, matcher), primary_list)
     current = [item.model_copy() for item in primary_list]
     support: dict[str, set[str]] = {}
+    warnings: list[str] = []
     source, _ = _extend_to_superset(ctx, current, primary_key, support)
-    _cross_validate(ctx, current, support)
+    _cross_validate(ctx, current, support, warnings)
+    # 佐证站: 同样列了补入者的其他来源也记进去 (超集来源之外的站点).
+    for name, keys in support.items():
+        person = FilmActor(name=name)
+        keys.update(key for key, actors in sources if _find(matcher, person, actors) is not None)
     return ActorMerge(
         source=source,
         actors=current,
         primary_source=primary_key,
         primary_actors=[item.model_copy() for item in primary_list],
         added_by={name: sorted(keys) for name, keys in support.items()},
+        warnings=warnings,
     )
+
+
+def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
+    """两份名单 (名字) 是否至少有一人相同 (名字写法与括号别名, 不含演员库别名表)."""
+    matcher = _Matcher({})
+    return any(matcher.same(x, y) for x in a for y in b)

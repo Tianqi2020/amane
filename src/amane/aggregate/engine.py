@@ -27,7 +27,14 @@ from ..observability import current, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
-from .actor_merge import JAVLIBRARY_ACTOR_DISPLAY_CAP, ActorEntity, gender_key, is_capped_javlibrary, merge_actor_lists
+from .actor_merge import (
+    JAVLIBRARY_ACTOR_DISPLAY_CAP,
+    ActorEntity,
+    gender_key,
+    is_capped_javlibrary,
+    lists_overlap,
+    merge_actor_lists,
+)
 from .disagreement import find_field_disagreements
 from .identity import (
     AUTHORITATIVE_SITES,
@@ -194,8 +201,9 @@ async def aggregate(
 
     _sanitize_aggregated_lists(state.result)
     warnings = actor_completeness_warnings(
-        raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors)
+        raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors), state.primary_actors
     )
+    warnings.extend(state.actor_merge_warnings)
     for text in warnings:
         current().warning("actors may be incomplete", number=query.number, detail=text)
 
@@ -216,7 +224,10 @@ async def aggregate(
 
 
 def actor_completeness_warnings(
-    raw: Mapping[str, Mapping[str, Any]], final_source: str | None = None, final_count: int | None = None
+    raw: Mapping[str, Mapping[str, Any]],
+    final_source: str | None = None,
+    final_count: int | None = None,
+    primary_names: Sequence[str] | None = None,
 ) -> list[str]:
     """演员名单可能被站点截断时返回「演员可能不全」提示, 否则空列表.
 
@@ -227,6 +238,13 @@ def actor_completeness_warnings(
     """
     cap = JAVLIBRARY_ACTOR_DISPLAY_CAP
     capped = [key for key, data in raw.items() if is_capped_javlibrary(key, data.get("actors") or [])]
+    # 与主选名单零交集的 javlibrary 是误配 (不参与取值), 不提示.
+    if primary_names:
+        capped = [
+            key
+            for key in capped
+            if lists_overlap(primary_names, [a.get("name", "") for a in raw[key]["actors"]]) or key == final_source
+        ]
     if not capped or (final_count is not None and final_count > cap):
         return []
     others = [key for key, data in raw.items() if data.get("actors") and key not in capped]
@@ -260,6 +278,8 @@ class ExecutionState:
     """合并前主选来源的原始名单 (身份审核看「演员有没有交集」用它, 不用合并后的名单)."""
     actor_sources: dict[str, list[str]] = _f(default_factory=dict)
     """合并时补入的人 → 给出他的来源."""
+    actor_merge_warnings: list[str] = _f(default_factory=list)
+    """演员合并遇到分不清的情形时记下的提示."""
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
     excluded: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
@@ -691,6 +711,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     state.result.field_sources[field] = merged.source
     state.primary_actors = [item.name for item in merged.primary_actors]
     state.actor_sources = merged.added_by
+    state.actor_merge_warnings = merged.warnings
     if merged.added_by:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
 
