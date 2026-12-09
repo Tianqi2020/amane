@@ -86,9 +86,10 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 - **执行**: 未声明依赖的节点并发请求; 声明 `SourceTrait.NEEDS_PARTIAL` 的来源 (按来源目录的 `traits` 判定) 在第二段并发, 段间注入只读的前序聚合 (`partial_result`, 深拷贝, 内容见 [plugins.md](plugins.md)). 节点不因标量已满足而跳过. `crawlers` 映射是可用集合: 禁用插件 / 未安装第三方 / 构造失败都不在其中, 图节点直接跳过并沿链继续, 不调用 `invoke_source` (因此不会记成 unexpected).
 - **取值**: 标量沿链取第一个非空值 (判定为真值, `0` / 空串 / 空列表都算空), 空值继续回退, 链上仍有未执行节点时中断该字段; 只有非空值写入 `field_sources`. 六个分类字段先按治理规则收敛再判空, 被剔除的取值不算命中 (多值字段整份剔除才回退, 见 [data-model.md](data-model.md)); 规则按本段候选名一次查出. 聚合类字段 (URL / score / extrafanart) 在全部请求结束后按该字段 `field_chains` 拼接, 不按返回先后排列; 某站未返回或该字段为空则跳过. 评分在这一步按来源 `score_max` 换成十分制, 因此同一份 `raw` 重新聚合即得归一值. 段间另按同一顺序为 `partial_result` 装配一次图片地址, 只取第一段节点. 标量可以全空: 只要有来源返回结果, 任务仍成功. 落库跳过锁定字段, 见 [data-model.md](data-model.md).
 - **站级身份核对** (`aggregate/identity.py`, 纯函数): 网上各站互不核对身份, 某站把同番号的另一部片认成这部时, 它的值会混进来. 每段请求结束后 (第二段只核对新增站) 按**站**核对本次非空结果 (`r18dev` 的多个语言节点算一站: 演员取并集、标题取假名最多的节点; `local_nfo` 不参与): 每对站比日期 (取实体 / 配信 / 原值的日期集合, 任一对相差 <=60 天一致, 全部 >180 天冲突)、时长 (差 <=max(10 分钟, 较大值 10%) 一致)、演员 (归一后去括号别名, 有交集一致, 都非空无交集冲突)、标题 (去番号与末尾演员名; 两边假名占比都 >=20% 才比, 包含或字二元组 Dice >=0.5 一致, <0.15 冲突); 冲突 >=2 项为「不同片」, 一致 >=2 项且无冲突为「同一片」, 其余不确定. 主群怎么定:
-  - **权威来源** (`AUTHORITATIVE_SITES`): 片商 / 发行方自己的数据——dmm (FANZA, 发行方登记)、r18dev (DMM 数据镜像)、official (片商官网)、mgstage (MGS 自营)、prestige / giga / faleno / dahlia (官网), 无码与素人的出品方站点 caribbeancom / 1pondo / 10musume / pacopacomama / muramura / heyzo / fc2 / kin8 / c0930 / h0930 / h4610. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase、airav、jav321、freejavbt、xcity、getchu 等) 靠收录, 可能认错片, 不算.
+  - **权威来源** (`AUTHORITATIVE_SITES`): 片商 / 发行方自己的数据——dmm (FANZA, 发行方登记)、r18dev (DMM 数据镜像)、official (片商官网)、mgstage (MGS 自营)、prestige (官网, 逐档核对品番), 无码与素人的出品方站点 caribbeancom / 10musume / heyzo / fc2 / kin8 / c0930 / h0930 / h4610. giga (搜索取首条不核对品番)、faleno / dahlia 与按番号前缀路由的片商官网 (同号撞片时会返回自家另一部)、1pondo / pacopacomama / muramura (下划线番号同格式常撞号) 不算权威, 与聚合站一起按多数投票. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase、airav、jav321、freejavbt、xcity、getchu 等) 靠收录, 可能认错片, 不算.
   - **有权威来源有结果**: 权威之间彼此一致 (或比不出) 时, 它们加上与之同一片的聚合站为主群; 聚合站与主群里 >= max(1, 有数据的成员数一半) 个成员判为「不同片」且至少与一个权威成员判为不同片, 就**确定排除**. 权威之间判为「不同片」时不排除任何站, 只记存疑.
   - **没有权威来源**: 「同一片」边并查集成群; 多数群严格大于其它群、且不会排掉路由第一个有结果的站时, 排除少数站; 平票或会排掉路由第一站时不排除, 只记存疑. 第二段新站只和第一段已定的主群比 (无权威锚时主群只有一站, 或新站是路由第一站, 也只记存疑); 第一段没能定下主群时第二段不再排除.
+  - **第二段权威站裁定**: 第一段只有一个权威站作锚、而将被排除的聚合站有 >=2 站彼此同一片时, 这群站先记存疑并推迟 (`ExecutionState.deferred`), 第一段冻结. 第二段新来的权威站 (如 official) 与锚判为同一片 → 推迟的站转为确定排除; 判为不同片 → 第一段所有确定排除一并撤销为存疑 (`_reopen_exclusions`, 与 M3「第二段权威站与锚定主群冲突」同一处理). 有撤销或转排除时清空已定结果, 按新的 `usable` 重新取值. official 也按番号前缀 / 片商名路由, 撞号时可能返回自家另一部, 但它只在第二段, 只能造成存疑、撤销或确认唯一的锚, 所以仍算权威.
   - 确定排除的节点记在 `ExecutionState.excluded`, 取值一律经 `ExecutionState.usable` (排除后的视图, 排除的节点按空结果处理): 标量、发行日、图片 / 剧照 / 评分 / 来源链接 / 外部 ID、演员性别与规则候选名都不含它. 被排除站的快照不进 `raw` (下游按 `raw` 现算的旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名都不会把错片带回来), 保存时 `upsert_metadata(drop_raw_sites=…)` 还会把既有 `raw` 里该站的旧快照删掉, 代价是下次重刮该站要重新请求一次; 被排除站的比对值留在 `excluded_sources` (刮削任务结果同名字段, 任务详情显示「已排除」). 存疑的站 (`identity_disputes` / 任务结果 `disputed_sources`) 取值与 `raw` 照旧, 只记身份待审 (`DifferenceReason.SOURCE_CONFLICT`, 差异行带 `site`).
   - 身份待审合并 (`handlers/identity.py::update_identity`): 有旧 NFO 的刮削, 旧 NFO 部分按本次结论整体替换, 与站级存疑合并, 任一有就搁置; 没有旧 NFO 的刮削保留已有待审里旧 NFO 的原因、差异行与判定, 只替换站级部分, 站级没有结论了也只去掉那一部分. 上次标出的站这次没抓到 (不在 `sites_queried` 或在 `failed`) 时无从判断是否已解决, 沿用上次的差异行. 重试大模型判定 (`review_retry`) 滤掉站级行只重判旧 NFO 部分, 结算时保留站级行; 只有站级原因的待审只能重刮.
 - **字段级比对 (只记录)**: 聚合末尾对发行日 (实体优先口径, 容差同上 60 天)、时长 (容差 `RUNTIME_TOLERANCE_MINUTES`, 2 分钟, 比站级核对的容差严, 否则 138 对 135 分这类差异记不出来)、导演、系列、片商、发行商、演员, 若链首取值站之外未被排除的站里有 >=2 站彼此一致却与取值不一致, 记入 `field_disagreements` (`aggregate/disagreement.py`): 取值站与值、多数的值与站、各站原值. 不改任何取值, 不进审核; 时长一项留给实际片长核对对接.
@@ -224,6 +225,17 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 配置变更不取消运行中任务. `_apply_rebuild_unlocked()` 构建新 worker 后调用旧 worker 的 `retire()`: 同步置 `is_main=False` 并唤醒轮询, 主循环退出且不再认领; 已认领任务继续运行; 新 worker 立即开始认领. 退役 worker 由后台 `drain()` 处理: 先等主循环退出 (认领结算并登记), 再等活跃任务清零, 顺序不可交换; 清零后释放其持有的 r18 句柄与浏览器池. 连续变更时多个退役 worker 可以并存.
 
 归属边界是**认领开始时刻**: 变更时尚未结算的那次认领仍属于旧 worker, 每次退役至多带走一个旧配置任务; PATCH 返回后开始的认领属于新 worker. 过渡期总并发为新旧 worker 上限之和; 长期挂起的任务会延迟退役 worker 的资源释放.
+
+### 任务中途取设置
+
+处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份; 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
+
+- **任务开始时定**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛) 及旧 NFO 裁决器; 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
+- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记开始时的.
+- **每项重取**: 整理每个文件、批量超分每张海报开始前取一次, 之后该项用同一份.
+- 某步 / 某项取到的设置与上一份在该步相关的段上不同, 记一条 info `settings changed during task` (任务号、步骤、变化的设置路径, 不含值; 比对用 `observability/provenance.py::changed_paths`, 先脱敏). 密钥轮换脱敏后看不出, 翻译器换新时带 `object_replaced`.
+
+旧翻译器没有释放路径, 用着它的任务用完即止. 浏览器池换代时, 要等此前退役的所有 worker 也排空才关 (`AppRuntime._drain_and_close`), 因为它们的任务可能在步骤开始时取过当时的 WebClient.
 
 ### 关闭
 

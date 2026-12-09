@@ -52,7 +52,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 **r18 只读引擎**: 只在 `hot.r18` 实际变化时重建. 旧引擎由 `R18Handle` 标记所有权, 等使用它的退役 worker 排空且无其它 worker 引用后由后台关闭; `AppRuntime.stop_workers()` 在关闭时负责当前句柄. 契约见 [task-system.md](task-system.md).
 
-**浏览器池**: 只在 `network.browser` / `network.proxy` 变化时重建 (见 `src/amane/app/runtime.py::AppRuntime._rebuild`), 其余热重载复用同一实例以保留已解决的挑战会话; 被替换的旧池由 `_release_browser()` 在引用它的退役 worker 排空后关闭.
+**浏览器池**: 只在 `network.browser` / `network.proxy` 变化时重建 (见 `src/amane/app/runtime.py::AppRuntime._rebuild`), 其余热重载复用同一实例以保留已解决的挑战会话; 被替换的旧池由 `_release_browser()` 在引用它的退役 worker 与此前退役的 worker 排空后关闭. 处理器在任务中途重取设置的规则见 [task-system.md](task-system.md) 的「任务中途取设置」.
 
 ## TOML 持久化
 
@@ -145,6 +145,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 ## `test_mode` (Hot)
 
 `enabled` 的默认值读环境变量 `AMANE_DEV` (`default_factory`), 显式配置优先. runtime 启动与每次 rebuild 都按它设置账本的 active; 语义见 [task-system.md](task-system.md) 测试模式.
+
+## `completeness` (Hot)
+
+`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」筛选与卡片上的缺项标记按它算; 它是列表字段, PATCH 整条替换不会丢别的设置. 只影响展示与筛选, 不影响刮削和写出.
 
 ## `feature_tags` (Hot)
 

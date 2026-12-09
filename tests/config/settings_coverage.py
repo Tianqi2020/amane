@@ -104,6 +104,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.cookie": (
         "tests/crawlers/test_site_cookie.py::test_film_site_requests_carry_configured_cookie",
     ),
+    "scraping.site_config.*.cookie_expires": (
+        "tests/crawlers/test_cookie_expiry.py::test_expired_cookie_is_not_sent_direct",
+    ),
     "agent.history_ttl_s": ("tests/agent/test_session_eviction.py::test_ttl_evicts_idle_sessions_only_after_expiry",),
     "agent.history_max_sessions": (
         "tests/agent/test_session_eviction.py::test_lru_evicts_least_recently_used_beyond_limit",
@@ -206,6 +209,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "feature_tags.favorite": (
         "tests/api/test_metadata_batch.py::TestMetadataBatchHttp::test_favorite_follows_configured_name",
+    ),
+    "completeness.required": (
+        "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
     ),
     "watermark.enabled": (f"{_FILE_OPS}::test_watermark_respects_enabled",),
     # --- 大模型翻译 ---
