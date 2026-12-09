@@ -134,3 +134,12 @@ def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool)
 
     assert crawler.accepts(SearchQuery(number=number)) is accepted
     assert requested == []
+
+
+@pytest.mark.asyncio
+async def test_item_page_with_other_number_is_rejected() -> None:
+    """检索已核对过 itemcode; 详情页自报的品番与地址里的 itemcode 不一致时再丢弃一次."""
+    other = f"{BASE}/work/item.php/ECB174?itemcode=ECB174"
+    crawler, _ = _crawler({other: _page("item_ecb173.html")})
+
+    assert await crawler._scrape(other) is None
