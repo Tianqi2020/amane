@@ -205,8 +205,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result.metadata, field_language, CacheKind.trans in payload.use_cache
             )
 
-        # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
-        await self._release_stale_locks(payload.number, result.metadata, field_language)
+        # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧导入 / 旧译文留下的锁.
+        await self._release_stale_locks(payload.number, result.metadata, field_language, legacy is not None)
 
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
@@ -316,10 +316,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             followups=[*actor_followups, *organize_followups],
         )
 
-    async def _release_stale_locks(self, number: str, new: AggregatedMetadata, field_language: FieldLanguage) -> None:
+    async def _release_stale_locks(
+        self, number: str, new: AggregatedMetadata, field_language: FieldLanguage, from_legacy_import: bool
+    ) -> None:
         """解开已锁字段里确认过时的值的锁, 让本次规则算出的值写入; 其余锁一概不动.
 
         - 标题: 目标语言是日文, 库里的标题没有假名 (或带解码替换字符) 而本次标题是有假名的日文: 库里的是旧译文, 不是用户改的.
+        - 发行日期: 旧 NFO 导入的刮削里, 库里的日期等于配信日而本次取到的实体发售日与之不同: 规则取实体日, 当初的锁来自旧导入.
         """
         existing = await self._repo.get_metadata_by_number(number)
         if existing is None or existing.id is None or not existing.locked_fields:
@@ -336,6 +339,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and not is_garbled(new.title)
         ):
             stale.add(str(MetadataField.TITLE))
+        if (
+            from_legacy_import
+            and str(MetadataField.RELEASE) in existing.locked_fields
+            and new.release_physical
+            and new.release_digital
+            and existing.release == new.release_digital
+            and new.release_physical != new.release_digital
+        ):
+            stale.add(str(MetadataField.RELEASE))
         if not stale:
             return
         current().info("stale locks released", metadata_id=existing.id, fields=sorted(stale))

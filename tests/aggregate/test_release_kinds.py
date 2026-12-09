@@ -72,3 +72,22 @@ async def test_release_dates(desc, chain, metas, expected, source) -> None:
     result = state.result
     assert (result.release, result.release_physical, result.release_digital) == expected, desc
     assert result.field_sources.get(MetadataField.RELEASE) == source
+
+
+@pytest.mark.asyncio
+async def test_digital_first_site_does_not_hide_physical_date() -> None:
+    """链首站只有配信日, 靠后的站有实体日: release 取实体日, 两个日期各自记录."""
+    chain = [DMM, BUS]
+    graph = build_graph(defaultdict(lambda: list(chain)), {})
+    crawlers = {
+        str(DMM): MockCrawler(MediaMetadata(number="X", release="2021-07-13", release_digital="2021-07-13")),
+        str(BUS): MockCrawler(MediaMetadata(number="X", release="2021-07-22", release_physical="2021-07-22")),
+    }
+    state = await execute_graph(graph, crawlers, SearchQuery("X"))
+    result = state.result
+    assert (result.release, result.release_physical, result.release_digital) == (
+        "2021-07-22",
+        "2021-07-22",
+        "2021-07-13",
+    )
+    assert result.field_sources[MetadataField.RELEASE] == "javbus"
