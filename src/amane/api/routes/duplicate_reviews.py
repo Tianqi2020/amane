@@ -15,7 +15,6 @@ from ...db.models import (
     DuplicateReviewStatus,
     Library,
     MediaFile,
-    TaskType,
 )
 from ...db.repos import DuplicateReviewRow
 from ...handlers.duplicates import find_duplicates, trash_media_file
@@ -243,13 +242,12 @@ async def _resolve_locked(
     task_ids: list[int] = []
     if queue_organize:
         # 重复复核由整理本身产生, 处理后接着整理, 不看 Library.auto_organize (它只管刮削侧的后续整理).
-        task = await repo.create_task(
-            TaskType.ORGANIZE,
+        for task, _reused in await repo.enqueue_organize(
             OrganizePayload(library_id=media_library_id, media_file_ids=[media_id]),
             group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
-        )
-        assert task.id is not None
-        task_ids.append(task.id)
+        ):
+            assert task.id is not None
+            task_ids.append(task.id)
     logger.info("duplicate review resolved", review_id=review_id, action=str(action), organize_tasks=task_ids)
     item = await asyncio.to_thread(
         _item,
