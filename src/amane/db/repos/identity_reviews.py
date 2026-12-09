@@ -14,6 +14,7 @@ from ..models import (
     Metadata,
 )
 from ..repo_types import _utcnow
+from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -117,6 +118,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             review.file_duration = file_duration
             review.difference_reasons = difference_reasons
             review.differences = differences
+            stamp_group(review)
             review.status = IdentityReviewStatus.PENDING
             review.resolution = None
             review.updated_at = _utcnow()

@@ -86,7 +86,9 @@ async def resolve_identity_review(
     library = await repo.get_library(media.library_id)
     if library is not None and library.auto_organize:
         task = await repo.create_task(
-            TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
+            TaskType.ORGANIZE,
+            OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
+            group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
         )
         assert task.id is not None
         task_ids.append(task.id)

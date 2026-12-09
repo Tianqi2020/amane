@@ -16,6 +16,8 @@ class TaskGroupCounts(BaseModel):
     running: int = 0
     done: int = 0
     failed: int = 0
+    cancelled: int = 0
+    """用户取消的任务, 单独计, 不算失败."""
 
 
 class TaskGroupPhases(BaseModel):
@@ -43,7 +45,9 @@ class TaskGroupItem(BaseModel):
     eta_seconds: int | None = None
     """按该组最近完成速率估算; 样本不足或最近没有任务完成 (暂停 / 卡住) 时为空."""
     organize_waiting: bool = False
-    """组内有排队的整理任务且 worker 暂停: 整理在等放行."""
+    """整理在等放行: 组内有排队的整理任务且 worker 暂停."""
+    awaiting_review: int = 0
+    """整理被身份审核 / 查重 / 系列文件夹审核拦下、仍待人工处理的审核数 (按拦下时记的组聚合)."""
 
 
 class TaskGroupListResponse(BaseModel):
@@ -69,15 +73,35 @@ class TaskOverviewResponse(BaseModel):
 
 class TaskGroupClearRequest(BaseModel):
     group_ids: list[int] | None = Field(default=None, description="None = 全部分组")
-    include_failed: bool = Field(default=False, description="含失败任务的组也算「完成」")
+    include_failed: bool = Field(default=False, description="同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)")
+
+
+class TaskGroupClearGroup(BaseModel):
+    """一个组的清除结果 (任务数)."""
+
+    group_id: int
+    deleted: int = 0
+    skipped_status: int = 0
+    """状态不符而留下: 排队 / 运行中, 以及未勾含失败时的失败任务."""
+    skipped_pending_descendants: int = 0
+    """后续任务还没完成而留下."""
+    skipped_failed_descendants: int = 0
+    """后续任务有失败而留下."""
+    removed: bool = False
+    """组空了, 组行也删了."""
 
 
 class TaskGroupClearResponse(BaseModel):
     cleared: int = 0
-    """清掉的组数."""
+    """清空并删除的组数."""
     skipped: int = 0
-    """跳过的组数: 仍有排队 / 运行中 (或失败) 的任务, 或组内有任务因后继在组外而没能删除."""
+    """仍有任务留下的组数."""
     deleted_tasks: int = 0
+    skipped_status: int = 0
+    skipped_pending_descendants: int = 0
+    skipped_failed_descendants: int = 0
+    groups: list[TaskGroupClearGroup] = Field(default_factory=list)
+    """按组汇总 (只列有任务被处理或留下的组)."""
 
 
 TaskGroupPhaseName = Literal["scrape", "organize", "actor", "other"]

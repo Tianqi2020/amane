@@ -312,6 +312,10 @@
           }
         }
       },
+      "skip_organized": {
+        "label": "Skip already organized",
+        "description": "Used by auto-organize: files already organized for the current scrape result are skipped"
+      },
       "prune_empty_dirs": {
         "label": "Prune emptied directories",
         "description": "Removes directories emptied by this run; no effect on copy / hardlink / symbolic link"
@@ -600,7 +604,8 @@
       "retranslate": "Re-translate",
       "schedule": "Schedule",
       "loose": "Single tasks",
-      "history": "Earlier tasks"
+      "history": "Earlier tasks",
+      "submit": "Submitted task"
     },
     "source": {
       "tasks_batch_submit": "Batch submit",
@@ -649,11 +654,17 @@
     "organizeWaiting": "Organize waiting to be released",
     "taskTotal": "{{count}} items",
     "clearTitle": "Clear finished",
-    "clearMessage": "Clear every request whose tasks are all complete (including their task records)? Requests that still have unfinished or failed tasks are skipped.",
-    "clearDone": "Cleared {{cleared}} groups, skipped {{skipped}}",
+    "clearMessage": "Remove completed and cancelled task records from every request? Failed, queued and running tasks stay; a request is removed once empty.",
+    "clearDone": "Removed {{deleted}} tasks; {{cleared}} requests emptied, {{skipped}} kept",
     "viewGroups": "By request",
     "viewTasks": "All tasks",
     "taskTotal_one": "{{count}} item",
-    "taskTotal_other": "{{count}} items"
+    "taskTotal_other": "{{count}} items",
+    "clearIncludeFailed": "Include failed",
+    "clearSkipped": "Kept: status {{status}}, follow-ups unfinished {{pending}}, follow-ups failed {{failed}}",
+    "awaitingReview_one": "{{count}} awaiting review",
+    "awaitingReview_other": "{{count}} awaiting review",
+    "cancelled_one": "{{count}} cancelled",
+    "cancelled_other": "{{count}} cancelled"
   }
 }

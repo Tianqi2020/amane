@@ -188,7 +188,9 @@ async def resolve_series_folder_review(
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
     task = await repo.create_task(
-        TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
+        TaskType.ORGANIZE,
+        OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
+        group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
     )
     assert task.id is not None
     logger.info("series folder review resolved", review_id=review_id, action=str(req.action), organize_task=task.id)

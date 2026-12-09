@@ -348,6 +348,7 @@ class TestTaskResult:
                     "skipped": 0,
                     "conflicted": 1,
                     "failed": 0,
+                    "already_organized": 0,
                     "pruned_dirs": 0,
                     "conflicts": [
                         {

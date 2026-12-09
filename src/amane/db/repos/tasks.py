@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import NamedTuple
 
 from pydantic import BaseModel
-from sqlalchemy import asc, func, insert, update
+from sqlalchemy import asc, bindparam, func, insert, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import coalesce, count
 from sqlmodel import col, select
@@ -80,12 +80,53 @@ async def _loose_group_id(session: AsyncSession) -> int:
 
 async def _resolve_group_id(session: AsyncSession, explicit: int | None) -> int:
     """入队归属: 显式指定 > 当前任务所在组 (任务内再入队的继承) > 零散任务组."""
-    if explicit is not None:
-        return explicit
-    inherited = current_group_id.get()
-    if inherited is not None:
-        return inherited
+    for candidate in (explicit, current_group_id.get()):
+        # 组可能已被清除 (审核行里记的旧组号, 任务上下文里的组): 不存在就继续往下找.
+        if candidate is not None and await session.get(TaskGroup, candidate) is not None:
+            return candidate
     return await _loose_group_id(session)
+
+
+def _organize_file_ids(payload: dict[str, object]) -> list[int]:
+    raw = payload.get("media_file_ids")
+    if not isinstance(raw, list):
+        return []
+    return [i for i in raw if isinstance(i, int) and not isinstance(i, bool)]
+
+
+async def _reusable_queued_organize(
+    session: AsyncSession, payload: dict[str, object], *, exclude: set[int]
+) -> Task | None:
+    """同库、文件范围与 ``payload`` 有交集的排队整理任务 (最早的一条); 无文件范围的整理不参与复用."""
+    ids = _organize_file_ids(payload)
+    if not ids:
+        return None
+    stmt = text(
+        "SELECT DISTINCT t.id FROM tasks t, json_each(t.payload, '$.media_file_ids') je "
+        "WHERE t.type = :type AND t.status = :status AND je.value IN :ids ORDER BY t.id"
+    ).bindparams(bindparam("ids", expanding=True))
+    connection = await session.connection()
+    rows = await connection.execute(
+        stmt, {"type": TaskType.ORGANIZE.name, "status": TaskStatus.QUEUED.name, "ids": ids}
+    )
+    for (candidate_id,) in rows.all():
+        if candidate_id in exclude:
+            continue
+        task = await session.get(Task, candidate_id)
+        if task is not None and (task.payload or {}).get("library_id") == payload.get("library_id"):
+            return task
+    return None
+
+
+def _retarget_organize(task: Task, payload: dict[str, object], priority: int, root_id: int, group: int) -> None:
+    """既有排队整理改挂到新的刮削父任务: 载荷以新的为准, 文件范围并上旧的 (不丢原先覆盖的文件), 移入新组."""
+    merged = dict(payload)
+    new_ids = _organize_file_ids(payload)
+    merged["media_file_ids"] = [*new_ids, *(i for i in _organize_file_ids(task.payload or {}) if i not in new_ids)]
+    task.payload = merged
+    task.priority = max(task.priority, priority)
+    task.root_task_id = root_id
+    task.group_id = group
 
 
 def _exclusive_value(payload: dict[str, object], field: str) -> int | None:
@@ -282,6 +323,12 @@ async def _ids_with_external_descendants(session: AsyncSession, ids: Sequence[in
 
 
 class TasksRepoMixin(RepositoryMixinBase):
+    def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
+        """分组计数变了: 交给推送节流合并 (由运行时挂接; 没挂接时无操作)."""
+        notifier = self._group_notifier
+        if notifier is not None:
+            notifier([g for g in group_ids if g is not None])
+
     async def create_task(
         self,
         task_type: TaskType,
@@ -311,7 +358,8 @@ class TasksRepoMixin(RepositoryMixinBase):
             pending = [_PendingTask(task_type, _payload_dict(payload), priority, None, group) for payload in payloads]
             tasks = await _insert_tasks(session, pending)
             await session.commit()
-            return tasks
+        self._notify_groups([group])
+        return tasks
 
     async def submit_scrape_tasks(
         self, payloads: Sequence[BaseModel], *, group_id: int | None = None
@@ -370,7 +418,8 @@ class TasksRepoMixin(RepositoryMixinBase):
             for index, task in zip(fresh, created, strict=True):
                 slots[index] = (task, False)
             await session.commit()
-            return [slot for slot in slots if slot is not None]
+        self._notify_groups([group])
+        return [slot for slot in slots if slot is not None]
 
     async def queued_scrape_legacy_nfo(self, media_ids: Sequence[int]) -> dict[int, bool]:
         """这些文件各自最早一条 QUEUED 刮削任务载荷里的 ``legacy_nfo``; 没有排队任务的文件不在结果里."""
@@ -471,13 +520,31 @@ class TasksRepoMixin(RepositoryMixinBase):
             seen_keys: set[str] = set()
             pending: list[_PendingTask] = []
             keys: list[str] = []
+            # 位置 -> 复用的既有排队整理任务 (Q07: 同一文件已有排队整理时不再新建).
+            reused: dict[int, Task] = {}
+            claimed_reuse: set[int] = set()
             for key, task_type, payload, priority in followups:
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
+                if task_type is TaskType.ORGANIZE:
+                    existing = await _reusable_queued_organize(session, payload, exclude=claimed_reuse)
+                    if existing is not None:
+                        assert existing.id is not None
+                        claimed_reuse.add(existing.id)
+                        _retarget_organize(existing, payload, priority, root_id, group)
+                        session.add(existing)
+                        reused[len(keys)] = existing
+                        keys.append(key)
+                        continue
                 pending.append(_PendingTask(task_type, payload, priority, root_id, group))
                 keys.append(key)
-            children = await _insert_tasks(session, pending)
+            fresh = iter(await _insert_tasks(session, pending))
+            children = [reused[i] if i in reused else next(fresh) for i in range(len(keys))]
+            if claimed_reuse:
+                # 改挂到新的父任务: 旧入边作废 (它们属于已经被取代的那次刮削).
+                for chunk in chunks(sorted(claimed_reuse)):
+                    await session.exec(sqla_delete(TaskLink).where(col(TaskLink.child_task_id).in_(chunk)))
             links: list[dict[str, object]] = []
             for child, key in zip(children, keys, strict=True):
                 assert child.id is not None
@@ -485,7 +552,8 @@ class TasksRepoMixin(RepositoryMixinBase):
             for start in range(0, len(links), _INSERT_CHUNK_SIZE):
                 await session.exec(insert(TaskLink), params=links[start : start + _INSERT_CHUNK_SIZE])
             await session.commit()
-            return children
+        self._notify_groups([group])
+        return children
 
     async def fail_task(self, task_id: int, error: str, result: dict[str, object] | None = None) -> bool:
         """把 QUEUED / RUNNING 标为 FAILED, 返回是否命中; 终态不覆盖.
@@ -768,23 +836,30 @@ class TasksRepoMixin(RepositoryMixinBase):
                 return 0
         else:
             ids = None
+        conditions = [col(Task.status) == TaskStatus.QUEUED]
+        if ids is not None:
+            conditions.append(col(Task.id).in_(ids))
+        if task_types:
+            conditions.append(col(Task.type).in_(list(task_types)))
         async with self._write_session() as session:
-            stmt = update(Task).where(col(Task.status) == TaskStatus.QUEUED)
-            if ids is not None:
-                stmt = stmt.where(col(Task.id).in_(ids))
-            if task_types:
-                stmt = stmt.where(col(Task.type).in_(list(task_types)))
-            stmt = stmt.values(
-                {
-                    col(Task.status): TaskStatus.FAILED,
-                    col(Task.error): error,
-                    col(Task.finished_at): _utcnow(),
-                    col(Task.retries): col(Task.retries) + 1,
-                }
+            # 先取受影响的组: 取消 / 失败标记不经 worker, 分组计数的推送要靠这里通知.
+            groups = (await session.exec(select(col(Task.group_id)).where(*conditions).distinct())).all()
+            stmt = (
+                update(Task)
+                .where(*conditions)
+                .values(
+                    {
+                        col(Task.status): TaskStatus.FAILED,
+                        col(Task.error): error,
+                        col(Task.finished_at): _utcnow(),
+                        col(Task.retries): col(Task.retries) + 1,
+                    }
+                )
             )
             result = await session.exec(stmt)
             await session.commit()
-            return result.rowcount
+        self._notify_groups(groups)
+        return result.rowcount
 
     async def parent_scrape_tasks(self, child_task_ids: Iterable[int]) -> dict[int, Task]:
         """子任务 id -> 派生它的 SCRAPE 父任务 (经 TaskLink); 没有 SCRAPE 父任务的不在结果里."""
@@ -874,15 +949,16 @@ class TasksRepoMixin(RepositoryMixinBase):
             pending = [_PendingTask(task.type, task.payload or {}, task.priority, None, group) for task in tasks]
             clones = await _insert_tasks(session, pending)
             await session.commit()
-            created: list[Task] = []
-            seen: set[int] = set()
-            for clone in clones:
-                assert clone.id is not None
-                if clone.id in seen:
-                    continue
-                seen.add(clone.id)
-                created.append(clone)
-            return created
+        self._notify_groups([group])
+        created: list[Task] = []
+        seen: set[int] = set()
+        for clone in clones:
+            assert clone.id is not None
+            if clone.id in seen:
+                continue
+            seen.add(clone.id)
+            created.append(clone)
+        return created
 
     async def delete_task(self, task_id: int) -> bool:
         """有未纳入本次删除的后裔时拒绝, 否则剩余子任务失去链根后无法在列表中显示."""

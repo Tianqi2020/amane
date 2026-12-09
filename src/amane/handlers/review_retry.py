@@ -27,7 +27,7 @@ import structlog
 
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, FieldValue, Verdict
-from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskType
+from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind, TaskType
 from ..enums import ActorGender, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
@@ -106,6 +106,9 @@ class _Sink:
     rescrape: list[int] = field(default_factory=list)
     organize: list[int] = field(default_factory=list)
     organized_media: set[int] = field(default_factory=set)
+    group_id: int | None = None
+    """本次提交的请求分组 (首次需要入队后继时才建, 没有后继不留空组)."""
+    group_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     counted_organize: int = 0
     """已计入批量进度的整理任务数."""
 
@@ -493,7 +496,7 @@ class ReviewRetryService:
             return result(NfoRetryOutcome.SKIPPED)
         inputs = identity_inputs(review)
         if inputs is None or not isinstance(adjudicator, IdentityAdjudicator):
-            task_id = await self._submit_rescrape(meta.number, meta.content_type, media.id)
+            task_id = await self._submit_rescrape(meta.number, meta.content_type, media.id, sink)
             if task_id is not None:
                 sink.rescrape.append(task_id)
             return result(NfoRetryOutcome.RESCRAPE)
@@ -542,13 +545,25 @@ class ReviewRetryService:
             if library is None or not library.auto_organize:
                 continue
             task = await self._repo.create_task(
-                TaskType.ORGANIZE, OrganizePayload(library_id=library_id, media_file_ids=media_ids)
+                TaskType.ORGANIZE,
+                OrganizePayload(library_id=library_id, media_file_ids=media_ids),
+                group_id=await self._group_for(sink),
             )
             sink.organized_media.update(media_ids)
             if task.id is not None:
                 sink.organize.append(task.id)
 
-    async def _submit_rescrape(self, number: str, content_type: ContentType, media_file_id: int) -> int | None:
+    async def _group_for(self, sink: _Sink) -> int | None:
+        """一次重试提交 = 一个 READJUDICATE 分组 (重试派生的重刮 / 整理都归它), 首次用到时才建."""
+        async with sink.group_lock:
+            if sink.group_id is None:
+                group = await self._repo.create_task_group(TaskGroupKind.READJUDICATE, "", {"source": "review_retry"})
+                sink.group_id = group.id
+            return sink.group_id
+
+    async def _submit_rescrape(
+        self, number: str, content_type: ContentType, media_file_id: int, sink: _Sink
+    ) -> int | None:
         created = await self._repo.submit_scrape_tasks(
             [
                 ScrapePayload(
@@ -558,6 +573,7 @@ class ReviewRetryService:
                     use_cache={CacheKind.metadata, CacheKind.trans},
                     legacy_nfo=True,
                 )
-            ]
+            ],
+            group_id=await self._group_for(sink),
         )
         return created[0][0].id if created else None

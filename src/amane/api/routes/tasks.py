@@ -220,8 +220,19 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep) 
             {"library_id": payload.library_id, "path": payload.path},
         )
         task = await repo.create_task(task_type=task_type, payload=payload, group_id=group.id)
-    else:
+    elif task_type is TaskType.ACTOR_SCRAPE:
+        # 单个演员: 归「零散任务」组 (整批演员请求另走批量提交).
         task = await repo.create_task(task_type=task_type, payload=payload)
+    else:
+        # 其余提交 (重刮、库级整理、系列刷新、演员推送、R18 导入、清理、删除、无效文件扫描等) 一次请求一组.
+        library_id = getattr(payload, "library_id", None)
+        library_names = await repo.get_library_names([library_id]) if isinstance(library_id, int) else {}
+        group = await repo.create_task_group(
+            TaskGroupKind.SUBMIT,
+            library_names.get(library_id, "") if isinstance(library_id, int) else "",
+            {"task_type": task_type.value, **({"library_id": library_id} if isinstance(library_id, int) else {})},
+        )
+        task = await repo.create_task(task_type=task_type, payload=payload, group_id=group.id)
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)

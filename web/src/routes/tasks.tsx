@@ -60,7 +60,7 @@ import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
-import { invalidateTaskQueries } from "@/lib/connection";
+import { invalidateTaskQueries, invalidateTaskGroupQueries } from "@/lib/connection";
 import { TASK_STATUSES, TASK_TYPES } from "@/lib/exhaustive-maps";
 import { childCountOf } from "@/lib/task/display";
 import { useProgressStore } from "@/stores/progress";
@@ -301,6 +301,7 @@ function TasksPage() {
 
   const invalidate = () => {
     invalidateTaskQueries(queryClient);
+    invalidateTaskGroupQueries(queryClient);
   };
 
   const batchMutation = useMutation({
