@@ -72,7 +72,6 @@
           "config"
         ],
         "summary": "Update Config",
-        "description": "先用当前会话的插件目录校验新路由和插件配置, 再持久化.",
         "operationId": "update_config",
         "requestBody": {
           "content": {
@@ -126,6 +125,143 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Get Config Schema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/sites/{site}/cookies": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "List Cookies",
+        "operationId": "list_cookies",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CookieListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/sites/{site}/cookies/import": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Import Site Cookies",
+        "operationId": "import_site_cookies",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CookieImportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CookieImportResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/sites/{site}/cookies/test": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Test Site Login",
+        "description": "用该站当前的请求栈取一个登录后才不同的页面. 结论只有三种: 已登录 / 未登录 / 无法判断 (``state`` 为 ``unknown``).",
+        "operationId": "test_site_login",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CookieTestResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -11285,6 +11421,214 @@
         ],
         "title": "ContentType"
       },
+      "CookieImportRequest": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "replace",
+              "merge"
+            ],
+            "title": "Mode",
+            "default": "replace"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "CookieImportRequest"
+      },
+      "CookieImportResponse": {
+        "properties": {
+          "imported": {
+            "items": {
+              "$ref": "#/components/schemas/CookieItemResponse"
+            },
+            "type": "array",
+            "title": "Imported"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/CookieSkippedResponse"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "imported",
+          "skipped"
+        ],
+        "title": "CookieImportResponse"
+      },
+      "CookieItemResponse": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CookieStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "expires",
+          "status"
+        ],
+        "title": "CookieItemResponse"
+      },
+      "CookieListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CookieItemResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "CookieListResponse"
+      },
+      "CookieSkipReason": {
+        "type": "string",
+        "enum": [
+          "domain_mismatch",
+          "invalid"
+        ],
+        "title": "CookieSkipReason"
+      },
+      "CookieSkippedResponse": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CookieSkipReason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "domain",
+          "reason"
+        ],
+        "title": "CookieSkippedResponse"
+      },
+      "CookieStatus": {
+        "type": "string",
+        "enum": [
+          "valid",
+          "expiring_soon",
+          "expired",
+          "session"
+        ],
+        "title": "CookieStatus"
+      },
+      "CookieTestResponse": {
+        "properties": {
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoginState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoginUnknownReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "marker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marker"
+          },
+          "sent_cookies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sent Cookies",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "CookieTestResponse"
+      },
       "CropAvatarRequest": {
         "properties": {
           "left": {
@@ -14308,6 +14652,7 @@
                 "10musume": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14323,6 +14668,7 @@
                 "1pondo": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14338,6 +14684,7 @@
                 "airav": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14353,6 +14700,7 @@
                 "aurora": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14368,6 +14716,7 @@
                 "avbase": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14383,6 +14732,7 @@
                 "avsox": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14398,6 +14748,7 @@
                 "c0930": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14413,6 +14764,7 @@
                 "caribbeancom": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14428,6 +14780,7 @@
                 "dahlia": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14443,6 +14796,7 @@
                 "deeps": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14458,6 +14812,7 @@
                 "dmm": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14473,6 +14828,7 @@
                 "faleno": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14488,6 +14844,7 @@
                 "fc2": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14503,6 +14860,7 @@
                 "fc2club": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14518,6 +14876,7 @@
                 "fc2ppvdb": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14533,6 +14892,7 @@
                 "freejavbt": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14548,6 +14908,7 @@
                 "getchu": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14563,6 +14924,7 @@
                 "gfriends": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14578,6 +14940,7 @@
                 "giga": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14593,6 +14956,7 @@
                 "gloryquest": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14608,6 +14972,7 @@
                 "h0930": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14623,6 +14988,7 @@
                 "h4610": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14638,6 +15004,7 @@
                 "heyzo": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14653,6 +15020,7 @@
                 "iqqtv": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14668,6 +15036,7 @@
                 "jav321": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14683,6 +15052,7 @@
                 "javbus": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14698,6 +15068,7 @@
                 "javdb": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14713,6 +15084,7 @@
                 "javlibrary": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14728,6 +15100,7 @@
                 "kin8": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14743,6 +15116,7 @@
                 "local_nfo": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14758,6 +15132,7 @@
                 "mgstage": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14773,6 +15148,7 @@
                 "minnano": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14788,6 +15164,7 @@
                 "mousouzoku": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14803,6 +15180,7 @@
                 "muramura": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14818,6 +15196,7 @@
                 "nagae": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14833,6 +15212,7 @@
                 "official": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14848,6 +15228,7 @@
                 "pacopacomama": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14863,6 +15244,7 @@
                 "prestige": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14878,6 +15260,7 @@
                 "r18dev": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14893,6 +15276,7 @@
                 "theporndb": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14908,6 +15292,7 @@
                 "waap": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14923,6 +15308,7 @@
                 "wikipedia": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -14938,6 +15324,7 @@
                 "xcity": {
                   "browser_backend": [],
                   "cookie": {},
+                  "cookie_expires": {},
                   "extra_number_prefixes": [],
                   "languages": [
                     "zh",
@@ -17187,6 +17574,26 @@
         "additionalProperties": false,
         "type": "object",
         "title": "LoggingConfig"
+      },
+      "LoginState": {
+        "type": "string",
+        "enum": [
+          "logged_in",
+          "logged_out",
+          "unknown"
+        ],
+        "title": "LoginState"
+      },
+      "LoginUnknownReason": {
+        "type": "string",
+        "enum": [
+          "network",
+          "blocked",
+          "no_marker",
+          "no_cookie",
+          "unsupported"
+        ],
+        "title": "LoginUnknownReason"
       },
       "Manufacturer": {
         "type": "string",
@@ -24639,6 +25046,14 @@
             "type": "object",
             "title": "Cookie",
             "default": {}
+          },
+          "cookie_expires": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Cookie Expires",
+            "x-hidden": true
           },
           "api_token": {
             "anyOf": [

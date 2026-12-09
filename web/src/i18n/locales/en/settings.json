@@ -501,6 +501,10 @@
                 "en": "English"
               }
             }
+          },
+          "cookie_expires": {
+            "label": "Cookie expiry",
+            "description": "Written by cookie import; not edited in the UI"
           }
         }
       },
@@ -1435,5 +1439,37 @@
     "next_import": "Takes effect at the next import",
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
-  "saveNote": "After saving, tasks that start later use the new settings; tasks already running finish with the old ones."
+  "saveNote": "After saving, tasks that start later use the new settings; tasks already running finish with the old ones.",
+  "siteCookie": {
+    "title": "Import cookies",
+    "import": "Import cookies",
+    "testLogin": "Test login",
+    "doImport": "Import",
+    "close": "Close",
+    "hint": "Paste cookies exported by a browser extension (JSON, cookies.txt or name=value; name2=value2), or pick a file. Cookies are login credentials and stay in this machine's settings only; only entries whose domain matches this site are imported.",
+    "placeholder": "Paste cookie text here",
+    "pickFile": "Or pick an exported file",
+    "mode": {
+      "replace": "Replace existing cookies",
+      "merge": "Merge into existing cookies"
+    },
+    "imported": "Imported {{total}}",
+    "skipped": "Skipped (domain mismatch or malformed): {{items}}",
+    "importFailed": "Import failed",
+    "testFailed": "Login test failed",
+    "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
+    "expiring": "These cookies expire within 7 days; import them again soon: {{names}}",
+    "test": {
+      "loggedIn": "Logged in (page contains marker {{marker}})",
+      "loggedOut": "Not logged in: the cookies may have expired or been rejected (page contains marker {{marker}})",
+      "unsupported": "Login test is not supported for this site",
+      "noCookie": "No usable cookies for this site; import them first",
+      "blocked": "Cannot tell: the request was blocked ({{failure}})",
+      "network": "Cannot tell: the request failed ({{failure}})",
+      "noMarker": "Cannot tell: no login marker found on the page (the site layout may have changed)",
+      "sent": "Cookies sent with this request: {{names}}"
+    },
+    "imported_one": "siteCookie.imported",
+    "imported_other": "siteCookie.imported"
+  }
 }

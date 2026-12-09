@@ -121,6 +121,14 @@ from .schedules import (
     ScheduleUpdateRequest,
 )
 from .semantic import SemanticDiagnosticsResponse, SemanticModelCounts, SemanticStatusResponse
+from .site_cookies import (
+    CookieImportRequest,
+    CookieImportResponse,
+    CookieItemResponse,
+    CookieListResponse,
+    CookieSkippedResponse,
+    CookieTestResponse,
+)
 from .system import DesktopResponse, ReleaseResponse
 from .task_groups import (
     TaskGroupClearRequest,
@@ -204,6 +212,12 @@ __all__ = [
     "ConnectivityCheckRequest",
     "ConnectivityItemResponse",
     "ConnectivityReportResponse",
+    "CookieImportRequest",
+    "CookieImportResponse",
+    "CookieItemResponse",
+    "CookieListResponse",
+    "CookieSkippedResponse",
+    "CookieTestResponse",
     "CropAvatarRequest",
     "CropBoxRequest",
     "CropPosterRequest",
