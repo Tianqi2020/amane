@@ -244,6 +244,11 @@ class GenreCanonService:
         await self.resolve([name])
         return self._resolved[name].decision
 
+    async def decisions(self, names: Sequence[str]) -> dict[str, Decision]:
+        """一批名字的判定 (一次 ``resolve``); 不翻译、不记待判."""
+        await self.resolve(names)
+        return {name: self._resolved[name].decision for name in names}
+
     def pending_judge(self, names: Mapping[str, int]) -> dict[str, int]:
         """还没有人或大模型判过的 (译后) 名字 → 影片数: 没有映射的, 或只有「刚记下」的待判行 (来源为规则)."""
         out: dict[str, int] = {}

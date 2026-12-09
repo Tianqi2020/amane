@@ -166,3 +166,29 @@ async def test_keep_can_join_an_existing_group_only(client: AsyncClient, repo: R
     assert (row.action, row.keep_name) == (GenreMappingAction.KEEP, "奇幻")
     bad = await client.put("genres/mappings", json={"source_name": "某种奇幻", "action": "keep", "keep_as": "没有的组"})
     assert bad.status_code == 400
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rename_leaves_review_suggestions_and_compound_parts_alone(client: AsyncClient, repo: Repository) -> None:
+    await repo.set_genre_mapping(
+        "羞辱", GenreMappingAction.REVIEW, GenreMappingOrigin.LLM, code=NTR, confidence=0.6, reason="拿不准"
+    )
+    await repo.upsert_metadata("GND-1", tags=["NTR", "羞辱", "寝取られ"])  # 寝取られ: 复合名拆出的部分, 只是建议
+
+    renamed = await client.put(f"genres/{NTR}/name", json={"zh_cn": "戴绿帽"})
+
+    assert renamed.status_code == 200 and renamed.json()["changed_metadata"] == 1
+    meta = await repo.get_metadata_by_number("GND-1")
+    assert meta is not None and meta.tags == ["戴绿帽", "羞辱", "寝取られ"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rename_remembers_the_previous_custom_name(client: AsyncClient, repo: Repository) -> None:
+    await client.put(f"genres/{NTR}/name", json={"zh_cn": "戴绿帽"})
+    await client.put(f"genres/{NTR}/name", json={"zh_cn": "绿帽子"})
+    row = (await repo.get_genre_mappings([genre_key("戴绿帽")])).get(genre_key("戴绿帽"))
+    assert row is not None and (row.action, row.origin, row.code) == (
+        GenreMappingAction.MAP,
+        GenreMappingOrigin.MANUAL,
+        NTR,
+    )
