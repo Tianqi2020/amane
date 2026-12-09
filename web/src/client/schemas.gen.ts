@@ -1741,6 +1741,129 @@ export const CommentUpdateRequestSchema = {
     title: 'CommentUpdateRequest'
 } as const;
 
+export const CompletenessConfigSchema = {
+    properties: {
+        required: {
+            items: {
+                $ref: '#/components/schemas/CompletenessItem'
+            },
+            type: 'array',
+            title: 'Required',
+            description: '必需的信息项; 缺其中任何一项的影片算信息不完整'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'CompletenessConfig',
+    description: '影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算.'
+} as const;
+
+export const CompletenessEntrySchema = {
+    properties: {
+        item: {
+            $ref: '#/components/schemas/CompletenessItem'
+        },
+        state: {
+            $ref: '#/components/schemas/CompletenessState'
+        },
+        required: {
+            type: 'boolean',
+            title: 'Required'
+        }
+    },
+    type: 'object',
+    required: [
+        'item',
+        'state',
+        'required'
+    ],
+    title: 'CompletenessEntry'
+} as const;
+
+export const CompletenessItemSchema = {
+    type: 'string',
+    enum: [
+        'title',
+        'plot',
+        'release',
+        'runtime',
+        'studio',
+        'publisher',
+        'series',
+        'directors',
+        'actors',
+        'tags',
+        'rating',
+        'thumb',
+        'poster',
+        'extrafanart',
+        'trailer'
+    ],
+    title: 'CompletenessItem',
+    description: '影片信息完整度的检查项; 判定 (SQL 与 Python 两份) 在 ``db/completeness.py``.'
+} as const;
+
+export const CompletenessStateSchema = {
+    type: 'string',
+    enum: [
+        'present',
+        'missing',
+        'source_none'
+    ],
+    title: 'CompletenessState'
+} as const;
+
+export const CompletenessStatsItemSchema = {
+    properties: {
+        item: {
+            $ref: '#/components/schemas/CompletenessItem'
+        },
+        required: {
+            type: 'boolean',
+            title: 'Required'
+        },
+        missing: {
+            type: 'integer',
+            title: 'Missing'
+        },
+        source_none: {
+            type: 'integer',
+            title: 'Source None'
+        }
+    },
+    type: 'object',
+    required: [
+        'item',
+        'required',
+        'missing',
+        'source_none'
+    ],
+    title: 'CompletenessStatsItem'
+} as const;
+
+export const CompletenessStatsResponseSchema = {
+    properties: {
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/CompletenessStatsItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'total',
+        'items'
+    ],
+    title: 'CompletenessStatsResponse',
+    description: '口径: 全库, 不含已弃置的影片; 不随列表筛选、搜索变化.'
+} as const;
+
 export const ConnectivityCheckRequestSchema = {
     properties: {
         source_ids: {
@@ -1907,6 +2030,222 @@ export const ContentTypeSchema = {
         'hentai'
     ],
     title: 'ContentType'
+} as const;
+
+export const CookieImportRequestSchema = {
+    properties: {
+        text: {
+            type: 'string',
+            title: 'Text'
+        },
+        mode: {
+            type: 'string',
+            enum: [
+                'replace',
+                'merge'
+            ],
+            title: 'Mode',
+            default: 'replace'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: [
+        'text'
+    ],
+    title: 'CookieImportRequest'
+} as const;
+
+export const CookieImportResponseSchema = {
+    properties: {
+        imported: {
+            items: {
+                $ref: '#/components/schemas/CookieItemResponse'
+            },
+            type: 'array',
+            title: 'Imported'
+        },
+        skipped: {
+            items: {
+                $ref: '#/components/schemas/CookieSkippedResponse'
+            },
+            type: 'array',
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    required: [
+        'imported',
+        'skipped'
+    ],
+    title: 'CookieImportResponse'
+} as const;
+
+export const CookieItemResponseSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        expires: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expires'
+        },
+        status: {
+            $ref: '#/components/schemas/CookieStatus'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'expires',
+        'status'
+    ],
+    title: 'CookieItemResponse'
+} as const;
+
+export const CookieListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/CookieItemResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'CookieListResponse'
+} as const;
+
+export const CookieSkipReasonSchema = {
+    type: 'string',
+    enum: [
+        'domain_mismatch',
+        'invalid'
+    ],
+    title: 'CookieSkipReason'
+} as const;
+
+export const CookieSkippedResponseSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        domain: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Domain'
+        },
+        reason: {
+            $ref: '#/components/schemas/CookieSkipReason'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'domain',
+        'reason'
+    ],
+    title: 'CookieSkippedResponse'
+} as const;
+
+export const CookieStatusSchema = {
+    type: 'string',
+    enum: [
+        'valid',
+        'expiring_soon',
+        'expired',
+        'session'
+    ],
+    title: 'CookieStatus'
+} as const;
+
+export const CookieTestResponseSchema = {
+    properties: {
+        state: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LoginState'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        reason: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LoginUnknownReason'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        failure: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FailureReason'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        marker: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Marker'
+        },
+        sent_cookies: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sent Cookies',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'state'
+    ],
+    title: 'CookieTestResponse'
 } as const;
 
 export const CropAvatarRequestSchema = {
@@ -2428,6 +2767,41 @@ export const DesktopResponseSchema = {
         'data_dir'
     ],
     title: 'DesktopResponse'
+} as const;
+
+export const DisagreementMajoritySchema = {
+    properties: {
+        value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Value'
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        }
+    },
+    type: 'object',
+    required: [
+        'value',
+        'sites'
+    ],
+    title: 'DisagreementMajority'
 } as const;
 
 export const DiscardArchiveStatusSchema = {
@@ -3107,6 +3481,40 @@ export const ErrorRowSchema = {
     ],
     title: 'ErrorRow',
     description: '回合异常; 文案直接进助手气泡.'
+} as const;
+
+export const ExcludedSourceSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        conflicts_with: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Conflicts With'
+        },
+        dimensions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Dimensions'
+        },
+        needs_review: {
+            type: 'boolean',
+            title: 'Needs Review',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'ExcludedSource',
+    description: '站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.'
 } as const;
 
 export const FacetBatchActionSchema = {
@@ -4402,6 +4810,69 @@ export const FeedUpdateRequestSchema = {
     title: 'FeedUpdateRequest'
 } as const;
 
+export const FieldDisagreementSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        chosen_site: {
+            type: 'string',
+            title: 'Chosen Site'
+        },
+        chosen: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Chosen'
+        },
+        majority: {
+            $ref: '#/components/schemas/DisagreementMajority'
+        },
+        values: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Values'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'chosen_site',
+        'chosen',
+        'majority',
+        'values'
+    ],
+    title: 'FieldDisagreement',
+    description: '取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.'
+} as const;
+
 export const FileItemSchema = {
     properties: {
         name: {
@@ -4820,7 +5291,15 @@ export const HotSettingsSchema = {
                         'dmm',
                         'javdb',
                         'javbus',
-                        'official'
+                        'official',
+                        'faleno',
+                        'dahlia',
+                        'deeps',
+                        'gloryquest',
+                        'nagae',
+                        'waap',
+                        'mousouzoku',
+                        'aurora'
                     ],
                     chinese: [
                         'iqqtv',
@@ -4877,6 +5356,7 @@ export const HotSettingsSchema = {
                     '10musume': {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4892,6 +5372,7 @@ export const HotSettingsSchema = {
                     '1pondo': {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4907,6 +5388,23 @@ export const HotSettingsSchema = {
                     airav: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    aurora: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4922,6 +5420,7 @@ export const HotSettingsSchema = {
                     avbase: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4937,6 +5436,7 @@ export const HotSettingsSchema = {
                     avsox: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4952,6 +5452,7 @@ export const HotSettingsSchema = {
                     c0930: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4967,6 +5468,7 @@ export const HotSettingsSchema = {
                     caribbeancom: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4982,6 +5484,23 @@ export const HotSettingsSchema = {
                     dahlia: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    deeps: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -4997,6 +5516,7 @@ export const HotSettingsSchema = {
                     dmm: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5012,6 +5532,7 @@ export const HotSettingsSchema = {
                     faleno: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5027,6 +5548,7 @@ export const HotSettingsSchema = {
                     fc2: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5042,6 +5564,7 @@ export const HotSettingsSchema = {
                     fc2club: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5057,6 +5580,7 @@ export const HotSettingsSchema = {
                     fc2ppvdb: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5072,6 +5596,7 @@ export const HotSettingsSchema = {
                     freejavbt: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5087,6 +5612,7 @@ export const HotSettingsSchema = {
                     getchu: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5102,6 +5628,7 @@ export const HotSettingsSchema = {
                     gfriends: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5117,6 +5644,23 @@ export const HotSettingsSchema = {
                     giga: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    gloryquest: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5132,6 +5676,7 @@ export const HotSettingsSchema = {
                     h0930: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5147,6 +5692,7 @@ export const HotSettingsSchema = {
                     h4610: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5162,6 +5708,7 @@ export const HotSettingsSchema = {
                     heyzo: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5177,6 +5724,7 @@ export const HotSettingsSchema = {
                     iqqtv: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5192,6 +5740,7 @@ export const HotSettingsSchema = {
                     jav321: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5207,6 +5756,7 @@ export const HotSettingsSchema = {
                     javbus: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5222,6 +5772,7 @@ export const HotSettingsSchema = {
                     javdb: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5237,6 +5788,7 @@ export const HotSettingsSchema = {
                     javlibrary: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5252,6 +5804,7 @@ export const HotSettingsSchema = {
                     kin8: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5267,6 +5820,7 @@ export const HotSettingsSchema = {
                     local_nfo: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5282,6 +5836,7 @@ export const HotSettingsSchema = {
                     mgstage: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5297,6 +5852,23 @@ export const HotSettingsSchema = {
                     minnano: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    mousouzoku: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5312,6 +5884,23 @@ export const HotSettingsSchema = {
                     muramura: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    nagae: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5327,6 +5916,7 @@ export const HotSettingsSchema = {
                     official: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5342,6 +5932,7 @@ export const HotSettingsSchema = {
                     pacopacomama: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5357,6 +5948,7 @@ export const HotSettingsSchema = {
                     prestige: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5372,6 +5964,7 @@ export const HotSettingsSchema = {
                     r18dev: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5387,6 +5980,23 @@ export const HotSettingsSchema = {
                     theporndb: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    waap: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5402,6 +6012,7 @@ export const HotSettingsSchema = {
                     wikipedia: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5417,6 +6028,7 @@ export const HotSettingsSchema = {
                     xcity: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5518,6 +6130,14 @@ export const HotSettingsSchema = {
                 ]
             }
         },
+        video_info: {
+            $ref: '#/components/schemas/VideoInfoConfig',
+            default: {
+                probe_concurrency: 2,
+                duration_tolerance_percent: 10,
+                duration_tolerance_minutes: 5
+            }
+        },
         actor_scraping: {
             $ref: '#/components/schemas/ActorScrapingConfig',
             default: {
@@ -5598,6 +6218,9 @@ export const HotSettingsSchema = {
             default: {
                 favorite: '收藏'
             }
+        },
+        completeness: {
+            $ref: '#/components/schemas/CompletenessConfig'
         },
         library_defaults: {
             $ref: '#/components/schemas/LibraryDefaultsConfig',
@@ -5755,6 +6378,17 @@ export const IdentityDifferenceSchema = {
                 }
             ],
             title: 'Online'
+        },
+        site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Site'
         }
     },
     type: 'object',
@@ -5764,7 +6398,7 @@ export const IdentityDifferenceSchema = {
         'online'
     ],
     title: 'IdentityDifference',
-    description: '旧 NFO 与网上不一致的一项 (标题仅供参考).'
+    description: '旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.'
 } as const;
 
 export const IdentityResolutionSchema = {
@@ -5823,6 +6457,9 @@ export const IdentityReviewItemSchema = {
         metadata_id: {
             type: 'integer',
             title: 'Metadata Id'
+        },
+        kind: {
+            $ref: '#/components/schemas/IdentityReviewKind'
         },
         number: {
             type: 'string',
@@ -5910,6 +6547,7 @@ export const IdentityReviewItemSchema = {
         'id',
         'media_file_id',
         'metadata_id',
+        'kind',
         'number',
         'title',
         'path',
@@ -5924,6 +6562,16 @@ export const IdentityReviewItemSchema = {
         'updated_at'
     ],
     title: 'IdentityReviewItem'
+} as const;
+
+export const IdentityReviewKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'duration'
+    ],
+    title: 'IdentityReviewKind',
+    description: '身份审核的来源; 同一个文件可以同时有两种, 各管各的.'
 } as const;
 
 export const IdentityReviewListResponseSchema = {
@@ -5963,7 +6611,8 @@ export const IdentityVerdictSchema = {
         'no',
         'undecided',
         'low_confidence',
-        'unavailable'
+        'unavailable',
+        'duration'
     ],
     title: 'IdentityVerdict',
     description: '为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.'
@@ -7690,6 +8339,28 @@ export const LoggingConfigSchema = {
     title: 'LoggingConfig'
 } as const;
 
+export const LoginStateSchema = {
+    type: 'string',
+    enum: [
+        'logged_in',
+        'logged_out',
+        'unknown'
+    ],
+    title: 'LoginState'
+} as const;
+
+export const LoginUnknownReasonSchema = {
+    type: 'string',
+    enum: [
+        'network',
+        'blocked',
+        'no_marker',
+        'no_cookie',
+        'unsupported'
+    ],
+    title: 'LoginUnknownReason'
+} as const;
+
 export const ManufacturerSchema = {
     type: 'string',
     enum: [
@@ -8532,6 +9203,14 @@ export const MetadataDetailResponseSchema = {
         metadata: {
             $ref: '#/components/schemas/MetadataResponse'
         },
+        completeness: {
+            items: {
+                $ref: '#/components/schemas/CompletenessEntry'
+            },
+            type: 'array',
+            title: 'Completeness',
+            default: []
+        },
         files: {
             items: {
                 $ref: '#/components/schemas/MediaFileResponse'
@@ -9023,6 +9702,22 @@ export const MetadataListItemSchema = {
                 }
             ],
             title: 'Discarded At'
+        },
+        missing: {
+            items: {
+                $ref: '#/components/schemas/CompletenessItem'
+            },
+            type: 'array',
+            title: 'Missing',
+            default: []
+        },
+        missing_source_none: {
+            items: {
+                $ref: '#/components/schemas/CompletenessItem'
+            },
+            type: 'array',
+            title: 'Missing Source None',
+            default: []
         },
         created_at: {
             anyOf: [
@@ -9695,6 +10390,22 @@ export const MetadataResponseSchema = {
                 }
             ],
             title: 'Discarded At'
+        },
+        missing: {
+            items: {
+                $ref: '#/components/schemas/CompletenessItem'
+            },
+            type: 'array',
+            title: 'Missing',
+            default: []
+        },
+        missing_source_none: {
+            items: {
+                $ref: '#/components/schemas/CompletenessItem'
+            },
+            type: 'array',
+            title: 'Missing Source None',
+            default: []
         },
         created_at: {
             anyOf: [
@@ -11021,7 +11732,8 @@ export const OrganizeConflictReasonSchema = {
         'subtitle_target_exists',
         'series_mismatch',
         'duplicate',
-        'identity_unconfirmed'
+        'identity_unconfirmed',
+        'segments_pending'
     ],
     title: 'OrganizeConflictReason',
     description: '整理未处理的原因.'
@@ -13465,6 +14177,32 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Translation Failed'
+        },
+        duration_check_failed: {
+            type: 'boolean',
+            title: 'Duration Check Failed',
+            default: false
+        },
+        excluded_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Excluded Sources'
+        },
+        disputed_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Disputed Sources'
+        },
+        field_disagreements: {
+            items: {
+                $ref: '#/components/schemas/FieldDisagreement'
+            },
+            type: 'array',
+            title: 'Field Disagreements'
         }
     },
     type: 'object',
@@ -13596,11 +14334,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13609,6 +14349,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13620,12 +14361,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -13647,11 +14391,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13660,6 +14406,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13671,12 +14418,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -13698,11 +14448,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13711,6 +14463,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13722,12 +14475,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -15275,6 +16031,14 @@ export const SiteConfigSchema = {
             title: 'Cookie',
             default: {}
         },
+        cookie_expires: {
+            additionalProperties: {
+                type: 'number'
+            },
+            type: 'object',
+            title: 'Cookie Expires',
+            'x-hidden': true
+        },
         api_token: {
             anyOf: [
                 {
@@ -15307,7 +16071,15 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         extra_number_prefixes: {
@@ -15320,7 +16092,15 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         rate_limit: {
@@ -15366,11 +16146,13 @@ export const SiteNameSchema = {
         '10musume',
         '1pondo',
         'airav',
+        'aurora',
         'avbase',
         'avsox',
         'c0930',
         'caribbeancom',
         'dahlia',
+        'deeps',
         'dmm',
         'faleno',
         'fc2',
@@ -15380,6 +16162,7 @@ export const SiteNameSchema = {
         'getchu',
         'gfriends',
         'giga',
+        'gloryquest',
         'h0930',
         'h4610',
         'heyzo',
@@ -15392,12 +16175,15 @@ export const SiteNameSchema = {
         'local_nfo',
         'mgstage',
         'minnano',
+        'mousouzoku',
         'muramura',
+        'nagae',
         'official',
         'pacopacomama',
         'prestige',
         'r18dev',
         'theporndb',
+        'waap',
         'wikipedia',
         'xcity'
     ],
@@ -15924,6 +16710,179 @@ export const StereoFormatSchema = {
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
 } as const;
 
+export const TagTranslateLeftoverItemSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        translated: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Translated'
+        },
+        new_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'New Name'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        merged: {
+            type: 'boolean',
+            title: 'Merged',
+            default: false
+        },
+        status: {
+            $ref: '#/components/schemas/TagTranslateLeftoverStatus'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'status'
+    ],
+    title: 'TagTranslateLeftoverItem'
+} as const;
+
+export const TagTranslateLeftoverResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type',
+            default: 'tag_translate_leftover'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        translated: {
+            type: 'integer',
+            title: 'Translated',
+            default: 0
+        },
+        merged: {
+            type: 'integer',
+            title: 'Merged',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        tags_changed: {
+            type: 'integer',
+            title: 'Tags Changed',
+            default: 0
+        },
+        metadata_affected: {
+            type: 'integer',
+            title: 'Metadata Affected',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        },
+        nfo_sync_disabled: {
+            type: 'boolean',
+            title: 'Nfo Sync Disabled',
+            default: false
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/TagTranslateLeftoverItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    title: 'TagTranslateLeftoverResult'
+} as const;
+
+export const TagTranslateLeftoverStatusSchema = {
+    type: 'string',
+    enum: [
+        'planned',
+        'changed',
+        'failed',
+        'skipped'
+    ],
+    title: 'TagTranslateLeftoverStatus'
+} as const;
+
+export const TagTranslateLeftoverSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'TagTranslateLeftoverSubmission'
+} as const;
+
 export const TagTranslationItemSchema = {
     properties: {
         id: {
@@ -16290,7 +17249,13 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/VideoInfoBackfillSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/TagTranslationRepairSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/TagTranslateLeftoverSubmission'
                     }
                 ],
                 discriminator: {
@@ -16311,8 +17276,10 @@ export const TaskBatchSubmitRequestSchema = {
                         semantic_benchmark: '#/components/schemas/SemanticBenchmarkSubmission',
                         semantic_index: '#/components/schemas/SemanticIndexSubmission',
                         series_refresh: '#/components/schemas/SeriesRefreshSubmission',
+                        tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverSubmission',
                         tag_translation_repair: '#/components/schemas/TagTranslationRepairSubmission',
-                        upscale: '#/components/schemas/UpscaleSubmission'
+                        upscale: '#/components/schemas/UpscaleSubmission',
+                        video_info_backfill: '#/components/schemas/VideoInfoBackfillSubmission'
                     }
                 }
             },
@@ -17299,7 +18266,13 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/VideoInfoBackfillResult'
+                        },
+                        {
                             $ref: '#/components/schemas/TagTranslationRepairResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/TagTranslateLeftoverResult'
                         }
                     ],
                     discriminator: {
@@ -17323,9 +18296,11 @@ export const TaskResponseSchema = {
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
+                            tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
-                            upscale: '#/components/schemas/UpscaleResult'
+                            upscale: '#/components/schemas/UpscaleResult',
+                            video_info_backfill: '#/components/schemas/VideoInfoBackfillResult'
                         }
                     }
                 },
@@ -17501,8 +18476,10 @@ export const TaskTypeSchema = {
         'discard_restore',
         'facet_dedup',
         'nfo_field_sync',
+        'video_info_backfill',
         'poster_upscale',
-        'tag_translation_repair'
+        'tag_translation_repair',
+        'tag_translate_leftover'
     ],
     title: 'TaskType'
 } as const;
@@ -18563,6 +19540,114 @@ export const VersionSourceSchema = {
     ],
     title: 'VersionSource',
     description: '版本是从哪里判出来的, 按优先级: NFO、文件自己的标记、条目类型; 都没有就是普通版.'
+} as const;
+
+export const VideoInfoBackfillResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'video_info_backfill',
+            title: 'Type',
+            default: 'video_info_backfill'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        probed: {
+            type: 'integer',
+            title: 'Probed',
+            default: 0
+        },
+        unreadable: {
+            type: 'integer',
+            title: 'Unreadable',
+            default: 0
+        },
+        untrusted: {
+            type: 'integer',
+            title: 'Untrusted',
+            default: 0
+        },
+        duration_checked: {
+            type: 'integer',
+            title: 'Duration Checked',
+            default: 0
+        },
+        duration_flagged: {
+            type: 'integer',
+            title: 'Duration Flagged',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'VideoInfoBackfillResult'
+} as const;
+
+export const VideoInfoBackfillSubmissionSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只补这个库的文件; 空表示全部库'
+        },
+        type: {
+            type: 'string',
+            const: 'video_info_backfill',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'VideoInfoBackfillSubmission'
+} as const;
+
+export const VideoInfoConfigSchema = {
+    properties: {
+        probe_concurrency: {
+            type: 'integer',
+            maximum: 8,
+            minimum: 1,
+            title: 'Probe Concurrency',
+            description: '「补读视频信息」任务同时读取的文件数; NAS 网络盘不宜调高',
+            default: 2
+        },
+        duration_tolerance_percent: {
+            type: 'number',
+            maximum: 100,
+            minimum: 0,
+            title: 'Duration Tolerance Percent',
+            description: '片长核对容差的比例 (占标称片长的百分比); 与分钟数取较大者',
+            default: 10
+        },
+        duration_tolerance_minutes: {
+            type: 'number',
+            maximum: 600,
+            minimum: 0,
+            title: 'Duration Tolerance Minutes',
+            description: '片长核对容差的绝对分钟数; 与比例算出的值取较大者',
+            default: 5
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'VideoInfoConfig',
+    description: '视频文件信息 (画面大小、帧率、片长) 的补读与片长核对.'
 } as const;
 
 export const WatcherConfigSchema = {

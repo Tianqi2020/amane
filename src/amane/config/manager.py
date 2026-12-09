@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Self, Union, get_args, get_origin
 from urllib.parse import urlsplit
 
 import structlog
@@ -33,6 +33,7 @@ from ..enums import (
     ApiType,
     BrowserBackendName,
     BrowserMode,
+    CompletenessItem,
     DownloadableResource,
     Language,
     MetadataField,
@@ -101,7 +102,19 @@ _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
-_SITES_WITH_NUMBER_ROUTING: list[Any] = [SiteName.GIGA, SiteName.PRESTIGE, SiteName.MGSTAGE]
+_SITES_WITH_NUMBER_ROUTING: list[Any] = [
+    SiteName.GIGA,
+    SiteName.PRESTIGE,
+    SiteName.MGSTAGE,
+    SiteName.FALENO,
+    SiteName.DAHLIA,
+    SiteName.DEEPS,
+    SiteName.GLORYQUEST,
+    SiteName.NAGAE,
+    SiteName.WAAP,
+    SiteName.MOUSOUZOKU,
+    SiteName.AURORA,
+]
 
 
 def _languages_schema(schema: dict[str, Any]) -> None:
@@ -118,6 +131,14 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVDB,
         SiteName.JAVBUS,
         SiteName.OFFICIAL,
+        SiteName.FALENO,
+        SiteName.DAHLIA,
+        SiteName.DEEPS,
+        SiteName.GLORYQUEST,
+        SiteName.NAGAE,
+        SiteName.WAAP,
+        SiteName.MOUSOUZOKU,
+        SiteName.AURORA,
     ],
     ContentType.UNCENSORED: [
         SiteName.JAVDB,
@@ -392,6 +413,16 @@ class SiteConfig(SettingsModel):
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
     cookie: dict[str, str] = {}
+    cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
+    """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
+
+    @model_validator(mode="after")
+    def _prune_cookie_expires(self) -> Self:
+        """过期记录只保留仍在 ``cookie`` 里的键 (手工删改 cookie 后不留孤记录)."""
+        stale = [name for name in self.cookie_expires if name not in self.cookie]
+        for name in stale:
+            del self.cookie_expires[name]
+        return self
 
     @field_validator("proxy")
     @classmethod
@@ -444,7 +475,7 @@ class SiteConfig(SettingsModel):
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
         description="按番号前缀路由: 只有番号前缀落在内置前缀表或下方补充前缀内才查该专属站; 关闭则每部片都查",
     )
-    """片商专属站 (giga / prestige / mgstage) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
+    """片商专属站 (``_SITES_WITH_NUMBER_ROUTING``) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
 
     extra_number_prefixes: list[str] = Field(
         default_factory=list,
@@ -1317,6 +1348,10 @@ type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
+def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
+    return ["studio", "publisher", "actor"]
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1330,8 +1365,22 @@ class FacetDedupConfig(SettingsModel):
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
-        default_factory=lambda: ["studio", "publisher", "actor"],
+        default_factory=_default_llm_auto_merge_kinds,
         description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+    )
+
+
+class VideoInfoConfig(SettingsModel):
+    """视频文件信息 (画面大小、帧率、片长) 的补读与片长核对."""
+
+    probe_concurrency: int = Field(
+        default=2, ge=1, le=8, description="「补读视频信息」任务同时读取的文件数; NAS 网络盘不宜调高"
+    )
+    duration_tolerance_percent: float = Field(
+        default=10.0, ge=0, le=100, description="片长核对容差的比例 (占标称片长的百分比); 与分钟数取较大者"
+    )
+    duration_tolerance_minutes: float = Field(
+        default=5.0, ge=0, le=600, description="片长核对容差的绝对分钟数; 与比例算出的值取较大者"
     )
 
 
@@ -1443,6 +1492,30 @@ class FeatureTagsConfig(SettingsModel):
         return name
 
 
+class CompletenessConfig(SettingsModel):
+    """影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算."""
+
+    required: list[CompletenessItem] = Field(
+        default_factory=lambda: [
+            CompletenessItem.TITLE,
+            CompletenessItem.PLOT,
+            CompletenessItem.RELEASE,
+            CompletenessItem.RUNTIME,
+            CompletenessItem.STUDIO,
+            CompletenessItem.ACTORS,
+            CompletenessItem.TAGS,
+            CompletenessItem.THUMB,
+            CompletenessItem.POSTER,
+        ],
+        description="必需的信息项; 缺其中任何一项的影片算信息不完整",
+    )
+
+    @field_validator("required")
+    @classmethod
+    def _dedupe(cls, value: list[CompletenessItem]) -> list[CompletenessItem]:
+        return list(dict.fromkeys(value))
+
+
 class LibraryDefaultsConfig(SettingsModel):
     """新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库."""
 
@@ -1520,12 +1593,14 @@ class HotSettings(SettingsModel):
     nfo: NfoConfig = NfoConfig()
     nfo_import: NfoImportConfig = NfoImportConfig()
     facet_dedup: FacetDedupConfig = FacetDedupConfig()
+    video_info: VideoInfoConfig = VideoInfoConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()
     network: NetworkConfig = NetworkConfig()
     sr: SrConfig = SrConfig()
     semantic: SemanticConfig = SemanticConfig()
     feature_tags: FeatureTagsConfig = FeatureTagsConfig()
+    completeness: CompletenessConfig = Field(default_factory=CompletenessConfig)
     library_defaults: LibraryDefaultsConfig = LibraryDefaultsConfig()
     watermark: WatermarkConfig = WatermarkConfig()
     llm: LLMConfig = LLMConfig()

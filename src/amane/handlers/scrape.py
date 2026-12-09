@@ -24,18 +24,23 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..llm.protocol import TranslationOutputs
 from ..media import materialize_images
+from ..net.errors import FailureReason
 from ..observability import current
-from ..observability.models import SiteOutcomeKind
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
-from ._common import ensure_oshash, finalize_media_file, record_provenance
-from .identity import record_identity
+from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
+from .duration_review import check_durations, release_completed_copy
+from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
+from .identity import source_identity_finding, update_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
     ActorScrapePayload,
     CacheKind,
+    ExcludedSource,
+    FieldDisagreement,
     LegacyNfoSummary,
     OrganizePayload,
     ScrapePayload,
@@ -76,8 +81,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         source_catalog: Sequence[SourceDescriptor] | None = None,
         *,
         adjudicator: ConflictAdjudicator | None = None,
+        hot_source: HotSource | None = None,
     ):
         super().__init__(payload_t=ScrapePayload, result_t=ScrapeResult)
+        self._hot_source = hot_source
+        """注入后, 翻译 / 图片两步各自在开始前经它重取设置与翻译器; 没注入时用下面构造时的那份."""
         self._adjudicator = adjudicator
         self._repo = repo
         self._factory = factory
@@ -91,6 +99,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._partial_sources = frozenset(d.id for d in catalog if SourceTrait.NEEDS_PARTIAL in d.traits)
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
 
+    def _hot(self) -> HotSettings:
+        return self._hot_source.hot() if self._hot_source is not None else self._config
+
+    def _current_translator(self) -> Translator | None:
+        return self._hot_source.translator() if self._hot_source is not None else self._translator
+
+    def _current_web_client(self) -> WebClient | None:
+        return self._hot_source.web_client() if self._hot_source is not None else self._web_client
+
     @property
     def adjudicator(self) -> ConflictAdjudicator | None:
         """当前热配置下的裁决器; 未启用或缺密钥时为 None."""
@@ -99,6 +116,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
 
+        # 聚合 (站点、网络、字段语言、旧 NFO 门槛) 用任务开始时这一份, 同一部片不混用; 翻译与图片两步各自再取.
+        start_hot = self._hot()
+        start_translator = self._current_translator()
         content_type = payload.content_type
         progress_total = len(SCALAR_FIELDS) + _PROGRESS_POST_STEPS
         rec = current()
@@ -110,13 +130,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rec.write_raw_cache(db_data.raw)
 
         # 校验 content_type 路由; 无资格站点则失败.
-        route = self._config.scraping.content_routes.get(content_type)
+        route = start_hot.scraping.content_routes.get(content_type)
         file = None
         if payload.media_file_id:
             file = await self._repo.get_media_file(media_id=payload.media_file_id)
         # 设置 nfo_import.auto_on_scrape 开启时, 只要有对应的媒体文件就按旧 NFO 导入流程走,
         # 不依赖载荷标记 (库扫描与重启前已入队的任务载荷里没有它).
-        read_legacy_nfo = payload.legacy_nfo or (self._config.nfo_import.auto_on_scrape and file is not None)
+        read_legacy_nfo = payload.legacy_nfo or (start_hot.nfo_import.auto_on_scrape and file is not None)
         if read_legacy_nfo and route:
             # 旧 NFO 导入时 NFO 不进字段链, 而是与网上结果逐字段比对.
             route = [site for site in route if site != SiteName.LOCAL_NFO]
@@ -146,10 +166,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             payload.content_type,
         )
 
-        field_priority = compile_priority(
-            route, self._config.scraping.field_priority, self._config.scraping.field_blacklist
-        )
-        field_language = self._config.scraping.field_language
+        field_priority = compile_priority(route, start_hot.scraping.field_priority, start_hot.scraping.field_blacklist)
+        field_language = start_hot.scraping.field_language
 
         await self.report_progress(0, progress_total, "fetch")
 
@@ -177,7 +195,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
         legacy_failure: str | None = None
         if read_legacy_nfo and file is not None:
-            imported = await self._import_legacy_nfo(payload.number, file.path, result, file.duration)
+            assert file.id is not None
+            # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
+            imported = await self._import_legacy_nfo(
+                payload.number,
+                file.path,
+                result,
+                await self._repo.copy_duration(file.id),
+                min_confidence=start_hot.nfo_import.min_confidence,
+            )
             if isinstance(imported, str):
                 # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                 legacy_failure = imported if payload.legacy_nfo else None
@@ -203,29 +229,54 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
 
         # 翻译文本字段; 失败不阻断刮削.
+        # 翻译步开始前重取设置与翻译器; 来历记这一步实际用的那份.
+        translate_hot = self._hot()
+        translator = self._current_translator()
+        log_hot_change(
+            "translate",
+            start_hot,
+            translate_hot,
+            TRANSLATE_SCOPES,
+            object_replaced=translator is not start_translator,
+            number=payload.number,
+        )
         translation_failed: list[str] = []
-        if self._translator is not None:
+        if translator is not None:
             translation_failed = await self._translate_metadata(
-                result.metadata, field_language, CacheKind.trans in payload.use_cache
+                result.metadata,
+                translate_hot.scraping.field_language,
+                CacheKind.trans in payload.use_cache,
+                translator=translator,
+                hot=translate_hot,
             )
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧导入 / 旧译文留下的锁.
-        await self._release_stale_locks(payload.number, result.metadata, field_language, legacy is not None)
+        await self._release_stale_locks(
+            payload.number,
+            result.metadata,
+            translate_hot.scraping.field_language,
+            legacy is not None,
+            translator,
+        )
 
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
-        if self._web_client is not None:
+        # 图片步开始前重取设置与网络栈; 来历记这一步实际用的那份.
+        images_hot = self._hot()
+        web_client = self._current_web_client()
+        log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
+        if web_client is not None:
             try:
                 materialized = await materialize_images(
                     result.metadata.poster_urls,
                     result.metadata.thumb_urls,
                     result.metadata.trailer_urls,
                     self._resource_store,
-                    self._web_client,
-                    self._config,
+                    web_client,
+                    images_hot,
                     self._resource_store.data_dir,
                     content_type=content_type,
                     extrafanart_urls=result.metadata.extrafanart_urls,
@@ -276,37 +327,76 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw=result.raw,
             # metadata 缓存生效时 raw 只替换/新增, 本次未取得的站点快照保留.
             merge_raw=use_metadata_cache,
-            tag_glyph_target=self._config.tag_glyph_target() if self._translator is not None else None,
+            # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
+            drop_raw_sites=[item["site"] for item in result.excluded_sources],
+            tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
         )
 
         assert meta.id is not None
+        # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
+        site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
+        unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
         if legacy is not None:
             _, outcome = legacy
             await self._repo.replace_nfo_reviews(meta.id, outcome.reviews)
-            if payload.media_file_id is not None:
-                await record_identity(self._repo, payload.media_file_id, meta.id, outcome.identity)
             if outcome.locked:
                 await self._repo.set_metadata_locks(
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
                 )
+        if payload.media_file_id is not None:
+            await update_identity(
+                self._repo,
+                payload.media_file_id,
+                meta.id,
+                has_legacy=legacy is not None,
+                nfo_finding=legacy[1].identity if legacy is not None else None,
+                site_finding=site_finding,
+                unverified_sites=unverified_sites,
+            )
 
+        # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
+        before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
+        previous_metadata_id = before.metadata_id if before is not None else None
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+        duration_checked = True
+        try:
+            # 标称片长可能刚变: 按库里已存的文件时长核对一次 (只读库, 不碰磁盘). 刮到的这个文件的整理由下面的后继负责.
+            await check_durations(
+                self._repo,
+                self._hot().video_info,
+                list(dict.fromkeys(i for i in (meta.id, previous_metadata_id) if i is not None)),
+                exclude_organize=[payload.media_file_id] if payload.media_file_id is not None else (),
+            )
+        except Exception:
+            # 不 fail-open: 没核对成就不排自动整理 (否则片长不符的文件可能在审核记录建出来之前被整理走), 留待下次刮削或核对.
+            duration_checked = False
+            current().error("duration check failed; auto organize skipped", metadata_id=meta.id, exc_info=True)
+        if duration_checked and payload.media_file_id is not None:
+            try:
+                # 多段副本的最后一段刮完、核对通过: 先刮完、被自动整理暂缓的其余分段补排整理.
+                await release_completed_copy(self._repo, payload.media_file_id)
+            except Exception:
+                # 只影响其余分段 (停在原处, 手动整理或重刮可放行), 不连累本文件的整理后继.
+                current().error(
+                    "organize for completed copy failed", media_file_id=payload.media_file_id, exc_info=True
+                )
 
-        # 来历: 记下本次实际执行的步骤及所用的设置 (处理器持有的那份).
-        stages = [ProvenanceStage.AGGREGATE]
-        for ran, stage in (
-            (self._translator is not None, ProvenanceStage.TRANSLATE),
-            (images_materialized, ProvenanceStage.IMAGES),
-            (legacy is not None, ProvenanceStage.LEGACY_NFO),
-        ):
-            if ran:
-                stages.append(stage)
-        await record_provenance(self._repo, meta.id, self._config, stages)
+        # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为任务开始时的, 翻译 / 图片为各自开始时的).
+        step_runs = (
+            (translator is not None, ProvenanceStage.TRANSLATE, translate_hot),
+            (images_materialized, ProvenanceStage.IMAGES, images_hot),
+            (legacy is not None, ProvenanceStage.LEGACY_NFO, start_hot),
+        )
+        used: dict[ProvenanceStage, HotSettings] = {
+            ProvenanceStage.AGGREGATE: start_hot,
+            **{stage: step_hot for ran, stage, step_hot in step_runs if ran},
+        }
+        await record_provenance_by_stage(self._repo, meta.id, used)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
-        organize_followups = await self._auto_organize_followups(payload, file)
+        organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
 
         await self.report_progress(progress_total, progress_total, "done")
 
@@ -316,6 +406,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             sites_used=len(set(result.field_sources.values())),
             fields_resolved=len(result.field_sources),
             failed_sites=result.failed_sites,
+            excluded_sources=[item["site"] for item in result.excluded_sources],
+            disputed_sources=[item["site"] for item in result.identity_disputes],
             actor_followups=len(actor_followups),
             organize_followups=len(organize_followups),
         )
@@ -331,12 +423,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
                 warnings=list(result.warnings),
+                duration_check_failed=not duration_checked,
+                excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
+                disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
+                field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
             followups=[*actor_followups, *organize_followups],
         )
 
     async def _release_stale_locks(
-        self, number: str, new: AggregatedMetadata, field_language: FieldLanguage, from_legacy_import: bool
+        self,
+        number: str,
+        new: AggregatedMetadata,
+        field_language: FieldLanguage,
+        from_legacy_import: bool,
+        translator: Translator | None,
     ) -> None:
         """解开已锁字段里确认过时的值的锁, 让本次规则算出的值写入; 其余锁一概不动.
 
@@ -356,7 +457,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and new.title
             and has_kana(new.title)
             and not is_garbled(new.title)
-            and await self._is_old_translation(old_title)
+            and await self._is_old_translation(old_title, translator)
         ):
             stale.add(str(MetadataField.TITLE))
         if (
@@ -375,16 +476,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             existing.id, {MetadataField(name) for name in existing.locked_fields if name not in stale}
         )
 
-    async def _is_old_translation(self, title: str) -> bool:
+    @staticmethod
+    async def _is_old_translation(title: str, translator: Translator | None) -> bool:
         if is_garbled(title) or looks_chinese_not_japanese(title):
             return True
-        translator = self._translator
         return isinstance(translator, TranslationOutputs) and await translator.is_cached_output(
             title, MetadataField.TITLE
         )
 
     async def _import_legacy_nfo(
-        self, number: str, video_path: str, result: AggregateResult, file_duration: float | None = None
+        self,
+        number: str,
+        video_path: str,
+        result: AggregateResult,
+        file_duration: float | None = None,
+        *,
+        min_confidence: float,
     ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
         """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
 
@@ -405,7 +512,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         site_results = {key: MediaMetadata.model_validate(value) for key, value in result.raw.items()}
         comparisons = reconcile(nfo, result.metadata if online_found else None, site_results)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
-        min_confidence = self._config.nfo_import.min_confidence
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration, primary_actors=result.primary_actors or None)
         rulings = {}
@@ -523,7 +629,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         跳过 ``Actor.raw`` 非空者 (站点快照可复用).
         ``priority=-1``: 批量产生的演员任务不能抢占影片任务.
         """
-        if not self._config.actor_scraping.auto_scrape or not actor_names:
+        if not self._hot().actor_scraping.auto_scrape or not actor_names:
             return []
         try:
             actors = await self._repo.get_actors_by_names(actor_names)
@@ -547,9 +653,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         字段不在 ``llm.translate_fields`` 里, 或没有翻译器 (LLM 翻译关闭, 刮削也直接写原文) 时原样返回、不算失败;
         有翻译器却没拿到译文时第二项为 True, 调用方不应落库. 全程不抛.
         """
-        if field not in self._config.llm.translate_fields:
+        hot = self._hot()
+        translator = self._current_translator()
+        if field not in hot.llm.translate_fields:
             return value, False
-        if self._translator is None:
+        if translator is None:
             return value, False  # 没开 LLM 翻译: 刮削直接写原文, 这里同样不算失败
         scratch = AggregatedMetadata(number="")
         match field, value:
@@ -561,7 +669,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 scratch.tags = list(value)
             case _:
                 return value, False
-        failed = await self._translate_metadata(scratch, self._config.scraping.field_language, True)
+        failed = await self._translate_metadata(
+            scratch, hot.scraping.field_language, True, translator=translator, hot=hot
+        )
         translated: FieldValue | None = {
             MetadataField.TITLE: scratch.title,
             MetadataField.PLOT: scratch.plot,
@@ -570,28 +680,37 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return (translated if translated is not None else value), str(field) in failed
 
     async def _translate_metadata(
-        self, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
+        self,
+        metadata: AggregatedMetadata,
+        field_language: FieldLanguage,
+        use_cache: bool,
+        *,
+        translator: Translator,
+        hot: HotSettings,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
         返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名.
         """
-        assert self._translator is not None
         failed: list[str] = []
-        fields = self._config.llm.translate_fields
+        fields = hot.llm.translate_fields
         # 标题取自旧 NFO 时是用户自己的写法: 不翻译, 落库值才与审核记录里的 NFO 值一致 (解锁与重导入按它比对).
         if (
             MetadataField.TITLE in fields
             and metadata.title
             and metadata.field_sources.get(MetadataField.TITLE) != NFO_SOURCE
         ):
-            translated = await self._translate_field(metadata.title, field_language, MetadataField.TITLE, use_cache)
+            translated = await self._translate_field(
+                translator, metadata.title, field_language, MetadataField.TITLE, use_cache
+            )
             if translated:
                 metadata.title = translated
             elif self._translation_missed(metadata.title, field_language, MetadataField.TITLE):
                 failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot:
-            translated = await self._translate_field(metadata.plot, field_language, MetadataField.PLOT, use_cache)
+            translated = await self._translate_field(
+                translator, metadata.plot, field_language, MetadataField.PLOT, use_cache
+            )
             # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
             translated = strip_promo_boilerplate(translated)
             if translated:
@@ -601,23 +720,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if (
             MetadataField.TAGS in fields
             and metadata.tags
-            and await self._translate_tags(metadata, field_language, use_cache)
+            and await self._translate_tags(translator, metadata, field_language, use_cache)
         ):
             failed.append(str(MetadataField.TAGS))
         return failed
 
     async def _translate_tags(
-        self, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
+        self, translator: Translator, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
     ) -> bool:
         """标签按译名表翻译 (见 ``handlers/tag_translation.py``); 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
-        assert self._translator is not None
         target = field_language.get(MetadataField.TAGS)
         if target is None:
             return False
         try:
-            outcome = await TagTranslator(self._repo, self._translator).translate(
-                metadata.tags, target, use_cache=use_cache
-            )
+            outcome = await TagTranslator(self._repo, translator).translate(metadata.tags, target, use_cache=use_cache)
         except Exception as e:
             current().warning("tag translation failed, keeping original", error=str(e))
             return True
@@ -634,18 +750,38 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return True
 
     async def _translate_field(
-        self, value: str, field_language: FieldLanguage, field: MetadataField, use_cache: bool
+        self, translator: Translator, value: str, field_language: FieldLanguage, field: MetadataField, use_cache: bool
     ) -> str | None:
         """翻译单字段; 异常忽略. 无目标语言或失败时返回 None."""
-        assert self._translator is not None
         target = field_language.get(field)
         if target is None:
             return None
         try:
-            result = await self._translator.translate(value, target, field, use_cache=use_cache)
+            result = await translator.translate(value, target, field, use_cache=use_cache)
         except Exception as e:
             current().warning("translation failed, keeping original", field=str(field), error=str(e))
             return None
         if result:
             current().debug("field translated", field=str(field), target=str(target))
         return result
+
+
+_CHECKED_FAILURES = frozenset({FailureReason.NOT_FOUND})
+"""「没有这部片」的失败原因: 站点确实回答了, 算核对过 (其余失败含 no_usable_metadata, 可能是解析问题, 没核对成)."""
+
+
+def _unverified_sites(
+    sites_queried: Sequence[str], failed_sites: Sequence[str], outcomes: Sequence[SiteOutcomeRecord]
+) -> set[str]:
+    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是 not_found、且没有任何节点成功. 查不出原因的失败按没核对成算."""
+    reasons = {row.site: row.reason for row in outcomes}
+    failed = set(failed_sites)
+    ok: set[str] = set()
+    bad: set[str] = set()
+    for key in sites_queried:
+        site = key.split(":", 1)[0]
+        if key not in failed or reasons.get(key) in _CHECKED_FAILURES:
+            ok.add(site)
+        else:
+            bad.add(site)
+    return bad - ok

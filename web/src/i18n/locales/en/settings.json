@@ -17,15 +17,19 @@
     "watermark": "Watermark",
     "semantic": "Semantic Search",
     "feature_tags": "Feature tags",
+    "completeness": "Completeness",
     "library_defaults": "Library templates",
     "test_mode": "Test mode",
     "discard": "Discard",
-    "facet_dedup": "Duplicate names"
+    "facet_dedup": "Duplicate names",
+    "video_info": "Duration check"
   },
   "sections": {
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
+    "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
-    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
+    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
+    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -111,10 +115,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -124,6 +130,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -135,10 +142,12 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -146,15 +155,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -164,6 +176,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -175,10 +188,12 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -186,6 +201,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -214,10 +230,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -227,6 +245,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -238,10 +257,12 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -249,15 +270,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -267,6 +291,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -278,10 +303,12 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -289,6 +316,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -327,10 +355,12 @@
         "description": "Per-site settings",
         "options": {
           "airav": "airav",
+          "aurora": "aurora",
           "avbase": "avbase",
           "avsox": "avsox",
           "c0930": "c0930",
           "dahlia": "dahlia",
+          "deeps": "deeps",
           "dmm": "dmm",
           "faleno": "faleno",
           "fc2": "fc2",
@@ -340,6 +370,7 @@
           "getchu": "getchu",
           "gfriends": "gfriends",
           "giga": "giga",
+          "gloryquest": "gloryquest",
           "h0930": "h0930",
           "h4610": "h4610",
           "iqqtv": "iqqtv",
@@ -351,10 +382,12 @@
           "local_nfo": "Legacy NFO",
           "mgstage": "mgstage",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "official": "official",
           "prestige": "prestige",
           "r18dev": "r18dev",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia",
           "xcity": "xcity",
           "1pondo": "1pondo",
@@ -362,6 +395,7 @@
           "10musume": "10musume",
           "pacopacomama": "pacopacomama",
           "muramura": "muramura",
+          "nagae": "nagae",
           "heyzo": "heyzo"
         },
         "$": {
@@ -471,6 +505,10 @@
                 "en": "English"
               }
             }
+          },
+          "cookie_expires": {
+            "label": "Cookie expiry",
+            "description": "Written by cookie import; not edited in the UI"
           }
         }
       },
@@ -489,10 +527,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -502,6 +542,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -513,10 +554,12 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -524,15 +567,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -542,6 +588,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -553,10 +600,12 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -564,6 +613,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -827,7 +877,9 @@
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
-          "tag_translation_repair": "Tag translation repair"
+          "tag_translation_repair": "Tag translation repair",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags"
         },
         "$": {
           "options": {
@@ -851,7 +903,9 @@
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
-            "tag_translation_repair": "Tag translation repair"
+            "tag_translation_repair": "Tag translation repair",
+            "video_info_backfill": "Video info backfill",
+            "tag_translate_leftover": "Translate leftover tags"
           }
         }
       },
@@ -1160,7 +1214,9 @@
           "avbase": "avbase",
           "javdb": "javdb",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia"
         },
         "$": {
@@ -1168,7 +1224,9 @@
             "avbase": "avbase",
             "javdb": "javdb",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia"
           }
         }
@@ -1286,6 +1344,31 @@
         "description": "User tag used to mark favorited titles and actors"
       }
     },
+    "completeness": {
+      "required": {
+        "label": "Required items",
+        "description": "Entries missing any of these count as incomplete",
+        "$": {
+          "options": {
+            "title": "Title",
+            "plot": "Plot",
+            "release": "Release date",
+            "runtime": "Runtime",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "directors": "Directors",
+            "actors": "Actors",
+            "tags": "Tags",
+            "rating": "Rating",
+            "thumb": "Cover",
+            "poster": "Poster",
+            "extrafanart": "Stills",
+            "trailer": "Trailer"
+          }
+        }
+      }
+    },
     "test_mode": {
       "enabled": {
         "label": "Enabled",
@@ -1316,6 +1399,20 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      }
+    },
+    "video_info": {
+      "probe_concurrency": {
+        "label": "Video info read concurrency",
+        "description": "How many files the \"Read video info\" task reads at once (container headers only). Keep it low on NAS network drives"
+      },
+      "duration_tolerance_percent": {
+        "label": "Duration tolerance: percent (%)",
+        "description": "A file matches when its duration is within this percentage of the listed runtime; the larger of this and the minutes below applies"
+      },
+      "duration_tolerance_minutes": {
+        "label": "Duration tolerance: minutes",
+        "description": "A file matches when its duration is within this many minutes of the listed runtime; the larger of this and the percentage above applies. Helps short films"
       }
     },
     "facet_dedup": {
@@ -1387,5 +1484,37 @@
     "next_import": "Takes effect at the next import",
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
-  "saveNote": "After saving, tasks that start later use the new settings; tasks already running finish with the old ones."
+  "saveNote": "After saving, tasks that start later use the new settings; tasks already running finish with the old ones.",
+  "siteCookie": {
+    "title": "Import cookies",
+    "import": "Import cookies",
+    "testLogin": "Test login",
+    "doImport": "Import",
+    "close": "Close",
+    "hint": "Paste cookies exported by a browser extension (JSON, cookies.txt or name=value; name2=value2), or pick a file. Cookies are login credentials and stay in this machine's settings only; only entries whose domain matches this site are imported.",
+    "placeholder": "Paste cookie text here",
+    "pickFile": "Or pick an exported file",
+    "mode": {
+      "replace": "Replace existing cookies",
+      "merge": "Merge into existing cookies"
+    },
+    "imported": "Imported {{total}}",
+    "skipped": "Skipped (domain mismatch or malformed): {{items}}",
+    "importFailed": "Import failed",
+    "testFailed": "Login test failed",
+    "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
+    "expiring": "These cookies expire within 7 days; import them again soon: {{names}}",
+    "test": {
+      "loggedIn": "Logged in (page contains marker {{marker}})",
+      "loggedOut": "Not logged in: the cookies may have expired or been rejected (page contains marker {{marker}})",
+      "unsupported": "Login test is not supported for this site",
+      "noCookie": "No usable cookies for this site; import them first",
+      "blocked": "Cannot tell: the request was blocked ({{failure}})",
+      "network": "Cannot tell: the request failed ({{failure}})",
+      "noMarker": "Cannot tell: no login marker found on the page (the site layout may have changed)",
+      "sent": "Cookies sent with this request: {{names}}"
+    },
+    "imported_one": "siteCookie.imported",
+    "imported_other": "siteCookie.imported"
+  }
 }
