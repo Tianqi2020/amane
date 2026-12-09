@@ -6,7 +6,8 @@
  * 视觉大小一致, 宽图只是更宽.
  *
  * 行的宽度由整行缩放 k 撑满 (k = (容器宽 - 间距) / Σ宽); k 允许小幅浮动 (图多略缩、图少略放),
- * 放大以 `MAX_SCALE` 为限, 超出时右端留白. 行内高度不齐, 文字随各自的图.
+ * 放大以 `MAX_SCALE` 为限, 超出时右端留白. 末行 (条目用完而收尾的一行) 不撑满: 缩放不超过上一行
+ * (没有上一行时不超过 1), 左对齐留白. 行内高度不齐, 文字随各自的图.
  */
 
 export interface AdaptiveRow {
@@ -72,7 +73,10 @@ export function layoutAdaptiveRows(
       units = next;
       count += 1;
     }
-    rows.push({ start, count, scale: Math.min(scaleOf(units, count), MAX_SCALE) });
+    let scale = Math.min(scaleOf(units, count), MAX_SCALE);
+    // 因条目用完而收尾的末行 (含唯一的一行) 不再撑满: 不超过上一行, 没有上一行时不超过 1, 左对齐留白.
+    if (start + count >= ratios.length) scale = Math.min(scale, rows.at(-1)?.scale ?? 1);
+    rows.push({ start, count, scale });
     start += count;
   }
 
