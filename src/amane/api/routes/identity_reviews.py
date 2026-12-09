@@ -39,7 +39,7 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         reason=review.reason,
         file_duration=review.file_duration,
         difference_reasons=list(review.difference_reasons),
-        differences=[IdentityDifference.model_validate(d) for d in review.differences],
+        differences=[IdentityDifference.model_validate(d) for d in review.differences if not d.get("context")],
         updated_at=review.updated_at,
     )
 

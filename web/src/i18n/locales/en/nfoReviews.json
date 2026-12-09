@@ -240,5 +240,24 @@
     "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
     "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
     "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?"
+  },
+  "retry": {
+    "button": "Retry",
+    "retrying": "Judging",
+    "selected": "Retry selected ({{num}})",
+    "all": "Retry all pending",
+    "confirmAll": "Ask the LLM again about every pending item (this makes LLM requests). Continue?",
+    "select": "Select this row",
+    "selectAll": "Select all on this page",
+    "decided": "The LLM reached a verdict and it was applied",
+    "stillPending": "The LLM is still unsure; kept pending",
+    "rescraped": "Re-scrape queued; refresh in a moment",
+    "started": "Retrying {{num}} item(s) in the background",
+    "progress": "Retry progress {{done}} / {{total}}",
+    "batchDone": "Retry finished: {{decided}} applied, {{pending}} still pending, {{rescrape}} re-scraped, {{failed}} failed, {{skipped}} skipped",
+    "failed": "Request failed (LLM unavailable or API error); nothing was changed",
+    "stop": "Stop",
+    "nothingInFlight": "Already retrying ({{inFlight}} item(s)); not submitted again",
+    "nothingHandled": "Nothing to retry: already handled or no longer pending"
   }
 }
