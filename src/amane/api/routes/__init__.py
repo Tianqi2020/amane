@@ -23,6 +23,7 @@ from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
 from .playback import router as playback_router
 from .plugins import router as plugins_router
+from .provenance import router as provenance_router
 from .resources import router as resources_router
 from .saved_queries import router as saved_queries_router
 from .schedules import router as schedules_router
@@ -51,6 +52,7 @@ router.include_router(maintenance_router)
 router.include_router(media_router)
 router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)
+router.include_router(provenance_router)
 router.include_router(series_folder_reviews_router)
 router.include_router(duplicate_reviews_router)
 router.include_router(facet_dedup_reviews_router)

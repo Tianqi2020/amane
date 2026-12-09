@@ -4,17 +4,44 @@ import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..build_info import code_version
 from ..db import Library, MediaFileStatus
+from ..db.repos import StageEntry
 from ..library import LibraryHit, LibraryScan, has_companion_subtitle
 from ..library.rules import media_file_size
 from ..media.video_probe import VideoSize, probe_video_size
+from ..observability import current, get_task_id
+from ..observability.provenance import ProvenanceStage, snapshots
 from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path
 from ..utils.oshash import compute_oshash
 from ..utils.threads import existing_disk_path, in_thread
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
+
+
+async def record_provenance(
+    repo: Repository, metadata_id: int, hot: HotSettings, stages: Iterable[ProvenanceStage]
+) -> None:
+    """记下这次任务各步骤实际使用的那份设置 (``hot`` 取处理器持有的配置, 不取全局最新值) 与代码版本.
+
+    来历只用于事后追查, 写入失败不影响所在任务.
+    """
+    try:
+        wanted = list(stages)
+        if not wanted:
+            return
+        entries = {
+            stage.value: StageEntry(fingerprint=snap.fingerprint, values=snap.values)
+            for stage, snap in snapshots(hot, wanted).items()
+        }
+        await repo.record_provenance(metadata_id, code_version=code_version(), task_id=get_task_id(), stages=entries)
+    except Exception as exc:
+        current().warning("provenance write failed", metadata_id=metadata_id, error=str(exc))
 
 
 class LibraryTaskLocks:
