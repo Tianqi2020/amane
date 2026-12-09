@@ -2208,7 +2208,7 @@ export type FacetDedupResult = {
     /**
      * Pending
      */
-    pending?: number | null;
+    pending?: number;
     /**
      * Skipped
      */
