@@ -16499,7 +16499,7 @@
               "concurrency": 10,
               "poll_interval": 2.0,
               "start_interval": 0.0,
-              "shutdown_timeout": 0.0,
+              "shutdown_timeout": 3.0,
               "held_types": []
             }
           },
@@ -29961,7 +29961,7 @@
             "maximum": 120.0,
             "minimum": 0.0,
             "title": "Shutdown Timeout",
-            "default": 0,
+            "default": 3,
             "x-hidden": true
           },
           "held_types": {
