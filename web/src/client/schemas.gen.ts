@@ -10275,7 +10275,8 @@ export const NfoRetryOutcomeSchema = {
         'decided',
         'pending',
         'rescrape',
-        'skipped'
+        'skipped',
+        'failed'
     ],
     title: 'NfoRetryOutcome'
 } as const;
@@ -10287,6 +10288,7 @@ export const NfoRetryRequestSchema = {
                 type: 'integer'
             },
             type: 'array',
+            maxItems: 1000,
             title: 'Field Review Ids',
             description: '要重试的字段冲突判定记录 id'
         },
@@ -10295,6 +10297,7 @@ export const NfoRetryRequestSchema = {
                 type: 'integer'
             },
             type: 'array',
+            maxItems: 1000,
             title: 'Identity Review Ids',
             description: '要重试的身份审核 id'
         },
@@ -10355,6 +10358,13 @@ export const NfoRetryResponseSchema = {
             },
             type: 'array',
             title: 'Rescrape Task Ids'
+        },
+        organize_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Organize Task Ids'
         }
     },
     type: 'object',
@@ -10365,7 +10375,8 @@ export const NfoRetryResponseSchema = {
         'skipped_in_flight',
         'background',
         'items',
-        'rescrape_task_ids'
+        'rescrape_task_ids',
+        'organize_task_ids'
     ],
     title: 'NfoRetryResponse'
 } as const;
@@ -10404,6 +10415,10 @@ export const NfoRetryStatusSchema = {
             type: 'integer',
             title: 'Failed'
         },
+        organize_queued: {
+            type: 'integer',
+            title: 'Organize Queued'
+        },
         busy_field_review_ids: {
             items: {
                 type: 'integer'
@@ -10429,6 +10444,7 @@ export const NfoRetryStatusSchema = {
         'rescrape',
         'skipped',
         'failed',
+        'organize_queued',
         'busy_field_review_ids',
         'busy_identity_review_ids'
     ],

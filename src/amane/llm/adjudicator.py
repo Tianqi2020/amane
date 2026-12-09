@@ -110,6 +110,23 @@ class IdentityAdjudicator(ConflictAdjudicator, Protocol):
         ...
 
 
+@runtime_checkable
+class CheckedAdjudicator(IdentityAdjudicator, Protocol):
+    """能区分「请求失败」与「大模型没把握」的裁决器: 请求失败 (冷却、找不到命令、接口报错) 返回 None.
+
+    刮削路径不区分, 沿用把失败当作无法判断的 ``adjudicate`` / ``adjudicate_identity``;
+    手动重试要区分: 失败时不改任何记录.
+    """
+
+    async def try_adjudicate(
+        self, number: str, conflicts: Sequence[FieldComparison]
+    ) -> dict[MetadataField, Ruling] | None: ...
+
+    async def try_adjudicate_identity(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> Adjudication | None: ...
+
+
 _FIELD_LABEL: dict[MetadataField, str] = {
     MetadataField.TITLE: "标题",
     MetadataField.ACTORS: "演员",
@@ -256,19 +273,35 @@ class _BaseAdjudicator:
         """发一次请求取正文; 失败返回 None."""
         raise NotImplementedError
 
-    async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+    async def try_adjudicate(
+        self, number: str, conflicts: Sequence[FieldComparison]
+    ) -> dict[MetadataField, Ruling] | None:
         if not conflicts:
             return {}
         text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, conflicts))
-        return parse_rulings(text, conflicts)
+        return None if text is None else parse_rulings(text, conflicts)
+
+    async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+        rulings = await self.try_adjudicate(number, conflicts)
+        return rulings if rulings is not None else parse_rulings(None, conflicts)
+
+    async def try_adjudicate_identity(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> Adjudication | None:
+        head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
+        user = f"{head}\n{build_identity_block(number, question)}\n"
+        text = await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
+        if text is None:
+            return None
+        return Adjudication(rulings=parse_rulings(text, conflicts), identity=parse_identity(text))
 
     async def adjudicate_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
     ) -> Adjudication:
-        head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
-        user = f"{head}\n{build_identity_block(number, question)}\n"
-        text = await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
-        return Adjudication(rulings=parse_rulings(text, conflicts), identity=parse_identity(text))
+        answer = await self.try_adjudicate_identity(number, conflicts, question)
+        if answer is not None:
+            return answer
+        return Adjudication(rulings=parse_rulings(None, conflicts), identity=UNDECIDED_IDENTITY)
 
 
 class LLMAdjudicator(_BaseAdjudicator):

@@ -86,11 +86,31 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         return [found[key] for key in sorted(found)]
 
     async def replace_nfo_reviews(self, metadata_id: int, reviews: Sequence[NfoFieldReview]) -> None:
-        """整体替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行."""
+        """替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行.
+
+        人工处理过的行 (``MANUAL``) 原样保留, 同字段的新行不再插入: 用户选定的取值不被重刮改写.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            await session.exec(delete(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == metadata_id))
+            manual = set(
+                (
+                    await session.exec(
+                        select(col(NfoFieldReview.field)).where(
+                            col(NfoFieldReview.metadata_id) == metadata_id,
+                            col(NfoFieldReview.status) == NfoReviewStatus.MANUAL,
+                        )
+                    )
+                ).all()
+            )
+            await session.exec(
+                delete(NfoFieldReview).where(
+                    col(NfoFieldReview.metadata_id) == metadata_id,
+                    col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
+                )
+            )
             for review in reviews:
+                if review.field in manual:
+                    continue
                 review.metadata_id = metadata_id
                 session.add(review)
             await session.commit()
@@ -155,28 +175,3 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         stmt = stmt.order_by(col(IdentityReview.id))
         async with self._session() as session:
             return list((await session.exec(stmt)).all())
-
-    async def settle_pending_nfo_review(
-        self,
-        review_id: int,
-        *,
-        status: NfoReviewStatus,
-        choice: NfoReviewChoice | None,
-        confidence: float | None,
-        reason: str,
-    ) -> NfoFieldReview | None:
-        """重问大模型后更新仍待审的记录; 记录已不是待审 (被人工处理或重刮替换) 或不存在时不动并返回 None."""
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            review = await session.get(NfoFieldReview, review_id)
-            if review is None or review.status is not NfoReviewStatus.PENDING:
-                return None
-            review.status = status
-            review.choice = choice
-            review.confidence = confidence
-            review.reason = reason
-            review.updated_at = _utcnow()
-            session.add(review)
-            await session.commit()
-            await session.refresh(review)
-            return review

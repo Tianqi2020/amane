@@ -73,8 +73,10 @@ class NfoRetryItemKind(StrEnum):
 
 
 class NfoRetryRequest(BaseModel):
-    field_review_ids: list[int] = Field(default_factory=list, description="要重试的字段冲突判定记录 id")
-    identity_review_ids: list[int] = Field(default_factory=list, description="要重试的身份审核 id")
+    field_review_ids: list[int] = Field(
+        default_factory=list, max_length=1000, description="要重试的字段冲突判定记录 id"
+    )
+    identity_review_ids: list[int] = Field(default_factory=list, max_length=1000, description="要重试的身份审核 id")
     all_pending: bool = Field(default=False, description="为真时重试全部待审条目, 忽略上面两个列表")
     kind: NfoRetryItemKind | None = Field(default=None, description="配合 all_pending: 只重试这一类; 缺省为两类都重试")
 
@@ -84,13 +86,14 @@ class NfoRetryOutcome(StrEnum):
     PENDING = "pending"
     RESCRAPE = "rescrape"
     SKIPPED = "skipped"
+    FAILED = "failed"
 
 
 class NfoRetryItem(BaseModel):
     kind: NfoRetryItemKind
     id: int
     outcome: NfoRetryOutcome
-    """decided: 采用 (字段) / 判为同一部并清除待审 (身份); pending: 仍待人工; rescrape: 已转重刮; skipped: 已不再待审."""
+    """decided: 采用 (字段) / 判为同一部并清除待审 (身份); pending: 仍待人工; rescrape: 已转重刮; skipped: 已不再待审; failed: 请求失败, 记录没有改动."""
 
 
 class NfoRetryResponse(BaseModel):
@@ -104,6 +107,8 @@ class NfoRetryResponse(BaseModel):
     """为真时在后台执行, 进度见 GET /nfo-reviews/retry/status; 否则 ``items`` 已是结果."""
     items: list[NfoRetryItem]
     rescrape_task_ids: list[int]
+    organize_task_ids: list[int]
+    """采用了新取值或清除了身份待审后, 为所在库开启自动整理的文件入队的整理任务 (重写 NFO)."""
 
 
 class NfoRetryStatus(BaseModel):
@@ -115,5 +120,6 @@ class NfoRetryStatus(BaseModel):
     rescrape: int
     skipped: int
     failed: int
+    organize_queued: int
     busy_field_review_ids: list[int]
     busy_identity_review_ids: list[int]

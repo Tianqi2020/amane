@@ -4,17 +4,18 @@ import type { NfoRetryItemKind } from "@/client/types.gen";
 import { confirm } from "@/lib/confirm";
 import type { ReviewRetry } from "./use-review-retry";
 
-/** 待审列表上方的「重试所选 / 重试全部待审」与后台批量的进度. */
+/** 待审列表上方的「重试所选 / 重试全部待审」与后台批量的进度、停止按钮. */
 export function RetryToolbar({
   retry,
   kind,
   selected,
-  onSubmitted,
+  onAccepted,
 }: {
   retry: ReviewRetry;
   kind: NfoRetryItemKind;
   selected: readonly number[];
-  onSubmitted: () => void;
+  /** 请求被接受后 (失败时不调用): 清空选择. */
+  onAccepted: () => void;
 }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const { progress } = retry;
@@ -24,8 +25,8 @@ export function RetryToolbar({
       kind === "field"
         ? { field_review_ids: [...selected] }
         : { identity_review_ids: [...selected] },
+      onAccepted,
     );
-    onSubmitted();
   }
 
   async function retryAll() {
@@ -35,8 +36,7 @@ export function RetryToolbar({
       confirmLabel: t("retry.button"),
     });
     if (!ok) return;
-    retry.retry({ all_pending: true, kind });
-    onSubmitted();
+    retry.retry({ all_pending: true, kind }, onAccepted);
   }
 
   return (
@@ -68,6 +68,15 @@ export function RetryToolbar({
           <Text size="xs" c="dimmed">
             {t("retry.progress", { done: progress.done, total: progress.total })}
           </Text>
+          <Button
+            size="compact-xs"
+            variant="default"
+            color="red"
+            loading={retry.cancelling}
+            onClick={retry.cancel}
+          >
+            {t("retry.stop")}
+          </Button>
         </Group>
       )}
     </Group>

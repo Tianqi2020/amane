@@ -249,8 +249,11 @@
     "stillPending": "大模型仍没有把握, 保持待审",
     "rescraped": "已重新排队刮削, 稍后刷新",
     "started": "已开始在后台重试 {{num}} 项",
-    "nothing": "没有可重试的条目 (已处理或正在重试 {{inFlight}} 项)",
     "progress": "重试进度 {{done}} / {{total}}",
-    "batchDone": "重试完成: 采用 {{decided}} 项, 仍待审 {{pending}} 项, 转重刮 {{rescrape}} 项"
+    "batchDone": "重试完成: 采用 {{decided}} 项, 仍待审 {{pending}} 项, 转重刮 {{rescrape}} 项, 请求失败 {{failed}} 项, 跳过 {{skipped}} 项",
+    "failed": "请求失败 (大模型不可用或接口报错), 记录没有改动",
+    "stop": "停止",
+    "nothingInFlight": "这些条目已在重试中 ({{inFlight}} 项), 没有重复提交",
+    "nothingHandled": "没有可重试的条目: 已被处理或不再待审"
   }
 }

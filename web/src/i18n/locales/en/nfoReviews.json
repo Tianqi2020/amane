@@ -253,8 +253,11 @@
     "stillPending": "The LLM is still unsure; kept pending",
     "rescraped": "Re-scrape queued; refresh in a moment",
     "started": "Retrying {{num}} item(s) in the background",
-    "nothing": "Nothing to retry (already handled or {{inFlight}} already retrying)",
     "progress": "Retry progress {{done}} / {{total}}",
-    "batchDone": "Retry finished: {{decided}} applied, {{pending}} still pending, {{rescrape}} re-scraped"
+    "batchDone": "Retry finished: {{decided}} applied, {{pending}} still pending, {{rescrape}} re-scraped, {{failed}} failed, {{skipped}} skipped",
+    "failed": "Request failed (LLM unavailable or API error); nothing was changed",
+    "stop": "Stop",
+    "nothingInFlight": "Already retrying ({{inFlight}} item(s)); not submitted again",
+    "nothingHandled": "Nothing to retry: already handled or no longer pending"
   }
 }

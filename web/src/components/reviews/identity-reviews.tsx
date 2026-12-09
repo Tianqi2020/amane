@@ -88,6 +88,18 @@ export function IdentityReviews() {
     });
   }
 
+  /** 表头复选框只作用于本页, 不动其它页已选的条目. */
+  function togglePage(on: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const i of items) {
+        if (on) next.add(i.id);
+        else next.delete(i.id);
+      }
+      return next;
+    });
+  }
+
   const resolve = useMutation({
     ...resolveIdentityReviewMutation(),
     onSuccess: (res) => {
@@ -126,7 +138,7 @@ export function IdentityReviews() {
           retry={retry}
           kind="identity"
           selected={[...selected]}
-          onSubmitted={() => setSelected(new Set())}
+          onAccepted={() => setSelected(new Set())}
         />
       )}
       {items.length === 0 && !isLoading ? (
@@ -145,11 +157,7 @@ export function IdentityReviews() {
                       aria-label={t("retry.selectAll")}
                       checked={allOnPage}
                       indeterminate={!allOnPage && items.some((i) => selected.has(i.id))}
-                      onChange={(e) =>
-                        setSelected(
-                          e.currentTarget.checked ? new Set(items.map((i) => i.id)) : new Set(),
-                        )
-                      }
+                      onChange={(e) => togglePage(e.currentTarget.checked)}
                     />
                   </Table.Th>
                 )}
@@ -165,7 +173,7 @@ export function IdentityReviews() {
                 <ReviewRow
                   key={item.id}
                   item={item}
-                  busy={resolve.isPending}
+                  busy={resolve.isPending || retry.isBusyIdentity(item.id)}
                   selectable={canRetry}
                   selected={selected.has(item.id)}
                   onSelect={(on) => toggle(item.id, on)}

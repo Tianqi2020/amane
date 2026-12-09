@@ -2556,8 +2556,30 @@
           "nfo-reviews"
         ],
         "summary": "Nfo Retry Status",
-        "description": "后台重试的进度 (累计到全部做完; 之后再提交时清零), 与仍在重试中的条目 id.",
+        "description": "后台重试的进度 (按条目计数, 累计到全部做完; 之后再提交时清零), 与仍在重试中的条目 id.",
         "operationId": "nfo_retry_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NfoRetryStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/nfo-reviews/retry/cancel": {
+      "post": {
+        "tags": [
+          "nfo-reviews"
+        ],
+        "summary": "Cancel Nfo Retry",
+        "description": "停止后台重试: 已完成的保留, 没做完的不再继续. 没有批量在跑时无操作.",
+        "operationId": "cancel_nfo_retry",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -18554,7 +18576,8 @@
           "decided",
           "pending",
           "rescrape",
-          "skipped"
+          "skipped",
+          "failed"
         ],
         "title": "NfoRetryOutcome"
       },
@@ -18565,6 +18588,7 @@
               "type": "integer"
             },
             "type": "array",
+            "maxItems": 1000,
             "title": "Field Review Ids",
             "description": "要重试的字段冲突判定记录 id"
           },
@@ -18573,6 +18597,7 @@
               "type": "integer"
             },
             "type": "array",
+            "maxItems": 1000,
             "title": "Identity Review Ids",
             "description": "要重试的身份审核 id"
           },
@@ -18632,6 +18657,13 @@
             },
             "type": "array",
             "title": "Rescrape Task Ids"
+          },
+          "organize_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Organize Task Ids"
           }
         },
         "type": "object",
@@ -18642,7 +18674,8 @@
           "skipped_in_flight",
           "background",
           "items",
-          "rescrape_task_ids"
+          "rescrape_task_ids",
+          "organize_task_ids"
         ],
         "title": "NfoRetryResponse"
       },
@@ -18680,6 +18713,10 @@
             "type": "integer",
             "title": "Failed"
           },
+          "organize_queued": {
+            "type": "integer",
+            "title": "Organize Queued"
+          },
           "busy_field_review_ids": {
             "items": {
               "type": "integer"
@@ -18705,6 +18742,7 @@
           "rescrape",
           "skipped",
           "failed",
+          "organize_queued",
           "busy_field_review_ids",
           "busy_identity_review_ids"
         ],
