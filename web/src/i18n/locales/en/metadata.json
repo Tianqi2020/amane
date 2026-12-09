@@ -507,5 +507,18 @@
     "find": "Find duplicates",
     "submitted": "Looking for duplicates.",
     "openReviews": "Open \"Duplicate names\" in Review"
+  },
+  "tagTranslation": {
+    "open": "Tag translations",
+    "title": "Tag translations",
+    "intro": "Tags are translated through this table, so the same original tag always gets the same translation. Editing a translation here changes the tag on every film that uses the old one (merging if the new one already exists) and rewrites their NFO files.",
+    "searchPlaceholder": "Search by original or translation",
+    "source": "Original",
+    "translated": "Translation",
+    "origin": "Source",
+    "auto": "Automatic",
+    "manual": "Manual",
+    "retranslateNote": "Films already in the library are not re-translated automatically. To re-translate their tags from this table, select them in the film list and rescrape with the translation cache kept (the sites are not fetched again).",
+    "openMetadata": "Open film list"
   }
 }

@@ -930,7 +930,7 @@
       },
       "translate_fields": {
         "label": "Fields to Translate",
-        "description": "Currently only title and plot are supported",
+        "description": "Title, plot and tags can be translated. Tags go through the tag translation table, so the same Japanese tag always gets the same translation; edit it from the tag page. Series are never translated: folder names and collections keep the original",
         "$": {
           "options": {
             "title": "Title",
