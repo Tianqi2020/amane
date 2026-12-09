@@ -54,10 +54,16 @@ def _winner_first(urls: list[str], winner: str | None) -> list[str]:
     return ([winner] if winner else []) + [u for u in urls if u != winner]
 
 
-async def _acquire_first(urls: list[str], store: ResourceStore, client: WebClient) -> tuple[str | None, Path | None]:
+TRAILER_MAX_BYTES = 2 * 1024**3
+"""预告片下载上限. 常见约 65-75 MB; 上限只挡上游谎报或失控的传输, 取远大于实际的 2 GiB."""
+
+
+async def _acquire_first(
+    urls: list[str], store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
+) -> tuple[str | None, Path | None]:
     """按序尝试候选, 命中即停. 候选是同一张图的回退链, 逐个下载只会把它在 Resource 里存成多份."""
     for url in urls:
-        local = await store.acquire(url, client)
+        local = await store.acquire(url, client, max_bytes=max_bytes)
         if local:
             return url, local
     return None, None
@@ -271,7 +277,7 @@ async def materialize_images(
     # 下载预告片.
     trailer_winner: str | None = None
     if DownloadableResource.trailer in kinds:
-        trailer_winner, _ = await _acquire_first(trailer_urls, store, client)
+        trailer_winner, _ = await _acquire_first(trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES)
 
     # 下载剧照: 按站点优先级, 有结果即停.
     if DownloadableResource.extrafanart in kinds and extrafanart_urls:
