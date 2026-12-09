@@ -446,3 +446,15 @@ async def test_seeding_removes_stale_seed_rows_and_replaces_pending_placeholders
         GenreMappingAction.MAP,
     )
     assert all(r.source_name != "偷窥" for r in await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW]))
+
+
+async def test_blocked_names_are_counted_apart_from_dropped_attributes(repo: Repository) -> None:
+    from amane.db.models import FacetKind, FacetRule, FacetRuleAction
+
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="NTR", action=FacetRuleAction.BLOCK))
+        await session.commit()
+    await _seed(repo, {"AAA-001": ["寝取", "高清"]})
+    outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
+    assert outcome.result is not None
+    assert (outcome.result.blocked, outcome.result.attr_dropped) == (1, 1)

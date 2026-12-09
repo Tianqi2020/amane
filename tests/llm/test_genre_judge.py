@@ -45,3 +45,11 @@ def test_prompts_carry_the_catalog_and_evidence() -> None:
         [JudgeItem("甲", 3, originals=["原文"], sample_films=["AAA-001 标题"], co_tags=["巨乳"])], with_evidence=True
     )
     assert "原文" not in plain and "AAA-001 标题" in rich and "巨乳" in rich
+
+
+def test_map_to_an_attribute_code_is_dropped() -> None:
+    from amane.parsing.genre_canon import GenreKind
+
+    attr_code = next(g.code for g in load_genres() if g.kind is GenreKind.ATTR)
+    text = _answer({"tag": "甲", "action": "map", "code": attr_code, "confidence": 0.9})
+    assert parse_verdicts(text, ["甲"]) == []

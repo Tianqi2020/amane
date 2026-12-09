@@ -30,7 +30,7 @@
 
 ## 标签类别表
 
-标签先收敛到 JavLibrary 类别表 (`src/amane/data/javlibrary_genres.json`, `kind=attr` 的属性类不算分类), 再走译名表; 唯一的管线是 `handlers/genre_canon.py::GenreCanonService`, 刮削与审核改判 / 重试经 `ScrapeHandler._translate_tags` 调用 (只在标签翻译开启时), 补救任务 `GENRE_CANONICALIZE` 按批调用同一组方法.
+标签先收敛到 JavLibrary 类别表 (`src/amane/data/javlibrary_genres.json`, `kind=attr` 的属性类不算分类), 再走译名表; 唯一的管线是 `handlers/genre_canon.py::GenreCanonService`, 刮削与审核改判 / 重试经 `ScrapeHandler._canonicalize_tags` 调用 (总会运行; 翻译只在 `llm.translate_fields` 含标签且有翻译器时), 补救任务 `GENRE_CANONICALIZE` 按批调用同一组方法.
 
 - **顺序**: 生成型丢弃 (`parsing/generated_tags.py`, 拼坏的 `X·4P` 拆成 `X` 与 `3P・4P`) → `GenreCanonicalizer` 判定 → 需要翻译的 (未映射、待判、规范名含假名) 收齐后经 `TagTranslator.translate_names` 一次批量翻译 → 译文回过一次判定 (译文已被映射 / 判成属性 / 表外分类的照办) → 最终名字过治理规则 (`resolve_name`, 被屏蔽的不写、别名改走) → 仍未判定的译文记成待审行 → 去重保序. VR 固定写法原样保留. 刮削与补救任务无论有没有翻译器都走前几步, 只有翻译要翻译器且开了标签翻译.
 - **映射优先级**: 库里的手动 / 大模型 / 规则判定行 > 内置种子 (`genre_seed.json`) > 库里来源为种子的行与刚记下的待判占位 (可能是旧版本) > 比对键等于某类别名 (日文名、英文名、两种中文显示名、当前显示名; **不含 JavLibrary 机翻名**, 机翻名只在没有改写时等于显示名). 比对键先折日文新字体. 自动写入不覆盖手动行. 种子与类别表里显示名撞车的写法按日文名核对 (回归测试保证四种目标语言下每个内容类别的显示名判回自己).

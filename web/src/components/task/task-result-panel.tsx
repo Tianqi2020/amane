@@ -352,6 +352,11 @@ export function GenreCanonicalizeCounts({
           {t("result.genreCanonicalize.seeded", { value: result.seeded ?? 0 })}
         </Badge>
       )}
+      {(result.blocked ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.genreCanonicalize.blocked", { value: result.blocked ?? 0 })}
+        </Badge>
+      )}
       {(result.split ?? 0) > 0 && (
         <Badge variant="light" color="gray">
           {t("result.genreCanonicalize.split", { value: result.split ?? 0 })}
