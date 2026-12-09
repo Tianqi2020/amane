@@ -13,7 +13,6 @@ from ...db.models import (
     SeriesFolderResolution,
     SeriesFolderReview,
     SeriesFolderReviewStatus,
-    TaskType,
 )
 from ...db.repo_types import WriteMode
 from ...db.repos import SeriesFolderReviewRow
@@ -188,14 +187,15 @@ async def resolve_series_folder_review(
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
     # 系列文件夹复核由整理本身产生, 处理后接着整理, 不看 Library.auto_organize (它只管刮削侧的后续整理).
-    task = await repo.create_task(
-        TaskType.ORGANIZE,
+    organize = await repo.enqueue_organize(
         OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
         group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
     )
-    assert task.id is not None
-    logger.info("series folder review resolved", review_id=review_id, action=str(req.action), organize_task=task.id)
+    organize_ids = [t.id for t, _reused in organize if t.id is not None]
+    logger.info(
+        "series folder review resolved", review_id=review_id, action=str(req.action), organize_tasks=organize_ids
+    )
     return SeriesFolderResolveResponse(
         review=_item(resolved, number=metadata.number, title=metadata.title, path=media.path, raw=metadata.raw),
-        organize_task_ids=[task.id],
+        organize_task_ids=organize_ids,
     )
