@@ -40,6 +40,10 @@ def _adapt_datetime(val: datetime) -> str:
 register_sqlite_datetime_adapters()
 
 
+BACKUP_DIRNAME = "backups"
+"""数据目录下存放按需备份 (如孤儿清理前) 的子目录; 迁移前备份仍在数据目录顶层."""
+
+
 def migrations_dir() -> Path:
     return Path(__file__).parent / "migrations"
 
@@ -72,6 +76,10 @@ def backup_sqlite_database(
         dst = sqlite3.connect(bak_path)
         try:
             src.backup(dst)
+        except BaseException:
+            dst.close()
+            bak_path.unlink(missing_ok=True)  # 中途失败不留残缺的备份
+            raise
         finally:
             dst.close()
     finally:
