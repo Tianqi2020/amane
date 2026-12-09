@@ -139,7 +139,11 @@ def execute_organize(
                 )
                 return OrganizeResult(outcome=PlaceOutcome.FAILED, error=check.error)
             case TargetState.FREE:
-                pass
+                if dest.is_symlink():
+                    # FREE 对断链符号链接也成立 (跟随链接后什么都没有), 但 fsops 的落盘按 lexists 视其为占用.
+                    # 只删链接本身 (经记账, 不跟随); 有效链接到不了这里 (会判 SAME 或 OCCUPIED).
+                    logger.info("organize replacing dangling symlink", dest=str(dest))
+                    fsops.remove(dest, library_root=library_root)
 
         match mode:
             case MoveMode.MOVE:
