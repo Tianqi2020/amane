@@ -14,6 +14,7 @@
   r18dev 只收 DMM, 看不到 mgstage 独卖的素人系; 与这些系列同名的前缀即使在 r18dev 里 100% 属于该集团也不收:
   mousouzoku 去掉 GANA (r18dev 里只有 AVS collector's 8 部, 实为 mgstage ナンパTV 的 200GANA 大系列, 省略数字段的
   ``GANA-xxxx`` 会被识别成有码片, 收进表会去妄想族取同号的另一部).
+- 与 MGSTAGE 表重叠的前缀 (faleno 7 / dahlia 3 / waap 67 / mousouzoku 12, 另 waap 与 prestige 共用 EXD): 重叠只意味着两站都可能有该前缀的作品, 不等于归属别家; MGSTAGE 表只是 sitemap 前缀集合, 没有逐前缀的数量与片商信息, 离线无法判定 mgstage 上该前缀属于谁, 因此一律不移出 (多查一次只是多一个请求, 漏查则丢结果). 这些重叠前缀在 r18dev 里 95% 以上属于本集团, 例外: mousouzoku 的 HAME (82%, 其余 ハメスタグラム) 与 MGMR (84%, 其余 MEGAMI), 待用户或联网核对 mgstage 后再定; EXD 在 r18dev 里 176 部为ドリームチケット、2 部为プレステージ, 保留.
 - 回放核对: 用开发库的影片 (含任务结果) 核对「片商归属该站的影片, 其前缀都在该站表内」(漏掉数 0).
 """
 
