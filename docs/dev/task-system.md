@@ -229,10 +229,11 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 任务中途取设置
 
-处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份; 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
+处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份 (刮削聚合除外, 见下); 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
 
-- **任务开始时定**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛) 及旧 NFO 裁决器; 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
-- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记开始时的.
+- **取处理器构造时那一代 (不经来源)**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛), 与站点工厂、旧 NFO 裁决器同一代, 来历的 aggregate / legacy_nfo 也记这一份.
+- **任务开始时定**: 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
+- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记构造时那一代的.
 - **每项重取**: 整理每个文件、批量超分每张海报开始前取一次, 之后该项用同一份.
 - 某步 / 某项取到的设置与上一份在该步相关的段上不同, 记一条 info `settings changed during task` (任务号、步骤、变化的设置路径, 不含值; 比对用 `observability/provenance.py::changed_paths`, 先脱敏). 密钥轮换脱敏后看不出, 翻译器换新时带 `object_replaced`.
 
