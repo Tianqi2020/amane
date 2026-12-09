@@ -26,6 +26,7 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..observability import current, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
+from ..utils.name_key import is_placeholder_name
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .actor_merge import (
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
@@ -874,7 +875,9 @@ def _sanitize_aggregated_lists(meta: AggregatedMetadata) -> None:
     # 同名重复视为噪声 (源站布局镜像 / 爬虫瑕疵), 不入库存.
     meta.actors = _dedupe_film_actors(meta.actors)
     meta.tags = _dedupe_names(meta.tags)
-    meta.directors = _dedupe_names(meta.directors)
+    # 导演里的占位值 (单字母 / 纯符号 / 不明) 与错填成片商 / 发行商 / 系列的值不是人名.
+    own = (meta.studio, meta.publisher, meta.series)
+    meta.directors = [d for d in _dedupe_names(meta.directors) if not is_placeholder_name(d, same_as=own)]
 
 
 def _fill_scalar(

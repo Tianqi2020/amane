@@ -348,3 +348,39 @@ async def test_tag_merge_rejects_kana_canonical_when_group_has_kana_free_member(
 
     assert rejected.status_code == 400, rejected.text
     assert (await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "内射"})).status_code == 200
+
+
+async def test_director_merge_rewrites_films_without_nfo_sync_and_undo_restores(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    await repo.upsert_metadata("D-1", directors=["宝瀬博教"])
+    await repo.upsert_metadata("D-2", directors=["宮瀬博教"])
+    draft = FacetGroupDraft(
+        kind=FacetKind.DIRECTOR,
+        names=["宝瀬博教", "宮瀬博教"],
+        suggested_canonical="宝瀬博教",
+        confidence=0.6,
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.DIRECTOR, [(draft, {"宝瀬博教": 1, "宮瀬博教": 1})])
+
+    merged = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "宝瀬博教"})
+
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["review"]["kind"] == "director" and merged.json()["sync_task_ids"] == []
+    film = await repo.get_metadata_by_number("D-2")
+    assert film is not None and film.directors == ["宝瀬博教"]
+    assert await _sync_tasks(repo) == []
+
+    undone = await client.post(f"facet-dedup-reviews/{row.id}/undo")
+
+    assert undone.status_code == 200, undone.text
+    film = await repo.get_metadata_by_number("D-2")
+    assert film is not None and film.directors == ["宮瀬博教"]
+
+
+async def test_director_dedup_task_can_be_submitted(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    resp = await client.post("tasks", json={"type": "facet_dedup", "kind": "director"})
+
+    assert resp.status_code in (200, 201, 202), resp.text

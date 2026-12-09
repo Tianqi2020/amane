@@ -1,10 +1,11 @@
-import { Badge, Group, Stack, Text, Title } from "@mantine/core";
-import { IconStar } from "@tabler/icons-react";
+import { Badge, Button, Group, Stack, Text, Title } from "@mantine/core";
+import { IconArrowRight, IconStar } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { listFacetsOptions } from "@/client/@tanstack/react-query.gen";
 import type { FacetResponse } from "@/client/types.gen";
+import { CatalogKindTabs } from "@/components/media/catalog-kind-tabs";
 import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
 import { CATALOG_FACET_KINDS, FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_KIND_ICON } from "@/lib/facets";
@@ -147,12 +148,8 @@ function KindSection({ kind }: { kind: CatalogKind }) {
 
   return (
     <Stack gap="sm">
-      <Link
-        to="/catalog/$kind"
-        params={{ kind }}
-        style={{ textDecoration: "none", color: "inherit", width: "fit-content" }}
-      >
-        <Group gap="xs" style={{ cursor: "pointer" }}>
+      <Group gap="xs" justify="space-between" wrap="nowrap">
+        <Group gap="xs">
           <Icon size={18} stroke={1.5} />
           <Text fw={600}>
             {t(`browse.kinds.${kind}`)}
@@ -161,7 +158,17 @@ function KindSection({ kind }: { kind: CatalogKind }) {
             </Text>
           </Text>
         </Group>
-      </Link>
+        <Link to="/catalog/$kind" params={{ kind }} style={{ textDecoration: "none" }}>
+          <Button
+            component="span"
+            variant="light"
+            size="compact-sm"
+            rightSection={<IconArrowRight size={14} />}
+          >
+            {t("browse.viewAll", { count: total })}
+          </Button>
+        </Link>
+      </Group>
 
       {isLoading && (
         <Text size="sm" c="dimmed">
@@ -196,6 +203,7 @@ function CatalogIndexPage() {
           {t("browse.subtitle")}
         </Text>
       </div>
+      <CatalogKindTabs active="overview" />
       <FavoriteSection />
       {CATALOG_FACET_KINDS.map((kind) => (
         <KindSection key={kind} kind={kind} />

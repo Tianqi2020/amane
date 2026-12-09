@@ -201,6 +201,8 @@
   "browse": {
     "title": "分类浏览",
     "subtitle": "按演员、标签、制作商等浏览影片",
+    "overview": "总览",
+    "viewAll": "查看全部（{{count}}）",
     "searchPlaceholder": "搜索分类名称…",
     "count": "{{count}} 部",
     "kinds": {

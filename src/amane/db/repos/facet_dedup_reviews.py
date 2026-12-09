@@ -12,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..models import (
     Actor,
     ActorAlias,
+    Director,
     FacetDedupReview,
     FacetDedupSource,
     FacetDedupStatus,
@@ -55,6 +56,7 @@ DEDUP_KINDS: tuple[FacetKind, ...] = (
     FacetKind.SERIES,
     FacetKind.ACTOR,
     FacetKind.TAG,
+    FacetKind.DIRECTOR,
 )
 _UNDOABLE = (FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.MERGED)
 
@@ -78,7 +80,7 @@ async def _void_sougouwiki_pending(
 _PREFIX_RE = re.compile(r"[A-Za-z]+")
 _PREFIX_LIMIT = 3
 
-type _Entity = Actor | Tag | Studio | Publisher | Series
+type _Entity = Actor | Director | Tag | Studio | Publisher | Series
 
 
 def _number_prefix(number: str) -> str:
@@ -87,9 +89,13 @@ def _number_prefix(number: str) -> str:
     return found.group().upper() if found else number.strip().split("-")[0]
 
 
-def _entity_model(kind: FacetKind) -> type[Actor] | type[Tag] | type[Studio] | type[Publisher] | type[Series]:
+def _entity_model(
+    kind: FacetKind,
+) -> type[Actor] | type[Director] | type[Tag] | type[Studio] | type[Publisher] | type[Series]:
     if kind == FacetKind.ACTOR:
         return Actor
+    if kind == FacetKind.DIRECTOR:
+        return Director
     if kind == FacetKind.TAG:
         return Tag
     if kind in SCALAR_FACETS:
