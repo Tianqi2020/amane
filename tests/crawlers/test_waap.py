@@ -13,8 +13,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.waap import WaapCrawler
+from amane.enums import ActorGender
 
 FIXTURES = Path(__file__).parent / "fixtures" / "waap"
 BASE = "https://www.waap.co.jp"
@@ -52,7 +53,7 @@ async def test_hit_parses_all_fields() -> None:
         number="ECB173",
         title="唾液だだ漏れ接吻と精子を飲むフェラチオ",
         actors=[
-            {"name": name, "gender": "female"}
+            FilmActor(name=name, gender=ActorGender.FEMALE)
             for name in ("南日菜乃", "逢見リカ", "小日向める", "中城葵", "星野ねね", "谷村凪咲", "久和原せいら")
         ],
         studio="ワープエンタテインメント",

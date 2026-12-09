@@ -13,8 +13,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.gloryquest import GloryQuestCrawler, page_number
+from amane.enums import ActorGender
 
 FIXTURES = Path(__file__).parent / "fixtures" / "gloryquest"
 URL = "https://www.gloryquest.tv/item.php?id=GVH-801"
@@ -41,7 +42,7 @@ async def test_hit_parses_all_fields() -> None:
     assert result == MediaMetadata(
         number="GVH-801",
         title="舐めたがりカノジョと、いつでもフェラとごっくん生活。",
-        actors=[{"name": "福田もも", "gender": "female"}],
+        actors=[FilmActor(name="福田もも", gender=ActorGender.FEMALE)],
         studio="グローリークエスト",
         release="2025-12-09",
         release_physical="2025-12-09",
