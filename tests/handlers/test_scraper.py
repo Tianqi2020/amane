@@ -613,7 +613,8 @@ class TestScrapeGenreCanonicalization:
             ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
         )
 
-        assert result.success is True and result.result.translation_failed == []
+        assert result.success is True
+        assert result.result is not None and result.result.translation_failed == []
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None
         assert metadata.tags == ["NTR", "潮吹", "Zzzz"]
