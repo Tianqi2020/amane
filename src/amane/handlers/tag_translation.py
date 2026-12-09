@@ -1,0 +1,110 @@
+"""刮削时的标签翻译: 按译名表保证同一个原文永远得到同一个译名, 表里没有的才请翻译器翻."""
+
+import asyncio
+import unicodedata
+from dataclasses import dataclass
+
+import structlog
+
+from ..db.repository import Repository
+from ..enums import Language, MetadataField
+from ..llm.protocol import Translator
+from ..parsing import VR_TAGS
+from ..utils.language import tag_needs_translation
+from ..utils.name_key import match_key
+
+logger = structlog.get_logger()
+
+MAX_TRANSLATION_LENGTH = 64
+"""标签译名的长度上限; 超出的多半是模型把解释写了进去, 当作失败保留原文."""
+
+
+@dataclass(frozen=True)
+class TagTranslationOutcome:
+    tags: list[str]
+    """译后去重保序的标签; 翻译失败的标签保持原文."""
+    failed: bool
+    """有标签需要翻译却没有拿到译文."""
+
+
+def _is_vr(tag: str) -> bool:
+    """VR 判定按写法整体相等 (见 ``parsing/file_info.py::is_vr``), 这类标签靠写法识别, 不翻译."""
+    return tag.strip().casefold() in VR_TAGS
+
+
+def _clean_translation(text: str | None) -> str | None:
+    """译名必须是单行短语; 空串、多行或过长都视为没有拿到译名."""
+    if text is None:
+        return None
+    cleaned = text.strip()
+    if not cleaned or "\n" in cleaned or "\r" in cleaned or len(cleaned) > MAX_TRANSLATION_LENGTH:
+        return None
+    return cleaned
+
+
+def _exact(text: str) -> str:
+    """精确写法比较: 只统一全半角与首尾空白, 不转简体."""
+    return unicodedata.normalize("NFKC", text).strip()
+
+
+class TagTranslator:
+    """查表优先, 未命中才翻译并写表. 全程不抛: 失败的标签保留原文并在结果里标出."""
+
+    def __init__(self, repo: Repository, translator: Translator) -> None:
+        self._repo = repo
+        self._translator = translator
+
+    async def translate(self, tags: list[str], target: Language, *, use_cache: bool) -> TagTranslationOutcome:
+        # 比对键会把繁体转简体, 日文「時間停止」与译名「时间停止」同键: 先按标签自己的键查表 (命中就用表里的译名),
+        # 没命中才看它是不是已经就是表里的某个译名 (精确写法比较, 不转简体), 是则原样保留.
+        defined = {_exact(name) for name in await self._repo.tag_translated_names(target)}
+
+        wanted = [t for t in tags if t.strip() and not _is_vr(t) and tag_needs_translation(t.strip(), target)]
+        # 按比对键先去重再翻译: 写法只差全半角、中点的标签只问一次.
+        pending: dict[str, str] = {}
+        for tag in wanted:
+            pending.setdefault(match_key(tag), tag.strip())
+
+        resolved = await self._resolve(pending, defined, target, use_cache=use_cache)
+
+        failed = False
+        out: list[str] = []
+        for tag in tags:
+            if tag not in wanted:
+                out.append(tag)
+                continue
+            translated = resolved.get(match_key(tag))
+            if translated is None:
+                failed = True
+                out.append(tag)
+            else:
+                out.append(translated)
+        return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=failed)
+
+    async def _resolve(
+        self, pending: dict[str, str], defined: set[str], target: Language, *, use_cache: bool
+    ) -> dict[str, str | None]:
+        """比对键 → 译名; 已是定名的保持原样, 查不到且翻译失败的为 ``None``."""
+        if not pending:
+            return {}
+        known = await self._repo.get_tag_translations(list(pending), target)
+        resolved: dict[str, str | None] = {key: row.translated for key, row in known.items()}
+        resolved.update({key: tag for key, tag in pending.items() if key not in known and _exact(tag) in defined})
+        todo = {key: source for key, source in pending.items() if key not in resolved}
+        results = await asyncio.gather(*(self._ask(source, target, use_cache=use_cache) for source in todo.values()))
+        resolved.update(zip(todo, results, strict=True))
+        return resolved
+
+    async def _ask(self, source: str, target: Language, *, use_cache: bool) -> str | None:
+        try:
+            raw = await self._translator.translate(source, target, MetadataField.TAGS, use_cache=use_cache)
+        except Exception as e:
+            logger.warning("tag translation failed, keeping original", error=str(e))
+            return None
+        translated = _clean_translation(raw)
+        if translated is None:
+            logger.warning("tag translation failed, keeping original")
+            return None
+        # 并发刮削同一个新标签时只有一行落表, 其余读回已有的那一行, 译名以表为准.
+        row = await self._repo.add_tag_translation(source, translated, target)
+        return row.translated

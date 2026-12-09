@@ -684,6 +684,75 @@ class TestScrapeTranslation:
         assert warned and warned[0]["field"] == "title"
         assert warned[0]["log_level"] == "warning"
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_tags_go_through_translation_table(self, repo: Repository, factory, resource_store):
+        """标签按译名表翻译: 译文写进 tags 与译名表, 再次刮削命中表, 不再问翻译器; raw 仍是原文."""
+        from amane.enums import Language
+
+        class TagStub:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, MetadataField]] = []
+
+            async def translate(self, text, target, field, *, use_cache=True):
+                self.calls.append((text, field))
+                return f"[{target}]{text}"
+
+        stub = TagStub()
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+        config.llm.translate_fields = [MetadataField.TAGS]
+        h = ScrapeHandler(
+            repo=repo,
+            factory=factory,
+            resource_store=resource_store,
+            pipeline_config=config,
+            translator=stub,
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        first = await h.handle(payload)
+        second = await h.handle(payload)
+
+        assert first.success is True and second.success is True
+        assert first.result.translation_failed == []
+        metadata = await repo.get_metadata_by_number("MIDV-123")
+        assert metadata is not None
+        assert metadata.tags == ["[zh_cn]Drama"]
+        assert metadata.raw["javdb"]["tags"] == ["Drama"]
+        assert stub.calls == [("Drama", MetadataField.TAGS)]
+        rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
+        assert [(r.source, r.translated, r.manual) for r in rows] == [("Drama", "[zh_cn]Drama", False)]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_tag_translation_failure_marked_and_original_kept(self, repo: Repository, factory, resource_store):
+        """标签翻译失败: 保留原文, 不写译名表, 结果标出 tags, 刮削仍成功."""
+        from amane.enums import Language
+
+        class FailingTranslator:
+            async def translate(self, text, target, field, *, use_cache=True):
+                return None
+
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+        config.llm.translate_fields = [MetadataField.TAGS]
+        h = ScrapeHandler(
+            repo=repo,
+            factory=factory,
+            resource_store=resource_store,
+            pipeline_config=config,
+            translator=FailingTranslator(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        result = await h.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True
+        assert result.result.translation_failed == ["tags"]
+        metadata = await repo.get_metadata_by_number("MIDV-123")
+        assert metadata is not None and metadata.tags == ["Drama"]
+        assert (await repo.list_tag_translations(search=None, offset=0, limit=10))[1] == 0
+
 
 # --- RefreshHandler 测试 ---
 

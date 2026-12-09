@@ -51,3 +51,20 @@ def needs_llm_translation(s: str, target: Language) -> bool:
     if has_letter(s):
         return target != Language.EN
     return False
+
+
+def tag_needs_translation(s: str, target: Language) -> bool:
+    """标签译至 ``target`` 是否要经译名表 / LLM.
+
+    标签是词级文本, 纯汉字写法日中同形, 不能按句子级判据当作中文; 含汉字、假名或字母的都要翻.
+    已是目标语言的 (日文目标遇假名, 英文目标遇纯字母) 与无字母的数字符号除外.
+    """
+    if not s:
+        return False
+    if has_kana(s):
+        return target != Language.JP
+    if has_han(s):
+        return True
+    if has_letter(s):
+        return target != Language.EN
+    return False
