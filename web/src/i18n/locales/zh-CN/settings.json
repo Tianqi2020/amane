@@ -111,6 +111,7 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
@@ -137,10 +138,12 @@
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -154,6 +157,7 @@
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
@@ -180,10 +184,12 @@
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -220,6 +226,7 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
@@ -246,10 +253,12 @@
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -263,6 +272,7 @@
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
@@ -289,10 +299,12 @@
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -339,6 +351,7 @@
         "description": "按站点单独设置",
         "options": {
           "airav": "airav",
+          "aurora": "aurora",
           "avbase": "avbase",
           "avsox": "avsox",
           "c0930": "c0930",
@@ -365,10 +378,12 @@
           "local_nfo": "旧 NFO",
           "mgstage": "mgstage",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "official": "official",
           "prestige": "prestige",
           "r18dev": "r18dev",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia",
           "xcity": "xcity",
           "1pondo": "1pondo",
@@ -504,6 +519,7 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
@@ -530,10 +546,12 @@
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -547,6 +565,7 @@
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
@@ -573,10 +592,12 @@
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -1181,7 +1202,9 @@
           "avbase": "avbase",
           "javdb": "javdb",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia"
         },
         "$": {
@@ -1189,7 +1212,9 @@
             "avbase": "avbase",
             "javdb": "javdb",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia"
           }
         }

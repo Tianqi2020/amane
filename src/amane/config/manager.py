@@ -110,6 +110,9 @@ _SITES_WITH_NUMBER_ROUTING: list[Any] = [
     SiteName.DEEPS,
     SiteName.GLORYQUEST,
     SiteName.NAGAE,
+    SiteName.WAAP,
+    SiteName.MOUSOUZOKU,
+    SiteName.AURORA,
 ]
 
 
@@ -132,6 +135,9 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.DEEPS,
         SiteName.GLORYQUEST,
         SiteName.NAGAE,
+        SiteName.WAAP,
+        SiteName.MOUSOUZOKU,
+        SiteName.AURORA,
     ],
     ContentType.UNCENSORED: [
         SiteName.JAVDB,
