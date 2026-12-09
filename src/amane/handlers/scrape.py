@@ -28,6 +28,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
+from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, unmask_metadata
 from ..config import NfoConfig
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
@@ -301,6 +302,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 ),
             )
 
+        # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出.
+        unmasked = self._unmask(result, start_hot)
+
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
 
@@ -419,6 +423,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
         assert meta.id is not None
+        # 锁定的字段库里仍是旧值, 它的还原记录不留.
+        locked = set(meta.locked_fields)
+        await self._repo.replace_unmask_records(meta.id, [item for item in unmasked if item.field not in locked])
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
         site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
         unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
@@ -521,6 +528,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ),
             followups=[*actor_followups, *organize_followups],
         )
+
+    @staticmethod
+    def _unmask(result: AggregateResult, hot: HotSettings) -> list[FieldUnmask]:
+        """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
+        if not hot.unmask.enabled:
+            return []
+        options = UnmaskOptions(lexicon_auto=hot.unmask.lexicon_auto, maker_masks=hot.unmask.maker_masks)
+        unmasked = unmask_metadata(result.metadata, result.raw, options)
+        if unmasked:
+            spans = [span for item in unmasked for span in item.spans]
+            current().info(
+                "masked words restored",
+                fields=[str(item.field) for item in unmasked],
+                applied=sum(1 for span in spans if span.status is UnmaskStatus.APPLIED),
+                review=sum(1 for span in spans if span.status is UnmaskStatus.REVIEW),
+            )
+        return unmasked
 
     def _note_translation_health(self, failures: Sequence[TranslationFailure], *, succeeded: bool, number: str) -> None:
         """翻译服务连续不可用时只记汇总 error (首次与其后每隔一段), 恢复时记一条 info; 逐部的失败已在各自任务结果里.
