@@ -70,7 +70,7 @@ from ..organize.path_templates import single_library_series_template_error
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..utils.path import existing_disk_path as existing_disk_path_sync
-from ..utils.path import is_descendant, nfc_path, path_is_under
+from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
 from ._common import (
     LibraryTaskLocks,
@@ -175,7 +175,7 @@ class IntentOutcome(StrEnum):
     COMMITTED = "committed"
     """文件已挪到目标, 路径已补提交; 记录保留为 ``sidecars_pending``, 等补排的整理把附属文件写全才清."""
     PENDING = "pending"
-    """记录已是 ``sidecars_pending``: 路径早已提交, 本次只确保有一个整理在排队补写附属文件."""
+    """记录已是 ``sidecars_pending``, 视频在库记录的位置上: 记录保留, 需要时确保有一个整理在排队补写附属文件."""
     CLEARED = "cleared"
     """确认没挪 / 已提交 / 无从修复, 记录已清."""
     KEPT = "kept"
@@ -330,8 +330,8 @@ async def _carry_over_subtitles(
 
 
 async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
-    assert media.id is not None
     """确保有一个整理在排队补写这个文件的附属文件; 已被排队的整理覆盖时 ``enqueue_organize`` 不新建. 入队失败返回 False."""
+    assert media.id is not None
     try:
         await repo.enqueue_organize(OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]))
     except Exception as exc:
@@ -340,8 +340,50 @@ async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
     return True
 
 
+async def _reconcile_pending(
+    repo: Repository,
+    intent: OrganizeIntent,
+    media: MediaFile,
+    source_library: Library | None,
+    *,
+    safe_dirs: Sequence[Path] | None,
+    enqueue: bool,
+) -> IntentOutcome:
+    """``sidecars_pending`` 的记录, 视频没有挪到别处 (库记录的位置就是它该在的位置).
+
+    视频在磁盘上已不在: 记录清掉 (工作文件留一行), 库内行交给调用方 / 监控按缺失删, 否则带意图的行谁也删不掉,
+    而每次对账又排一个整理, 整理又因源文件不在而失败, 循环下去. 视频在: 记录指回库记录的位置
+    (补排的整理写下的新目标作废) 并保留; ``enqueue`` 时确保有一个整理在排队补写附属文件.
+    """
+    assert media.id is not None
+    if await existing_disk_path(Path(media.path), follow_symlinks=False) is None:
+        logger.warning("organize intent: pending file no longer on disk, cleared", media_file_id=media.id)
+        await _note_intent_problem(
+            intent,
+            safe_dirs,
+            media.number,
+            f"整理被打断后待补附属文件, 但视频已不在 {media.path}: 已清除标记, 库内记录按缺失处理",
+            source_library=source_library,
+            always=True,
+        )
+        await repo.clear_organize_intent(media.id)
+        return IntentOutcome.CLEARED
+    if path_key(intent.source_path) != path_key(media.path) or path_key(intent.dest_path) != path_key(media.path):
+        await repo.begin_organize_intent(
+            media.id,
+            source_path=media.path,
+            dest_path=media.path,
+            library_root=source_library.path if source_library is not None else intent.library_root,
+            dest_library_id=None,
+            move_mode=intent.move_mode,
+        )
+    if enqueue:
+        await _ensure_sidecar_organize(repo, media)
+    return IntentOutcome.PENDING
+
+
 async def reconcile_organize_intent(
-    repo: Repository, intent: OrganizeIntent, *, safe_dirs: Sequence[Path] | None = None
+    repo: Repository, intent: OrganizeIntent, *, safe_dirs: Sequence[Path] | None = None, enqueue: bool = True
 ) -> IntentOutcome:
     """按磁盘实况处置一条整理意图 (启动对账、整理清理遇到有意图的行、挪动返回异常时共用).
 
@@ -355,7 +397,12 @@ async def reconcile_organize_intent(
       并保留; 复制 / 链接方式两边都在是正常状态, 大小一致就提交路径, 对不上同样记 error 保留.
     - 目标不在、源在: 没挪, 清记录. 两边都不在: 记 error, 清记录.
     - 库内行已不存在: 记 error (源 / 目标路径一并写进工作文件), 清记录.
+    - 库内行的路径既不是记录的源也不是目标: 记录已过期 (行被删后 id 复用、文件被另行挪走), 清记录, 不按它改行.
     补提交成功后给该行所在库排一个只含这个文件的 ORGANIZE, 补写 NFO / 链接 / 字幕.
+
+    ``sidecars_pending`` 的记录 (路径早已补提交) 视频没挪动时交给 ``_reconcile_pending``: 视频不在就清记录,
+    在就保留并 (``enqueue`` 为真时) 确保排着补写的整理. 整理任务自己调用时传 ``enqueue=False``:
+    它正在处理这个文件, 再排一个只会循环.
     """
     media_id = intent.media_file_id
     media = await repo.get_media_file(media_id)
@@ -385,11 +432,29 @@ async def reconcile_organize_intent(
         )
         await repo.clear_organize_intent(media_id)
         return IntentOutcome.CLEARED
+    if path_key(media.path) not in (path_key(source), path_key(dest)):
+        logger.error(
+            "organize intent does not match the database row, cleared as stale",
+            media_file_id=media_id,
+            path=media.path,
+            source=str(source),
+            dest=str(dest),
+        )
+        await _note_intent_problem(
+            intent,
+            safe_dirs,
+            media.number,
+            f"整理意图与库内记录对不上 (记录现指向 {media.path}), 已作废; 文件位置请人工核对",
+            source_library=source_library,
+            always=True,
+        )
+        await repo.clear_organize_intent(media_id)
+        return IntentOutcome.CLEARED
+    pending = intent.phase == INTENT_SIDECARS_PENDING
     if nfc_path(media.path) == nfc_path(str(dest)):
-        if intent.phase == INTENT_SIDECARS_PENDING:
-            # 路径早已补提交, 附属文件还没补全 (补排的整理被丢弃 / 中断): 保留记录, 确保再排一个.
-            await _ensure_sidecar_organize(repo, media)
-            return IntentOutcome.PENDING
+        if pending:
+            # 路径早已补提交, 附属文件还没补全 (补排的整理被丢弃 / 中断).
+            return await _reconcile_pending(repo, intent, media, source_library, safe_dirs=safe_dirs, enqueue=enqueue)
         await repo.clear_organize_intent(media_id)
         return IntentOutcome.CLEARED
 
@@ -399,8 +464,16 @@ async def reconcile_organize_intent(
         if not source_there:
             logger.error("organize intent: neither source nor dest on disk", media_file_id=media_id, dest=str(dest))
             await _note_intent_problem(
-                intent, safe_dirs, media.number, "整理中断后源文件与目标都不在磁盘上", source_library=source_library
+                intent,
+                safe_dirs,
+                media.number,
+                "整理中断后源文件与目标都不在磁盘上",
+                source_library=source_library,
+                always=pending,
             )
+        elif pending:
+            # 补排的整理还没挪就停了: 视频仍在库记录的位置, 待补标记保留 (不能当「没挪」清掉).
+            return await _reconcile_pending(repo, intent, media, source_library, safe_dirs=safe_dirs, enqueue=enqueue)
         await repo.clear_organize_intent(media_id)
         return IntentOutcome.CLEARED
     # 同一个文件 (大小写不敏感的盘上只差大小写、硬链接): 不是两份, 当成「目标在、源不在」, 只提交, 绝不删.
@@ -1312,6 +1385,15 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         misfit_target: Library | None,
     ) -> TaskResult[OrganizeResult]:
         indexed = await self._load_scope(payload, library)
+        # 开始时就「附属文件待补」的文件: 本任务没能把它整理成功 (被跳过 / 失败) 时, 结束前清掉标记并写工作文件,
+        # 免得标记一直挂着, 每次启动对账再排一个同样会失败的整理.
+        scope_ids = {mf.id for mf in indexed if mf.id is not None}
+        pending_ids = {
+            i.media_file_id
+            for i in await self._repo.list_organize_intents()
+            if i.phase == INTENT_SIDECARS_PENDING and i.media_file_id in scope_ids
+        }
+        settled_ids: set[int] = set()  # 本任务里挪成 / 补提交过路径的文件: 标记由整理成功或补排的整理收尾, 这里不动
         skipped = 0
         if payload.media_file_ids and not indexed:
             # 勾选快照里的行在本次运行前已消失 (自动整理的单文件范围是主要来源): 不是「空跑」, 记一次跳过.
@@ -1345,10 +1427,18 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
                         if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
                             removed.append(gone)
-                        else:
-                            intent = await self._repo.get_organize_intent(mf.id)
-                            if intent is not None:
-                                await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs)
+                        elif (intent := await self._repo.get_organize_intent(mf.id)) is not None:
+                            # 本任务就在处理这个文件: 待补记录不再另排整理 (否则排出的整理又走到这里, 循环).
+                            outcome = await reconcile_organize_intent(
+                                self._repo, intent, safe_dirs=self._safe_dirs, enqueue=False
+                            )
+                            if outcome is IntentOutcome.COMMITTED:
+                                settled_ids.add(mf.id)
+                            elif outcome is IntentOutcome.CLEARED and (
+                                gone := await self._repo.delete_missing_media_file(mf.id, mf.path)
+                            ):
+                                # 记录已清 (视频确实不在了): 行按缺失删掉, 不留给下一次.
+                                removed.append(gone)
                     else:
                         kind = await _classify_indexed(mf_path, scan)
                         if kind is LibraryFileKind.UNWANTED or kind is LibraryFileKind.SKIP:
@@ -1590,6 +1680,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
+                    if fop_result.dest is not None and media_file.id is not None:
+                        settled_ids.add(media_file.id)
                     match fop_result.outcome:
                         case PlaceOutcome.PLACED:
                             if is_misplaced:
@@ -1651,6 +1743,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 )
                     await self.report_progress(i, total, file_path.name)
                 await self.report_progress(total, total, "done")
+            await self._drop_unfinished_pending(pending_ids - settled_ids)
 
             pruned_dirs = 0
             if prune_candidates:
@@ -1761,11 +1854,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         web_client: WebClient | None,
     ) -> FileOperationsResult | None:
         media_id = media_file.id
-        if (
-            media_id is not None
-            and (stale := await self._repo.get_organize_intent(media_id)) is not None
-            and stale.phase != INTENT_SIDECARS_PENDING  # 待补附属文件的记录就是本次整理要做的事, 照常整理
-        ):
+        stale = await self._repo.get_organize_intent(media_id) if media_id is not None else None
+        # 待补附属文件的记录就是本次整理要做的事, 照常整理; 挪动前会被本次的意图覆盖, 没挪成时恢复原样.
+        pending = stale if stale is not None and stale.phase == INTENT_SIDECARS_PENDING else None
+        if stale is not None and pending is None:
             # 这个文件留着上次没收尾的意图: 先按磁盘实况对账, 不等重启.
             outcome = await reconcile_organize_intent(self._repo, stale, safe_dirs=self._safe_dirs)
             if outcome is IntentOutcome.KEPT:
@@ -1800,9 +1892,12 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             # 挪动已经开始, 不信 execute_organize 的返回值 (可能是挪完之后才出的错): 按磁盘实况单条对账.
             return await self._settle_by_disk(media_id, fop)
         if fop is None or fop.dest is None:
-            # 没有挪动 (冲突 / 失败 / 记录已消失): 意图作废.
+            # 没有挪动 (冲突 / 失败 / 记录已消失): 意图作废. 原本就是待补记录的恢复原样, 由任务末尾统一收尾.
             if gate.started:
-                await self._clear_intent(media_id)
+                if pending is not None:
+                    await self._restore_intent(pending)
+                else:
+                    await self._clear_intent(media_id)
             return fop
         try:
             found = await commit_organized_media_file(
@@ -1843,7 +1938,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         intent = await self._repo.get_organize_intent(media_id)
         if intent is None:
             return fop
-        outcome = await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs)
+        outcome = await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs, enqueue=False)
         if outcome is IntentOutcome.COMMITTED:
             return FileOperationsResult(
                 outcome=PlaceOutcome.FAILED,
@@ -1856,6 +1951,53 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 error=f"整理被打断, 源与目标状态无法确认, 已保留意图记录待核对: {intent.dest_path}",
             )
         return fop
+
+    async def _restore_intent(self, intent: OrganizeIntent) -> None:
+        """补排的整理没挪成: 把待补记录改回本次覆盖之前的样子 (阶段本来就保留着)."""
+        try:
+            await self._repo.begin_organize_intent(
+                intent.media_file_id,
+                source_path=intent.source_path,
+                dest_path=intent.dest_path,
+                library_root=intent.library_root,
+                dest_library_id=intent.dest_library_id,
+                move_mode=intent.move_mode,
+            )
+        except Exception as exc:
+            logger.error(
+                "organize intent restore failed", media_file_id=intent.media_file_id, error=str(exc), exc_info=exc
+            )
+
+    async def _drop_unfinished_pending(self, media_file_ids: set[int]) -> None:
+        """任务正常跑完, 开始时就待补附属文件、却没整理成功的文件 (被跳过 / 失败): 清掉标记, 工作文件写一行.
+
+        不清就一直挂着: 每次启动对账再排一个整理, 同样被跳过, 永远收不了尾 (原因已在本次整理的记录里).
+        库根不可达 (NAS 没连上) 或视频已挪到目标而库记录未提交 (等对账补提交) 的保留.
+        """
+        for media_file_id in sorted(media_file_ids):
+            intent = await self._repo.get_organize_intent(media_file_id)
+            if intent is None or intent.phase != INTENT_SIDECARS_PENDING:
+                continue
+            if not await path_is_dir(Path(intent.library_root)):
+                continue
+            media = await self._repo.get_media_file(media_file_id)
+            if (
+                media is not None
+                and path_key(media.path) != path_key(intent.dest_path)
+                and await existing_disk_path(Path(intent.dest_path), follow_symlinks=False) is not None
+            ):
+                continue  # 视频已在目标、库记录还指着源: 等对账补提交
+            source_library = await self._repo.get_library(media.library_id) if media is not None else None
+            await _note_intent_problem(
+                intent,
+                self._safe_dirs,
+                media.number if media is not None else None,
+                "整理被打断后补写 NFO / 链接 / 图片的整理没有完成 (被跳过或失败, 原因见本次整理的记录), "
+                "已清除待补标记, 请核对后手动整理",
+                source_library=source_library,
+                always=True,
+            )
+            await self._clear_intent(media_file_id)
 
     async def _clear_intent(self, media_file_id: int) -> None:
         try:

@@ -224,7 +224,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
     # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
-    # 补排经 enqueue_organize 去重, 放回的原任务已覆盖该文件时不再另建, 同一部片不会被两个整理重复处理.
+    # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
+    # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
     requeued, failed = await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN)
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
