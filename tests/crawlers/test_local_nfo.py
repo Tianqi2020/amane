@@ -349,3 +349,23 @@ def test_clean_plot_drops_standalone_headword_paragraphs() -> None:
     assert meta is not None and meta.plot == "中文译文。"
     only = parse_nfo("<movie><plot><![CDATA[特集]]></plot></movie>".encode(), "ABC-123")
     assert only is not None and only.plot == "特集"
+
+
+@pytest.mark.asyncio
+async def test_crawler_fetch_applies_configured_tag_rules(tmp_path: Path, http_client: HttpClient) -> None:
+    """经爬虫来源读旧 NFO 时, 标签同样按当前与默认写法过滤."""
+    custom = {
+        NfoTagCategory.STUDIO: NfoTagRule(element=NfoTagElement.TAG, template="[制作]{value}"),
+        NfoTagCategory.GENRES: NfoTagRule(element=NfoTagElement.BOTH, template="{value}"),
+    }
+    crawler = LocalNfoCrawler(client=http_client, tag_rules=[custom, NfoConfig().tags])
+    video = tmp_path / "ABC-123.mp4"
+    video.write_bytes(b"")
+    (tmp_path / "ABC-123.nfo").write_text(
+        "<movie><tag>[制作]某片商</tag><tag>中文字幕</tag><tag>巨乳</tag><tag>OL·4P</tag></movie>", encoding="utf-8"
+    )
+
+    meta = await crawler.fetch(SearchQuery("ABC-123", str(video)))
+
+    assert meta is not None
+    assert meta.tags == ["巨乳", "OL", "3P・4P"]
