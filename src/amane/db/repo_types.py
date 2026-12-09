@@ -276,6 +276,16 @@ class TagTranslationChange(BaseModel):
     facet: FacetChange | None = None
 
 
+@dataclass(frozen=True)
+class TagTranslationRepair:
+    """删掉不该进表的自动译名的结果."""
+
+    deleted: list[tuple[str, str]]
+    """被删译名行的 (原文, 译名)."""
+    deleted_rules: int
+    """随之删除的别名规则数."""
+
+
 class FacetDedupEntity(BaseModel):
     """查重要比较的一个实体: 名字、比对键、影片数与常见番号前缀."""
 

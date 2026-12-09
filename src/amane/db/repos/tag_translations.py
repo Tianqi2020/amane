@@ -1,5 +1,6 @@
 """标签译名表: 同一个原文固定同一个译名; 改译名时把库里用旧译名的影片一并改过去."""
 
+import re
 from collections.abc import Sequence
 
 from sqlalchemy import func, or_
@@ -8,18 +9,24 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...enums import Language
+from ...utils.glyphs import to_target_glyphs
+from ...utils.language import has_kana
 from ...utils.name_key import match_key
-from ..models import FacetKind, Tag, TagTranslation
+from ..models import FacetKind, FacetRule, FacetRuleAction, Tag, TagTranslation
 from ..repo_types import (
     FacetChange,
     FacetRename,
     MetadataFacetChange,
     TagTranslationChange,
+    TagTranslationRepair,
     TagTranslationSnapshot,
     _utcnow,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet
+
+_LATIN = re.compile(r"[A-Za-z]")
+"""拉丁字母; 汉字也算 Unicode 字母, 不能用 ``has_letter`` 判断."""
 
 
 class TagTranslationsRepoMixin(RepositoryMixinBase):
@@ -97,6 +104,62 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
     async def get_tag_translation(self, translation_id: int) -> TagTranslation | None:
         async with self._session() as session:
             return await session.get(TagTranslation, translation_id)
+
+    async def tag_translation_map(self, target: Language) -> dict[str, str]:
+        """该语言下 比对键(原文) → 译名 的全表."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(TagTranslation.source_key, TagTranslation.translated).where(TagTranslation.target_lang == target)
+            )
+            return dict(rows.all())
+
+    async def delete_mechanical_tag_translations(self, target: Language) -> TagTranslationRepair:
+        """删掉不该进表的自动译名, 以及由它们产生的「目标字形 → 非目标字形」别名规则.
+
+        自动译名 (``manual`` 为假) 的原文既没有假名也没有拉丁字母时, 按目标是中文的规则只做字形转换、不进表 (见
+        ``handlers/tag_translation.py``). 别名规则只删标签类、源是目标字形而目标不是, 且源或目标与这些行的原文或译名
+        同比对键的 alias 规则. 手动改过的行与含假名、含字母的原文不动. 可重复执行.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = [
+                row
+                for row in (
+                    await session.exec(select(TagTranslation).where(TagTranslation.target_lang == target))
+                ).all()
+                if not row.manual and not has_kana(row.source) and not _LATIN.search(row.source)
+            ]
+            keys = {match_key(name) for row in rows for name in (row.source, row.translated)}
+            deleted_rules = 0
+            if keys:
+                for rule in (
+                    await session.exec(
+                        select(FacetRule).where(
+                            FacetRule.kind == FacetKind.TAG, FacetRule.action == FacetRuleAction.ALIAS
+                        )
+                    )
+                ).all():
+                    rule_target = rule.target_name or ""
+                    if (
+                        to_target_glyphs(rule.source_name, target) == rule.source_name
+                        and to_target_glyphs(rule_target, target) != rule_target
+                        and {match_key(rule.source_name), match_key(rule_target)} & keys
+                    ):
+                        await session.delete(rule)
+                        deleted_rules += 1
+            deleted = [(row.source, row.translated) for row in rows]
+            for row in rows:
+                await session.delete(row)
+            await session.commit()
+            return TagTranslationRepair(deleted=deleted, deleted_rules=deleted_rules)
+
+    async def move_library_tag(self, old_name: str, new_name: str) -> FacetChange | None:
+        """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            change = await _move_library_tag(session, old_name, new_name)
+            await session.commit()
+            return change
 
     async def set_tag_translation(self, translation_id: int, translated: str) -> TagTranslationChange | None:
         """改一行的译名并置 ``manual``; 同语言里译名同为旧值的行一并跟着改 (库里只有一个旧译名实体).
