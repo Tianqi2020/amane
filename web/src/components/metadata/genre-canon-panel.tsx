@@ -1,0 +1,500 @@
+import {
+  ActionIcon,
+  Badge,
+  Button,
+  Group,
+  Loader,
+  Modal,
+  Pagination,
+  Select,
+  Stack,
+  Table,
+  Tabs,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import {
+  IconCheck,
+  IconPencil,
+  IconRestore,
+  IconSearch,
+  IconTags,
+  IconX,
+} from "@tabler/icons-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  getTaskOptions,
+  listGenreReviewsOptions,
+  listGenresOptions,
+  listTasksOptions,
+  listTasksQueryKey,
+  resetGenreNameMutation,
+  setGenreMappingMutation,
+  setGenreNameMutation,
+  submitTaskMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type { GenreItem, GenreReviewItem } from "@/client/types.gen";
+import { GenreCanonicalizeCounts } from "@/components/task/task-result-panel";
+import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
+
+const PAGE_SIZE = 20;
+
+function useErrorToast() {
+  const { t } = useTranslation("common");
+  return (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("toast.operationFailed")),
+      color: "red",
+    });
+}
+
+/** 收敛: 先预览再执行, 并展示最近一次的结果. */
+function ConvergeTab() {
+  const { t } = useTranslation("metadata");
+  const queryClient = useQueryClient();
+  const onError = useErrorToast();
+  const latest = useQuery({
+    ...listTasksOptions({ query: { type: ["genre_canonicalize"], limit: 1 } }),
+    refetchInterval: 3_000,
+  });
+  const lastDone = useQuery({
+    ...listTasksOptions({ query: { type: ["genre_canonicalize"], status: ["done"], limit: 1 } }),
+    refetchInterval: 3_000,
+  });
+  const doneId = lastDone.data?.items[0]?.id;
+  const detail = useQuery({
+    ...getTaskOptions({ path: { task_id: doneId ?? 0 } }),
+    enabled: doneId != null,
+  });
+  const submit = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () => {
+      notifications.show({ color: "blue", message: t("genreCanon.converge.submitted") });
+      void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
+    },
+    onError,
+  });
+  const latestTask = latest.data?.items[0];
+  const running = latestTask?.status === "queued" || latestTask?.status === "running";
+  const result = detail.data?.result;
+  const run = async () => {
+    const ok = await confirm({
+      title: t("genreCanon.converge.runTitle"),
+      message: t("genreCanon.converge.runBody"),
+      confirmLabel: t("genreCanon.converge.run"),
+    });
+    if (ok) submit.mutate({ body: { type: "genre_canonicalize", dry_run: false } });
+  };
+  return (
+    <Stack gap="sm">
+      <Text size="sm" c="dimmed">
+        {t("genreCanon.converge.intro")}
+      </Text>
+      <Group>
+        <Button
+          variant="default"
+          size="xs"
+          loading={submit.isPending}
+          disabled={running}
+          onClick={() => submit.mutate({ body: { type: "genre_canonicalize", dry_run: true } })}
+        >
+          {t("genreCanon.converge.preview")}
+        </Button>
+        <Button size="xs" disabled={running || submit.isPending} onClick={() => void run()}>
+          {t("genreCanon.converge.run")}
+        </Button>
+        {running && (
+          <Group gap={6}>
+            <Loader size="xs" />
+            <Text size="xs" c="dimmed">
+              {t("genreCanon.converge.running")}
+            </Text>
+          </Group>
+        )}
+      </Group>
+      <Text size="sm" fw={500}>
+        {t("genreCanon.converge.last")}
+      </Text>
+      {result?.type === "genre_canonicalize" ? (
+        <GenreCanonicalizeCounts result={result} />
+      ) : (
+        <Text size="sm" c="dimmed">
+          {t("genreCanon.converge.none")}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+const KEEP = "keep";
+const ATTR = "attr";
+const MAP_PREFIX = "map:";
+
+function ReviewRow({
+  item,
+  options,
+}: {
+  item: GenreReviewItem;
+  options: { value: string; label: string }[];
+}) {
+  const { t } = useTranslation(["metadata", "common"]);
+  const queryClient = useQueryClient();
+  const onError = useErrorToast();
+  const [choice, setChoice] = useState<string | null>(
+    item.suggested_code ? `${MAP_PREFIX}${item.suggested_code}` : null,
+  );
+  const submit = useMutation({ ...submitTaskMutation(), onError });
+  const decide = useMutation({
+    ...setGenreMappingMutation(),
+    onSuccess: () => {
+      // 判定写成手动行后, 对挂这个标签的影片重算并写库 (不碰 NFO).
+      submit.mutate({
+        body: { type: "genre_canonicalize", tags: [item.source_name], use_llm: false },
+      });
+      notifications.show({ color: "blue", message: t("genreCanon.review.applied") });
+      void queryClient.invalidateQueries({ queryKey: listGenreReviewsOptions().queryKey });
+      void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
+    },
+    onError,
+  });
+  const apply = () => {
+    if (choice == null) return;
+    const body =
+      choice === KEEP
+        ? { source_name: item.source_name, action: "keep" as const }
+        : choice === ATTR
+          ? { source_name: item.source_name, action: "attr" as const }
+          : {
+              source_name: item.source_name,
+              action: "map" as const,
+              code: choice.slice(MAP_PREFIX.length),
+            };
+    decide.mutate({ body });
+  };
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Stack gap={0}>
+          <Text size="sm">{item.source_name}</Text>
+          {(item.raw_names ?? []).length > 0 && (
+            <Text size="xs" c="dimmed">
+              {(item.raw_names ?? []).join(" / ")}
+            </Text>
+          )}
+        </Stack>
+      </Table.Td>
+      <Table.Td>{item.film_count}</Table.Td>
+      <Table.Td>
+        <Stack gap={0}>
+          <Text size="xs">{item.suggested_name ?? "-"}</Text>
+          <Text size="xs" c="dimmed" lineClamp={2}>
+            {item.reason}
+          </Text>
+        </Stack>
+      </Table.Td>
+      <Table.Td w={220}>
+        <Select
+          size="xs"
+          searchable
+          clearable={false}
+          data={options}
+          value={choice}
+          onChange={setChoice}
+          placeholder={t("genreCanon.review.pickPlaceholder")}
+        />
+      </Table.Td>
+      <Table.Td>
+        <Button
+          size="xs"
+          variant="light"
+          disabled={choice == null}
+          loading={decide.isPending || submit.isPending}
+          onClick={apply}
+        >
+          {t("genreCanon.review.apply")}
+        </Button>
+      </Table.Td>
+    </Table.Tr>
+  );
+}
+
+function ReviewTab() {
+  const { t } = useTranslation("metadata");
+  const reviews = useQuery({ ...listGenreReviewsOptions(), placeholderData: keepPreviousData });
+  const genres = useQuery(listGenresOptions());
+  const options = useMemo(() => {
+    const base = [
+      { value: KEEP, label: t("genreCanon.review.keep") },
+      { value: ATTR, label: t("genreCanon.review.attr") },
+    ];
+    const mapped = (genres.data?.items ?? [])
+      .filter((g) => g.kind === "content")
+      .map((g) => ({
+        value: `${MAP_PREFIX}${g.code}`,
+        label: t("genreCanon.review.mapTo", { name: `${g.zh_cn} (${g.ja})` }),
+      }));
+    return [...base, ...mapped];
+  }, [genres.data, t]);
+  const items = reviews.data?.items ?? [];
+  return (
+    <Stack gap="sm">
+      <Text size="sm" c="dimmed">
+        {t("genreCanon.review.intro")}
+      </Text>
+      <Table>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>{t("genreCanon.review.tag")}</Table.Th>
+            <Table.Th>{t("genreCanon.review.films")}</Table.Th>
+            <Table.Th>{t("genreCanon.review.suggest")}</Table.Th>
+            <Table.Th>{t("genreCanon.review.decision")}</Table.Th>
+            <Table.Th />
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {items.map((item) => (
+            <ReviewRow key={item.source_name} item={item} options={options} />
+          ))}
+        </Table.Tbody>
+      </Table>
+      {reviews.isSuccess && items.length === 0 && (
+        <Text c="dimmed" size="sm" ta="center" py="md">
+          {t("genreCanon.review.empty")}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function GenreRow({ item }: { item: GenreItem }) {
+  const { t } = useTranslation(["metadata", "common"]);
+  const queryClient = useQueryClient();
+  const onError = useErrorToast();
+  const [editing, setEditing] = useState(false);
+  const [cn, setCn] = useState(item.zh_cn);
+  const [tw, setTw] = useState(item.zh_tw);
+  const done = (renamed: number) => {
+    setEditing(false);
+    notifications.show({
+      color: "blue",
+      message:
+        renamed > 0
+          ? t("genreCanon.catalog.saved", { count: renamed })
+          : t("genreCanon.catalog.savedNoRename"),
+    });
+    void queryClient.invalidateQueries({ queryKey: listGenresOptions().queryKey });
+    void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+  };
+  const save = useMutation({
+    ...setGenreNameMutation(),
+    onSuccess: (res) => done(res.changed_metadata ?? 0),
+    onError,
+  });
+  const reset = useMutation({
+    ...resetGenreNameMutation(),
+    onSuccess: (res) => done(res.changed_metadata ?? 0),
+    onError,
+  });
+  const submit = () =>
+    save.mutate({
+      path: { code: item.code },
+      // 与内置值相同的不当作覆盖.
+      body: {
+        zh_cn: cn.trim() === item.builtin_zh_cn ? null : cn.trim(),
+        zh_tw: tw.trim() === item.builtin_zh_tw ? null : tw.trim(),
+      },
+    });
+  const editable = item.kind === "content";
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Text size="xs">{item.ja}</Text>
+        <Text size="xs" c="dimmed">
+          {item.jl_zh}
+        </Text>
+      </Table.Td>
+      <Table.Td>
+        {editing ? (
+          <TextInput size="xs" value={cn} onChange={(e) => setCn(e.currentTarget.value)} />
+        ) : (
+          item.zh_cn
+        )}
+      </Table.Td>
+      <Table.Td>
+        {editing ? (
+          <TextInput size="xs" value={tw} onChange={(e) => setTw(e.currentTarget.value)} />
+        ) : (
+          item.zh_tw
+        )}
+      </Table.Td>
+      <Table.Td>
+        {!editable && (
+          <Badge variant="light" color="gray">
+            {t("genreCanon.catalog.attr")}
+          </Badge>
+        )}
+        {item.overridden && (
+          <Badge variant="light" color="blue">
+            {t("genreCanon.catalog.edited")}
+          </Badge>
+        )}
+      </Table.Td>
+      <Table.Td>
+        {editable &&
+          (editing ? (
+            <Group gap={4} wrap="nowrap">
+              <ActionIcon
+                variant="subtle"
+                loading={save.isPending}
+                disabled={cn.trim() === "" || tw.trim() === ""}
+                onClick={submit}
+                aria-label={t("common:actions.save")}
+              >
+                <IconCheck size={16} />
+              </ActionIcon>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                onClick={() => setEditing(false)}
+                aria-label={t("common:actions.cancel")}
+              >
+                <IconX size={16} />
+              </ActionIcon>
+            </Group>
+          ) : (
+            <Group gap={4} wrap="nowrap">
+              <ActionIcon
+                variant="subtle"
+                onClick={() => {
+                  setCn(item.zh_cn);
+                  setTw(item.zh_tw);
+                  setEditing(true);
+                }}
+                aria-label={t("common:actions.edit")}
+              >
+                <IconPencil size={16} />
+              </ActionIcon>
+              {item.overridden && (
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  loading={reset.isPending}
+                  onClick={() => reset.mutate({ path: { code: item.code } })}
+                  aria-label={t("genreCanon.catalog.reset")}
+                >
+                  <IconRestore size={16} />
+                </ActionIcon>
+              )}
+            </Group>
+          ))}
+      </Table.Td>
+    </Table.Tr>
+  );
+}
+
+function CatalogTab() {
+  const { t } = useTranslation("metadata");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const genres = useQuery(listGenresOptions());
+  const filtered = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    const all = genres.data?.items ?? [];
+    if (!needle) return all;
+    return all.filter((g) =>
+      [g.ja, g.jl_zh, g.zh_cn, g.zh_tw, g.en].some((name) => name.toLowerCase().includes(needle)),
+    );
+  }, [genres.data, search]);
+  const pageItems = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  return (
+    <Stack gap="sm">
+      <Text size="xs" c="dimmed">
+        {t("genreCanon.catalog.note")}
+      </Text>
+      <TextInput
+        value={search}
+        onChange={(e) => {
+          setSearch(e.currentTarget.value);
+          setPage(1);
+        }}
+        placeholder={t("genreCanon.catalog.search")}
+        leftSection={<IconSearch size={16} />}
+      />
+      <Table>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>{t("genreCanon.catalog.ja")}</Table.Th>
+            <Table.Th>{t("genreCanon.catalog.zhCn")}</Table.Th>
+            <Table.Th>{t("genreCanon.catalog.zhTw")}</Table.Th>
+            <Table.Th />
+            <Table.Th />
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {pageItems.map((item) => (
+            <GenreRow key={`${item.code}:${item.zh_cn}:${item.zh_tw}`} item={item} />
+          ))}
+        </Table.Tbody>
+      </Table>
+      {filtered.length > PAGE_SIZE && (
+        <Group justify="center">
+          <Pagination
+            total={Math.ceil(filtered.length / PAGE_SIZE)}
+            value={page}
+            onChange={setPage}
+          />
+        </Group>
+      )}
+    </Stack>
+  );
+}
+
+/** 标签类别表: 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
+export function GenreCanonButton() {
+  const { t } = useTranslation("metadata");
+  const [opened, setOpened] = useState(false);
+  return (
+    <>
+      <Button
+        variant="default"
+        leftSection={<IconTags size={16} />}
+        onClick={() => setOpened(true)}
+      >
+        {t("genreCanon.open")}
+      </Button>
+      <Modal
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t("genreCanon.title")}
+        size="xl"
+        centered
+      >
+        <Stack gap="sm">
+          <Text size="sm" c="dimmed">
+            {t("genreCanon.intro")}
+          </Text>
+          <Tabs defaultValue="converge" keepMounted={false}>
+            <Tabs.List>
+              <Tabs.Tab value="converge">{t("genreCanon.tabs.converge")}</Tabs.Tab>
+              <Tabs.Tab value="review">{t("genreCanon.tabs.review")}</Tabs.Tab>
+              <Tabs.Tab value="catalog">{t("genreCanon.tabs.catalog")}</Tabs.Tab>
+            </Tabs.List>
+            <Tabs.Panel value="converge" pt="sm">
+              <ConvergeTab />
+            </Tabs.Panel>
+            <Tabs.Panel value="review" pt="sm">
+              <ReviewTab />
+            </Tabs.Panel>
+            <Tabs.Panel value="catalog" pt="sm">
+              <CatalogTab />
+            </Tabs.Panel>
+          </Tabs>
+        </Stack>
+      </Modal>
+    </>
+  );
+}

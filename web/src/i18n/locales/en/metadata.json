@@ -539,6 +539,57 @@
     "nfoRepairBody": "This will: 1. remove generated entries from film tags: file marks (Chinese subtitles, resolution, frame rate), label-style tags such as \"Studio: X\", tags equal to the number prefix, and promotion names (containing \"%OFF\" or \"セール\"); these are written from the actual files and are not genres; 2. split \"X·4P\" tags broken by older tools back into X and \"3P・4P\" (X must be an existing tag); 3. delete tags left without films that are not favorites; 4. rewrite NFO files of affected films (controlled by the NFO rewrite setting; staging libraries are not touched; file marks stay under the file-mark updater and are not touched here). Does not need tag translation; safe to run again.",
     "nfoRepairSubmitted": "Cleanup task submitted; see the task page for the result."
   },
+  "genreCanon": {
+    "open": "Genre table",
+    "title": "Tag genre table",
+    "intro": "Tags are unified to the JavLibrary genre table: synonyms merge into one genre, and attributes (quality, subtitles, promotions) are not genres and are dropped. This only changes the library; no NFO file is rewritten (new NFOs are written from library data when organizing).",
+    "tabs": {
+      "converge": "Converge",
+      "review": "Review",
+      "catalog": "Genres"
+    },
+    "converge": {
+      "intro": "Preview first, then run. Tags missing from the table are judged by the LLM (needs the NFO import LLM enabled); uncertain ones go to Review and are kept as they are until decided.",
+      "preview": "Preview",
+      "run": "Canonicalize tags",
+      "runTitle": "Canonicalize tags to the genre table",
+      "runBody": "Recomputes the tags of every film against the JavLibrary genre table: synonyms merge, attributes are dropped, the rest go through the translation table, and tags left without films (and not favorited) are deleted. Library only; no NFO is written. Safe to run again.",
+      "submitted": "Task submitted; the result appears shortly.",
+      "running": "Task running...",
+      "last": "Latest result",
+      "none": "No result yet."
+    },
+    "review": {
+      "intro": "Neither the genre table nor the built-in seed is sure about these tags: until decided they are kept as separate genres under their own names. Choose what to do and press Save and apply to recompute the films carrying the tag (no NFO written).",
+      "tag": "Tag",
+      "films": "Films",
+      "suggest": "Suggestion",
+      "reason": "Reason",
+      "decision": "Action",
+      "apply": "Save and apply",
+      "applied": "Saved; apply task submitted.",
+      "keep": "Keep as separate genre",
+      "attr": "Drop as attribute",
+      "mapTo": "Map to: {{name}}",
+      "pickPlaceholder": "Choose an action",
+      "empty": "No tags pending review."
+    },
+    "catalog": {
+      "search": "Search by Japanese or Chinese name",
+      "group": "Group",
+      "ja": "Japanese",
+      "jl": "JavLibrary name",
+      "zhCn": "Simplified display name",
+      "zhTw": "Traditional display name",
+      "attr": "Attribute",
+      "edited": "Edited",
+      "reset": "Restore default",
+      "saved_one": "Saved; the tag on {{count}} film was renamed.",
+      "saved_other": "Saved; tags on {{count}} films were renamed.",
+      "savedNoRename": "Saved.",
+      "note": "Display name priority: manual translation in the translation table > edited here > built-in rewrite > JavLibrary name. Renaming also renames matching tags already in the library (library only; no NFO is written)."
+    }
+  },
   "completeness": {
     "section": "Information completeness",
     "mode": "Missing information",
