@@ -607,3 +607,39 @@ class TestTaskLog:
 
         assert (await client.get(f"tasks/{task.id}/log", params={"limit": 0})).status_code == 422
         assert (await client.get(f"tasks/{task.id}/log", params={"limit": 5001})).status_code == 422
+
+
+class TestRetranslate:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_selects_kana_plots_only_and_dry_run_creates_nothing(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        lib = await repo.create_library(name="t", path="/lib-rt")
+        kana = "これは翻訳されなかった日本語のあらすじです。"
+        zh = "这是已经翻译好的中文简介, 只夹一个ア字."
+        for number, plot, name in (("RT-1", kana, "a"), ("RT-2", zh, "b"), ("RT-3", None, "c")):
+            await repo.upsert_metadata(number=number, plot=plot)
+            meta = await repo.get_metadata_by_number(number)
+            assert meta is not None
+            await repo.create_media_file(lib.id, path=f"/lib-rt/{name}.mp4", metadata_id=meta.id)
+
+        dry = await client.post("tasks/retranslate", json={"dry_run": True})
+        assert dry.status_code == 200
+        assert dry.json()["matched"] == 1
+        assert dry.json()["numbers"] == ["RT-1"]
+        assert dry.json()["submitted"] == 0
+        assert await repo.count_tasks() == 0
+
+        other = await client.post("tasks/retranslate", json={"library_id": lib.id + 99})
+        assert other.json()["matched"] == 0
+
+        real = await client.post("tasks/retranslate", json={})
+        assert real.json()["submitted"] == 1
+        [task] = await repo.list_tasks()
+        assert task.payload["number"] == "RT-1"
+        assert task.payload["legacy_nfo"] is True
+        assert sorted(task.payload["use_cache"]) == ["metadata", "trans"]
+
+        # 再提交一次: 覆盖既有排队任务, 沿用其 legacy_nfo.
+        again = await client.post("tasks/retranslate", json={})
+        assert again.json()["overwritten"] == 1

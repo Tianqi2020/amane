@@ -896,6 +896,14 @@
       "rate_limit": {
         "label": "Max requests per second"
       },
+      "max_concurrency": {
+        "label": "Max concurrent requests",
+        "description": "Translation requests in flight at once; the rest queue. Keep it low (1-2) for a local model such as Ollama"
+      },
+      "timeout": {
+        "label": "Request timeout (seconds)",
+        "description": "Per request, a generous multiple of normal time; queueing for a concurrency slot is not counted; a timed-out request is retried once"
+      },
       "translate_fields": {
         "label": "Fields to Translate",
         "description": "Currently only title and plot are supported",

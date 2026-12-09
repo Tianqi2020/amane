@@ -1,7 +1,8 @@
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import PurePath
-from typing import Unpack, cast
+from typing import NamedTuple, Unpack, cast
 
 import structlog
 from sqlalchemy import ColumnElement, or_, text, update
@@ -192,6 +193,20 @@ def _merge_auto_locks(fields: MetadataFields, locked: set[MetadataField]) -> lis
     """MANUAL 写入: 把本次写入的可锁列并入锁定集."""
     written = {_LOCK_COLUMN_FIELD[key] for key in fields if key in _LOCK_COLUMN_FIELD}
     return [str(field) for field in MetadataField if field in locked | written]
+
+
+_KANA = re.compile("[぀-ヿ]")
+"""平假名与片假名 (含标点 ・ー)."""
+
+MIN_KANA_UNTRANSLATED = 10
+"""简介含假名达到该个数, 才判为「没翻成」(排除正文里夹的零星日文名词)."""
+
+
+class UntranslatedPlotFile(NamedTuple):
+    media_id: int
+    library_id: int
+    number: str
+    content_type: ContentType
 
 
 class MetadataRepoMixin(RepositoryMixinBase):
@@ -449,6 +464,29 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 rows = (await session.exec(select(Metadata).where(col(Metadata.id).in_(chunk)))).all()
                 result.extend(rows)
             return result
+
+    async def list_untranslated_plot_files(
+        self, *, library_id: int | None = None, min_kana: int = MIN_KANA_UNTRANSLATED
+    ) -> list[UntranslatedPlotFile]:
+        """简介仍含假名 (>= ``min_kana`` 个) 且有关联文件的条目, 每个文件一行; 译文失败留日文的台账.
+
+        假名判定在 Python 侧 (SQLite 无内置正则). 按文件 id 升序. ``library_id`` 限定库.
+        """
+        stmt = (
+            select(MediaFile, Metadata)
+            .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+            .where(col(Metadata.plot).is_not(None))
+            .order_by(col(MediaFile.id).asc())
+        )
+        if library_id is not None:
+            stmt = stmt.where(col(MediaFile.library_id) == library_id)
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()
+        return [
+            UntranslatedPlotFile(media.id, media.library_id, meta.number, meta.content_type)
+            for media, meta in rows
+            if media.id is not None and meta.plot and len(_KANA.findall(meta.plot)) >= min_kana
+        ]
 
     async def get_metadata_by_number(self, number: str) -> Metadata | None:
         """大小写不敏感; 返回行保留库内原始大小写."""

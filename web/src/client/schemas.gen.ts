@@ -5148,7 +5148,9 @@ export const HotSettingsSchema = {
                 api_type: 'chat',
                 base_url: 'https://api.openai.com/v1',
                 model: '',
-                rate_limit: 2
+                rate_limit: 2,
+                max_concurrency: 2,
+                timeout: 60
             }
         },
         r18: {
@@ -5969,6 +5971,20 @@ export const LLMConfigSchema = {
             minimum: 0.1,
             title: 'Rate Limit',
             default: 2
+        },
+        max_concurrency: {
+            type: 'integer',
+            maximum: 64,
+            minimum: 1,
+            title: 'Max Concurrency',
+            default: 2
+        },
+        timeout: {
+            type: 'number',
+            maximum: 3600,
+            exclusiveMinimum: 0,
+            title: 'Timeout',
+            default: 60
         }
     },
     type: 'object',
@@ -11208,6 +11224,71 @@ export const RestoreResultSchema = {
     title: 'RestoreResult'
 } as const;
 
+export const RetranslateRequestSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只处理该库; 缺省为全部库'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只统计并列出番号, 不建任务',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'RetranslateRequest'
+} as const;
+
+export const RetranslateResponseSchema = {
+    properties: {
+        matched: {
+            type: 'integer',
+            title: 'Matched'
+        },
+        numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Numbers'
+        },
+        submitted: {
+            type: 'integer',
+            title: 'Submitted',
+            default: 0
+        },
+        overwritten: {
+            type: 'integer',
+            title: 'Overwritten',
+            default: 0
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'matched',
+        'numbers'
+    ],
+    title: 'RetranslateResponse',
+    description: '简介仍含日文假名 (译文失败留原文) 的影片, 以及补救刮削的提交结果.'
+} as const;
+
 export const RetriedRowSchema = {
     properties: {
         seq: {
@@ -11975,6 +12056,13 @@ export const ScrapeResultSchema = {
                     type: 'null'
                 }
             ]
+        },
+        translation_failed: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Translation Failed'
         }
     },
     type: 'object',

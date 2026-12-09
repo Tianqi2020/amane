@@ -364,6 +364,25 @@ class TaskBatchSubmitRequest(BaseModel):
     """上限是单次请求的任务条数, 与既有批量端点的 id 列表同口径."""
 
 
+class RetranslateRequest(BaseModel):
+    library_id: int | None = Field(default=None, description="只处理该库; 缺省为全部库")
+    dry_run: bool = Field(default=False, description="只统计并列出番号, 不建任务")
+
+
+class RetranslateResponse(BaseModel):
+    """简介仍含日文假名 (译文失败留原文) 的影片, 以及补救刮削的提交结果."""
+
+    matched: int
+    """简介没翻成、有关联文件的文件数."""
+    numbers: list[str]
+    """涉及的番号 (去重, 按文件顺序)."""
+    submitted: int = 0
+    """实际入队的刮削任务数; dry_run 时为 0."""
+    overwritten: int = 0
+    """其中覆盖了既有排队刮削任务载荷的条数."""
+    task_ids: list[int] = Field(default_factory=list)
+
+
 class TaskBatchSubmitResponse(BaseModel):
     submitted: int
     """实际入队的条数; ACTOR_SCRAPE 复用既有 queued/running 任务、刮削覆盖既有排队任务时也计入."""

@@ -651,6 +651,39 @@ class TestScrapeTranslation:
         assert metadata is not None
         assert metadata.title == "Mock Title"
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_translation_failure_logged_and_marked(self, repo: Repository, factory, resource_store):
+        """翻译返回 None (LLM 失败) 且原文需要翻译时记 warning, 结果标出字段, 刮削仍成功."""
+        from structlog.testing import capture_logs
+
+        from amane.enums import Language, MetadataField
+
+        class FailingTranslator:
+            async def translate(self, text, target, field, *, use_cache=True):
+                return None
+
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TITLE: Language.ZH_CN}
+        config.llm.translate_fields = [MetadataField.TITLE]
+        h = ScrapeHandler(
+            repo=repo,
+            factory=factory,
+            resource_store=resource_store,
+            pipeline_config=config,
+            translator=FailingTranslator(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        with capture_logs() as logs:
+            result = await h.handle(
+                ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+            )
+
+        assert result.success is True
+        assert result.result.translation_failed == ["title"]
+        warned = [e for e in logs if e["event"] == "plot translation failed, kept original"]
+        assert warned and warned[0]["field"] == "title"
+        assert warned[0]["log_level"] == "warning"
+
 
 # --- RefreshHandler 测试 ---
 

@@ -10,11 +10,14 @@ from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summar
 from ...db import MediaFile, Repository
 from ...db.models import SortOrder, Task, TaskSortField, TaskStatus, TaskType
 from ...handlers import ActorScrapePayload, ScrapePayload
+from ...handlers.models import CacheKind
 from ...observability import TaskLogPage, build_record_zip, read_task_log
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     ActorScrapeSubmission,
+    RetranslateRequest,
+    RetranslateResponse,
     ScrapeSubmission,
     TaskBatchSubmitRequest,
     TaskBatchSubmitResponse,
@@ -208,6 +211,36 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep) 
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)
+
+
+@router.post("/retranslate")
+async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)], repo: RepoDep) -> RetranslateResponse:
+    """简介仍含假名 (译文失败留日文) 的影片重新刮削: 复用各站快照, 只对没缓存的重新翻译.
+
+    失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.
+    """
+    files = await repo.list_untranslated_plot_files(library_id=req.library_id)
+    numbers = list(dict.fromkeys(f.number for f in files))
+    if req.dry_run or not files:
+        return RetranslateResponse(matched=len(files), numbers=numbers)
+    queued_legacy = await repo.queued_scrape_legacy_nfo([f.media_id for f in files])
+    payloads = [
+        ScrapePayload(
+            number=f.number,
+            content_type=f.content_type,
+            media_file_id=f.media_id,
+            use_cache={CacheKind.metadata, CacheKind.trans},
+            legacy_nfo=queued_legacy.get(f.media_id, True),
+        )
+        for f in files
+    ]
+    created = await repo.submit_scrape_tasks(payloads)
+    task_ids = [task.id for task, _ in created if task.id is not None]
+    overwritten = sum(1 for _, was in created if was)
+    logger.info("retranslate submitted", matched=len(files), submitted=len(task_ids), overwritten=overwritten)
+    return RetranslateResponse(
+        matched=len(files), numbers=numbers, submitted=len(task_ids), overwritten=overwritten, task_ids=task_ids
+    )
 
 
 @router.get("/schema")
