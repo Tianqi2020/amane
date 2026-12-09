@@ -469,13 +469,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
         """把审核页选定的取值按刮削同一条路径翻译 (``_translate_metadata``: 标题 / 简介走翻译器, 标签走译名表).
 
-        字段不在 ``llm.translate_fields`` 里时原样返回. 需要翻译却没有可用的翻译器, 或没拿到译文时第二项为 True,
-        调用方不应落库. 全程不抛.
+        字段不在 ``llm.translate_fields`` 里, 或没有翻译器 (LLM 翻译关闭, 刮削也直接写原文) 时原样返回、不算失败;
+        有翻译器却没拿到译文时第二项为 True, 调用方不应落库. 全程不抛.
         """
         if field not in self._config.llm.translate_fields:
             return value, False
         if self._translator is None:
-            return value, True
+            return value, False  # 没开 LLM 翻译: 刮削直接写原文, 这里同样不算失败
         scratch = AggregatedMetadata(number="")
         match field, value:
             case MetadataField.TITLE, str():

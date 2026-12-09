@@ -296,12 +296,17 @@ class _BaseAdjudicator:
         rulings = await self.try_adjudicate(number, conflicts)
         return rulings if rulings is not None else parse_rulings(None, conflicts)
 
+    async def _ask_identity(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> str | None:
+        head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
+        user = f"{head}\n{build_identity_block(number, question)}\n"
+        return await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
+
     async def try_adjudicate_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
     ) -> Adjudication | None:
-        head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
-        user = f"{head}\n{build_identity_block(number, question)}\n"
-        text = await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
+        text = await self._ask_identity(number, conflicts, question)
         identity = parse_identity_strict(text)
         rulings = parse_rulings_strict(text, conflicts) if conflicts else {}
         if identity is None or rulings is None:
@@ -311,10 +316,9 @@ class _BaseAdjudicator:
     async def adjudicate_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
     ) -> Adjudication:
-        answer = await self.try_adjudicate_identity(number, conflicts, question)
-        if answer is not None:
-            return answer
-        return Adjudication(rulings=parse_rulings(None, conflicts), identity=UNDECIDED_IDENTITY)
+        # 刮削路径: 字段裁决与身份判断各算各的, 一边漏答不拖累另一边.
+        text = await self._ask_identity(number, conflicts, question)
+        return Adjudication(rulings=parse_rulings(text, conflicts), identity=parse_identity(text))
 
 
 class LLMAdjudicator(_BaseAdjudicator):

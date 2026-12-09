@@ -251,3 +251,24 @@ async def test_try_variants_report_request_failure_as_none() -> None:
     assert await garbled.try_adjudicate("ABC-123", CONFLICTS) is None
     assert await garbled.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
     assert {r.choice for r in (await garbled.adjudicate("ABC-123", CONFLICTS)).values()} == {Choice.UNDECIDED}
+
+
+@pytest.mark.asyncio
+async def test_scrape_identity_path_keeps_the_half_that_parsed() -> None:
+    """刮削路径 (宽松): 一边漏答或无效不拖累另一边; 手动重试 (严格) 则整体算失败."""
+    field = CONFLICTS[0].field
+    identity_ok = '"identity": {"same_film": "yes", "confidence": 0.9, "reason": "ok"}'
+    rulings_ok = f'"rulings": [{{"field": "{field}", "choice": "online", "confidence": 0.9, "reason": "ok"}}]'
+
+    def adjudicator(body: str) -> LLMAdjudicator:
+        return LLMAdjudicator(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart(body)])), rate_limit=100)
+
+    only_rulings = adjudicator("{" + rulings_ok + "}")
+    got = await only_rulings.adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
+    assert got.rulings[field].choice is Choice.ONLINE and got.identity.confidence == 0
+    assert await only_rulings.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
+
+    bad_rulings = adjudicator('{"rulings": "oops", ' + identity_ok + "}")
+    got = await bad_rulings.adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
+    assert got.rulings[field].choice is Choice.UNDECIDED and got.identity.confidence == 0.9
+    assert await bad_rulings.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
