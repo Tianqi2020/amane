@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "4898f6ec5482"
+_PREVIOUS = "f139729271a5"
 _TARGET = "b3d91c7a2e45"
 
 # 原生连接默认不强制外键: 不必为这张表造出整条父行链.

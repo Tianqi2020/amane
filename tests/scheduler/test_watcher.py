@@ -428,6 +428,7 @@ class TestWatcherService:
     async def test_start_without_watch_paths(self, service):
         """无监控路径配置时 service 不应启动 watcher"""
         await service.start()
+        await service.wait_native_ready()
         assert not service.is_running
 
     @pytest.mark.asyncio(loop_scope="function")
@@ -435,6 +436,7 @@ class TestWatcherService:
         """存在监控路径时 service 应启动"""
         await repo.create_library(name="t", path=str(tmp_path), automation=LibraryAutomation.SCRAPE)
         await service.start()
+        await service.wait_native_ready()
         assert service.is_running
         await service.stop()
         assert not service.is_running
@@ -487,6 +489,7 @@ class TestWatcherService:
         """验证 debounce 循环处理通过 debounce 窗口的文件"""
         await repo.create_library(name="t", path=str(tmp_path), automation=LibraryAutomation.SCRAPE)
         await service.start()
+        await service.wait_native_ready()
 
         # 注入一个虚假的 pending 路径 (磁盘上非真实文件, 因此
         # polling observer 不会重新检测并覆盖我们的时间戳)
@@ -511,6 +514,7 @@ class TestWatcherService:
         """调用两次 start 不应创建重复的 watcher"""
         await repo.create_library(name="t", path=str(tmp_path), automation=LibraryAutomation.SCRAPE)
         await service.start()
+        await service.wait_native_ready()
         await service.start()  # 第二次调用 - 应为无操作
         assert service.is_running
         await service.stop()
@@ -576,6 +580,7 @@ class TestWatcherService:
         video = nested / "a.mp4"
         await repo.create_media_file(library_id=lib.id, path=str(video))
         await service.start()
+        await service.wait_native_ready()
         handler = service._watcher._handlers[0]
         handler._pending_dir_deletes[str(nested)] = time.time() - DEBOUNCE_SECONDS - 1
 
@@ -591,6 +596,7 @@ class TestWatcherService:
         lib = await repo.create_library(name="t", path=str(tmp_path), automation=LibraryAutomation.WATCH)
         assert lib.id is not None
         await service.start()
+        await service.wait_native_ready()
         handler = service._watcher._handlers[0]
 
         handler.on_deleted(DirDeletedEvent(src_path=str(tmp_path)))
@@ -632,6 +638,7 @@ class TestWatcherService:
     async def test_add_library_hot(self, service, repo: Repository, tmp_path: Path):
         """热添加监控库"""
         service.add_library(str(tmp_path), library_id=1)
+        await service.wait_native_ready()
         assert service.is_running
         await service.stop()
 
@@ -639,6 +646,7 @@ class TestWatcherService:
     async def test_remove_library_before_start_is_noop(self, service):
         """watcher 未启动时移除库应为无操作, 不抛出."""
         service.remove_library(1)
+        await service.wait_native_ready()
         assert not service.is_running
 
     @pytest.mark.asyncio(loop_scope="function")
@@ -649,10 +657,14 @@ class TestWatcherService:
         d1.mkdir()
         d2.mkdir()
         service.add_library(str(d1), library_id=1)
+        await service.wait_native_ready()
         service.add_library(str(d2), library_id=2)
+        await service.wait_native_ready()
         assert {h.library_id for h in service._watcher._handlers} == {1, 2}
 
         service.remove_library(1)
+
+        await service.wait_native_ready()
         assert {h.library_id for h in service._watcher._handlers} == {2}
         await service.stop()
 
@@ -660,7 +672,9 @@ class TestWatcherService:
     async def test_add_library_twice_replaces(self, service, tmp_path: Path):
         """重复 add_library 同一 id 不应产生重复 handler (幂等)."""
         service.add_library(str(tmp_path), library_id=1)
+        await service.wait_native_ready()
         service.add_library(str(tmp_path), library_id=1)
+        await service.wait_native_ready()
         assert [h.library_id for h in service._watcher._handlers] == [1]
         await service.stop()
 

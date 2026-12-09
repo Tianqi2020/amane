@@ -821,6 +821,56 @@
         "label": "启动间隔",
         "description": "认领并启动一个任务后, 等待此秒数再认领下一个, 0 表示不等"
       },
+      "held_types": {
+        "label": "挡住的任务类型",
+        "description": "列在这里的任务类型不被认领（排队的留在队列里，已在运行的不受影响），即时生效。用于只放行一部分任务；也可在任务页放行",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "tag_translation_repair": "修复译名与标签"
+        },
+        "$": {
+          "options": {
+            "scrape": "刮削",
+            "organize": "整理",
+            "refresh": "扫描",
+            "cleanup": "清理",
+            "upscale": "超分",
+            "r18_import": "R18 导入",
+            "actor_scrape": "演员资料",
+            "rescrape": "重新刮削",
+            "scan_invalid": "扫描失效",
+            "delete": "删除",
+            "semantic_index": "语义索引",
+            "semantic_benchmark": "语义基准",
+            "actor_push": "演员推送",
+            "test_mode_undo": "撤销测试模式",
+            "series_refresh": "系列刷新",
+            "discard": "弃置",
+            "discard_restore": "弃置恢复",
+            "facet_dedup": "分类去重",
+            "nfo_field_sync": "NFO 字段同步",
+            "tag_translation_repair": "修复译名与标签"
+          }
+        }
+      },
       "shutdown_timeout": {
         "label": "关闭超时",
         "description": "关闭时等待活跃任务完成的最长时间 (秒)"
@@ -1263,7 +1313,11 @@
       },
       "password": {
         "label": "rar 密码",
-        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它"
+        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包"
+      },
+      "previous_passwords": {
+        "label": "历史 rar 密码",
+        "description": "改过密码之后留下的旧密码, 撤销弃置时用来解开旧压缩包; 保存设置时自动维护"
       },
       "recovery_percent": {
         "label": "恢复记录占比 (%)",

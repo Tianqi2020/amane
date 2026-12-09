@@ -51,6 +51,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
 import { TaskTree } from "@/components/task/task-tree";
@@ -596,6 +597,7 @@ function TasksPage() {
   return (
     <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
       <ResumeBanner />
+      <HeldBanner />
       {narrow ? (
         // 窄屏: 标题行只留必需的图标按钮, 筛选与批量操作分别移入 Drawer 与 Menu.
         // 钉高容器内不再展开图表面板, 表体因此保持可视高度.

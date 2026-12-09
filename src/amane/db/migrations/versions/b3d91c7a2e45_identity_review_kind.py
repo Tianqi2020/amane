@@ -1,7 +1,7 @@
 """identity_reviews.kind: 旧 NFO 审核与片长审核分开存, 唯一键改为 (media_file_id, kind)
 
 Revision ID: b3d91c7a2e45
-Revises: 4898f6ec5482
+Revises: f139729271a5
 Create Date: 2026-12-09 06:10:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b3d91c7a2e45"
-down_revision: str | None = "4898f6ec5482"
+down_revision: str | None = "f139729271a5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -51,8 +51,18 @@ async def test_future_semantic_schedule_stays_idle(repo: Repository) -> None:
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        ({"type": "series_refresh"}, {"series_id": None, "catalog_id": None}),
-        ({"type": "series_refresh", "catalog_id": 3}, {"series_id": None, "catalog_id": 3}),
+        (
+            {"type": "series_refresh"},
+            {"series_id": None, "catalog_id": None, "subscribed_only": False, "subscribe": False},
+        ),
+        (
+            {"type": "series_refresh", "catalog_id": 3},
+            {"series_id": None, "catalog_id": 3, "subscribed_only": False, "subscribe": False},
+        ),
+        (
+            {"type": "series_refresh", "subscribed_only": True},
+            {"series_id": None, "catalog_id": None, "subscribed_only": True, "subscribe": False},
+        ),
     ],
 )
 async def test_due_series_refresh_schedule_enqueues_task(repo: Repository, payload: dict, expected: dict) -> None:

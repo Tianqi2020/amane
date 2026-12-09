@@ -102,15 +102,23 @@ async def test_refresh_is_submitted_through_tasks(client: AsyncClient, repo: Rep
         ({"type": "series_refresh"}, {"series_id": None, "catalog_id": None}),
         ({"type": "series_refresh", "series_id": 7}, {"series_id": 7, "catalog_id": None}),
         ({"type": "series_refresh", "catalog_id": 3}, {"series_id": None, "catalog_id": 3}),
+        ({"type": "series_refresh", "subscribed_only": True}, {"subscribed_only": True}),
+        ({"type": "series_refresh", "series_id": 7, "subscribe": True}, {"series_id": 7, "subscribe": True}),
     ]:
         response = await client.post("tasks", json=body)
         assert response.status_code == 202
         task = await repo.get_task(response.json()["id"])
         assert task is not None and task.type is TaskType.SERIES_REFRESH
-        assert task.payload == payload
+        assert payload.items() <= task.payload.items()
 
     both = await client.post("tasks", json={"type": "series_refresh", "series_id": 1, "catalog_id": 1})
     assert both.status_code == 422
+    for bad in (
+        {"type": "series_refresh", "subscribed_only": True, "series_id": 1},
+        {"type": "series_refresh", "subscribed_only": True, "catalog_id": 1},
+        {"type": "series_refresh", "subscribe": True},
+    ):
+        assert (await client.post("tasks", json=bad)).status_code == 422
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -138,3 +146,94 @@ async def test_limited_editions_are_flagged_and_not_counted(client: AsyncClient,
     assert body["counts"] == {"owned": 0, "metadata_only": 1, "missing": 3, "new": 1, "total": 4, "limited": 2}
     item = (await client.get("series-catalogs")).json()["items"][0]
     assert item["counts"] == body["counts"]
+
+
+async def _subscribed_alert_setup(repo: Repository) -> tuple[int, int]:
+    """甲已订阅: 新出现 A-5 (没有)、A-6 (只有资料); 乙未订阅, 新出现 B-2. 返回 (甲清单, 乙清单)."""
+    await repo.upsert_metadata("A-1", series="甲")
+    await repo.upsert_metadata("A-6")
+    await repo.upsert_metadata("B-1", series="乙")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    a = await repo.link_series_catalog(refs["甲"], "100", "甲")
+    b = await repo.link_series_catalog(refs["乙"], "200", "乙")
+    assert a.id is not None and b.id is not None
+    await repo.apply_series_works(a.id, [SeriesWork(number="A-1")])
+    await repo.apply_series_works(b.id, [SeriesWork(number="B-1")])
+    await repo.apply_series_works(
+        a.id, [SeriesWork(number=n, title=f"T-{n}", cover_url="http://x/c.jpg") for n in ("A-1", "A-5", "A-6")]
+    )
+    await repo.apply_series_works(b.id, [SeriesWork(number="B-1"), SeriesWork(number="B-2")])
+    return a.id, b.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_subscription_endpoints(client: AsyncClient, repo: Repository) -> None:
+    a, b = await _subscribed_alert_setup(repo)
+    items = {i["id"]: i for i in (await client.get("series-catalogs")).json()["items"]}
+    assert items[a]["subscribed"] is False and items[a]["subscribed_at"] is None
+
+    assert (
+        await client.post("series-catalogs/subscription", json={"catalog_ids": [a, 9999], "subscribed": True})
+    ).json() == {
+        "changed": 1,
+        "task_id": None,
+    }
+    items = {i["id"]: i for i in (await client.get("series-catalogs")).json()["items"]}
+    assert items[a]["subscribed"] is True and items[a]["subscribed_at"] is not None
+    assert items[b]["subscribed"] is False
+    assert (await client.post("series-catalogs/subscription", json={"catalog_ids": [a], "subscribed": False})).json()[
+        "changed"
+    ] == 1
+    assert (
+        await client.post("series-catalogs/subscription", json={"catalog_ids": [], "subscribed": True})
+    ).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_series_subscription(client: AsyncClient, repo: Repository) -> None:
+    a, _ = await _subscribed_alert_setup(repo)
+    series_id = (await repo.get_series_catalog_detail(a)).series[0].id  # type: ignore[union-attr]
+    resp = await client.post(f"series-catalogs/by-series/{series_id}/subscription", json={"subscribed": True})
+    assert resp.json()["changed"] == 1
+    detail = (await client.get(f"series-catalogs/by-series/{series_id}")).json()["catalog"]
+    assert detail["subscribed"] is True
+
+    # 没有清单: 订阅提交一个任务 (重复点击不再建), 取消订阅什么也不做.
+    await repo.upsert_metadata("C-1", series="丙")
+    lone = next(ref.id for ref in await repo.list_series_without_catalog() if ref.name == "丙")
+    first = (await client.post(f"series-catalogs/by-series/{lone}/subscription", json={"subscribed": True})).json()
+    assert first["changed"] == 0 and first["task_id"] is not None
+    task = await repo.get_task(first["task_id"])
+    assert task is not None and task.type is TaskType.SERIES_REFRESH
+    assert task.payload["series_id"] == lone and task.payload["subscribe"] is True
+    again = (await client.post(f"series-catalogs/by-series/{lone}/subscription", json={"subscribed": True})).json()
+    assert again["task_id"] == first["task_id"]
+    off = (await client.post(f"series-catalogs/by-series/{lone}/subscription", json={"subscribed": False})).json()
+    assert off == {"changed": 0, "task_id": None}
+
+    assert (
+        await client.post("series-catalogs/by-series/99999/subscription", json={"subscribed": True})
+    ).status_code == 404
+    assert (await client.post(f"series-catalogs/by-series/{lone}/subscription", json={})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alerts_and_seen_by_work(client: AsyncClient, repo: Repository) -> None:
+    a, _ = await _subscribed_alert_setup(repo)
+    assert (await client.get("series-catalogs/alerts")).json() == {"items": [], "total": 0}
+    assert (await client.get("series-catalogs/alerts/count")).json() == {"unread": 0}
+
+    await repo.set_series_catalogs_subscribed([a], True)
+    body = (await client.get("series-catalogs/alerts")).json()
+    assert body["total"] == 1  # A-6 只有资料不算; B-2 未订阅不算
+    [item] = body["items"]
+    assert (item["number"], item["catalog_id"], item["catalog_name"], item["title"]) == ("A-5", a, "甲", "T-A-5")
+    assert item["cover_url"] == "http://x/c.jpg" and item["series"][0]["name"] == "甲"
+    assert (await client.get("series-catalogs/alerts/count")).json() == {"unread": 1}
+    assert (await client.get("series-catalogs/alerts?limit=0")).status_code == 422
+
+    both = await client.post("series-catalogs/seen", json={"catalog_ids": [a], "work_ids": [item["id"]]})
+    assert both.status_code == 422
+    assert (await client.post("series-catalogs/seen", json={"work_ids": [item["id"]]})).json() == {"cleared": 1}
+    assert (await client.get("series-catalogs/alerts/count")).json() == {"unread": 0}
+    assert (await client.post("series-catalogs/seen", json={"work_ids": []})).status_code == 422

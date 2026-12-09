@@ -18,6 +18,7 @@ from ..enums import (
     LinkMode,
     MetadataField,
     MoveMode,
+    TaskType,
 )
 from ..library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
@@ -42,30 +43,6 @@ class MediaFileStatus(StrEnum):
     SCRAPED = "scraped"
     FAILED = "failed"
     SKIP = "skip"
-
-
-class TaskType(StrEnum):
-    SCRAPE = "scrape"
-    ORGANIZE = "organize"
-    REFRESH = "refresh"
-    CLEANUP = "cleanup"
-    UPSCALE = "upscale"
-    R18_IMPORT = "r18_import"
-    ACTOR_SCRAPE = "actor_scrape"
-    RESCRAPE = "rescrape"
-    SCAN_INVALID = "scan_invalid"
-    DELETE = "delete"
-    SEMANTIC_INDEX = "semantic_index"
-    SEMANTIC_BENCHMARK = "semantic_benchmark"
-    ACTOR_PUSH = "actor_push"
-    TEST_MODE_UNDO = "test_mode_undo"
-    SERIES_REFRESH = "series_refresh"
-    DISCARD = "discard"
-    DISCARD_RESTORE = "discard_restore"
-    FACET_DEDUP = "facet_dedup"
-    NFO_FIELD_SYNC = "nfo_field_sync"
-    VIDEO_INFO_BACKFILL = "video_info_backfill"
-    TAG_TRANSLATION_REPAIR = "tag_translation_repair"
 
 
 class RoutineType(StrEnum):
@@ -501,6 +478,8 @@ class Schedule(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str | None = None
     cron: str = Field(nullable=False)
+    cron_local: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    """cron 的时区口径: 真按本机时间 (含夏令时) 解释, 假按 UTC. 迁移前的行为假, 新建行为真; 持久化格式契约."""
     task_type: RoutineType = Field()
     payload: dict = Field(default_factory=dict, sa_column=Column(JSON))
     enabled: bool = Field(default=True)
@@ -1159,6 +1138,8 @@ class SeriesCatalog(SQLModel, table=True):
     """最近一次刷新的错误; 成功则清空."""
     initialized: bool = Field(default=False, nullable=False)
     """首次刷新已完成. 之后新出现的作品才标 ``is_new``."""
+    subscribed_at: datetime | None = None
+    """订阅时间; 有值表示已订阅, 订阅的清单随每周刷新检查新片."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 

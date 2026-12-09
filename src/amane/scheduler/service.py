@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from collections.abc import Coroutine, Sequence
+import threading
+import time
+from collections.abc import Callable, Coroutine, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +31,40 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 _CHECK_INTERVAL = 1.0
+# native 监控建立 (watch / observer.start) 超过该秒数记 warning; NAS 上的 UNC 递归目录可达分钟级.
+_SLOW_SECONDS = 10.0
+
+
+def _log_elapsed(event: str, elapsed: float, **fields: Any) -> None:
+    log = logger.warning if elapsed > _SLOW_SECONDS else logger.info
+    log(event, elapsed_seconds=round(elapsed, 3), **fields)
+
+
+def _run_in_daemon_thread[T](fn: Callable[[], T]) -> asyncio.Future[T]:
+    """在 daemon 线程里跑阻塞调用, 结果回到当前事件循环.
+
+    不用 ``asyncio.to_thread``: 它占默认线程池, 关停时 ``asyncio.run`` 会等池里的线程跑完,
+    而 UNC 目录的 ``watch`` 可能阻塞数分钟. daemon 线程不拖慢进程退出; 等待方被取消时线程自行跑完 (靠取消标志尽早收手).
+    """
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[T] = loop.create_future()
+
+    def _deliver(setter: Callable[[Any], None], value: Any) -> None:
+        if not fut.cancelled():
+            setter(value)
+
+    def _runner() -> None:
+        try:
+            result = fn()
+        except BaseException as exc:
+            with contextlib.suppress(RuntimeError):  # 事件循环已关闭
+                loop.call_soon_threadsafe(_deliver, fut.set_exception, exc)
+        else:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_deliver, fut.set_result, result)
+
+    threading.Thread(target=_runner, name="amane-watcher-init", daemon=True).start()
+    return fut
 
 
 def _same_path(left: Path, right: Path) -> bool:
@@ -82,6 +118,10 @@ class WatcherService:
         self._debounce_task: asyncio.Task | None = None
         self._cloud_routes: dict[int, CloudDriveRoute] = {}
         self._running = False
+        # native 监控的建立 / 热增删都在后台线程里做 (UNC 目录可能阻塞数分钟), 靠锁串行, FIFO 保证提交顺序.
+        self._native_lock = asyncio.Lock()
+        self._native_tasks: set[asyncio.Task[None]] = set()
+        self._cancel = threading.Event()
 
     @property
     def is_running(self) -> bool:
@@ -145,21 +185,90 @@ class WatcherService:
                 self._watcher.stop()
         self._watcher = None
 
-    def _try_start_observer(self) -> bool:
-        """启动已 schedule 的 FileWatcher. 失败则清掉实例, 返回 False."""
-        if self._watcher is None:
+    async def _start_observer(self) -> bool:
+        """在后台线程启动已 schedule 的 FileWatcher. 失败则清掉实例, 返回 False."""
+        watcher = self._watcher
+        if watcher is None:
             return False
+        started = time.perf_counter()
         try:
-            self._watcher.start()
+            await _run_in_daemon_thread(watcher.start)
         except OSError as exc:
             self._log_observer_start_error(exc)
             self._abandon_watcher()
             return False
+        _log_elapsed("native observer started", time.perf_counter() - started)
         if self._debounce_task is None:
             self._debounce_task = asyncio.create_task(self._debounce_loop())
         return True
 
+    def _submit_native(self, coro: Coroutine[Any, Any, None]) -> None:
+        """排进 native 队列 (后台任务, 由 ``_native_lock`` 串行); 无事件循环时丢弃."""
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()
+            logger.warning("no event loop available, native watch change dropped")
+            return
+        self._native_tasks.add(task)
+        task.add_done_callback(self._native_task_done)
+
+    def _native_task_done(self, task: asyncio.Task[None]) -> None:
+        self._native_tasks.discard(task)
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            logger.error("native watch task failed", exc_info=exc)
+
+    async def wait_native_ready(self) -> None:
+        """等当前已排队的 native 建立 / 热增删全部完成 (测试与需要确定状态的调用方用)."""
+        while self._native_tasks:
+            await asyncio.gather(*self._native_tasks, return_exceptions=True)
+
+    @staticmethod
+    def _watch_kwargs(lib: Library) -> dict[str, Any]:
+        return {
+            "library_id": lib.id,
+            "recursive": lib.recursive,
+            "patterns": lib.patterns,
+            "skip_patterns": [lib.trailer_pattern, *(lib.blacklist_patterns or [])],
+            "min_file_size": lib.min_file_size,
+        }
+
+    async def _init_native(self, native: list[Library], cancel: threading.Event) -> None:
+        """启动期建立 native 监控; 在后台任务里跑, 不阻塞应用启动."""
+        async with self._native_lock:
+            if cancel.is_set():
+                return
+            watcher = self._new_watcher()
+            self._watcher = watcher
+            started = time.perf_counter()
+
+            def _watch_all() -> None:
+                for lib in native:
+                    if cancel.is_set():
+                        return
+                    logger.info("watching library", library_id=lib.id, path=lib.path, recursive=lib.recursive)
+                    t0 = time.perf_counter()
+                    watcher.watch(lib.path, **self._watch_kwargs(lib))
+                    _log_elapsed("library watch registered", time.perf_counter() - t0, library_id=lib.id, path=lib.path)
+
+            try:
+                await _run_in_daemon_thread(_watch_all)
+            except OSError as exc:
+                self._log_observer_start_error(exc)
+                self._abandon_watcher()
+            else:
+                if cancel.is_set():
+                    return
+                await self._start_observer()
+            _log_elapsed(
+                "native watcher ready",
+                time.perf_counter() - started,
+                native_count=len(native),
+                native_observer=self._watcher is not None,
+            )
+
     async def start(self) -> None:
+        """登记 cloud 路由并排上 native 监控的后台建立, 立即返回 (不等 watch / observer 完成)."""
         if self._running:
             return
 
@@ -174,37 +283,27 @@ class WatcherService:
         for lib in cloud:
             self._register_cloud(lib)
 
-        if native:
-            self._watcher = self._new_watcher()
-            try:
-                for lib in native:
-                    assert lib.id is not None
-                    logger.info("watching library", library_id=lib.id, path=lib.path, recursive=lib.recursive)
-                    self._watcher.watch(
-                        lib.path,
-                        library_id=lib.id,
-                        recursive=lib.recursive,
-                        patterns=lib.patterns,
-                        skip_patterns=[lib.trailer_pattern, *(lib.blacklist_patterns or [])],
-                        min_file_size=lib.min_file_size,
-                    )
-            except OSError as exc:
-                self._log_observer_start_error(exc)
-                self._abandon_watcher()
-            else:
-                self._try_start_observer()
-
         self._running = True
+        if native:
+            self._submit_native(self._init_native(native, self._cancel))
         logger.info(
             "watcher service started",
             native_count=len(native),
             clouddrive_count=len(cloud),
-            native_observer=self._watcher is not None,
+            native_pending=bool(native),
         )
 
     async def stop(self) -> None:
         self._running = False
         self._cloud_routes.clear()
+        # 让还在后台线程里的 watch 尽早收手, 再取消排队 / 进行中的任务 (线程本身无法打断, 是 daemon).
+        self._cancel.set()
+        self._cancel = threading.Event()
+        pending = list(self._native_tasks)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         if self._debounce_task:
             self._debounce_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -218,7 +317,7 @@ class WatcherService:
         logger.info("watcher service stopped")
 
     def sync_library(self, lib: Library) -> None:
-        """按库当前 automation / ingest 热更新监控."""
+        """按库当前 automation / ingest 热更新监控 (native 部分在后台排队执行)."""
         assert lib.id is not None
         self.remove_library(lib.id)
         if lib.automation is LibraryAutomation.NONE:
@@ -244,12 +343,36 @@ class WatcherService:
         skip_patterns: Sequence[str | None] | None = None,
         min_file_size: int = 0,
     ) -> None:
-        """运行时热添加 native 监控库. clouddrive 库经 ``sync_library``."""
+        """运行时热添加 native 监控库 (后台排队, 不阻塞调用方). clouddrive 库经 ``sync_library``."""
         self._cloud_routes.pop(library_id, None)
-        if self._watcher is None:
-            self._watcher = self._new_watcher()
-            try:
-                self._watcher.watch(
+        self._submit_native(
+            self._add_native(path, library_id, recursive, patterns, skip_patterns, min_file_size, self._cancel)
+        )
+
+    async def _add_native(
+        self,
+        path: str,
+        library_id: int,
+        recursive: bool,
+        patterns: list[str] | None,
+        skip_patterns: Sequence[str | None] | None,
+        min_file_size: int,
+        cancel: threading.Event,
+    ) -> None:
+        async with self._native_lock:
+            if cancel.is_set():
+                return
+            created = self._watcher is None
+            if created:
+                self._watcher = self._new_watcher()
+            watcher = self._watcher
+            assert watcher is not None
+            started = time.perf_counter()
+
+            def _swap() -> None:
+                if not created:
+                    watcher.unwatch(library_id)
+                watcher.watch(
                     path,
                     library_id=library_id,
                     recursive=recursive,
@@ -257,41 +380,45 @@ class WatcherService:
                     skip_patterns=skip_patterns,
                     min_file_size=min_file_size,
                 )
+
+            try:
+                await _run_in_daemon_thread(_swap)
             except OSError as exc:
                 self._log_observer_start_error(exc)
-                self._abandon_watcher()
-                self._running = True
-                logger.error(
-                    "native observer not started; library saved without filesystem watch", library_id=library_id
-                )
+                if created:
+                    self._abandon_watcher()
+                    self._running = True
+                    logger.error(
+                        "native observer not started; library saved without filesystem watch", library_id=library_id
+                    )
                 return
-            if not self._try_start_observer():
+            _log_elapsed("library watch registered", time.perf_counter() - started, library_id=library_id, path=path)
+            if created:
+                if not await self._start_observer():
+                    self._running = True
+                    logger.error(
+                        "native observer not started; library saved without filesystem watch", library_id=library_id
+                    )
+                    return
                 self._running = True
-                logger.error(
-                    "native observer not started; library saved without filesystem watch", library_id=library_id
-                )
+                logger.info("watcher service started for new library", library_id=library_id, path=path)
                 return
-            self._running = True
-            logger.info("watcher service started for new library", library_id=library_id, path=path)
-            return
-        self._watcher.unwatch(library_id)
-        self._watcher.watch(
-            path,
-            library_id=library_id,
-            recursive=recursive,
-            patterns=patterns,
-            skip_patterns=skip_patterns,
-            min_file_size=min_file_size,
-        )
-        logger.info("library watch added", library_id=library_id, path=path, recursive=recursive)
+            logger.info("library watch added", library_id=library_id, path=path, recursive=recursive)
 
     def remove_library(self, library_id: int) -> None:
-        """运行时热移除监控库; watcher 未启动或该库未监控则为无操作."""
+        """运行时热移除监控库; watcher 未启动或该库未监控则为无操作 (后台排队, 保持与 add 的提交顺序)."""
         self._cloud_routes.pop(library_id, None)
-        if self._watcher is None:
+        if self._watcher is None and not self._native_tasks:
             return
-        self._watcher.unwatch(library_id)
-        logger.info("library watch removed", library_id=library_id)
+        self._submit_native(self._remove_native(library_id, self._cancel))
+
+    async def _remove_native(self, library_id: int, cancel: threading.Event) -> None:
+        async with self._native_lock:
+            watcher = self._watcher
+            if watcher is None or cancel.is_set():
+                return
+            await _run_in_daemon_thread(lambda: watcher.unwatch(library_id))
+            logger.info("library watch removed", library_id=library_id)
 
     def submit_clouddrive(self, changes: Sequence[CloudDriveChange]) -> None:
         """HTTP 线程已在事件循环上; 后台处理以免 FUSE 扫描堵住 webhook."""
