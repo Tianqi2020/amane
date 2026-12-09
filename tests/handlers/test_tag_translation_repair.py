@@ -306,10 +306,10 @@ async def test_repair_counts_a_failed_move_and_continues(repo: Repository, monke
     await _seed_tags(repo, {"不倫": 1, "学園": 1})
     real = type(repo).move_library_tag
 
-    async def flaky(self: Repository, old: str, new: str, *, keep_vr: bool = False):
+    async def flaky(self: Repository, old: str, new: str, *, keep_vr: bool = False, keep_rules: bool = True):
         if old == "不倫":
             raise RuntimeError("boom")
-        return await real(self, old, new, keep_vr=keep_vr)
+        return await real(self, old, new, keep_vr=keep_vr, keep_rules=keep_rules)
 
     monkeypatch.setattr(type(repo), "move_library_tag", flaky)
 
@@ -363,13 +363,13 @@ async def test_repair_does_not_rename_a_vr_tag_that_shares_the_key(repo: Reposit
 
 async def test_repair_deletes_what_c24_flags_in_any_chinese_target(repo: Repository) -> None:
     """台账 C24 口径: manual 为假、原文没有假名 (平假名与片假名区) 也没有拉丁字母. 其它中文目标语言的行同样删."""
-    await _add_rows(repo, [("ﾊﾒ", "x"), ("浮気", "婚外情"), ("中出し", "内射"), ("Drama", "剧情")])
+    await _add_rows(repo, [("浮気", "婚外情"), ("中出し", "内射"), ("Drama", "剧情")])
     await _add_rows(repo, [("寝取", "戴绿帽")], lang=Language.ZH_TW)
     await _add_rows(repo, [("素人", "amateur")], lang=Language.EN)
 
     result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
 
-    assert result.result is not None and result.result.translations_deleted == 3
+    assert result.result is not None and result.result.translations_deleted == 2
     assert (
         await _scalar(
             repo,
@@ -378,3 +378,84 @@ async def test_repair_deletes_what_c24_flags_in_any_chinese_target(repo: Reposit
         )
         == 0
     )
+
+
+async def test_repair_keeps_halfwidth_katakana_rows(repo: Repository) -> None:
+    """半角片假名原文是合法的假名行, 不删 (台账 C24 的正则不含它们, 但它们不是纯汉字)."""
+    await _add_rows(repo, [("ﾊﾒ", "x"), ("浮気", "婚外情")])
+
+    result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert result.result is not None and result.result.translations_deleted == 1
+    assert await _scalar(repo, "select count(*) from tag_translations") == 1
+
+
+async def _sync_payloads(repo: Repository) -> list[NfoFieldSyncPayload]:
+    return [
+        NfoFieldSyncPayload.model_validate(t.payload)
+        for t in await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    ]
+
+
+async def test_repair_sync_payloads_pair_renames_with_the_films_they_changed(repo: Repository) -> None:
+    """改回的片按 (旧名 → 新名) 成组, 只带实际改回的影片; 原文就是「巨乳」的片不在「巨乳 → 爆乳」载荷里."""
+    async with repo._write_session() as session:
+        for i in range(3):
+            session.add(Metadata(number=f"G-{i}", tags=["巨乳"], raw={"s": {"tags": ["巨乳"]}}))
+        for i in range(2):
+            session.add(Metadata(number=f"W-{i}", tags=["巨乳"], raw={"s": {"tags": ["爆乳"]}}))
+        await session.commit()
+    for number in [f"G-{i}" for i in range(3)] + [f"W-{i}" for i in range(2)]:
+        await repo.upsert_metadata(number, tags=["巨乳"])
+    await _add_rows(repo, [("爆乳", "巨乳")])
+    films, _ = await repo.list_metadata(limit=50)
+    ids = {f.number: f.id for f in films}
+
+    await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    payloads = await _sync_payloads(repo)
+    pairs = [({(r.old, r.new) for r in p.renames}, set(p.metadata_ids)) for p in payloads]
+    assert pairs == [({("巨乳", "爆乳")}, {ids["W-0"], ids["W-1"]})]
+
+
+async def test_repair_sync_is_submitted_before_a_later_step_fails(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_tags(repo, {"不倫": 2})
+    await _add_rows(repo, [("浮気", "婚外情")])
+
+    async def boom(self: Repository, ids: object) -> int:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(type(repo), "delete_tag_translations", boom)
+    with pytest.raises(RuntimeError):
+        await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    payloads = await _sync_payloads(repo)
+    assert [{(r.old, r.new) for r in p.renames} for p in payloads] == [{("不倫", "不伦")}]
+    assert len(payloads[0].metadata_ids) == 2
+
+
+async def test_repair_adds_no_alias_rules_and_lists_the_deleted_ones(repo: Repository) -> None:
+    await _seed_tags(repo, {"不倫": 2, "ふぇち": 1, "学園": 1, "学园": 1})
+    await _add_rows(repo, [("ふぇち", "恋物癖")])
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="不伦", action=FacetRuleAction.ALIAS, target_name="不倫"))
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="甲", action=FacetRuleAction.ALIAS, target_name="乙"))
+        await session.commit()
+
+    result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert result.result is not None and result.result.deleted_alias_rules == ["不伦 → 不倫"]
+    assert sorted(await _tag_names(repo)) == ["不伦", "学园", "恋物癖"]
+    assert [(r.source_name, r.target_name) for r in await repo.list_facet_rules(FacetKind.TAG)] == [("甲", "乙")]
+
+
+async def test_repair_merges_into_the_existing_target_glyph_writing(repo: Repository) -> None:
+    """同键里已有目标字形的实体时并入它, 不另起一种写法 (「人妻・主妇」不被改成「人妻·主妇」)."""
+    await _seed_tags(repo, {"人妻・主婦": 2, "人妻·主妇": 1})
+
+    await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    names = await _tag_names(repo)
+    assert names == ["人妻·主妇"]

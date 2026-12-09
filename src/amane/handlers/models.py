@@ -637,6 +637,8 @@ class TagTranslationRepairResult(BaseModel):
     """删除的译名行数 (自动译名, 原文没有假名也没有字母)."""
     alias_rules_deleted: int = 0
     """删除的「中文字形 → 非中文字形」别名规则数."""
+    deleted_alias_rules: list[str] = Field(default_factory=list)
+    """删掉的别名规则, 逐条写成「源 → 目标」."""
     tags_changed: int = 0
     """改名或并入已有标签的标签数."""
     metadata_affected: int = 0
