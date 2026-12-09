@@ -228,14 +228,14 @@ async def _legacy_overwritten(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_force_restores_missing_original_by_redownload(
+async def test_legacy_inplace_restored_and_redone_by_default(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
 ) -> None:
     client, cfg = _Client(), _cfg()
     await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
 
     result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
-        PosterUpscalePayload(force=True)
+        PosterUpscalePayload()  # 不带 force: 旧的就地覆盖资源默认就处理
     )
 
     assert result.result is not None and (result.result.upscaled, result.result.restore_failed) == (1, 0)
@@ -268,19 +268,18 @@ async def test_missing_original_not_restorable_is_skipped_with_reason(
     cfg = _cfg()
     await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=remote)
     calls_before = len(fake_sr)
-    default_run = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
-        PosterUpscalePayload()
-    )
-    assert default_run.result is not None and default_run.result.candidates == 0  # 没 force: 旧结果当作已超分
+    before = {p: p.read_bytes() for p in (resource_store.data_dir / "resources").rglob("*") if p.is_file()}
 
     result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
-        PosterUpscalePayload(force=True)
+        PosterUpscalePayload()
     )
 
     assert result.success and result.result is not None
     assert (result.result.upscaled, result.result.restore_failed) == (0, 1)
     assert reason in result.result.notes[0]
     assert len(fake_sr) == calls_before  # 没有在已超分的图上叠加
+    after = {p: p.read_bytes() for p in (resource_store.data_dir / "resources").rglob("*") if p.is_file()}
+    assert after == before  # 盘上现有那份不动
 
 
 @pytest.mark.asyncio(loop_scope="function")

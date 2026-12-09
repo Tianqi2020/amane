@@ -10,8 +10,9 @@
 - 需要: 最长边小于 ``sr.max_dim_threshold``、短边小于 ``sr.min_short_side`` 且文件不超过 ``sr.max_bytes_threshold``
   (三者并存, 须同时满足), 一律按原图判.
 - ``force``: 已超分、但标记里的参数 (预设 / 放大倍数 / 输出格式 / 质量) 与当前设置不同的, 从原图重做; 参数相同的不重做.
-  早先就地覆盖了原图的旧资源 (标记没有成品路径): 先从 ``Resource.url`` 重新下载原图写回原位, 再按当前设置重做;
-  下不到 (或是派生资源) 就跳过并记原因.
+- 早先就地覆盖了原图的旧资源 (标记没有成品路径, 旧成品是工具直出的 JPEG) **默认就处理, 不需要 force**: 先经 amane 自己的
+  WebClient (网络代理按配置) 从 ``Resource.url`` 重新下载原图写回原位, 再按当前设置出成品;
+  下载失败 / 占位图 / 派生资源没有来源时跳过并记原因, 盘上现有那份不动.
 
 窗口与显存: 载荷的 ``window_end`` (本机时间 HH:MM) / ``deadline`` 到点后做完当前这张就停, 剩下的下次接着做.
 LLM 设置指向 Ollama 时, 开跑前与每张之前检查显存: 有模型留在显存里而没有排队 / 运行中的翻译类任务就让它卸载,
@@ -74,7 +75,7 @@ class PosterCandidate:
     media: list[tuple[MediaFile, Metadata]] = field(default_factory=list)
     """用这张海报的影片文件."""
     restore: bool = False
-    """已超分却没有原图, 超分前要先取回原图."""
+    """早先就地覆盖了原图 (旧资源): 超分前要先取回原图."""
 
 
 async def _local_poster(store: ResourceStore, urls: Sequence[str]) -> tuple[Resource, Path] | None:
@@ -100,7 +101,7 @@ class _Verdict(StrEnum):
     REDO = "redo"
     """已超分、参数变了, 从原图重做."""
     RESTORE = "restore"
-    """早先就地覆盖了原图、参数变了: 先取回原图."""
+    """早先就地覆盖了原图的旧资源: 先取回原图 (默认就处理, 不需要 force)."""
 
 
 def _params_changed(marker: dict, sr: SrConfig) -> bool:
@@ -133,11 +134,9 @@ def _assess(store: ResourceStore, record: Resource, path: Path, sr: SrConfig, fo
         )
 
     if store.is_legacy_upscaled(record):
-        # 早先就地覆盖了原图: 默认当作已超分; force 且参数变了才取回原图重做. 按超分前的尺寸判, 文件大小无从得知.
-        marker = (record.meta or {})["sr"]
-        if force and _params_changed(marker, sr):
-            return _Verdict.RESTORE if wanted(unscaled_size(record, path), 0) else None
-        return None
+        # 早先就地覆盖了原图 (且旧成品是工具直出的 JPEG, 与现行输出管线不一致): 默认就要处理, 不需要 force.
+        # 先取回原图; 取不回就跳过, 盘上现有那份不动. 按超分前的尺寸判, 文件大小无从得知.
+        return _Verdict.RESTORE if wanted(unscaled_size(record, path), 0) else None
     if store.is_upscaled(record):
         marker = (record.meta or {})["sr"]
         if not force or not _params_changed(marker, sr):

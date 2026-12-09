@@ -102,6 +102,7 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 ├── agent/sessions/              智能体会话记录
 ├── plugins/                     插件代码 (sources/) 与各插件的数据
 ├── tools/                       图像超分程序, 首次使用时按平台下载
+├── resources-sr/                超分海报成品 (原图在 resources/ 里), 数据用量页算作「超分海报」
 ├── watermarks/                  可选, 自定义水印 PNG
 └── logs/                        日志 (默认位置, 见下文)
 ```

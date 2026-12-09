@@ -15,6 +15,9 @@ class SrPendingResponse(BaseModel):
     enabled: bool = Field(description="``sr.enabled``: 关闭时批量超分任务不运行")
     pending_posters: int = Field(description="待超分的海报资源数 (按资源去重)")
     pending_media_files: int = Field(description="用到这些海报的影片文件数")
+    legacy_inplace: int = Field(
+        description="其中早先被就地覆盖了原图的旧资源数 (已计入 pending_posters): 处理时要先从来源重新下载原图"
+    )
 
 
 @router.get("/pending")
@@ -31,4 +34,5 @@ async def get_sr_pending(
         enabled=sr.enabled,
         pending_posters=len(found),
         pending_media_files=sum(len(c.media) for c in found),
+        legacy_inplace=sum(1 for c in found if c.restore),
     )

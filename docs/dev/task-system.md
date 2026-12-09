@@ -151,13 +151,13 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **判定** (`handlers/poster_upscale.py::find_pending_posters`, 全从现有数据查出): 对象是未弃置影片 `poster_urls` 里第一张已有本地缓存的海报. 「已超分」= `ResourceStore.is_upscaled`, 即 `meta['sr']` 的成品文件仍在盘上且对应当前原图; 因此超分关闭期间刮到的、超分失败的海报都没有成品, 自然被选中. 需要超分 = 按**原图**判: 最长边 < `sr.max_dim_threshold`、短边 < `sr.min_short_side` (默认 800) 且文件 ≤ `sr.max_bytes_threshold`, 三者并存须同时满足. 派生 (crop) 的海报按其本身判. 已超分的默认不重做; 换预设 / 倍数 / 格式 / 质量后也默认不重做, `force=true` 时只重做标记参数与当前设置不同的 (参数相同的仍不重做).
 
-**旧资源**: 早先就地覆盖了原图的资源 (`meta['sr']` 有、没有成品路径) 默认当作已超分; `force` 且参数变了才处理: 从 `Resource.url` 重新下载原图写回原位、清掉标记, 再按当前设置重做; 派生资源无来源、下载失败或下到的是占位图都跳过并记入 `notes` (`restore_failed`).
+**旧资源**: 早先就地覆盖了原图的资源 (`meta['sr']` 有、没有成品路径) **默认就处理, 不需要 `force`** (旧成品是工具直出的 JPEG, 与现行管线不一致): 经 amane 自己的 `WebClient` (代理按网络配置) 从 `Resource.url` 重新下载原图写回原位、清掉标记, 再按当前设置出成品; 派生资源无来源、下载失败或下到的是占位图都跳过 (盘上现有那份不动) 并记入 `notes` (`restore_failed`).
 
 **已整理影片**: 超分后, 按整理的模板算出库内海报路径 (`resolve_companion_paths`); 该路径上已有文件才更新 (没有海报或未整理的只更新资源, 整理时自然用成品). 更新经 `LibraryImagePlacer.place(…, cover=True)`: 水印、逐字节比较、旧图进回收批次、写盘走 fsops (因而受测试模式记账), 并持库任务锁.
 
 **运行窗口与显存**: 到 `window_end` / `deadline` 做完当前这张就停, `stop_reason="deadline"`、`remaining` 记剩余数, 下次运行从数据重新判定天然续做. `llm.enabled` 且 `llm.base_url` 是 Ollama (去掉 `/v1` 取 origin, `GET /api/ps` 返回 `models`) 时, 开跑前与每张之前检查: 有模型留在显存里而没有排队 / 运行中的翻译类任务 (SCRAPE / RESCRAPE / ACTOR_SCRAPE) 就 `POST /api/generate {"model":…, "keep_alive":0}` 卸载 (记入 `unloaded`); 有翻译类任务就每 60 秒再查, 等到窗口结束; 没给窗口则不等, 直接停 (`stop_reason="gpu_busy"`). 不是 Ollama (接口不存在或形状不符) 或没启用翻译时跳过检查.
 
-**触发与查询**: `POST /tasks` 提交 `{"type":"poster_upscale", …}` 或建定时任务 (见下「定时」). `GET /api/sr/pending?library_id=` 返回 `{enabled, pending_posters, pending_media_files}`, 供整理前检查; 不改整理流程本身.
+**触发与查询**: `POST /tasks` 提交 `{"type":"poster_upscale", …}` 或建定时任务 (见下「定时」). `GET /api/sr/pending?library_id=` 返回 `{enabled, pending_posters, pending_media_files, legacy_inplace}` (`legacy_inplace` 是已计入 `pending_posters` 的旧就地覆盖资源数), 供整理前检查; 不改整理流程本身.
 
 ## Worker 并发
 
@@ -233,10 +233,10 @@ Metadata 是一等公民, CLEANUP **从不**因「无关联 MediaFile」删除 M
 
 **UPSCALE 例行任务**: 扫描全部 `Resource`, 超分低质图 (成品另存, 原图不动), `limit` 限单次批量.
 
-**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. `Schedule.cron` 按 **UTC** 解释 (`scheduler/cron.py`), 而 `window_end` 按本机时间, 建任务时要把本机开跑时刻换算成 UTC. 例 (本机 UTC-5, 每天本机 02:00 开跑 = 07:00 UTC, 08:00 截止, 先建成 disabled):
+**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. `Schedule.cron` 按 **UTC** 解释 (`scheduler/cron.py`), 而 `window_end` 按本机时间, 建任务时要把本机开跑时刻换算成 UTC. 例 (本机 UTC-4, America/Halifax, 每天本机 02:00 开跑 = 06:00 UTC, 08:00 截止, 先建成 disabled; 夏令时期间本机是 UTC-3, 同一条 cron 会变成本机 03:00 开跑, 切换时要自行改一小时; `window_end` 是本机时间, 不受影响):
 
 ```powershell
-$body = @{ name = "夜间补做海报超分"; cron = "0 7 * * *"; enabled = $false
+$body = @{ name = "夜间补做海报超分"; cron = "0 6 * * *"; enabled = $false
            type = "poster_upscale"; payload = @{ window_end = "08:00" } } | ConvertTo-Json -Depth 4
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:<端口>/api/schedules -ContentType "application/json" -Body $body
 ```
