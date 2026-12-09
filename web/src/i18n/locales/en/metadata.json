@@ -523,7 +523,6 @@
       "already_discarded": "Already discarded, skipped",
       "no_files": "No video file, skipped"
     },
-    "clearOnlyOption": "Clear the discard state only, do not put videos back (for missing archives)",
     "selectMode": "Select",
     "selectModeExit": "Exit selection",
     "selectAllLoaded": "Select all loaded",
@@ -539,8 +538,6 @@
     "restoreSubmitted_other": "Submitted {{count}} undo tasks (the batch shows on the Tasks page)",
     "skippedSuffix_one": ", {{count}} skipped",
     "skippedSuffix_other": ", {{count}} skipped",
-    "confirmRestore_one": "Undo the discard of {{count}} discarded film: the archive is extracted and the files put back in place; the archive itself is kept. A film whose archive is not at its location is skipped.",
-    "confirmRestore_other": "Undo the discard of {{count}} discarded films: archives are extracted and the files put back in place; the archives themselves are kept. Films whose archive is not at its location are skipped.",
     "films_one": "Selected film ({{count}}); use the arrow on a row to change its reasons or comment",
     "films_other": "Selected films ({{count}}); use the arrow on a row to change its reasons or comment",
     "summary_one": "{{count}} film will be discarded; videos and subtitles are packed and moved to {{root}}",
@@ -550,7 +547,10 @@
     "discardFailed_one": "Bulk discard finished, {{failed}} failed; see the Tasks page",
     "discardFailed_other": "Bulk discard finished, {{failed}} failed; see the Tasks page",
     "restoreFailed_one": "Bulk undo finished, {{failed}} failed; see the Tasks page",
-    "restoreFailed_other": "Bulk undo finished, {{failed}} failed; see the Tasks page"
+    "restoreFailed_other": "Bulk undo finished, {{failed}} failed; see the Tasks page",
+    "confirmRestorePlan": "{{restore}} film(s) will be put back (extracted from the archive to the original location; the archive is kept); {{clear}} more whose archive is no longer there will only have the discard state cleared (the video is not restored). {{skipped}} skipped (not discarded, only some archives missing, task already queued, ...).",
+    "nothingToRestore_one": "Nothing to undo ({{count}} skipped)",
+    "nothingToRestore_other": "Nothing to undo ({{count}} skipped)"
   },
   "dedup": {
     "find": "Find duplicates",

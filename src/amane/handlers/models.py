@@ -379,7 +379,7 @@ TEST_MODE_UNDO_REPORT_LIMIT = 200
 
 
 class DiscardPayload(BaseModel):
-    """弃置一部影片: 其全部挂载文件打成 rar 放进等待上传文件夹, 再从媒体库移走. 只经 `POST /metadata/{id}/discard` 提交."""
+    """弃置一部影片: 其全部挂载文件打成 rar 放进等待上传文件夹, 再从媒体库移走. 只经 `POST /metadata/{id}/discard` 与 `POST /metadata/discard/batch` 提交 (批量归入同一个任务组)."""
 
     metadata_id: int = Field(description="要弃置的影片条目 ID")
     reasons: list[str] = Field(default_factory=list, description="弃置原因 (预设与自填)")
@@ -402,7 +402,12 @@ class DiscardResult(BaseModel):
 
 
 class DiscardRestorePayload(BaseModel):
-    """撤销弃置. ``clear_only`` 为真时不解压, 只清除弃置状态 (压缩包已不在时由用户确认). 只经 `POST /metadata/{id}/discard/restore` 提交."""
+    """撤销弃置. ``clear_only`` 为真时不解压, 只清除弃置状态 (压缩包已不在时由用户确认).
+
+    只经 `POST /metadata/{id}/discard/restore` 与 `POST /metadata/discard/restore/batch` 提交, 入口已判断过压缩包:
+    ``clear_only`` 只会用在压缩包都不在原位置 (或记录已损坏 / 没有压缩包) 的影片上, 所以这里清状态不会留下没有记录
+    指向的压缩包.
+    """
 
     metadata_id: int = Field(description="要撤销弃置的影片条目 ID")
     clear_only: bool = Field(default=False, description="只清除弃置状态, 不解压放回")
