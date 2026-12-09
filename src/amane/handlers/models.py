@@ -684,6 +684,8 @@ class NfoFieldSyncResult(BaseModel):
     not_found: int = 0
     """找不到 NFO (含目录里有多个视频无法确定、库设置了链接模板)."""
     failed: int = 0
+    skipped_unorganized: int = 0
+    """跳过: 影片所在库设了整理去向 (源库, 尚未整理); 不改源库的 NFO, 整理时会写新的."""
     reorganize_tasks: int = 0
     """提交的整理任务数."""
 
@@ -713,3 +715,36 @@ class FacetDedupResult(BaseModel):
     """没有配置大模型, 只做了确定性合并, 规则候选全部进了审核."""
     llm_failed: bool = False
     """至少有一批大模型没有返回可用结果, 其中的规则候选交给了人工确认."""
+
+
+# --- TAG TRANSLATION REPAIR ---
+
+
+class TagTranslationRepairPayload(BaseModel):
+    """补救标签译名: 无载荷, 目标语言取标签翻译的设置 (须已开启且是中文)."""
+
+
+class TagTranslationRepairResult(BaseModel):
+    type: Literal[TaskType.TAG_TRANSLATION_REPAIR] = TaskType.TAG_TRANSLATION_REPAIR
+    translations_deleted: int = 0
+    """删除的译名行数 (自动译名, 原文没有假名也没有字母)."""
+    alias_rules_deleted: int = 0
+    """删除的「中文字形 → 非中文字形」别名规则数."""
+    deleted_alias_rules: list[str] = Field(default_factory=list)
+    """删掉的别名规则, 逐条写成「源 → 目标」."""
+    tags_changed: int = 0
+    """改名或并入已有标签的标签数."""
+    metadata_affected: int = 0
+    """因此改了标签的影片数."""
+    nfo_sync_tasks: int = 0
+    """提交的 NFO 同步任务数."""
+    ambiguous_skipped: int = 0
+    """译名对应多个原文、无法确定改回哪个而跳过的标签数 (按标签或影片计)."""
+    films_reverted: int = 0
+    """按片改回原文字形的影片数."""
+    unverifiable_skipped: int = 0
+    """影片没有刮削原文、无法核对是否被误译而不动的标签数."""
+    rule_skipped: int = 0
+    """新名会被别名规则改走而跳过的改名数."""
+    move_failed: int = 0
+    """改名中途出错、已回滚并跳过的数目."""

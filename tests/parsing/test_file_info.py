@@ -11,8 +11,10 @@ from amane.parsing import (
     extract_number,
     infer_content_type,
     is_amateur,
+    is_protected_vr_spelling,
     is_uncensored,
     is_vr,
+    is_vr_tag,
     nfo_definition_label,
     parse_file_info,
     split_number,
@@ -745,3 +747,20 @@ def test_subtitle_suffix(video: str, subtitle: str, expected: str) -> None:
     from amane.parsing.file_info import subtitle_suffix
 
     assert subtitle_suffix(video, subtitle) == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "vr_tag", "protected"),
+    [
+        ("VR専用", True, True),
+        ("ＶＲ専用", False, True),
+        ("ｖｒ", False, True),
+        (" 8KVR ", True, True),
+        ("VRっぽい", False, False),
+        ("ＶＲ专用", False, False),
+    ],
+)
+def test_vr_spelling_predicates(tag: str, vr_tag: bool, protected: bool) -> None:
+    """判定口径 (is_vr_tag, 与 SQL 一致) 不做 NFKC; 补救与 NFO 改名的保护口径做."""
+    assert is_vr_tag(tag) is vr_tag
+    assert is_protected_vr_spelling(tag) is protected

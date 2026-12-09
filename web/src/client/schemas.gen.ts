@@ -3194,6 +3194,17 @@ export const FacetDedupActionResponseSchema = {
     title: 'FacetDedupActionResponse'
 } as const;
 
+export const FacetDedupAutoKindSchema = {
+    type: 'string',
+    enum: [
+        'studio',
+        'publisher',
+        'series',
+        'actor',
+        'tag'
+    ]
+} as const;
+
 export const FacetDedupConfigSchema = {
     properties: {
         min_confidence: {
@@ -3215,6 +3226,14 @@ export const FacetDedupConfigSchema = {
             title: 'Sync Nfo',
             description: '合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)',
             default: true
+        },
+        llm_auto_merge_kinds: {
+            items: {
+                $ref: '#/components/schemas/FacetDedupAutoKind'
+            },
+            type: 'array',
+            title: 'Llm Auto Merge Kinds',
+            description: '大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限'
         }
     },
     type: 'object',
@@ -5473,7 +5492,12 @@ export const HotSettingsSchema = {
             default: {
                 min_confidence: 0.8,
                 auto_merge: true,
-                sync_nfo: true
+                sync_nfo: true,
+                llm_auto_merge_kinds: [
+                    'studio',
+                    'publisher',
+                    'actor'
+                ]
             }
         },
         actor_scraping: {
@@ -10003,6 +10027,11 @@ export const NfoFieldSyncResultSchema = {
         failed: {
             type: 'integer',
             title: 'Failed',
+            default: 0
+        },
+        skipped_unorganized: {
+            type: 'integer',
+            title: 'Skipped Unorganized',
             default: 0
         },
         reorganize_tasks: {
@@ -15430,6 +15459,91 @@ export const TagTranslationListResponseSchema = {
     title: 'TagTranslationListResponse'
 } as const;
 
+export const TagTranslationRepairResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'tag_translation_repair',
+            title: 'Type',
+            default: 'tag_translation_repair'
+        },
+        translations_deleted: {
+            type: 'integer',
+            title: 'Translations Deleted',
+            default: 0
+        },
+        alias_rules_deleted: {
+            type: 'integer',
+            title: 'Alias Rules Deleted',
+            default: 0
+        },
+        deleted_alias_rules: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Deleted Alias Rules'
+        },
+        tags_changed: {
+            type: 'integer',
+            title: 'Tags Changed',
+            default: 0
+        },
+        metadata_affected: {
+            type: 'integer',
+            title: 'Metadata Affected',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        },
+        ambiguous_skipped: {
+            type: 'integer',
+            title: 'Ambiguous Skipped',
+            default: 0
+        },
+        films_reverted: {
+            type: 'integer',
+            title: 'Films Reverted',
+            default: 0
+        },
+        unverifiable_skipped: {
+            type: 'integer',
+            title: 'Unverifiable Skipped',
+            default: 0
+        },
+        rule_skipped: {
+            type: 'integer',
+            title: 'Rule Skipped',
+            default: 0
+        },
+        move_failed: {
+            type: 'integer',
+            title: 'Move Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'TagTranslationRepairResult'
+} as const;
+
+export const TagTranslationRepairSubmissionSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'tag_translation_repair',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'TagTranslationRepairSubmission'
+} as const;
+
 export const TagTranslationUpdateRequestSchema = {
     properties: {
         translated: {
@@ -15642,6 +15756,9 @@ export const TaskBatchSubmitRequestSchema = {
                     },
                     {
                         $ref: '#/components/schemas/FacetDedupSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/TagTranslationRepairSubmission'
                     }
                 ],
                 discriminator: {
@@ -15662,6 +15779,7 @@ export const TaskBatchSubmitRequestSchema = {
                         semantic_benchmark: '#/components/schemas/SemanticBenchmarkSubmission',
                         semantic_index: '#/components/schemas/SemanticIndexSubmission',
                         series_refresh: '#/components/schemas/SeriesRefreshSubmission',
+                        tag_translation_repair: '#/components/schemas/TagTranslationRepairSubmission',
                         upscale: '#/components/schemas/UpscaleSubmission'
                     }
                 }
@@ -16273,6 +16391,9 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/TagTranslationRepairResult'
                         }
                     ],
                     discriminator: {
@@ -16296,6 +16417,7 @@ export const TaskResponseSchema = {
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
+                            tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
                             upscale: '#/components/schemas/UpscaleResult'
                         }
@@ -16473,7 +16595,8 @@ export const TaskTypeSchema = {
         'discard_restore',
         'facet_dedup',
         'nfo_field_sync',
-        'poster_upscale'
+        'poster_upscale',
+        'tag_translation_repair'
     ],
     title: 'TaskType'
 } as const;

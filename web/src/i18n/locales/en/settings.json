@@ -1305,6 +1305,19 @@
       "sync_nfo": {
         "label": "Rewrite NFO after merging",
         "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
+      },
+      "llm_auto_merge_kinds": {
+        "label": "Kinds the LLM may auto-merge",
+        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key are not limited by this",
+        "$": {
+          "options": {
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "actor": "Actor",
+            "tag": "Tag"
+          }
+        }
       }
     }
   },
