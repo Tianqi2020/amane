@@ -1,5 +1,6 @@
 import {
   Alert,
+  Anchor,
   Box,
   Center,
   Group,
@@ -11,11 +12,21 @@ import {
   Text,
   Title,
 } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { IconAlertCircle } from "@tabler/icons-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
+import { provenanceSummaryOptions } from "@/client/@tanstack/react-query.gen";
+import { listTasks } from "@/client/sdk.gen";
+import type { ProvenanceSummaryResponse } from "@/client/types.gen";
+import {
+  AffectedFilmsCard,
+  type AffectedFocus,
+  useStageLabels,
+} from "@/components/provenance/affected-films-card";
 import { isHidden, resolveSchema } from "@/components/schema-form/schema";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -40,6 +51,78 @@ function SettingsPage() {
   const { data: schema, isLoading: schemaLoading, error: schemaError } = useConfigSchema();
   const { data: values, isLoading: valuesLoading, error: valuesError } = useConfig();
   const saveMutation = useUpdateConfig();
+  const queryClient = useQueryClient();
+  const stageLabels = useStageLabels();
+  const hintSeq = useRef(0);
+  const [focus, setFocus] = useState<AffectedFocus | null>(null);
+
+  const fetchSummary = (): Promise<ProvenanceSummaryResponse> =>
+    queryClient.fetchQuery({ ...provenanceSummaryOptions(), staleTime: 0 });
+
+  // 保存成功后的提示: 运行中 / 排队的任务与新设置的关系, 以及因这次保存而受影响的片.
+  const notifyAfterSave = async (before: ProvenanceSummaryResponse | null) => {
+    const [after, active] = await Promise.all([
+      fetchSummary(),
+      listTasks({ query: { status: ["queued", "running"], limit: 1 }, throwOnError: true }),
+    ]);
+    const running = active.data.total;
+    const changed = after.stages.filter(
+      (item) =>
+        item.stale_settings > 0 &&
+        before?.stages.find((old) => old.stage === item.stage)?.fingerprint !== item.fingerprint,
+    );
+    const anyAffected = after.stages.some((item) => item.stale_settings > 0);
+    if (running === 0 && changed.length === 0) return;
+    hintSeq.current += 1;
+    const seq = hintSeq.current;
+    const id = `settings-saved-hint-${seq}`;
+    notifications.show({
+      id,
+      color: "blue",
+      autoClose: 20000,
+      message: (
+        <Stack gap={4}>
+          {running > 0 && <Text size="sm">{t("savedHint.tasks", { count: running })}</Text>}
+          {changed.length > 0 && (
+            <Text size="sm">
+              {t("savedHint.affected", {
+                count: changed.reduce((sum, item) => sum + item.stale_settings, 0),
+                stages: changed
+                  .map((item) => stageLabels[item.stage])
+                  .join(t("savedHint.separator")),
+              })}
+            </Text>
+          )}
+          {anyAffected && (
+            <Anchor
+              component="button"
+              type="button"
+              size="sm"
+              ta="left"
+              onClick={() => {
+                setFocus({ stage: changed[0]?.stage ?? null, nonce: seq });
+                notifications.hide(id);
+              }}
+            >
+              {t("savedHint.open")}
+            </Anchor>
+          )}
+        </Stack>
+      ),
+    });
+  };
+
+  const save = async (key: string, patch: Record<string, unknown>) => {
+    const before = await fetchSummary().catch(() => null);
+    saveMutation.mutate(
+      { body: { [key]: patch } },
+      {
+        onSuccess: () => {
+          void notifyAfterSave(before).catch(() => undefined);
+        },
+      },
+    );
+  };
 
   const resolvedSchema = useMemo(() => (schema ? resolveSchema(schema, schema) : null), [schema]);
 
@@ -62,6 +145,8 @@ function SettingsPage() {
       <Text size="sm" c="dimmed">
         {t("saveNote")}
       </Text>
+
+      <AffectedFilmsCard focus={focus} />
 
       {loading && (
         <Center py="xl">
@@ -135,7 +220,7 @@ function SettingsPage() {
                     values={sectionValues}
                     i18nPrefix="settings:fields"
                     actionsPlacement="affix"
-                    onSave={(patch) => saveMutation.mutate({ body: { [key]: patch } })}
+                    onSave={(patch) => void save(key, patch)}
                     saving={saveMutation.isPending}
                   />
                 </Paper>

@@ -179,6 +179,26 @@ class MetadataField(StrEnum):
     SCORE = "score"
 
 
+class CompletenessItem(StrEnum):
+    """影片信息完整度的检查项; 判定 (SQL 与 Python 两份) 在 ``db/completeness.py``."""
+
+    TITLE = "title"
+    PLOT = "plot"
+    RELEASE = "release"
+    RUNTIME = "runtime"
+    STUDIO = "studio"
+    PUBLISHER = "publisher"
+    SERIES = "series"
+    DIRECTORS = "directors"
+    ACTORS = "actors"
+    TAGS = "tags"
+    RATING = "rating"
+    THUMB = "thumb"
+    POSTER = "poster"
+    EXTRAFANART = "extrafanart"
+    TRAILER = "trailer"
+
+
 class ActorField(StrEnum):
     """演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形."""
 
@@ -261,6 +281,8 @@ class TaskType(StrEnum):
     DISCARD_RESTORE = "discard_restore"
     FACET_DEDUP = "facet_dedup"
     NFO_FIELD_SYNC = "nfo_field_sync"
+    VIDEO_INFO_BACKFILL = "video_info_backfill"
     POSTER_UPSCALE = "poster_upscale"
     TAG_TRANSLATION_REPAIR = "tag_translation_repair"
+    NFO_TAG_REPAIR = "nfo_tag_repair"
     TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"

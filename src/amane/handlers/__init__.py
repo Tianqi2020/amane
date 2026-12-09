@@ -7,6 +7,7 @@ from .facet_dedup import *
 from .file import *
 from .models import *
 from .nfo_field_sync import *
+from .nfo_tag_repair import *
 from .poster_upscale import *
 from .protocol import FollowupTask, ProgressCallback, TaskHandler, TaskResult
 from .r18_import import *
@@ -20,3 +21,4 @@ from .tag_translate_leftover import *
 from .tag_translation_repair import *
 from .test_mode import *
 from .upscale import *
+from .video_info_backfill import *

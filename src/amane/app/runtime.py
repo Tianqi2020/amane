@@ -11,7 +11,7 @@ import httpx2 as httpx
 import structlog
 
 from ..aggregate.reconcile import FieldValue
-from ..config import NfoLlmProvider, R18Config, RatingConfig
+from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -29,6 +29,7 @@ from ..handlers import (
     FacetDedupHandler,
     LibraryTaskLocks,
     NfoFieldSyncHandler,
+    NfoTagRepairHandler,
     OrganizeHandler,
     PosterUpscaleHandler,
     R18ImportHandler,
@@ -43,7 +44,9 @@ from ..handlers import (
     TagTranslationRepairHandler,
     TestModeUndoHandler,
     UpscaleHandler,
+    VideoInfoBackfillHandler,
 )
+from ..handlers.duration_review import check_durations
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
@@ -67,8 +70,10 @@ if TYPE_CHECKING:
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
     from ..events import EventBus
+    from ..handlers.hot_source import HotSource
     from ..handlers.protocol import TaskHandler
     from ..handlers.review_retry import ReviewRetryService
+    from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
     from ..media import ResourceStore
     from ..release import ReleaseChecker
@@ -182,6 +187,7 @@ def build_network_stack(
         gfriends_repo=hot.actor_scraping.gfriends_repo,
         plugin_manager=plugin_manager,
         plugin_configs=hot.plugins,
+        nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags],
     )
 
     return NetworkStack(web_client=web_client, http_client=http_client, factory=factory, browser=browser)
@@ -207,6 +213,69 @@ class R18Handle:
 
     engine: R18Database
     closed: bool = False
+
+
+class LiveHotSource:
+    """处理器在任务中途重取设置用的实时来源 (``handlers.hot_source.HotSource``).
+
+    ``hot()`` 是配置管理器当前的热配置; 翻译器按其构造参数的指纹缓存, 参数没变就复用同一个 (译文缓存与并发合并
+    本来就跨重建共享, 限速状态随之连续), 变了才新建; ``web_client()`` 是当前网络栈的那个, 由 ``AppRuntime._rebuild`` 更新.
+    旧翻译器没有显式释放路径: 正在用它的任务自然用完, 之后随引用消失回收; 退役 worker 排空时只释放 r18 句柄与浏览器池.
+    """
+
+    def __init__(
+        self,
+        config: ConfigManager,
+        *,
+        translation_cache: TranslationCache | None = None,
+        translation_coalescer: TranslationCoalescer | None = None,
+        web_client: WebClient | None = None,
+    ) -> None:
+        self._config = config
+        self._cache = translation_cache
+        self._coalescer = translation_coalescer
+        self._web_client = web_client
+        self._translator_key: str | None = None
+        self._translator: Translator | None = None
+
+    def hot(self) -> HotSettings:
+        return self._config.hot
+
+    def translator(self) -> Translator | None:
+        hot = self._config.hot
+        # translate_fields 只决定翻哪些字段 (处理器每次现读), 不参与翻译器构造.
+        key = f"{hot.llm.model_dump_json(exclude={'translate_fields'})}|{hot.network.proxy}"
+        if key != self._translator_key:
+            self._translator = build_hot_translator(hot, self._cache, self._coalescer)
+            self._translator_key = key
+        return self._translator
+
+    def web_client(self) -> WebClient | None:
+        return self._web_client
+
+    def set_web_client(self, web_client: WebClient | None) -> None:
+        self._web_client = web_client
+
+
+def build_hot_translator(
+    hot: HotSettings, cache: TranslationCache | None, coalescer: TranslationCoalescer | None
+) -> Translator | None:
+    """未启用 / 缺密钥时为 None; 代理沿用 network.proxy; 缓存与并发合并状态是会话级, 由调用方传入同一实例."""
+    return build_translator(
+        enabled=hot.llm.enabled,
+        api_type=hot.llm.api_type,
+        api_key=hot.llm.api_key,
+        base_url=hot.llm.base_url,
+        model=hot.llm.model,
+        rate_limit=hot.llm.rate_limit,
+        max_concurrency=hot.llm.max_concurrency,
+        timeout=hot.llm.timeout,
+        proxy=hot.network.proxy,
+        system_prompt=hot.llm.system_prompt,
+        field_prompts={MetadataField(field): prompt for field, prompt in hot.llm.field_prompts.items()},
+        cache=cache,
+        coalescer=coalescer,
+    )
 
 
 @dataclass(eq=False)
@@ -238,6 +307,8 @@ class AppRuntime:
     image_token: str | None = None
     translation_cache: TranslationCache | None = None
     translation_coalescer: TranslationCoalescer | None = None
+    hot_source: LiveHotSource | None = None
+    """注入各处理器: 任务中途重取最新设置与翻译器; 缺省按本运行时的配置建一个."""
     r18_db: R18Database | None = None
     agent_service: AgentService | None = None
     plugin_manager: PluginManager | None = None
@@ -259,6 +330,8 @@ class AppRuntime:
     _r18_config: R18Config | None = field(default=None, repr=False)
     _rating_config: RatingConfig | None = field(default=None, repr=False)
     _rating_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _video_info_config: VideoInfoConfig | None = field(default=None, repr=False)
+    _duration_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _browser_key: tuple[BrowserConfig, str | None] | None = field(default=None, repr=False)
     _rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _retiring: list[RetiringWorker] = field(default_factory=list, repr=False)
@@ -275,10 +348,19 @@ class AppRuntime:
 
     def __post_init__(self) -> None:
         self._rebuilt_hot_key = self._hot_key()
+        if self.hot_source is None:
+            self.hot_source = LiveHotSource(
+                self.config,
+                translation_cache=self.translation_cache,
+                translation_coalescer=self.translation_coalescer,
+                web_client=self.web_client,
+            )
         if self._r18_config is None:
             self._r18_config = self.config.hot.r18.model_copy(deep=True)
         if self._rating_config is None:
             self._rating_config = self.config.hot.rating.model_copy(deep=True)
+        if self._video_info_config is None:
+            self._video_info_config = self.config.hot.video_info.model_copy(deep=True)
         if self.r18_handle is None and self.r18_db is not None:
             self.r18_handle = R18Handle(self.r18_db)
         self._browser_key = self._current_browser_key()
@@ -359,6 +441,8 @@ class AppRuntime:
             browser=reused_browser,
         )
         self.web_client = stack.web_client
+        assert self.hot_source is not None
+        self.hot_source.set_web_client(self.web_client)
         self.http_client = stack.http_client
         self.factory = stack.factory
         self.browser = stack.browser
@@ -393,6 +477,7 @@ class AppRuntime:
                 library_locks=self.library_locks,
                 inventory_store=self.inventory_store,
                 semantic=self.semantic,
+                hot_source=self.hot_source,
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -518,6 +603,41 @@ class AppRuntime:
         else:
             logger.info("ratings recomputed", changed=changed)
 
+    def schedule_duration_recheck(self) -> bool:
+        """``video_info`` 段 (片长核对容差) 变化时在后台按新容差重判全库片长不符: 只用库里已存的时长与标称片长, 不重刮、不读盘.
+
+        新一轮取代尚未结束的上一轮; 返回是否排了新一轮. 没变时什么也不做.
+        """
+        video_info = self.config.hot.video_info
+        if video_info == self._video_info_config:
+            return False
+        self._video_info_config = video_info.model_copy(deep=True)
+        if self._duration_task is not None:
+            self._duration_task.cancel()
+        self._duration_task = asyncio.create_task(self._recheck_durations(self._video_info_config))
+        return True
+
+    async def _recheck_durations(self, config: VideoInfoConfig) -> None:
+        try:
+            summary = await check_durations(self.repo, config)
+        except Exception:
+            logger.warning("duration recheck failed", exc_info=True)
+        else:
+            logger.info(
+                "durations rechecked",
+                checked=summary.checked,
+                created=summary.created,
+                refreshed=summary.refreshed,
+                cleared=summary.cleared,
+            )
+
+    async def wait_duration_recheck(self) -> None:
+        """等待进行中的片长重判结束; 已被取代而取消的一轮不视为错误."""
+        task = self._duration_task
+        if task is not None:
+            with suppress(asyncio.CancelledError):
+                await task
+
     async def wait_rating_recompute(self) -> None:
         """等待进行中的全库评分重算结束; 已被取代而取消的一轮不视为错误."""
         task = self._rating_task
@@ -538,8 +658,13 @@ class AppRuntime:
     async def _drain_and_close(self, entry: RetiringWorker) -> None:
         """等退役 worker 排空后释放其 r18 句柄与浏览器池; 不获取 ``_rebuild_lock``."""
         try:
+            # 此前退役的 worker 里仍在跑的任务, 可能在步骤开始时取过当时的网络栈 (含当时的浏览器池): 浏览器池要等它们
+            # 也排空才能关 (``HotSource.web_client``), 否则会关掉别人还在用的池.
+            earlier = self._retiring[: self._retiring.index(entry)]
             await entry.worker.drain()
             self._retiring.remove(entry)
+            for older in earlier:
+                await older.worker.drain()
             if entry.r18 is not None:
                 await self._release_r18(entry.r18)
             if entry.browser is not None:
@@ -608,6 +733,9 @@ class AppRuntime:
             if self._rating_task is not None:
                 self._rating_task.cancel()
                 await self.wait_rating_recompute()
+            if self._duration_task is not None:
+                self._duration_task.cancel()
+                await self.wait_duration_recheck()
             if self.r18_handle is not None and not self.r18_handle.closed:
                 self.r18_handle.closed = True
                 with suppress(Exception):
@@ -652,24 +780,15 @@ def build_handlers(
     semantic: SemanticService,
     library_locks: LibraryTaskLocks | None = None,
     inventory_store: InventoryStore | None = None,
+    hot_source: HotSource | None = None,
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
     # 译文缓存与并发合并状态是会话级, 热重载时复用同一实例.
-    translator = build_translator(
-        enabled=hot.llm.enabled,
-        api_type=hot.llm.api_type,
-        api_key=hot.llm.api_key,
-        base_url=hot.llm.base_url,
-        model=hot.llm.model,
-        rate_limit=hot.llm.rate_limit,
-        max_concurrency=hot.llm.max_concurrency,
-        timeout=hot.llm.timeout,
-        proxy=hot.network.proxy,
-        system_prompt=hot.llm.system_prompt,
-        field_prompts=hot.llm.field_prompts,
-        cache=translation_cache,
-        coalescer=translation_coalescer,
+    translator = (
+        hot_source.translator()
+        if hot_source is not None
+        else build_hot_translator(hot, translation_cache, translation_coalescer)
     )
     if library_locks is None:
         library_locks = LibraryTaskLocks()
@@ -681,7 +800,9 @@ def build_handlers(
     nfo = hot.nfo_import
     cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
-        TaskType.REFRESH: RefreshHandler(repo, hot.watcher.media_extensions, inventory_store),
+        TaskType.REFRESH: RefreshHandler(
+            repo, hot.watcher.media_extensions, inventory_store, video_info=hot.video_info
+        ),
         TaskType.SCRAPE: ScrapeHandler(
             repo,
             factory,
@@ -691,6 +812,7 @@ def build_handlers(
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
             adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(repo, factory, resource_store, hot, web_client),
         TaskType.ACTOR_PUSH: ActorPushHandler(repo, resource_store, hot),
@@ -702,13 +824,14 @@ def build_handlers(
             safe_dirs,
             watermark_dir=user_watermark_dir(state_dir) if state_dir is not None else None,
             library_locks=library_locks,
+            hot_source=hot_source,
         ),
         TaskType.SCAN_INVALID: ScanInvalidHandler(repo, hot, inventory_store),
         TaskType.DELETE: DeleteHandler(repo, inventory_store, hot, library_locks=library_locks),
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
-        TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store),
+        TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store, video_info=hot.video_info),
         TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo),
         TaskType.POSTER_UPSCALE: PosterUpscaleHandler(
             repo,
@@ -718,6 +841,7 @@ def build_handlers(
             safe_dirs=safe_dirs,
             watermark_dir=user_watermark_dir(state_dir) if state_dir is not None else None,
             library_locks=library_locks,
+            hot_source=hot_source,
         ),
         TaskType.RESCRAPE: RescrapeHandler(repo),
         TaskType.SEMANTIC_INDEX: SemanticIndexHandler(semantic),
@@ -727,8 +851,10 @@ def build_handlers(
             repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
+        TaskType.VIDEO_INFO_BACKFILL: VideoInfoBackfillHandler(repo, hot),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
