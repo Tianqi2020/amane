@@ -9,7 +9,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..aggregate.models import AggregatedMetadata
-from ..aggregate.reconcile import DifferenceAssessment, FieldComparison, FieldValue, Verdict, majority_site
+from ..aggregate.reconcile import (
+    DifferenceAssessment,
+    FieldComparison,
+    FieldValue,
+    Verdict,
+    majority_site,
+    majority_value,
+)
 from ..crawlers.models import FilmActor
 from ..db.models import RULE_REASON_PREFIX, IdentityVerdict, Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from ..db.repo_types import MetadataFields
@@ -120,6 +127,16 @@ def import_untouched(meta: Metadata, review: NfoFieldReview) -> bool:
             return from_nfo and current == chosen_value(NfoReviewChoice.UNION, nfo, online)
         case NfoReviewChoice.NFO | None:
             return from_nfo and current == review.nfo_value
+        case NfoReviewChoice.CUSTOM:
+            # 只认大模型选「多数站的值」留下的行: 值等于用证据重算的多数站值, 来源仍是给出它的站点. 人工另填的 (MANUAL) 不算.
+            if review.status is not NfoReviewStatus.LLM or review.nfo_value is None or review.online_value is None:
+                return False
+            majority = majority_value(review.field, review.nfo_value, review.online_value, review.evidence)
+            if majority is None:
+                return False
+            return current == majority and (meta.field_sources or {}).get(field) == majority_site(
+                review.evidence, majority
+            )
         case _:
             return False
 
@@ -200,10 +217,19 @@ def apply_import(
                         confidence=ruling.confidence
                         if ruling is not None and ruling.choice is not Choice.UNDECIDED and not ruling.rule
                         else None,
-                        reason=ruling.reason if ruling is not None else "",
+                        reason=_reason(ruling, value, choice),
                     )
                 )
     return outcome
+
+
+def _reason(ruling: Ruling | None, value: FieldValue, choice: NfoReviewChoice | None) -> str:
+    """判定记录的理由; 选了「多数站的值」时附上该值, 界面上能看到它的来历."""
+    if ruling is None:
+        return ""
+    if choice is NfoReviewChoice.CUSTOM:
+        return f"{ruling.reason} [多数站的值: {value}]".strip()
+    return ruling.reason
 
 
 def metadata_update(name: MetadataField, value: FieldValue) -> MetadataFields:

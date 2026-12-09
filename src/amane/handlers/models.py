@@ -132,6 +132,34 @@ def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
     )
 
 
+class ExcludedSource(BaseModel):
+    """站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它."""
+
+    site: str
+    conflicts_with: list[str] = Field(default_factory=list)
+    """与之判为「不同片」的主群成员."""
+    dimensions: list[str] = Field(default_factory=list)
+    """冲突的维度: ``date`` / ``runtime`` / ``actors`` / ``title``."""
+    needs_review: bool = False
+    """为真表示只是存疑 (没有排除, 取值照旧), 同时记了身份待审."""
+
+
+class DisagreementMajority(BaseModel):
+    value: str | int | list[str]
+    sites: list[str]
+
+
+class FieldDisagreement(BaseModel):
+    """取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值."""
+
+    field: str
+    chosen_site: str
+    chosen: str | int | list[str]
+    majority: DisagreementMajority
+    values: dict[str, str | int | list[str]]
+    """各站原值 (含取值站), 按站点名."""
+
+
 class ScrapeResult(BaseModel):
     type: Literal[TaskType.SCRAPE] = TaskType.SCRAPE
     metadata_id: int | None = None
@@ -146,6 +174,12 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """站级身份核对排除的站; 没有时不出现在载荷里."""
+    disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """站级身份核对存疑的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 没有排除, 只记了身份待审; 没有时不出现在载荷里."""
+    field_disagreements: list[FieldDisagreement] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """字段级比对记录 (只记录, 不改值); 没有时不出现在载荷里."""
 
 
 class LegacyNfoSummary(BaseModel):
@@ -763,3 +797,61 @@ class TagTranslationRepairResult(BaseModel):
     """新名会被别名规则改走而跳过的改名数."""
     move_failed: int = 0
     """改名中途出错、已回滚并跳过的数目."""
+
+
+# --- TAG TRANSLATE LEFTOVER ---
+
+
+class TagTranslateLeftoverPayload(BaseModel):
+    """翻译库里还含假名、译名表里没有对应条目的标签 (不重刮). 目标语言取标签翻译的设置."""
+
+    dry_run: bool = False
+    """只翻译并列出清单, 不写译名表、不改库、不备份."""
+
+
+class TagTranslateLeftoverStatus(StrEnum):
+    PLANNED = "planned"
+    """dry_run: 译名可用, 真跑会改."""
+    CHANGED = "changed"
+    FAILED = "failed"
+    """翻译没有拿到可用译文, 或改名出错."""
+    SKIPPED = "skipped"
+    """译名不可用 (仍含假名等) 或没有可改的标签."""
+
+
+class TagTranslateLeftoverItem(BaseModel):
+    source: str
+    """库里的标签 (同比对键的多种写法取第一个)."""
+    translated: str | None = None
+    """翻译器给的译名 (落库前); 翻译失败为空."""
+    new_name: str | None = None
+    """库里改成的名字 (译名转目标字形后); 没改的为空."""
+    films: int = 0
+    """涉及的影片数 (改动前该标签的影片数; 实际改了的以 ``metadata_affected`` 为准)."""
+    merged: bool = False
+    """新名已有标签, 并入了它."""
+    status: TagTranslateLeftoverStatus
+    reason: str | None = None
+
+
+class TagTranslateLeftoverResult(BaseModel):
+    type: Literal[TaskType.TAG_TRANSLATE_LEFTOVER] = TaskType.TAG_TRANSLATE_LEFTOVER
+    dry_run: bool = False
+    backup: str | None = None
+    """改库前的数据库备份路径 (dry_run 不备份)."""
+    candidates: int = 0
+    """含假名且译名表没有条目的标签数 (按比对键合并后)."""
+    translated: int = 0
+    """译名可用的标签数 (dry_run 是将要改的, 否则是已改的)."""
+    merged: int = 0
+    """其中并入已有标签的数."""
+    failed: int = 0
+    """翻译失败或改名出错的标签数."""
+    skipped: int = 0
+    """译名仍含假名、已是定名、库里没有可改标签等而不改的标签数."""
+    tags_changed: int = 0
+    metadata_affected: int = 0
+    nfo_sync_tasks: int = 0
+    nfo_sync_disabled: bool = False
+    """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
+    items: list[TagTranslateLeftoverItem] = Field(default_factory=list)

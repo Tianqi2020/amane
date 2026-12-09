@@ -21,7 +21,7 @@ P = NfoReviewStatus.PENDING
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_retry_actor_conflict_with_single_source_is_ruled_without_asking(
+async def test_retry_actor_conflict_single_source_is_fallback_after_undecided_model(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
 ) -> None:
     meta = await repo.upsert_metadata("AP-670", actors=["甲", "乙"])
@@ -39,13 +39,42 @@ async def test_retry_actor_conflict_with_single_source_is_ruled_without_asking(
     body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})).json()
 
     assert body["items"] == [{"id": review_id, "kind": "field", "outcome": "decided"}]
-    assert fake.calls == []  # 规则定的不占用大模型
+    assert len(fake.calls) == 1  # 兜底规则: 先问了模型, 模型判无法判断才套规则
     row = await repo.get_nfo_review(review_id)
     assert row is not None
     assert (row.status, row.choice, row.confidence) == (NfoReviewStatus.LLM, NfoReviewChoice.NFO, None)
     assert "javlibrary" in row.reason
     got = await repo.get_metadata(meta.id)
     assert got is not None and got.actors == ["甲", "乙"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_actor_fallback_never_overrides_model_and_failed_group_keeps_record(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    meta = await repo.upsert_metadata("AP-671", actors=["甲", "乙"], plot="中文")
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            review(F.ACTORS, P, ["甲", "乙"], ["甲", "丙"], evidence={"javlibrary": ["甲", "丙"]}),
+            review(F.PLOT, P, "中文", "日本語"),
+        ],
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    ids = {r.review.field: r.review.id for r in rows if r.review.id is not None}
+    failed = Ruling(choice=Choice.UNDECIDED, confidence=0, failed=True)
+    fake = FakeAdjudicator({F.ACTORS: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="多站"), F.PLOT: failed})
+    install(app, fake)
+
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": list(ids.values())})).json()
+
+    outcomes = {i["id"]: i["outcome"] for i in body["items"]}
+    assert outcomes == {ids[F.ACTORS]: "decided", ids[F.PLOT]: "failed"}
+    actors_row = await repo.get_nfo_review(ids[F.ACTORS])
+    assert actors_row is not None and actors_row.choice is NfoReviewChoice.ONLINE  # 模型定下的不被兜底规则改写
+    plot_row = await repo.get_nfo_review(ids[F.PLOT])
+    assert plot_row is not None and plot_row.status is NfoReviewStatus.PENDING and plot_row.reason == ""  # 失败不动记录
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -171,3 +200,45 @@ async def test_retry_identity_no_without_consistent_sites_stays_pending(
     body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
 
     assert body["items"][0]["outcome"] == "pending" and body["rescrape_task_ids"] == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_identity_already_narrowed_is_not_rescraped_again(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    title = "見つめられると恥ずかしいのでバックでハメてくれませんか？ 倉多まお"
+    nfo = {"title": title, "actors": [{"name": "倉多まお"}], "runtime": 166}
+    raw = {
+        "dmm": {
+            "title": "【福袋】LUNATICS新春スペシャルボーナス福袋",
+            "actors": [{"name": "森日向子"}],
+            "runtime": 2389,
+        },
+        "mgstage": {**nfo, "runtime": 170},
+        "javbus": {**nfo, "runtime": 170},
+        "local_nfo": nfo,
+    }
+    meta = await repo.upsert_metadata("MOON-005", title=title, raw=raw)
+    library = await repo.create_library(name="lib-m5", path="/lib-m5", auto_organize=False)
+    assert meta.id is not None and library.id is not None
+    media = await repo.create_media_file(library_id=library.id, path="/lib/MOON-005.mp4", metadata_id=meta.id)
+    assert media.id is not None
+    held = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.NO,
+        confidence=0.85,
+        reason="演员不同",
+        file_duration=None,
+        difference_reasons=["actors_disjoint", "multiple_fields", "narrowed"],
+        differences=complete_differences(),
+    )
+    assert held.id is not None
+    install(app, FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="x")))
+
+    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
+
+    assert body["items"][0]["outcome"] == "pending" and body["rescrape_task_ids"] == []
+    still = await repo.get_identity_review(held.id)
+    assert still is not None and still.status is IdentityReviewStatus.PENDING
+    assert "narrowed" in still.difference_reasons and "不再自动重刮" in still.reason

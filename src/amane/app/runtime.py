@@ -39,6 +39,7 @@ from ..handlers import (
     SemanticBenchmarkHandler,
     SemanticIndexHandler,
     SeriesRefreshHandler,
+    TagTranslateLeftoverHandler,
     TagTranslationRepairHandler,
     TestModeUndoHandler,
     UpscaleHandler,
@@ -726,6 +727,7 @@ def build_handlers(
             repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).

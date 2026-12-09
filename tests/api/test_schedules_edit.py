@@ -50,8 +50,11 @@ async def test_reenable_recomputes_stale_next_run(client: AsyncClient, repo: Rep
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_patch_submission_same_type_updates_payload(client: AsyncClient, repo: Repository) -> None:
-    schedule = await repo.create_schedule(cron="0 3 * * *", task_type=RoutineType.UPSCALE, payload={}, next_run=None)
+    # next_run 给定未来时刻: 为 None 时后台 cron tick 会先补算, 与本用例要断言的「只改名称/参数不动 next_run」竞争.
+    future = datetime(2099, 1, 1, 3, 0, tzinfo=UTC)
+    schedule = await repo.create_schedule(cron="0 3 * * *", task_type=RoutineType.UPSCALE, payload={}, next_run=future)
     before = (await client.get(f"schedules/{schedule.id}")).json()["next_run"]
+    assert before is not None
     resp = await client.patch(
         f"schedules/{schedule.id}", json={"submission": {"type": "upscale", "limit": 7}, "name": "u"}
     )
