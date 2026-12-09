@@ -116,6 +116,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `rar_path` (Rar.exe, 默认到常见安装位置与 PATH 里找)、`archive_root` (等待上传文件夹, 空则功能不可用)、`password`、`recovery_percent` (0 到 10)、`preset_reasons` (新原因由弃置接口自动并入). `archive_root` 必须是绝对路径, `PATCH /config` 另校验它不在任何媒体库之内也不包住任何库 (422); `password` 属密钥, 进 secrets 文件并在任务记录导出里脱敏. 流程见 [task-system.md](task-system.md) 弃置.
 
+## `facet_dedup` (Hot)
+
+`min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开). 大模型凭据沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
+
 ## `test_mode` (Hot)
 
 `enabled` 的默认值读环境变量 `AMANE_DEV` (`default_factory`), 显式配置优先. runtime 启动与每次 rebuild 都按它设置账本的 active; 语义见 [task-system.md](task-system.md) 测试模式.
