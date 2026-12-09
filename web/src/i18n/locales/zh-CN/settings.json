@@ -896,6 +896,14 @@
       "rate_limit": {
         "label": "每秒请求上限"
       },
+      "max_concurrency": {
+        "label": "最大并发请求数",
+        "description": "同时在途的翻译请求数, 超出的排队等候. 本地模型 (如 Ollama) 建议 1-2"
+      },
+      "timeout": {
+        "label": "请求超时 (秒)",
+        "description": "单次请求超时, 约为正常用时的数倍余量; 排队等并发名额的时间不计入; 超时自动重试一次"
+      },
       "translate_fields": {
         "label": "翻译字段",
         "description": "当前仅支持标题/剧情",

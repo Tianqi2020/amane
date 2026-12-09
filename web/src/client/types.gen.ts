@@ -3058,6 +3058,14 @@ export type LlmConfig = {
      * Rate Limit
      */
     rate_limit?: number;
+    /**
+     * Max Concurrency
+     */
+    max_concurrency?: number;
+    /**
+     * Timeout
+     */
+    timeout?: number;
 };
 
 /**
@@ -5887,6 +5895,52 @@ export type RestoreResult = {
 };
 
 /**
+ * RetranslateRequest
+ */
+export type RetranslateRequest = {
+    /**
+     * Library Id
+     *
+     * 只处理该库; 缺省为全部库
+     */
+    library_id?: number | null;
+    /**
+     * Dry Run
+     *
+     * 只统计并列出番号, 不建任务
+     */
+    dry_run?: boolean;
+};
+
+/**
+ * RetranslateResponse
+ *
+ * 简介仍含日文假名 (译文失败留原文) 的影片, 以及补救刮削的提交结果.
+ */
+export type RetranslateResponse = {
+    /**
+     * Matched
+     */
+    matched: number;
+    /**
+     * Numbers
+     */
+    numbers: Array<string>;
+    /**
+     * Submitted
+     */
+    submitted?: number;
+    /**
+     * Overwritten
+     */
+    overwritten?: number;
+    /**
+     * Task Ids
+     */
+    task_ids?: Array<number>;
+};
+
+/**
  * RetriedRow
  *
  * 一次失败请求的重试记录; 成功的那次不留行.
@@ -6340,6 +6394,10 @@ export type ScrapeResult = {
      */
     outcomes?: Array<SiteOutcomeRecord>;
     legacy_nfo?: LegacyNfoSummary | null;
+    /**
+     * Translation Failed
+     */
+    translation_failed?: Array<string>;
 };
 
 /**
@@ -12214,6 +12272,31 @@ export type GetTaskChildrenResponses = {
 };
 
 export type GetTaskChildrenResponse = GetTaskChildrenResponses[keyof GetTaskChildrenResponses];
+
+export type RetranslateUntranslatedData = {
+    body: RetranslateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/tasks/retranslate';
+};
+
+export type RetranslateUntranslatedErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RetranslateUntranslatedError = RetranslateUntranslatedErrors[keyof RetranslateUntranslatedErrors];
+
+export type RetranslateUntranslatedResponses = {
+    /**
+     * Successful Response
+     */
+    200: RetranslateResponse;
+};
+
+export type RetranslateUntranslatedResponse = RetranslateUntranslatedResponses[keyof RetranslateUntranslatedResponses];
 
 export type GetTaskSchemaData = {
     body?: never;
