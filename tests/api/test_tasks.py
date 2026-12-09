@@ -201,6 +201,15 @@ class TestSubmitTask:
         assert body["payload"] == {}
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_submit_genre_canonicalize(self, client: AsyncClient, stop_worker: None):
+        response = await client.post("tasks", json={"type": "genre_canonicalize", "dry_run": True, "tags": ["羞辱"]})
+
+        assert response.status_code == 202
+        body = response.json()
+        assert body["type"] == "genre_canonicalize"
+        assert body["payload"] == {"dry_run": True, "use_llm": True, "tags": ["羞辱"]}
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_semantic_benchmark(self, client: AsyncClient, stop_worker: None):
         response = await client.post("tasks", json={"type": "semantic_benchmark"})
 
