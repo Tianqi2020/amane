@@ -271,6 +271,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw=result.raw,
             # metadata 缓存生效时 raw 只替换/新增, 本次未取得的站点快照保留.
             merge_raw=use_metadata_cache,
+            tag_glyph_target=self._config.tag_glyph_target() if self._translator is not None else None,
         )
 
         assert meta.id is not None
