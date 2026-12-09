@@ -15,7 +15,7 @@ CrawlerFactory (缓存实例)
 
 外部影片插件在同一个 `CrawlerFactory` 中按来源 ID 延迟创建: 插件返回的 provider 经适配后满足影片爬虫的 `fetch()` 协议, 统一进入聚合、限速、HTTP 记录和站点结果摘要. 第三方来源 ID 规则见 [plugins.md](plugins.md).
 
-爬虫异步并发安全. `SiteConfig` 在构造期注入, `__init__` 内合并 profile 默认与用户配置, 子类直接使用 `self.base_url` / `self.cookies`; 实例可缓存, 仅配置变化时重建工厂.
+爬虫异步并发安全. `SiteConfig` 在构造期注入, `__init__` 内合并 profile 默认与用户配置, 子类直接使用 `self.base_url` / `self.cookies` (请求侧的站点 cookie 见「HTTP 层」); 实例可缓存, 仅配置变化时重建工厂.
 
 - 演员站与影片站共用 HttpClient / 限速; 实现位于 `crawlers/actor/`, 只注册 `actor_registry` (可以不在影片 `registry`). **双料站**指同一 `SiteName` 在影片 / 演员注册表各有一个类并共用 `site_config`; 不允许在 `site_roles` 中手写双料名单. 两个类的入口主机可以不同 (theporndb 影片走 REST 主机、演员走 GraphQL 主机), 两边的入口主机都必须限速.
 - gFriends 额外依赖 `data_dir` (Filetree 索引缓存与 ETag 记录) 与 `actor_scraping.gfriends_repo`. 校验或下载失败时沿用旧索引并在退避间隔内不重发请求, 上游不可达时不允许每个演员各触发一次超时; ETag 必须随索引一起写, 索引没写成却更新 ETag, 下一次比对会误判为未变化.
@@ -83,6 +83,8 @@ CrawlerFactory (缓存实例)
 
 `WebClient` (`net/http.py`) 是唯一出站 HTTP 通道: 失败抛出 `RequestError` (`SourceError` 子类, `failure` 位于异常上), `ok_statuses` (如 RSS 304) 仍算成功. `HttpClient` (`crawlers/http.py`) 是其薄封装; 启用浏览器渲染的来源由 `for_source` 派生视图改用浏览器, 爬虫与插件均经由它.
 
+- **站点 cookie 由视图携带**: `for_source` 派生的视图以 `SiteConfig.cookie` 为默认 cookie, 视图上所有带 cookie 的入口 (`get_*` / `post_*` / `request` / `check` / 浏览器渲染) 在调用方未给时用默认值, 给了时按键合并, 调用方同名键优先. 爬虫不必也不应逐处传 `cookies=`; 新来源只要经 `for_source` 取得 `client` 即生效. 直接取 `web_client` 发请求会绕过默认值, 须自行带 `self.cookies`. profile 自带的 cookie / headers 仍由爬虫自行传入. `tests/crawlers/test_site_cookie.py` 遍历两个注册表断言每个出站请求都带配置的 cookie.
+
 - HTML 页用 `get_html`: `get_text` + `classify_block`, 命中拦截 / 空页抛出 `SourceError`.
 - JSON API 用 `get_json` / `post_json`, 不执行 HTML 启发式; `post_json` 载荷可以是 object 或 array (Yii 式 RPC).
 - `download` / `ResourceStore.acquire` 失败即跳过, 不阻断调用方: 调用方 `except RequestError: return None` / 返回 `bool`, 不经由第二套错误通道. `ResourceStore.acquire` 另按重定向终址拒收上游改派的占位图 (DMM 的 `now_printing`), 由多 URL 试探回退.
@@ -102,7 +104,12 @@ CrawlerFactory (缓存实例)
 
 `WebClient` 按 host 解析代理: `scraping.site_config[site].proxy` 覆盖全局 `network.proxy`; 站点 `use_proxy=false` 表示该站点的 host 直连, 站点代理与全局代理都不使用. host 取自来源 profile 的 URL 与配置的 `base_url`, 与限速器是同一份集合, 不在其中的 host (CDN 等) 仍走全局代理; 多个站点共享 host 时按注册顺序最后一次写入生效. 代理按请求传入, 会话与 cookie 不随代理拆分; 调用方传 `use_proxy=False` 时强制直连, 站点级配置不参与 (本机 solver 服务用).
 
-浏览器通道 (patchright / camoufox / solver) 只有全局 `network.proxy`: 本地后端的代理由浏览器启动参数决定, solver 的代理属于该服务自身配置. 站点代理与站点级 `use_proxy` 都不改变它, 因此浏览器池的重建判据仍只看全局配置.
+浏览器通道: `HttpClient` 的渲染视图把 `SiteConfig.proxy` 逐请求交给 `BrowserPool.get_page(proxy=)`, 浏览器池的重建判据仍只看全局配置.
+
+- patchright / camoufox: 站点代理在该来源 context 创建时设置, 站点代理变化则重建该来源的 context; 未设置时沿用浏览器启动时的全局代理. 凭据按 Playwright 要求与地址分开传 (`net/browser.py::playwright_proxy`). Windows 的 Chromium 在启动时没有全局代理的情况下, context 级代理是否生效未经真实浏览器验证.
+- solver: 站点代理写入 `request.get` 请求体与 `sessions.create` 命令 (带会话的请求忽略请求体里的代理), 代理变化则销毁并重建会话; clearance 直连复用同样改用站点代理 (clearance 绑定出口). 未设站点代理时不带 `proxy`, 出口由服务自身配置决定.
+- bsk: 驱动用户自己的浏览器, 不接受代理, 只记警告.
+- 站点级 `use_proxy=false` 只作用于直连 (`WebClient`), 不改变浏览器后端的出口. 图片等资源下载 (`download`) 的 host 不在站点集合内时用全局代理.
 
 ## 浏览器指纹与渲染
 
