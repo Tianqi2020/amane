@@ -229,6 +229,7 @@
       "seeded": "灌入种子 {{value}}",
       "translationFailed": "翻译失败 {{value}}",
       "split": "拆开拼坏标签 {{value}}",
+      "blocked": "治理规则屏蔽 {{value}}",
       "preview": "预览 (未写库)"
     },
     "tagRepair": {
