@@ -1,8 +1,9 @@
 import asyncio
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Unpack
+from typing import NamedTuple, Unpack
 
+import structlog
 from sqlalchemy import or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -38,6 +39,8 @@ from ..models import Library, MediaFile
 from ..repo_types import LibraryUpdates
 from .base import RepositoryMixinBase
 
+logger = structlog.get_logger()
+
 
 def _path_template_or_none(value: str | None) -> str | None:
     return None if value is None else validate_path_template(value)
@@ -69,6 +72,14 @@ async def _reject_overlapping_cloud_path(
     for other in others:
         if other.cloud_path is not None and cloud_paths_overlap(cloud_path, other.cloud_path):
             raise ValueError("cloud_path 与已有 CloudDrive 媒体库重叠")
+
+
+class LibraryDeleteReport(NamedTuple):
+    media_count: int
+    auto_organize_off: list[str]
+    """整理去向是被删库、因此关掉了自动整理的库名."""
+    series_check_off: list[str]
+    """纠错去向是被删库、因此回到「不检查」的库名."""
 
 
 async def _validate_organize_targets(
@@ -352,10 +363,16 @@ class LibrariesRepoMixin(RepositoryMixinBase):
 
     async def delete_library(self, library_id: int) -> int:
         """须同时删除归属 MediaFile, 否则留下悬空非空 FK. 返回被级联删除的文件数."""
+        return (await self.delete_library_report(library_id)).media_count
+
+    async def delete_library_report(self, library_id: int) -> LibraryDeleteReport:
+        """同 ``delete_library``, 另给出因去向库被删而关掉自动整理 / 系列检查的库名."""
+        auto_organize_off: list[str] = []
+        series_check_off: list[str] = []
         async with self._write_session() as session:
             lib = await session.get(Library, library_id)
             if lib is None:
-                return 0
+                return LibraryDeleteReport(0, auto_organize_off, series_check_off)
             stmt = select(MediaFile).where(MediaFile.library_id == library_id)
             result = await session.exec(stmt)
             media_files = list(result.all())
@@ -375,12 +392,30 @@ class LibrariesRepoMixin(RepositoryMixinBase):
             for other in pointing.all():
                 if other.organize_target_id == library_id:
                     other.organize_target_id = None
+                    # 去向没了就不能退化成在源库原地整理 (自动整理会按模板改动原库); 关掉自动整理, 手动整理仍可用.
+                    if other.auto_organize:
+                        other.auto_organize = False
+                        auto_organize_off.append(other.name)
+                        logger.warning(
+                            "organize target library deleted, auto organize turned off",
+                            library_id=other.id,
+                            deleted_library_id=library_id,
+                        )
                 if other.misfit_target_id == library_id:
                     other.misfit_target_id = None
+                    # 单集 / 系列库必须有「纠错到」; 失去去向就回到「不检查」, 不再按系列判定去向.
+                    if other.series_kind is not LibrarySeriesKind.NONE:
+                        other.series_kind = LibrarySeriesKind.NONE
+                        series_check_off.append(other.name)
+                        logger.warning(
+                            "misfit target library deleted, series check turned off",
+                            library_id=other.id,
+                            deleted_library_id=library_id,
+                        )
                 session.add(other)
             await session.delete(lib)
             await session.commit()
-            return len(media_files)
+            return LibraryDeleteReport(len(media_files), auto_organize_off, series_check_off)
 
     async def update_library(self, library_id: int, **updates: Unpack[LibraryUpdates]) -> Library | None:
         _reject_id_and_path("整理到", updates.get("organize_target_id"), updates.get("organize_target_path"))

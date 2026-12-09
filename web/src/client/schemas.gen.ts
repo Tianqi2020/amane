@@ -6438,6 +6438,36 @@ export const LibraryDefaultsConfigSchema = {
     description: '新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库.'
 } as const;
 
+export const LibraryDeleteResponseSchema = {
+    properties: {
+        deleted_media: {
+            type: 'integer',
+            title: 'Deleted Media'
+        },
+        auto_organize_disabled: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Auto Organize Disabled'
+        },
+        series_check_disabled: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Series Check Disabled'
+        }
+    },
+    type: 'object',
+    required: [
+        'deleted_media',
+        'auto_organize_disabled',
+        'series_check_disabled'
+    ],
+    title: 'LibraryDeleteResponse'
+} as const;
+
 export const LibraryIngestSchema = {
     type: 'string',
     enum: [
