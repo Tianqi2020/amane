@@ -169,7 +169,19 @@
     "seriesNewWorks": "新作品 {{value}}",
     "seriesResolved": "新增系列 {{value}}",
     "seriesUnresolved": "未找到系列 ID {{value}}",
-    "seriesFailed": "失败 {{value}}"
+    "seriesFailed": "失败 {{value}}",
+    "facetDedup": {
+      "autoMerged": "自动合并 {{value}} 组",
+      "pending": "待审 {{value}} 组",
+      "skipped": "跳过 {{value}} 组"
+    },
+    "nfoSync": {
+      "patched": "已改写 {{value}}",
+      "unchanged": "无变化 {{value}}",
+      "notFound": "没找到 NFO {{value}}",
+      "failed": "失败 {{value}}",
+      "reorganize": "已提交整理 {{value}} 个"
+    }
   },
   "status": {
     "queued": "排队中",
@@ -474,7 +486,7 @@
         "label": "分类",
         "description": "要查找重复的分类",
         "options": {
-          "studio": "片商",
+          "studio": "制作商",
           "publisher": "发行商",
           "series": "系列",
           "actor": "演员"
