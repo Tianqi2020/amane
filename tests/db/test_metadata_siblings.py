@@ -57,10 +57,11 @@ def test_match_sibling_prefers_variant_then_release_year() -> None:
     assert match_sibling([main, by_release], 2009) is by_release
     assert match_sibling(siblings, None) is None
     assert match_sibling(siblings, 1999) is None
-    # 跨年发售差一年: 只有一个候选时取它, 两个都差一年就不猜.
-    assert match_sibling(siblings, 2016) is main
-    assert match_sibling([main, by_release], 2010) is by_release
-    assert match_sibling([_meta(4, "2009"), _meta(5, "2011")], 2010) is None
+    # 跨年发售差一年: 只在用户已确认是另一部片时 (near) 放宽; 只有一个候选时取它, 两个都差一年就不猜.
+    assert match_sibling(siblings, 2016) is None
+    assert match_sibling(siblings, 2016, near=True) is main
+    assert match_sibling([main, by_release], 2010, near=True) is by_release
+    assert match_sibling([_meta(4, "2009"), _meta(5, "2011")], 2010, near=True) is None
 
 
 def test_new_variant_label() -> None:
