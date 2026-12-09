@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from amane.aggregate import AggregatedMetadata
 from amane.config import HotSettings, ScrapingConfig
-from amane.crawlers.models import FetchOptions, MediaMetadata, SearchQuery
+from amane.crawlers.models import FetchOptions, FileDuration, MediaMetadata, SearchQuery
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
 from amane.enums import MetadataField, SiteName
 from amane.handlers import CacheKind, RefreshHandler, RefreshPayload, ScanMode, ScrapeHandler, ScrapePayload
@@ -103,6 +103,35 @@ class TestScrapeHandler:
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None
         assert metadata.title == "Mock Title"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_copy_duration_is_passed_to_crawlers(self, repo: Repository, resource_store):
+        """文件所在副本的总时长 (多段相加) 与片长核对容差随 SearchQuery 交给来源; 没读过时长为 None."""
+        seen: list[SearchQuery] = []
+
+        class Spy(MockCrawler):
+            async def fetch(self, query, options=None):
+                seen.append(query)
+                return await super().fetch(query, options)
+
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": Spy()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+        )
+        known = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        assert known.id is not None
+        await repo.update_media_file(known.id, duration=147 * 60.0)
+        await h.handle(ScrapePayload(media_file_id=known.id, number="MIDV-123", content_type=ContentType.CENSORED))
+        unknown = await repo.create_media_file(library_id=1, path="/media/MIDV-124.mp4")
+        await h.handle(ScrapePayload(media_file_id=unknown.id, number="MIDV-124", content_type=ContentType.CENSORED))
+
+        video_info = HotSettings().video_info
+        assert seen[0].file_duration == FileDuration(
+            147 * 60.0, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes
+        )
+        assert seen[1].file_duration is None
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_payload_content_type_lands_on_new_entry(self, repo: Repository, resource_store):
