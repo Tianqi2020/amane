@@ -27,11 +27,13 @@ class SchedulesRepoMixin(RepositoryMixinBase):
         payload: dict[str, object] | None = None,
         enabled: bool = True,
         next_run: datetime | None = None,
+        cron_local: bool = True,
     ) -> Schedule:
         async with self._write_session() as session:
             schedule = Schedule(
                 name=name,
                 cron=cron,
+                cron_local=cron_local,
                 task_type=task_type,
                 payload=payload or {},
                 enabled=enabled,
@@ -52,6 +54,8 @@ class SchedulesRepoMixin(RepositoryMixinBase):
                 schedule.name = updates["name"]
             if "cron" in updates:
                 schedule.cron = updates["cron"]
+            if "cron_local" in updates:
+                schedule.cron_local = updates["cron_local"]
             if "task_type" in updates:
                 schedule.task_type = updates["task_type"]
             if "payload" in updates:
