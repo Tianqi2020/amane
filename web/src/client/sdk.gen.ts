@@ -1117,7 +1117,9 @@ export const getSchedule = <ThrowOnError extends boolean = false>(options: Optio
 /**
  * Update Schedule
  *
- * 仅 name/cron/enabled. 修改任务内容须删除后重建.
+ * 修改名称、cron、启用状态与任务参数 (`submission`); 修改任务类型须删除后重建.
+ *
+ * cron 按本机时间理解并重算 next_run; 停用改为启用时同样从当前时间重算 next_run, 不补跑停用期间的触发.
  */
 export const updateSchedule = <ThrowOnError extends boolean = false>(options: Options<UpdateScheduleData, ThrowOnError>): RequestResult<UpdateScheduleResponses, UpdateScheduleErrors, ThrowOnError> => (options.client ?? client).patch<UpdateScheduleResponses, UpdateScheduleErrors, ThrowOnError>({
     url: '/api/schedules/{schedule_id}',

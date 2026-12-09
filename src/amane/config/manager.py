@@ -833,7 +833,15 @@ class DiscardConfig(BaseModel):
     )
     password: str = Field(
         default="",
-        description="rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它",
+        description=(
+            "rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. "
+            "改密码后, 旧密码会自动保留用于解开之前的压缩包."
+        ),
+    )
+    previous_passwords: list[str] = Field(
+        default_factory=list,
+        description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
+        json_schema_extra={"x-hidden": True},
     )
     recovery_percent: int = Field(
         default=3, ge=0, le=10, description="rar 恢复记录占比 (-rr), 抵御压缩包局部损坏; 0 关闭"
@@ -846,6 +854,15 @@ class DiscardConfig(BaseModel):
     @classmethod
     def _strip(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("previous_passwords")
+    @classmethod
+    def _clean_previous(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(item.strip() for item in value if item.strip()))
+
+    def known_passwords(self) -> list[str]:
+        """当前密码在前、历史密码在后, 去重且不含空串."""
+        return list(dict.fromkeys(item for item in (self.password, *self.previous_passwords) if item))
 
     @field_validator("rar_path")
     @classmethod
@@ -1473,6 +1490,21 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
     return result
 
 
+def _remember_replaced_password(current: dict[str, Any], merged: dict[str, Any]) -> None:
+    """``discard.password`` 从非空改成别的值时, 把旧密码并入 ``discard.previous_passwords`` (去重保序).
+
+    旧压缩包记录的是打包时密码的指纹, 撤销弃置时要靠这份历史找回密码.
+    """
+    old = str((current.get("discard") or {}).get("password") or "").strip()
+    section = merged.get("discard")
+    if not old or not isinstance(section, dict):
+        return
+    if str(section.get("password") or "").strip() == old:
+        return
+    previous = [str(item) for item in section.get("previous_passwords") or []]
+    section["previous_passwords"] = list(dict.fromkeys([*previous, old]))
+
+
 class ConfigManager:
     """热重载配置. 加载优先级: TOML 文件值 > 代码默认值."""
 
@@ -1529,6 +1561,7 @@ class ConfigManager:
             return self._hot.model_copy(deep=True)
         current = self._hot.model_dump()
         merged = _deep_merge(current, patch, HotSettings)
+        _remember_replaced_password(current, merged)
         return HotSettings(**merged)
 
     def _persist(self, hot: HotSettings) -> None:
