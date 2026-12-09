@@ -73,6 +73,9 @@ from .media import (
     to_media_file_response,
 )
 from .metadata import (
+    CompletenessEntry,
+    CompletenessStatsItem,
+    CompletenessStatsResponse,
     CropPosterRequest,
     DiscardArchiveStatus,
     FilePhaseSummary,
@@ -209,6 +212,9 @@ __all__ = [
     "CommentCreateRequest",
     "CommentResponse",
     "CommentUpdateRequest",
+    "CompletenessEntry",
+    "CompletenessStatsItem",
+    "CompletenessStatsResponse",
     "ConnectivityCheckRequest",
     "ConnectivityItemResponse",
     "ConnectivityReportResponse",
