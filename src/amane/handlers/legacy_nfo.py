@@ -23,6 +23,7 @@ from ..db.repo_types import MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
 from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
+from ..utils.name_key import is_placeholder_name
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 
@@ -52,6 +53,12 @@ def union_values(online: list[str], nfo: list[str]) -> list[str]:
     return [*online, *(item for item in nfo if item not in seen)]
 
 
+def _real_directors(names: Iterable[object], own: Iterable[str | None] = ()) -> list[str]:
+    """旧 NFO 里的导演去掉占位值 (空、纯符号、「監督不明」、与片商 / 发行商 / 系列同名), 与聚合路径同一口径."""
+    own = tuple(own)
+    return [n for n in names if isinstance(n, str) and not is_placeholder_name(n, same_as=own)]
+
+
 def set_field(meta: AggregatedMetadata, name: MetadataField, value: FieldValue) -> None:
     """把一个比对字段的值写回聚合结果. 演员沿用网上同名项的性别."""
     match name, value:
@@ -72,7 +79,7 @@ def set_field(meta: AggregatedMetadata, name: MetadataField, value: FieldValue) 
         case MetadataField.TAGS, list():
             meta.tags = list(value)
         case MetadataField.DIRECTORS, list():
-            meta.directors = list(value)
+            meta.directors = _real_directors(value, (meta.studio, meta.publisher, meta.series))
         case MetadataField.ACTORS, list():
             genders = {actor.name: actor.gender for actor in meta.actors}
             meta.actors = [
@@ -269,7 +276,7 @@ def metadata_update(name: MetadataField, value: FieldValue) -> MetadataFields:
         case MetadataField.TAGS, list():
             return {"tags": list(value)}
         case MetadataField.DIRECTORS, list():
-            return {"directors": list(value)}
+            return {"directors": _real_directors(value)}
         case MetadataField.ACTORS, list():
             return {"actors": list(value)}
         case _:
