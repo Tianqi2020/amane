@@ -75,7 +75,6 @@ class DeepsCrawler(Crawler):
 
         cover = extract_text(html, '//figure[@class="jacket"]//img/@src')
         previews = extract_all_texts(html, '//ul[@class="sample_img"]//img/@src')
-        trailer = extract_text(html, '//div[@id="sample_movie"]//iframe/@src')
 
         return MediaMetadata(
             number=number,
@@ -89,6 +88,5 @@ class DeepsCrawler(Crawler):
             plot=plot or None,
             thumb_urls=[urljoin(url, cover)] if cover else [],
             extrafanart=[urljoin(url, preview) for preview in previews],
-            trailer_urls=[trailer] if trailer else [],
             source_url=url,
         )
