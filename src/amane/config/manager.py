@@ -850,13 +850,17 @@ type TranslatableField = Literal[MetadataField.TITLE, MetadataField.PLOT, Metada
 TRANSLATABLE_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS)
 
 
+def _default_translate_fields() -> list[TranslatableField]:
+    return [MetadataField.TITLE, MetadataField.PLOT]
+
+
 class LLMConfig(BaseModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
     enabled: bool = False
     """关闭时刮削管线跳过翻译步骤."""
 
-    translate_fields: list[TranslatableField] = Field(default_factory=lambda: [MetadataField.TITLE, MetadataField.PLOT])
+    translate_fields: list[TranslatableField] = Field(default_factory=_default_translate_fields)
     """支持标题、简介与标签. 标签按译名表翻译 (``handlers/tag_translation.py``); 其余取值在加载时丢弃."""
 
     system_prompt: str | None = Field(default=None, max_length=PROMPT_MAX_LENGTH, json_schema_extra={"x-long": True})
