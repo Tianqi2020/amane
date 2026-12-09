@@ -104,17 +104,6 @@ class _SilentFeedHttp:
         raise RequestError(url, RequestFailure(kind=FailureKind.CURL, message="test stub"))
 
 
-async def _quiesce_worker(app: FastAPI) -> None:
-    """拆 app 前先让后台 worker 收尾: 停止认领, 等在跑任务自然结束.
-
-    热配置 ``worker.shutdown_timeout`` 默认 0, 关停会立刻取消在跑任务; 取消落在 SQLite 写事务中途时
-    连接被判失效, 写锁遗留, 后续的清扫写入等满忙等超时才报 ``database is locked`` (台账 Q79).
-    """
-    worker = app.state.runtime.worker
-    worker.retire()
-    await worker.drain()
-
-
 @pytest.fixture
 def app(tmp_path: Path):
     data_dir = tmp_path / "data"
@@ -147,7 +136,6 @@ async def client(app: FastAPI):
     async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as c:
         yield c
 
-    await _quiesce_worker(app)
     await ctx.__aexit__(None, None, None)
 
 
@@ -172,7 +160,6 @@ async def allow_all_client(allow_all_app: FastAPI):
     async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as c:
         yield c
 
-    await _quiesce_worker(allow_all_app)
     await ctx.__aexit__(None, None, None)
 
 
