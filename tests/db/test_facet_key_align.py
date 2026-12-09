@@ -241,7 +241,7 @@ async def _seed_tags(repo: Repository, tags: dict[str, int]) -> None:
         pytest.param({"A B": 1, "AB": 3}, ["a-b", "Other"], ["AB", "Other"], id="多个同键取影片最多"),
         pytest.param({}, ["Brand New"], ["Brand New"], id="没有同键实体"),
         pytest.param({"ＶＲ": 5}, ["VR"], ["VR"], id="VR 固定写法不归并"),
-        pytest.param({"ＶＲ": 5, "VR": 1}, ["ｖｒ"], ["ｖｒ"], id="VR 写法 (含全半角) 原样不归并"),
+        pytest.param({"ＶＲ": 5, "VR": 1}, ["ｖｒ"], ["VR"], id="同键候选里有 VR 写法只归到它"),
     ],
 )
 async def test_tags_align_to_existing_entities(
@@ -269,7 +269,7 @@ async def test_manual_tag_write_is_not_aligned(repo: Repository) -> None:
         pytest.param({"不倫": 5}, ["不倫"], ["不倫"], id="同名原样"),
         pytest.param({"不倫": 5, "不伦": 1}, ["不倫"], ["不倫"], id="库里已有同名实体优先于同键"),
         pytest.param({"不倫": 5}, ["時間停止"], ["時間停止"], id="没有同键实体原样"),
-        pytest.param({"ＶＲ": 5, "VR": 1}, ["ｖｒ"], ["ｖｒ"], id="VR 写法原样不归并"),
+        pytest.param({"ＶＲ": 5, "VR": 1}, ["ｖｒ"], ["VR"], id="VR 规则不变"),
         pytest.param({"3P・4P": 1}, ["3P、4P"], ["3P・4P"], id="拉丁标签照常归并"),
         pytest.param(
             {"キャバ嬢・風俗嬢": 1}, ["キャバ嬢･風俗嬢"], ["キャバ嬢･風俗嬢"], id="含假名的不算目标字形, 不归并"
