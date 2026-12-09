@@ -17,6 +17,7 @@ from ..library.journal import JournalEntry, JournalOp, get_journal
 from ..library.undo import UndoOutcome, UndoStatus, plan_undo, sweep_undo_roots, undo_fs_entry
 from ..utils.path import nfc_path, path_is_under, path_key
 from ._common import LibraryTaskLocks
+from .file import wait_detached_organize
 from .models import (
     TEST_MODE_UNDO_REPORT_LIMIT,
     RefreshPayload,
@@ -55,6 +56,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
 
     async def handle(self, payload: TestModeUndoPayload) -> TaskResult[TestModeUndoResult]:
+        await wait_detached_organize()  # 被取消后还在收尾的整理先做完, 撤回按完整的账本进行
         journal = get_journal()
         libraries = await self._repo.list_libraries()
         # 库外条目 (链接树等) 没有所属库可锁, 所以像 commit 一样持全部库锁.
