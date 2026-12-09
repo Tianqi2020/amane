@@ -664,6 +664,8 @@ class Tag(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     # 用户手工状态, 与刮削投影正交: 投影重建只按 name get-or-create.
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
@@ -1149,12 +1151,12 @@ class SeriesCatalogWork(SQLModel, table=True):
 
 
 def _sync_match_key(
-    _mapper: Mapper[Any], _connection: Connection, target: Actor | ActorAlias | Studio | Publisher | Series
+    _mapper: Mapper[Any], _connection: Connection, target: Actor | ActorAlias | Tag | Studio | Publisher | Series
 ) -> None:
     target.match_key = compute_match_key(target.name)
 
 
 # 比对键随名字写入 / 改名自动维护: 所有经 ORM 的创建与改名路径 (含批量 ``add_all``) 都不必各自记得写它.
-for _keyed in (Actor, ActorAlias, Studio, Publisher, Series):
+for _keyed in (Actor, ActorAlias, Tag, Studio, Publisher, Series):
     event.listen(_keyed, "before_insert", _sync_match_key)
     event.listen(_keyed, "before_update", _sync_match_key)

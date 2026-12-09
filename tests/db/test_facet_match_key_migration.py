@@ -12,7 +12,7 @@ from tests.helpers import alembic_config
 _PREVIOUS = "f3a91c7d2b46"
 _TARGET = "c5357be46fb2"
 
-_TABLES = ("actors", "studios", "publishers", "series")
+_TABLES = ("actors", "tags", "studios", "publishers", "series")
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def test_match_key_backfill_and_downgrade(alembic_cfg: Config) -> None:
         for table in _TABLES:
             conn.execute(
                 text(f"INSERT INTO {table} (name, created_at, updated_at) VALUES (:n, '2026-01-01', '2026-01-01')"),
-                [{"n": "ＡＢ Ｃ"}, {"n": "SWITCH（SWITCH）"}, {"n": "ワンズファクトリー"}],
+                [{"n": "ＡＢ Ｃ"}, {"n": "SWITCH（SWITCH）"}, {"n": "ワンズファクトリー"}, {"n": "3P、4P​"}, {"n": "4時間以上"}],
             )
         actor_id = conn.execute(text("SELECT id FROM actors LIMIT 1")).scalar_one()
         conn.execute(
@@ -48,6 +48,8 @@ def test_match_key_backfill_and_downgrade(alembic_cfg: Config) -> None:
                 "ＡＢ Ｃ": "abc",
                 "SWITCH（SWITCH）": "switch(switch)",
                 "ワンズファクトリー": "ワンズファクトリー",
+                "3P、4P​": "3p4p",
+                "4時間以上": "4时间以上",
             }
         assert conn.execute(text("SELECT match_key FROM actor_aliases")).scalar_one() == "三上悠亜"
         # ADD COLUMN 不重建表, 展示名的唯一索引必须保留.

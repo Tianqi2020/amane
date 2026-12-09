@@ -19,7 +19,7 @@ down_revision: str | None = "f3a91c7d2b46"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_KEYED_TABLES = ("actors", "actor_aliases", "studios", "publishers", "series")
+_KEYED_TABLES = ("actors", "actor_aliases", "tags", "studios", "publishers", "series")
 _BATCH = 5000
 
 
