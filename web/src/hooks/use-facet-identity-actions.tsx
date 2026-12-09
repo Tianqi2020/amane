@@ -1,5 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { Stack, Text } from "@mantine/core";
 import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -14,6 +15,14 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 
 export type FacetNamedTarget = { id: number; name: string };
+
+/** 改名与合并后会同步改写影片 NFO 的分类; 其余分类不涉及 NFO 里的名字. */
+const NFO_SYNC_KINDS: ReadonlySet<FacetKind> = new Set<FacetKind>([
+  "studio",
+  "publisher",
+  "series",
+  "actor",
+]);
 
 export interface UseFacetIdentityActionsOptions {
   kind: FacetKind;
@@ -44,6 +53,8 @@ export function useFacetIdentityActions({
 
   const [renameTarget, setRenameTarget] = useState<FacetNamedTarget | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [renameReorganize, setRenameReorganize] = useState(false);
+  const syncsNfo = NFO_SYNC_KINDS.has(kind);
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: listQueryKey });
@@ -134,6 +145,7 @@ export function useFacetIdentityActions({
   const openRename = useCallback((target: FacetNamedTarget) => {
     setRenameTarget(target);
     setRenameValue(target.name);
+    setRenameReorganize(false);
   }, []);
 
   const closeRename = useCallback(() => setRenameTarget(null), []);
@@ -144,9 +156,9 @@ export function useFacetIdentityActions({
     if (!name) return;
     renameMutation.mutate({
       path: { kind, facet_id: renameTarget.id },
-      body: { name },
+      body: syncsNfo ? { name, reorganize: renameReorganize } : { name },
     });
-  }, [renameTarget, renameValue, renameMutation, kind]);
+  }, [renameTarget, renameValue, renameReorganize, renameMutation, kind, syncsNfo]);
 
   /** 批量删除: 单行按钮与多选都走这里, 后者一次请求处理整批. */
   const openDelete = useCallback(
@@ -195,22 +207,45 @@ export function useFacetIdentityActions({
         });
         return;
       }
-      const ok = await confirm({
+      const body = mergeNotice
+        ? mergeNotice(target, sources.length)
+        : t("manage.mergeConfirmBody", { count: sources.length });
+      const common = {
         title: t("manage.mergeConfirm"),
-        message: mergeNotice
-          ? mergeNotice(target, sources.length)
-          : t("manage.mergeConfirmBody", { count: sources.length }),
         confirmLabel: t("common:actions.confirm"),
         danger: false,
         confirmColor: "orange",
-      });
-      if (!ok) return;
+      };
+      let reorganize = false;
+      if (syncsNfo) {
+        const result = await confirmWithCheckbox({
+          ...common,
+          message: (
+            <Stack gap="xs">
+              <div>{body}</div>
+              <Text size="xs" c="dimmed">
+                {t("manage.syncNfoNote")}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {t("manage.reorganizeWarning")}
+              </Text>
+            </Stack>
+          ),
+          checkbox: { label: t("manage.reorganizeLabel") },
+        });
+        if (!result.ok) return;
+        reorganize = result.checked;
+      } else if (!(await confirm({ ...common, message: body }))) {
+        return;
+      }
       mergeMutation.mutate({
         path: { kind },
-        body: { target_id: target.id, source_ids: sources },
+        body: syncsNfo
+          ? { target_id: target.id, source_ids: sources, reorganize }
+          : { target_id: target.id, source_ids: sources },
       });
     },
-    [mergeNotice, mergeMutation, kind, t],
+    [mergeNotice, mergeMutation, kind, t, syncsNfo],
   );
 
   // 规则删除在弹窗内自带 loading, 不进 busy: 否则背景列表的批量按钮会一起转圈.
@@ -225,6 +260,10 @@ export function useFacetIdentityActions({
     openRename,
     closeRename,
     submitRename,
+    /** 改名框里是否展示「同时按模板整理」(仅会同步 NFO 的分类). */
+    syncsNfo,
+    renameReorganize,
+    setRenameReorganize,
     renamePending: renameMutation.isPending,
     openDelete,
     deletePending: deleteMutation.isPending,
