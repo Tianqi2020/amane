@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, tzinfo
+from functools import partial
 from typing import TYPE_CHECKING
 
 import structlog
@@ -10,6 +11,7 @@ from croniter import croniter
 from structlog.contextvars import bound_contextvars
 
 from ..db import RoutineType, Schedule, TaskType
+from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
 from ..handlers import (
     CleanupPayload,
@@ -111,15 +113,20 @@ class CronScheduler:
 
             with bound_contextvars(schedule_id=schedule.id, schedule_name=schedule.name, task_type=schedule.task_type):
                 logger.info("schedule triggered", payload=schedule.payload)
-                await self._execute_task(schedule.id, schedule.task_type, schedule.payload)
+                await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name or "")
 
             new_next_run = next_run_after(schedule.cron, schedule.cron_local, now)
             await self._repo.update_schedule(schedule.id, last_run=now, next_run=new_next_run)
 
-    async def _execute_task(self, schedule_id: int, task_type: RoutineType, payload: dict) -> None:
+    async def _execute_task(self, schedule_id: int, task_type: RoutineType, payload: dict, title: str = "") -> None:
+        # 每次运行一组: 例行任务派生的后继都归这组.
+        group = await self._repo.create_task_group(
+            TaskGroupKind.SCHEDULE, title, {"schedule_id": schedule_id, "task_type": str(task_type)}
+        )
+        create = partial(self._repo.create_task, group_id=group.id)
         match task_type:
             case RoutineType.CLEANUP:
-                await self._repo.create_task(
+                await create(
                     TaskType.CLEANUP,
                     CleanupPayload(
                         remove_missing_files=payload.get("remove_missing_files", True),
@@ -127,7 +134,7 @@ class CronScheduler:
                     ),
                 )
             case RoutineType.UPSCALE:
-                await self._repo.create_task(
+                await create(
                     TaskType.UPSCALE,
                     UpscalePayload(
                         max_dim_threshold=payload.get("max_dim_threshold"),
@@ -136,12 +143,12 @@ class CronScheduler:
                     ),
                 )
             case RoutineType.R18_IMPORT:
-                await self._repo.create_task(TaskType.R18_IMPORT, R18ImportPayload(force=payload.get("force", False)))
+                await create(TaskType.R18_IMPORT, R18ImportPayload(force=payload.get("force", False)))
             case RoutineType.RESCRAPE:
-                await self._repo.create_task(TaskType.RESCRAPE, RescrapePayload.model_validate(payload))
+                await create(TaskType.RESCRAPE, RescrapePayload.model_validate(payload))
             case RoutineType.SEMANTIC_INDEX:
-                await self._repo.create_task(TaskType.SEMANTIC_INDEX, SemanticIndexPayload.model_validate(payload))
+                await create(TaskType.SEMANTIC_INDEX, SemanticIndexPayload.model_validate(payload))
             case RoutineType.SERIES_REFRESH:
-                await self._repo.create_task(TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload))
+                await create(TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload))
             case _:
                 logger.warning("unknown task type", task_type=task_type)

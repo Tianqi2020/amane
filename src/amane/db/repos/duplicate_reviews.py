@@ -11,6 +11,7 @@ from ..models import (
     Metadata,
 )
 from ..repo_types import _utcnow
+from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -79,6 +80,7 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
                     status=DuplicateReviewStatus.PENDING,
                 )
             review.other_media_file_id = other_media_file_id
+            stamp_group(review)
             review.metadata_id = metadata_id
             review.path = path
             review.other_path = other_path

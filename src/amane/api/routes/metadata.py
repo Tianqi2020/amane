@@ -10,7 +10,15 @@ from pydantic import TypeAdapter
 from ...aggregate import compute_merge_updates
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
-from ...db.models import Metadata, MetadataSortField, SavedQueryEntity, SortOrder, TaskStatus, TaskType
+from ...db.models import (
+    Metadata,
+    MetadataSortField,
+    SavedQueryEntity,
+    SortOrder,
+    TaskGroupKind,
+    TaskStatus,
+    TaskType,
+)
 from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
@@ -299,7 +307,14 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
             )
         )
     # 批量提交动辄数百条, 逐条提交会重复付出事务开销
-    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads)
+    group = (
+        await repo.create_task_group(
+            TaskGroupKind.BATCH_SUBMIT, "", {"source": "metadata_batch_scrape", "submissions": len(payloads)}
+        )
+        if payloads
+        else None
+    )
+    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads, group_id=group.id if group else None)
     task_ids = [task.id for task in tasks if task.id is not None]
     skipped = len(req.ids) - len(ids)
     logger.info("metadata batch scrape submitted", submitted=len(task_ids), missing=missing, skipped=skipped)

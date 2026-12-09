@@ -64,6 +64,7 @@ import { formatVideoSpec, StereoCell, StereoMenuItems, type StereoChoice } from 
 import { buildFileMarksNotice } from "./file-marks-result";
 import { buildNfoRatingNotice } from "./nfo-rating-result";
 import classes from "./library-media-table.module.css";
+import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 function statusColor(status: MediaFileStatus): string {
   switch (status) {
@@ -216,6 +217,7 @@ export function LibraryMediaTable({
         body: { submissions: ids.map((id) => ({ type: "scrape", media_id: id })) },
         throwOnError: true,
       });
+      invalidateTaskGroupQueries(queryClient);
       if (data.submitted > 0) {
         notifications.show({
           message: t("common:toast.batchScrapeStarted", { count: data.submitted }),
@@ -272,6 +274,7 @@ export function LibraryMediaTable({
         },
         throwOnError: true,
       });
+      invalidateTaskGroupQueries(queryClient);
       if (data.submitted > 0) {
         notifications.show({
           message: t("actions.legacyImportStarted", { num: data.submitted }),
