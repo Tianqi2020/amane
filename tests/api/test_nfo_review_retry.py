@@ -221,7 +221,10 @@ async def test_runtime_translate_value_follows_translate_fields(client: AsyncCli
     assert await runtime.translate_value(F.TITLE, "日本語") == ("日本語", False)
     assert await runtime.translate_value(F.TAGS, ["a"]) == (["a"], False)
     handler._translator = None
-    assert await runtime.translate_value(F.PLOT, "日本語") == ("日本語", True)
+    assert await runtime.translate_value(F.PLOT, "日本語") == (
+        "日本語",
+        False,
+    )  # LLM 翻译关闭: 与刮削一致原样写, 不算失败
 
 
 @pytest.mark.asyncio(loop_scope="function")
