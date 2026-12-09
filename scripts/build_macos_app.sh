@@ -48,6 +48,9 @@ UV_PYTHON_PREFERENCE=only-managed MACOSX_DEPLOYMENT_TARGET=13.0 \
 rm -rf "$WORK" "$OUT"
 mkdir -p "$WORK" "$(dirname "$OUT")"
 
+# 写出提交号 (amane.build_info.code_version 读取); 打包后删除, 避免源码运行读到过期值.
+.venv/bin/python scripts/write_build_info.py
+
 # 插件在运行时才被加载, 打包器看不见它们引用的标准库模块; 这里整包收进来 (实测 +1 MiB).
 STDLIB_ARGS=()
 while IFS= read -r name; do
@@ -88,6 +91,8 @@ done < <(.venv/bin/python scripts/stdlib_modules.py)
   --workpath "$WORK/build" \
   --specpath "$WORK" \
   "$ROOT/scripts/pyinstaller_entry.py"
+
+.venv/bin/python scripts/write_build_info.py --remove
 
 ONEDIR="$WORK/dist/$NAME"
 [[ -d "$ONEDIR" ]] || { echo "PyInstaller onedir missing: $ONEDIR" >&2; exit 1; }

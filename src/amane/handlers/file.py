@@ -45,6 +45,7 @@ from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
+from ..observability.provenance import ProvenanceStage
 from ..organize import (
     EXTRAFANART_NAME_TEMPLATE_DEFAULT,
     MoveMode,
@@ -71,7 +72,13 @@ from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_defin
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
-from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle, sync_effective_definition
+from ._common import (
+    LibraryTaskLocks,
+    effective_format3d,
+    record_provenance,
+    refresh_external_subtitle,
+    sync_effective_definition,
+)
 from .duplicates import duplicate_gate
 from .duration_review import recheck_after_removal
 from .identity import identity_gate
@@ -625,7 +632,7 @@ async def apply_file_operations(
         if on_move_start is not None:
             on_move_start()
 
-    return await execute_file_operations(
+    fop = await execute_file_operations(
         media_file,
         metadata,
         paths,
@@ -645,6 +652,9 @@ async def apply_file_operations(
         before_move=_record_intent,
         subtitle_extensions=library.subtitle_extensions,
     )
+    if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
+        await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
+    return fop
 
 
 async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
