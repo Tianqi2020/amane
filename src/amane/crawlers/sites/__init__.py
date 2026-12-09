@@ -10,6 +10,7 @@ from .d2pass import (
     TenMusumeCrawler,
 )
 from .dahlia import DahliaCrawler
+from .deeps import DeepsCrawler
 from .dmm import DmmCrawler
 from .faleno import FalenoCrawler
 from .fc2 import FC2Crawler
@@ -18,6 +19,7 @@ from .fc2ppvdb import FC2PPVDBCrawler
 from .freejavbt import FreejavbtCrawler
 from .getchu import GetchuCrawler
 from .giga import GigaCrawler
+from .gloryquest import GloryQuestCrawler
 from .h4610 import C0930Crawler, H0930Crawler, H4610Crawler
 from .heyzo import HeyzoCrawler
 from .iqqtv import IqqtvCrawler
@@ -28,6 +30,7 @@ from .javlibrary import JavLibraryCrawler
 from .kin8 import Kin8Crawler
 from .local_nfo import LocalNfoCrawler
 from .mgstage import MGStageCrawler
+from .nagae import NagaeCrawler
 from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
@@ -42,6 +45,7 @@ __all__ = [
     "CaribbeanComCrawler",
     "D2PassCrawler",
     "DahliaCrawler",
+    "DeepsCrawler",
     "DmmCrawler",
     "FC2ClubCrawler",
     "FC2Crawler",
@@ -50,6 +54,7 @@ __all__ = [
     "FreejavbtCrawler",
     "GetchuCrawler",
     "GigaCrawler",
+    "GloryQuestCrawler",
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
@@ -62,6 +67,7 @@ __all__ = [
     "LocalNfoCrawler",
     "MGStageCrawler",
     "MuramuraCrawler",
+    "NagaeCrawler",
     "OfficialCrawler",
     "OnePondoCrawler",
     "PacoPacoMamaCrawler",
