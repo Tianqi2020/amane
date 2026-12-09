@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, override
 
 from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
+from ...parsing.actor_name import drop_ui_labels
 from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, nfo_backup_path
 from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
@@ -192,7 +193,7 @@ def parse_nfo(content: bytes, number: str) -> MediaMetadata | None:
         return None
 
     title = _text(root, "title", "originaltitle")
-    actors = [FilmActor(name=name) for name in _dedupe(_texts(root, "actor/name"))]
+    actors = [FilmActor(name=name) for name in drop_ui_labels(_dedupe(_texts(root, "actor/name")))]
     # 媒体服务器把 <tag> 与 <genre> 当成两套, 旧工具常两边各写一份: 合并去重.
     tags, labelled = _split_labelled(_dedupe([*_texts(root, "tag"), *_texts(root, "genre")]), number)
     studio = _text(root, "studio", "maker") or next(iter(labelled.get("studio", [])), None)
