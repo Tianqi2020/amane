@@ -12719,6 +12719,11 @@ export const ScrapeResultSchema = {
                 }
             ]
         },
+        cleared_field_reviews: {
+            type: 'integer',
+            title: 'Cleared Field Reviews',
+            default: 0
+        },
         translation_failed: {
             items: {
                 type: 'string'
@@ -15576,12 +15581,6 @@ export const TaskResumeResponseSchema = {
             type: 'integer',
             title: 'Kept Organized',
             description: '已整理落盘而没有重刮的影片数',
-            default: 0
-        },
-        cleared_field_reviews: {
-            type: 'integer',
-            title: 'Cleared Field Reviews',
-            description: '一定会重新读旧 NFO 的重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留); 身份待审不清, 由重刮重新判定',
             default: 0
         }
     },

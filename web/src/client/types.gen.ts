@@ -6817,6 +6817,10 @@ export type ScrapeResult = {
     outcomes?: Array<SiteOutcomeRecord>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
+     * Cleared Field Reviews
+     */
+    cleared_field_reviews?: number;
+    /**
      * Translation Failed
      */
     translation_failed?: Array<string>;
@@ -8322,12 +8326,6 @@ export type TaskResumeResponse = {
      * 已整理落盘而没有重刮的影片数
      */
     kept_organized?: number;
-    /**
-     * Cleared Field Reviews
-     *
-     * 一定会重新读旧 NFO 的重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留); 身份待审不清, 由重刮重新判定
-     */
-    cleared_field_reviews?: number;
 };
 
 /**
