@@ -11,6 +11,7 @@ import pytest
 
 from amane.library import DeleteTally, ancestor_dirs, delete_target, prune_empty_dirs
 from amane.library import delete as delete_module
+from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -56,6 +57,7 @@ class TestDeleteTarget:
         assert (tally.deleted, tally.failed) == (1, 0)
         assert tally.freed_bytes == 6
 
+    @requires_symlink
     def test_broken_symlink_removes_link_only(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         lib.mkdir()
@@ -67,6 +69,7 @@ class TestDeleteTarget:
         assert not link.exists(follow_symlinks=False)
         assert tally.deleted == 1
 
+    @requires_symlink
     def test_symlinked_directory_keeps_target(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         outside = tmp_path / "outside"
@@ -83,6 +86,7 @@ class TestDeleteTarget:
         assert tally.deleted == 1
         assert tally.freed_bytes == 0
 
+    @requires_symlink
     def test_recursion_does_not_follow_symlinked_directory(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         outside = tmp_path / "outside"
@@ -98,6 +102,7 @@ class TestDeleteTarget:
         assert (outside / "keep.mkv").read_bytes() == b"keep"
         assert tally.freed_bytes == 4
 
+    @requires_symlink
     def test_target_through_directory_alias_refused(self, tmp_path: Path) -> None:
         """经目录链接落到库外的文件不是库内目标: 字面路径在库内, 真实路径在库外 (Windows 的 junction 同理)."""
         lib = tmp_path / "lib"
@@ -112,6 +117,7 @@ class TestDeleteTarget:
         assert (outside / "secret.nfo").read_bytes() == b"secret"
         assert (tally.deleted, tally.failed) == (0, 1)
 
+    @requires_symlink
     def test_symlink_to_outside_file_removes_link_only(self, tmp_path: Path) -> None:
         """符号链接仍只删链接自身: 真实路径复核不适用于链接."""
         lib = tmp_path / "lib"
@@ -129,6 +135,7 @@ class TestDeleteTarget:
         assert target.read_bytes() == b"keep"
         assert (tally.deleted, tally.failed) == (1, 0)
 
+    @requires_symlink
     def test_alias_library_root_still_deletes_inside(self, tmp_path: Path) -> None:
         """库路径自身是别名 (旧库未写入真实路径) 时, 库内目标不因两次真实路径解析而误拒."""
         real = tmp_path / "real"

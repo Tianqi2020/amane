@@ -153,8 +153,12 @@ def test_assess_difference_reports_conflicting_fields() -> None:
 # --- 发行日期: 按规则定值, 不进大模型 ---
 
 
-def _online(**dates: str | None) -> AggregatedMetadata:
-    return AggregatedMetadata(number="ABC-123", **dates)
+def _online(
+    release: str | None = None, release_physical: str | None = None, release_digital: str | None = None
+) -> AggregatedMetadata:
+    return AggregatedMetadata(
+        number="ABC-123", release=release, release_physical=release_physical, release_digital=release_digital
+    )
 
 
 @pytest.mark.parametrize(
