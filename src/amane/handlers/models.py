@@ -9,7 +9,8 @@ from starlette.status import HTTP_403_FORBIDDEN
 
 from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
-from ..db.models import TaskType
+from ..db.models import FacetKind, TaskType
+from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
 from ..parsing import ContentType, infer_content_type
@@ -561,3 +562,62 @@ class SeriesRefreshResult(BaseModel):
     """刷新失败的清单数; 原因记在清单上."""
     new_works: int
     """本次新出现在清单里的作品数 (含首次刷新带入的)."""
+
+
+# --- NFO FIELD SYNC ---
+
+
+class NfoFieldSyncPayload(BaseModel):
+    """合并或改名后, 把受影响影片 NFO 里的名字同步改过来 (只改片商 / 发行商 / 系列 / 演员)."""
+
+    renames: list[FacetRename] = Field(description="名字变化; 按顺序逐条应用, 旧名按比对键命中")
+    metadata_ids: list[int] = Field(description="受影响的影片 ID")
+    reorganize: bool = Field(
+        default=False, description="补丁后对受影响的文件提交整理 (只对视频模板用到相关占位符的库); 会挪动文件夹"
+    )
+
+
+class NfoFieldSyncResult(BaseModel):
+    type: Literal[TaskType.NFO_FIELD_SYNC] = TaskType.NFO_FIELD_SYNC
+    patched: int = 0
+    """NFO 有改动并已写回的文件数."""
+    unchanged: int = 0
+    """NFO 里没有要改的名字."""
+    not_found: int = 0
+    """找不到 NFO (含目录里有多个视频无法确定、库设置了链接模板)."""
+    failed: int = 0
+    reorganize_tasks: int = 0
+    """提交的整理任务数."""
+
+
+# --- FACET DEDUP ---
+
+
+FACET_DEDUP_KINDS: frozenset[FacetKind] = frozenset(
+    {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR}
+)
+"""可查重的分类; 演员只做比对键合并, 不请大模型."""
+
+
+class FacetDedupPayload(BaseModel):
+    kind: FacetKind = Field(description="要查重的分类: studio / publisher / series / actor")
+
+    @model_validator(mode="after")
+    def _supported_kind(self) -> Self:
+        if self.kind not in FACET_DEDUP_KINDS:
+            raise ValueError(f"分类 {self.kind} 不支持查重")
+        return self
+
+
+class FacetDedupResult(BaseModel):
+    type: Literal[TaskType.FACET_DEDUP] = TaskType.FACET_DEDUP
+    kind: FacetKind
+    auto_merged: int = 0
+    """自动合并的组数 (比对键相同的与大模型高把握的)."""
+    pending: int = 0
+    """进审核页等人确认的组数."""
+    skipped: int = 0
+    """跳过的组数: 用户判过不是同一个、已有待审、或合并时对不上现状."""
+    llm_used: bool = False
+    note: str | None = None
+    """需要告诉用户的情况, 如没有配置大模型只做了确定性合并."""
