@@ -13,6 +13,7 @@ from amane.parsing import (
     is_amateur,
     is_uncensored,
     is_vr,
+    is_vr_tag,
     nfo_definition_label,
     parse_file_info,
     split_number,
@@ -669,7 +670,7 @@ VR_CASES: list[tuple[list[str], bool]] = [
     (["VRっぽい"], False),
     (["8K VR"], False),
     (["ハイクオリティ VR"], False),
-    (["ＶＲ"], False),
+    (["ＶＲ"], True),
     # 番号不参与判定: 厂商前缀里的 VR 与含 VR 的非 VR 番号都无法区分
     (["MDVR-123"], False),
     (["SVR-123"], False),
@@ -745,3 +746,11 @@ def test_subtitle_suffix(video: str, subtitle: str, expected: str) -> None:
     from amane.parsing.file_info import subtitle_suffix
 
     assert subtitle_suffix(video, subtitle) == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [("VR専用", True), ("ＶＲ専用", True), ("ｖｒ", True), (" 8KVR ", True), ("VRっぽい", False), ("ＶＲ专用", False)],
+)
+def test_is_vr_tag_ignores_width(tag: str, expected: bool) -> None:
+    assert is_vr_tag(tag) is expected
