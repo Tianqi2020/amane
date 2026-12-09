@@ -6782,6 +6782,8 @@ export const HotSettingsSchema = {
                 poll_interval: 2,
                 start_interval: 0,
                 shutdown_timeout: 3,
+                start_interval_exempt_types: [],
+                type_concurrency: {},
                 held_types: []
             }
         },
@@ -20559,6 +20561,25 @@ export const WorkerConfigSchema = {
             title: 'Shutdown Timeout',
             default: 3,
             'x-hidden': true
+        },
+        start_interval_exempt_types: {
+            items: {
+                $ref: '#/components/schemas/TaskType'
+            },
+            type: 'array',
+            title: 'Start Interval Exempt Types'
+        },
+        type_concurrency: {
+            additionalProperties: {
+                type: 'integer',
+                maximum: 64,
+                minimum: 1
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/TaskType'
+            },
+            type: 'object',
+            title: 'Type Concurrency'
         },
         held_types: {
             items: {
