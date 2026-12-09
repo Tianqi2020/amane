@@ -72,7 +72,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("海报裁剪", {("scraping", "crop_poster"): False}, {S.IMAGES}),
     ("jpeg 质量", {("scraping", "jpeg_quality"): 80}, {S.IMAGES}),
     ("水印开关", {("watermark", "enabled"): True}, {S.IMAGES}),
-    ("超分预设", {("sr", "max_dim_threshold"): 800}, {S.IMAGES}),
+    ("刮削不再超分, 超分阈值不进指纹", {("sr", "max_dim_threshold"): 800}, set()),
     ("超分并发不进指纹", {("sr", "concurrency"): 4}, set()),
     ("旧 NFO 把握度", {("nfo_import", "min_confidence"): 0.5}, {S.LEGACY_NFO}),
     ("旧 NFO 裁决模型", {("nfo_import", "model"): "m2"}, {S.LEGACY_NFO}),
