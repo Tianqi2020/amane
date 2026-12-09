@@ -46,6 +46,9 @@ class CrawlerProfile:
     number_prefixes: frozenset[str] | None = None
     # 登录探测声明; ``None`` = 该站不支持「测试登录」. 见 ``login_probe``.
     login_probe: LoginProbe | None = None
+    # 该站点已知被 Cloudflare 质询挡住: ``use_browser=auto`` 时一开始就走浏览器 / solver, 不先直连试探 (白费一次
+    # 403 加请求). 来源配了 cookie 时仍先直连, 导入的 cf_clearance 可能让直连放行. 见 ``HttpClient.for_source``.
+    needs_browser: bool = False
 
     def effective_capabilities(self) -> frozenset[SourceCapability]:
         return self.capabilities or frozenset({SourceCapability.FILM_METADATA})
