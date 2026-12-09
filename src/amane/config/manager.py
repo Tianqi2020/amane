@@ -375,10 +375,17 @@ def _backend_chain_schema(schema: dict[str, Any]) -> None:
 
 class SiteConfig(SettingsModel):
     base_url: str | None = None
-    use_proxy: bool = True
-    """``False`` 表示该站点的域名直连: 站点代理与全局代理都不使用."""
-    proxy: str | None = None
-    """该站点的专用代理; 留空使用 ``network.proxy``."""
+    use_proxy: bool = Field(
+        default=True,
+        description="关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)",
+    )
+    """``False`` 表示该站点的域名直连: 站点代理与全局代理都不使用. 浏览器后端不受影响."""
+    proxy: str | None = Field(
+        default=None,
+        description="该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理",
+    )
+    """该站点的专用代理; 留空使用 ``network.proxy``. 浏览器渲染后端: patchright / camoufox 按来源 context 设置, solver 写入请求体与会话,
+    bsk 驱动用户自己的浏览器, 不接受代理."""
     use_browser: BrowserMode = BrowserMode.AUTO
     """``auto`` 先直连, 首次命中 Cloudflare 挑战后该来源改用浏览器; 后端按 ``network.browser.backend`` 的顺序尝试."""
     browser_backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
