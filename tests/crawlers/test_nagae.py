@@ -66,7 +66,6 @@ async def test_hit_parses_all_fields() -> None:
         # 竖版正面只在检索结果缩略图里出现 (-02), 详情页主图 (-01) 是横版全封.
         poster_urls=[f"{BASE}/wp/wp-content/uploads/2021/05/NSFS-001-02.jpg"],
         thumb_urls=[f"{BASE}/wp/wp-content/uploads/2021/05/NSFS-001-01.jpg"],
-        trailer_urls=["https://www.dmm.co.jp/litevideo/-/part/=/cid=nsfs00001/size=560_360/"],
         extrafanart=[
             f"{BASE}/wp/wp-content/uploads/2021/05/{name}-640x426.jpg"
             for name in (
