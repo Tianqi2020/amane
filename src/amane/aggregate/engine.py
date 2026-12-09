@@ -151,6 +151,8 @@ def compile_priority(
 class CrawlerLike(Protocol):
     # 可选: 来源提供 ``accepts(query) -> bool`` 时, 引擎对返回 ``False`` 的番号跳过它 (片商专属站按番号前缀路由);
     # 没有该方法的来源 (插件等) 一律参与.
+    # 再可选: ``routes_by_prefix() -> bool`` 为真的来源是「按番号前缀路由」的专属站; 被前缀跳过且所有其它来源都没有可用结果时,
+    # 引擎对它们做一次兜底放行 (见 ``execute_graph``).
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None: ...
 
 
@@ -191,6 +193,8 @@ async def aggregate(
             sites_queried=state.sites_queried,
             raw={},
             log="",
+            skipped_by_prefix=_site_names(state.skipped_by_prefix),
+            fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         )
 
     # 被排除站的快照不进 raw: 下游按 raw 现算的路径 (旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名)
@@ -220,7 +224,19 @@ async def aggregate(
         excluded_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.excluded)],
         field_disagreements=state.disagreements,
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
+        skipped_by_prefix=_site_names(state.skipped_by_prefix),
+        fallback_sites=_site_names_of_keys(state, state.fallback_sites),
     )
+
+
+def _site_names(nodes: Sequence[FetchNode]) -> list[str]:
+    """节点去重后的站名 (同站多个语言节点合一), 保持首次出现顺序."""
+    return list(dict.fromkeys(node.site for node in nodes))
+
+
+def _site_names_of_keys(state: ExecutionState, keys: Sequence[SourceKey]) -> list[str]:
+    by_key = {node.cache_key: node.site for node in state.skipped_by_prefix}
+    return list(dict.fromkeys(by_key.get(key, key) for key in keys))
 
 
 def actor_completeness_warnings(
@@ -295,6 +311,10 @@ class ExecutionState:
     disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
     """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
+    skipped_by_prefix: list[FetchNode] = _f(default_factory=list)
+    """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
+    fallback_sites: list[SourceKey] = _f(default_factory=list)
+    """兜底放行的节点 (缓存键): 其它来源全无可用结果时对 ``skipped_by_prefix`` 补查的那一轮."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -360,6 +380,12 @@ async def execute_graph(
         _resolve_scalars(graph, state, rules)
         await _report_progress(on_progress, state, second, field_total)
 
+    if state.skipped_by_prefix and not any(state.usable.values()):
+        rules = await _fallback_round(
+            state, graph, query, crawlers, snapshots, deferred, load_rules, load_actor_identity, queried, rules
+        )
+        await _report_progress(on_progress, state, state.skipped_by_prefix, field_total)
+
     _assemble_aggregate_fields(graph, state)
     _fill_actor_genders(state.result, state.usable)
     state.disagreements = find_field_disagreements(
@@ -374,6 +400,49 @@ async def execute_graph(
             fields=[item["field"] for item in state.disagreements],
         )
     return state
+
+
+async def _fallback_round(
+    state: ExecutionState,
+    graph: FetchGraph,
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    deferred: set[str],
+    load_rules: LoadRules | None,
+    load_actor_identity: LoadActorIdentity | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> RulesByKind | None:
+    """兜底放行: 其它来源都失败 / 无结果时, 对按番号前缀被跳过的专属站再试一次 (只一轮, 不再递归).
+
+    前缀表是离线导出的, 新厂牌 / 新前缀不在表里时只靠前缀路由会静默漏刮. 放行的站仍走各自的限流, 身份核对照旧.
+    """
+    nodes = list(state.skipped_by_prefix)
+    state.fallback_sites = [node.cache_key for node in nodes]
+    current().warning(
+        "no usable result, retrying sources skipped by number prefix",
+        number=query.number,
+        sites=[node.site for node in nodes],
+    )
+    for node in nodes:
+        state.fetched.pop(node.cache_key, None)
+    groups = [
+        [node for node in nodes if node.site not in deferred],
+        [node for node in nodes if node.site in deferred],
+    ]
+    for index, group in enumerate(groups):
+        if not group:
+            continue
+        partial = copy.deepcopy(state.result) if index else None
+        await _fetch_phase(state, group, query, crawlers, snapshots, partial, routed=False)
+        _check_identity(graph, state, group)
+    for node in nodes:
+        current().note_fallback_route(node.cache_key)
+    rules = await _load_rules(load_rules, graph, state, queried, base=rules)
+    await _load_actor_identity(load_actor_identity, graph, state)
+    _resolve_scalars(graph, state, rules)
+    return rules
 
 
 def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:
@@ -502,11 +571,15 @@ def _drop_unrouted(
     routed_query.partial_result = partial_result
     kept: list[FetchNode] = []
     for node in nodes:
-        accepts = getattr(crawlers.get(node.site), "accepts", None)
+        crawler = crawlers.get(node.site)
+        accepts = getattr(crawler, "accepts", None)
         if accepts is None or node.cache_key in snapshots or accepts(routed_query):
             kept.append(node)
             continue
         state.fetched[node.cache_key] = None
+        by_prefix = getattr(crawler, "routes_by_prefix", None)
+        if by_prefix is not None and by_prefix():
+            state.skipped_by_prefix.append(node)
         current().debug("source skipped by number routing", site=node.site, number=query.number)
     return kept
 
@@ -518,8 +591,11 @@ async def _fetch_phase(
     crawlers: Mapping[str, CrawlerLike],
     snapshots: Mapping[SourceKey, dict],
     partial_result: AggregatedMetadata | None,
+    *,
+    routed: bool = True,
 ) -> None:
-    nodes = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial_result)
+    if routed:
+        nodes = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial_result)
     if not nodes:
         return
     results = await asyncio.gather(*(_fetch_one(node, query, crawlers, snapshots, partial_result) for node in nodes))

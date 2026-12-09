@@ -2657,7 +2657,6 @@ MGSTAGE_PREFIXES: frozenset[str] = frozenset(
     }
 )
 
-
 FALENO_PREFIXES: frozenset[str] = frozenset(
     {
         "FAVR",
@@ -2830,7 +2829,6 @@ NAGAE_PREFIXES: frozenset[str] = frozenset(
         "SBNS",
     }
 )
-
 
 WAAP_PREFIXES: frozenset[str] = frozenset(
     {
@@ -3036,7 +3034,6 @@ WAAP_PREFIXES: frozenset[str] = frozenset(
         "YVH",
     }
 )
-
 
 MOUSOUZOKU_PREFIXES: frozenset[str] = frozenset(
     {
@@ -3827,7 +3824,6 @@ MOUSOUZOKU_PREFIXES: frozenset[str] = frozenset(
         "ZUKK",
     }
 )
-
 
 AURORA_PREFIXES: frozenset[str] = frozenset(
     {

@@ -14807,6 +14807,20 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Outcomes'
         },
+        skipped_by_prefix: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped By Prefix'
+        },
+        fallback_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fallback Sites'
+        },
         legacy_nfo: {
             anyOf: [
                 {
@@ -16921,6 +16935,11 @@ export const SiteOutcomeRecordSchema = {
         detail_truncated: {
             type: 'boolean',
             title: 'Detail Truncated',
+            default: false
+        },
+        fallback_route: {
+            type: 'boolean',
+            title: 'Fallback Route',
             default: false
         }
     },

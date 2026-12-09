@@ -123,6 +123,13 @@ class Crawler(ABC):
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
 
+    def routes_by_prefix(self) -> bool:
+        """是否按番号前缀路由 (专属站且站点设置没关 ``route_by_number``): 引擎只对这类被跳过的站做兜底放行."""
+        if self._profile.number_prefixes is None:
+            return False
+        config = self.config
+        return config is None or config.route_by_number
+
     def accepts(self, query: SearchQuery) -> bool:
         """该来源是否值得为这个番号发请求; 聚合引擎对返回 ``False`` 的来源跳过 (不记失败, 不发任何请求).
 

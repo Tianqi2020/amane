@@ -13,6 +13,8 @@ from functools import lru_cache
 
 #: 开头数字段 + 字母部分: ``200GANA-123`` / ``MIDE-824`` / ``TKTABW-125`` 的字母部分.
 _LETTERS = re.compile(r"^\d*([A-Z]+)")
+#: 分隔符前的整段厂牌 (含数字): ``T28-123`` 的 ``T28``, ``1ALDN-001`` 的 ``1ALDN``, ``200GANA-123`` 的 ``200GANA``.
+_FULL = re.compile(r"^([A-Z0-9]+)[-_ ]")
 #: 附加项以此开头时按正则对规范化后的整个番号 (大写) 做 ``re.search``; 其余一律按字母前缀精确比较.
 REGEX_MARK = "re:"
 
@@ -21,6 +23,23 @@ def number_prefix(number: str) -> str:
     """番号的厂牌字母前缀 (大写, 去掉开头数字段); 取不出时为空串."""
     match = _LETTERS.match(number.strip().upper())
     return match.group(1) if match else ""
+
+
+def number_prefixes(number: str) -> tuple[str, ...]:
+    """番号可能的厂牌前缀候选, 去重保序: 先「完整前缀」(分隔符前的整段, 含数字), 再「字母部分」.
+
+    ``T28-123`` -> (``T28``, ``T``); ``1ALDN-001`` -> (``1ALDN``, ``ALDN``); ``MIDE-824`` -> (``MIDE``,);
+    没有分隔符 (``MIDE824``) 时只有字母部分. 完整前缀不含字母 (纯数字) 时不收.
+    """
+    upper = number.strip().upper()
+    out: list[str] = []
+    full = _FULL.match(upper)
+    if full and any(ch.isalpha() for ch in full.group(1)):
+        out.append(full.group(1))
+    letters = number_prefix(upper)
+    if letters and letters not in out:
+        out.append(letters)
+    return tuple(out)
 
 
 @lru_cache(maxsize=256)
@@ -35,10 +54,10 @@ def matches(number: str, builtin: Collection[str], extra: Iterable[str] = ()) ->
     """番号是否落在 ``builtin`` ∪ ``extra`` 内.
 
     ``extra`` 的项: ``re:`` 开头为正则 (对大写番号 ``re.search``, 非法正则忽略), 否则为字母前缀 (不分大小写,
-    与番号的字母前缀整段相等, ``MI`` 不匹配 ``MIDE``).
+    与番号的完整前缀 (``T28``) 或字母前缀整段相等, ``MI`` 不匹配 ``MIDE``).
     """
-    prefix = number_prefix(number)
-    if prefix and prefix in builtin:
+    candidates = number_prefixes(number)
+    if any(prefix in builtin for prefix in candidates):
         return True
     upper = number.strip().upper()
     for item in extra:
@@ -49,6 +68,6 @@ def matches(number: str, builtin: Collection[str], extra: Iterable[str] = ()) ->
             compiled = _compile(text[len(REGEX_MARK) :])
             if compiled is not None and compiled.search(upper):
                 return True
-        elif prefix and text.upper() == prefix:
+        elif text.upper() in candidates:
             return True
     return False

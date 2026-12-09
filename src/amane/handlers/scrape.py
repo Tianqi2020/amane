@@ -298,6 +298,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     field_sources=result.field_sources,
                     failed_sites=list(result.failed_sites),
                     outcomes=current().site_outcomes(),
+                    skipped_by_prefix=list(result.skipped_by_prefix),
+                    fallback_sites=list(result.fallback_sites),
                 ),
             )
 
@@ -495,6 +497,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             sites_used=len(set(result.field_sources.values())),
             fields_resolved=len(result.field_sources),
             failed_sites=result.failed_sites,
+            skipped_by_prefix=result.skipped_by_prefix,
+            fallback_sites=result.fallback_sites,
             excluded_sources=[item["site"] for item in result.excluded_sources],
             disputed_sources=[item["site"] for item in result.identity_disputes],
             actor_followups=len(actor_followups),
@@ -508,6 +512,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 field_sources=result.field_sources,
                 failed_sites=result.failed_sites,
                 outcomes=current().site_outcomes(),
+                skipped_by_prefix=list(result.skipped_by_prefix),
+                fallback_sites=list(result.fallback_sites),
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
