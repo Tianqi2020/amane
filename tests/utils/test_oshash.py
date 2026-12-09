@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from amane.utils.oshash import compute_oshash
+from tests.helpers import requires_symlink
 
 
 def _rep_256(n: int) -> bytes:
@@ -36,6 +37,7 @@ class TestComputeOshash:
     def test_missing_file_returns_none(self, tmp_path: Path):
         assert compute_oshash.sync(tmp_path / "nope.mp4") is None
 
+    @requires_symlink
     def test_symlink_to_valid_file(self, tmp_path: Path):
         target = tmp_path / "real.mkv"
         target.write_bytes(_rep_256(65536 * 2))

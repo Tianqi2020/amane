@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
+from ...db.completeness import CompletenessState
+from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.models import (
@@ -21,6 +23,7 @@ from ...db.models import (
 )
 from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
+from ...enums import CompletenessItem
 from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
 from ...library.discard import DiscardError, check_archive_root
 from ...library.rar import RarError, locate_rar
@@ -34,6 +37,9 @@ from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     CommentResponse,
+    CompletenessEntry,
+    CompletenessStatsItem,
+    CompletenessStatsResponse,
     CropPosterRequest,
     DiscardArchiveStatus,
     FilePhaseSummary,
@@ -81,8 +87,13 @@ async def build_metadata_responses(
     responses: list[MetadataListItem] = []
     for m in items:
         summary = summaries.get(m.id) if m.id is not None else None
+        missing, missing_source_none = _completeness_marks(m, config.hot.completeness.required)
         response = to_resp(MetadataListItem, m).model_copy(
-            update={"is_favorite": m.id is not None and m.id in favorites}
+            update={
+                "is_favorite": m.id is not None and m.id in favorites,
+                "missing": missing,
+                "missing_source_none": missing_source_none,
+            }
         )
         if summary is not None:
             response = response.model_copy(
@@ -93,6 +104,15 @@ async def build_metadata_responses(
             )
         responses.append(response)
     return responses
+
+
+def _completeness_marks(
+    meta: Metadata, required: Sequence[CompletenessItem]
+) -> tuple[list[CompletenessItem], list[CompletenessItem]]:
+    """必需项里缺的项, 以及其中来源本来就没有的项."""
+    states = completeness_states(meta)
+    missing = [item for item in required if states[item] is not CompletenessState.PRESENT]
+    return missing, [item for item in missing if states[item] is CompletenessState.SOURCE_NONE]
 
 
 def _file_phase_resp(summary: ParsedFilePhase) -> FilePhaseSummary:
@@ -108,6 +128,20 @@ def _file_phase_resp(summary: ParsedFilePhase) -> FilePhaseSummary:
 @router.get("/schema")
 async def get_metadata_schema() -> dict:
     return TypeAdapter(PartialMetadata).json_schema()
+
+
+@router.get("/completeness")
+async def get_completeness_stats(repo: RepoDep, config: ConfigDep) -> CompletenessStatsResponse:
+    """每个检查项缺多少部; 口径是全库 (不含已弃置), 不随列表筛选变化."""
+    total, stats = await repo.completeness_stats()
+    required = set(config.hot.completeness.required)
+    return CompletenessStatsResponse(
+        total=total,
+        items=[
+            CompletenessStatsItem(item=item, required=item in required, missing=missing, source_none=source_none)
+            for item, (missing, source_none) in stats.items()
+        ],
+    )
 
 
 @router.get("")
@@ -131,6 +165,7 @@ async def list_metadata(
     ] = None,
 ) -> MetadataListResponse:
     definition = require_known_definition(filters.definition)
+    missing_items = filters.missing_items(config.hot.completeness.required)
     id_subquery_sql = None
     if filters.saved_query_id is not None:
         id_subquery_sql = await resolve_saved_query_id_subquery(repo, filters.saved_query_id, SavedQueryEntity.METADATA)
@@ -177,6 +212,8 @@ async def list_metadata(
         content_type=filters.content_type,
         id_subquery_sql=id_subquery_sql,
         random_seed=seed,
+        missing_items=missing_items,
+        missing_unscraped=filters.missing_unscraped,
     )
     return MetadataListResponse(items=await build_metadata_responses(repo, items, config=config), total=total)
 
@@ -221,6 +258,8 @@ async def _semantic_list(
             definition=definition,
             content_type=filters.content_type,
             id_subquery_sql=id_subquery_sql,
+            missing_items=filters.missing_items(config.hot.completeness.required),
+            missing_unscraped=filters.missing_unscraped,
         )
     kind = None if semantic_kind == "all" else EmbeddingKind(semantic_kind)
     try:
@@ -391,9 +430,17 @@ async def get_metadata(metadata_id: int, repo: RepoDep, config: ConfigDep) -> Me
         publisher_id,
         series_id,
     ) = await repo.resolve_metadata_facet_ids(metadata)
+    required = config.hot.completeness.required
+    states = completeness_states(metadata)
+    missing, missing_source_none = _completeness_marks(metadata, required)
     return MetadataDetailResponse(
+        completeness=[
+            CompletenessEntry(item=item, state=state, required=item in required) for item, state in states.items()
+        ],
         metadata=to_resp(MetadataResponse, metadata).model_copy(
             update={
+                "missing": missing,
+                "missing_source_none": missing_source_none,
                 "file_count": len(files),
                 "file_phase": _file_phase_resp(
                     summarize_file_phases((file_phase_of(f) for f in files), metadata.content_type)

@@ -18,6 +18,7 @@ from ...db.models import (
 )
 from ...db.repos import DuplicateReviewRow
 from ...handlers.duplicates import find_duplicates, trash_media_file
+from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import OrganizePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
 from ...organize.duplicates import NfoSummary, compare_content, file_version, nfo_summary
@@ -215,7 +216,7 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await repo.delete_media_file(other.id)
+            await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(other.id))
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.REPLACE, other_path=str(trashed))
             other = None
         case DuplicateAction.KEEP_OLD:
@@ -228,7 +229,7 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await repo.delete_media_file(media.id)
+            await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(media.id))
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_OLD, path=str(trashed))
             queue_organize = False
             media = None
