@@ -19,7 +19,7 @@ from ..utils import zhconv
 from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
 from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
-from .failures import TranslationFailureKind, classify_exception, record_failure
+from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
 from .model import build_model
 
 logger = structlog.get_logger()
@@ -169,6 +169,7 @@ class LLMTranslator:
             logger.warning("translation contains replacement character, dropped", field=str(field))
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
             return None
+        record_success()
         if self._cache is not None:
             await self._cache.put(text, target, field, system_prompt, result)
         return result
