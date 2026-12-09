@@ -571,6 +571,7 @@ class LibraryUpdates(TypedDict, total=False):
 class ScheduleUpdates(TypedDict, total=False):
     name: str | None
     cron: str
+    cron_local: bool
     task_type: RoutineType
     payload: dict[str, object]
     enabled: bool

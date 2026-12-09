@@ -37,6 +37,8 @@ class SeriesCatalogItem(BaseModel):
     refreshed_at: datetime | None
     error: str | None
     """最近一次刷新的错误; 成功则为空."""
+    subscribed: bool
+    subscribed_at: datetime | None
 
 
 class UnresolvedSeriesItem(BaseModel):
@@ -82,8 +84,52 @@ class SeriesGapsResponse(BaseModel):
 
 
 class SeriesSeenRequest(BaseModel):
-    catalog_ids: list[int] | None = Field(default=None, min_length=1, description="要标为已看的清单; 不给表示全部")
+    catalog_ids: list[int] | None = Field(
+        default=None, min_length=1, description="要标为已看的清单; 与 work_ids 都不给表示全部"
+    )
+    work_ids: list[int] | None = Field(default=None, min_length=1, description="要标为已看的作品 id (见新片提醒的 id)")
 
 
 class SeriesSeenResponse(BaseModel):
     cleared: int
+
+
+class SeriesSubscriptionRequest(BaseModel):
+    catalog_ids: list[int] = Field(min_length=1)
+    subscribed: bool
+
+
+class SeriesSeriesSubscriptionRequest(BaseModel):
+    subscribed: bool
+
+
+class SeriesSubscriptionResponse(BaseModel):
+    changed: int
+    """订阅状态真正变了的清单数."""
+    task_id: int | None = None
+    """该系列还没有清单时提交的「查找并订阅」任务."""
+
+
+class SeriesAlertItem(BaseModel):
+    """订阅的系列里新出现、本地还没有的作品."""
+
+    id: int
+    """作品 id, 用于标为已读."""
+    catalog_id: int
+    catalog_name: str
+    series: list[SeriesCatalogSeries]
+    number: str
+    title: str | None
+    release: str | None
+    cover_url: str | None
+    first_seen_at: datetime
+
+
+class SeriesAlertsResponse(BaseModel):
+    items: list[SeriesAlertItem]
+    """首次发现时间新→旧."""
+    total: int
+
+
+class SeriesAlertCountResponse(BaseModel):
+    unread: int

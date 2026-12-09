@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import TypeAdapter
 
 from ...db.models import RoutineType
+from ...scheduler.cron import edit_updates, next_run_after
 from ...utils.model import to_resp
 from ..deps import RepoDep
 from ..models import (
@@ -41,13 +42,14 @@ async def create_schedule(req: ScheduleCreateRequest, repo: RepoDep) -> Schedule
     if not croniter.is_valid(req.cron):
         raise HTTPException(status_code=422, detail="cron 表达式无效")
 
-    next_run = croniter(req.cron, datetime.now(UTC)).get_next(datetime)
+    next_run = next_run_after(req.cron, True, datetime.now(UTC))
     task_type = RoutineType(req.submission.type)
     payload = req.submission.model_dump(mode="json")
 
     schedule = await repo.create_schedule(
         name=req.name,
         cron=req.cron,
+        cron_local=True,
         task_type=task_type,
         payload=payload,
         enabled=req.enabled,
@@ -67,19 +69,31 @@ async def get_schedule(schedule_id: int, repo: RepoDep) -> ScheduleResponse:
 
 @router.patch("/{schedule_id}")
 async def update_schedule(schedule_id: int, req: ScheduleUpdateRequest, repo: RepoDep) -> ScheduleResponse:
-    """仅 name/cron/enabled. 修改任务内容须删除后重建."""
-    updates = cast("ScheduleUpdates", req.model_dump(exclude_unset=True))
+    """修改名称、cron、启用状态与任务参数 (`submission`); 修改任务类型须删除后重建.
 
-    if "cron" in updates:
-        if not croniter.is_valid(updates["cron"]):
-            raise HTTPException(status_code=422, detail="cron 表达式无效")
-        updates["next_run"] = croniter(updates["cron"], datetime.now(UTC)).get_next(datetime)
-
-    schedule = await repo.update_schedule(schedule_id, **updates)
+    cron 按本机时间理解并重算 next_run; 停用改为启用时同样从当前时间重算 next_run, 不补跑停用期间的触发.
+    """
+    schedule = await repo.get_schedule(schedule_id)
     if schedule is None:
         raise HTTPException(status_code=404, detail="定时任务不存在")
+
+    fields = req.model_dump(exclude_unset=True, exclude={"submission"})
+    updates = cast("ScheduleUpdates", fields)
+    if "cron" in updates and not croniter.is_valid(updates["cron"]):
+        raise HTTPException(status_code=422, detail="cron 表达式无效")
+    if "submission" in req.model_fields_set:
+        submission = req.submission
+        if submission is None:
+            raise HTTPException(status_code=422, detail="submission 不能为 null")
+        if RoutineType(submission.type) != schedule.task_type:
+            raise HTTPException(status_code=422, detail="任务类型不可修改, 须删除后重建")
+        updates["payload"] = submission.model_dump(mode="json")
+
+    updated = await repo.update_schedule(schedule_id, **edit_updates(schedule, updates))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
     logger.info("schedule updated", schedule_id=schedule_id, fields=list(updates.keys()))
-    return to_resp(ScheduleResponse, schedule)
+    return to_resp(ScheduleResponse, updated)
 
 
 @router.delete("/{schedule_id}", status_code=204)

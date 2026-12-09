@@ -291,6 +291,44 @@ class TestClearReasonsAndCancel:
         res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
         assert res["deleted_tasks"] == 1 and res["skipped_failed_descendants"] == 1 and res["skipped_status"] == 1
 
+    async def test_done_descendants_in_another_group_are_not_counted_as_failed(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        mine = await repo.create_task_group(TaskGroupKind.SCAN, "mine")
+        other = await repo.create_task_group(TaskGroupKind.SCAN, "other")
+        parent = await repo.create_task(TaskType.REFRESH, {"library_id": 1}, group_id=mine.id)
+        await repo.claim_next_task()
+        [child] = await repo.complete_task_with_followups(
+            parent.id or 0, None, [("k", TaskType.SCRAPE, {"number": "G-1"}, 0)]
+        )
+        await _set(repo, child.id or 0, status=TaskStatus.DONE, finished_at=_utcnow(), group_id=other.id)
+        res = (await client.post("task-groups/clear", json={"group_ids": [mine.id]})).json()
+        assert res["deleted_tasks"] == 0 and res["skipped"] == 1
+        assert res["skipped_failed_descendants"] == 0 and res["skipped_pending_descendants"] == 0
+        assert res["skipped_other_group_descendants"] == 1
+        assert res["groups"][0]["skipped_other_group_descendants"] == 1
+
+    async def test_clearing_the_loose_group_is_not_counted_as_a_cleared_group(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        task = await repo.create_task(TaskType.CLEANUP, {})
+        await _set(repo, task.id or 0, status=TaskStatus.DONE, finished_at=_utcnow())
+        res = (await client.post("task-groups/clear", json={"group_ids": [task.group_id]})).json()
+        assert (res["deleted_tasks"], res["cleared"]) == (1, 0)
+        assert res["groups"][0]["removed"] is False
+        assert await repo.get_task_group(task.group_id or 0) is not None
+
+    async def test_batch_delete_only_prunes_groups_it_touched(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        fresh = await repo.create_task_group(TaskGroupKind.SUBMIT, "just created")  # 任务还没入队的新组
+        gid, ids = await TestGroupApi._batch(TestGroupApi(), client, 1)  # type: ignore[arg-type]
+        await _set(repo, ids[0], status=TaskStatus.DONE, finished_at=_utcnow())
+        res = (await client.post("tasks/batch", json={"action": "delete", "task_ids": ids})).json()
+        assert res["affected"] == 1
+        assert await repo.get_task_group(gid) is None
+        assert await repo.get_task_group(fresh.id or 0) is not None
+
     async def test_cancelled_tasks_are_counted_apart_and_cancel_marks_the_group(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:
