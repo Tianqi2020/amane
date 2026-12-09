@@ -398,7 +398,7 @@ export type ActorScrapingConfig = {
      *
      * 资料来源顺序 (单源字段填空优先级); 仅演员资料来源
      */
-    profile_sites?: Array<'minnano' | 'javdb' | 'wikipedia' | 'theporndb' | 'avbase'>;
+    profile_sites?: Array<'minnano' | 'javdb' | 'wikipedia' | 'theporndb' | 'avbase' | 'sougouwiki'>;
     /**
      * Image Sites
      *
@@ -2153,6 +2153,12 @@ export type FacetDedupConfig = {
      */
     sync_nfo?: boolean;
     /**
+     * Actor Name Check
+     *
+     * 演员查重时逐个到 sougouwiki 核对艺名 (改成最新艺名、并入重复的演员); 每个演员约需几秒, 演员多时较久
+     */
+    actor_name_check?: boolean;
+    /**
      * Llm Auto Merge Kinds
      *
      * 大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管
@@ -2219,6 +2225,38 @@ export type FacetDedupResult = {
      * Llm Failed
      */
     llm_failed?: boolean;
+    /**
+     * Name Checked
+     */
+    name_checked?: number;
+    /**
+     * Name Renamed
+     */
+    name_renamed?: number;
+    /**
+     * Name Merged
+     */
+    name_merged?: number;
+    /**
+     * Name Pending
+     */
+    name_pending?: number;
+    /**
+     * Name Not Found
+     */
+    name_not_found?: number;
+    /**
+     * Name Failed
+     */
+    name_failed?: number;
+    /**
+     * Name Check Stopped
+     */
+    name_check_stopped?: boolean;
+    /**
+     * Name Check Unavailable
+     */
+    name_check_unavailable?: boolean;
 };
 
 /**
@@ -2289,12 +2327,12 @@ export type FacetDedupReviewListResponse = {
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual';
 
 /**
  * FacetDedupStatus
  */
-export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone';
+export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone' | 'renamed';
 
 /**
  * FacetDedupSubmission
@@ -8697,7 +8735,7 @@ export type SiteConfig = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'theporndb' | 'waap' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
