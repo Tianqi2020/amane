@@ -130,3 +130,34 @@ def test_mapping_to_unknown_code_is_treated_as_unknown() -> None:
 
 def test_shinjitai_is_folded_in_key() -> None:
     assert genre_key("単体作品") == genre_key("单体作品")
+
+
+@pytest.mark.parametrize(
+    ("part", "ja"),
+    [
+        ("寝取り", "寝取り、寝取られ"),
+        ("寝取られ", "寝取り、寝取られ"),
+        ("花嫁", "花嫁、若妻"),
+        ("若妻", "花嫁、若妻"),
+        ("総集編", "ベスト、総集編"),
+    ],
+)
+def test_compound_name_parts_hit_their_genre(part: str, ja: str) -> None:
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    code = _code(ja)
+    decision = canon.decide(part)
+    assert (decision.outcome, decision.code) == (Outcome.MAPPED, code)
+
+
+def test_name_parts_never_override_or_collide() -> None:
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    full: dict[str, str] = {}
+    for genre in load_genres():
+        for name in (genre.ja, genre.zh, genre.zh_tw, genre.en, genre.zh_cn_name, genre.zh_tw_name):
+            full.setdefault(genre_key(name), genre.code)
+    # 完整名的索引不被拆出的部分改写.
+    assert all(canon._by_name[key] == code for key, code in full.items())
+    # 同一个部分被多个类别拆出, 或与别的类别完整名同键: 一律不加.
+    assert canon.ambiguous_parts
+    assert not canon.ambiguous_parts & {k for k in canon._by_name if k not in full}
+    assert all(key in full or key in canon.ambiguous_parts or len(key) >= 2 for key in canon._by_name)
