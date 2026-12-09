@@ -4,16 +4,20 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query
+from starlette.status import HTTP_202_ACCEPTED
 
 from ...build_info import code_version
 from ...observability.provenance import ProvenanceStage, changed_keys, snapshots
 from ..deps import ConfigDep, RepoDep
 from ..models.provenance import (
+    ProvenanceRedoRequest,
+    ProvenanceRedoResponse,
     ProvenanceStageSummary,
     ProvenanceSummaryResponse,
     StaleProvenanceItem,
     StaleProvenanceResponse,
 )
+from ..support.provenance_redo import redo_stage
 
 router = APIRouter(prefix="/provenance", tags=["provenance"])
 
@@ -68,4 +72,26 @@ async def stale_provenance(
             )
             for row in rows
         ],
+    )
+
+
+@router.post("/redo", status_code=HTTP_202_ACCEPTED)
+async def redo_provenance_stage(
+    body: ProvenanceRedoRequest, repo: RepoDep, config: ConfigDep
+) -> ProvenanceRedoResponse:
+    """只重做一个步骤: 为选中的影片 (或该步骤设置已过期的全部影片) 派发任务; 步骤与任务的对应见 ``api/support/provenance_redo.py``."""
+    if body.all_stale:
+        current = snapshots(config.hot, [body.stage])[body.stage]
+        ids = await repo.list_stale_provenance_ids(body.stage.value, current.fingerprint)
+    else:
+        ids = body.metadata_ids
+    out = await redo_stage(repo, body.stage, ids)
+    return ProvenanceRedoResponse(
+        stage=body.stage,
+        requested=out.requested,
+        dispatched=out.dispatched,
+        already_queued=out.already_queued,
+        no_file=out.no_file,
+        missing=out.missing,
+        task_ids=out.task_ids,
     )
