@@ -25,6 +25,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..observability import current, invoke_source
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
@@ -33,6 +34,8 @@ type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
 type RuleQuery = Mapping[FacetKind, Sequence[str]]
 type LoadRules = Callable[[RuleQuery], Coroutine[Any, Any, RulesByKind | None]]
+# 按名字查演员库里的实体 id (展示名或别名命中); 用来判断不同艺名是否同一人. 查不到的名字可以不出现在结果里.
+type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, frozenset[int]]]]
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -142,6 +145,7 @@ async def aggregate(
     multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -156,6 +160,7 @@ async def aggregate(
         on_progress=on_progress,
         deferred_sites=deferred_sites,
         load_rules=load_rules,
+        load_actor_identity=load_actor_identity,
     )
 
     if not state.fetched:
@@ -172,6 +177,9 @@ async def aggregate(
     raw: dict[str, dict] = {k: v.model_dump() for k, v in state.fetched.items() if v is not None}
 
     _sanitize_aggregated_lists(state.result)
+    warnings = actor_completeness_warnings(raw)
+    for text in warnings:
+        current().warning("actors may be incomplete", number=query.number, detail=text)
 
     return AggregateResult(
         metadata=state.result,
@@ -179,8 +187,30 @@ async def aggregate(
         failed_sites=list(state.failed),
         sites_queried=state.sites_queried,
         raw=raw,
-        log="",
+        log="\n".join(warnings),
+        warnings=warnings,
     )
+
+
+# javlibrary 每部最多只列 10 位演员 (实测 DAZD-323 实际 53 人、KWBD-446 实际 64 人, 页面没有「更多」); 恰为这个数时名单可能被站点截断.
+JAVLIBRARY_ACTOR_DISPLAY_CAP = 10
+
+
+def actor_completeness_warnings(raw: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """各来源快照 (``raw``) 里只有 javlibrary 给出演员, 且恰为 10 人时, 返回「演员可能不全」提示, 否则空列表.
+
+    链上排在 javlibrary 前后的 javbus / javdb 等来源本就已参与取值, 它们没给演员才会走到这里,
+    所以这里只做标记, 不另发补查请求.
+    """
+    with_actors = {key: data.get("actors") or [] for key, data in raw.items() if data.get("actors")}
+    if len(with_actors) != 1:
+        return []
+    ((key, actors),) = with_actors.items()
+    if key.split(":", 1)[0] != str(SiteName.JAVLIBRARY) or len(actors) != JAVLIBRARY_ACTOR_DISPLAY_CAP:
+        return []
+    return [
+        f"演员可能不全: 只有 {key} 给出演员且恰为 {JAVLIBRARY_ACTOR_DISPLAY_CAP} 人, 该站每部最多只列 {JAVLIBRARY_ACTOR_DISPLAY_CAP} 位"
+    ]
 
 
 def _resolved_scalar_count(result: AggregatedMetadata) -> int:
@@ -193,6 +223,8 @@ class ExecutionState:
 
     fetched: dict[SourceKey, MediaMetadata | None] = _f(default_factory=dict)
     failed: list[SourceKey] = _f(default_factory=list)
+    actor_identity: dict[str, frozenset[int]] = _f(default_factory=dict)
+    """演员名 → 演员库里按展示名 / 别名命中的实体 id; 没有演员库的场合为空."""
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
 
@@ -209,6 +241,7 @@ async def execute_graph(
     on_progress: ProgressCallback | None = None,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -234,6 +267,7 @@ async def execute_graph(
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
     rules = await _load_rules(load_rules, graph, state, queried)
+    await _load_actor_identity(load_actor_identity, graph, state)
     _resolve_scalars(graph, state, rules)
     await _report_progress(on_progress, state, first, field_total)
 
@@ -245,6 +279,7 @@ async def execute_graph(
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
         rules = await _load_rules(load_rules, graph, state, queried, base=rules)
+        await _load_actor_identity(load_actor_identity, graph, state)
         _resolve_scalars(graph, state, rules)
         await _report_progress(on_progress, state, second, field_total)
 
@@ -296,6 +331,27 @@ async def _fetch_phase(
         state.sites_queried.append(cache_key)
         if data is None:
             state.failed.append(cache_key)
+
+
+async def _load_actor_identity(load: LoadActorIdentity | None, graph: FetchGraph, state: ExecutionState) -> None:
+    """把演员链上已取到的名字 (含括号别名拆出的各写法) 交给演员库查实体; 失败只记日志, 取值退回名字写法比较."""
+    if load is None:
+        return
+    pieces: set[str] = set()
+    for node in graph.field_chains[MetadataField.ACTORS]:
+        data = state.fetched.get(node.cache_key)
+        for item in data.actors if data is not None else ():
+            canonical, aliases = split_actor_aliases(normalize_actor_name(item.name))
+            pieces.update(piece for piece in (item.name, canonical, *aliases) if piece)
+    pending = pieces - state.actor_identity.keys()
+    if not pending:
+        return
+    try:
+        found = await load(pending)
+    except Exception:
+        current().warning("actor identity lookup failed, comparing by name only")
+        found = {}
+    state.actor_identity.update({name: found.get(name, frozenset()) for name in pending})
 
 
 async def _load_rules(
@@ -392,6 +448,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     applicable = rules or {}
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
+            if field == MetadataField.ACTORS:
+                _resolve_actors(graph, state)
             continue
         # 严格判据拒掉的候选里排第一的; 链走完仍无合格候选时用它兜底, 不让字段落空.
         fallback: tuple[str, MediaMetadata] | None = None
@@ -410,6 +468,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     continue
                 if _acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
+                    if field == MetadataField.ACTORS:
+                        _resolve_actors(graph, state)
                     break
                 if fallback is None and _acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
@@ -421,6 +481,136 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             break
         if field not in state.result.field_sources and fallback is not None and not interrupted:
             _fill_scalar(state.result, field, fallback[1], fallback[0])
+
+
+def _actor_keys(name: str, identity: Mapping[str, frozenset[int]]) -> set[str]:
+    """一个演员名的比较键集合, 任一键相同即同一人.
+
+    键有两类: 名字写法 (规范名与括号里的别名, 全半角、空格、大小写不计); 演员库里命中的实体 id
+    (``identity``: 名字 → 库内实体, 按展示名或别名表查到的; 没有库的场合为空), 不同艺名只要库里登记为同一人就算同一人.
+    """
+    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+    keys = {key for key in (_gender_key(item) for item in (canonical, *aliases)) if key}
+    for piece in (name, canonical, *aliases):
+        keys.update(f"#{entity}" for entity in identity.get(piece, ()))
+    return keys
+
+
+def _same_actor_matcher(
+    candidate: Sequence[FilmActor], identity: Mapping[str, frozenset[int]]
+) -> Callable[[FilmActor], int | None]:
+    """返回「在 candidate 里找同一个人」的函数, 找不到返回 None, 找到返回下标."""
+    candidate_keys = [_actor_keys(item.name, identity) for item in candidate]
+
+    def find(actor: FilmActor) -> int | None:
+        keys = _actor_keys(actor.name, identity)
+        return next((i for i, other in enumerate(candidate_keys) if keys & other), None)
+
+    return find
+
+
+def _superset_extras(
+    base: Sequence[FilmActor], candidate: Sequence[FilmActor], identity: Mapping[str, frozenset[int]]
+) -> list[FilmActor] | None:
+    """``candidate`` 是 ``base`` 的严格超集时返回多出的演员 (候选里的顺序); 否则 ``None``.
+
+    超集: ``base`` 里每个人都能在 ``candidate`` 里找到同一人, 且 ``candidate`` 还有 ``base`` 没有的非男优.
+    多出来的人里已知是男优的不算: javdb 等站把男优也列进演员栏, 只因多了男优就换名单会让库里演员表混进男优.
+    """
+    find = _same_actor_matcher(candidate, identity)
+    matched: set[int] = set()
+    for item in base:
+        hit = find(item)
+        if hit is None:
+            return None
+        matched.add(hit)
+    extras = [
+        item for i, item in enumerate(candidate) if i not in matched and item.name and item.gender != ActorGender.MALE
+    ]
+    return extras or None
+
+
+def _is_capped_javlibrary(key: SourceKey, actors: Sequence[FilmActor]) -> bool:
+    return key.split(":", 1)[0] == str(SiteName.JAVLIBRARY) and len(actors) == JAVLIBRARY_ACTOR_DISPLAY_CAP
+
+
+def _merge_actor_lists(
+    sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]], identity: Mapping[str, frozenset[int]]
+) -> tuple[SourceKey, list[FilmActor]]:
+    """按链序给出的各来源演员名单 (非空) 合成最终名单, 返回 ``(来源, 名单)``. 规则按顺序:
+
+    1. 主选: 链上第一个非空来源. 例外: javlibrary 每部最多只列 10 人, 恰为 10 人时不能单独定名单,
+       链上有别的来源给出演员就以别的为准 (只有它时照用, 由 ``actor_completeness_warnings`` 标「可能不全」).
+    2. 超集: 链上别的来源把当前名单整个包含且还有更多人 (``_superset_extras``) 时改用它, 取链上优先级最高的,
+       换完再看有没有更大的超集, 直到不能再扩; 来源记为最后补人的那个.
+    3. 交叉验证: 互不包含的名字里, 不在当前名单的人只要出现在至少两个独立来源 (同一站点的不同语言算一个) 就补进来;
+       只在单一来源出现的不直接采用. 子集 / 超集判断之外的别片名单 (合集误配) 因此不会整份混入.
+    4. 顺序: 最初主选来源的顺序在前, 补进的人按来源链序接在后面; 男优不因 2、3 补入.
+
+    名字是否同一人按 ``_actor_keys`` 比 (名字写法加演员库别名表).
+    """
+    if not sources:
+        raise ValueError("no actor sources")
+    primary = next(
+        ((key, actors) for key, actors in sources if not _is_capped_javlibrary(key, actors)),
+        sources[0],
+    )
+    source, current_list = primary[0], [item.model_copy() for item in primary[1]]
+    while True:
+        for key, actors in sources:
+            if key == source:
+                continue
+            extras = _superset_extras(current_list, actors, identity)
+            if extras is not None:
+                current_list = [*current_list, *(item.model_copy() for item in extras)]
+                source = key
+                break
+        else:
+            break
+    # 交叉验证: 统计不在当前名单里的人在多少个独立站点出现.
+    find_current = _same_actor_matcher(current_list, identity)
+    pending: list[tuple[FilmActor, set[str]]] = []
+    for key, actors in sources:
+        site = key.split(":", 1)[0]
+        for item in actors:
+            if not item.name or item.gender == ActorGender.MALE or find_current(item) is not None:
+                continue
+            item_keys = _actor_keys(item.name, identity)
+            for known, sites in pending:
+                if item_keys & _actor_keys(known.name, identity):
+                    sites.add(site)
+                    break
+            else:
+                pending.append((item, {site}))
+    for item, sites in pending:
+        if len(sites) >= ACTOR_MIN_INDEPENDENT_SOURCES:
+            current_list.append(item.model_copy())
+    return source, current_list
+
+
+ACTOR_MIN_INDEPENDENT_SOURCES = 2
+
+
+def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
+    """演员名单已定后 (第一段或第二段): 按 ``_merge_actor_lists`` 用链上已取到的来源重新合成. 幂等, 可重复调用."""
+    field = MetadataField.ACTORS
+    chain = graph.field_chains[field]
+    if state.result.field_sources.get(field) not in {node.cache_key for node in chain}:
+        return
+    sources = [
+        (node.cache_key, data.actors)
+        for node in chain
+        if (data := state.fetched.get(node.cache_key)) is not None and data.actors
+    ]
+    if not sources:
+        return
+    source, actors = _merge_actor_lists(sources, state.actor_identity)
+    if [item.name for item in actors] != [item.name for item in state.result.actors] or (
+        source != state.result.field_sources[field]
+    ):
+        current().debug("actors merged across sources", source=source, count=len(actors))
+    state.result.actors = actors
+    state.result.field_sources[field] = source
 
 
 def _acceptable_text(

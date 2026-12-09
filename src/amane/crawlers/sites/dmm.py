@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import ClassVar
+from urllib.parse import urljoin
 
 from parsel import Selector
 from pydantic import ValidationError
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 from ...enums import ActorGender, SiteName
 from ...net.errors import FailureReason, SourceError, parse_detail
 from ...observability import current
+from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..http import RequestError
@@ -89,6 +91,27 @@ _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PR
 
 #: 同号配信候选最多抓几个 (含排在最前的那个), 控制每次刮削多出的请求数.
 _MAX_PRIMARY_CANDIDATES = 3
+
+
+_PERFORMER_URL_RE = re.compile(r"""url:\s*['"]([^'"]*/detail/performer/[^'"]*)['"]""")
+
+
+def _performer_fragment_url(html: Selector, page_url: str, cid: str) -> str | None:
+    """通販页演员栏只直接列 10 人, 后面跟「▼すべて表示する」(``a#a_performer``), 其余由页内脚本异步加载.
+
+    有该按钮时返回完整演员片段的地址 (取页内脚本里的地址, 没有就按 cid 拼); 没有按钮返回 ``None``.
+    """
+    if not html.xpath("//a[@id='a_performer']"):
+        return None
+    match = _PERFORMER_URL_RE.search(" ".join(html.xpath("//script/text()").getall()))
+    path = match.group(1) if match else (f"/mono/dvd/-/detail/performer/=/cid={cid}/" if cid else None)
+    return urljoin(page_url, path) if path else None
+
+
+def _performer_fragment_names(fragment: str) -> list[str]:
+    """完整演员片段是一串 ``<a>``; 取全部链接文字并去掉按钮文字."""
+    names = [text.strip() for text in Selector(text=fragment).xpath("//a/text()").getall()]
+    return drop_ui_labels(_dedupe([name for name in names if name]))
 
 
 def _norm_text(value: str | None) -> str:
@@ -618,6 +641,16 @@ class DmmCrawler(Crawler):
             "//td[@id='fn-visibleActor']/div/a/text()",
             "//td[contains(text(),'出演者')]/following-sibling::td/a/text()",
         )
+        actors = drop_ui_labels(actors)
+        performer_url = _performer_fragment_url(html, url, number_raw)
+        if performer_url is not None:
+            try:
+                full = _performer_fragment_names(await self.client.get_html(performer_url, cookies=cookies))
+            except (RequestError, SourceError) as error:  # 补抓失败不影响详情页其余字段, 退回页面直接列出的演员
+                self.logger.warning("performer list fetch failed", url=performer_url, error=str(error))
+            else:
+                if len(full) > len(actors):
+                    actors = full
         tags = extract_all_texts(
             html,
             f"{_multi}//dt[contains(text(),'ジャンル')]/{_dd_span}",
@@ -710,6 +743,7 @@ class DmmCrawler(Crawler):
         actors = extract_all_texts(
             html, "//span[@id='performer']/a/text()", "//td[contains(text(),'出演者')]/following-sibling::td/a/text()"
         )
+        actors = drop_ui_labels(actors)
         tags = extract_all_texts(html, "//td[contains(text(),'ジャンル')]/following-sibling::td/a/text()")
 
         # 页面只引用标准 CDN, 高清副本由 dmm_cdn 推导; 竖版海报取 ps 形态.

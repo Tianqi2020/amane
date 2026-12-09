@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -167,6 +167,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             multi_lang_sites=self._multi_language_sources,
             deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
             load_rules=self._load_rules,
+            load_actor_identity=self._load_actor_identity,
         )
 
         # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
@@ -443,6 +444,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             online_found=online_found,
         )
         return summary, outcome
+
+    async def _load_actor_identity(self, names: Collection[str]) -> dict[str, frozenset[int]]:
+        """名字 → 演员库里按展示名或别名命中的实体 id, 供聚合判断不同艺名是否同一人. 只读."""
+        out: dict[str, frozenset[int]] = {}
+        for name in names:
+            found = await self._repo.lookup_actors_by_name(name)
+            ids = frozenset(actor.id for actor in found if actor.id is not None)
+            if ids:
+                out[name] = ids
+        return out
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.
