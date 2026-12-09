@@ -223,6 +223,7 @@ function VideoInfoCounts({
   const { t } = useTranslation("tasks");
   const unreadable = result.unreadable ?? 0;
   const flagged = result.duration_flagged ?? 0;
+  const untrusted = result.untrusted ?? 0;
   return (
     <Group gap="xs">
       <Badge variant="light" color="teal">
@@ -234,6 +235,11 @@ function VideoInfoCounts({
       {unreadable > 0 && (
         <Badge variant="light" color="yellow">
           {t("result.videoInfo.unreadable", { value: unreadable })}
+        </Badge>
+      )}
+      {untrusted > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.videoInfo.untrusted", { value: untrusted })}
         </Badge>
       )}
       {flagged > 0 && (

@@ -205,6 +205,7 @@
       "probed": "已读取 {{value}}",
       "skipped": "已有片长 {{value}}",
       "unreadable": "读不出 {{value}}",
+      "untrusted": "TS / PS 等格式未读 {{value}}",
       "flagged": "片长不符 {{value}}"
     }
   },

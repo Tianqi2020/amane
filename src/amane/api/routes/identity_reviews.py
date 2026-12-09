@@ -5,8 +5,9 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, TaskType
+from ...db.models import IdentityResolution, IdentityReview, IdentityReviewKind, IdentityReviewStatus, TaskType
 from ...db.repos import IdentityReviewRow
+from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload
 from ..deps import RepoDep
 from ..models.identity_reviews import (
@@ -29,6 +30,7 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         id=review.id,
         media_file_id=review.media_file_id,
         metadata_id=review.metadata_id,
+        kind=review.kind,
         number=number,
         title=title,
         path=path,
@@ -84,7 +86,10 @@ async def resolve_identity_review(
 
     task_ids: list[int] = []
     library = await repo.get_library(media.library_id)
-    if library is not None and library.auto_organize:
+    if review.kind is IdentityReviewKind.DURATION:
+        # 片长不符是一份副本的问题: 整理这份副本里还没整理的全部文件 (门卡仍在: 同时有待确认的旧 NFO 审核的文件照样被拦).
+        task_ids = await enqueue_organize_for_files(repo, await repo.duration_group_files(media.id))
+    elif library is not None and library.auto_organize:
         task = await repo.create_task(
             TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
         )

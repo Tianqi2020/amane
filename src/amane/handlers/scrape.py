@@ -175,7 +175,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
         legacy_failure: str | None = None
         if read_legacy_nfo and file is not None:
-            imported = await self._import_legacy_nfo(payload.number, file.path, result, file.duration)
+            assert file.id is not None
+            # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
+            imported = await self._import_legacy_nfo(
+                payload.number, file.path, result, await self._repo.copy_duration(file.id)
+            )
             if isinstance(imported, str):
                 # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                 legacy_failure = imported if payload.legacy_nfo else None
@@ -287,16 +291,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
 
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+        duration_checked = True
         try:
-            # 标称片长可能刚变: 按库里已存的文件时长核对一次 (只读库, 不碰磁盘).
-            await check_durations(self._repo, self._config.video_info, [meta.id])
+            # 标称片长可能刚变: 按库里已存的文件时长核对一次 (只读库, 不碰磁盘). 刮到的这个文件的整理由下面的后继负责.
+            await check_durations(
+                self._repo,
+                self._config.video_info,
+                [meta.id],
+                exclude_organize=[payload.media_file_id] if payload.media_file_id is not None else (),
+            )
         except Exception:
-            current().warning("duration check failed", metadata_id=meta.id, exc_info=True)
+            # 不 fail-open: 没核对成就不排自动整理 (否则片长不符的文件可能在审核记录建出来之前被整理走), 留待下次刮削或核对.
+            duration_checked = False
+            current().error("duration check failed; auto organize skipped", metadata_id=meta.id, exc_info=True)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
-        organize_followups = await self._auto_organize_followups(payload, file)
+        organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
 
         await self.report_progress(progress_total, progress_total, "done")
 

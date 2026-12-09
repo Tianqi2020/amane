@@ -1,4 +1,5 @@
 from .actor_name import normalize_actor_name, split_actor_aliases, strip_uncensored_marker
+from .duration import CopyFile, DurationMismatch, copy_groups, judge_duration_group
 from .file_info import (
     CONTENT_TYPE_VALUES,
     DEFINITION_VALUES,
@@ -53,6 +54,8 @@ __all__ = [
     "NFO_DEFINITION_LABELS",
     "VR_TAGS",
     "ContentType",
+    "CopyFile",
+    "DurationMismatch",
     "FileInfo",
     "FilePhase",
     "FilePhaseSummary",
@@ -62,6 +65,7 @@ __all__ = [
     "SubtitleIndex",
     "VideoSize",
     "canonical_definition",
+    "copy_groups",
     "definition_from_size",
     "definition_from_vr_size",
     "detect_cd",
@@ -79,6 +83,7 @@ __all__ = [
     "is_uncensored",
     "is_vr",
     "is_vr_tag",
+    "judge_duration_group",
     "max_definition",
     "mosaic_nature",
     "nfo_definition_label",
