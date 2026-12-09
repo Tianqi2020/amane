@@ -160,7 +160,7 @@ def test_hot_slice_drops_noise(task_type: str, expected: set[str]):
             {"nfo_import": {"api_key": "sk-nfo"}}, "nfo_import.api_key", REDACTION_PLACEHOLDER, id="旧 NFO 裁决密钥"
         ),
         pytest.param(
-            {"media_server": {"kind": "jellyfin", "url": "http://media.local", "api_key": "live"}},
+            {"media_server": {"url": "http://media.local", "api_key": "live"}},
             "media_server.api_key",
             REDACTION_PLACEHOLDER,
             id="媒体服务器密钥",
