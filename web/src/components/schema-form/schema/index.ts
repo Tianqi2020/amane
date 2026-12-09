@@ -1,6 +1,8 @@
 export * from "./guards";
 export { resolveDiscriminator, resolveSchema } from "./resolver";
 export type {
+  AmaneApplyTiming,
+  AmaneVisibleWhen,
   ArrayFieldProps,
   ArrayJSONSchema,
   BooleanJSONSchema,
