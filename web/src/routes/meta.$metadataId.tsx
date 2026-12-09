@@ -62,6 +62,7 @@ import { FacetBadge } from "@/components/media/facet-badge";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
 import { LockChip, LockToggle, type LockProps } from "@/components/media/field-lock";
 import { UserTagActions } from "@/components/media/user-tag-add";
+import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
@@ -714,11 +715,31 @@ function TitleDetailPage() {
                 <Text size="sm">{runtime}</Text>
               </FieldBlock>
             )}
-            {item.score != null && (
-              <FieldBlock label={t("detail.fields.score")} lock={lockProps("score")}>
+            <FieldBlock label={t("detail.fields.userRating")}>
+              <UserRatingInput
+                value={item.user_rating ?? null}
+                disabled={updateMutation.isPending}
+                onCommit={(value) =>
+                  updateMutation.mutate({ path: { metadata_id: id }, body: { user_rating: value } })
+                }
+              />
+            </FieldBlock>
+            {item.rating != null && (
+              <FieldBlock label={t("detail.fields.rating")} lock={lockProps("score")}>
                 <Badge color="yellow" variant="light" leftSection={<IconStar size={12} />}>
-                  {item.score.toFixed(2)}
+                  {item.rating.toFixed(2)}
                 </Badge>
+              </FieldBlock>
+            )}
+            {Object.keys(item.scores ?? {}).length > 0 && (
+              <FieldBlock label={t("detail.fields.siteScores")}>
+                <Group gap={6}>
+                  {Object.entries(item.scores ?? {}).map(([site, score]) => (
+                    <Badge key={site} color="gray" variant="light">
+                      {site} {score.toFixed(2)}
+                    </Badge>
+                  ))}
+                </Group>
               </FieldBlock>
             )}
             {item.vr && (

@@ -580,3 +580,166 @@ def patch_nfo_discard_mark(
         trailer_pattern=trailer_pattern,
         library_root=library_root,
     )
+
+
+def _load_nfo(nfo: Path) -> tuple[bool, str] | str:
+    """读出 NFO 文本; 返回 (是否带 UTF-8 BOM, 去掉 BOM 的文本), 失败返回原因."""
+    try:
+        raw = nfo.read_bytes()
+    except OSError as exc:
+        return f"读取 NFO 失败: {exc}"
+    bom = raw.startswith(_UTF8_BOM)
+    try:
+        return bom, (raw[len(_UTF8_BOM) :] if bom else raw).decode("utf-8")
+    except UnicodeDecodeError:
+        return "NFO 不是 UTF-8 编码"
+
+
+def _store_nfo(nfo: Path, text: str, *, bom: bool, options: NfoConfig, library_root: Path | None) -> str | None:
+    """按原有 BOM 写回 NFO (备份策略见 ``_write_atomic``); 失败返回原因."""
+    data = (_UTF8_BOM if bom else b"") + text.encode("utf-8")
+    try:
+        _write_atomic(nfo, data, backup=options.backup_existing, library_root=library_root)
+    except OSError as exc:
+        logger.warning("nfo patch write failed", path=str(nfo), error=str(exc))
+        return f"写入 NFO 失败: {exc}"
+    return None
+
+
+# ---- <rating>
+
+
+class NfoRatingOutcome(StrEnum):
+    CHANGED = "changed"
+    UNCHANGED = "unchanged"
+    NO_NFO = "no_nfo"
+    AMBIGUOUS = "ambiguous"
+    SKIPPED_LINK = "skipped_link"
+    SKIPPED_UNBOUND = "skipped_unbound"
+    SKIPPED_NO_RATING = "skipped_no_rating"
+    FAILED = "failed"
+
+
+class NfoRatingResult(BaseModel):
+    outcome: NfoRatingOutcome
+    path: Path | None = None
+    reason: str | None = None
+    old: str | None = None
+    """补丁前 ``<rating>`` 的文本, 原文件没有该元素时为空."""
+    new: str | None = None
+    """补丁后 ``<rating>`` 的文本."""
+
+
+class _RatingPatch(BaseModel):
+    outcome: PatchOutcome
+    text: str
+    reason: str | None = None
+    old: str | None = None
+
+
+def format_rating(rating: float) -> str:
+    """与 ``nfo.write_nfo`` 同写法: 十分制, 两位小数."""
+    return f"{rating:.2f}"
+
+
+def _top_level_ratings(text: str) -> list[re.Match[str]]:
+    """根元素下直接的 ``<rating>``; Kodi 的 ``<ratings>`` 段里嵌套的同名元素不算."""
+    masked = _mask(text)
+    nested = [m.span() for m in _section_re("ratings").finditer(masked)]
+    return [
+        m for m in _element_re("rating").finditer(masked) if not any(start <= m.start() < end for start, end in nested)
+    ]
+
+
+def _same_rating(existing: str, wanted: str) -> bool:
+    """数值相同即视为相同 (``8.5`` 与 ``8.50``); 现有值不是数字时视为不同."""
+    try:
+        return float(existing) == float(wanted)
+    except ValueError:
+        return False
+
+
+def _insert_rating(text: str, element: str, newline: str) -> tuple[str, str | None]:
+    """插入新的 ``<rating>``: 最后一个 ``</actor>`` 之后, 其次第一个 ``<runtime>`` 之前, 最后根闭合标签之前."""
+    masked = _mask(text)
+    actors = list(_element_re("actor").finditer(masked))
+    if actors:
+        last = actors[-1]
+        end = last.end()
+        if _on_own_line(text, last.start(), end):
+            indent = text[_line_start(text, last.start()) : last.start()]
+            return text[:end] + newline + indent + element + text[end:], None
+        return text[:end] + element + text[end:], None
+    runtime = _element_re("runtime").search(masked)
+    if runtime is not None:
+        start, end = runtime.span()
+        if _on_own_line(text, start, end):
+            line = _line_start(text, start)
+            return text[:line] + text[line:start] + element + newline + text[line:], None
+        return text[:start] + element + text[start:], None
+    close = _root_close(text)
+    if close is None:
+        return text, "找不到根元素的闭合标签"
+    return _insert_before_root_close(text, close, lambda indent, nl: indent + element + nl, element, newline), None
+
+
+def patch_rating(text: str, rating: float) -> _RatingPatch:
+    """纯文本变换: 把根下第一个 ``<rating>`` 的内容换成 ``rating`` (保留属性), 没有则插入; 数值相同不改.
+
+    根元素缺失或没有闭合标签的 NFO (截断或并非 XML) 报失败, 不改动.
+    """
+    if _root_close(text) is None:
+        return _RatingPatch(outcome=PatchOutcome.FAILED, text=text, reason="NFO 缺少完整的根元素, 疑似损坏")
+    wanted = format_rating(rating)
+    existing = _top_level_ratings(text)
+    if existing:
+        first = existing[0]
+        old = _value(text[first.start(1) : first.end(1)])
+        if _same_rating(old, wanted):
+            return _RatingPatch(outcome=PatchOutcome.UNCHANGED, text=text, old=old)
+        patched = text[: first.start(1)] + wanted + text[first.end(1) :]
+        return _RatingPatch(outcome=PatchOutcome.CHANGED, text=patched, old=old)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    patched, reason = _insert_rating(text, f"<rating>{wanted}</rating>", newline)
+    if reason is not None:
+        return _RatingPatch(outcome=PatchOutcome.FAILED, text=text, reason=reason)
+    return _RatingPatch(outcome=PatchOutcome.CHANGED, text=patched)
+
+
+@in_thread
+def patch_nfo_rating(
+    video_path: Path,
+    *,
+    rating: float,
+    options: NfoConfig,
+    nfo_path: Path | None = None,
+    trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
+    library_root: Path | None = None,
+) -> NfoRatingResult:
+    """把视频旁 NFO 的 ``<rating>`` 校正为 ``rating`` (十分制, 两位小数), 其余字节不变.
+
+    NFO 的定位、备份与写入方式同 ``patch_nfo_file_marks``; 无变化不写盘. 不改数据库.
+    """
+    found = _locate_nfo(video_path, nfo_path, trailer_pattern)
+    if found is NfoLookup.NONE:
+        return NfoRatingResult(outcome=NfoRatingOutcome.NO_NFO)
+    if found is NfoLookup.AMBIGUOUS:
+        return NfoRatingResult(outcome=NfoRatingOutcome.AMBIGUOUS)
+    nfo = found
+    loaded = _load_nfo(nfo)
+    if isinstance(loaded, str):
+        return NfoRatingResult(outcome=NfoRatingOutcome.FAILED, path=nfo, reason=loaded)
+    bom, text = loaded
+
+    patch = patch_rating(text, rating)
+    if patch.outcome is PatchOutcome.FAILED:
+        return NfoRatingResult(outcome=NfoRatingOutcome.FAILED, path=nfo, reason=patch.reason or "补丁失败")
+    wanted = format_rating(rating)
+    if patch.outcome is PatchOutcome.UNCHANGED:
+        return NfoRatingResult(outcome=NfoRatingOutcome.UNCHANGED, path=nfo, old=patch.old, new=wanted)
+
+    error = _store_nfo(nfo, patch.text, bom=bom, options=options, library_root=library_root)
+    if error is not None:
+        return NfoRatingResult(outcome=NfoRatingOutcome.FAILED, path=nfo, reason=error)
+    logger.info("nfo rating patched", path=str(nfo), old=patch.old, new=wanted)
+    return NfoRatingResult(outcome=NfoRatingOutcome.CHANGED, path=nfo, old=patch.old, new=wanted)

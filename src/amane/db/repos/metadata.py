@@ -46,6 +46,7 @@ from ..repo_types import (
     _metadata_primary_order,
     _metadata_uncensored_predicate,
     _utcnow,
+    check_user_rating,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
@@ -162,6 +163,13 @@ def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
 
 #: 全库重算每批行数, 每批各占一次写锁.
 _RATING_BATCH_SIZE = 500
+
+
+def _without_user_rating(fields: MetadataFields) -> MetadataFields:
+    """AUTO 写入 (刮削) 不得触及个人评分; 它只由用户经 MANUAL 写入."""
+    if "user_rating" not in fields:
+        return fields
+    return cast("MetadataFields", {key: value for key, value in fields.items() if key != "user_rating"})
 
 
 def _filter_locked(
@@ -493,7 +501,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
         """
-        fields = _normalize_text_fields(kwargs)
+        fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
         async with self._write_session() as session:
             # pysqlite 只在 DML 之前发出 BEGIN, 查号落在事务之外时并发同号写入会双双判定为「无行」,
@@ -550,7 +558,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         **updates: Unpack[MetadataFields],
     ) -> Metadata | None:
-        """不存在返回 None; 写入策略见 WriteMode."""
+        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``."""
+        if "user_rating" in updates:
+            check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
         async with self._write_session() as session:
             # 读改写须同事务: 锁定集合合并、投影重建都依据本次读到的值, 见 docs/dev/database.md.
@@ -561,7 +571,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             before = _image_signature(metadata)
             locked = _locked_fields_of(metadata)
             if mode is WriteMode.AUTO:
-                updates = _filter_locked(updates, locked, metadata.field_sources or {})
+                updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
             else:
                 metadata.locked_fields = _merge_auto_locks(updates, locked)
             # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
@@ -599,6 +609,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 metadata.extrafanart_urls = updates["extrafanart_urls"]
             if "scores" in updates:
                 metadata.scores = updates["scores"]
+            if "user_rating" in updates:
+                metadata.user_rating = updates["user_rating"]
             if "external_ids" in updates:
                 metadata.external_ids = updates["external_ids"]
             if "source_urls" in updates:
@@ -663,6 +675,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """把来源条目的 raw 快照补入目标, 迁移关联记录后删除来源.
 
         目标字段与锁定集合不变: raw 以目标为准, 来源按传入顺序补入目标缺失的站点, 不重新聚合.
+        个人评分同理: 目标为空时取第一个有值的来源, 目标已有则不变.
         媒体文件 / 评论 / 用户标签改挂目标 (标签去重), 分类投影随来源删除.
         target 不存在返回 None; 来源为空 / 含 target / 不存在则抛 ``ValueError``.
         """
@@ -689,6 +702,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 raise ValueError("已弃置的影片不能合并, 请先撤销弃置")
 
             target.raw = _merge_raw_snapshots(target.raw or {}, [source.raw or {} for source in sources])
+            if target.user_rating is None:
+                target.user_rating = next((s.user_rating for s in sources if s.user_rating is not None), None)
             target.updated_at = _utcnow()
             session.add(target)
 

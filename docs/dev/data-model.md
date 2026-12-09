@@ -4,7 +4,7 @@
 
 ## 数据所有权
 
-**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值; 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用.
+**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值; 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用. 同文件的 `patch_nfo_rating` 只就地改 `<rating>` (没有则插在最后一个 `<actor>` 之后, 其次 `<runtime>` 之前), 值为生效分的两位小数, 与 NFO 定位、备份与原子写入同口径 (`handlers/nfo_rating.py::update_nfo_rating`, `POST /media/batch/update-nfo-rating`); 只由用户手动触发, 评分变化不自动重写 NFO.
 
 实体边界:
 
@@ -48,7 +48,8 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 | 单源字段 (`title`, `studio`, `plot`, ...) | 沿链取首个非空值; 列表型 (演员 / 标签 / 导演) 整份列表取首个非空 | 覆盖大多数场景 | 覆盖大多数场景 |
 | 聚合类 URL (`poster_urls`, `thumb_urls`, ...) | list, 按字段站点顺序拼接各站非空值 (相同 URL 保留首次), 物化后成功者前置 (见 [task-system.md](task-system.md)) | 下载时顺序尝试, 某站失效不需重新刮削 |
 | `extrafanart_urls` / `scores` | `dict[site, …]` 按站点分组; **首项即取值** (剧照集与单值评分都取第一个站点) | 集合与量表都站点特异. 顺序参与真值: 剧照的键序变化必须落库并通知下游; 评分的键序变化只需落库. `scores` 是归一后的十分制, 原分与来源满分只存在 `raw` 快照里 |
-| `rating` | 综合评分, 派生列; 不是真值, 不进 `MetadataFields` | 由 `aggregate/rating.py::compute_rating` 按 `scores`、`raw` 中各站 `score_count` 与锁定集合派生: 评分被锁定或 `rating.mode = priority` 时取 `scores` 首值, 否则人数加权并做贝叶斯修正. 写入时重算: `upsert_metadata` / `update_metadata` 写完列后计算; `merge_metadata_entries` 不重算. 全库重算 `recompute_ratings` 分批各取一次写锁, 只写变化的行, 不改 `updated_at`, 触发时机为进程启动与热配置 `rating` 段变化. 排序、NFO `<rating>` 与 API `score` 都读它, 为空时 `Metadata.score` 回退 `scores` 首值 |
+| `rating` | 综合评分, 派生列; 不是真值, 不进 `MetadataFields` | 由 `aggregate/rating.py::compute_rating` 按 `scores`、`raw` 中各站 `score_count` 与锁定集合派生: 评分被锁定或 `rating.mode = priority` 时取 `scores` 首值, 否则人数加权并做贝叶斯修正. 写入时重算: `upsert_metadata` / `update_metadata` 写完列后计算; `merge_metadata_entries` 不重算. 全库重算 `recompute_ratings` 分批各取一次写锁, 只写变化的行, 不改 `updated_at`, 触发时机为进程启动与热配置 `rating` 段变化. 排序、NFO `<rating>` 与 API `score` 读生效分 (见下一行), 综合评分为空时回退 `scores` 首值 |
+| `user_rating` | 个人评分 (0–10), 不是真值, 不纳入字段锁 | 只由用户经 `update_metadata(mode=MANUAL)` 写入与清空 (`None`), 越界抛 `check_user_rating` 的 `ValueError`; 刮削 / 聚合 / `recompute_ratings` 不触及, AUTO 写入会丢弃它. 生效分 `Metadata.score` = `user_rating` → `rating` → `scores` 首值, 按评分排序键为 `coalesce(user_rating, rating)`. `merge_metadata_entries` 在目标为空时取第一个有值的来源 |
 | `raw` | `{site: {field: value}}` 原始快照 | 支持离线重新聚合与站点级复用 (见 [task-system.md](task-system.md)) |
 
 长文本 (`plot` / 演员 `overview`) 存**纯文本**: 上游的 HTML 片段、HTML 实体、异体空白 (NBSP / 全角空格)、XML 非法字符在入库前归一, HTML 换行与段落变成 `\n` 与空行. 归一必须幂等, 只在聚合输出与落库写入两处发生 (见 `utils/text.py`), 因此 `raw` 快照、merge 输入与库内值是同一份规范文本; 消费端 (NFO 写出、前端) 不识别 HTML. 存量行在下次写入时被清理.
