@@ -6,6 +6,7 @@
 旧 NFO (``local_nfo``) 不参与: 它与网上的核对由旧 NFO 导入流程负责.
 """
 
+import dataclasses
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -44,10 +45,9 @@ AUTHORITATIVE_SITES: frozenset[str] = frozenset(
         SiteName.R18DEV,  # DMM 数据的镜像, 内容随 DMM.
         SiteName.OFFICIAL,  # 片商官网 (按番号前缀路由).
         SiteName.MGSTAGE,  # MGS 动画: 发行方自营平台.
-        SiteName.PRESTIGE,  # Prestige 官网.
-        SiteName.GIGA,  # GIGA 官网.
-        SiteName.FALENO,  # FALENO 官网.
-        SiteName.DAHLIA,  # DAHLIA 官网.
+        SiteName.PRESTIGE,  # Prestige 官网: 逐档用剥离前缀后的品番核对, 不取首条, 确认的是这个番号.
+        # 不收: giga (搜索取首条结果不核对品番)、faleno / dahlia 与各新增片商官网 (按番号前缀路由, 前缀按 80% 口径,
+        # 同号撞片时会返回自家另一部), 这些站只能算「出品方数据」, 不能当锚.
         # 无码 / 素人: 站点本身就是出品方.
         # 番号格式在家族内不撞号的才算: caribbeancom 是「六位-三位」(连字符), 与 d2pass 系的下划线格式不同;
         # 10musume 序号恒两位, 与三位序号的站不相交. 1pondo / pacopacomama / muramura 同是「六位_三位」(muramura 还有
@@ -321,6 +321,8 @@ class Judgement:
     """存疑的站: 平票 / 权威来源之间冲突 / 会排掉路由第一站. 不排除, 只记身份待审."""
     settled: bool = True
     """主群是否已定; 未定时第二段新站不再做排除."""
+    deferred: dict[str, SiteExclusion] = field(default_factory=dict)
+    """推迟确定排除的站 (单权威锚 + 聚合站扎堆): 已记成存疑, 第二段若有权威站与锚判为同一片, 再改成确定排除."""
 
 
 def _display_value(view: SiteView, dim: Dimension) -> Any:
@@ -436,12 +438,18 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
             if cand is not None:
                 excluded[v.site] = cand
         disputed = {}
+        deferred: dict[str, SiteExclusion] = {}
         if len(auth) == 1:
             # 只有一个权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
             for site in _same_film_clusters(excluded, by_site):
-                disputed[site] = _as_dispute(excluded.pop(site))
+                deferred[site] = dataclasses.replace(excluded.pop(site))
+                disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
         return Judgement(
-            main=tuple(m.site for m in main_views), excluded=excluded, disputed=disputed, settled=not disputed
+            main=tuple(m.site for m in main_views),
+            excluded=excluded,
+            disputed=disputed,
+            settled=not disputed,
+            deferred=deferred,
         )
 
     parent = {v.site: v.site for v in views}

@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetadataListItem } from "@/client/types.gen";
+import { CompletenessOverlayChip } from "@/components/media/completeness-badge";
 import { FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
 import { ProxyImage } from "@/components/media/proxy-image";
@@ -86,8 +87,12 @@ export const PosterCard = memo(function PosterCard({
               ) : undefined
             }
             topRight={
-              item.vr || item.score != null || item.discarded_at ? (
+              item.vr ||
+              item.score != null ||
+              item.discarded_at ||
+              (item.missing?.length ?? 0) > 0 ? (
                 <>
+                  <CompletenessOverlayChip marks={item} />
                   {item.discarded_at && (
                     <OverlayChip>
                       <IconArchive size={11} color="var(--mantine-color-orange-4)" />

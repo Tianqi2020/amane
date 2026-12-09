@@ -28,12 +28,17 @@ def walk_usage(path: Path, *, strict: bool = False) -> tuple[int, int]:
             with os.scandir(current) as entries:
                 for entry in entries:
                     try:
+                        # 符号链接 (含指向目录的) 与 junction 既不跟随也不计入: 链接本身没有自己的内容,
+                        # 按文件算会把链接条目 (Linux 上是目标路径的长度) 当成用量.
+                        if entry.is_symlink() or entry.is_junction():
+                            continue
                         if entry.is_dir(follow_symlinks=False):
-                            if not entry.is_junction():
-                                stack.append(entry.path)
+                            stack.append(entry.path)
                         else:
-                            size += entry.stat(follow_symlinks=False).st_size
-                            files += 1
+                            st = entry.stat(follow_symlinks=False)
+                            if stat.S_ISREG(st.st_mode):
+                                size += st.st_size
+                                files += 1
                     except OSError:
                         continue
         except OSError:
