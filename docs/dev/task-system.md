@@ -239,7 +239,7 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 - **待审替换**: 每次查重先整体替换该分类原有的待审行; 已处理的行保留.
 - 不做入队互斥: 重复提交按当前库重算, 结果幂等.
 
-自动与手动合并、分类页改名与合并 (演员含切换展示名以外的合并与改名) 在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`; 查重自动合并经 `TaskResult.followups`, 接口路径经 `create_task`. `NFO_FIELD_SYNC` 与整理共用 `LibraryTaskLocks`, 对绑定条目的每个文件按「更新文件标记」同一口径定位 NFO (整理模板路径, 退回视频旁; 视频不在盘上也按名字定位), 设置了链接模板的库位置不确定, 计入 `not_found`. 原地补丁只替换文本、不改其它字节, 无变化不写文件, 同一元素内因此重复的值只留第一个 (`media/nfo_marks.py::patch_nfo_facet_renames`). `reorganize` 只对视频模板含相关占位符的库提交 `ORGANIZE`. 撤销合并只改回名字仍是标准名的影片, 反向同步仅限恰好换掉一个名字的影片.
+自动与手动合并、分类页的改名与合并 (片商、发行商、系列、演员) 在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`; 查重自动合并经 `TaskResult.followups`, 接口路径经 `create_task`. `NFO_FIELD_SYNC` 与整理共用 `LibraryTaskLocks`, 对绑定条目的每个文件按「更新文件标记」同一口径定位 NFO (整理模板路径, 退回视频旁; 视频不在盘上也按名字定位), 设置了链接模板的库位置不确定, 计入 `not_found`. 原地补丁只替换文本、不改其它字节, 无变化不写文件, 同一元素内因此重复的值只留第一个 (`media/nfo_marks.py::patch_nfo_facet_renames`). `reorganize` 只对视频模板含相关占位符的库提交 `ORGANIZE`. 撤销合并只改回名字仍是标准名的影片, 反向同步仅限恰好换掉一个名字的影片.
 
 Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 

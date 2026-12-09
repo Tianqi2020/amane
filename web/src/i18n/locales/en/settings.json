@@ -19,7 +19,8 @@
     "feature_tags": "Feature tags",
     "library_defaults": "Library templates",
     "test_mode": "Test mode",
-    "discard": "Discard"
+    "discard": "Discard",
+    "facet_dedup": "Duplicate names"
   },
   "sections": {
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value",
@@ -1261,6 +1262,20 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      }
+    },
+    "facet_dedup": {
+      "min_confidence": {
+        "label": "Minimum confidence to auto-merge",
+        "description": "Groups the model rates at or above this value are merged automatically; the rest wait in review (0 to 1)"
+      },
+      "auto_merge": {
+        "label": "Auto-merge",
+        "description": "Merge confident groups automatically; when off, every group waits in review"
+      },
+      "sync_nfo": {
+        "label": "Sync NFO",
+        "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
       }
     }
   },

@@ -91,6 +91,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "delete":
     case "discard":
     case "discard_restore":
+    case "facet_dedup":
+    case "nfo_field_sync":
       return <EmptyHint visible={!failed} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;

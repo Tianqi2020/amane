@@ -593,20 +593,12 @@ class NfoFieldSyncResult(BaseModel):
 # --- FACET DEDUP ---
 
 
-FACET_DEDUP_KINDS: frozenset[FacetKind] = frozenset(
-    {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR}
-)
+type FacetDedupKind = Literal[FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR]
 """可查重的分类; 演员只做比对键合并, 不请大模型."""
 
 
 class FacetDedupPayload(BaseModel):
-    kind: FacetKind = Field(description="要查重的分类: studio / publisher / series / actor")
-
-    @model_validator(mode="after")
-    def _supported_kind(self) -> Self:
-        if self.kind not in FACET_DEDUP_KINDS:
-            raise ValueError(f"分类 {self.kind} 不支持查重")
-        return self
+    kind: FacetDedupKind = Field(description="要查重的分类")
 
 
 class FacetDedupResult(BaseModel):

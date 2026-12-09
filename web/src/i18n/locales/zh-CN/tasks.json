@@ -75,7 +75,9 @@
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
     "test_mode_undo": "撤回测试模式",
-    "series_refresh": "系列作品"
+    "series_refresh": "系列作品",
+    "facet_dedup": "查找重复",
+    "nfo_field_sync": "同步 NFO 名称"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -194,7 +196,9 @@
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",
       "test_mode_undo": "撤回测试模式",
-      "series_refresh": "系列作品"
+      "series_refresh": "系列作品",
+      "facet_dedup": "查找重复",
+      "nfo_field_sync": "同步 NFO 名称"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -463,6 +467,18 @@
       "catalog_id": {
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
+      }
+    },
+    "facet_dedup": {
+      "kind": {
+        "label": "分类",
+        "description": "要查找重复的分类",
+        "options": {
+          "studio": "片商",
+          "publisher": "发行商",
+          "series": "系列",
+          "actor": "演员"
+        }
       }
     }
   },
