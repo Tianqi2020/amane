@@ -262,7 +262,7 @@ async def test_llm_verdict_not_counted_when_a_manual_row_exists(repo: Repository
     assert await _tags_of(repo, "AAA-001") == ["甲写法"]
 
 
-async def test_films_with_locked_tags_are_skipped(repo: Repository) -> None:
+async def test_films_with_locked_tags_are_canonicalized_and_keep_their_lock(repo: Repository) -> None:
     await _seed(repo, {"AAA-001": ["寝取", "高清"], "AAA-002": ["寝取"]})
     async with repo._write_session() as session:
         meta = (await session.exec(select(Metadata).where(Metadata.number == "AAA-001"))).one()
@@ -270,10 +270,10 @@ async def test_films_with_locked_tags_are_skipped(repo: Repository) -> None:
         session.add(meta)
         await session.commit()
     outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
-    assert outcome.result is not None
-    assert (outcome.result.skipped_locked, outcome.result.films_changed) == (1, 1)
-    assert await _tags_of(repo, "AAA-001") == ["寝取", "高清"]
-    assert await _tags_of(repo, "AAA-002") == ["NTR"]
+    assert outcome.result is not None and outcome.result.films_changed == 2
+    assert await _tags_of(repo, "AAA-001") == ["NTR"]
+    locked = await repo.get_metadata_by_number("AAA-001")
+    assert locked is not None and locked.locked_fields == [str(MetadataField.TAGS)]
 
 
 async def test_glued_four_p_is_counted_as_split_not_dropped(repo: Repository) -> None:
