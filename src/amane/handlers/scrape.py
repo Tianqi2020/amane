@@ -26,10 +26,11 @@ from ..media import materialize_images
 from ..net.errors import FailureReason
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
+from ..observability.provenance import ProvenanceStage
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
-from ._common import ensure_oshash, finalize_media_file
+from ._common import ensure_oshash, finalize_media_file, record_provenance
 from .identity import source_identity_finding, update_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
@@ -216,6 +217,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         poster_out = result.metadata.poster_urls
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
+        images_materialized = False
         if self._web_client is not None:
             try:
                 materialized = await materialize_images(
@@ -232,6 +234,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
+                images_materialized = True
             except Exception:
                 current().warning("image materialization failed, keeping raw urls", number=payload.number)
 
@@ -302,6 +305,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
 
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+
+        # 来历: 记下本次实际执行的步骤及所用的设置 (处理器持有的那份).
+        stages = [ProvenanceStage.AGGREGATE]
+        for ran, stage in (
+            (self._translator is not None, ProvenanceStage.TRANSLATE),
+            (images_materialized, ProvenanceStage.IMAGES),
+            (legacy is not None, ProvenanceStage.LEGACY_NFO),
+        ):
+            if ran:
+                stages.append(stage)
+        await record_provenance(self._repo, meta.id, self._config, stages)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)
