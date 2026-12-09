@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import NamedTuple
 
 from pydantic import BaseModel
-from sqlalchemy import and_, asc, bindparam, func, insert, text, update
+from sqlalchemy import and_, asc, bindparam, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -41,28 +41,41 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
 }
 
 
-def translation_failed_clause() -> ColumnElement[bool]:
-    """刮削任务的结果里记了翻译失败字段, 且这是该影片最近一次完成的刮削.
+def _latest_scrape_ids() -> SelectOfScalar[int | None]:
+    """每部影片 (``result.metadata_id``) 最近一次完成且跑过翻译的刮削任务 id (不相关子查询, 整条语句只算一次).
 
-    ``translation_failed`` 为空时载荷里没有这个键. 同一影片 (``result.metadata_id``) 之后若又有完成的刮削
-    (重新翻译 / 重刮), 以后一次为准: 补译成功则不再计; 仍失败则由后一次计, 多次失败只算一次.
+    必须用别名: 同一张 ``tasks`` 表若不别名, SQLAlchemy 会把内层自动关联到外层, 变成逐行执行的相关子查询.
+    先后按任务 id 判断 (id 单调递增, 与创建顺序一致; 重新翻译 / 重刮总是新建任务, 不会倒序完成后再改旧行).
+    没跑翻译 (``translation_ran`` 为假: 翻译器未启用) 的刮削不算补译, 不参与覆盖.
     """
     later = aliased(Task)
-    superseded = (
-        select(1)
+    metadata_id = func.json_extract(col(later.result), "$.metadata_id")
+    return (
+        select(func.max(col(later.id)))
         .where(
             col(later.type) == TaskType.SCRAPE,
             col(later.status) == TaskStatus.DONE,
-            col(later.id) > col(Task.id),
-            func.json_extract(col(later.result), "$.metadata_id")
-            == func.json_extract(col(Task.result), "$.metadata_id"),
+            metadata_id.is_not(None),
+            coalesce(func.json_extract(col(later.result), "$.translation_ran"), 1) != 0,
         )
-        .exists()
+        .group_by(metadata_id)
     )
+
+
+def translation_failed_clause() -> ColumnElement[bool]:
+    """刮削任务的结果里记了翻译失败字段, 且这是该影片最近一次完成的刮削.
+
+    ``translation_failed`` 为空时载荷里没有这个键. 同一影片之后若又有完成且跑过翻译的刮削 (重新翻译 / 重刮),
+    以后一次为准: 补译成功则不再计; 仍失败则由后一次计, 多次失败只算一次. 结果里没有 ``metadata_id`` 的照旧计.
+    """
     return and_(
         col(Task.type) == TaskType.SCRAPE,
+        col(Task.status) == TaskStatus.DONE,
         func.json_extract(col(Task.result), "$.translation_failed").is_not(None),
-        ~superseded,
+        or_(
+            func.json_extract(col(Task.result), "$.metadata_id").is_(None),
+            col(Task.id).in_(_latest_scrape_ids()),
+        ),
     )
 
 
@@ -976,6 +989,15 @@ class TasksRepoMixin(RepositoryMixinBase):
                 st = status if isinstance(status, TaskStatus) else TaskStatus(status)
                 bucket[st] = int(n)
             return out
+
+    async def translation_failed_task_ids(self, task_ids: Iterable[int]) -> set[int]:
+        """``task_ids`` 里仍算翻译失败的刮削任务 id (与组徽标、筛选同一口径)."""
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(dict.fromkeys(task_ids))):
+                rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause()))
+                out.update(tid for tid in rows.all() if tid is not None)
+        return out
 
     async def translation_failed_descendant_counts(self, task_ids: Iterable[int]) -> dict[int, int]:
         """返回 {id: 翻译失败的后裔刮削任务数} (含多层, 菱形多父只算一次); 为 0 的不出现."""
