@@ -2477,8 +2477,17 @@ export const DiscardConfigSchema = {
         password: {
             type: 'string',
             title: 'Password',
-            description: 'rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它',
+            description: 'rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包.',
             default: ''
+        },
+        previous_passwords: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Previous Passwords',
+            description: '改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护',
+            'x-hidden': true
         },
         recovery_percent: {
             type: 'integer',
@@ -2637,6 +2646,17 @@ export const DiscardedArchiveSchema = {
             },
             type: 'array',
             title: 'Subtitles'
+        },
+        password_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Password Id'
         }
     },
     type: 'object',
