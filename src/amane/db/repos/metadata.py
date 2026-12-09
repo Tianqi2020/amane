@@ -34,6 +34,7 @@ from ..models import (
     NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
+    OrganizeIntent,
     Publisher,
     Series,
     SortOrder,
@@ -990,11 +991,18 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata.updated_at = now
             session.add(metadata)
             for chunk in chunks(list(media_file_ids)):
-                await session.exec(
-                    sqla_delete(MediaFile).where(
-                        col(MediaFile.id).in_(chunk), col(MediaFile.metadata_id) == metadata_id
+                gone = (
+                    await session.exec(
+                        sqla_delete(MediaFile)
+                        .where(col(MediaFile.id).in_(chunk), col(MediaFile.metadata_id) == metadata_id)
+                        .returning(col(MediaFile.id))
                     )
-                )
+                ).all()
+                # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
+                if deleted_ids := [row[0] for row in gone]:
+                    await session.exec(
+                        sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(deleted_ids))
+                    )
             await session.commit()
             await session.refresh(metadata)
             return metadata

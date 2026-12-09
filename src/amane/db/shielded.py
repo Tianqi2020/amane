@@ -34,6 +34,12 @@ CANCEL_REAP_S = 2.0
 """放弃等待并取消内层之后, 再有界地等它收尾这么久, 免得会话关闭与仍在用连接的内层同时操作连接."""
 
 
+def _retrieve_late_result(task: asyncio.Future[Any]) -> None:
+    """等不到收尾而丢下的内层, 结束时取走它的异常, 免得 "exception was never retrieved"."""
+    if not task.cancelled():
+        task.exception()
+
+
 async def _reap(task: asyncio.Future[Any]) -> None:
     """有界地等已被取消的内层收尾; 期间再来的取消不让它提前返回 (外层本来就要重抛取消)."""
     loop = asyncio.get_running_loop()
@@ -41,6 +47,7 @@ async def _reap(task: asyncio.Future[Any]) -> None:
     while not task.done():
         remaining = deadline - loop.time()
         if remaining <= 0:
+            task.add_done_callback(_retrieve_late_result)
             return
         try:
             await asyncio.wait({task}, timeout=remaining)

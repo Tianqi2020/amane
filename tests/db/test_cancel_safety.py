@@ -1,6 +1,7 @@
 """写事务中途被取消 (关停 / 取消任务) 后不得遗留写锁 (台账 Q85)."""
 
 import asyncio
+import gc
 import random
 import time
 from pathlib import Path
@@ -189,3 +190,36 @@ async def test_give_up_reap_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     assert 0.35 <= elapsed < 3, elapsed
     release.set()
     await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reap_timeout_retrieves_late_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    """收尾等不到而丢下的内层, 之后出错时异常被取走, 不报 "exception was never retrieved"."""
+    monkeypatch.setattr(shielded, "CANCEL_REAP_S", 0.05)
+    release = asyncio.Event()
+
+    async def late_failure() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise RuntimeError("late failure") from None
+
+    unretrieved: list[dict[str, object]] = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, ctx: unretrieved.append(ctx))
+    try:
+        task = asyncio.ensure_future(late_failure())
+        await asyncio.sleep(0)
+        task.cancel()
+        await shielded._reap(task)
+        assert not task.done()
+        release.set()
+        await asyncio.sleep(0.02)
+        assert task.done()
+        del task
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(None)
+    assert not [c for c in unretrieved if "never retrieved" in str(c.get("message"))], unretrieved
