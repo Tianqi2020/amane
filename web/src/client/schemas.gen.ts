@@ -11809,7 +11809,7 @@ export const PosterUpscaleSubmissionSchema = {
                 }
             ],
             title: 'Window Start',
-            description: '开始时刻, 本机时间 HH:MM; 须与 window_end 一起给出. 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00'
+            description: '开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00'
         },
         window_end: {
             anyOf: [
@@ -13273,12 +13273,16 @@ export const ScheduleUpdateRequestSchema = {
                         },
                         {
                             $ref: '#/components/schemas/SeriesRefreshSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/PosterUpscaleSubmission'
                         }
                     ],
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
                             cleanup: '#/components/schemas/CleanupSubmission',
+                            poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                             r18_import: '#/components/schemas/R18ImportSubmission',
                             rescrape: '#/components/schemas/RescrapeSubmission',
                             semantic_index: '#/components/schemas/SemanticIndexSubmission',

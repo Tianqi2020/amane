@@ -122,6 +122,17 @@ class TestSchedules:
         assert len(queued) == 1
         assert queued[0].payload["limit"] == 5 and queued[0].payload["force"] is True
 
+        # 手动提交也带窗口 (曾经丢了 window_start); 窗口须成对给出, 只给一个 422
+        windowed = await client.post(
+            "tasks",
+            json={"type": "poster_upscale", "window_start": "02:00", "window_end": "08:00", "deadline": None},
+        )
+        assert windowed.status_code in (200, 201, 202)
+        latest = (await repo.list_tasks(task_types=[TaskType.POSTER_UPSCALE]))[0]
+        assert (latest.payload["window_start"], latest.payload["window_end"]) == ("02:00", "08:00")
+        for half in ({"window_start": "02:00"}, {"window_end": "08:00"}):
+            assert (await client.post("tasks", json={"type": "poster_upscale", **half})).status_code == 422
+
         listed = await client.get("schedules")
         assert listed.json()["total"] == 7
 
