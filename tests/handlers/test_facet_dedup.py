@@ -84,6 +84,42 @@ async def test_same_key_groups_merge_without_llm(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio
+async def test_same_key_groups_go_pending_when_auto_merge_is_off(repo: Repository) -> None:
+    await _studios(repo, {"SWITCH（SWITCH）": 1, "SWITCH(SWITCH)": 3, "Other": 1})
+
+    result = await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=False))).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    assert await _entity_names(repo) == ["Other", "SWITCH(SWITCH)", "SWITCH（SWITCH）"]
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is FacetDedupStatus.PENDING and row.source is FacetDedupSource.KEY
+    assert sorted(row.names) == ["SWITCH(SWITCH)", "SWITCH（SWITCH）"] and row.suggested_canonical == "SWITCH(SWITCH)"
+    assert await _sync_payloads(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_actor_same_key_groups_go_pending_when_auto_merge_is_off(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="AIKA"), Actor(name="Aika"), Actor(name="三上悠亜"), Actor(name="三上 悠亜")])
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=False))).handle(
+        FacetDedupPayload(kind=FacetKind.ACTOR)
+    )
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 2)
+    assert len(await _entity_names(repo, FacetKind.ACTOR)) == 4
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    reasons = {tuple(sorted(r.names)): r.reason for r in rows}
+    assert "拉丁字母" in reasons[("AIKA", "Aika")]
+    assert "拉丁字母" not in reasons[("三上 悠亜", "三上悠亜")]
+
+
+@pytest.mark.asyncio
 async def test_sync_nfo_off_queues_nothing(repo: Repository) -> None:
     await _studios(repo, {"Foo Bar": 1, "FooBar": 2})
 
