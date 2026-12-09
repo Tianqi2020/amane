@@ -73,11 +73,11 @@ assert set(_SPECS) == set(CompletenessItem), "每个检查项都要有判定"
 _BLANKS = " \t\r\n"
 
 
-def _text_present_sql(expr: ColumnElement[Any]) -> ColumnElement[bool]:
+def _text_present_sql(expr: Any) -> ColumnElement[bool]:
     return and_(expr.is_not(None), func.trim(expr, _BLANKS) != "")
 
 
-def _list_present_sql(expr: ColumnElement[Any]) -> ColumnElement[bool]:
+def _list_present_sql(expr: Any) -> ColumnElement[bool]:
     return func.coalesce(func.json_array_length(expr), 0) > 0
 
 
