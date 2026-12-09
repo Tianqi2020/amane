@@ -465,6 +465,33 @@ class TestMediaFileRepo:
         assert write.updated is not None and write.updated.path == "/video/A.mp4"
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_path_keeps_mosaic_when_new_name_has_no_marker(self, repo: Repository):
+        """整理改名按模板, 新文件名不带 流出 / 破解 标记: 版本 (查重依据) 保留, 不被清成普通版."""
+        from amane.parsing import Mosaic
+
+        media = await repo.create_media_file(library_id=1, path="/video/AIAV-001-leaked.mp4", number="AIAV-001")
+        assert media.id is not None and media.mosaic is Mosaic.LEAKED
+
+        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001.mp4")
+        assert write.updated is not None and write.updated.mosaic is Mosaic.LEAKED
+
+        # 新路径带别的标记时以路径为准.
+        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001-uncensored.mp4")
+        assert write.updated is not None and write.updated.mosaic is Mosaic.UNCENSORED
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_media_file_path_and_mosaic(self, repo: Repository):
+        """监控 / CloudDrive 改路径也保留版本; 也可显式写入 mosaic (整理前记下 NFO 里的版本)."""
+        from amane.parsing import Mosaic
+
+        media = await repo.create_media_file(library_id=1, path="/video/A.mp4", number="A")
+        assert media.id is not None and media.mosaic is None
+        updated = await repo.update_media_file(media.id, mosaic=Mosaic.CRACKED)
+        assert updated is not None and updated.mosaic is Mosaic.CRACKED
+        moved = await repo.update_media_file(media.id, path="/video/B.mp4")
+        assert moved is not None and moved.mosaic is Mosaic.CRACKED
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_update_path_after_row_deleted(self, repo: Repository):
         """本行已被删除时不重建记录: 写回拿到的是不存在的行."""
         media = await repo.create_media_file(library_id=1, path="/video/A.mp4", number="A")
@@ -2242,6 +2269,35 @@ class TestLibraryRepo:
         assert await repo.count_media_files(library_id=lib.id) == 0
         assert await repo.get_media_file(keep.id) is not None
         assert await repo.get_library(lib.id) is None
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_delete_target_library_turns_off_auto_organize_and_series_check(self, repo: Repository, tmp_path):
+        """删掉去向库后, 源库不能退化成在原库原地自动整理 / 按系列判定."""
+        from amane.enums import LibrarySeriesKind
+
+        done = await repo.create_library(name="done", path=str(tmp_path / "done"))
+        pending = await repo.create_library(name="pending", path=str(tmp_path / "pending"))
+        assert done.id is not None and pending.id is not None
+        src = await repo.create_library(
+            name="src",
+            path=str(tmp_path / "src"),
+            auto_organize=True,
+            series_kind=LibrarySeriesKind.SINGLE,
+            organize_target_id=done.id,
+            misfit_target_id=pending.id,
+        )
+        assert src.id is not None
+
+        await repo.delete_library(done.id)
+        after = await repo.get_library(src.id)
+        assert after is not None
+        assert after.organize_target_id is None and after.auto_organize is False
+        assert after.series_kind is LibrarySeriesKind.SINGLE and after.misfit_target_id == pending.id
+
+        await repo.delete_library(pending.id)
+        after = await repo.get_library(src.id)
+        assert after is not None
+        assert after.misfit_target_id is None and after.series_kind is LibrarySeriesKind.NONE
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_delete_library_not_found(self, repo: Repository):

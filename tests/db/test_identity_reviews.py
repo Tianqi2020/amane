@@ -42,11 +42,52 @@ async def test_hold_upserts_and_resolve_then_hold_returns_to_pending(repo: Repos
     assert (await repo.list_identity_reviews())[1] == 1
 
     assert first.id is not None
-    resolved = await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    resolved = await repo.resolve_identity(first.id, IdentityResolution.RECHECKED)
     assert resolved is not None and resolved.status is IdentityReviewStatus.RESOLVED
     held = await _hold(repo, media_id, meta_id)
     assert (held.status, held.resolution) == (IdentityReviewStatus.PENDING, None)
     assert held.differences == [{"field": "actors", "nfo": ["甲"], "online": ["乙"]}]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_stays_resolved_on_same_differences(repo: Repository) -> None:
+    """人工确认过「是同一部」: 同一文件重刮得到同样 (或更少) 的差别, 不再回到待审."""
+    media_id, meta_id = await _seed(repo)
+    first = await _hold(repo, media_id, meta_id)
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    again = await _hold(repo, media_id, meta_id, IdentityVerdict.LOW_CONFIDENCE)
+    assert (again.status, again.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.CONFIRMED)
+    assert (await repo.list_identity_reviews(status=IdentityReviewStatus.PENDING))[1] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_reopens_on_new_difference_or_other_metadata(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    first = await _hold(repo, media_id, meta_id)
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    # 出现确认时没有的差别字段: 重新待审.
+    held = await repo.hold_identity(
+        media_id,
+        meta_id,
+        verdict=IdentityVerdict.NO,
+        confidence=0.9,
+        reason="理由",
+        file_duration=6000,
+        difference_reasons=["actors_disjoint", "title"],
+        differences=[
+            {"field": "actors", "nfo": ["甲"], "online": ["乙"]},
+            {"field": "title", "nfo": "a", "online": "b"},
+        ],
+    )
+    assert held.status is IdentityReviewStatus.PENDING
+    # 确认之后条目换成另一部: 也重新待审.
+    await repo.resolve_identity(held.id or 0, IdentityResolution.CONFIRMED)
+    other = await repo.upsert_metadata("AIAV-002", title="别的")
+    assert other.id is not None
+    moved = await _hold(repo, media_id, other.id)
+    assert moved.status is IdentityReviewStatus.PENDING
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -65,3 +106,73 @@ async def test_list_filters_by_status(repo: Repository) -> None:
     rows, total = await repo.list_identity_reviews(status=IdentityReviewStatus.PENDING)
     assert total == 1 and rows[0].number == "AIAV-001" and rows[0].path.endswith("AIAV-001.mp4")
     assert (await repo.list_identity_reviews(status=IdentityReviewStatus.RESOLVED))[1] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_reopens_on_different_value_or_llm_no(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+    first = await _hold(repo, media_id, meta_id)
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+
+    async def hold(verdict: IdentityVerdict, online: list[str]):
+        return await repo.hold_identity(
+            media_id,
+            meta_id,
+            verdict=verdict,
+            confidence=0.5,
+            reason="r",
+            file_duration=1,
+            difference_reasons=["actors_disjoint"],
+            differences=[{"field": "actors", "nfo": ["甲"], "online": online}],
+        )
+
+    # 同一字段、网上的值换成另一批演员: 是新的差别.
+    assert (await hold(IdentityVerdict.UNDECIDED, ["丙"])).status is IdentityReviewStatus.PENDING
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    # 大模型这次明确判「不是」: 一律回待审, 哪怕差别没变.
+    assert (await hold(IdentityVerdict.NO, ["乙"])).status is IdentityReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_ignores_title_value_changes(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+
+    async def hold(online: str):
+        return await repo.hold_identity(
+            media_id,
+            meta_id,
+            verdict=IdentityVerdict.UNDECIDED,
+            confidence=None,
+            reason="",
+            file_duration=None,
+            difference_reasons=["title"],
+            differences=[{"field": "title", "nfo": "旧", "online": online}],
+        )
+
+    first = await hold("标题甲")
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    assert (await hold("标题甲 (改)")).status is IdentityReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_ignores_list_order(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+
+    async def hold(online: list[str]):
+        return await repo.hold_identity(
+            media_id,
+            meta_id,
+            verdict=IdentityVerdict.UNDECIDED,
+            confidence=None,
+            reason="",
+            file_duration=None,
+            difference_reasons=["actors_disjoint"],
+            differences=[{"field": "actors", "nfo": ["甲"], "online": online}],
+        )
+
+    first = await hold(["乙", "丙"])
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    assert (await hold(["丙", "乙"])).status is IdentityReviewStatus.RESOLVED

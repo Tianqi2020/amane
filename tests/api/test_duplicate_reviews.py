@@ -223,6 +223,24 @@ async def test_existing_file_missing_on_disk_marks_source_changed(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("action", ["replace", "keep_both"])
+async def test_new_file_missing_on_disk_rejects_without_touching_old(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, action: str
+) -> None:
+    """被拦下的新文件已不在磁盘 (行还在): 不能把唯一的好拷贝移进回收目录, 审核记录保持待确认."""
+    seed = await _seed(repo, tmp_path)
+    seed.new.unlink()
+    resp = await client.post(seed.url, json={"action": action})
+    assert resp.status_code == 409
+    assert "已不在磁盘上" in resp.json()["detail"]
+    assert seed.old.exists() and seed.old_sub.exists() and _trashed(seed.root) == []
+    assert await repo.get_media_file(seed.old_id) is not None
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is DuplicateReviewStatus.PENDING
+    await _no_organize(repo)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_new_file_row_gone_marks_source_changed(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
 ) -> None:

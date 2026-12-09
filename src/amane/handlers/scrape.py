@@ -18,7 +18,7 @@ from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
-from ..db.models import NfoReviewStatus, TaskType
+from ..db.models import NfoReviewStatus, TaskStatus, TaskType
 from ..enums import ActorGender, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..media import materialize_images
@@ -401,6 +401,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 current().debug("auto organize skipped: library missing", library_id=file.library_id)
                 return []
             if not library.auto_organize:
+                return []
+            # 测试模式撤回排队或运行时不再派自动整理: 否则刚挪回的文件会被整理走. 撤回做完后由用户或下次刮削再触发.
+            if await self._repo.list_tasks(
+                statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+            ):
+                current().info("auto organize skipped: test mode undo pending", media_file_id=file.id)
                 return []
             organize = OrganizePayload(library_id=file.library_id, media_file_ids=[file.id])
             return [

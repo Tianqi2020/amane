@@ -74,8 +74,24 @@ export function LibraryActionButtons({
   });
   const deleteMutation = useMutation({
     ...deleteLibraryMutation(),
-    onSuccess: () => {
+    onSuccess: (data) => {
       notifications.show({ message: t("common:toast.watchPathRemoved"), color: "blue" });
+      if (data.auto_organize_disabled.length > 0) {
+        notifications.show({
+          message: t("deleteLibrary.autoOrganizeDisabled", {
+            names: data.auto_organize_disabled.join(", "),
+          }),
+          color: "yellow",
+        });
+      }
+      if (data.series_check_disabled.length > 0) {
+        notifications.show({
+          message: t("deleteLibrary.seriesCheckDisabled", {
+            names: data.series_check_disabled.join(", "),
+          }),
+          color: "yellow",
+        });
+      }
       invalidate();
       onDeleted?.();
     },

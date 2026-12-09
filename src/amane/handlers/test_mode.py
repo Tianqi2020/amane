@@ -15,6 +15,7 @@ from ..db.models import Library, TaskType
 from ..db.repository import Repository
 from ..library.journal import JournalEntry, JournalOp, get_journal
 from ..library.undo import UndoOutcome, UndoStatus, plan_undo, sweep_undo_roots, undo_fs_entry
+from ..library.watch_suspension import get_watch_suspension
 from ..utils.path import nfc_path, path_is_under, path_key
 from ._common import LibraryTaskLocks
 from .file import wait_detached_organize
@@ -47,6 +48,32 @@ def entry_library(entry: JournalEntry, libraries: list[Library]) -> int | None:
     return None
 
 
+def pair_media_paths(entries: list[JournalEntry]) -> list[JournalEntry]:
+    """撤回顺序: 文件条目倒序; 每条 MEDIA_PATH 紧跟在与它配对的 MOVE 之后, 未配对的放最后."""
+    moves_by_key: dict[tuple[str, str], list[JournalEntry]] = {}
+    for e in entries:
+        if e.op is JournalOp.MOVE and e.path and e.dest:
+            moves_by_key.setdefault((nfc_path(e.path), nfc_path(e.dest)), []).append(e)  # 升序
+    partner: dict[int, JournalEntry] = {}  # MOVE.seq -> MEDIA_PATH
+    unpaired: list[JournalEntry] = []
+    for e in sorted((e for e in entries if e.op is JournalOp.MEDIA_PATH), key=lambda x: x.seq):
+        key = (nfc_path(e.path), nfc_path(e.dest)) if e.path and e.dest else None
+        candidates = [m for m in moves_by_key.get(key, []) if m.seq < e.seq and m.seq not in partner] if key else []
+        if candidates:
+            partner[candidates[-1].seq] = e
+        else:
+            unpaired.append(e)
+    ordered: list[JournalEntry] = []
+    for e in reversed(entries):
+        if e.op is JournalOp.MEDIA_PATH:
+            continue
+        ordered.append(e)
+        if e.seq in partner:
+            ordered.append(partner[e.seq])
+    ordered += reversed(unpaired)
+    return ordered
+
+
 class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
     __test__ = False
 
@@ -76,62 +103,76 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             total = len(entries_todo)
             max_seq = max((e.seq for e in entries), default=0)
             blocked = await asyncio.to_thread(plan_undo, entries)
-            # 文件条目先倒序撤回, 数据库路径 (MEDIA_PATH) 最后统一处理: 依据的是文件撤回之后的磁盘实况.
-            ordered = [e for e in reversed(entries_todo) if e.op is not JournalOp.MEDIA_PATH]
-            ordered += [e for e in reversed(entries_todo) if e.op is JournalOp.MEDIA_PATH]
+            # 数据库路径 (MEDIA_PATH) 与它对应的那一次挪动 (path、dest 相同的 MOVE) 紧挨着处理: 文件一挪回就改回数据库路径,
+            # 不把窗口留到整批结束. 一条 MEDIA_PATH 只配一条 MOVE: 取 seq 比它小、离它最近且还没被配走的那条
+            # (同一文件 A→B、B→A、A→B 往返时 path/dest 重复, 不能把几条都挂在同一处); 没配上的 MEDIA_PATH 排在最后.
+            ordered = pair_media_paths(entries_todo)
             await self.report_progress(0, total, "undo")
-            try:
-                for index, entry in enumerate(ordered, start=1):
-                    lib_id = entry_library(entry, libraries)
-                    if lib_id is not None and lib_id not in locked:
-                        # 拿锁之后才出现的库: 留在账本里等下一次.
-                        continue
-                    outcome = await self._undo_one(entry, blocked.get(entry.seq))
-                    processed.append(entry)
-                    match outcome.status:
-                        case UndoStatus.UNDONE:
-                            result.undone += 1
-                            resolved.add(entry.seq)
-                            await asyncio.to_thread(journal.mark_undone, entry.seq)
-                            if lib_id is not None:
-                                touched.add(lib_id)
-                        case UndoStatus.NOOP:
-                            result.noop += 1
-                            resolved.add(entry.seq)
-                            await asyncio.to_thread(journal.mark_undone, entry.seq)
-                        case UndoStatus.SKIPPED | UndoStatus.FAILED:
-                            if outcome.status is UndoStatus.SKIPPED:
-                                result.skipped += 1
-                            else:
-                                result.failed += 1
-                            reason = outcome.reason or ""
-                            logger.warning(
-                                "test mode undo not applied",
-                                seq=entry.seq,
-                                op=str(entry.op),
-                                path=entry.path,
-                                status=str(outcome.status),
-                                reason=reason,
-                            )
-                            if len(result.items) < TEST_MODE_UNDO_REPORT_LIMIT:
-                                result.items.append(
-                                    UndoReportItem(
-                                        path=entry.path or entry.dest or "",
-                                        status="skipped" if outcome.status is UndoStatus.SKIPPED else "failed",
-                                        reason=reason,
-                                    )
+            # 文件先挪回、数据库路径最后才改回: 这段时间监控会把挪回来的文件当新文件重新登记 / 刮削 / 整理,
+            # 原行成幽灵. 还原期间让监控忽略涉及的库; 数据库路径改回后, 涉及的库另排 REFRESH 补上真正的新增.
+            # handler 本就持有全部库锁, 暂停也覆盖全部库的根目录: 整理可能把文件挪到别的库再还原回来, 不必猜涉及哪些库.
+            suspend_roots = [lib.path for lib in libraries if lib.id in locked] if entries_todo else []
+            async with get_watch_suspension().suspend(suspend_roots):
+                try:
+                    for index, entry in enumerate(ordered, start=1):
+                        lib_id = entry_library(entry, libraries)
+                        if lib_id is not None and lib_id not in locked:
+                            # 拿锁之后才出现的库: 留在账本里等下一次.
+                            continue
+                        outcome = await self._undo_one(entry, blocked.get(entry.seq))
+                        processed.append(entry)
+                        match outcome.status:
+                            case UndoStatus.UNDONE:
+                                result.undone += 1
+                                resolved.add(entry.seq)
+                                await asyncio.to_thread(journal.mark_undone, entry.seq)
+                                if lib_id is not None:
+                                    touched.add(lib_id)
+                            case UndoStatus.NOOP:
+                                result.noop += 1
+                                resolved.add(entry.seq)
+                                await asyncio.to_thread(journal.mark_undone, entry.seq)
+                            case UndoStatus.SKIPPED | UndoStatus.FAILED:
+                                if outcome.status is UndoStatus.SKIPPED:
+                                    result.skipped += 1
+                                else:
+                                    result.failed += 1
+                                reason = outcome.reason or ""
+                                logger.warning(
+                                    "test mode undo not applied",
+                                    seq=entry.seq,
+                                    op=str(entry.op),
+                                    path=entry.path,
+                                    status=str(outcome.status),
+                                    reason=reason,
                                 )
-                            else:
-                                result.truncated = True
-                    await self.report_progress(index, total, entry.path or "")
-            finally:
-                # 取消 / 异常时也要把已撤回的条目从账本里去掉, 未处理的原样留下.
-                journal.retain(
-                    lambda current: [e for e in current if e.seq not in resolved and (e.effective or e.seq > max_seq)]
-                )
-                sweep_undo_roots(processed)
+                                if len(result.items) < TEST_MODE_UNDO_REPORT_LIMIT:
+                                    result.items.append(
+                                        UndoReportItem(
+                                            path=entry.path or entry.dest or "",
+                                            status="skipped" if outcome.status is UndoStatus.SKIPPED else "failed",
+                                            reason=reason,
+                                        )
+                                    )
+                                else:
+                                    result.truncated = True
+                        await self.report_progress(index, total, entry.path or "")
+                finally:
+                    # 取消 / 异常时也要把已撤回的条目从账本里去掉, 未处理的原样留下.
+                    journal.retain(
+                        lambda current: [
+                            e for e in current if e.seq not in resolved and (e.effective or e.seq > max_seq)
+                        ]
+                    )
+                    sweep_undo_roots(processed)
         followups = []
-        for lib_id in sorted(touched):
+        # 暂停期间监控丢掉的事件靠 REFRESH 补上: 给所有被暂停的库排一次 (不只撤回过东西的库).
+        refresh_libs = sorted(locked) if entries_todo else sorted(touched)
+        # 撤回期间库可能已被删 (删库接口在撤回排队 / 运行时拒绝, 这里再兜一层): 跳过, 不让一个缺失的库把整个撤回标失败.
+        current_ids = {lib.id for lib in await self._repo.list_libraries()}
+        for lib_id in refresh_libs:
+            if lib_id not in current_ids:
+                continue
             library = next(lib for lib in libraries if lib.id == lib_id)
             refresh = RefreshPayload(library_id=lib_id, scan={ScanMode.add}, scrape=set())
             await refresh.resolve(self._repo)

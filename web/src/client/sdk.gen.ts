@@ -1251,6 +1251,9 @@ export const createLibrary = <ThrowOnError extends boolean = false>(options: Opt
  * Delete Library
  *
  * 级联删除该库 MediaFile (library_id 非空 FK). 仅删除数据库索引, 不动磁盘文件.
+ *
+ * 把它当整理 / 纠错去向的源库会失去去向: 自动整理随之关闭、系列检查回到「不检查」, 响应里列出这些库名.
+ * 这些源库有整理任务在排队或运行时拒绝 (409): 否则正在跑的整理会在去向被删的半途改成在源库原地整理.
  */
 export const deleteLibrary = <ThrowOnError extends boolean = false>(options: Options<DeleteLibraryData, ThrowOnError>): RequestResult<DeleteLibraryResponses, DeleteLibraryErrors, ThrowOnError> => (options.client ?? client).delete<DeleteLibraryResponses, DeleteLibraryErrors, ThrowOnError>({ url: '/api/libraries/{library_id}', ...options });
 

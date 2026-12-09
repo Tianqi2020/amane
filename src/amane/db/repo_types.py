@@ -384,6 +384,7 @@ class MediaFileUpdates(TypedDict, total=False):
     video_frame_rate: float | None
     stereo_format: StereoFormat | None
     has_external_subtitle: bool
+    mosaic: Mosaic | None
 
 
 class LibraryUpdates(TypedDict, total=False):

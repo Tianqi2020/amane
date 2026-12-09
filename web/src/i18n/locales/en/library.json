@@ -4,7 +4,9 @@
   "deleteLibrary": {
     "confirmTitle": "Delete Library",
     "confirmDescEmpty": "This permanently deletes the library \"{{name}}\". This action cannot be undone",
-    "tooltip": "Delete this library"
+    "tooltip": "Delete this library",
+    "autoOrganizeDisabled": "Auto-organize turned off for libraries whose organize target was deleted: {{names}}",
+    "seriesCheckDisabled": "Series check set to \"none\" for libraries whose misfit target was deleted: {{names}}"
   },
   "scan": {
     "menuLabel": "Choose scan action",

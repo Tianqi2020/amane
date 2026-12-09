@@ -147,6 +147,15 @@ class LibraryResponse(BaseModel):
     """纠错到的库的根目录 (未设为 null)."""
 
 
+class LibraryDeleteResponse(BaseModel):
+    deleted_media: int
+    """随库一并删除的文件索引数 (磁盘文件不动)."""
+    auto_organize_disabled: list[str]
+    """整理去向是被删库、因此关掉了自动整理的库名."""
+    series_check_disabled: list[str]
+    """纠错去向是被删库、因此回到「不检查」的库名."""
+
+
 class LibraryListResponse(BaseModel):
     items: list[LibraryResponse]
 

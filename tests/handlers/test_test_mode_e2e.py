@@ -189,6 +189,107 @@ async def test_organize_then_undo_restores_tree(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_undo_round_trip_moves_restores_db_path_matching_disk(
+    repo: Repository, tmp_path: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """同一文件 A→B、B→A、A→B 往返: 每条 MEDIA_PATH 只配一条 MOVE, 撤回后数据库路径与磁盘一致 (都在 A)."""
+    root = tmp_path / "lib"
+    a, b = root / "a" / "V.mp4", root / "b" / "V.mp4"
+    a.parent.mkdir(parents=True)
+    b.parent.mkdir(parents=True)
+    a.write_bytes(b"video")
+    library = await repo.create_library(name="t", path=str(root))
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path=str(a))
+    assert media.id is not None
+    for src, dst in [(a, b), (b, a), (a, b)]:
+        fsops.move(src, dst, library_root=root)
+        seq = test_mode_journal.begin(
+            JournalOp.MEDIA_PATH,
+            path=src,
+            dest=dst,
+            library_root=root,
+            media_file_id=media.id,
+            library_id=library.id,
+        )
+        write = await repo.update_media_file_path(media.id, str(dst))
+        test_mode_journal.done(seq, ok=write.updated is not None)
+    assert b.exists() and not a.exists()
+
+    result = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert result.result is not None and (result.result.skipped, result.result.failed) == (0, 0)
+    assert a.exists() and not b.exists()
+    row = await repo.get_media_file(media.id)
+    assert row is not None and row.path == str(a)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_keeps_nfo_version_for_duplicate_check(world: _World, test_mode_journal: ChangeJournal) -> None:
+    """旧 NFO 标「流出」、文件名没有标记: 整理改名后旧 NFO 留在原目录, 查重仍按流出版判."""
+    from amane.organize.duplicates import DuplicateVersion, file_version
+
+    await world.build()
+    world.src.with_suffix(".nfo").write_text("<movie><tag>流出</tag></movie>", encoding="utf-8")
+    before = await world.repo.get_media_file(world.media_id)
+    assert before is not None and before.mosaic is None
+
+    await world.organize()
+
+    media = await world.repo.get_media_file(world.media_id)
+    assert media is not None and media.path == str(world.dest_dir / "MIDV-123.mp4")
+    assert world.src.with_suffix(".nfo").exists()  # 旧 NFO 没动, 新位置旁只有 amane 写的 NFO
+    found = file_version(media, None)
+    assert found.version is DuplicateVersion.LEAKED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("suspend", [True, False])
+async def test_undo_does_not_let_watcher_rescrape_restored_files(
+    world: _World, test_mode_journal: ChangeJournal, monkeypatch: pytest.MonkeyPatch, suspend: bool
+) -> None:
+    """还原回原库的文件不会被监控当新文件重新登记 / 刮削 (原行不成幽灵).
+
+    文件先挪回、数据库路径最后才改回; 这段时间里监控的 found 事件到达. 还原期间监控应忽略涉及的库.
+    ``suspend=False`` 是对照: 关掉暂停后确实会新建出第二行, 证明测试能抓到问题.
+    """
+    from amane.enums import LibraryAutomation
+    from amane.events import EventBus
+    from amane.library import watch_suspension
+    from amane.scheduler.service import WatcherService
+
+    await world.build(mode=MoveMode.MOVE)
+    assert world.library is not None and world.library.id is not None
+    lib_id = world.library.id
+    await world.repo.update_library(lib_id, automation=LibraryAutomation.SCRAPE)
+    await world.organize()
+    service = WatcherService(world.repo, EventBus())
+    if not suspend:
+        monkeypatch.setattr(watch_suspension.WatchSuspension, "is_suspended", lambda self, path: False)
+
+    original = TestModeUndoHandler._undo_one
+
+    async def undo_one_with_watcher(self, entry, blocked):
+        outcome = await original(self, entry, blocked)
+        if entry.op is not JournalOp.MEDIA_PATH and world.src.exists():
+            await service._on_file_found(world.src, lib_id)  # 文件刚挪回, 监控此时看到它
+        return outcome
+
+    monkeypatch.setattr(TestModeUndoHandler, "_undo_one", undo_one_with_watcher)
+    result = await world.undo()
+    assert result.success is True
+
+    rows = await world.repo.list_media_files(library_id=lib_id, limit=None)
+    scrapes = await world.repo.list_tasks(task_types=[TaskType.SCRAPE])
+    if suspend:
+        assert [r.id for r in rows] == [world.media_id]
+        assert rows[0].path == str(world.src)
+        assert scrapes == []
+    else:
+        assert len(rows) == 2 and len(scrapes) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_organize_symlink_mode_then_undo(world: _World, test_mode_journal: ChangeJournal) -> None:
     if not _symlinks_allowed(world.tmp):
         pytest.skip("当前环境不允许创建符号链接")
