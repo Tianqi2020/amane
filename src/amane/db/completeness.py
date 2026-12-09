@@ -1,0 +1,223 @@
+"""影片信息完整度: 每个检查项「缺」的判定与「来源本来就没有」的判定.
+
+判定有两份实现, 口径必须一致 (``tests/db/test_completeness.py`` 对拍):
+
+- SQL (``missing_predicate`` / ``source_none_predicate``): 列表筛选、统计用, 与分页、搜索、其它筛选同一条查询.
+- Python (``evaluate``): 列表卡片与详情逐条标注用.
+
+「缺」只看条目本身的取值 (空串 / NULL / 空列表 / 空映射).
+「来源没有」: 条目有至少一份各站原始快照 (``Metadata.raw``), 且所有快照里该项都没有取值.
+没有任何快照 (手工建的条目) 无从判断, 不算「来源没有」.
+"""
+
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import ColumnElement, and_, exists, func, not_, or_, select
+from sqlmodel import col
+
+from ..enums import CompletenessItem
+from .models import Metadata
+
+
+class CompletenessState(StrEnum):
+    PRESENT = "present"
+    MISSING = "missing"
+    """条目缺, 而某个来源给过值或没有快照可查 (没刮到 / 被清掉)."""
+    SOURCE_NONE = "source_none"
+    """条目缺, 且所有来源快照都没给这一项."""
+
+
+class _Kind(StrEnum):
+    TEXT = "text"
+    NUMBER = "number"
+    LIST = "list"
+    MAP_OF_LISTS = "map_of_lists"
+    RATING = "rating"
+
+
+@dataclass(frozen=True)
+class _Spec:
+    kind: _Kind
+    column: str
+    #: 来源快照 (``MediaMetadata.model_dump``) 里对应的键; 任一键有值即算来源给过.
+    raw_keys: tuple[str, ...]
+
+
+_SPECS: dict[CompletenessItem, _Spec] = {
+    CompletenessItem.TITLE: _Spec(_Kind.TEXT, "title", ("title",)),
+    CompletenessItem.PLOT: _Spec(_Kind.TEXT, "plot", ("plot",)),
+    CompletenessItem.RELEASE: _Spec(_Kind.TEXT, "release", ("release", "release_physical", "release_digital")),
+    CompletenessItem.RUNTIME: _Spec(_Kind.NUMBER, "runtime", ("runtime",)),
+    CompletenessItem.STUDIO: _Spec(_Kind.TEXT, "studio", ("studio",)),
+    CompletenessItem.PUBLISHER: _Spec(_Kind.TEXT, "publisher", ("publisher",)),
+    CompletenessItem.SERIES: _Spec(_Kind.TEXT, "series", ("series",)),
+    CompletenessItem.DIRECTORS: _Spec(_Kind.LIST, "directors", ("directors",)),
+    CompletenessItem.ACTORS: _Spec(_Kind.LIST, "actors", ("actors",)),
+    CompletenessItem.TAGS: _Spec(_Kind.LIST, "tags", ("tags",)),
+    CompletenessItem.RATING: _Spec(_Kind.RATING, "rating", ("score",)),
+    CompletenessItem.THUMB: _Spec(_Kind.LIST, "thumb_urls", ("thumb_urls",)),
+    CompletenessItem.POSTER: _Spec(_Kind.LIST, "poster_urls", ("poster_urls",)),
+    CompletenessItem.EXTRAFANART: _Spec(_Kind.MAP_OF_LISTS, "extrafanart_urls", ("extrafanart",)),
+    CompletenessItem.TRAILER: _Spec(_Kind.LIST, "trailer_urls", ("trailer_urls",)),
+}
+
+assert set(_SPECS) == set(CompletenessItem), "每个检查项都要有判定"
+
+
+# --- SQL ---
+
+
+_BLANKS = " \t\r\n"
+
+
+def _text_present_sql(expr: Any) -> ColumnElement[bool]:
+    return and_(expr.is_not(None), func.trim(expr, _BLANKS) != "")
+
+
+def _list_present_sql(expr: Any) -> ColumnElement[bool]:
+    return func.coalesce(func.json_array_length(expr), 0) > 0
+
+
+def missing_predicate(item: CompletenessItem) -> ColumnElement[bool]:
+    """条目本身缺这一项."""
+    spec = _SPECS[item]
+    column = col(getattr(Metadata, spec.column))
+    match spec.kind:
+        case _Kind.TEXT:
+            return not_(_text_present_sql(column))
+        case _Kind.NUMBER:
+            return or_(column.is_(None), column <= 0)
+        case _Kind.LIST:
+            return not_(_list_present_sql(column))
+        case _Kind.MAP_OF_LISTS:
+            entries = func.json_each(column).table_valued("value")
+            return not_(exists(select(1).select_from(entries).where(_list_present_sql(entries.c.value))))
+        case _Kind.RATING:
+            scores = func.json_each(col(Metadata.scores)).table_valued("value")
+            return and_(
+                col(Metadata.rating).is_(None),
+                col(Metadata.user_rating).is_(None),
+                not_(exists(select(1).select_from(scores))),
+            )
+
+
+def _raw_value_present(snapshot: ColumnElement[Any], kind: _Kind, key: str) -> ColumnElement[bool]:
+    path = f"$.{key}"
+    match kind:
+        case _Kind.TEXT:
+            value = func.json_extract(snapshot, path)
+            return and_(value.is_not(None), func.trim(value, _BLANKS) != "")
+        case _Kind.NUMBER | _Kind.RATING:
+            value = func.json_extract(snapshot, path)
+            return and_(value.is_not(None), value > 0) if kind is _Kind.NUMBER else value.is_not(None)
+        case _Kind.LIST | _Kind.MAP_OF_LISTS:
+            return func.coalesce(func.json_array_length(snapshot, path), 0) > 0
+
+
+def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
+    """有快照, 且每份快照里这一项都没有取值 (不含「条目本身是否缺」)."""
+    spec = _SPECS[item]
+    snapshots = func.json_each(col(Metadata.raw)).table_valued("value")
+    any_key = or_(*(_raw_value_present(snapshots.c.value, spec.kind, key) for key in spec.raw_keys))
+    has_snapshot = exists(select(1).select_from(func.json_each(col(Metadata.raw)).table_valued("value")))
+    return and_(has_snapshot, not_(exists(select(1).select_from(snapshots).where(any_key))))
+
+
+def missing_condition(
+    items: Collection[CompletenessItem], *, unscraped_only: bool = False
+) -> ColumnElement[bool] | None:
+    """任一指定项缺即命中. ``unscraped_only`` 时只算「没刮到」(缺, 且不是来源本来就没有). 空集返回 ``None``."""
+    clauses = [
+        and_(missing_predicate(item), not_(source_none_predicate(item))) if unscraped_only else missing_predicate(item)
+        for item in CompletenessItem
+        if item in items
+    ]
+    return or_(*clauses) if clauses else None
+
+
+def stats_columns() -> list[ColumnElement[Any]]:
+    """统计查询的列: 先 ``total``, 再按检查项顺序成对给出 (缺, 其中来源没有)."""
+    columns: list[ColumnElement[Any]] = [func.count().label("total")]
+    for item in CompletenessItem:
+        missing = missing_predicate(item)
+        columns.append(func.coalesce(func.sum(func.iif(missing, 1, 0)), 0).label(f"{item.value}_missing"))
+        columns.append(
+            func.coalesce(func.sum(func.iif(and_(missing, source_none_predicate(item)), 1, 0)), 0).label(
+                f"{item.value}_source_none"
+            )
+        )
+    return columns
+
+
+# --- Python ---
+
+
+def _text_present_py(value: object) -> bool:
+    return value is not None and str(value).strip(_BLANKS) != ""
+
+
+def _number_present_py(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value > 0
+
+
+def _list_present_py(value: object) -> bool:
+    return isinstance(value, list) and len(value) > 0
+
+
+def _value_present(kind: _Kind, value: object) -> bool:
+    match kind:
+        case _Kind.TEXT:
+            return _text_present_py(value)
+        case _Kind.NUMBER:
+            return _number_present_py(value)
+        case _Kind.LIST | _Kind.MAP_OF_LISTS:
+            return _list_present_py(value)
+        case _Kind.RATING:
+            return value is not None
+
+
+def _entry_missing(meta: Metadata, item: CompletenessItem) -> bool:
+    spec = _SPECS[item]
+    value = getattr(meta, spec.column)
+    match spec.kind:
+        case _Kind.MAP_OF_LISTS:
+            return not (isinstance(value, dict) and any(_list_present_py(v) for v in value.values()))
+        case _Kind.RATING:
+            return meta.rating is None and meta.user_rating is None and not meta.scores
+        case _:
+            return not _value_present(spec.kind, value)
+
+
+def _source_none(raw: Mapping[str, Any], item: CompletenessItem) -> bool:
+    spec = _SPECS[item]
+    snapshots = [snapshot for snapshot in raw.values() if isinstance(snapshot, Mapping)]
+    if not snapshots:
+        return False
+    return not any(_value_present(spec.kind, snapshot.get(key)) for snapshot in snapshots for key in spec.raw_keys)
+
+
+def evaluate(meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
+    """逐项给出这条影片的状态; 全部检查项都在返回里."""
+    raw = meta.raw or {}
+    states: dict[CompletenessItem, CompletenessState] = {}
+    for item in CompletenessItem:
+        if not _entry_missing(meta, item):
+            states[item] = CompletenessState.PRESENT
+        elif _source_none(raw, item):
+            states[item] = CompletenessState.SOURCE_NONE
+        else:
+            states[item] = CompletenessState.MISSING
+    return states
+
+
+__all__ = [
+    "CompletenessState",
+    "evaluate",
+    "missing_condition",
+    "missing_predicate",
+    "source_none_predicate",
+    "stats_columns",
+]
