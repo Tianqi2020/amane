@@ -247,6 +247,36 @@ class TestDisputedSources:
         assert set(state.disputed) == {"javdb", BUS, OFF}
 
     @pytest.mark.asyncio
+    async def test_second_phase_authority_disagreeing_with_anchor_reopens_definite_exclusions(self) -> None:
+        """单权威锚 dmm 错: javdb / javbus 扎堆 (推迟), javlibrary 是第三部 (第一段确定排除).
+        第二段 official 与锚不同片 => 锚不可信, 第一段的确定排除也转为存疑, 标量按全部结果重取 (链首 javlibrary)."""
+        data = _midv()
+        wrong_dmm = data[BUS]
+        right = data[DMM]
+        third = MediaMetadata(
+            number="MIDV-023",
+            title="まったく別の作品のタイトルですよね",
+            release="2016-06-01",
+            runtime=150,
+            actors=["誰かさん"],
+            source_url="http://javlibrary/x",
+        )
+        order = [LIB, "javdb", BUS, DMM, OFF]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({LIB: third, "javdb": right, BUS: right, DMM: wrong_dmm, OFF: data[OFF]})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert state.excluded == {}
+        assert state.deferred == {}
+        assert {LIB, "javdb", BUS, OFF} <= set(state.disputed)
+        assert all(item.needs_review for item in state.disputed.values())
+        assert state.result.field_sources["title"] == LIB
+        assert LIB in state.result.source_urls
+
+        result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(order), deferred_sites=frozenset({OFF}))
+        assert result.excluded_sources == []
+        assert LIB in result.raw
+
+    @pytest.mark.asyncio
     async def test_dispute_in_phase_one_freezes_phase_two(self) -> None:
         data = _midv()
         order = ["javdb", BUS, LIB]
