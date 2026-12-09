@@ -159,9 +159,10 @@ class TestEntryPoints:
         await repo.update_schedule(schedule.id, next_run=datetime.now(UTC) - timedelta(minutes=1))
         await CronScheduler(repo)._tick()
         tasks = await repo.list_tasks(task_types=[TaskType.SEMANTIC_INDEX])
-        assert len(tasks) == 2
+        # 应用自带的后台 cron 循环也可能在此期间先触发一次 (时序, CI 上出现过 3 个), 故不数个数, 只要每次运行各自成组.
+        assert len(tasks) >= 2
         groups = [await _group_of(repo, t.id or 0) for t in tasks]
-        assert groups[0].id != groups[1].id
+        assert len({g.id for g in groups}) == len(groups)
         assert all(g.kind is TaskGroupKind.SCHEDULE and g.params["schedule_id"] == schedule.id for g in groups)
 
 

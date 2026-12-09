@@ -203,6 +203,52 @@ def test_genre_tag_template_follows_config() -> None:
     assert _patch(nfo, _rename(FacetKind.TAG, "旧", "新"), options=off) == nfo
 
 
+def test_tag_split_writes_extra_names_after_the_new_name_per_element() -> None:
+    """拼坏的 OL·4P 拆成 OL 与 3P・4P: 每个写着它的元素里新名后紧跟其余名字, 已有的不重复写."""
+    nfo = (
+        "<movie>\n"
+        "  <genre>ハイビジョン</genre>\n  <genre>OL·4P</genre>\n  <genre>单体作品</genre>\n"
+        "  <tag>OL·4P</tag>\n  <tag>3P・4P</tag>\n  <tag>中文字幕</tag>\n"
+        "</movie>\n"
+    )
+    rename = FacetRename(kind=FacetKind.TAG, old="OL·4P", new="OL", extra=["3P・4P"])
+    result = _patch(nfo, rename)
+    assert result == (
+        "<movie>\n"
+        "  <genre>ハイビジョン</genre>\n  <genre>OL</genre>\n  <genre>3P・4P</genre>\n  <genre>单体作品</genre>\n"
+        "  <tag>OL</tag>\n  <tag>3P・4P</tag>\n  <tag>中文字幕</tag>\n"
+        "</movie>\n"
+    )
+    assert _patch(result, rename) == result
+
+
+def test_tag_split_inline_and_crlf() -> None:
+    nfo = "<movie>\r\n  <tag>OL·4P</tag>\r\n</movie>\r\n"
+    result = _patch(nfo, FacetRename(kind=FacetKind.TAG, old="OL·4P", new="OL", extra=["3P・4P", "4K"]))
+    assert result == "<movie>\r\n  <tag>OL</tag>\r\n  <tag>3P・4P</tag>\r\n  <tag>4K</tag>\r\n</movie>\r\n"
+    inline = "<movie><genre>OL·4P</genre></movie>"
+    assert _patch(inline, FacetRename(kind=FacetKind.TAG, old="OL·4P", new="OL", extra=["3P・4P"])) == (
+        "<movie><genre>OL</genre><genre>3P・4P</genre></movie>"
+    )
+
+
+def test_tag_removal_drops_only_matching_tag_elements() -> None:
+    """新名为空表示删除: 只删影片类型标签里命中的元素, 其它写法 (片商标签、简介里的文字) 不碰."""
+    nfo = (
+        "<movie>\n"
+        "  <plot>50％OFFセール第7弾</plot>\n"
+        "  <genre>50％OFFセール第7弾</genre>\n  <genre>剧情</genre>\n"
+        "  <tag>50％OFFセール第7弾</tag>\n  <tag>中文字幕</tag>\n"
+        "</movie>\n"
+    )
+    removal = FacetRename(kind=FacetKind.TAG, old="50％OFFセール第7弾", new="")
+    result = _patch(nfo, removal)
+    assert (
+        result == "<movie>\n  <plot>50％OFFセール第7弾</plot>\n  <genre>剧情</genre>\n  <tag>中文字幕</tag>\n</movie>\n"
+    )
+    assert _patch(result, removal) == result
+
+
 def test_renames_apply_in_order() -> None:
     nfo = "<movie>\n  <studio>甲</studio>\n</movie>\n"
     result = _patch(nfo, _rename(FacetKind.STUDIO, "甲", "乙"), _rename(FacetKind.STUDIO, "乙", "丙"))

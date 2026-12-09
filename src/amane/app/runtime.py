@@ -11,7 +11,7 @@ import httpx2 as httpx
 import structlog
 
 from ..aggregate.reconcile import FieldValue
-from ..config import NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
+from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -29,6 +29,7 @@ from ..handlers import (
     FacetDedupHandler,
     LibraryTaskLocks,
     NfoFieldSyncHandler,
+    NfoTagRepairHandler,
     OrganizeHandler,
     PosterUpscaleHandler,
     R18ImportHandler,
@@ -191,6 +192,7 @@ def build_network_stack(
         gfriends_repo=hot.actor_scraping.gfriends_repo,
         plugin_manager=plugin_manager,
         plugin_configs=hot.plugins,
+        nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags],
     )
 
     return NetworkStack(web_client=web_client, http_client=http_client, factory=factory, browser=browser)
@@ -854,6 +856,7 @@ def build_handlers(
             repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
         TaskType.VIDEO_INFO_BACKFILL: VideoInfoBackfillHandler(repo, hot),
