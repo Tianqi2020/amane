@@ -11,6 +11,7 @@ import type { ParseKeys } from "i18next";
 import { z } from "zod";
 import type { FacetKind, MetadataMatchGroup, MetadataSortField } from "@/client/types.gen";
 import {
+  COMPLETENESS_ITEMS,
   CONTENT_TYPES,
   EMBEDDING_KINDS,
   FILE_DEFINITIONS,
@@ -33,6 +34,16 @@ const matchAnySchema = z.preprocess(
   },
   z.array(z.enum(METADATA_MATCH_KINDS)),
 );
+
+const missingItemsSchema = z
+  .preprocess(
+    (value) => {
+      const raw = Array.isArray(value) ? value : [value];
+      return COMPLETENESS_ITEMS.filter((item) => raw.includes(item));
+    },
+    z.array(z.enum(COMPLETENESS_ITEMS)),
+  )
+  .transform((items) => (items.length > 0 ? items : undefined));
 
 export function normalizeMetadataMatchAny<
   T extends FacetFilters & { match_any?: MetadataMatchGroup[] },
@@ -139,6 +150,12 @@ export const metaSearchSchema = z.object({
     .catch(undefined),
   content_type: z.enum(CONTENT_TYPES).optional(),
   saved_query_id: z.coerce.number().int().positive().optional(),
+  /** 缺指定项 (任一缺即命中); 与 missing_required 同时给时取并集. */
+  missing: missingItemsSchema.optional(),
+  /** 缺任意必需项 (必需项在设置里配). */
+  missing_required: z.enum(["true"]).optional().catch(undefined),
+  /** 只看没刮到的: 排除来源本来就没有的缺项. */
+  missing_unscraped: z.enum(["true"]).optional().catch(undefined),
 });
 
 export type MetaSearch = z.infer<typeof metaSearchSchema>;
