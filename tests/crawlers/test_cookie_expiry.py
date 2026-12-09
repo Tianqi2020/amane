@@ -123,6 +123,9 @@ class _SolverBrowser:
     def resolve(self, backend: Any = None) -> tuple[BrowserBackendName, ...]:
         return (BrowserBackendName.SOLVER,)
 
+    def has_usable_backend(self, backend: Any = None) -> bool:
+        return True
+
     async def get_page(self, url: str, **kw: Any) -> Any:
         return await self.solver.get_page(
             url,
@@ -170,6 +173,32 @@ async def test_javlibrary_auto_escalation_solver_and_clearance_reuse_carry_cooki
     assert sorted((c["name"], c["value"]) for c in get_payload["cookies"]) == [("dm", "x"), ("session", "y")]
     assert fetcher.calls[0][0] == f"{_JL}/cn/b"
     assert fetcher.calls[0][2] == {"cf_clearance": "abc", "dm": "x", "session": "y"}
+
+
+@pytest.mark.asyncio
+async def test_imported_cf_clearance_does_not_override_solver_clearance_on_reuse() -> None:
+    """导入的 cf_clearance 绑的是另一个 UA / 出口: 复用 solver clearance 直连时以 solver 的为准."""
+    solver_web = _SolverWeb(_clearance_handler)
+    fetcher = _FakeFetcher([(200, "<html>direct</html>")])
+    solver = SolverBackend(
+        web_provider=lambda: solver_web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        reuse_clearance=True,
+        clearance_fetcher=fetcher,
+        reuse_proxy="",
+    )
+    cfg = SiteConfig(
+        cookie={"cf_clearance": "imported", "session": "y"},
+        use_browser=BrowserMode.AUTO,
+        browser_backend=[BrowserBackendName.SOLVER],
+    )
+    view = HttpClient(web=_Web(fail_first=True), browser=_SolverBrowser(solver)).for_source("javlibrary", cfg, [_JL])  # type: ignore[arg-type]
+
+    await view.get_html(f"{_JL}/cn/a")
+    await view.get_html(f"{_JL}/cn/b")
+
+    assert fetcher.calls[0][2] == {"cf_clearance": "abc", "session": "y"}
 
 
 class _Ctx:

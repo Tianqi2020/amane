@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import shutil
 import threading
 import time
@@ -9,7 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from amane.library.rar import RarCancelled, RarEntry, RarError, RarTool, locate_rar, parse_listing, password_fingerprint
+from amane.library.rar import (
+    RarCancelled,
+    RarEntry,
+    RarError,
+    RarTool,
+    locate_rar,
+    parse_listing,
+    password_fingerprint,
+    password_matches_fingerprint,
+)
 
 _EN_LISTING = """
 Archive: out\\x.rar
@@ -261,10 +272,39 @@ def test_real_rar_round_trip(tmp_path: Path, password: str) -> None:
             RarTool(exe, password="wrong").test(archive, cancel=cancel, timeout=120)
 
 
-def test_password_fingerprint() -> None:
+def test_password_fingerprint_is_salted_pbkdf2() -> None:
     first = password_fingerprint("s3cret-pw")
-    assert first is not None and len(first) == 16 and int(first, 16) >= 0
-    assert password_fingerprint("s3cret-pw") == first  # 稳定
-    assert password_fingerprint("s3cret-pW") != first
+    assert first is not None and first.startswith("pbkdf2$")
+    prefix, rounds, salt, digest = first.split("$")
+    assert (prefix, int(rounds) >= 200_000) == ("pbkdf2", True) and salt and digest
     assert "s3cret" not in first
+    # 每条记录随机盐: 同一密码两次指纹不同, 但都能匹配.
+    second = password_fingerprint("s3cret-pw")
+    assert second is not None and second != first
+    assert password_matches_fingerprint("s3cret-pw", first) and password_matches_fingerprint("s3cret-pw", second)
+    assert not password_matches_fingerprint("s3cret-pW", first)
+    assert not password_matches_fingerprint("", first)
     assert password_fingerprint("") is None
+
+
+def test_legacy_hmac_fingerprint_still_matches() -> None:
+    """升级前写下的 16 位十六进制 HMAC 指纹仍能校验 (旧记录撤销时靠它认密码)."""
+    legacy = hmac.new(b"amane.discard.password-id.v1", b"s3cret-pw", hashlib.sha256).hexdigest()[:16]
+    assert password_matches_fingerprint("s3cret-pw", legacy)
+    assert not password_matches_fingerprint("s3cret-pW", legacy)
+
+
+@pytest.mark.parametrize(
+    "fingerprint",
+    [
+        "",
+        "pbkdf2",
+        "pbkdf2$x$y$z",
+        "pbkdf2$200000$!!$!!",
+        "pbkdf2$0$AAAA$AAAA",
+        "pbkdf2$99999999999$AAAA$AAAA",
+        "garbage",
+    ],
+)
+def test_malformed_fingerprint_never_matches_and_never_raises(fingerprint: str) -> None:
+    assert password_matches_fingerprint("s3cret-pw", fingerprint) is False
