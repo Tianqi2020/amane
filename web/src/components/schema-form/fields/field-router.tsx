@@ -15,6 +15,7 @@ import {
   isPath,
   isText,
 } from "../schema";
+import { ApplyTimingContext } from "./apply-note";
 import { BoolField } from "./bool-field";
 import { DictField } from "./dict-field";
 import { EnumArrayField } from "./enum-array-field";
@@ -54,7 +55,34 @@ interface FieldRouterProps {
   variant?: FieldVariant;
 }
 
-export function FieldRouter({
+/** 兄弟字段的绑定路径: 与本字段同一父对象下的 `field`. */
+function siblingName(name: string, field: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? field : `${name.slice(0, dot)}.${field}`;
+}
+
+/**
+ * 路由前处理两个 schema 扩展:
+ * - `x-visible-when`: 兄弟字段取值不在列表内时不渲染 (值保持在表单里, 不随隐藏清空).
+ * - `x-apply`: 经 context 交给 FieldChrome, 在说明旁标注生效时机. 嵌套字段各自重置 context.
+ */
+export function FieldRouter(props: FieldRouterProps) {
+  const { name, schema, form } = props;
+  const body = (
+    <ApplyTimingContext.Provider value={schema["x-apply"]}>
+      <FieldRouterBody {...props} />
+    </ApplyTimingContext.Provider>
+  );
+  const when = schema["x-visible-when"];
+  if (!when) return body;
+  return (
+    <form.Field name={siblingName(name, when.field)}>
+      {(field) => (when.in.includes(String(field.state.value)) ? body : null)}
+    </form.Field>
+  );
+}
+
+function FieldRouterBody({
   name,
   schema,
   form,

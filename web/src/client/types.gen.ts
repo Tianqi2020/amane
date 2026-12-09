@@ -560,10 +560,6 @@ export type AgentConfig = {
      */
     max_tokens?: number;
     /**
-     * Rate Limit
-     */
-    rate_limit?: number;
-    /**
      * Retry Initial S
      */
     retry_initial_s?: number;
@@ -2842,7 +2838,7 @@ export type HealthResponse = {
 /**
  * HotSettings
  *
- * 运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败.
+ * 运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败.
  */
 export type HotSettings = {
     scraping?: ScrapingConfig;
@@ -3269,7 +3265,7 @@ export type LlmConfig = {
      * Field Prompts
      */
     field_prompts?: {
-        [key in MetadataField]?: string;
+        [key in TranslatableField]?: string;
     };
     /**
      * Api Key
@@ -4174,12 +4170,6 @@ export type MediaListResponse = {
  */
 export type MediaServerConfig = {
     /**
-     * Kind
-     *
-     * 媒体服务器类型
-     */
-    kind?: 'emby' | 'jellyfin';
-    /**
      * Url
      *
      * 服务器地址, 含协议、端口与可选子路径
@@ -5012,18 +5002,6 @@ export type NetworkConfig = {
      */
     max_clients?: number;
     browser?: BrowserConfig;
-    /**
-     * Chunked Threshold
-     */
-    chunked_threshold?: number;
-    /**
-     * Chunk Size
-     */
-    chunk_size?: number;
-    /**
-     * Concurrency
-     */
-    concurrency?: number;
     /**
      * Rate Limits
      */
