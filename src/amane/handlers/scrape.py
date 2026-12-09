@@ -29,7 +29,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
-from .identity import clear_source_conflict, merge_identity_findings, record_identity, source_identity_finding
+from .identity import source_identity_finding, update_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
     ActorScrapePayload,
@@ -279,28 +279,27 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
         assert meta.id is not None
-        # 身份待审: 旧 NFO 的结论与站级身份核对「要人看」的结论合并, 任一有就搁置, 都没有才清掉.
-        # 没有旧 NFO 的刮削只处理站级的那一份, 不动旧 NFO 留下的待审.
-        site_finding = source_identity_finding(result.excluded_sources, file.duration if file else None)
+        # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
+        site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
+        failed = set(result.failed_sites)
+        fetched_sites = {key.split(":", 1)[0] for key in result.sites_queried if key not in failed}
         if legacy is not None:
             _, outcome = legacy
             await self._repo.replace_nfo_reviews(meta.id, outcome.reviews)
-            if payload.media_file_id is not None:
-                await record_identity(
-                    self._repo,
-                    payload.media_file_id,
-                    meta.id,
-                    merge_identity_findings(outcome.identity, site_finding),
-                )
             if outcome.locked:
                 await self._repo.set_metadata_locks(
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
                 )
-        elif payload.media_file_id is not None:
-            if site_finding is not None:
-                await record_identity(self._repo, payload.media_file_id, meta.id, site_finding)
-            else:
-                await clear_source_conflict(self._repo, payload.media_file_id)
+        if payload.media_file_id is not None:
+            await update_identity(
+                self._repo,
+                payload.media_file_id,
+                meta.id,
+                has_legacy=legacy is not None,
+                nfo_finding=legacy[1].identity if legacy is not None else None,
+                site_finding=site_finding,
+                fetched_sites=fetched_sites,
+            )
 
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
 
@@ -318,6 +317,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             fields_resolved=len(result.field_sources),
             failed_sites=result.failed_sites,
             excluded_sources=[item["site"] for item in result.excluded_sources],
+            disputed_sources=[item["site"] for item in result.identity_disputes],
             actor_followups=len(actor_followups),
             organize_followups=len(organize_followups),
         )
@@ -333,6 +333,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
+                disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
             followups=[*actor_followups, *organize_followups],

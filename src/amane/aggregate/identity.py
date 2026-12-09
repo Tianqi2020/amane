@@ -36,6 +36,36 @@ MIN_CONFLICT_FOR_DIFFERENT = 2
 
 LOCAL_NFO = str(SiteName.LOCAL_NFO)
 
+AUTHORITATIVE_SITES: frozenset[str] = frozenset(
+    str(site)
+    for site in (
+        # 有码: 片商 / 发行方自己的数据, 或它的直接镜像.
+        SiteName.DMM,  # FANZA: 绝大多数片商的官方发行 / 配信平台, 番号与片名由发行方登记.
+        SiteName.R18DEV,  # DMM 数据的镜像, 内容随 DMM.
+        SiteName.OFFICIAL,  # 片商官网 (按番号前缀路由).
+        SiteName.MGSTAGE,  # MGS 动画: 发行方自营平台.
+        SiteName.PRESTIGE,  # Prestige 官网.
+        SiteName.GIGA,  # GIGA 官网.
+        SiteName.FALENO,  # FALENO 官网.
+        SiteName.DAHLIA,  # DAHLIA 官网.
+        # 无码 / 素人: 站点本身就是出品方.
+        SiteName.CARIBBEANCOM,
+        SiteName.ONEPONDO,
+        SiteName.TENMUSUME,
+        SiteName.PACOPACOMAMA,
+        SiteName.MURAMURA,
+        SiteName.HEYZO,
+        SiteName.FC2,
+        SiteName.KIN8,
+        SiteName.C0930,
+        SiteName.H0930,
+        SiteName.H4610,
+    )
+)
+"""权威来源: 片商 / 发行方自己的数据. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase、airav、jav321、
+freejavbt、xcity、getchu 等) 靠人工或抓取收录, 可能把同番号的另一部片认成这部, 不算. 
+有权威来源有结果时它们定主群, 聚合站与之冲突才会被确定排除."""
+
 _BRACKETS = re.compile(r"\([^)]*\)")
 _NUMBER_PREFIX = re.compile(r"^\s*\d{0,4}[a-z]{1,10}[-_]?\d{1,6}(?![a-z0-9])\s*")
 
@@ -118,13 +148,21 @@ class SiteView:
     actor_names: tuple[str, ...] = ()
 
 
+def _kana_count(text: str) -> int:
+    return sum(1 for ch in text if _is_kana(ch))
+
+
 def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteView]:
-    """``items`` 是 (站名, 结果) 按路由顺序; None 与旧 NFO 跳过, 同站的多个节点合并, 视图顺序按站首次出现."""
+    """``items`` 是 (站名, 结果) 按路由顺序; None 与旧 NFO 跳过, 同站的多个节点合并, 视图顺序按站首次出现.
+
+    多语言节点: 日期与演员取各节点的并集 (中文节点常是译名或罗马音, 单取一个会把同一部片比成冲突),
+    标题取假名最多的节点 (日文原题最适合比对), 时长取第一个有值的.
+    """
     merged: dict[str, dict[str, Any]] = {}
     for site, meta in items:
         if meta is None or site == LOCAL_NFO:
             continue
-        acc = merged.setdefault(site, {"dates": [], "runtime": None, "actors": [], "title": None, "release_text": None})
+        acc = merged.setdefault(site, {"dates": [], "runtime": None, "actors": {}, "titles": [], "release_text": None})
         for value in (meta.release_physical, meta.release_digital, meta.release):
             parsed = parse_date(value)
             if parsed is not None and parsed not in acc["dates"]:
@@ -133,24 +171,27 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             acc["release_text"] = meta.release_physical or meta.release_digital or meta.release
         if acc["runtime"] is None and meta.runtime:
             acc["runtime"] = meta.runtime
-        if not acc["actors"]:
-            acc["actors"] = [a.name for a in meta.actors if a.name]
-        if acc["title"] is None and meta.title:
-            acc["title"] = meta.title
+        for actor in meta.actors:
+            if actor.name:
+                acc["actors"].setdefault(norm_person_name(actor.name), actor.name)
+        if meta.title:
+            acc["titles"].append(meta.title)
     views: list[SiteView] = []
     for site, acc in merged.items():
-        core, ok = _title_core(acc["title"], acc["actors"])
+        title = max(acc["titles"], key=_kana_count, default=None)
+        names = [name for key, name in acc["actors"].items() if key]
+        core, ok = _title_core(title, names)
         views.append(
             SiteView(
                 site=site,
                 dates=tuple(acc["dates"]),
                 runtime=acc["runtime"],
-                actors=frozenset(n for n in (norm_person_name(a) for a in acc["actors"]) if n),
+                actors=frozenset(key for key in acc["actors"] if key),
                 title_core=core,
                 title_comparable=ok,
                 release_text=acc["release_text"],
-                title_text=acc["title"],
-                actor_names=tuple(acc["actors"]),
+                title_text=title,
+                actor_names=tuple(names),
             )
         )
     return views
@@ -241,14 +282,17 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
 
 @dataclass
 class SiteExclusion:
-    """一个被排除的站: 与主群哪些站不是同一部、冲突在哪些维度, 以及要不要人看."""
+    """与主群 (多数 / 权威来源) 不是同一部的站: 冲突在哪些维度、与哪些站冲突.
+
+    ``needs_review`` 为真表示只是存疑 (没有足够把握排除): 取值照旧, 只记身份待审; 为假才是确定排除.
+    """
 
     site: str
     main_sites: list[str]
     conflicts_with: list[str]
     dimensions: list[str]
     comparisons: dict[str, dict[str, list[str]]]
-    """主群成员 -> {"agree": [...], "conflict": [...]}, 只含能比出结论的成员."""
+    """主群成员 -> {"agree": [...], "conflict": [...]}, 只含能比出结果的成员."""
     differences: list[dict[str, Any]]
     """身份待审的差异行: ``nfo`` 是主群取值, ``online`` 是该站取值."""
     needs_review: bool = False
@@ -272,6 +316,11 @@ class SiteExclusion:
 class Judgement:
     main: tuple[str, ...]
     excluded: dict[str, SiteExclusion]
+    """确定排除的站 (取值与 raw 都不含它)."""
+    disputed: dict[str, SiteExclusion] = field(default_factory=dict)
+    """存疑的站: 平票 / 权威来源之间冲突 / 会排掉路由第一站. 不排除, 只记身份待审."""
+    settled: bool = True
+    """主群是否已定; 未定时第二段新站不再做排除."""
 
 
 def _display_value(view: SiteView, dim: Dimension) -> Any:
@@ -286,37 +335,93 @@ def _display_value(view: SiteView, dim: Dimension) -> Any:
             return view.title_text
 
 
-def _exclusion_for(view: SiteView, main_views: Sequence[SiteView], needs_review: bool) -> SiteExclusion | None:
-    """与主群里能比出结论的成员相比, 判为「不同片」的占一半以上 (且至少 1 个) 才排除."""
-    decided = [(m, compare_views(m, view)) for m in main_views]
-    decided = [(m, p) for m, p in decided if p.relation is not Relation.UNSURE]
-    different = [(m, p) for m, p in decided if p.relation is Relation.DIFFERENT]
-    if not different or len(different) * 2 < len(decided):
-        return None
+def _build(
+    view: SiteView,
+    refs: Sequence[SiteView],
+    pairs: Sequence[tuple[SiteView, PairComparison]],
+    different: Sequence[tuple[SiteView, PairComparison]],
+    *,
+    needs_review: bool,
+) -> SiteExclusion:
     dims = [dim for dim, _ in _COMPARERS if any(dim in p.conflict for _, p in different)]
     differences: list[dict[str, Any]] = []
     for dim in dims:
         online = _display_value(view, dim)
-        main_value = next((v for m in main_views if (v := _display_value(m, dim)) is not None), None)
+        main_value = next((v for m, _ in different if (v := _display_value(m, dim)) is not None), None)
         differences.append({"field": DIMENSION_FIELD[dim], "nfo": main_value, "online": online, "site": view.site})
     return SiteExclusion(
         site=view.site,
-        main_sites=[m.site for m in main_views],
+        main_sites=[m.site for m in refs],
         conflicts_with=[m.site for m, _ in different],
         dimensions=[str(d) for d in dims],
         comparisons={
-            m.site: {"agree": [str(d) for d in p.agree], "conflict": [str(d) for d in p.conflict]} for m, p in decided
+            m.site: {"agree": [str(d) for d in p.agree], "conflict": [str(d) for d in p.conflict]}
+            for m, p in pairs
+            if p.agree or p.conflict
         },
         differences=differences,
         needs_review=needs_review,
     )
 
 
+def _candidate(view: SiteView, main_views: Sequence[SiteView], anchored: bool) -> SiteExclusion | None:
+    """该站是否该被排除: 判为「不同片」的主群成员数 >= max(1, 能与它比出数据的主群成员数的一半);
+    有权威锚时至少要与一个权威成员判为不同片."""
+    pairs = [(m, compare_views(m, view)) for m in main_views]
+    different = [(m, p) for m, p in pairs if p.relation is Relation.DIFFERENT]
+    with_data = [1 for _, p in pairs if p.agree or p.conflict]
+    if not different or len(different) * 2 < len(with_data):
+        return None
+    if anchored and not any(m.site in AUTHORITATIVE_SITES for m, _ in different):
+        return None
+    return _build(view, main_views, pairs, different, needs_review=False)
+
+
+def _as_dispute(exclusion: SiteExclusion) -> SiteExclusion:
+    exclusion.needs_review = True
+    return exclusion
+
+
 def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Judgement:
-    """对一批站做完整核对. ``first_site`` 是路由顺序第一的站 (默认取 ``views`` 的第一个), 它被排除要人看."""
+    """对一批站做完整核对.
+
+    - 有权威来源: 权威之间彼此一致 (或比不出) 时它们 (加上与之同一片的聚合站) 为主群, 与权威判为不同片的聚合站
+      确定排除; 权威之间判为不同片时不排除任何站, 只记存疑.
+    - 没有权威来源: 多数群严格大于其它群、且不会排掉路由第一个有结果的站 (``first_site``, 默认 ``views`` 的第一个)
+      才排除少数站; 平票或会排掉路由第一站时不排除, 只记存疑.
+    """
     if not views:
         return Judgement(main=(), excluded={})
     order = {v.site: i for i, v in enumerate(views)}
+    first = first_site if first_site is not None else views[0].site
+    auth = [v for v in views if v.site in AUTHORITATIVE_SITES]
+
+    if auth:
+        disputed: dict[str, SiteExclusion] = {}
+        for i, v in enumerate(auth):
+            pairs = [(m, compare_views(m, v)) for m in auth[:i]]
+            different = [(m, p) for m, p in pairs if p.relation is Relation.DIFFERENT]
+            if different:
+                disputed[v.site] = _build(v, auth[:i], pairs, different, needs_review=True)
+        if disputed:
+            return Judgement(main=(), excluded={}, disputed=disputed, settled=False)
+        main_views = list(auth)
+        main_views.extend(
+            v
+            for v in views
+            if v.site not in AUTHORITATIVE_SITES and any(compare_views(a, v).relation is Relation.SAME for a in auth)
+        )
+        main_views.sort(key=lambda m: order[m.site])
+        main_sites = {m.site for m in main_views}
+        excluded = {}
+        for v in views:
+            if v.site in main_sites:
+                continue
+            cand = _candidate(v, main_views, anchored=True)
+            if cand is not None:
+                excluded[v.site] = cand
+        return Judgement(main=tuple(m.site for m in main_views), excluded=excluded)
+
     parent = {v.site: v.site for v in views}
 
     def find(x: str) -> str:
@@ -332,36 +437,55 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
     groups: dict[str, list[str]] = {}
     for v in views:
         groups.setdefault(find(v.site), []).append(v.site)
-    main_sites = max(groups.values(), key=lambda g: (len(g), -order[g[0]]))
+    ranked = sorted(groups.values(), key=lambda g: (-len(g), order[g[0]]))
+    strict = len(ranked) == 1 or len(ranked[0]) > len(ranked[1])
+    main_sites_list = ranked[0] if strict else groups[find(first)]
     by_site = {v.site: v for v in views}
-    main_views = [by_site[s] for s in main_sites]
-    first = first_site if first_site is not None else views[0].site
-
-    excluded: dict[str, SiteExclusion] = {}
+    main_views = [by_site[s] for s in main_sites_list]
+    candidates: dict[str, SiteExclusion] = {}
     for v in views:
-        if v.site in main_sites:
+        if v.site in main_sites_list:
             continue
-        group_size = len(groups[find(v.site)])
-        exclusion = _exclusion_for(v, main_views, needs_review=group_size == len(main_sites) or v.site == first)
-        if exclusion is not None:
-            excluded[v.site] = exclusion
-    return Judgement(main=tuple(main_sites), excluded=excluded)
+        cand = _candidate(v, main_views, anchored=False)
+        if cand is not None:
+            candidates[v.site] = cand
+    if strict and first not in candidates:
+        return Judgement(main=tuple(main_sites_list), excluded=candidates)
+    return Judgement(
+        main=(),
+        excluded={},
+        disputed={site: _as_dispute(c) for site, c in candidates.items()},
+        settled=False,
+    )
 
 
 def judge_new_sites(
     new_views: Sequence[SiteView], main_views: Sequence[SiteView], first_site: str | None = None
-) -> dict[str, SiteExclusion]:
-    """第二段新增的站: 各自与第一段已定的主群比, 不改主群. 主群只有一站时与新站站数相同, 同样要人看."""
+) -> tuple[dict[str, SiteExclusion], dict[str, SiteExclusion]]:
+    """第二段新增的站: 各自与第一段已定的主群比, 不改主群. 返回 (确定排除, 存疑).
+
+    有权威锚时与第一段同口径; 没有权威锚时只有主群不止一站且新站不是路由第一站才排除, 否则只记存疑.
+    权威来源的新站永不排除, 与主群判为不同片只记存疑.
+    """
     if not main_views:
-        return judge_sites(new_views, first_site).excluded
-    out: dict[str, SiteExclusion] = {}
+        j = judge_sites(new_views, first_site)
+        return j.excluded, j.disputed
+    anchored = any(m.site in AUTHORITATIVE_SITES for m in main_views)
+    excluded: dict[str, SiteExclusion] = {}
+    disputed: dict[str, SiteExclusion] = {}
     for v in new_views:
         if any(v.site == m.site for m in main_views):
             continue
-        exclusion = _exclusion_for(v, main_views, needs_review=len(main_views) == 1 or v.site == first_site)
-        if exclusion is not None:
-            out[v.site] = exclusion
-    return out
+        cand = _candidate(v, main_views, anchored=anchored and v.site not in AUTHORITATIVE_SITES)
+        if cand is None:
+            continue
+        if v.site in AUTHORITATIVE_SITES:
+            disputed[v.site] = _as_dispute(cand)
+        elif anchored or (len(main_views) > 1 and v.site != first_site):
+            excluded[v.site] = cand
+        else:
+            disputed[v.site] = _as_dispute(cand)
+    return excluded, disputed
 
 
 def exclusions_by_key(

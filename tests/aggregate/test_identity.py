@@ -232,8 +232,9 @@ class TestJudgeSites:
         bus = judgement.excluded["javbus"]
         assert set(bus.dimensions) == {"date", "runtime", "actors", "title"}
         assert bus.conflicts_with == ["dmm", "r18dev", "official"]
-        # 主群 3 站、被排除站各 1 站, 但路由第一的 javbus 被排除, 要人看.
-        assert bus.needs_review
+        # 权威来源 (dmm / r18dev / official) 定主群: 聚合站被确定排除, 即使路由第一的 javbus 也不进审核.
+        assert not bus.needs_review
+        assert judgement.disputed == {}
 
     def test_midv023_javlibrary_vs_javbus_alone_is_unsure_not_same(self) -> None:
         # 日期 2007 与 2010 冲突: 两项一致也不算同一片, 因此不会自成一群压过主群.
@@ -262,16 +263,57 @@ class TestJudgeSites:
         assert judgement.excluded == {}
         assert judgement.main == ("javbus",)
 
-    def test_two_conflicting_sites_decided_by_route_order_and_flagged(self) -> None:
+    def test_authoritative_site_anchors_against_two_aggregators_on_the_wrong_film(self) -> None:
+        """情形 A: dmm 正确, javdb + javbus 同是另一部片: 排除的是聚合站, 不是 dmm."""
         results = midv023()
-        judgement = judge_sites(_views({"dmm": results["dmm"], "javbus": results["javbus"]}))
+        wrong = results["javbus"]
+        judgement = judge_sites(_views({"javdb": wrong, "javbus": wrong, "dmm": results["dmm"]}))
         assert judgement.main == ("dmm",)
-        assert set(judgement.excluded) == {"javbus"}
-        assert judgement.excluded["javbus"].needs_review
+        assert set(judgement.excluded) == {"javdb", "javbus"}
+        assert judgement.disputed == {}
 
-        reversed_ = judge_sites(_views({"javbus": results["javbus"], "dmm": results["dmm"]}))
-        assert reversed_.main == ("javbus",)
-        assert set(reversed_.excluded) == {"dmm"}
+    def test_authoritative_site_not_first_survives_when_first_results_are_aggregators(self) -> None:
+        """情形 B: dmm 无结果, javbus + javlibrary 同是另一部片, r18dev 正确且不是第一个有结果的站."""
+        results = midv023()
+        wrong = results["javbus"]
+        judgement = judge_sites(_views({"javbus": wrong, "javlibrary": wrong, "r18dev": results["r18dev:jp"]}))
+        assert judgement.main == ("r18dev",)
+        assert set(judgement.excluded) == {"javbus", "javlibrary"}
+
+    def test_authorities_disagreeing_exclude_nothing_and_flag_review(self) -> None:
+        results = midv023()
+        judgement = judge_sites(_views({"dmm": results["dmm"], "official": results["javbus"], "javdb": results["dmm"]}))
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"official"}
+        assert judgement.disputed["official"].needs_review
+        assert not judgement.settled
+
+    def test_aggregator_that_only_conflicts_with_aggregators_is_not_excluded_under_authority(self) -> None:
+        """有权威锚时至少要与一个权威成员判为不同片: 与权威比不出结论的聚合站保留."""
+        results = fns004()
+        results["mystery"] = _meta("FNS-004", runtime=124)
+        assert "mystery" not in judge_sites(_views(results)).excluded
+
+    def test_without_authority_a_tie_excludes_nothing(self) -> None:
+        results = midv023()
+        judgement = judge_sites(_views({"javdb": results["dmm"], "javbus": results["javbus"]}))
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"javbus"}
+        assert judgement.disputed["javbus"].needs_review
+
+    def test_without_authority_strict_majority_excludes_the_minority(self) -> None:
+        results = midv023()
+        right = results["dmm"]
+        judgement = judge_sites(_views({"javdb": right, "javlibrary": right, "javbus": results["javbus"]}))
+        assert judgement.main == ("javdb", "javlibrary")
+        assert set(judgement.excluded) == {"javbus"}
+
+    def test_without_authority_never_excludes_the_route_first_site(self) -> None:
+        results = midv023()
+        right = results["dmm"]
+        judgement = judge_sites(_views({"javbus": results["javbus"], "javdb": right, "javlibrary": right}))
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"javbus"}
 
     def test_unsure_site_is_kept(self) -> None:
         results = fns004()
@@ -315,17 +357,46 @@ class TestJudgeNewSites:
         results = midv023()
         first = {k: v for k, v in results.items() if k in ("dmm", "r18dev:jp", "official")}
         main_views = _views(first)
-        new = _views({"javbus": results["javbus"]})
-        added = judge_new_sites(new, main_views, first_site="dmm")
-        assert set(added) == {"javbus"}
-        assert not added["javbus"].needs_review
+        excluded, disputed = judge_new_sites(_views({"javbus": results["javbus"]}), main_views, first_site="dmm")
+        assert set(excluded) == {"javbus"}
+        assert disputed == {}
 
     def test_new_site_that_agrees_is_kept(self) -> None:
         results = fns004()
-        main_views = _views({k: v for k, v in results.items() if k in ("dmm", "mgstage", "javlibrary")})
-        base = judge_sites(main_views)
-        assert set(base.excluded) == {"javlibrary"}
-        added = judge_new_sites(
-            _views({"javbus": results["javbus"]}), [v for v in main_views if v.site in base.main], "dmm"
+        main_views = _views({k: v for k, v in results.items() if k in ("dmm", "mgstage")})
+        excluded, disputed = judge_new_sites(_views({"javbus": results["javbus"]}), main_views, "dmm")
+        assert (excluded, disputed) == ({}, {})
+
+    def test_without_authority_anchor_single_main_site_only_disputes(self) -> None:
+        results = midv023()
+        excluded, disputed = judge_new_sites(
+            _views({"javbus": results["javbus"]}), _views({"javdb": results["dmm"]}), first_site="javdb"
         )
-        assert added == {}
+        assert excluded == {}
+        assert set(disputed) == {"javbus"}
+
+    def test_authoritative_new_site_is_never_excluded(self) -> None:
+        results = midv023()
+        excluded, disputed = judge_new_sites(
+            _views({"official": results["javbus"]}), _views({"dmm": results["dmm"], "javdb": results["dmm"]}), "dmm"
+        )
+        assert excluded == {}
+        assert set(disputed) == {"official"}
+
+
+class TestMultiLanguageNodes:
+    def test_actors_union_and_kana_title_across_language_nodes(self) -> None:
+        zh = _meta("X-1", title="中文翻译的标题 不含假名", actors=["Takahashi Shoko"], runtime=123)
+        jp = _meta("X-1", title=MIDV_DMM_TITLE, actors=["高橋しょう子"], runtime=123)
+        [view] = build_views([("r18dev", zh), ("r18dev", jp)])
+        assert view.title_text == MIDV_DMM_TITLE
+        assert view.title_comparable
+        assert len(view.actors) == 2
+
+    def test_romaji_zh_node_does_not_cause_conflict_with_kanji_site(self) -> None:
+        zh = _meta("X-1", title="中文翻译的标题", actors=["Takahashi Shoko"], release="2022-01-04", runtime=123)
+        jp = _meta("X-1", title=MIDV_DMM_TITLE, actors=["高橋しょう子"], release="2022-01-04", runtime=123)
+        other_site = _meta("X-1", title=MIDV_DMM_TITLE, actors=["高橋しょう子"], release="2022-01-04", runtime=123)
+        views = build_views([("r18dev", zh), ("dmm", other_site), ("r18dev", jp)])
+        judgement = judge_sites(views)
+        assert judgement.excluded == {} and judgement.disputed == {}

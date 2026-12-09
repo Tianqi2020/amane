@@ -52,5 +52,7 @@ class AggregateResult:
     log: str
     excluded_sources: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对排除的站 (JSON 可序列化): ``site`` / ``conflicts_with`` / ``dimensions`` / ``differences`` / ``needs_review`` 等."""
+    identity_disputes: list[dict[str, Any]] = field(default_factory=list)
+    """站级身份核对里存疑却没有排除的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 取值与 raw 照旧, 只记身份待审."""
     field_disagreements: list[dict[str, Any]] = field(default_factory=list)
     """字段级比对记录 (只记录, 不改值): ``field`` / ``chosen_site`` / ``chosen`` / ``majority`` / ``values``."""
