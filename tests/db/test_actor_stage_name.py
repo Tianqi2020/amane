@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
+from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
+from amane.enums import ActorGender
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -145,3 +147,37 @@ async def test_replace_pending_keeps_sougouwiki_rows(repo: Repository) -> None:
     await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [])
     rows, total = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert total == 1 and rows[0].id == kept.id
+
+
+async def test_actors_for_name_check_filters_by_gender_films_and_snapshot_age(repo: Repository) -> None:
+    now = datetime(2026, 12, 8, tzinfo=UTC)
+    fresh = (now - timedelta(days=3)).isoformat()
+    old = (now - timedelta(days=45)).isoformat()
+    spec: dict[str, tuple[ActorGender, dict[str, object]]] = {
+        "无快照": (ActorGender.FEMALE, {}),
+        "性别未知": (ActorGender.UNKNOWN, {}),
+        "男优": (ActorGender.MALE, {}),
+        "新快照": (ActorGender.FEMALE, {"sougouwiki": {"fetched_at": fresh}}),
+        "旧快照": (ActorGender.FEMALE, {"sougouwiki": {"fetched_at": old}}),
+        "快照没有时间": (ActorGender.FEMALE, {"sougouwiki": {"name": "x"}}),
+        "快照时间写坏": (ActorGender.FEMALE, {"sougouwiki": {"fetched_at": "昨天"}}),
+        "别站快照不算": (ActorGender.FEMALE, {"minnano": {"fetched_at": fresh}}),
+        "无时区的新快照": (ActorGender.FEMALE, {"sougouwiki": {"fetched_at": "2026-12-05T00:00:00"}}),
+    }
+    for index, name in enumerate([*spec, "没有影片"]):
+        if name != "没有影片":
+            await repo.upsert_metadata(f"CHK-{index}", actors=[name])
+    async with repo._write_session() as session:
+        session.add(Actor(name="没有影片", gender=ActorGender.FEMALE))
+        await session.commit()
+    for name, (gender, raw) in spec.items():
+        [actor] = await repo.get_actors_by_names([name])
+        assert actor.id is not None
+        actor.gender = gender
+        actor.raw = raw
+        await repo.save_actor(actor)
+
+    ids = await repo.list_actors_for_name_check(stale_before=now - timedelta(days=30), site="sougouwiki")
+
+    names = await repo.get_actor_names(ids)
+    assert [names[i] for i in ids] == ["无快照", "性别未知", "旧快照", "快照没有时间", "快照时间写坏", "别站快照不算"]
