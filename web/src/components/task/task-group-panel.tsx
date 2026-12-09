@@ -2,6 +2,7 @@ import {
   Badge,
   Box,
   Button,
+  Checkbox,
   Collapse,
   Group,
   Pagination,
@@ -159,8 +160,12 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
   const [open, setOpen] = useState(false);
   const counts = group.counts;
   const source = typeof group.params?.source === "string" ? group.params.source : null;
+  const taskType = typeof group.params?.task_type === "string" ? group.params.task_type : null;
   const kindLabel = t(`groups.kind.${group.kind}`);
-  const heading = [source ? t(`groups.source.${source}`, { defaultValue: kindLabel }) : kindLabel]
+  const typeLabel = taskType ? t(`submit.types.${taskType}`, { defaultValue: kindLabel }) : null;
+  const heading = [
+    typeLabel ?? (source ? t(`groups.source.${source}`, { defaultValue: kindLabel }) : kindLabel),
+  ]
     .concat(group.title ? [group.title] : [])
     .join(" · ");
   const created = new Date(group.created_at).toLocaleString();
@@ -185,6 +190,11 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
                 {heading}
               </Text>
               <Group gap="xs" wrap="wrap">
+                {(group.awaiting_review ?? 0) > 0 && (
+                  <Badge size="sm" color="orange" variant="filled">
+                    {t("groups.awaitingReview", { count: group.awaiting_review })}
+                  </Badge>
+                )}
                 {group.organize_waiting && (
                   <Badge size="sm" color="yellow" variant="filled">
                     {t("groups.organizeWaiting")}
@@ -202,6 +212,7 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
             <Progress.Root size="sm">
               <Progress.Section value={pct(counts.done)} color="green" />
               <Progress.Section value={pct(counts.failed)} color="red" />
+              <Progress.Section value={pct(counts.cancelled)} color="gray" />
               <Progress.Section value={pct(counts.running)} color="blue" animated />
             </Progress.Root>
             <Group gap="md" wrap="wrap">
@@ -217,6 +228,11 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
                   total: group.total,
                 })}
               </Text>
+              {(counts.cancelled ?? 0) > 0 && (
+                <Text size="xs" c="dimmed">
+                  {t("groups.cancelled", { count: counts.cancelled })}
+                </Text>
+              )}
               {eta != null && (
                 <Text size="xs" c="dimmed">
                   {t("groups.eta.label", { value: eta })}
@@ -246,6 +262,7 @@ export function TaskGroupPanel() {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [filter, setFilter] = useState<StatusFilter>("all");
+  const [includeFailed, setIncludeFailed] = useState(false);
 
   const { data: overview } = useQuery(getTaskOverviewOptions());
   const { data, isLoading, isError, error, refetch } = useQuery(
@@ -261,7 +278,22 @@ export function TaskGroupPanel() {
     ...clearTaskGroupsMutation(),
     onSuccess: (res) => {
       notifications.show({
-        message: t("groups.clearDone", { cleared: res.cleared ?? 0, skipped: res.skipped ?? 0 }),
+        message: [
+          t("groups.clearDone", {
+            deleted: res.deleted_tasks ?? 0,
+            cleared: res.cleared ?? 0,
+            skipped: res.skipped ?? 0,
+          }),
+          (res.skipped_pending_descendants ?? 0) + (res.skipped_failed_descendants ?? 0) > 0
+            ? t("groups.clearSkipped", {
+                status: res.skipped_status ?? 0,
+                pending: res.skipped_pending_descendants ?? 0,
+                failed: res.skipped_failed_descendants ?? 0,
+              })
+            : null,
+        ]
+          .filter(Boolean)
+          .join("；"),
         color: "blue",
       });
       invalidateTaskQueries(queryClient);
@@ -281,7 +313,7 @@ export function TaskGroupPanel() {
       confirmLabel: t("common:actions.delete"),
     });
     if (!ok) return;
-    clearMutation.mutate({ body: {} });
+    clearMutation.mutate({ body: { include_failed: includeFailed } });
   }
 
   const items = data?.items ?? [];
@@ -318,16 +350,24 @@ export function TaskGroupPanel() {
             { value: "finished", label: t("groups.status.finished") },
           ]}
         />
-        <Button
-          size="xs"
-          variant="light"
-          color="red"
-          leftSection={<IconTrash size={14} />}
-          loading={clearMutation.isPending}
-          onClick={() => void handleClear()}
-        >
-          {t("toolbar.clearDone")}
-        </Button>
+        <Group gap="sm">
+          <Checkbox
+            size="xs"
+            checked={includeFailed}
+            onChange={(e) => setIncludeFailed(e.currentTarget.checked)}
+            label={t("groups.clearIncludeFailed")}
+          />
+          <Button
+            size="xs"
+            variant="light"
+            color="red"
+            leftSection={<IconTrash size={14} />}
+            loading={clearMutation.isPending}
+            onClick={() => void handleClear()}
+          >
+            {t("toolbar.clearDone")}
+          </Button>
+        </Group>
       </Group>
       <Box>
         <Stack gap="xs">

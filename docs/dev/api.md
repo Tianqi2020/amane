@@ -31,7 +31,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `facets` | `/facets` | 分类目录与规则; 片商 / 发行商 / 系列 / 演员 / 标签的改名与合并 (标签的 `reorganize` 无效) 带 `reorganize`, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC` |
 | `tag-translations` | `/tag-translations` | 标签译名表: 列表 (`search` 匹配原文或译名、分页)、`PATCH /{id}` 改译名 (置手动; 库里用旧译名的标签改名或并入已有译名, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`) |
 | `comments` | `/comments` | 评论修改与删除; 新建经由 metadata |
-| `task-groups` | `/task-groups` | 任务页的请求分组 (见 [task-system.md](task-system.md)): 列表 (`status` / `kind` 可重复、分页; 每行带完成 / 失败 / 进行中 / 排队计数、百分比、预计剩余、分阶段计数、`organize_waiting`)、`/overview` (全局刮削 / 整理 / 演员剩余)、`/{id}`、`/{id}/tasks` (`view` = `films` / `all`、`status`、`phase`、分页)、`POST /clear` (按组清除, 返回 `cleared` / `skipped`); 独立前缀, 不与 `/tasks/{task_id}` 冲突 |
+| `task-groups` | `/task-groups` | 任务页的请求分组 (见 [task-system.md](task-system.md)): 列表 (`status` / `kind` 可重复、分页; 每行带完成 / 失败 / 进行中 / 排队计数、百分比、预计剩余、分阶段计数、`organize_waiting`)、`/overview` (全局刮削 / 整理 / 演员剩余)、`/{id}`、`/{id}/tasks` (`view` = `films` / `all`、`status`、`phase`、分页)、`POST /clear` (按任务清除已完成 / 已取消的, `include_failed` 时含失败; 返回清空 / 保留的组数、`deleted_tasks` 与按原因的跳过计数); 每行另带 `cancelled` 计数与 `awaiting_review` (被审核拦下的整理数); 独立前缀, 不与 `/tasks/{task_id}` 冲突 |
 | `tasks` | `/tasks` | 队列 + `POST /batch`(操作既有) + `POST /batch/submit`(批量入队) + worker 暂停领队 + 终态 `record` + 日志尾部 |
 | `schedules` | `/schedules` | cron CRUD + trigger |
 | `test-mode` | `/test-mode` | 测试模式状态 / 撤回 (202, 提交 `TEST_MODE_UNDO`, 只经此端点入队) / 确认 (清空记录与存放处, 持全部库锁) |

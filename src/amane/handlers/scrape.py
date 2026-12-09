@@ -480,7 +480,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ):
                 current().info("auto organize skipped: test mode undo pending", media_file_id=file.id)
                 return []
-            organize = OrganizePayload(library_id=file.library_id, media_file_ids=[file.id])
+            organize = OrganizePayload(library_id=file.library_id, media_file_ids=[file.id], skip_organized=True)
             return [
                 FollowupTask(
                     key=f"organize:{file.id}",
