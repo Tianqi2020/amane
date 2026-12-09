@@ -24,6 +24,7 @@ class SiteName(StrEnum):
     TENMUSUME = "10musume"
     ONEPONDO = "1pondo"
     AIRAV = "airav"
+    AURORA = "aurora"
     AVBASE = "avbase"
     AVSOX = "avsox"
     C0930 = "c0930"
@@ -52,6 +53,7 @@ class SiteName(StrEnum):
     LOCAL_NFO = "local_nfo"
     MGSTAGE = "mgstage"
     MINNANO = "minnano"
+    MOUSOUZOKU = "mousouzoku"
     MURAMURA = "muramura"
     NAGAE = "nagae"
     OFFICIAL = "official"
@@ -59,6 +61,7 @@ class SiteName(StrEnum):
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
     THEPORNDB = "theporndb"
+    WAAP = "waap"
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
 

@@ -1,4 +1,5 @@
 from .airav import AiravCrawler
+from .aurora import AuroraCrawler
 from .avbase import AvbaseCrawler
 from .avsox import AvsoxCrawler
 from .caribbeancom import CaribbeanComCrawler
@@ -30,15 +31,18 @@ from .javlibrary import JavLibraryCrawler
 from .kin8 import Kin8Crawler
 from .local_nfo import LocalNfoCrawler
 from .mgstage import MGStageCrawler
+from .mousouzoku import MousouzokuCrawler
 from .nagae import NagaeCrawler
 from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
 from .theporndb import ThePornDBCrawler
+from .waap import WaapCrawler
 from .xcity import XCityCrawler
 
 __all__ = [
     "AiravCrawler",
+    "AuroraCrawler",
     "AvbaseCrawler",
     "AvsoxCrawler",
     "C0930Crawler",
@@ -66,6 +70,7 @@ __all__ = [
     "Kin8Crawler",
     "LocalNfoCrawler",
     "MGStageCrawler",
+    "MousouzokuCrawler",
     "MuramuraCrawler",
     "NagaeCrawler",
     "OfficialCrawler",
@@ -75,5 +80,6 @@ __all__ = [
     "R18DevCrawler",
     "TenMusumeCrawler",
     "ThePornDBCrawler",
+    "WaapCrawler",
     "XCityCrawler",
 ]

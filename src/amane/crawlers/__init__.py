@@ -16,6 +16,7 @@ from .models import FetchOptions, FilmActor, MediaMetadata, film_actors
 from .registry import registry
 from .sites import (
     AiravCrawler,
+    AuroraCrawler,
     AvbaseCrawler,
     AvsoxCrawler,
     C0930Crawler,
@@ -42,6 +43,7 @@ from .sites import (
     Kin8Crawler,
     LocalNfoCrawler,
     MGStageCrawler,
+    MousouzokuCrawler,
     MuramuraCrawler,
     NagaeCrawler,
     OfficialCrawler,
@@ -51,6 +53,7 @@ from .sites import (
     R18DevCrawler,
     TenMusumeCrawler,
     ThePornDBCrawler,
+    WaapCrawler,
     XCityCrawler,
 )
 
@@ -76,6 +79,9 @@ registry.register(FalenoCrawler)
 registry.register(DeepsCrawler)
 registry.register(GloryQuestCrawler)
 registry.register(NagaeCrawler)
+registry.register(WaapCrawler)
+registry.register(MousouzokuCrawler)
+registry.register(AuroraCrawler)
 registry.register(GigaCrawler)
 registry.register(Kin8Crawler)
 registry.register(FC2ClubCrawler)
@@ -98,6 +104,7 @@ __all__ = [
     "ActorCrawler",
     "ActorMetadata",
     "AiravCrawler",
+    "AuroraCrawler",
     "AvbaseActorCrawler",
     "AvbaseCrawler",
     "AvsoxCrawler",
@@ -134,6 +141,7 @@ __all__ = [
     "MediaMetadata",
     "MetadataField",
     "MinnanoActorCrawler",
+    "MousouzokuCrawler",
     "MuramuraCrawler",
     "NagaeCrawler",
     "OfficialCrawler",
@@ -145,6 +153,7 @@ __all__ = [
     "TenMusumeCrawler",
     "ThePornDBActorCrawler",
     "ThePornDBCrawler",
+    "WaapCrawler",
     "WikipediaActorCrawler",
     "XCityCrawler",
     "actor_registry",
