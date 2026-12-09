@@ -14,7 +14,7 @@ import structlog
 
 from ..config import HotSettings
 from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
-from ..db.repo_types import FacetRename
+from ..db.repo_types import FacetRename, MetadataFacetChange
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["NFO_SYNC_KINDS", "NfoFieldSyncHandler", "nfo_sync_payload"]
+__all__ = ["NFO_SYNC_KINDS", "NfoFieldSyncHandler", "nfo_sync_payload", "reverse_sync_payloads"]
 
 NFO_SYNC_KINDS: frozenset[FacetKind] = frozenset(
     {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR}
@@ -178,3 +178,24 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                     )
                 )
         return followups
+
+
+def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange]) -> list[NfoFieldSyncPayload]:
+    """撤销合并后的反向同步: 影片真值从含新名改回含旧名的, 按「新名到旧名」分组, 每组一份同步载荷.
+
+    只处理恰好换掉一个名字的影片 (标量必然如此, 演员列表里原本就同时含新旧名的无从还原).
+    """
+    if kind not in NFO_SYNC_KINDS:
+        return []
+    groups: dict[tuple[str, str], list[int]] = {}
+    for change in changes:
+        gone = [name for name in change.after if name not in change.before]
+        back = [name for name in change.before if name not in change.after]
+        if len(gone) == 1 and len(back) == 1:
+            groups.setdefault((gone[0], back[0]), []).append(change.metadata_id)
+    payloads: list[NfoFieldSyncPayload] = []
+    for (new, old), ids in sorted(groups.items()):
+        payload = nfo_sync_payload([FacetRename(kind=kind, old=new, new=old)], ids)
+        if payload is not None:
+            payloads.append(payload)
+    return payloads
