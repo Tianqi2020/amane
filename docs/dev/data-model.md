@@ -154,7 +154,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 - **写入点**: 只经 `handlers/_common.py::record_provenance` / `record_provenance_by_stage`, 采用**任务实际用的那份配置**: 刮削每步各记自己取到的那份 (聚合与旧 NFO 是任务开始时的, 翻译与图片是各自开始时的), 整理按文件取的那份; 没注入 `HotSource` 的处理器记构造时那份. 取的时机见 [task-system.md](task-system.md) 「任务中途取设置」. 刮削成功写库后记录 `aggregate` / `translate` / `images` / `legacy_nfo`; 整理写出 NFO 后 (`apply_file_operations`) 记录 `nfo_write`. 写入失败只记警告, 不影响所在任务.
 - **未覆盖**: `rating.*` 由仓库读取进程内当前值, 不属于处理器持有的配置, 不进指纹; 水印在整理落盘时叠加, 列入 `images` 是因为刮削时不记录整理, 改水印会使 `images` 记录过期而实际效果要待整理才体现; 刮削不再超分, `sr.*` 不进指纹: 批量超分 (`handlers/poster_upscale.py`) 把所用参数记在资源的 `sr` 标记里, 参数变了由该任务的 force 重做.
 - **代码版本**: `build_info.py::code_version`, 取得顺序见该模块文档. 打包版依赖 `scripts/write_build_info.py` 在 PyInstaller 之前写出 `amane/_build_commit.py`, 两个打包脚本已调用; 容器镜像经构建参数 `AMANE_BUILD_COMMIT` 传入. 新增打包路径必须同样调用, 否则回退为包版本号, 无法区分同一版本号下的不同提交.
-- **接口**: `GET /api/provenance/summary` 与 `GET /api/provenance/stale`, 见 [api.md](api.md).
+- **重做**: `POST /api/provenance/redo` 按步骤为选中的影片 (或该步骤设置已过期的全部影片) 派发任务, 对应在 `api/support/provenance_redo.py`: `aggregate` 为不带缓存的刮削, `translate` 为只带 `metadata` 缓存的刮削, `images` 为带两种缓存的刮削, `legacy_nfo` 为带旧 NFO 导入的刮削 (取最早挂载的文件, 没有文件的影片跳过), `nfo_write` 为对库内文件的整理 (只含没有设整理去向的库的文件; 整理按库的当前路径模板落盘, 模板改过则文件移动). 刮削每次都重新记录聚合步骤, 因此 `translate` / `images` 的重做在复用来源缓存时, 聚合记录随之更新为当前设置. 去重: 同番号已有 QUEUED / RUNNING 的刮削且其缓存组合不弱于所需 (整步重做包含重译与图片) 才不重复派发, 不覆盖排队任务的载荷 (`submit_redo_scrapes`); 整理按文件判重 (`active_organize_file_ids`). 步骤没有真正执行时不更新记录 (例如翻译已关闭), 该片仍显示受影响.
+- **接口**: `GET /api/provenance/summary`、`GET /api/provenance/stale` 与 `POST /api/provenance/redo`, 见 [api.md](api.md).
 
 ## Resource (一等存储, 非缓存)
 
