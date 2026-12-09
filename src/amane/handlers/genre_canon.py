@@ -153,34 +153,55 @@ class GenreCanonService:
                 self._target, mappings=self._ctx.mappings, overrides=overrides, manual_names=manual
             )
             for row in await self._repo.list_learned_genres():
-                self._canon.add_learned(learned_genre(row.code, row.name, GenreKind(row.kind)))
+                try:
+                    kind = GenreKind(row.kind)
+                except ValueError:
+                    logger.warning("learned genre has invalid kind, skipped", code=row.code, kind=row.kind)
+                    continue
+                self._canon.add_learned(learned_genre(row.code, row.name, kind))
         return self._canon
 
     async def learn(self, pairs: Iterable[tuple[str, str]], number: str | None = None) -> int:
         """作品页上的 JavLibrary 类别 (代码, 名字) 进类别表的视图, 须在 ``resolve`` 之前调.
 
-        代码已在内置表里: 名字按表内代码认 (不新建); 代码不在表里: 登记成「学到的类别」 (名字命中属性写法的记属性类,
-        其余内容类), 之后这个名字直接判成它, 不送大模型也不进待审. 库里已有的映射 (人工 / 大模型 / 种子) 仍然优先.
-        不记库的服务 (``record_unknown=False``) 只在本次运行里认. 返回新登记的个数.
+        名字已判成映射 / 属性 / 保留 (含 VR 写法) 的不动 (人工、大模型、种子优先). 其余: 代码在内置表里, 名字只当该
+        代码的别名; 代码不在表里, 登记成「学到的类别」(默认内容类, 写法与内置属性类相同才算属性类). 两种都写一条
+        来源为规则的映射行 (覆盖同名的待审行), 之后这个名字直接判成该类别, 不送大模型也不进待审. 不记库的服务
+        (``record_unknown=False``) 只在本次运行里认. 写库失败只记 warning, 本次照常按类别判. 返回新登记的个数.
         """
         canon = await self.canonicalizer()
+        todo = [(code.strip(), name.strip()) for code, name in pairs]
+        todo = [(c, n) for c, n in todo if _JL_CODE.match(c) and n and len(n) <= MAX_JUDGE_NAME]
+        if not todo:
+            return 0
+        await self._load_rows(n for _, n in todo)
         fresh: list[tuple[str, str, str]] = []
-        for code, raw_name in pairs:
-            name = raw_name.strip()
-            if not _JL_CODE.match(code) or not name or len(name) > MAX_JUDGE_NAME:
+        for code, name in todo:
+            if canon.decide(name).outcome in (Outcome.MAPPED, Outcome.ATTR, Outcome.KEPT, Outcome.PLAIN):
                 continue
             genre = learned_genre(code, name, learned_kind(name))
             if canon.add_learned(genre):
                 fresh.append((code, name, str(genre.kind)))
             else:
                 canon.add_alias(name, code)
+            self._ctx.mappings[genre_key(name)] = MappingRef(
+                GenreMappingAction.MAP, code, None, GenreMappingOrigin.RULE
+            )
+            if self._record:
+                try:
+                    await self._repo.set_learned_genre_mapping(name, code)
+                except Exception as e:
+                    logger.warning("learned genre mapping not saved", code=code, error=str(e))
         if fresh and self._record:
-            return await self._repo.add_learned_genres(fresh, number or "")
+            try:
+                return await self._repo.add_learned_genres(fresh, number or "")
+            except Exception as e:
+                logger.warning("learned genres not saved", codes=[c for c, _, _ in fresh], error=str(e))
         return 0
 
     def hit_counts(self, names: Iterable[str]) -> dict[str, int]:
         """已 ``resolve`` 的名字按判定命中来源计数 (按去重后的名字); 未判定的 (未知 / 待判) 记在 ``pending``."""
-        counts = dict.fromkeys((*(s.value for s in HitSource), "pending"), 0)
+        counts = dict.fromkeys((*(s.value for s in HitSource), "pending", "plain"), 0)
         for name in dict.fromkeys(names):
             resolved = self._resolved.get(name)
             if resolved is None:
@@ -190,6 +211,8 @@ class GenreCanonService:
                 counts[source.value] += 1
             elif resolved.decision.outcome in (Outcome.UNKNOWN, Outcome.REVIEW):
                 counts["pending"] += 1
+            elif resolved.decision.outcome is Outcome.PLAIN:
+                counts["plain"] += 1
         return counts
 
     async def _manual_names(self) -> dict[str, str]:
@@ -361,7 +384,7 @@ class GenreCanonService:
         cleaned = self.clean(tags, number)
         before = len(self.failed)
         await self.resolve(cleaned)
-        logger.debug("genre canonicalize hits", number=number, **self.hit_counts(cleaned))
+        logger.info("genre canonicalize hits", number=number, **self.hit_counts(cleaned))
         return GenreOutcome(tags=self.apply(cleaned), failed=len(self.failed) > before)
 
 
@@ -427,7 +450,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         cleaned = {film.metadata_id: service.clean(film.tags, film.number) for film in films}
         counts_by_name = Counter(name for tags in cleaned.values() for name in set(tags))
         await service.resolve(counts_by_name)
-        hits = service.hit_counts(counts_by_name)
+        hits_before = service.hit_counts(counts_by_name)
 
         if not payload.dry_run and payload.use_llm and judge is not None:
             await self.report_progress(1, 3, "大模型判定未知标签")
@@ -464,12 +487,16 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         result.split = counts.split
         result.blocked = counts.blocked
         result.pending_review = len(service.review_names(counts_by_name))
-        result.hit_table, result.hit_seed = hits["table"], hits["seed"]
-        result.hit_manual, result.hit_llm, result.hit_learned = hits["manual"], hits["llm"], hits["learned"]
-        result.new_llm = result.llm_decided
-        result.pending = result.pending_review
+        # 命中计数按大模型判定后再算一次 (同一口径: 清洗后去重的原名), 各项之和 = 总数.
+        hits_after = service.hit_counts(counts_by_name)
+        result.hit_table, result.hit_seed = hits_after["table"], hits_after["seed"]
+        result.hit_manual, result.hit_learned = hits_after["manual"], hits_after["learned"]
+        result.hit_llm = hits_before["llm"]
+        result.new_llm = hits_after["llm"] - hits_before["llm"]
+        result.pending = hits_after["pending"]
+        result.plain = hits_after["plain"]
         total = len(counts_by_name)
-        result.miss_rate = round((result.new_llm + result.pending) / total, 4) if total else 0.0
+        result.miss_rate = round(((result.new_llm or 0) + (result.pending or 0)) / total, 4) if total else 0.0
         result.translation_failed = len(service.failed)
         logger.info("genre canonicalize done", **result.model_dump(exclude={"type"}))
         await self.report_progress(3, 3, "完成")

@@ -2208,7 +2208,7 @@ export type FacetDedupResult = {
     /**
      * Pending
      */
-    pending?: number;
+    pending?: number | null;
     /**
      * Skipped
      */
@@ -3149,35 +3149,39 @@ export type GenreCanonicalizeResult = {
     /**
      * Hit Table
      */
-    hit_table?: number;
+    hit_table?: number | null;
     /**
      * Hit Seed
      */
-    hit_seed?: number;
+    hit_seed?: number | null;
     /**
      * Hit Manual
      */
-    hit_manual?: number;
+    hit_manual?: number | null;
     /**
      * Hit Llm
      */
-    hit_llm?: number;
+    hit_llm?: number | null;
     /**
      * Hit Learned
      */
-    hit_learned?: number;
+    hit_learned?: number | null;
     /**
      * New Llm
      */
-    new_llm?: number;
+    new_llm?: number | null;
     /**
      * Pending
      */
-    pending?: number;
+    pending?: number | null;
+    /**
+     * Plain
+     */
+    plain?: number | null;
     /**
      * Miss Rate
      */
-    miss_rate?: number;
+    miss_rate?: number | null;
 };
 
 /**
