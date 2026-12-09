@@ -245,6 +245,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_WORKER}::test_worker_start_interval_spaces_claims",
         f"{_WORKER_SWAP}::test_worker_start_interval_triggers_rebuild",
     ),
+    "worker.start_interval_exempt_types": (
+        "tests/scheduler/test_start_interval_exempt.py::test_exempt_type_claimed_without_waiting_scrape_keeps_interval",
+    ),
+    "worker.type_concurrency": (
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
+    ),
     "worker.held_types": (
         "tests/scheduler/test_held_types.py::test_held_type_not_claimed_then_released_and_hot_applied",
     ),
