@@ -209,7 +209,15 @@ async def test_batch_cancel_queued_running_and_filter(repo: Repository, tmp_path
         statuses=None,
         task_types=None,
     )
-    assert skip.model_dump() == {"affected": 0, "skipped": 1, "missing": 0, "submitted": 0, "task_ids": []}
+    assert skip.model_dump() == {
+        "affected": 0,
+        "skipped": 1,
+        "skipped_status": 1,
+        "skipped_pending_descendants": 0,
+        "missing": 0,
+        "submitted": 0,
+        "task_ids": [],
+    }
 
     missing = await execute_task_batch(
         action=TaskBatchAction.CANCEL,
@@ -317,3 +325,59 @@ async def test_batch_retry(repo: Repository, tmp_path: Path) -> None:
     )
     assert filtered.affected == 1
     assert filtered.submitted == 1
+
+
+async def _done_parent_with_children(repo: Repository, n: int) -> tuple[int, list[int]]:
+    parent = await repo.create_task(task_type=TaskType.REFRESH, payload={"library_id": 1})
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == parent.id and parent.id is not None
+    children = await repo.complete_task_with_followups(
+        parent.id,
+        result={},
+        followups=[(f"scrape:{i}", TaskType.SCRAPE, {"number": f"N-{i}"}, 0) for i in range(n)],
+    )
+    return parent.id, [c.id for c in children if c.id is not None]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_descendant_counts_queued_running_only(repo: Repository) -> None:
+    parent, kids = await _done_parent_with_children(repo, 4)
+    running = await repo.claim_next_task()
+    assert running is not None and running.id in kids
+    others = [k for k in kids if k != running.id]
+    await finish_task(repo, others[0])
+    await repo.fail_task(others[1], error="boom")
+    # others[2] 仍排队, running 在跑: 共 2 个未完成
+    assert await repo.pending_descendant_counts([parent, others[2]]) == {parent: 2}
+    assert await repo.pending_descendant_counts([]) == {}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_descendants_none_when_all_finished(repo: Repository) -> None:
+    parent, kids = await _done_parent_with_children(repo, 2)
+    await finish_task(repo, kids[0])
+    await repo.fail_task(kids[1], error="boom")
+    assert await repo.pending_descendant_counts([parent]) == {}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_delete_reports_skip_reasons(repo: Repository, tmp_path: Path) -> None:
+    parent, _ = await _done_parent_with_children(repo, 1)  # 子任务仍排队
+    plain = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+    assert plain.id is not None
+    await finish_task(repo, plain.id)
+    queued = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+    assert queued.id is not None
+    body = await execute_task_batch(
+        action=TaskBatchAction.DELETE,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=[parent, plain.id, queued.id],
+        statuses=None,
+        task_types=None,
+    )
+    assert body.affected == 1
+    assert body.skipped == 2
+    assert body.skipped_status == 1
+    assert body.skipped_pending_descendants == 1
