@@ -22,6 +22,7 @@ from amane.handlers.models import (
     DiscardRestoreResult,
     DiscardResult,
     FacetDedupResult,
+    GenreCanonicalizeResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
@@ -155,6 +156,7 @@ RESULT_CASES = [
         id="facet_dedup",
     ),
     pytest.param(NfoFieldSyncResult(patched=3, unchanged=1, not_found=2, reorganize_tasks=1), id="nfo_field_sync"),
+    pytest.param(GenreCanonicalizeResult(films_changed=3, mapped=5, attr_dropped=2), id="genre_canonicalize"),
     pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
     pytest.param(

@@ -42,7 +42,7 @@ class MockCrawler:
                 "number": "MIDV-123",
                 "title": "Mock Title",
                 "actors": ["Actor A"],
-                "tags": ["Drama"],
+                "tags": ["Zzzz"],
                 "studio": "MockStudio",
             }
         )
@@ -139,7 +139,7 @@ class TestScrapeHandler:
         updated = await repo.get_metadata_by_number("MIDV-123")
         assert updated is not None
         assert updated.title == "Manual"
-        assert updated.tags == ["Drama"]
+        assert updated.tags == ["Zzzz"]
         assert updated.field_sources["title"] == "manual-src"
         assert updated.locked_fields == ["title"]
 
@@ -711,11 +711,11 @@ class TestScrapeTranslation:
         assert first.result.translation_failed == []
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None
-        assert metadata.tags == ["[jp]Drama"]
-        assert metadata.raw["javdb"]["tags"] == ["Drama"]
-        assert stub.calls == [("Drama", MetadataField.TAGS)]
+        assert metadata.tags == ["[jp]Zzzz"]
+        assert metadata.raw["javdb"]["tags"] == ["Zzzz"]
+        assert stub.calls == [("Zzzz", MetadataField.TAGS)]
         rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
-        assert [(r.source, r.translated, r.manual) for r in rows] == [("Drama", "[jp]Drama", False)]
+        assert [(r.source, r.translated, r.manual) for r in rows] == [("Zzzz", "[jp]Zzzz", False)]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_tag_translation_failure_marked_and_original_kept(self, repo: Repository, factory, resource_store):
@@ -744,7 +744,7 @@ class TestScrapeTranslation:
         assert result.success is True
         assert result.result.translation_failed == ["tags"]
         metadata = await repo.get_metadata_by_number("MIDV-123")
-        assert metadata is not None and metadata.tags == ["Drama"]
+        assert metadata is not None and metadata.tags == ["Zzzz"]
         assert (await repo.list_tag_translations(search=None, offset=0, limit=10))[1] == 0
 
 
