@@ -6514,6 +6514,68 @@ export type PosterUpscaleSubmission = {
 };
 
 /**
+ * ProvenanceRedoRequest
+ */
+export type ProvenanceRedoRequest = {
+    stage: ProvenanceStage;
+    /**
+     * Metadata Ids
+     *
+     * 要重做该步骤的影片; 与 all_stale 二选一
+     */
+    metadata_ids?: Array<number>;
+    /**
+     * All Stale
+     *
+     * 该步骤当前设置已过期的全部影片
+     */
+    all_stale?: boolean;
+};
+
+/**
+ * ProvenanceRedoResponse
+ */
+export type ProvenanceRedoResponse = {
+    stage: ProvenanceStage;
+    /**
+     * Requested
+     *
+     * 本次选中的影片数 (all_stale 为当时过期的影片数)
+     */
+    requested: number;
+    /**
+     * Dispatched
+     *
+     * 新派发了任务的影片数
+     */
+    dispatched: number;
+    /**
+     * Already Queued
+     *
+     * 已有排队或在跑的同类任务、没有重复派发的影片数
+     */
+    already_queued: number;
+    /**
+     * No File
+     *
+     * 该步骤需要挂载文件 (旧 NFO 导入读视频旁的 NFO; 写 NFO 对库里的文件整理) 而没有可用文件的影片数
+     */
+    no_file: number;
+    /**
+     * Missing
+     *
+     * 影片已不存在的数
+     */
+    missing: number;
+    /**
+     * Task Ids
+     *
+     * 新派发的任务 id
+     */
+    task_ids: Array<number>;
+};
+
+/**
  * ProvenanceStage
  */
 export type ProvenanceStage = 'aggregate' | 'translate' | 'images' | 'legacy_nfo' | 'nfo_write';
@@ -12403,6 +12465,31 @@ export type StaleProvenanceResponses = {
 };
 
 export type StaleProvenanceResponse2 = StaleProvenanceResponses[keyof StaleProvenanceResponses];
+
+export type RedoProvenanceStageData = {
+    body: ProvenanceRedoRequest;
+    path?: never;
+    query?: never;
+    url: '/api/provenance/redo';
+};
+
+export type RedoProvenanceStageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RedoProvenanceStageError = RedoProvenanceStageErrors[keyof RedoProvenanceStageErrors];
+
+export type RedoProvenanceStageResponses = {
+    /**
+     * Successful Response
+     */
+    202: ProvenanceRedoResponse;
+};
+
+export type RedoProvenanceStageResponse = RedoProvenanceStageResponses[keyof RedoProvenanceStageResponses];
 
 export type ListSeriesFolderReviewsData = {
     body?: never;

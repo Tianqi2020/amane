@@ -2932,6 +2932,48 @@
         }
       }
     },
+    "/api/provenance/redo": {
+      "post": {
+        "tags": [
+          "provenance"
+        ],
+        "summary": "Redo Provenance Stage",
+        "description": "只重做一个步骤: 为选中的影片 (或该步骤设置已过期的全部影片) 派发任务; 步骤与任务的对应见 ``api/support/provenance_redo.py``.",
+        "operationId": "redo_provenance_stage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProvenanceRedoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvenanceRedoResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/series-folder-reviews": {
       "get": {
         "tags": [
@@ -21935,6 +21977,83 @@
           "type"
         ],
         "title": "PosterUpscaleSubmission"
+      },
+      "ProvenanceRedoRequest": {
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/ProvenanceStage"
+          },
+          "metadata_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Metadata Ids",
+            "description": "要重做该步骤的影片; 与 all_stale 二选一"
+          },
+          "all_stale": {
+            "type": "boolean",
+            "title": "All Stale",
+            "description": "该步骤当前设置已过期的全部影片",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage"
+        ],
+        "title": "ProvenanceRedoRequest"
+      },
+      "ProvenanceRedoResponse": {
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/ProvenanceStage"
+          },
+          "requested": {
+            "type": "integer",
+            "title": "Requested",
+            "description": "本次选中的影片数 (all_stale 为当时过期的影片数)"
+          },
+          "dispatched": {
+            "type": "integer",
+            "title": "Dispatched",
+            "description": "新派发了任务的影片数"
+          },
+          "already_queued": {
+            "type": "integer",
+            "title": "Already Queued",
+            "description": "已有排队或在跑的同类任务、没有重复派发的影片数"
+          },
+          "no_file": {
+            "type": "integer",
+            "title": "No File",
+            "description": "该步骤需要挂载文件 (旧 NFO 导入读视频旁的 NFO; 写 NFO 对库里的文件整理) 而没有可用文件的影片数"
+          },
+          "missing": {
+            "type": "integer",
+            "title": "Missing",
+            "description": "影片已不存在的数"
+          },
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Task Ids",
+            "description": "新派发的任务 id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage",
+          "requested",
+          "dispatched",
+          "already_queued",
+          "no_file",
+          "missing",
+          "task_ids"
+        ],
+        "title": "ProvenanceRedoResponse"
       },
       "ProvenanceStage": {
         "type": "string",
