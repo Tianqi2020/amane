@@ -1054,14 +1054,14 @@ class TestProgressReporting:
                     "title": "T",
                     "actors": ["A", "A", "B"],
                     "tags": ["t1", "t1"],
-                    "directors": ["D", "D"],
+                    "directors": ["Dir", "Dir"],
                 }
             )
         )
         result = await aggregate(SearchQuery("X"), {K2: c}, fp)
         assert [a.name for a in result.metadata.actors] == ["A", "B"]
         assert result.metadata.tags == ["t1"]
-        assert result.metadata.directors == ["D"]
+        assert result.metadata.directors == ["Dir"]
 
     @pytest.mark.asyncio
     async def test_actor_gender_filled_from_other_fetched_source(self):
@@ -1379,3 +1379,16 @@ class TestFacetRuleFallback:
             load_rules=loader,
         )
         assert result.metadata.series == BLOCKED_SERIES
+
+
+def test_placeholder_directors_are_dropped_but_real_credits_stay() -> None:
+    from amane.aggregate.engine import _sanitize_aggregated_lists
+    from amane.aggregate.models import AggregatedMetadata
+
+    meta = AggregatedMetadata(number="X-1")
+    meta.studio, meta.series = "Moodyz", "ある系列"
+    meta.directors = ["Z", "----", "moodyz", "ある系列", "不明", "TODO", "前田文豪", "前田文豪"]
+
+    _sanitize_aggregated_lists(meta)
+
+    assert meta.directors == ["TODO", "前田文豪"]

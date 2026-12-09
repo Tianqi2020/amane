@@ -1351,7 +1351,7 @@ class NfoImportConfig(SettingsModel):
         return value.strip() or None
 
 
-type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag"]
+type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag", "director"]
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
@@ -1360,7 +1360,7 @@ def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
 
 
 class FacetDedupConfig(SettingsModel):
-    """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
+    """分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
     min_confidence: float = Field(
         default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
