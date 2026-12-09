@@ -9,6 +9,7 @@ from ...enums import SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
+from ..number_prefix_data import GIGA_PREFIXES
 from ..parsing import extract_all_texts, extract_text
 
 if TYPE_CHECKING:
@@ -62,7 +63,7 @@ class GigaCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.GIGA, base_url="https://www.giga-web.jp")
+        return CrawlerProfile(name=SiteName.GIGA, base_url="https://www.giga-web.jp", number_prefixes=GIGA_PREFIXES)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         text = await self._get_html(f"{self.base_url}/search/?keyword={query.number}")
