@@ -32,6 +32,7 @@ import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
+import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly IdentityReviewStatus[];
@@ -117,7 +118,10 @@ export function IdentityReviews() {
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
         color: "red",
       }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: listIdentityReviewsQueryKey() }),
+    onSettled: () => {
+      invalidateTaskGroupQueries(queryClient);
+      return queryClient.invalidateQueries({ queryKey: listIdentityReviewsQueryKey() });
+    },
   });
 
   return (

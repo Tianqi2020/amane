@@ -206,6 +206,8 @@ def _digital_extrafanart(images: Sequence[_DigitalSampleImage]) -> list[str]:
 
 
 class DmmCrawler(Crawler):
+    """``base_url`` 只决定检索页 (``/search/``) 与连通性探测的主机; GraphQL 接口与详情页主机取自检索结果与固定地址."""
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -370,8 +372,8 @@ class DmmCrawler(Crawler):
         number_no_00 = f"{prefix}{digits}"
 
         search_urls = [
-            f"https://www.dmm.co.jp/search/=/searchstr={number_00}/sort=ranking/",
-            f"https://www.dmm.co.jp/search/=/searchstr={number_no_00}/sort=ranking/",
+            f"{self.base_url}/search/=/searchstr={number_00}/sort=ranking/",
+            f"{self.base_url}/search/=/searchstr={number_no_00}/sort=ranking/",
         ]
 
         all_urls: set[str] = set()

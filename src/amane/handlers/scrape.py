@@ -29,7 +29,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
-from .duration_review import check_durations
+from .duration_review import check_durations, release_completed_copy
 from .identity import record_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
@@ -290,6 +290,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
                 )
 
+        # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
+        before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
+        previous_metadata_id = before.metadata_id if before is not None else None
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
         duration_checked = True
         try:
@@ -297,13 +300,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await check_durations(
                 self._repo,
                 self._config.video_info,
-                [meta.id],
+                list(dict.fromkeys(i for i in (meta.id, previous_metadata_id) if i is not None)),
                 exclude_organize=[payload.media_file_id] if payload.media_file_id is not None else (),
             )
         except Exception:
             # 不 fail-open: 没核对成就不排自动整理 (否则片长不符的文件可能在审核记录建出来之前被整理走), 留待下次刮削或核对.
             duration_checked = False
             current().error("duration check failed; auto organize skipped", metadata_id=meta.id, exc_info=True)
+        if duration_checked and payload.media_file_id is not None:
+            try:
+                # 多段副本的最后一段刮完、核对通过: 先刮完、被自动整理暂缓的其余分段补排整理.
+                await release_completed_copy(self._repo, payload.media_file_id)
+            except Exception:
+                # 只影响其余分段 (停在原处, 手动整理或重刮可放行), 不连累本文件的整理后继.
+                current().error(
+                    "organize for completed copy failed", media_file_id=payload.media_file_id, exc_info=True
+                )
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)
@@ -500,7 +512,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ):
                 current().info("auto organize skipped: test mode undo pending", media_file_id=file.id)
                 return []
-            organize = OrganizePayload(library_id=file.library_id, media_file_ids=[file.id])
+            organize = OrganizePayload(library_id=file.library_id, media_file_ids=[file.id], skip_organized=True)
             return [
                 FollowupTask(
                     key=f"organize:{file.id}",

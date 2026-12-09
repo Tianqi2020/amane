@@ -1,4 +1,4 @@
-"""分类重名查重: 比对键相同的自动合并, 其余按规则候选与大模型分组, 把握高的自动合并, 其余进审核.
+"""分类重名查重: 比对键相同的自动合并 (``facet_dedup.auto_merge`` 关闭时进审核页), 其余按规则候选与大模型分组, 把握高的自动合并, 其余进审核.
 
 大模型只做「哪些名字是同一个」的判断, 不改名字; 没有配置大模型时只做确定性合并, 规则候选全部进审核.
 大模型分出的组只有 ``facet_dedup.llm_auto_merge_kinds`` 里的分类才自动合并 (默认不含系列与标签), 其余进审核页.
@@ -163,7 +163,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             # 纯拉丁字母的演员名 (AIKA / Aika) 写法差异可能是不同的人, 不自动合并.
             latin_actors = run.kind == FacetKind.ACTOR and not any(has_han_or_kana(name) for name in names)
-            if latin_actors or self._overlaps_declined(names, declined):
+            if latin_actors or not self._config.auto_merge or self._overlaps_declined(names, declined):
                 if latin_actors:
                     draft.reason = "名字只含拉丁字母, 可能是不同的人, 需要人工确认"
                 run.pending.append((draft, {e.name: e.count for e in group}))

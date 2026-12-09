@@ -1,5 +1,13 @@
 from .actor_name import normalize_actor_name, split_actor_aliases, strip_uncensored_marker
-from .duration import CopyFile, CopyGroup, DurationMismatch, copy_group_key, copy_groups, judge_duration_group
+from .duration import (
+    CopyFile,
+    CopyGroup,
+    DurationMismatch,
+    copy_group_key,
+    copy_groups,
+    duration_judgeable,
+    judge_duration_group,
+)
 from .file_info import (
     CONTENT_TYPE_VALUES,
     DEFINITION_VALUES,
@@ -71,6 +79,7 @@ __all__ = [
     "definition_from_size",
     "definition_from_vr_size",
     "detect_cd",
+    "duration_judgeable",
     "effective_definition",
     "effective_stereo_format",
     "extract_number",

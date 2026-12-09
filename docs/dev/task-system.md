@@ -47,6 +47,23 @@ ORGANIZE 只读取范围内的 `MediaFile` 行: 缺省为该库全部索引, 显
 - **树视图 API**: `GET /tasks/{id}/children` 返回直接子任务 (含出边 `link_key`); `GET /tasks?root_task_id=` 取整链. 批量操作须同时失效列表与 children (见 [frontend.md](frontend.md)).
 - 静态 continuation / on_failure / 多父 join 尚未实现, 见 `docs/roadmap.md`.
 
+## 请求分组 (task_groups)
+
+任务页的列表单位是**一次请求**, 不是单个任务. `task_groups` 一行一次请求, `tasks.group_id` (可空, 索引, 无外键: 与 `root_task_id` 同理免去 SQLite 重建大表) 记归属. **归属只认 `group_id`, 绝不按任务号推断** (任务号会被复用).
+
+- **建组入口** (`TaskGroupKind`): 扫描 (`POST /tasks` 的 `refresh`、新建库时的首次扫描, `scan`, 标题为库名); 其余 `POST /tasks` 提交 (重刮、库级整理、系列刷新、演员推送、R18 导入、清理、删除、无效文件扫描等, **除单部刮削与单个演员刮削外**) 各建一组 `submit` (`params.task_type`, 有 `library_id` 时标题为库名); 批量提交 (`/tasks/batch/submit`、`/metadata/batch/scrape`、订阅源条目批量刮削, `batch_submit`, `params.source` 区分); 重新开始 (`restart_unfinished`, 含启动时与 `/tasks/resume`, `resume`); 重试失败 (`/tasks/batch` 的 `retry`, `retry`); 重新裁决 (`/nfo-reviews/readjudicate`, `readjudicate`); 重新翻译 (`/tasks/retranslate`, `retranslate`); 定时任务 (`CronScheduler` 每次运行一组, 标题为计划名, `schedule`; 订阅源每次检查有条目入队时也建一个 `schedule` 组, 标题为源名). 审核页「重试」(`ReviewRetryService`) 每次提交建一个 `readjudicate` 组 (`params.source = review_retry`), 重试派生的重刮与整理归它 (没有后继时不建). 预览 (`dry_run`) 与没有可入队项时不建空组.
+- **零散任务**: 其余入口 (手动单部刮削、单个演员刮削、测试模式撤回等) 没有显式组, 归一个**常驻**的 `loose` 组 (显式或上下文给的组已被清除时同样落回 `loose`) (迁移预置, 缺失时入队当场补建; 按「常驻一行」而非按天, 最简单). 它的清除只删任务, 组行保留.
+- **继承**: 完成事务里的后继 (`complete_task_with_followups`) 取父任务的 `group_id` (父无归属的存量行落 `loose`); worker 执行任务时把其组写进 `ContextVar` (`db/task_group_context.py`), handler 内直接 `create_task` / `submit_scrape_tasks` 的任务因此沿用同组. 缺省顺序: 显式 `group_id` > 上下文 > `loose`.
+- **共享与合并**: 互斥键去重的任务 (`ACTOR_SCRAPE` 按 `actor_id`, `DISCARD` 等) 被后来的请求复用时**保留首个组** (只在原归属为空时补上), 计数按 `group_id` 记, 因此后来的请求组里看不到它. 刮削覆盖排队中的任务 (`submit_scrape_tasks`) 时, **仅当显式给了组** (批量重刮 / 重新翻译 / 重新裁决) 才把该任务改归新组, 单部手动提交的覆盖不动归属.
+- **迁移回填**: `06c77c47af29` 把存量任务全部归入一个 `history` 组 (旧任务没有请求归属信息, 单一历史组最简单可靠), 按 id 区间每 5000 行一条 `UPDATE`; 空库不建历史组; 同时预置 `loose` 组. 三万行表回填为秒级 (见 `tests/db/test_task_groups_migration.py`).
+- **计数口径**: 阶段 = 刮削 (`SCRAPE` / `RESCRAPE`)、整理 (`ORGANIZE`)、演员 (`ACTOR_SCRAPE` / `ACTOR_PUSH`)、其他. 用户取消的任务 (`FAILED` + `TASK_CANCEL_ERROR`) 单独计 `cancelled`, 不算失败, 但算已结束. 百分比 = (完成 + 失败 + 已取消) / 总数向下取整, 后继陆续派生使总数增长, 因此可能回落. 预计剩余按该组最近 10 分钟内最近 50 条结束的任务速率估算, 样本少于 3 条或最近一条已过去 max(120 秒, 3 个平均间隔) 时不给 (暂停 / 卡住). 缓存列 `status` (进行中 / 已结束) 由入队、worker 通知落地与读列表时校正; 列表筛选与排序不读它, 直接按组内有无排队 / 运行中任务判定.
+- **整理等待放行**: `organize_waiting`: 没有独立的整理闸门状态, 按「组内有排队的整理任务, 且 worker 暂停或整理类型被闸门挡住 (`worker.held_types` 含 `organize`)」判定. **等审核** `awaiting_review`: 整理被身份审核 / 查重 / 系列文件夹审核拦下时 (整理任务以 DONE 结束、结果记 conflict), 审核行 (`identity_reviews` / `duplicate_reviews` / `series_folder_reviews` 的 `group_id` 列) 记下当时任务所在的组 (`stamp_group`), 按组聚合仍 `PENDING` 的审核数. 审核放行后建的整理 (三个 resolve 路由) 显式回到审核行记的组; 组已被清除时落回 `loose`.
+- **组内任务**: `GET /task-groups/{id}/tasks` 默认 `view=films` (每部片一行): 隐藏刮削派生的后继 (整理等), 它们折进刮削行的后继计数; `view=all` 列出全部. 进行中 / 失败的排前.
+- **按组清除**: `POST /task-groups/clear` **按任务清**: 删组内 `DONE` 与已取消的任务 (`include_failed` 时加其余失败的), 失败的 (默认) 与排队 / 运行中的原样留下, 组空了才删组行 (历史组、零散任务组同样按任务清, `loose` 行常驻). 先在一个写事务里算出可删集合与受保护集合, 再按 1500 条一批删 (每批一个写事务, 删除语句自带状态条件并重新核对), 绝不删排队 / 运行中的任务; 记录目录放线程里批量清, 不阻塞事件循环. 走与 `/tasks/batch` 删除相同的后裔保护 (Q38): 有集合外后裔的行留下, 响应按原因汇总 `skipped_status` (状态不符) / `skipped_pending_descendants` (后续未完成) / `skipped_failed_descendants` (后续有失败), `skipped_other_group_descendants` (后续都已完成但在组外, 如被别的组共享的任务; 不算失败), 并在 `groups` 里按组列出; `cleared` = 清空并删掉的组数 (常驻的零散任务组清空也不计), `skipped` = 仍有任务留下的组数. 共享的演员任务只计在首个组 (见上), 其他组清除时看不到它.
+- **空组清理**: `task_groups` 用 `sqlite_autoincrement` (id 不复用, 审核行里残留的旧组号不会指到别的请求); `/tasks/batch` 删除与按组清除之后只清掉本次涉及的、没有任务的组行 (`prune_empty_task_groups(group_ids)`, `loose` 除外; 不扫全表, 免得误删刚建好、任务还没入队的新组).
+- **整理去重 (Q07)**: 刮削 / 重刮在完成事务里建整理后继时, 若同一文件 (`media_file_ids` 有交集, 同库) 已有 `QUEUED` 的整理任务, 且旧任务也是自动整理 (载荷带 `skip_organized`, `library_id` / `path` / `write_nfo` / `copy_resources` / `prune_empty_dirs` 与新载荷一致) 时, 才复用它: 手动 / 批量提交与分类改名同步 (`nfo_field_sync`) 建的整理绝不被接管, 选项不一致也新建. 例外 (兼容 PR 62 之前建的旧队列): 旧载荷**没有** `skip_organized` 键 (缺键, 不是显式 `false`) 时, 只要它有来自 `SCRAPE` / `RESCRAPE` 父任务的入边 (`task_links`) 且上述选项与新载荷一致 (缺键按 `OrganizePayload` 缺省值比), 也视为旧版自动整理而复用; 无刮削父任务的 (手动提交) 与显式 `false` 的仍绝不复用. 复用即改挂到新的刮削父任务 (旧入边作废)、移到新组、载荷以新的为准 (文件范围并上旧的); 运行中的不复用. 自动整理后继带 `skip_organized=true`: 整理执行时对「已按当前结果整理过」 (`organized_media_file_ids`: 有 `DONE` 整理落盘过, 且该整理在最近一次 `DONE` 刮削完成**之后开始**——按开始而非结束比较, 刮削运行期间就开始的整理用的是旧元数据, 不算; 恢复流程 `app/resume.py` 同用此函数, 判定只会更严) 的文件跳过并计入结果的 `already_organized`; 源文件已不在的沿用原有清理 (计 `skipped`). 手动提交的整理不带该标志, 照常执行. 演员资料任务按 `actor_id` 去重 (互斥键), 不需额外处理.
+- **推送节流**: worker 在任务起止、以及入队 / 取消 (`Repository.set_group_notifier`, 运行时挂到当前 worker) 时只 `mark(group_id)`, `TaskGroupUpdateThrottle` 每 1.5 秒把期间变化的组合成一条 `task_group.updated` (`group_ids`) 广播, 同时校正这些组的缓存状态. 前端只在该事件 (与断线轮询) 时失效分组查询, 不随逐条 `task.*` 事件失效; 用户操作 (取消排队、恢复横幅的放弃 / 重新开始、提交弹窗、批量提交) 成功后前端主动 `invalidateTaskGroupQueries`. worker 排空 / 关停时 `aclose(flush=True)` 先把登记中的变化推出再关.
+
 ## REFRESH 组合开关
 
 `RefreshPayload` 的 `scan` / `scrape` / `use_cache` 取值语义见 `handlers/models.py`; 落盘另交 ORGANIZE.
@@ -109,7 +126,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 - **目标占用**: 判定分为四态: 空闲 / 已就位 / 被占用 / 无法判定. 源与目标已是同一文件 (含硬链同一 inode) 时视为就位, 只跳过视频落盘, 附属文件照常重写; 被占用时跳过该文件, 不改名、不覆盖、不移动, 视频与字幕一视同仁, 由调用方按冲突记账, 冲突条目 (源路径 + 被占用的目标路径; 字幕冲突的 `path` 记字幕源路径, 不记视频源路径) 写进任务结果供界面显示, 且 `conflicts` 恒为 `conflicted` 条数的前缀 (差额只留在任务日志里), 冲突不自动解决, 未落盘的行留在源路径, 由用户自行处理. 无法判定 (stat 失败, 或两者在两次读取之间被替换) 按失败记账并带上 stat 的错误说明, 不得计入冲突或放宽为空闲. 存在性与占用判定都经 `existing_disk_path` (跟随符号链接; 读不出状态时按不存在处理, 不抛异常): 目标位置是断链符号链接时按空闲处理, MOVE 会替换它, SYMLINK 因 EEXIST 记失败. 判定与落盘之间还有窗口, MOVE / COPY 期间目标被外部写入仍会覆盖, 这条保证是尽力而为.
 - **链接**: `link_template` 非空时视频就位后在库外写 STRM 或符号链接, 指向这次整理后的路径; `MediaFile.path` 仍是真实视频. 链接写入失败时, 目标路径仍在本库内则回写 path, 任务记失败以便重试补链接.
 - **索引写回**: 整理后路径仍在去向库 (默认本库) 内则更新 `MediaFile.path`, 去向库不是本库时同一写事务里一并改 `library_id` (`update_media_file_path`); 已不在去向库内且源路径不在磁盘上则删除该行. 只有整理到去向库才改 `library_id`. 目标路径已被另一行占用时删除本行, 占用行缺少刮削字段则补上.
-- **整理去向**: 库设了 `organize_target_id` / `misfit_target_id` 时, 已刮削文件按「查重 → 放错库判定 → 系列文件夹校验 (只对不放错的片) → 落盘」处理: 放错的去纠错库, 其余去整理库. 模板、库根、`write_nfo`、`copy_resources`、字幕设置取去向库, `move_mode` 取本库, 腾空目录按本库根剪枝. 开始时按库 id 升序取本库与两个去向库的 `LibraryTaskLocks`; 去向库目录不存在则任务失败. 删库把指向它的列置空, 此时放错库判定因缺纠错库而不执行.
+- **整理去向**: 库设了 `organize_target_id` / `misfit_target_id` 时, 已刮削文件按「查重 → 放错库判定 → 系列文件夹校验 (只对不放错的片) → 落盘」处理: 放错的去纠错库, 其余去整理库. 落盘形态 (模板、链接、库根、`write_nfo`、`copy_resources`) 取去向库, 取得与识别 (`move_mode`、字幕扩展名、预告片与黑名单规则、最小文件大小、系列判定) 取本库, 手动与自动整理口径一致; 腾空目录按本库根剪枝. 开始时按库 id 升序取本库与两个去向库的 `LibraryTaskLocks`; 去向库目录不存在则任务失败. 去向库是模板引用 `{series}` 的单集库 (保存校验之前遗留的数据) 时, 无系列的片记失败且不落盘. 删库把指向它的列置空, 此时放错库判定因缺纠错库而不执行.
 - **整理工作文件**: 只在本库设了任一去向时写, 位置是整理库根 (未设则本库根): 记录 CSV 逐文件追加, 进度 TXT 在任务结束 (含失败) 时整份重写. 它们是日志: 不经 `fsops` (测试模式撤回不删), 写出过 safe_dirs 检查, 失败只记警告; 文件名登记在 `library/rules.py`, 扫描、监控与清理清单忽略它们. 格式见 `organize/worklog.py`.
 - **失效索引**: 落盘前只对本次读到的行探活 (path 不存在或不在本库内则删除), 范围外的行不读取、不探活. 占用判定只看磁盘, 索引里有另一行指向同一路径不构成冲突.
 - **腾空目录**: payload 的 `prune_empty_dirs` (默认开) 为真且整理方式为移动时, 落盘后删除本次移动腾空的祖先目录. 自底向上, 只把 `ENOTEMPTY` 当作非空, 库根与保留目录 (`.amane_trash` / `.amane_undo`) 不删; 复制 / 硬链接 / 符号链接不移走源文件, 不产生腾空目录. 删除与剪枝共用 `library/delete.py` 的执行单元 (字面路径边界, 不跟随符号链接, 不跨越挂载点).
@@ -134,14 +151,34 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 - **`scraping.download_resources`** 控制本步下载哪些类型 (thumb / poster / extrafanart / trailer).
 - **候选按序尝试, 命中即停**: 候选是同一张图的回退链, 首选成功后再下载后续地址只会把它在 Resource 里存成多份. 命中的那个置首位, 其余候选 (下载失败与未尝试) 保序留在尾部, 来源恢复后下次物化可重新尝试; 全部失败时列表保持原序. 未选中下载的类型无成败信息, 保持聚合优先级原序; extrafanart 为站点分组 dict, 不重排. `raw` 快照保持站点原始数据.
-- 裁剪海报 → 有码与无码按 `scraping.poster_ratio` 从 thumb 右侧裁切; 超分就地覆盖. 失败不阻断刮削.
-- 候选逐张比, 首位够高即停 (字段优先级只决定尝试顺序, 不保证首位最高); 全部偏矮才裁. 尺寸按超分前算, 见 [data-model.md](data-model.md) 的 `meta`.
+- 裁剪海报 → 有码与无码按 `scraping.poster_ratio` 从 thumb 右侧裁切; 刮削主流程不再超分 (见下节「图像超分」). 失败不阻断刮削.
+- 候选逐张比, 首位够高即停 (字段优先级只决定尝试顺序, 不保证首位最高); 全部偏矮才裁. 尺寸一律按原图算 (超分成品另存, 不影响盘上原图), 见 [data-model.md](data-model.md) 的 `meta`.
 
 手动裁切复用同一派生通道 (`op=crop`, `args=box:…`), 见 [data-model.md](data-model.md).
 
 ## 图像超分
 
-超分只在两处发生, serve 永不触发: scrape 期急切 (`sr.enabled` 时对低质本地副本) 与 UPSCALE 任务 (扫描 Resource, 补低质图); 跳过要求 `meta` 的 `'sr'` 标记存在且盘上字节未变, 变了则重跑并重记. **就地覆盖**: 不产生新 URL, 直接覆盖磁盘文件并在 `meta` 打 `'sr'`, 前端零感知; 预设只暴露两个, 屏蔽工具 / 模型 / 倍率; 二进制按需下到 `{data_dir}/tools/{tool}/{平台}-{架构}/`, 无可选包的目标在下载前即报错.
+刮削主流程**不再超分** (不管 `sr.enabled`), serve 也不触发. 超分只经两个任务: `POSTER_UPSCALE` (批量补做影片海报, 手动或定时, 见下) 与通用 `UPSCALE` (扫描全部 Resource). `sr.enabled` 的含义是「是否允许批量超分任务运行」, 关闭时任务返回 `success=false` / `error="超分未启用: …"` / `result.enabled=false`; `sr.concurrency` 仍是全局并发上限.
+
+**原图与成品分开存、互不覆盖**: `Resource` 的文件 (`resources/<xx>/<hash>.<ext>`) 永远是来源原图; 成品另存 `{data_dir}/resources-sr/<xx>/<hash>.<ext>`, 路径、尺寸、sha256、媒体类型与所用参数 (`preset` / `outscale` / `output_format` / `jpeg_quality`) 记在 `Resource.meta['sr']`, 不需要迁移. 对外提供 (`GET /resources/{hash}`、整理取图、`handlers/file.py`) 时有有效成品用成品 (`ResourceStore.served` / `preferred`: 成品文件在、大小相符、`src_sha256` 仍等于原图哈希), 否则回落原图; 库文件夹里只放一份. 重新超分永远从原图出发, 不叠加放大.
+
+**输出管线**: 工具一律输出 PNG 无损中间图 (realesrgan 恒 `-s 4`; waifu2x 取不小于 `outscale` 的最小倍率), 再由 `sr/post.py` 用 Lanczos 缩到 输入尺寸 × `sr.outscale` (2/3/4, 默认 4), 并由 Pillow 编码 (JPEG `quality=sr.jpeg_quality` 默认 92、`optimize=True`). 不用 ncnn 的 `-s 2` 配 realesrgan-x4plus (输出图块错位), 也不让 ncnn 直出 JPEG (体积约 3 倍). `sr.tile` 传给 `-t` (0 = 自动; 分块大小不影响画质). 预设只暴露两个, 屏蔽工具 / 模型; 二进制按需下到 `{data_dir}/tools/{tool}/{平台}-{架构}/`, 无可选包的目标在下载前即报错.
+
+### POSTER_UPSCALE (批量补做海报超分)
+
+载荷 (`PosterUpscalePayload`, 全可选): `library_id`、`media_file_ids`、`limit`、`window_start` + `window_end` (本机时间 `HH:MM`, 可跨午夜; **必须成对给出**, 只给一个返回 422)、`deadline` (绝对时刻, 与 `window_end` 取更早)、`force`.
+
+一次运行分三段:
+
+1. **旧资源修复** (`_repair_legacy`): 凡带旧标记 (`meta['sr']` 有、没有 `file`; 早先就地覆盖了原图、旧成品是工具直出的 JPEG) 的资源, **不论是海报还是封面 (thumb)、剧照**, 都不需要 `force`, 一律经 amane 自己的 `WebClient` (代理按网络配置) 从 `Resource.url` 重新下载原图写回原位并清掉标记; 封面只写回、不超分. 下载沿用图片代理那条路径的出口检查 (`IMAGE_FETCH_EGRESS`, 不接受内网地址, 重定向逐跳复查) 与 32 MiB 正文上限. 写回前核对下载图: 长宽比与旧标记推得的原图一致 (±1%) 且各边不小于它 (盘上字节与记录对不上时不推期望尺寸, 不做这项校验); 写回走 `net/http.py::_replace_with_retry`. 失败的跳过 (盘上现有那份不动), 原因记入 `notes`. **只有确定性失败** (占位图、404/410、不是图片、尺寸不符) 才在 `meta['sr_restore_fail']` 记次数与时间, 7 天内不再试 (`repair_backoff`); 连接失败、超时、写回失败不退避, 下次照试. 连续 10 次下载失败 (多半是网络 / 代理问题) 熔断: 本次中止, `stop_reason="repair_aborted"`. 范围跟随载荷 (限定了 `library_id` / `media_file_ids` 就只修这些影片引用的资源), `limit` 也管这一段 (与超分共用同一份预算), 进度按 `repair i/n` 上报; 先建一次「源图 -> 派生裁切」映射再逐个处理.
+2. **派生海报重建**: 以这些原图为源的自动裁切海报 (`op=crop`, `args` 为比例) 随之按原图重新裁切. 先在写回前给它们打 `meta['sr_recrop']`, 中途中断下次接着做. 重建是**就地**的 (`ResourceStore.rebuild_derived`): locator、文件路径、内部 URL 都不变, 只换内容与哈希并清掉超分标记与成品, 所以 `/api/resources/{hash}` 与 Metadata 里的引用不会 404. 派生资源自带旧标记的同样按原图重建. 手动裁切框 (坐标按放大后的图量过) 不能自动重建: 记 `meta['sr_recrop_failed']` (原因), 以后不再重试、不再重复记备注; 源图没取回的 (可能下次能取回) 只记入 `notes` (`recrop_failed`), 不打该标记. 重建后的海报若满足判定, 按下面正常流程被选中超分.
+3. **判定与逐张超分**: `find_pending_posters` 全从现有数据查出: 对象是未弃置影片 `poster_urls` 里第一张已有本地缓存的海报. 「已超分」= `ResourceStore.is_upscaled`, 即 `meta['sr']` 的成品文件仍在盘上、大小相符、`src_sha256` 仍等于原图哈希; 因此超分关闭期间刮到的、超分失败的海报都没有成品, 自然被选中. 需要超分 = 按**原图**判: 最长边 < `sr.max_dim_threshold`、短边 < `sr.min_short_side` (默认 800) 且文件 ≤ `sr.max_bytes_threshold`, 三者并存须同时满足. 已超分的默认不重做; 换预设 / 倍数 / 格式 / 质量后也默认不重做, `force=true` 只重做标记参数与当前设置不同的. 每张包在 try 里, 出错记 `failed` 与 `notes` 后继续下一张.
+
+**已整理影片的库内海报**: 超分后按整理的模板算出库内海报路径 (`resolve_companion_paths`); 该路径上已有文件才更新 (没有海报或未整理的只更新资源, 整理时自然用成品). 设了**链接模板**的库跳过 (海报位置不确定, 与更新文件标记一致). 取得库锁后**重新读**影片与条目, 确认第一张本地海报仍是这个资源才放, 否则跳过记 `notes`. **只替换能确认是 amane 写出的库内海报**: 该影片文件须有 DONE 的整理记录 (`Repository.organized_media_file_ids`), 没有就跳过并记「未经 amane 整理, 库内海报不动」(不碰用户自己放的或别的工具写的图). 水印用的分辨率照更新文件标记, 经 `sync_effective_definition` 取实测宽高换算的有效值. 更新经 `LibraryImagePlacer.place(…, cover=True)`: 水印、逐字节比较、旧图进回收批次 (`TrashBatchKind.POSTER_UPSCALE`)、写盘走 fsops (受测试模式记账), `keep` 跟随 `scraping.keep_existing_images` (开着时库内已有的海报原样保留, 计入 `place_kept`; 要替换需关掉「保留已有图片」). 放图失败的海报不算做完: 在 `meta['sr_place_pending']` 记「待放图」, 下次运行只重试放图 (`PosterCandidate.place_only`), 不再重新超分; 成功 (无论是否 `place_only`) 一律清掉标记. 超分之前先重判一次是否确实还要做 (已做完的计 `skipped`), 要做才过显存守卫.
+
+**运行窗口与显存**: 开跑时与每张之前: 给了 `window_start` 而本机时间不在 [start, end) 内就停 (`stop_reason="outside_window"`, 定时补跑、`worker.resume_on_start` 暂停后晚开跑都不会在白天跑); 到 `window_end` / `deadline` 做完当前这张就停 (`"deadline"`), `remaining` 记剩余数, 下次运行从数据重新判定天然续做. 本机时间用系统本地时区 (或注入的 zoneinfo) 按**日期**换算, 夏令时切换日的截止时刻也对. 显存守卫 (`sr/gpu_guard.py::GpuGate`, 通用 `UPSCALE` 也用): `llm.enabled` 且 `llm.base_url` 是 Ollama (去掉 `/v1` 取 origin, `GET /api/ps` 返回 `models`) 时, 开跑前与每张之前检查: 有模型留在显存里, 而没有「会用 LLM 的任务」排队 / 运行、且模型 60 秒内没被用过, 就 `POST /api/generate {"model":…, "keep_alive":0}` 卸载 (记入 `unloaded`); 否则每 60 秒再查, 等到窗口结束. 「会用 LLM 的任务」按**列出不用 LLM 的类型**判 (`_NON_LLM_TASKS`: CLEANUP / UPSCALE / POSTER_UPSCALE / SCAN_INVALID / DELETE / TEST_MODE_UNDO / DISCARD / DISCARD_RESTORE / R18_IMPORT / NFO_FIELD_SYNC / SEMANTIC_BENCHMARK), 其余类型在跑都算忙 (刮削、重刮、演员资料与推送、分类去重、译名修复、扫描时的 NFO 导入裁决、审核重试等), 新增的任务类型缺省按忙处理. 「60 秒内用过」依据 `/api/ps` 的 `expires_at`: 默认 `keep_alive` (5 分钟) 下离到期还有 4 分钟以上即刚用过; 另外两次观察之间 `expires_at` 被往后续了也算 (自定义 `keep_alive` 时靠这条). 没给窗口、或 `worker.concurrency` 为 1 (等就是空占唯一的 worker, 排在后面的翻译任务永远轮不到) 时不等, 直接停 (`stop_reason="gpu_busy"`), 留给下次. 不是 Ollama 或没启用翻译时跳过检查.
+
+**触发与查询**: `POST /tasks` 提交 `{"type":"poster_upscale", …}` 或建定时任务 (见下「定时」). `GET /api/sr/pending?library_id=` 返回 `{enabled, pending_posters, pending_media_files, legacy_inplace, legacy_originals, legacy_crops, legacy_backoff}`: `legacy_inplace` 是带旧标记的资源**总数** (含封面、海报、裁切; `legacy_originals` 有来源地址的, `legacy_crops` 裁切派生的, `legacy_backoff` 其中还在失败退避期的), `pending_posters` 里已含仍带旧标记的海报; 供整理前检查, 不改整理流程本身.
 
 ## Worker 并发
 
@@ -197,7 +234,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **即时** (`POST /tasks`): 接收 `TaskSubmission` (含全部即时 type), 经 `resolve_submission` 得到 `(TaskType, Payload)` 后建 Task. REFRESH / ORGANIZE / SCAN_INVALID 只接受 `library_id`, resolve 时由 library 派生 `path` (submission 可显式覆盖) 与 `recursive` / `patterns`; ORGANIZE 还可带 `media_file_ids`, 与显式 `path` 互斥且不含扫描字段. SCRAPE 采用 number / media_id, 二者可同时提交; **`content_type` 可空**, 为空时仅 media_id 按文件路径解析, 有 number 时按番号推断. 覆盖只作用于这一次 `POST /tasks`. ACTOR_SCRAPE 采用 `actor_id`.
 
-**定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; `PATCH` 可修改 name / cron / enabled 与 `submission` (其 `type` 必须等于该计划的 `task_type`, 否则 422); 修改任务类型须删除后重建 (见 [api.md](api.md)).
+**定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; `PATCH` 可修改 name / cron / enabled 与 `submission` (其 `type` 必须等于该计划的 `task_type`, 否则 422); 修改任务类型须删除后重建 (见 [api.md](api.md)).
 
 **cron 口径是持久化格式契约**: `Schedule.cron_local` 为真时 cron 字段按服务所在机器的本机时间 (含夏令时) 解释, 为假时按 UTC (迁移前的存量行). API 与智能体写入 cron 一律置真; 前端表达式不做时区换算, 仅对 `cron_local` 为假的行把 UTC 字段换算为本机墙钟用于显示与预填. 下次运行时间只经 `scheduler/cron.py::next_run_after` 计算, 路由、智能体与调度器共用, `edit_updates` 统一「改 cron 或停用改启用时重算 `next_run`」; 停用的计划不触发, 重新启用不补跑停用期间的触发, 应用停机期间错过的一次在启动后补跑一次.
 
@@ -219,7 +256,17 @@ Metadata 是一等公民, CLEANUP **从不**因「无关联 MediaFile」删除 M
 
 三者分属独立循环 (秒级反应、分钟级 routine、每源间隔的远程拉取), 合并会互相拖高 latency.
 
-**UPSCALE 例行任务**: 扫描全部 `Resource`, 就地超分低质图, `limit` 限单次批量.
+**UPSCALE 例行任务**: 扫描全部 `Resource`, 超分低质图 (成品另存, 原图不动), `limit` 限单次批量.
+
+**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. 新建或修改的 `Schedule.cron` 按本机时间 (含夏令时) 解释, `window_start` / `window_end` 同为本机时间且必须成对给出 (只给一个 422). 例 (每天本机 02:00 开跑, 08:00 截止, 先建成 disabled):
+
+```powershell
+$body = @{ name = "夜间补做海报超分"; cron = "0 2 * * *"; enabled = $false
+           type = "poster_upscale"; payload = @{ window_start = "02:00"; window_end = "08:00" } } | ConvertTo-Json -Depth 4
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:<端口>/api/schedules -ContentType "application/json" -Body $body
+```
+
+确认 `sr.enabled` 打开后, 在定时任务页 (或 `PATCH /schedules/{id}` `{"enabled": true}`) 启用.
 
 **RESCRAPE (滚动补刮)**: 与 `RefreshHandler` 同构的 fan-out — 批量任务只选目标并下发既有刮削. `targets` (`metadata` / `actor`) 每个已选项各自取一批旧条目, 以 `priority=-1` 入队非 force 任务 (见 `handlers/rescrape.py`). 复用 per-site raw 快照仅补缺失站点, 聚合阶段重放当前配置, 因此同时承担「配置变更后再次运行生效」; 它与 SCRAPE 成功后的链式 ACTOR_SCRAPE 正交 (链式跳过 `Actor.raw` 已非空的演员).
 
@@ -238,19 +285,23 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 
 实际片长 (`media_files.duration`, 秒) 由三处写入: 登记 (`register_media_file`)、库扫描 (`RefreshHandler._sync_media_file`, 仅在本来就要读容器头时顺带写) 与「更新文件标记」的强制重读 (`refresh_video_info`, 读不出时保留原值). 文件大小变了 (内容换了) 时扫描先把片长写成空, 读成功再覆盖. 来源是 `media/video_probe.py` 读到的 General 轨时长 (毫秒换算); **按 General 轨的容器格式判可信, 不看后缀**: MPEG-TS / MPEG-PS / BDAV 等没有容器头的格式不取, 并与视频轨自己的时长交叉核对 (差超过 5 秒且超过 5% 不取). 存量由 `VIDEO_INFO_BACKFILL` 补读, 不在库扫描里整库补读, 避免一次扫描压满 NAS 网络盘; 补读按扩展名 (`.ts` / `.m2ts` / `.mpg` / `.vob` 等, `UNTRUSTED_DURATION_SUFFIXES`) 预先跳过不可信格式、不读盘, 单独计入 `untrusted`; 并发用 `asyncio.TaskGroup`, 一个 worker 出错其余被取消.
 
-**一份副本**: 判定口径在 `parsing/duration.py`. 同一影片的多个文件按 `copy_groups` 分成「一份副本」: 没有分集号的文件各算一份; 有分集号的按 (库, 分组目录, 去掉分集标记后的文件名小写) 合成一份 (多段). 分集号与解析器一致 (`parse_file_info(path).cd`): 先看文件名 (`-cd1` / `-part1` 为强标记; `-A` / `-B` / `-1` 这类后缀是弱标记), 再看直接父目录 `CDn` / `PARTn` (此时分组目录取祖父目录, 因为各段在不同的子目录里). 分组键含去掉分集标记后的文件名, 所以 `X-cd1` / `X-cd2` 一组, 中字副本 `X-C-cd1` / `X-C-cd2` 另成一组. 多份副本 (普通 / 无码 / 破解 / 流出 / 中字、保留两份、跨库) 不相加, 各判各的. 弱后缀也可能是整理保留两份时加的重名后缀, 所以: 孤立的一个弱后缀文件、或与无后缀文件并存的, 都当独立一份副本; 只有一组弱后缀且分集号从 1 起连续时才当多段. 组内分集号重复、或弱后缀分集号不连续的组标记 `ambiguous`, **不判** (不建待审, 现存待审记录不动, 旧 NFO 的文件时长也按未知处理). 同目录还有同一组、但还没挂上影片 (没刮削) 的分段时也先不判, 等它刮削后由刮削钩子重判. 每份副本的时长相加, 对照 `Metadata.runtime` (分钟), 容差 `max(标称 × video_info.duration_tolerance_percent / 100, video_info.duration_tolerance_minutes)` (默认 10% 与 5 分钟), 差值大于容差才判, 恰好等于算相符, 偏长偏短同样判. 标称缺失 / 为 0、没有文件、副本里任一文件时长缺失都不判. 两个容差都为 0 时文案里的实际分钟数用一位小数. **放行方向**: 凡是「读不出」都不判、不拦: 标称缺失、任一段时长缺失、分集号对不上、同伴未刮削、传输流 / 节目流不取时长. 这是有意的 (宁可漏判不误拦), 漏掉的由补读任务读到时长后、刮削后、改设置后的重判补上.
+**一份副本**: 判定口径在 `parsing/duration.py`. 同一影片的多个文件按 `copy_groups` 分成「一份副本」: 没有分集号的文件各算一份; 有分集号的按 (库, 分组目录, 去掉分集标记后的文件名小写) 合成一份 (多段). 分集号与解析器一致 (`parse_file_info(path).cd`): 先看文件名 (`-cd1` / `-part1` 为强标记; `-A` / `-B` / `-1` 这类后缀是弱标记), 再看直接父目录 `CDn` / `PARTn` (此时分组目录取祖父目录, 因为各段在不同的子目录里). 分组键含去掉分集标记后的文件名, 所以 `X-cd1` / `X-cd2` 一组, 中字副本 `X-C-cd1` / `X-C-cd2` 另成一组. 多份副本 (普通 / 无码 / 破解 / 流出 / 中字、保留两份、跨库) 不相加, 各判各的. 弱后缀也可能是整理保留两份时加的重名后缀, 所以: 孤立的一个弱后缀文件、或与无后缀文件并存的, 都当独立一份副本; 只有一组弱后缀且分集号从 1 起连续时才当多段. 组内分集号重复、或弱后缀分集号不连续的组标记 `ambiguous`, **不判** (不建待审, 现存待审记录不动, 旧 NFO 的文件时长也按未知处理). 同目录还有同一组、但还没挂上影片 (没刮削) 的分段时也先不判, 等它刮削后由刮削钩子重判; 在凑齐之前**自动整理暂缓**这份副本已刮完的分段 (见下文「多段副本凑齐前暂缓整理」). 每份副本的时长相加, 对照 `Metadata.runtime` (分钟), 容差 `max(标称 × video_info.duration_tolerance_percent / 100, video_info.duration_tolerance_minutes)` (默认 10% 与 5 分钟), 差值大于容差才判, 恰好等于算相符, 偏长偏短同样判. 标称缺失 / 为 0、没有文件、副本里任一文件时长缺失都不判 (`duration_judgeable`). 两个容差都为 0 时文案里的实际分钟数用一位小数. **不判 ≠ 相符**: 不判时不新建待审, 但**已有的待审保持现状** (不撤、不补排整理), 与 `ambiguous` 同样处理; 否则重刮丢了标称、或文件内容换了而新时长还没读出, 都会把已拦下的副本放走. 凡是「读不出」都不新建待审: 标称缺失、任一段时长缺失、分集号对不上、传输流 / 节目流不取时长. 这是有意的 (宁可漏判不误拦), 漏掉的由补读任务读到时长后、刮削后、改设置后的重判补上.
 
 不符的写进**身份审核** (`identity_reviews`, 见 [api.md](api.md)): `kind = duration`、`verdict = DURATION`, `reason = "片长不符：标称 X 分 / 实际 Y 分"`, `file_duration` 是该副本总秒数, `differences = [{"field": "runtime", "nfo": X, "online": Y}]` (界面据此按语言拼文案), 挂在该副本编号最小的文件上. **旧 NFO 审核与片长审核分开存**: 唯一键是 `(media_file_id, kind)`, 同一个文件可以同时有两条, 各管各的 — 旧 NFO 导入「通过」只清 `kind = nfo` 的, 片长核对只动 `kind = duration` 的; `DURATION` 行不进大模型重试 (`list_pending_identity_reviews` 只取 `nfo`). `identity_gate` 两种都查, 并按副本拦: 所在副本有待确认的片长不符时, 副本里所有分段都被拦, 同影片另一份相符的副本不受影响; 确认后一起放行. `review_retry` 与 resolve 路由清掉旧 NFO 审核后照常排整理, 由整理处理器里的门卡自然拦住不符的片长, 不绕过门卡.
 
-`Repository.sync_duration_review(metadata_id, tolerance_percent=, tolerance_minutes=)` 在**一个写事务里**读标称片长与各文件时长再判 (批量核对前先用只读素材筛一遍, 只为不给相符的影片开写事务), 对每份副本: 不符且没有记录 → 新建; 已有待确认的 → 数字变了才刷新 (同一原因不重复建); 此前被撤掉 (`RECHECKED`) 的 → 重新转待审; 人工确认 (`CONFIRMED`) 的 → 不动; 相符 → 仍待确认的记为 `RECHECKED` 撤掉. 副本的组成变了而留下的待审也撤掉. 被撤掉的副本的全部文件作为 `cleared_files` 返回.
+`Repository.sync_duration_review(metadata_id, tolerance_percent=, tolerance_minutes=)` 在**一个写事务里**读标称片长与各文件时长再判 (批量核对前先用只读素材筛一遍, 只为不给相符的影片开写事务), 对每份副本: 不符且没有记录 → 新建; 已有待确认的 → 数字变了才刷新 (同一原因不重复建); 此前被撤掉 (`RECHECKED`) 的 → 重新转待审; 人工确认 (`CONFIRMED`) 的 → 不动; 相符 → 仍待确认的记为 `RECHECKED` 撤掉; 不判 → 不动. 副本的组成变了而留下的待审也撤掉. 新建或转回待审时用 `stamp_group` 记下当前任务的请求分组 (`group_id`, 任务页按组聚合「等审核」; 不在任务里时保留原值). 被撤掉的副本的全部文件作为 `cleared_files` 返回.
 
 **改番号重刮 / 确认快照**: 待审的判定对象是审核所挂文件**当前**挂的影片, 不是审核行里记的那部: 批量核对的待审集合取「审核行记的影片 ∪ 审核所挂文件当前挂的影片」, `sync_duration_review` 也会处理名下的、但文件已改挂别处或已无影片的残留待审 (文件改挂了别的影片就留给那部影片的核对接手). 重判时审核行的 `metadata_id` 更新为当前影片. 人工确认过的审核只在「同一部影片、标称与实际分钟数都与确认时一致」时保持确认 (与旧 NFO 审核的 `_stays_confirmed` 同一做法, 快照就是审核行里的 `differences`), 影片换了、重刮改了标称、或时长变了, 都转回待审. 批量预筛 (`confirmed_duration_snapshots`) 排除确认过且没变的影片, 不为它们开写事务.
 
-**撤掉或确认后补排整理**: `sync_duration_review` 返回被撤掉的副本 (`cleared_files`), `check_durations` **每部影片判完就立刻**对其中还没整理 (``SCRAPED``; 库里没有「已整理」标志, 多排一次对已在去向上的文件是空操作) 且所在库开了自动整理的文件补排 `ORGANIZE` (同库合成一个任务), 不等整批跑完. 补排不在 `sync_duration_review` 的事务里: 任务入队有自己的事务, 漏排也只是这批文件等下一次整理, 不丢信息. 已在排队 (`QUEUED`) 的整理任务里的文件不再重复排; 刮削触发的核对排除刮到的那个文件 (刮削自己已为它排了整理后继). 审核页确认片长不符 (`resolve`) 同样为整份副本补排.
+**撤掉或确认后补排整理**: `sync_duration_review` 返回被撤掉的副本 (`cleared_files`), `check_durations` **每部影片判完就立刻**对其中已刮削 (`SCRAPED`) 且所在库开了自动整理的文件补排 `ORGANIZE` (同库合成一个任务), 不等整批跑完. 补排的是自动整理 (`skip_organized=True`): 已按当前刮削结果整理过的文件执行时跳过 (`organized_media_file_ids`), 也能被之后的刮削后继接管合并 (`_reusable_queued_organize`, 文件范围取并集). 已在排队 (`QUEUED`) 的整理任务里的文件不再重复排; 刮削触发的核对排除刮到的那个文件 (刮削自己已为它排了整理后继). 审核页确认片长不符 (`resolve`) 同样为整份副本补排, 并回到拦下它的那一组 (`group_id=review.group_id`). 补排不在 `sync_duration_review` 的事务里: 入队失败时审核已撤、之后的核对也不会再为它补排, 这批文件停在「已刮削未整理」, 要等它们再被刮削 (派整理后继) 或手动整理; 失败记 error 日志 (带文件 id), 不中断其余影片的核对.
+
+**多段副本凑齐前暂缓整理**: 先刮完的分段若先被整理走, 会与后刮完的分段分到两个目录, 各自被判成「片长不符」. 所以自动整理 (`skip_organized=True`) 的门卡对「所在多段副本同目录还有没挂上影片的同组分段」(`duration_segments_pending`) 的文件暂缓: 不建审核, 结果里记 `segments_pending` 冲突, 工作文件记「分段待齐」. 最后一段刮完、刮削钩子核对没挂上待审时, `release_completed_copy` 为这份副本的其余分段补排整理 (刮到的那一段由刮削后继负责). **出口**: 手动 / 批量提交的整理 (`skip_organized` 为假) 不受暂缓限制, 是剩下的分段永远刮不成 (番号认不出、站点查不到) 时的出路; 把不要的分段删掉或移走后, 手动整理或重刮剩下的分段也会放行. 暂缓不建审核、不会永久扣住: 它只看当下有没有没刮完的同组分段.
 
 核对的触发时机 (都只读库里已存的时长与标称片长, 不碰磁盘):
 - 刮削完成后 (`ScrapeHandler`, 对该影片). **不 fail-open**: 核对本身出错时记错误, 且这次不排自动整理后继 (否则片长不符的文件可能在审核记录建出来之前被整理走), 刮削仍算成功, 结果载荷里 `duration_check_failed: true` (没出错时不出现);
-- 库扫描结束时对时长有变化的影片, 以及「更新文件标记」强制重读后时长有变化的影片; 删掉文件行之后 (扫描移除、整理的清理、清理任务) 对文件所属的影片重判 (副本的组成变了, 挂在被删文件上的审核已随行级联删除, 剩下的分段重新成组). 文件系统监视器的单文件删除事件没有接入, 由下一次扫描 / 启动 / 改设置的重判兜底;
+- 库扫描结束时对时长有变化的影片, 以及「更新文件标记」强制重读后时长有变化的影片 (这一支核对出错只记日志, 不让该项失败);
+- **删掉文件行之后**: 外键开着时挂在被删文件上的片长审核随行级联删除, 同一份副本剩下的分段若不重判, 门卡就会放行. 删行的仓储方法 (`delete_media_file`、`batch_delete_media_files`、`delete_missing_media_file`) 都返回 `RemovedMediaFiles` (删了几行、删前挂的影片), 调用方一律交给 `recheck_after_removal` 重判: 文件系统监视器的删除事件、库扫描移除、整理的清理、清理任务、删除任务、媒体文件删除 API (单个与批量)、重复审核的替换 / 保留旧的、弃置. `tests/handlers/test_duration_removal_paths.py` 逐处核对 `src` 里每个删行调用所在的函数都调了重判. 例外两处: 整理提交 (`commit_organized_media_file`: 文件是被挪走、行被占用行接替, 不是少了一段, 整理途中重判会把同一份副本还没挪的分段误判成不符) 与删库 (整库的行都删了, 副本按库分组, 其余库不受影响). 整理的清理重判出错时, 这次不放行受影响影片的文件 (记 warning); 其余路径出错只记日志, 由下一次扫描 / 启动 / 改设置的重判兜底;
+- 改番号重刮: 文件从旧影片改挂新影片时, 刮削钩子对新旧两部影片都核对 (旧影片那边的副本少了一段);
 - `VIDEO_INFO_BACKFILL` 结束时 (范围内全部已绑定影片, 含此前已读好的: 上一轮中断而没来得及核对的在这里补上);
 - **保存 `video_info` 设置时**: `PATCH /config` 之后 `AppRuntime.schedule_duration_recheck()` 比较新旧 `video_info`, 有变化就在后台对全库重判 (与评分重算同一做法: 新一轮取代未完成的上一轮; 关机时取消并等待). 选这种而不是「重判按钮」, 是因为保存即生效不会漏、重判只读库很快、没有「改了设置忘了点」的状态; 启动时也对一遍, 兜底手改 `config.toml`.
 
@@ -262,8 +313,8 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 
 - **键分组**: 同一分类里 `match_key` 相同的实体直接合并, 标准名取影片最多, 打平取 id 最小. 纯拉丁字母的演员名 (无汉字假名) 的组转待审, 不自动合并. 标签组里有 `VR_TAGS` 的写法时标准名必须取它 (规则候选、大模型组同样), 手动合并也要求如此.
 - **规则候选** (不含演员; 标签同样适用): 键里 `A(B)` 拆开后与别的实体键相等的; 短键 (不少于 3 个字符) 是长键前缀或后缀的 (一组超过 8 个名字的不作候选, 留给大模型从整份名单里判断).
-- **大模型分组**: 名单按键排序, 每批最多 300 个, 附影片数与常见番号前缀, 规则候选作为「请特别判断」一并发送; 只允许使用名单里的名字, 组内名字必须都在输入里且不少于 2 个, `canonical` 不在组内则置空, 格式不对整批作废并记日志 (`llm/facet_dedup.py`). 大模型已判过而没有成组的候选不再提出; 整批失败或候选跨批的, 规则候选交人工. 没有配置大模型时规则候选全部待审, 结果里用 `llm_unconfigured` / `llm_failed` 标明, 文案由前端按多语言显示.
-- **自动合并范围**: 大模型分出的组只有 `facet_dedup.llm_auto_merge_kinds` 里的分类才自动合并, 默认不含系列与标签; 键分组照旧自动合并.
+- **大模型分组**: 名单按键排序, 每批最多 300 个, 附影片数与常见番号前缀, 规则候选作为「请特别判断」一并发送; 只允许使用名单里的名字, 组内名字必须都在输入里且不少于 2 个, `canonical` 不在组内则置空, 格式不对整批作废并记日志 (`llm/facet_dedup.py`). 请求方式沿用 `nfo_import.provider`: `claude_cli` 走本机 CLI (`build_facet_grouper`; 与旧 NFO 裁决共用 `build_handlers` 里建的同一个 `ClaudeCliClient`, 并发上限 `nfo_import.cli_max_concurrency` 与限额冷却一并共用; 冷却期间返回 `None` 即整批失败), 否则走 API. 大模型已判过而没有成组的候选不再提出; 整批失败或候选跨批的, 规则候选交人工. 没有配置大模型时规则候选全部待审, 结果里用 `llm_unconfigured` / `llm_failed` 标明, 文案由前端按多语言显示.
+- **自动合并范围**: 大模型分出的组只有 `facet_dedup.llm_auto_merge_kinds` 里的分类才自动合并, 默认不含系列与标签; 键分组 (含演员) 只看 `auto_merge`, 关闭时同样转待审 (`source=key`).
 - **标签字形**: 开了标签翻译且目标是中文时, 标签组标准名先取已是目标字形的写法, 都不是则取 `to_target_glyphs` 后的写法 (改名并入); VR 固定写法优先. 禁止合并写下「目标字形 → 非目标字形」的别名规则; 审核页合并时服务端同样把标准名转成目标字形. 合并改了标签名时译名表跟随 (`handlers/tag_translation.py::follow_tag_translations`, 失败只记警告), 被改行的原值记进 `MergeRecord.translation_rows`, 撤销时还原.
 - **标准名**: 组内影片最多; 打平取大模型给的 `canonical`, 再取 id 最小. 一组一个事务 (`merge_facet_group`): 标准名是新名字时影片最多的实体改名后并入其余.
 - **判过的组**: 驳回或撤销过的名字集合不再提出; 新组里有两个以上名字同属某个集合时 (比对键组、规则候选、大模型组都一样) 不自动合并, 整组转待审.
