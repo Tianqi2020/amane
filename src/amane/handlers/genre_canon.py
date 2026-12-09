@@ -350,10 +350,8 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
             result.seeded = await self._repo.seed_genre_mappings(load_seed())
 
         await self.report_progress(0, 3, "读取影片标签")
-        scoped = await self._scope(payload)
-        # 标签字段上锁的影片不改 (补救不该绕过用户的锁).
-        films = [film for film in scoped if not film.tags_locked]
-        result.skipped_locked = len(scoped) - len(films)
+        # 标签规范化不受 tags 锁限制、也不改锁 (锁只挡刮削覆盖).
+        films = await self._scope(payload)
         cleaned = {film.metadata_id: service.clean(film.tags, film.number) for film in films}
         counts_by_name = Counter(name for tags in cleaned.values() for name in set(tags))
         await service.resolve(counts_by_name)

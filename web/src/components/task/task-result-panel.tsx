@@ -357,11 +357,6 @@ export function GenreCanonicalizeCounts({
           {t("result.genreCanonicalize.split", { value: result.split ?? 0 })}
         </Badge>
       )}
-      {(result.skipped_locked ?? 0) > 0 && (
-        <Badge variant="light" color="orange">
-          {t("result.genreCanonicalize.skippedLocked", { value: result.skipped_locked ?? 0 })}
-        </Badge>
-      )}
       {(result.translation_failed ?? 0) > 0 && (
         <Badge variant="light" color="red">
           {t("result.genreCanonicalize.translationFailed", {

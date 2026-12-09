@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...enums import Language, MetadataField
+from ...enums import Language
 from ...parsing import is_protected_vr_spelling
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import match_key
@@ -222,7 +222,6 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                             tags=list(meta.tags),
                             raw_tags=raw_tags,
                             number=meta.number,
-                            tags_locked=str(MetadataField.TAGS) in meta.locked_fields,
                         )
                     )
             return films

@@ -5,7 +5,7 @@ from collections.abc import Sequence
 
 from sqlmodel import col, select
 
-from ...enums import GenreMappingAction, GenreMappingOrigin, MetadataField
+from ...enums import GenreMappingAction, GenreMappingOrigin
 from ...parsing.genre_canon import SeedMapping, genre_key
 from ..models import GenreMapping, GenreNameOverride, Metadata, MetadataTag, Tag, TagTranslation
 from ..repo_types import GenreEvidence, GenreReviewDraft, TagFilmRaw, _utcnow
@@ -172,7 +172,7 @@ class GenresRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (
                 await session.exec(
-                    select(col(Metadata.id), col(Metadata.number), col(Metadata.tags), col(Metadata.locked_fields))
+                    select(col(Metadata.id), col(Metadata.number), col(Metadata.tags))
                     .where(col(Metadata.id) > after_id)
                     .order_by(col(Metadata.id))
                     .limit(limit)
@@ -184,9 +184,8 @@ class GenresRepoMixin(RepositoryMixinBase):
                 tags=list(tags or []),
                 raw_tags=[],
                 number=number,
-                tags_locked=str(MetadataField.TAGS) in (locked or []),
             )
-            for meta_id, number, tags, locked in rows
+            for meta_id, number, tags in rows
             if meta_id is not None
         ]
 

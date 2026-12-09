@@ -3104,10 +3104,6 @@ export type GenreCanonicalizeResult = {
      * Split
      */
     split?: number;
-    /**
-     * Skipped Locked
-     */
-    skipped_locked?: number;
 };
 
 /**

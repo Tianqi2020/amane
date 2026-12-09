@@ -5298,11 +5298,6 @@ export const GenreCanonicalizeResultSchema = {
             type: 'integer',
             title: 'Split',
             default: 0
-        },
-        skipped_locked: {
-            type: 'integer',
-            title: 'Skipped Locked',
-            default: 0
         }
     },
     type: 'object',
