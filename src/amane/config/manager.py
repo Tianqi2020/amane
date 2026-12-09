@@ -458,7 +458,7 @@ class SiteConfig(SettingsModel):
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
     )
     """OfficialCrawler 的番号前缀→域名路由."""
-
+    """片商专属站 (giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
     route_by_number: bool = Field(
         default=True,
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},

@@ -18,7 +18,7 @@ from ...enums import SiteName
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..number_prefix_data import DEEPS_PREFIXES
-from ..parsing import extract_all_texts, extract_text
+from ..parsing import extract_all_texts, extract_text, prefix_digits
 
 #: 番号 → (字母前缀, 数字); 开头的数字段 (素人系代码) 本站没有, 不收.
 _NUMBER = re.compile(r"^([a-z]+)[\s_-]*(\d+)$", re.IGNORECASE)
@@ -65,7 +65,12 @@ class DeepsCrawler(Crawler):
 
         number_text = extract_text(html, f"{_row('品番/価格')}/text()")
         found = _PAGE_NUMBER.search(number_text.upper())
-        number = found.group(1) if found else url.rsplit("?", 1)[-1].upper()
+        # 站点可能把入参转到相近番号的另一部: 页面自报的品番须与请求的一致, 解析不到也不当作命中.
+        wanted = url.rsplit("?", 1)[-1]
+        if found is None or prefix_digits(found.group(1)) != prefix_digits(wanted):
+            self.logger.warning("number mismatch", wanted=wanted, found=found.group(1) if found else None, url=url)
+            return None
+        number = found.group(1)
 
         release = extract_text(html, f"{_row('発売日')}/text()") or None
         runtime_match = re.search(r"\d+", extract_text(html, f"{_row('収録時間')}/text()"))
