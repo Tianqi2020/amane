@@ -660,6 +660,7 @@ async def test_retry_cleans_generated_tags_from_candidates(
     assert stored.tags == ["单体作品", "巨乳", "OL", "3P・4P"]
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_retry_reuses_queued_organize(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
 ) -> None:
