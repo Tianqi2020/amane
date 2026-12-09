@@ -18,8 +18,9 @@ from amane.db.models import (
     TaskType,
 )
 from amane.enums import ActorGender, MetadataField
+from amane.handlers.conflict_rules import genders_from_raw
 from amane.handlers.legacy_nfo import judge_identity
-from amane.handlers.review_retry import _genders_from_raw, identity_inputs
+from amane.handlers.review_retry import identity_inputs
 from amane.llm.adjudicator import (
     Adjudication,
     Choice,
@@ -617,7 +618,7 @@ def test_genders_from_raw_snapshots() -> None:
         "mgs": {"actors": [{"name": "甲", "gender": "male"}, {"name": "丙", "gender": "male"}]},
         "local_nfo": {"actors": [{"name": "丁"}]},
     }
-    assert _genders_from_raw(raw) == {"甲": ActorGender.FEMALE, "丙": ActorGender.MALE}
+    assert genders_from_raw(raw) == {"甲": ActorGender.FEMALE, "丙": ActorGender.MALE}
 
 
 @pytest.mark.asyncio(loop_scope="function")
