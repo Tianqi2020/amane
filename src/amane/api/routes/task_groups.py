@@ -1,5 +1,7 @@
 """任务页的请求分组: 列表 / 总览 / 组内任务 / 按组清除."""
 
+import asyncio
+from pathlib import Path
 from typing import Annotated, Literal
 
 import structlog
@@ -26,6 +28,11 @@ from .tasks import _decorate_tasks
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/task-groups", tags=["task-groups"])
+
+
+def _remove_task_dirs(log_dir: Path, task_ids: list[int]) -> None:
+    for task_id in task_ids:
+        remove_task_dir(log_dir, task_id)
 
 
 def _counts(c: StatusCounts) -> TaskGroupCounts:
@@ -117,20 +124,25 @@ async def clear_task_groups(
     emptied: list[int] = []
     for group_id in await repo.groups_with_tasks(req.group_ids):
         outcome = await repo.clear_group_tasks(group_id, include_failed=req.include_failed)
-        for task_id in outcome.deleted_ids:
-            remove_task_dir(config.cold.log_dir, task_id)
-        # 被后裔保护留下的行: 有排队 / 运行中后裔的算「后续未完成」, 其余算「后续有失败」 (与 /tasks/batch 一致).
+        # 记录目录按任务号清: 批量放到线程里做, 不阻塞事件循环.
+        await asyncio.to_thread(_remove_task_dirs, config.cold.log_dir, outcome.deleted_ids)
+        # 被后裔保护留下的行: 有排队 / 运行中后裔的算「后续未完成」, 有失败后裔的算「后续有失败」, 其余
+        # (后裔都已完成但在组外, 如被别的组共享的任务) 单列「后续在其他组」, 绝不算进失败.
         counts = await repo.descendant_counts(outcome.protected_ids)
         kept_pending = sum(1 for pending, _ in counts.values() if pending)
-        kept_failed = len(outcome.protected_ids) - kept_pending
+        kept_failed = sum(1 for pending, failed in counts.values() if not pending and failed)
+        kept_other = len(outcome.protected_ids) - kept_pending - kept_failed
         response.deleted_tasks += outcome.deleted
         response.skipped_status += outcome.kept_status
         response.skipped_pending_descendants += kept_pending
         response.skipped_failed_descendants += kept_failed
+        response.skipped_other_group_descendants += kept_other
         done = outcome.remaining == 0
+        resident = outcome.kind is TaskGroupKind.LOOSE  # 常驻的零散任务组清空了也不删行, 不计入「清掉的组」
         if done:
             emptied.append(group_id)
-            response.cleared += 1
+            if not resident:
+                response.cleared += 1
         else:
             response.skipped += 1
         if outcome.deleted or outcome.remaining:
@@ -141,7 +153,8 @@ async def clear_task_groups(
                     skipped_status=outcome.kept_status,
                     skipped_pending_descendants=kept_pending,
                     skipped_failed_descendants=kept_failed,
-                    removed=done,
+                    skipped_other_group_descendants=kept_other,
+                    removed=done and not resident,
                 )
             )
     await repo.prune_empty_task_groups(emptied)

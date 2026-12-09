@@ -3,8 +3,11 @@
 新增 ``task_groups`` 与 ``tasks.group_id``; 存量任务回填到一个「历史任务」组 (不按旧链根拆分:
 旧任务没有请求归属信息, 单一历史组最简单也最可靠), 并预置常驻的「零散任务」组.
 
+同时给三张审核表 (identity / duplicate / series_folder) 加可空的 ``group_id`` (拦下整理时记下所属组, 任务页
+据此聚合「等审核」), 并让 ``task_groups`` 用 AUTOINCREMENT (清空的组 id 不复用).
+
 Revision ID: 06c77c47af29
-Revises: 4898f6ec5482
+Revises: f139729271a5
 Create Date: 2026-12-09 00:11:42.997277
 """
 
@@ -17,7 +20,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "06c77c47af29"
-down_revision: str | None = "4898f6ec5482"
+down_revision: str | None = "f139729271a5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
