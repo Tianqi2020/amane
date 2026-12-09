@@ -416,6 +416,7 @@ def test_nfo_part_of_strips_the_site_line_from_merged_reason() -> None:
     review = IdentityReview(
         media_file_id=1,
         metadata_id=1,
+        status=IdentityReviewStatus.PENDING,
         verdict=merged.verdict,
         confidence=merged.confidence,
         reason=merged.reason,
@@ -442,6 +443,7 @@ def test_identity_inputs_rebuilds_nfo_part_and_site_part_is_preserved() -> None:
     review = IdentityReview(
         media_file_id=1,
         metadata_id=1,
+        status=IdentityReviewStatus.PENDING,
         verdict=IdentityVerdict.UNAVAILABLE,
         difference_reasons=["actors_disjoint", "source_conflict"],
         differences=[
@@ -460,6 +462,7 @@ def test_identity_inputs_rebuilds_nfo_part_and_site_part_is_preserved() -> None:
     only_site = IdentityReview(
         media_file_id=1,
         metadata_id=1,
+        status=IdentityReviewStatus.PENDING,
         verdict=IdentityVerdict.UNDECIDED,
         difference_reasons=["source_conflict"],
         differences=[{"field": "runtime", "nfo": 123, "online": 89, "site": "javbus"}],
