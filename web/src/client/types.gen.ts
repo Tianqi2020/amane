@@ -7030,6 +7030,10 @@ export type ScrapeResult = {
      * Translation Failed
      */
     translation_failed?: Array<string>;
+    /**
+     * Duration Check Failed
+     */
+    duration_check_failed?: boolean;
 };
 
 /**
