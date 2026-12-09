@@ -166,3 +166,72 @@ class TestConfigRebuild:
         assert resp.status_code == 200
         assert runtime.browser is rebuilt
         assert rebuilt._closed is False
+
+
+class TestConfigValidationRoutes:
+    """PATCH 校验失败不落盘; 重建失败时配置与文件一并回退."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "patch",
+        [
+            {"network": {"rate_limits": {"a.test": 0}}},
+            {"network": {"rate_limits": {"a.test": -1}}},
+            {"network": {"rate_limits": {"": 2}}},
+            {"network": {"no_such": 1}},
+            {"network": {"browser": {"no_such": 1}}},
+            {"llm": {"field_prompts": {"actors": "x"}}},
+            {"llm": {"translate_fields": ["title", "series"]}},
+            {"watcher": {"media_extensions": ["a/b"]}},
+        ],
+    )
+    async def test_invalid_patch_is_422_and_changes_nothing(self, client: AsyncClient, app, patch: dict):
+        path = app.state.runtime.config.cold.config_path
+        file_before = path.read_bytes()
+        hot_before = (await client.get("config")).json()
+
+        resp = await client.patch("config", json=patch)
+
+        assert resp.status_code == 422
+        assert resp.json()["detail"]
+        assert path.read_bytes() == file_before
+        assert (await client.get("config")).json() == hot_before
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_normalized_values_are_returned(self, client: AsyncClient):
+        resp = await client.patch(
+            "config",
+            json={
+                "network": {"rate_limits": {"HTTPS://Img.Example.COM:8443/x": 1.5}},
+                "watcher": {"media_extensions": ["mp4", "MP4", " .Mkv "]},
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["network"]["rate_limits"] == {"img.example.com": 1.5}
+        assert body["watcher"]["media_extensions"] == [".mp4", ".mkv"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_rebuild_failure_rolls_back_file_and_memory(self, client: AsyncClient, app, monkeypatch):
+        runtime = app.state.runtime
+        path = runtime.config.cold.config_path
+        file_before = path.read_bytes()
+        hot_before = (await client.get("config")).json()
+
+        real = runtime.apply_rebuild
+        calls: list[bool] = []
+
+        async def failing(*, skip_if_unchanged: bool = False) -> bool:
+            calls.append(skip_if_unchanged)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return await real(skip_if_unchanged=skip_if_unchanged)
+
+        monkeypatch.setattr(runtime, "apply_rebuild", failing)
+        resp = await client.patch("config", json={"worker": {"concurrency": 5}})
+
+        assert resp.status_code == 422
+        assert "boom" in resp.json()["detail"]
+        assert path.read_bytes() == file_before
+        assert (await client.get("config")).json() == hot_before
+        assert calls == [True, False]
