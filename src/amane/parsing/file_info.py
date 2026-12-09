@@ -325,6 +325,8 @@ class VideoSize(BaseModel, frozen=True):
     height: int
     #: 容器给出的帧率 (fps); 可变帧率等没有标称值时为空.
     frame_rate: float | None = None
+    #: 容器头给出的整段时长 (秒); 读不出 (如 MPEG-TS 没有容器头) 时为空.
+    duration: float | None = None
 
 
 class StereoFormat(StrEnum):

@@ -11,7 +11,7 @@ import httpx2 as httpx
 import structlog
 
 from ..aggregate.reconcile import FieldValue
-from ..config import R18Config, RatingConfig
+from ..config import R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -40,7 +40,9 @@ from ..handlers import (
     SeriesRefreshHandler,
     TestModeUndoHandler,
     UpscaleHandler,
+    VideoInfoBackfillHandler,
 )
+from ..handlers.duration_review import check_durations
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
@@ -255,6 +257,8 @@ class AppRuntime:
     _r18_config: R18Config | None = field(default=None, repr=False)
     _rating_config: RatingConfig | None = field(default=None, repr=False)
     _rating_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _video_info_config: VideoInfoConfig | None = field(default=None, repr=False)
+    _duration_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _browser_key: tuple[BrowserConfig, str | None] | None = field(default=None, repr=False)
     _rebuild_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _retiring: list[RetiringWorker] = field(default_factory=list, repr=False)
@@ -275,6 +279,8 @@ class AppRuntime:
             self._r18_config = self.config.hot.r18.model_copy(deep=True)
         if self._rating_config is None:
             self._rating_config = self.config.hot.rating.model_copy(deep=True)
+        if self._video_info_config is None:
+            self._video_info_config = self.config.hot.video_info.model_copy(deep=True)
         if self.r18_handle is None and self.r18_db is not None:
             self.r18_handle = R18Handle(self.r18_db)
         self._browser_key = self._current_browser_key()
@@ -510,6 +516,41 @@ class AppRuntime:
         else:
             logger.info("ratings recomputed", changed=changed)
 
+    def schedule_duration_recheck(self) -> bool:
+        """``video_info`` 段 (片长核对容差) 变化时在后台按新容差重判全库片长不符: 只用库里已存的时长与标称片长, 不重刮、不读盘.
+
+        新一轮取代尚未结束的上一轮; 返回是否排了新一轮. 没变时什么也不做.
+        """
+        video_info = self.config.hot.video_info
+        if video_info == self._video_info_config:
+            return False
+        self._video_info_config = video_info.model_copy(deep=True)
+        if self._duration_task is not None:
+            self._duration_task.cancel()
+        self._duration_task = asyncio.create_task(self._recheck_durations(self._video_info_config))
+        return True
+
+    async def _recheck_durations(self, config: VideoInfoConfig) -> None:
+        try:
+            summary = await check_durations(self.repo, config)
+        except Exception:
+            logger.warning("duration recheck failed", exc_info=True)
+        else:
+            logger.info(
+                "durations rechecked",
+                checked=summary.checked,
+                created=summary.created,
+                refreshed=summary.refreshed,
+                cleared=summary.cleared,
+            )
+
+    async def wait_duration_recheck(self) -> None:
+        """等待进行中的片长重判结束; 已被取代而取消的一轮不视为错误."""
+        task = self._duration_task
+        if task is not None:
+            with suppress(asyncio.CancelledError):
+                await task
+
     async def wait_rating_recompute(self) -> None:
         """等待进行中的全库评分重算结束; 已被取代而取消的一轮不视为错误."""
         task = self._rating_task
@@ -707,6 +748,7 @@ def build_handlers(
             repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy)
         ),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
+        TaskType.VIDEO_INFO_BACKFILL: VideoInfoBackfillHandler(repo, hot),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(

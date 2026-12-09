@@ -2833,6 +2833,7 @@ export type HotSettings = {
     nfo?: NfoConfig;
     nfo_import?: NfoImportConfig;
     facet_dedup?: FacetDedupConfig;
+    video_info?: VideoInfoConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
     network?: NetworkConfig;
@@ -2982,7 +2983,7 @@ export type IdentityReviewStatus = 'pending' | 'resolved';
  *
  * 为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.
  */
-export type IdentityVerdict = 'no' | 'undecided' | 'low_confidence' | 'unavailable';
+export type IdentityVerdict = 'no' | 'undecided' | 'low_confidence' | 'unavailable' | 'duration';
 
 /**
  * ImageTrashListing
@@ -8178,7 +8179,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission | VideoInfoBackfillSubmission>;
 };
 
 /**
@@ -8529,7 +8530,9 @@ export type TaskResponse = {
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
-    } & NfoFieldSyncResult) | null;
+    } & NfoFieldSyncResult) | ({
+        type: 'video_info_backfill';
+    } & VideoInfoBackfillResult) | null;
 };
 
 /**
@@ -8625,7 +8628,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill';
 
 /**
  * TaskWorkerResponse
@@ -9305,6 +9308,82 @@ export type ValidationError = {
  * 版本是从哪里判出来的, 按优先级: NFO、文件自己的标记、条目类型; 都没有就是普通版.
  */
 export type VersionSource = 'nfo' | 'filename' | 'content_type' | 'none';
+
+/**
+ * VideoInfoBackfillResult
+ */
+export type VideoInfoBackfillResult = {
+    /**
+     * Type
+     */
+    type?: 'video_info_backfill';
+    /**
+     * Total
+     */
+    total?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Probed
+     */
+    probed?: number;
+    /**
+     * Unreadable
+     */
+    unreadable?: number;
+    /**
+     * Duration Checked
+     */
+    duration_checked?: number;
+    /**
+     * Duration Flagged
+     */
+    duration_flagged?: number;
+};
+
+/**
+ * VideoInfoBackfillSubmission
+ */
+export type VideoInfoBackfillSubmission = {
+    /**
+     * Library Id
+     *
+     * 只补这个库的文件; 空表示全部库
+     */
+    library_id?: number | null;
+    /**
+     * Type
+     */
+    type: 'video_info_backfill';
+};
+
+/**
+ * VideoInfoConfig
+ *
+ * 视频文件信息 (画面大小、帧率、片长) 的补读与片长核对.
+ */
+export type VideoInfoConfig = {
+    /**
+     * Probe Concurrency
+     *
+     * 「补读视频信息」任务同时读取的文件数; NAS 网络盘不宜调高
+     */
+    probe_concurrency?: number;
+    /**
+     * Duration Tolerance Percent
+     *
+     * 片长核对容差的比例 (占标称片长的百分比); 与分钟数取较大者
+     */
+    duration_tolerance_percent?: number;
+    /**
+     * Duration Tolerance Minutes
+     *
+     * 片长核对容差的绝对分钟数; 与比例算出的值取较大者
+     */
+    duration_tolerance_minutes?: number;
+};
 
 /**
  * WatcherConfig
@@ -13206,7 +13285,9 @@ export type SubmitTaskData = {
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
         type: 'facet_dedup';
-    } & FacetDedupSubmission);
+    } & FacetDedupSubmission) | ({
+        type: 'video_info_backfill';
+    } & VideoInfoBackfillSubmission);
     path?: never;
     query?: never;
     url: '/api/tasks';

@@ -182,6 +182,9 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 updates["video_width"] = video_size.width
                 updates["video_height"] = video_size.height
                 updates["video_frame_rate"] = video_size.frame_rate
+                if video_size.duration is not None or "size" in updates:
+                    # 内容换了 (大小变了) 而新文件读不出片长时, 旧片长作废.
+                    updates["duration"] = video_size.duration
         if "video_height" not in updates and media.video_height is None and media.definition is not None:
             # 无实测值时有效分辨率取文件名标记, 文件名变化后复核; 有实测值的行不随文件名变化.
             definition = effective_definition(None, parse_file_info(hit.path).definition)

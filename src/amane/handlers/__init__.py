@@ -17,3 +17,4 @@ from .semantic import *
 from .series_refresh import *
 from .test_mode import *
 from .upscale import *
+from .video_info_backfill import *

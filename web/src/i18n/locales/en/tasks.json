@@ -95,7 +95,8 @@
     "test_mode_undo": "Undo test mode",
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
-    "nfo_field_sync": "Sync NFO names"
+    "nfo_field_sync": "Sync NFO names",
+    "video_info_backfill": "Read video info"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -230,6 +231,12 @@
       "notFound": "No NFO {{value}}",
       "failed": "Failed {{value}}",
       "reorganize": "Reorganize queued {{value}}"
+    },
+    "videoInfo": {
+      "probed": "Read {{value}}",
+      "skipped": "Already had duration {{value}}",
+      "unreadable": "Unreadable {{value}}",
+      "flagged": "Duration mismatch {{value}}"
     }
   },
   "status": {
@@ -266,7 +273,8 @@
       "test_mode_undo": "Undo test mode",
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
-      "nfo_field_sync": "Sync NFO names"
+      "nfo_field_sync": "Sync NFO names",
+      "video_info_backfill": "Read video info"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -534,6 +542,12 @@
       "catalog_id": {
         "label": "Catalog",
         "description": "Series catalog ID; use either this or the series ID, leave both empty for all series"
+      }
+    },
+    "video_info_backfill": {
+      "library_id": {
+        "label": "Library",
+        "description": "Only read files of this library; leave empty for all libraries. Files that already have a duration are skipped"
       }
     },
     "facet_dedup": {

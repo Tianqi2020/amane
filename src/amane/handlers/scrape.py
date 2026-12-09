@@ -28,6 +28,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
+from .duration_review import check_durations
 from .identity import record_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
@@ -281,6 +282,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
 
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+        try:
+            # 标称片长可能刚变: 按库里已存的文件时长核对一次 (只读库, 不碰磁盘).
+            await check_durations(self._repo, self._config.video_info, [meta.id])
+        except Exception:
+            current().warning("duration check failed", metadata_id=meta.id, exc_info=True)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)

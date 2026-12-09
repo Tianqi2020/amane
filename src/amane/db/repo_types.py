@@ -486,6 +486,34 @@ class MetadataFields(TypedDict, total=False):
     raw: dict[str, dict[str, object]]
 
 
+@dataclass(frozen=True)
+class DurationFacts:
+    """一部影片的片长核对素材: 标称片长 (分钟) 与它所有文件的 (文件 id, 实际时长秒数); 时长未读出的为 None."""
+
+    runtime: int | None
+    files: list[tuple[int, float | None]]
+
+
+@dataclass(frozen=True)
+class DurationMismatch:
+    """实际片长与标称片长相差超出容差: 记进身份审核所需的数字 (分钟, 供界面按语言拼文案)."""
+
+    runtime_minutes: int
+    actual_minutes: int
+    total_seconds: float
+
+    @property
+    def reason(self) -> str:
+        return f"片长不符：标称 {self.runtime_minutes} 分 / 实际 {self.actual_minutes} 分"
+
+
+class DurationSync(StrEnum):
+    UNCHANGED = "unchanged"
+    CREATED = "created"
+    REFRESHED = "refreshed"
+    CLEARED = "cleared"
+
+
 class MediaFileUpdates(TypedDict, total=False):
     path: str
     number: str | None
