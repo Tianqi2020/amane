@@ -100,6 +100,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "scraping.field_priority": (f"{_ENGINE}::TestComplexScenarios::test_per_field_priority_overrides",),
     "scraping.field_blacklist": (f"{_ENGINE}::TestComplexScenarios::test_per_field_blacklist_skips_site",),
+    "scraping.site_config.*.cookie": (
+        "tests/crawlers/test_site_cookie.py::test_film_site_requests_carry_configured_cookie",
+    ),
+    "agent.history_ttl_s": ("tests/agent/test_session_eviction.py::test_ttl_evicts_idle_sessions_only_after_expiry",),
+    "agent.history_max_sessions": (
+        "tests/agent/test_session_eviction.py::test_lru_evicts_least_recently_used_beyond_limit",
+    ),
     "scraping.site_config.*.base_url": ("tests/crawlers/test_base.py::TestResolveConfig::test_custom_base_url",),
     "scraping.site_config.*.use_proxy": (f"{_SITE_PROXIES}::test_use_proxy_false_goes_direct",),
     "scraping.site_config.*.proxy": (f"{_SITE_PROXIES}::test_site_proxy_applies_to_every_site_host",),
@@ -321,7 +328,6 @@ PENDING: dict[str, str] = {
     "scraping.jpeg_quality": "A.md 行 27: 界面隐藏; 现有用例传形参, 配置到裁切的接线无 A/B.",
     "scraping.field_language": "A.md 行 31: 只在多语言站与翻译路径生效 (Q57), 无改值对比用例.",
     "scraping.site_config.*.browser_backend": "A.md 行 36: 被 network.browser.backend 覆盖, 池不重建时沿用上次后端; 无用例.",
-    "scraping.site_config.*.cookie": "A.md 行 37 (Q57): 14 个站点不读取该字段; 基类合并有用例, 逐站请求头无用例.",
     "scraping.site_config.*.api_token": "A.md 行 38: 仅 theporndb 使用; 现有用例只测无 token 不发请求, 无带 token 的请求头断言.",
     "scraping.site_config.*.official_routes": "A.md 行 39: official 站点读取, tests/crawlers/test_official.py 以夹具构造, 无改值对比.",
     # --- 媒体服务器 ---
@@ -354,8 +360,6 @@ PENDING: dict[str, str] = {
     "agent.sql_timeout_ms": "C.md: 每次现读; 现有用例固定该值.",
     "agent.result_cache_ttl_s": "C.md: 生效; 无用例.",
     "agent.result_cache_max_entries": "C.md: 生效; 无用例.",
-    "agent.history_ttl_s": "C.md (Q57): 后端零引用, 改了不生效.",
-    "agent.history_max_sessions": "C.md (Q57): 后端零引用, 改了不生效.",
     # --- 网络 (A.md) ---
     "network.browser.backend": "A.md 行 48: 覆盖各站点后端顺序; tests/net 对后端选择有用例, 配置到 BrowserPool 的接线无 A/B.",
     "network.browser.bsk_path": "A.md 行 49: 仅 bsk 后端使用; 无改值对比.",
@@ -406,4 +410,4 @@ PENDING: dict[str, str] = {
 }
 
 # 只许调低: 把字段从 PENDING 移到 BEHAVIOR 时同步调低.
-PENDING_LIMIT = 75
+PENDING_LIMIT = 72
