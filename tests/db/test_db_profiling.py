@@ -123,3 +123,24 @@ async def test_locked_write_is_classified_without_replacing_error(tmp_path: Path
     async with engine.begin() as conn:
         await conn.exec_driver_sql("INSERT INTO t VALUES (3)")
     await engine.dispose()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_invalidated_connection_does_not_leak_write_lock(tmp_path: Path) -> None:
+    """写事务中连接被判失效 (如语句执行中被取消) 后, 关闭会话不得抛 PendingRollbackError,
+    且写锁随原始连接一并释放 (回归: 关停取消在跑任务后遗留写锁, 清扫语句等满超时)."""
+    db = tmp_path / "invalid.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db}", connect_args={"timeout": 0.2})
+    install_profiling(engine, DbLogPolicy())
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql("CREATE TABLE t(x)")
+
+    conn = await engine.connect()
+    await conn.begin()
+    await conn.exec_driver_sql("INSERT INTO t VALUES (1)")
+    await conn.invalidate()
+    await conn.close()
+
+    async with engine.begin() as other:
+        await other.exec_driver_sql("INSERT INTO t VALUES (2)")
+    await engine.dispose()
