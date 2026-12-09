@@ -1305,13 +1305,15 @@ class FacetDedupConfig(SettingsModel):
     min_confidence: float = Field(
         default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
     )
-    auto_merge: bool = Field(default=True, description="把握程度够高的重名组自动合并; 关闭后全部进审核页")
+    auto_merge: bool = Field(
+        default=True, description="把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组)"
+    )
     sync_nfo: bool = Field(
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=lambda: ["studio", "publisher", "actor"],
-        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限",
+        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
     )
 
 
