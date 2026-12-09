@@ -150,6 +150,8 @@
     "organizeToHint": "Organized titles are moved into this folder; leave empty to organize inside this library. Pick an existing library, or browse for a new folder (a library is created on save, with no watching and no auto organize)",
     "misfitTo": "Correct to",
     "misfitToHint": "Titles in the wrong library (a series title in a single-title library, a single title in a series library) are organized into this folder. Pick an existing library, or browse for a new folder (a library is created on save)",
+    "outputIgnoredNotice": "An organize destination is set: organizing writes files by the destination library's path templates, link, NFO and resource-copy settings, so these settings of this library do not apply. The organize method, trailer and blacklist rules, minimum file size, subtitle extensions and series check still use this library.",
+    "misfitOutputNote": "Titles in the wrong library are written by the correction library's templates.",
     "pathPlaceholder": "Pick a library, or type / browse for a folder"
   },
   "ingest": {

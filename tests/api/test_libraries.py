@@ -45,7 +45,7 @@ class TestLibraries:
         assert body["link_mode"] == "strm"
         assert body["strm_content_template"] is None
         assert body["write_nfo"] is True
-        assert set(body["copy_resources"]) == {"thumb", "poster", "extrafanart", "trailer"}
+        assert set(body["copy_resources"]) == {"thumb", "poster", "extrafanart"}
         assert body["trailer_pattern"] == "(?i)trailer"
         assert body["blacklist_patterns"] == []
         assert body["min_file_size"] == 0
@@ -648,3 +648,14 @@ class TestOrganizeTargetPaths:
         assert resp.status_code == 422
         assert "不能是本库自己" in resp.text
         assert len((await client.get("libraries")).json()["items"]) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_resources_default_excludes_trailer(client: AsyncClient, repo: Repository, safe_path: Path):
+    target = safe_path / "defaults"
+    target.mkdir()
+    created = await client.post("libraries", json={"path": str(target), "scan": False})
+    assert created.status_code == 201
+    assert set(created.json()["copy_resources"]) == {"thumb", "poster", "extrafanart"}
+    via_repo = await repo.create_library(name="r", path=str(safe_path))
+    assert set(via_repo.copy_resources) == {"thumb", "poster", "extrafanart"}

@@ -1,5 +1,6 @@
 import {
   Accordion,
+  Alert,
   Anchor,
   Badge,
   Button,
@@ -477,6 +478,11 @@ export function LibraryFormFields({
             }}
           />
         </SimpleGrid>
+        {value.organize_target_path.trim() !== "" && (
+          <Alert color="blue" variant="light">
+            {t("organizeTarget.outputIgnoredNotice")}
+          </Alert>
+        )}
         <div className={classes.alignedRow}>
           <Input.Label className={classes.l1} htmlFor="library-subtitle-extensions">
             {t("fieldSubtitleExtensions")}
@@ -686,7 +692,7 @@ export function LibraryFormFields({
         />
         <PathPicker
           label={t("organizeTarget.misfitTo")}
-          description={t("organizeTarget.misfitToHint")}
+          description={`${t("organizeTarget.misfitToHint")} ${t("organizeTarget.misfitOutputNote")}`}
           placeholder={t("organizeTarget.pathPlaceholder")}
           value={value.misfit_target_path}
           onChange={(misfit_target_path) => onChange({ ...value, misfit_target_path })}
