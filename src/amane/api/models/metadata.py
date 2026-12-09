@@ -5,10 +5,11 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ...db import Metadata
+from ...db.completeness import CompletenessState
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.repo_types import USER_RATING_MAX
-from ...enums import ActorGender, MetadataField
+from ...enums import ActorGender, CompletenessItem, MetadataField
 from ...handlers import CacheKind
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
@@ -85,6 +86,10 @@ class MetadataListItem(BaseModel):
     """
     discarded_at: datetime | None = None
     """弃置时刻; 非空即弃置状态 (视频已移出媒体库, 只留元数据与预告片)."""
+    missing: list[CompletenessItem] = []
+    """缺失的必需信息项 (必需项见设置 ``completeness.required``); 只有列表与详情查询会填, 单条写接口留空."""
+    missing_source_none: list[CompletenessItem] = []
+    """``missing`` 中所有来源快照都没给这一项的子集 (来源本来就没有, 重新刮削也补不上)."""
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -149,8 +154,33 @@ class MetadataListResponse(BaseModel):
     semantic_hits: list[SemanticHitInfo] = Field(default_factory=list)
 
 
+class CompletenessEntry(BaseModel):
+    item: CompletenessItem
+    state: CompletenessState
+    required: bool
+    """该项是否在设置 ``completeness.required`` 里."""
+
+
+class CompletenessStatsItem(BaseModel):
+    item: CompletenessItem
+    required: bool
+    missing: int
+    """缺这一项的影片数."""
+    source_none: int
+    """``missing`` 中来源本来就没有的部分; ``missing - source_none`` 即「没刮到」."""
+
+
+class CompletenessStatsResponse(BaseModel):
+    """口径: 全库, 不含已弃置的影片; 不随列表筛选、搜索变化."""
+
+    total: int
+    items: list[CompletenessStatsItem]
+
+
 class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
+    completeness: list[CompletenessEntry] = []
+    """全部检查项的逐项状态."""
     files: list[MediaFileResponse]
     user_tags: list[UserTagResponse] = []
     comments: list[CommentResponse] = []
