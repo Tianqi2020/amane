@@ -76,7 +76,8 @@
     "created": "Created",
     "updated": "Updated",
     "fileCount": "Files",
-    "random": "Random"
+    "random": "Random",
+    "scorePersonal": "Personal rating"
   },
   "actions": {
     "scrape": "Re-scrape",
@@ -111,7 +112,10 @@
       "poster": "Poster",
       "thumb": "Cover",
       "extrafanart": "Fanart",
-      "sourceUrls": "Source Links"
+      "sourceUrls": "Source Links",
+      "userRating": "Personal rating",
+      "rating": "Composite rating",
+      "siteScores": "Site scores"
     },
     "connections": "Related Files",
     "noFiles": "No related files",
@@ -189,7 +193,10 @@
     "playbackCopied": "Copied to clipboard",
     "playbackCopyFailed": "Copy failed",
     "playbackCommentPosted": "Timestamp comment posted",
-    "playbackCommentFailed": "Failed to post comment"
+    "playbackCommentFailed": "Failed to post comment",
+    "userRating": {
+      "placeholder": "0-10"
+    }
   },
   "browse": {
     "title": "Browse",
@@ -385,7 +392,10 @@
       "label": "Extra Fanart URLs"
     },
     "scores": {
-      "label": "Scores"
+      "label": "Site scores"
+    },
+    "user_rating": {
+      "label": "Personal rating (0-10)"
     },
     "external_ids": {
       "label": "External IDs"
