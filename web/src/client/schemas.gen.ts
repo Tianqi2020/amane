@@ -2282,6 +2282,7 @@ export const DataUsageTypeSchema = {
         'semantic_index',
         'semantic_models',
         'sr_tools',
+        'sr_posters',
         'gfriends_index',
         'agent_sessions',
         'plugins',
@@ -2427,6 +2428,41 @@ export const DesktopResponseSchema = {
         'data_dir'
     ],
     title: 'DesktopResponse'
+} as const;
+
+export const DisagreementMajoritySchema = {
+    properties: {
+        value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Value'
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        }
+    },
+    type: 'object',
+    required: [
+        'value',
+        'sites'
+    ],
+    title: 'DisagreementMajority'
 } as const;
 
 export const DiscardArchiveStatusSchema = {
@@ -3106,6 +3142,40 @@ export const ErrorRowSchema = {
     ],
     title: 'ErrorRow',
     description: '回合异常; 文案直接进助手气泡.'
+} as const;
+
+export const ExcludedSourceSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        conflicts_with: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Conflicts With'
+        },
+        dimensions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Dimensions'
+        },
+        needs_review: {
+            type: 'boolean',
+            title: 'Needs Review',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'ExcludedSource',
+    description: '站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.'
 } as const;
 
 export const FacetBatchActionSchema = {
@@ -4401,6 +4471,69 @@ export const FeedUpdateRequestSchema = {
     title: 'FeedUpdateRequest'
 } as const;
 
+export const FieldDisagreementSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        chosen_site: {
+            type: 'string',
+            title: 'Chosen Site'
+        },
+        chosen: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Chosen'
+        },
+        majority: {
+            $ref: '#/components/schemas/DisagreementMajority'
+        },
+        values: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Values'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'chosen_site',
+        'chosen',
+        'majority',
+        'values'
+    ],
+    title: 'FieldDisagreement',
+    description: '取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.'
+} as const;
+
 export const FileItemSchema = {
     properties: {
         name: {
@@ -4759,397 +4892,6 @@ export const FootprintNoticeKindSchema = {
     description: '未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.'
 } as const;
 
-export const GenreCanonicalizeResultSchema = {
-    properties: {
-        type: {
-            type: 'string',
-            const: 'genre_canonicalize',
-            title: 'Type',
-            default: 'genre_canonicalize'
-        },
-        dry_run: {
-            type: 'boolean',
-            title: 'Dry Run',
-            default: false
-        },
-        tags_before: {
-            type: 'integer',
-            title: 'Tags Before',
-            default: 0
-        },
-        tags_after: {
-            type: 'integer',
-            title: 'Tags After',
-            default: 0
-        },
-        films_changed: {
-            type: 'integer',
-            title: 'Films Changed',
-            default: 0
-        },
-        mapped: {
-            type: 'integer',
-            title: 'Mapped',
-            default: 0
-        },
-        attr_dropped: {
-            type: 'integer',
-            title: 'Attr Dropped',
-            default: 0
-        },
-        kept: {
-            type: 'integer',
-            title: 'Kept',
-            default: 0
-        },
-        pending_review: {
-            type: 'integer',
-            title: 'Pending Review',
-            default: 0
-        },
-        llm_decided: {
-            type: 'integer',
-            title: 'Llm Decided',
-            default: 0
-        },
-        seeded: {
-            type: 'integer',
-            title: 'Seeded',
-            default: 0
-        },
-        translation_failed: {
-            type: 'integer',
-            title: 'Translation Failed',
-            default: 0
-        }
-    },
-    type: 'object',
-    title: 'GenreCanonicalizeResult'
-} as const;
-
-export const GenreCanonicalizeSubmissionSchema = {
-    properties: {
-        dry_run: {
-            type: 'boolean',
-            title: 'Dry Run',
-            description: '只预览: 按同一口径算数, 不写库、不联网',
-            default: false
-        },
-        use_llm: {
-            type: 'boolean',
-            title: 'Use Llm',
-            description: '把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)',
-            default: true
-        },
-        tags: {
-            anyOf: [
-                {
-                    items: {
-                        type: 'string'
-                    },
-                    type: 'array'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Tags',
-            description: '只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库'
-        },
-        type: {
-            type: 'string',
-            const: 'genre_canonicalize',
-            title: 'Type'
-        }
-    },
-    type: 'object',
-    required: [
-        'type'
-    ],
-    title: 'GenreCanonicalizeSubmission'
-} as const;
-
-export const GenreCatalogResponseSchema = {
-    properties: {
-        items: {
-            items: {
-                $ref: '#/components/schemas/GenreItem'
-            },
-            type: 'array',
-            title: 'Items'
-        }
-    },
-    type: 'object',
-    required: [
-        'items'
-    ],
-    title: 'GenreCatalogResponse'
-} as const;
-
-export const GenreItemSchema = {
-    properties: {
-        code: {
-            type: 'string',
-            title: 'Code'
-        },
-        group: {
-            type: 'string',
-            title: 'Group'
-        },
-        kind: {
-            $ref: '#/components/schemas/GenreKind'
-        },
-        ja: {
-            type: 'string',
-            title: 'Ja'
-        },
-        jl_zh: {
-            type: 'string',
-            title: 'Jl Zh'
-        },
-        en: {
-            type: 'string',
-            title: 'En'
-        },
-        builtin_zh_cn: {
-            type: 'string',
-            title: 'Builtin Zh Cn'
-        },
-        builtin_zh_tw: {
-            type: 'string',
-            title: 'Builtin Zh Tw'
-        },
-        zh_cn: {
-            type: 'string',
-            title: 'Zh Cn'
-        },
-        zh_tw: {
-            type: 'string',
-            title: 'Zh Tw'
-        },
-        overridden: {
-            type: 'boolean',
-            title: 'Overridden'
-        }
-    },
-    type: 'object',
-    required: [
-        'code',
-        'group',
-        'kind',
-        'ja',
-        'jl_zh',
-        'en',
-        'builtin_zh_cn',
-        'builtin_zh_tw',
-        'zh_cn',
-        'zh_tw',
-        'overridden'
-    ],
-    title: 'GenreItem'
-} as const;
-
-export const GenreKindSchema = {
-    type: 'string',
-    enum: [
-        'content',
-        'attr'
-    ],
-    title: 'GenreKind'
-} as const;
-
-export const GenreMappingActionSchema = {
-    type: 'string',
-    enum: [
-        'map',
-        'attr',
-        'keep',
-        'review'
-    ],
-    title: 'GenreMappingAction',
-    description: '标签写法落到 JavLibrary 类别表的处理方式.'
-} as const;
-
-export const GenreMappingOriginSchema = {
-    type: 'string',
-    enum: [
-        'seed',
-        'rule',
-        'llm',
-        'manual'
-    ],
-    title: 'GenreMappingOrigin'
-} as const;
-
-export const GenreMappingRequestSchema = {
-    properties: {
-        source_name: {
-            type: 'string',
-            minLength: 1,
-            title: 'Source Name'
-        },
-        action: {
-            $ref: '#/components/schemas/GenreMappingAction',
-            description: 'map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃'
-        },
-        code: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Code',
-            description: 'action 为 map 时的类别代码'
-        }
-    },
-    type: 'object',
-    required: [
-        'source_name',
-        'action'
-    ],
-    title: 'GenreMappingRequest'
-} as const;
-
-export const GenreNameRequestSchema = {
-    properties: {
-        zh_cn: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Zh Cn',
-            description: '简中显示名; 空表示不覆盖'
-        },
-        zh_tw: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Zh Tw',
-            description: '繁中显示名; 空表示不覆盖'
-        }
-    },
-    type: 'object',
-    title: 'GenreNameRequest'
-} as const;
-
-export const GenreNameResponseSchema = {
-    properties: {
-        item: {
-            $ref: '#/components/schemas/GenreItem'
-        },
-        renamed_tag: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Renamed Tag'
-        },
-        changed_metadata: {
-            type: 'integer',
-            title: 'Changed Metadata',
-            default: 0
-        }
-    },
-    type: 'object',
-    required: [
-        'item'
-    ],
-    title: 'GenreNameResponse'
-} as const;
-
-export const GenreReviewItemSchema = {
-    properties: {
-        source_name: {
-            type: 'string',
-            title: 'Source Name'
-        },
-        film_count: {
-            type: 'integer',
-            title: 'Film Count'
-        },
-        suggested_code: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Suggested Code'
-        },
-        suggested_name: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Suggested Name'
-        },
-        confidence: {
-            type: 'number',
-            title: 'Confidence'
-        },
-        reason: {
-            type: 'string',
-            title: 'Reason'
-        },
-        origin: {
-            $ref: '#/components/schemas/GenreMappingOrigin'
-        }
-    },
-    type: 'object',
-    required: [
-        'source_name',
-        'film_count',
-        'confidence',
-        'reason',
-        'origin'
-    ],
-    title: 'GenreReviewItem'
-} as const;
-
-export const GenreReviewListResponseSchema = {
-    properties: {
-        items: {
-            items: {
-                $ref: '#/components/schemas/GenreReviewItem'
-            },
-            type: 'array',
-            title: 'Items'
-        },
-        total: {
-            type: 'integer',
-            title: 'Total'
-        }
-    },
-    type: 'object',
-    required: [
-        'items',
-        'total'
-    ],
-    title: 'GenreReviewListResponse'
-} as const;
-
 export const HTTPValidationErrorSchema = {
     properties: {
         detail: {
@@ -5210,7 +4952,15 @@ export const HotSettingsSchema = {
                         'dmm',
                         'javdb',
                         'javbus',
-                        'official'
+                        'official',
+                        'faleno',
+                        'dahlia',
+                        'deeps',
+                        'gloryquest',
+                        'nagae',
+                        'waap',
+                        'mousouzoku',
+                        'aurora'
                     ],
                     chinese: [
                         'iqqtv',
@@ -5309,6 +5059,21 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    aurora: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     avbase: {
                         browser_backend: [],
                         cookie: {},
@@ -5370,6 +5135,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     dahlia: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    deeps: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5505,6 +5285,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     giga: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    gloryquest: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5699,7 +5494,37 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    mousouzoku: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     muramura: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    nagae: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5775,6 +5600,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     theporndb: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    waap: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5967,8 +5807,12 @@ export const HotSettingsSchema = {
                 enabled: false,
                 max_dim_threshold: 1200,
                 max_bytes_threshold: 2097152,
+                min_short_side: 800,
+                outscale: 4,
                 preset: 'waifu-photo-2x',
                 output_format: 'jpg',
+                tile: 0,
+                jpeg_quality: 92,
                 tta: false,
                 concurrency: 2
             }
@@ -6141,6 +5985,17 @@ export const IdentityDifferenceSchema = {
                 }
             ],
             title: 'Online'
+        },
+        site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Site'
         }
     },
     type: 'object',
@@ -6150,7 +6005,7 @@ export const IdentityDifferenceSchema = {
         'online'
     ],
     title: 'IdentityDifference',
-    description: '旧 NFO 与网上不一致的一项 (标题仅供参考).'
+    description: '旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.'
 } as const;
 
 export const IdentityResolutionSchema = {
@@ -12117,6 +11972,314 @@ export const PluginResponseSchema = {
     title: 'PluginResponse'
 } as const;
 
+export const PosterUpscaleResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type',
+            default: 'poster_upscale'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        upscaled: {
+            type: 'integer',
+            title: 'Upscaled',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        placed: {
+            type: 'integer',
+            title: 'Placed',
+            default: 0
+        },
+        place_failed: {
+            type: 'integer',
+            title: 'Place Failed',
+            default: 0
+        },
+        place_kept: {
+            type: 'integer',
+            title: 'Place Kept',
+            default: 0
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes'
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
+        },
+        legacy_total: {
+            type: 'integer',
+            title: 'Legacy Total',
+            default: 0
+        },
+        repaired: {
+            type: 'integer',
+            title: 'Repaired',
+            default: 0
+        },
+        repair_failed: {
+            type: 'integer',
+            title: 'Repair Failed',
+            default: 0
+        },
+        repair_backoff: {
+            type: 'integer',
+            title: 'Repair Backoff',
+            default: 0
+        },
+        recropped: {
+            type: 'integer',
+            title: 'Recropped',
+            default: 0
+        },
+        recrop_failed: {
+            type: 'integer',
+            title: 'Recrop Failed',
+            default: 0
+        },
+        place_pending: {
+            type: 'integer',
+            title: 'Place Pending',
+            default: 0
+        },
+        remaining: {
+            type: 'integer',
+            title: 'Remaining',
+            default: 0
+        },
+        unloaded: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unloaded'
+        }
+    },
+    type: 'object',
+    title: 'PosterUpscaleResult'
+} as const;
+
+export const PosterUpscaleSubmissionSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只处理该库的影片; 缺省为全部库',
+            'x-widget': 'LibraryPicker'
+        },
+        media_file_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Media File Ids',
+            description: '只处理这些影片文件的海报; 缺省不限'
+        },
+        limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit',
+            description: '单次最多尝试超分的海报数 (成功与失败都计); 空表示不限'
+        },
+        window_start: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window Start',
+            description: '开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00'
+        },
+        window_end: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window End',
+            description: '截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限'
+        },
+        deadline: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Deadline',
+            description: '截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的'
+        },
+        force: {
+            type: 'boolean',
+            title: 'Force',
+            description: '已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'PosterUpscaleSubmission'
+} as const;
+
+export const ProvenanceStageSchema = {
+    type: 'string',
+    enum: [
+        'aggregate',
+        'translate',
+        'images',
+        'legacy_nfo',
+        'nfo_write'
+    ],
+    title: 'ProvenanceStage'
+} as const;
+
+export const ProvenanceStageSummarySchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        fingerprint: {
+            type: 'string',
+            title: 'Fingerprint',
+            description: '当前设置下该步骤的指纹'
+        },
+        recorded: {
+            type: 'integer',
+            title: 'Recorded',
+            description: '该步骤有记录的影片数'
+        },
+        unrecorded: {
+            type: 'integer',
+            title: 'Unrecorded',
+            description: '该步骤没有记录的影片数; 可选步骤未执行过的影片同样计入'
+        },
+        stale_settings: {
+            type: 'integer',
+            title: 'Stale Settings',
+            description: '记录的指纹与当前不同的影片数'
+        },
+        stale_code: {
+            type: 'integer',
+            title: 'Stale Code',
+            description: '记录的代码版本与当前不同的影片数'
+        }
+    },
+    type: 'object',
+    required: [
+        'stage',
+        'fingerprint',
+        'recorded',
+        'unrecorded',
+        'stale_settings',
+        'stale_code'
+    ],
+    title: 'ProvenanceStageSummary'
+} as const;
+
+export const ProvenanceSummaryResponseSchema = {
+    properties: {
+        code_version: {
+            type: 'string',
+            title: 'Code Version'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '影片总数'
+        },
+        without_record: {
+            type: 'integer',
+            title: 'Without Record',
+            description: '没有任何来历记录的影片数'
+        },
+        stages: {
+            items: {
+                $ref: '#/components/schemas/ProvenanceStageSummary'
+            },
+            type: 'array',
+            title: 'Stages'
+        }
+    },
+    type: 'object',
+    required: [
+        'code_version',
+        'total',
+        'without_record',
+        'stages'
+    ],
+    title: 'ProvenanceSummaryResponse'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -12837,7 +13000,8 @@ export const RoutineTypeSchema = {
         'r18_import',
         'rescrape',
         'semantic_index',
-        'series_refresh'
+        'series_refresh',
+        'poster_upscale'
     ],
     title: 'RoutineType'
 } as const;
@@ -13317,6 +13481,9 @@ export const ScheduleCreateRequestSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Submission',
@@ -13324,6 +13491,7 @@ export const ScheduleCreateRequestSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -13412,6 +13580,9 @@ export const ScheduleResponseSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Payload',
@@ -13419,6 +13590,7 @@ export const ScheduleResponseSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -13525,12 +13697,16 @@ export const ScheduleUpdateRequestSchema = {
                         },
                         {
                             $ref: '#/components/schemas/SeriesRefreshSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/PosterUpscaleSubmission'
                         }
                     ],
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
                             cleanup: '#/components/schemas/CleanupSubmission',
+                            poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                             r18_import: '#/components/schemas/R18ImportSubmission',
                             rescrape: '#/components/schemas/RescrapeSubmission',
                             semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -13613,6 +13789,27 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Translation Failed'
+        },
+        excluded_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Excluded Sources'
+        },
+        disputed_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Disputed Sources'
+        },
+        field_disagreements: {
+            items: {
+                $ref: '#/components/schemas/FieldDisagreement'
+            },
+            type: 'array',
+            title: 'Field Disagreements'
         }
     },
     type: 'object',
@@ -13744,11 +13941,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13757,6 +13956,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13768,12 +13968,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -13795,11 +13998,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13808,6 +14013,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13819,12 +14025,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -13846,11 +14055,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13859,6 +14070,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13870,12 +14082,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -15455,7 +15670,15 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         extra_number_prefixes: {
@@ -15468,7 +15691,15 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         rate_limit: {
@@ -15514,11 +15745,13 @@ export const SiteNameSchema = {
         '10musume',
         '1pondo',
         'airav',
+        'aurora',
         'avbase',
         'avsox',
         'c0930',
         'caribbeancom',
         'dahlia',
+        'deeps',
         'dmm',
         'faleno',
         'fc2',
@@ -15528,6 +15761,7 @@ export const SiteNameSchema = {
         'getchu',
         'gfriends',
         'giga',
+        'gloryquest',
         'h0930',
         'h4610',
         'heyzo',
@@ -15540,12 +15774,15 @@ export const SiteNameSchema = {
         'local_nfo',
         'mgstage',
         'minnano',
+        'mousouzoku',
         'muramura',
+        'nagae',
         'official',
         'pacopacomama',
         'prestige',
         'r18dev',
         'theporndb',
+        'waap',
         'wikipedia',
         'xcity'
     ],
@@ -15832,6 +16069,23 @@ export const SrConfigSchema = {
             title: 'Max Bytes Threshold',
             default: 2097152
         },
+        min_short_side: {
+            type: 'integer',
+            maximum: 8192,
+            minimum: 64,
+            title: 'Min Short Side',
+            default: 800
+        },
+        outscale: {
+            type: 'integer',
+            enum: [
+                2,
+                3,
+                4
+            ],
+            title: 'Outscale',
+            default: 4
+        },
         preset: {
             $ref: '#/components/schemas/SrPreset',
             default: 'waifu-photo-2x'
@@ -15845,6 +16099,20 @@ export const SrConfigSchema = {
             ],
             title: 'Output Format',
             default: 'jpg'
+        },
+        tile: {
+            type: 'integer',
+            maximum: 4096,
+            minimum: 0,
+            title: 'Tile',
+            default: 0
+        },
+        jpeg_quality: {
+            type: 'integer',
+            maximum: 100,
+            minimum: 50,
+            title: 'Jpeg Quality',
+            default: 92
         },
         tta: {
             type: 'boolean',
@@ -15865,6 +16133,57 @@ export const SrConfigSchema = {
     title: 'SrConfig'
 } as const;
 
+export const SrPendingResponseSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '``sr.enabled``: 关闭时批量超分任务不运行'
+        },
+        pending_posters: {
+            type: 'integer',
+            title: 'Pending Posters',
+            description: '待超分的海报资源数 (按资源去重)'
+        },
+        pending_media_files: {
+            type: 'integer',
+            title: 'Pending Media Files',
+            description: '用到这些海报的影片文件数'
+        },
+        legacy_inplace: {
+            type: 'integer',
+            title: 'Legacy Inplace',
+            description: '带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切'
+        },
+        legacy_originals: {
+            type: 'integer',
+            title: 'Legacy Originals',
+            description: '其中有来源地址的 (封面、海报、剧照等) 资源数'
+        },
+        legacy_crops: {
+            type: 'integer',
+            title: 'Legacy Crops',
+            description: '其中裁切派生的资源数'
+        },
+        legacy_backoff: {
+            type: 'integer',
+            title: 'Legacy Backoff',
+            description: '其中上次取回失败、还在退避期的资源数'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'pending_posters',
+        'pending_media_files',
+        'legacy_inplace',
+        'legacy_originals',
+        'legacy_crops',
+        'legacy_backoff'
+    ],
+    title: 'SrPendingResponse'
+} as const;
+
 export const SrPresetSchema = {
     type: 'string',
     enum: [
@@ -15872,6 +16191,108 @@ export const SrPresetSchema = {
         'waifu-photo-2x'
     ],
     title: 'SrPreset'
+} as const;
+
+export const StaleProvenanceItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        recorded_fingerprint: {
+            type: 'string',
+            title: 'Recorded Fingerprint'
+        },
+        recorded_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Recorded At'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        },
+        code_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Code Version'
+        },
+        changed_keys: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Keys',
+            description: '记录时与当前取值不同的设置路径, 升序'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'recorded_fingerprint',
+        'recorded_at',
+        'task_id',
+        'code_version',
+        'changed_keys'
+    ],
+    title: 'StaleProvenanceItem'
+} as const;
+
+export const StaleProvenanceResponseSchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        fingerprint: {
+            type: 'string',
+            title: 'Fingerprint',
+            description: '当前设置下该步骤的指纹'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/StaleProvenanceItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'stage',
+        'fingerprint',
+        'items',
+        'total'
+    ],
+    title: 'StaleProvenanceResponse'
 } as const;
 
 export const StereoFormatSchema = {
@@ -15886,6 +16307,179 @@ export const StereoFormatSchema = {
     ],
     title: 'StereoFormat',
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
+} as const;
+
+export const TagTranslateLeftoverItemSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        translated: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Translated'
+        },
+        new_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'New Name'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        merged: {
+            type: 'boolean',
+            title: 'Merged',
+            default: false
+        },
+        status: {
+            $ref: '#/components/schemas/TagTranslateLeftoverStatus'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'status'
+    ],
+    title: 'TagTranslateLeftoverItem'
+} as const;
+
+export const TagTranslateLeftoverResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type',
+            default: 'tag_translate_leftover'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        translated: {
+            type: 'integer',
+            title: 'Translated',
+            default: 0
+        },
+        merged: {
+            type: 'integer',
+            title: 'Merged',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        tags_changed: {
+            type: 'integer',
+            title: 'Tags Changed',
+            default: 0
+        },
+        metadata_affected: {
+            type: 'integer',
+            title: 'Metadata Affected',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        },
+        nfo_sync_disabled: {
+            type: 'boolean',
+            title: 'Nfo Sync Disabled',
+            default: false
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/TagTranslateLeftoverItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    title: 'TagTranslateLeftoverResult'
+} as const;
+
+export const TagTranslateLeftoverStatusSchema = {
+    type: 'string',
+    enum: [
+        'planned',
+        'changed',
+        'failed',
+        'skipped'
+    ],
+    title: 'TagTranslateLeftoverStatus'
+} as const;
+
+export const TagTranslateLeftoverSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'TagTranslateLeftoverSubmission'
 } as const;
 
 export const TagTranslationItemSchema = {
@@ -16253,16 +16847,19 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/SeriesRefreshSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/PosterUpscaleSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
                         $ref: '#/components/schemas/NfoTagRepairSubmission'
                     },
                     {
-                        $ref: '#/components/schemas/GenreCanonicalizeSubmission'
+                        $ref: '#/components/schemas/TagTranslationRepairSubmission'
                     },
                     {
-                        $ref: '#/components/schemas/TagTranslationRepairSubmission'
+                        $ref: '#/components/schemas/TagTranslateLeftoverSubmission'
                     }
                 ],
                 discriminator: {
@@ -16273,9 +16870,9 @@ export const TaskBatchSubmitRequestSchema = {
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
-                        genre_canonicalize: '#/components/schemas/GenreCanonicalizeSubmission',
                         nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
+                        poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                         r18_import: '#/components/schemas/R18ImportSubmission',
                         refresh: '#/components/schemas/RefreshSubmission',
                         rescrape: '#/components/schemas/RescrapeSubmission',
@@ -16284,6 +16881,7 @@ export const TaskBatchSubmitRequestSchema = {
                         semantic_benchmark: '#/components/schemas/SemanticBenchmarkSubmission',
                         semantic_index: '#/components/schemas/SemanticIndexSubmission',
                         series_refresh: '#/components/schemas/SeriesRefreshSubmission',
+                        tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverSubmission',
                         tag_translation_repair: '#/components/schemas/TagTranslationRepairSubmission',
                         upscale: '#/components/schemas/UpscaleSubmission'
                     }
@@ -17254,6 +17852,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SeriesRefreshResult'
                         },
                         {
+                            $ref: '#/components/schemas/PosterUpscaleResult'
+                        },
+                        {
                             $ref: '#/components/schemas/TestModeUndoResult'
                         },
                         {
@@ -17272,10 +17873,10 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/NfoTagRepairResult'
                         },
                         {
-                            $ref: '#/components/schemas/GenreCanonicalizeResult'
+                            $ref: '#/components/schemas/TagTranslationRepairResult'
                         },
                         {
-                            $ref: '#/components/schemas/TagTranslationRepairResult'
+                            $ref: '#/components/schemas/TagTranslateLeftoverResult'
                         }
                     ],
                     discriminator: {
@@ -17288,10 +17889,10 @@ export const TaskResponseSchema = {
                             discard: '#/components/schemas/DiscardResult',
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
-                            genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
                             rescrape: '#/components/schemas/RescrapeResult',
@@ -17300,6 +17901,7 @@ export const TaskResponseSchema = {
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
+                            tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
                             upscale: '#/components/schemas/UpscaleResult'
@@ -17478,9 +18080,10 @@ export const TaskTypeSchema = {
         'discard_restore',
         'facet_dedup',
         'nfo_field_sync',
+        'poster_upscale',
         'tag_translation_repair',
         'nfo_tag_repair',
-        'genre_canonicalize'
+        'tag_translate_leftover'
     ],
     title: 'TaskType'
 } as const;
@@ -17987,6 +18590,7 @@ export const TrashBatchKindSchema = {
         'file_marks',
         'duplicate',
         'restore',
+        'poster_upscale',
         'unknown'
     ],
     title: 'TrashBatchKind'
@@ -18256,6 +18860,22 @@ export const UpscaleResultSchema = {
         failed: {
             type: 'integer',
             title: 'Failed'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
         }
     },
     type: 'object',

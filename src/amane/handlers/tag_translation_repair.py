@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 import structlog
 
 from ..config import HotSettings
-from ..db.models import FacetKind, TaskType
+from ..db.models import FacetKind
 from ..db.repo_types import FacetDedupEntity, FacetRename, MechanicalTagTranslation, MetadataFacetChange
 from ..db.repository import Repository
 from ..enums import Language
@@ -18,15 +18,26 @@ from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.language import has_kana
 from ..utils.name_key import match_key
 from .models import TagTranslationRepairPayload, TagTranslationRepairResult
-from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
-from .tag_translation import follow_tag_translations
+from .tag_translation import follow_tag_translations, submit_rename_sync
 
 logger = structlog.get_logger()
 
-__all__ = ["TagTranslationRepairHandler"]
+__all__ = ["TagTranslationRepairHandler", "canonical_tag_name"]
 
-_SYNC_CHUNK = 1000
+
+def canonical_tag_name(group: Sequence[FacetDedupEntity], target: Language) -> str:
+    """同键的一组标签里留哪个写法: VR 写法优先, 其次已是目标字形的, 再按影片数多、id 小."""
+    ranked = sorted(
+        group,
+        key=lambda e: (
+            not is_protected_vr_spelling(e.name),
+            to_target_glyphs(e.name, target) != e.name,
+            -e.count,
+            e.id,
+        ),
+    )
+    return ranked[0].name
 
 
 class _Run:
@@ -216,16 +227,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
 
     @staticmethod
     def _canonical(group: list[FacetDedupEntity], target: Language) -> str:
-        ranked = sorted(
-            group,
-            key=lambda e: (
-                not is_protected_vr_spelling(e.name),
-                to_target_glyphs(e.name, target) != e.name,
-                -e.count,
-                e.id,
-            ),
-        )
-        return ranked[0].name
+        return canonical_tag_name(group, target)
 
     async def _merge_same_key(self, run: _Run, target: Language) -> None:
         groups: dict[str, list[FacetDedupEntity]] = defaultdict(list)
@@ -282,17 +284,6 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         run.result.films_deduped = len(applied)
 
     async def _flush_sync(self, run: _Run) -> None:
-        """把攒下的改名按「改名集合 → 实际受影响影片」分组, 每组提交同步任务 (每 1000 部影片一个)."""
+        """把攒下的改名提交成 NFO 同步任务, 见 ``submit_rename_sync``."""
         pending, run.pending = run.pending, {}
-        if not self._hot.facet_dedup.sync_nfo or not pending:
-            return
-        groups: dict[tuple[tuple[str, str], ...], list[int]] = defaultdict(list)
-        for metadata_id, pairs in pending.items():
-            groups[tuple(pairs)].append(metadata_id)
-        for pairs, ids in groups.items():
-            renames = [FacetRename(kind=FacetKind.TAG, old=old, new=new) for old, new in pairs]
-            for start in range(0, len(ids), _SYNC_CHUNK):
-                payload = nfo_sync_payload(renames, ids[start : start + _SYNC_CHUNK])
-                if payload is not None:
-                    await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
-                    run.result.nfo_sync_tasks += 1
+        run.result.nfo_sync_tasks += await submit_rename_sync(self._repo, self._hot, pending)

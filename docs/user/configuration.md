@@ -106,6 +106,7 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 ├── agent/sessions/              智能体会话记录
 ├── plugins/                     插件代码 (sources/) 与各插件的数据
 ├── tools/                       图像超分程序, 首次使用时按平台下载
+├── resources-sr/                超分海报成品 (原图在 resources/ 里), 数据用量页算作「超分海报」
 ├── watermarks/                  可选, 自定义水印 PNG
 └── logs/                        日志 (默认位置, 见下文)
 ```
@@ -128,13 +129,13 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 
 | 分区 | 内容 | 详见 |
 |------|------|------|
-| 影片刮削 | 刮削时下载的资源、海报裁切、整理时保留已有图片 (关闭时旧图片挪入 `.amane_trash`, 见 [整理](organize.md)), 类型路由、字段优先级、字段排除、字段语言偏好、站点配置 (含 giga / prestige / mgstage 的「按番号路由」与补充前缀) | [刮削](scraping.md); 站点代理与登录 Cookie 见 [网络与站点访问](network.md); 番号路由见 [站点配置](scraping.md) |
+| 影片刮削 | 刮削时下载的资源、海报裁切、整理时保留已有图片 (关闭时旧图片挪入 `.amane_trash`, 见 [整理](organize.md)), 类型路由、字段优先级、字段排除、字段语言偏好、站点配置 (含片商专属站的「按番号路由」与补充前缀) | [刮削](scraping.md); 站点代理与登录 Cookie 见 [网络与站点访问](network.md); 番号路由见 [站点配置](scraping.md) |
 | 演员刮削 | 演员资料与头像来源的优先级、下载头像、影片刮削后自动刮削演员、演员刮削后自动推送、gFriends 仓库 | [刮削](scraping.md) |
 | 媒体服务器 | Emby / Jellyfin 的地址、API Key、证书校验 | [对接 Emby / Jellyfin](media-server.md#push-config) |
 | NFO | 标签写入元素、系列写为合集、锁定元数据、分级 | [对接 Emby / Jellyfin](media-server.md#nfo-options) |
 | 智能体 | API 类型、端点、密钥、模型、默认思考强度、输出上限 | [智能体](agent.md) |
 | 网络 | 代理、请求超时、重试、速率限制、浏览器渲染、下载 | [网络与站点访问](network.md) |
-| 图像超分 | 刮削时超分、尺寸与文件大小阈值、预设、输出格式 | [刮削](scraping.md) |
+| 图像超分 | 批量超分开关、尺寸与文件大小阈值、放大倍数、预设、输出格式 | [刮削](scraping.md) |
 | 水印 | 启用水印、水印大小、各类水印的位置 | [整理与路径模板](organize.md#watermark) |
 | LLM 翻译 | 启用翻译、翻译字段、API 配置、系统提示词与字段提示词 | [刮削](scraping.md) |
 | r18 | r18.dev 数据源: PostgreSQL 连接串、数据包地址、只读角色 | [刮削](scraping.md) |
