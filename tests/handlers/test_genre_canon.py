@@ -414,3 +414,35 @@ async def test_translation_hitting_an_attribute_is_not_dropped_but_goes_to_revie
     assert outcome.tags == ["高清"]  # 译文是属性词: 不据此丢标签
     rows = await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
     assert [(r.source_name, r.raw_names, r.reason) for r in rows] == [("高清", ["ひみつの写法"], "译文命中属性")]
+
+
+async def test_seeding_removes_stale_seed_rows_and_replaces_pending_placeholders(repo: Repository) -> None:
+    from amane.parsing.genre_canon import load_seed
+
+    await repo.seed_genre_mappings(load_seed())
+    await repo.set_genre_mapping(
+        "旧版种子写法", GenreMappingAction.KEEP, GenreMappingOrigin.SEED, keep_name="旧版种子写法"
+    )
+    await repo.set_genre_mapping("人工写法", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="人工写法")
+    # 刮削时先把 偷窥 记成了待判占位, 之后新版种子给了它明确的映射.
+    async with repo._write_session() as session:
+        row = (await session.exec(select(GenreMapping).where(GenreMapping.source_name == "偷窥"))).one()
+        row.origin, row.action, row.code, row.confidence = (
+            GenreMappingOrigin.RULE,
+            GenreMappingAction.REVIEW,
+            None,
+            0.0,
+        )
+        session.add(row)
+        await session.commit()
+
+    await repo.seed_genre_mappings(load_seed())
+
+    rows = await repo.get_genre_mappings([genre_key(n) for n in ("旧版种子写法", "人工写法", "偷窥")])
+    assert genre_key("旧版种子写法") not in rows  # 种子里已没有: 删
+    assert rows[genre_key("人工写法")].origin is GenreMappingOrigin.MANUAL
+    assert (rows[genre_key("偷窥")].origin, rows[genre_key("偷窥")].action) == (
+        GenreMappingOrigin.SEED,
+        GenreMappingAction.MAP,
+    )
+    assert all(r.source_name != "偷窥" for r in await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW]))
