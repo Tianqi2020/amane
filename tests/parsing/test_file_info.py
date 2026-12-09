@@ -11,6 +11,7 @@ from amane.parsing import (
     extract_number,
     infer_content_type,
     is_amateur,
+    is_protected_vr_spelling,
     is_uncensored,
     is_vr,
     is_vr_tag,
@@ -670,7 +671,7 @@ VR_CASES: list[tuple[list[str], bool]] = [
     (["VRっぽい"], False),
     (["8K VR"], False),
     (["ハイクオリティ VR"], False),
-    (["ＶＲ"], True),
+    (["ＶＲ"], False),
     # 番号不参与判定: 厂商前缀里的 VR 与含 VR 的非 VR 番号都无法区分
     (["MDVR-123"], False),
     (["SVR-123"], False),
@@ -749,8 +750,17 @@ def test_subtitle_suffix(video: str, subtitle: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("tag", "expected"),
-    [("VR専用", True), ("ＶＲ専用", True), ("ｖｒ", True), (" 8KVR ", True), ("VRっぽい", False), ("ＶＲ专用", False)],
+    ("tag", "vr_tag", "protected"),
+    [
+        ("VR専用", True, True),
+        ("ＶＲ専用", False, True),
+        ("ｖｒ", False, True),
+        (" 8KVR ", True, True),
+        ("VRっぽい", False, False),
+        ("ＶＲ专用", False, False),
+    ],
 )
-def test_is_vr_tag_ignores_width(tag: str, expected: bool) -> None:
-    assert is_vr_tag(tag) is expected
+def test_vr_spelling_predicates(tag: str, vr_tag: bool, protected: bool) -> None:
+    """判定口径 (is_vr_tag, 与 SQL 一致) 不做 NFKC; 补救与 NFO 改名的保护口径做."""
+    assert is_vr_tag(tag) is vr_tag
+    assert is_protected_vr_spelling(tag) is protected
