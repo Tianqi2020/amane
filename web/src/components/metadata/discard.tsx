@@ -1,0 +1,292 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Chip,
+  Group,
+  Modal,
+  Stack,
+  TagsInput,
+  Text,
+  Textarea,
+  Title,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { IconArchive, IconArrowBackUp } from "@tabler/icons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  discardMetadataMutation,
+  getConfigOptions,
+  getDiscardArchivesOptions,
+  getMetadataQueryKey,
+  listMetadataQueryKey,
+  restoreDiscardMutation,
+} from "@/client/@tanstack/react-query.gen";
+import { getTask } from "@/client/sdk.gen";
+import type { MetadataResponse } from "@/client/types.gen";
+import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
+
+/** 弃置 / 撤销都是后台任务: 轮询到任务结束, 再交给调用方 (失败时带任务的原因). */
+function useWatchedTask(onSettled: (error: string | null) => void) {
+  const [watching, setWatching] = useState(false);
+  const aliveRef = useRef(true);
+  const settledRef = useRef(onSettled);
+  useEffect(() => {
+    settledRef.current = onSettled;
+  });
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  async function watch(taskId: number) {
+    setWatching(true);
+    try {
+      while (aliveRef.current) {
+        const { data } = await getTask({ path: { task_id: taskId } });
+        if (data?.status === "done" || data?.status === "failed") {
+          if (aliveRef.current)
+            settledRef.current(data.status === "failed" ? (data.error ?? "") : null);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    } finally {
+      if (aliveRef.current) setWatching(false);
+    }
+  }
+
+  return { watching, watch: (taskId: number) => void watch(taskId) };
+}
+
+function useRefreshDetail(metadataId: number) {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({
+      queryKey: getMetadataQueryKey({ path: { metadata_id: metadataId } }),
+    });
+    void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
+  };
+}
+
+export function DiscardButton({ metadataId, disabled }: { metadataId: number; disabled: boolean }) {
+  const { t } = useTranslation(["metadata", "common"]);
+  const [open, setOpen] = useState(false);
+  const refresh = useRefreshDetail(metadataId);
+  const queryClient = useQueryClient();
+  const { data: config } = useQuery(getConfigOptions());
+  const presets = config?.discard?.preset_reasons ?? [];
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [custom, setCustom] = useState<string[]>([]);
+  const [comment, setComment] = useState("");
+
+  const task = useWatchedTask((error) => {
+    refresh();
+    if (error === null) {
+      notifications.show({ message: t("discard.done"), color: "blue" });
+    } else {
+      notifications.show({
+        title: t("discard.failed"),
+        message: error || t("common:toast.operationFailed"),
+        color: "red",
+        autoClose: false,
+      });
+    }
+  });
+
+  const mutation = useMutation({
+    ...discardMetadataMutation(),
+    onSuccess: (response) => {
+      setOpen(false);
+      setChosen([]);
+      setCustom([]);
+      setComment("");
+      task.watch(response.task_id);
+      notifications.show({ message: t("discard.submitted"), color: "blue" });
+      // 新原因已并入预设.
+      void queryClient.invalidateQueries({ queryKey: getConfigOptions().queryKey });
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+
+  const reasons = [...new Set([...chosen, ...custom.map((item) => item.trim())])].filter(Boolean);
+
+  return (
+    <>
+      <Button
+        size="xs"
+        variant="light"
+        color="orange"
+        leftSection={<IconArchive size={14} />}
+        loading={task.watching || mutation.isPending}
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        {t("discard.action")}
+      </Button>
+      <Modal opened={open} onClose={() => setOpen(false)} title={t("discard.title")} size="lg">
+        <Stack gap="md">
+          <Alert color="orange" variant="light">
+            {t("discard.notice")}
+          </Alert>
+          <div>
+            <Text size="sm" fw={500} mb={6}>
+              {t("discard.reasons")}
+            </Text>
+            <Chip.Group multiple value={chosen} onChange={setChosen}>
+              <Group gap={6}>
+                {presets.map((reason) => (
+                  <Chip key={reason} value={reason} size="xs">
+                    {reason}
+                  </Chip>
+                ))}
+              </Group>
+            </Chip.Group>
+          </div>
+          <TagsInput
+            label={t("discard.customReasons")}
+            description={t("discard.customReasonsHint")}
+            value={custom}
+            onChange={setCustom}
+          />
+          <Textarea
+            label={t("discard.comment")}
+            value={comment}
+            onChange={(event) => setComment(event.currentTarget.value)}
+            autosize
+            minRows={2}
+            maxRows={6}
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setOpen(false)}>
+              {t("common:actions.cancel")}
+            </Button>
+            <Button
+              color="orange"
+              loading={mutation.isPending}
+              onClick={() =>
+                mutation.mutate({
+                  path: { metadata_id: metadataId },
+                  body: { reasons, comment: comment.trim() },
+                })
+              }
+            >
+              {t("discard.confirm")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
+  );
+}
+
+/** 弃置态: 原因、评价、时间、压缩包位置, 以及「撤销弃置」. */
+export function DiscardedPanel({ item }: { item: MetadataResponse }) {
+  const { t } = useTranslation(["metadata", "common"]);
+  const refresh = useRefreshDetail(item.id);
+  const { data: archives } = useQuery(
+    getDiscardArchivesOptions({ path: { metadata_id: item.id } }),
+  );
+  const record = item.discard;
+  const missing = (archives?.archives ?? []).some((archive) => !archive.exists);
+
+  const task = useWatchedTask((error) => {
+    refresh();
+    if (error === null) {
+      notifications.show({ message: t("discard.restored"), color: "blue" });
+    } else {
+      notifications.show({
+        title: t("discard.restoreFailed"),
+        message: error || t("common:toast.operationFailed"),
+        color: "red",
+        autoClose: false,
+      });
+    }
+  });
+
+  const mutation = useMutation({
+    ...restoreDiscardMutation(),
+    onSuccess: (response) => {
+      task.watch(response.task_id);
+      notifications.show({ message: t("discard.restoreSubmitted"), color: "blue" });
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+
+  async function handleRestore() {
+    const clearOnly = missing;
+    const ok = await confirm({
+      title: t("discard.restore"),
+      message: clearOnly ? t("discard.confirmClearOnly") : t("discard.confirmRestore"),
+      confirmLabel: clearOnly ? t("discard.clearOnly") : t("discard.restore"),
+    });
+    if (!ok) return;
+    mutation.mutate({ path: { metadata_id: item.id }, body: { clear_only: clearOnly } });
+  }
+
+  return (
+    <Card withBorder radius="md" p="md">
+      <Stack gap="xs">
+        <Group justify="space-between" align="center">
+          <Group gap="xs">
+            <IconArchive size={18} aria-hidden />
+            <Title order={5}>{t("discard.state")}</Title>
+            {item.discarded_at && (
+              <Text size="sm" c="dimmed">
+                {new Date(item.discarded_at).toLocaleString()}
+              </Text>
+            )}
+          </Group>
+          <Button
+            size="xs"
+            variant="light"
+            leftSection={<IconArrowBackUp size={14} />}
+            loading={task.watching || mutation.isPending}
+            onClick={() => void handleRestore()}
+          >
+            {missing ? t("discard.clearOnly") : t("discard.restore")}
+          </Button>
+        </Group>
+        {record?.reasons && record.reasons.length > 0 && (
+          <Group gap={6}>
+            {record.reasons.map((reason) => (
+              <Badge key={reason} color="orange" variant="light">
+                {reason}
+              </Badge>
+            ))}
+          </Group>
+        )}
+        {record?.comment && <Text size="sm">{record.comment}</Text>}
+        <Text size="xs" c="dimmed">
+          {t("discard.trailerOnly")}
+        </Text>
+        {(archives?.archives ?? []).map((archive) => (
+          <Group key={archive.archive_path} gap="xs" wrap="nowrap">
+            <Text size="xs" ff="monospace" truncate="end" style={{ flex: 1, minWidth: 0 }}>
+              {archive.archive_path}
+            </Text>
+            {!archive.exists && (
+              <Badge size="xs" color="red" variant="light">
+                {t("discard.archiveMissing")}
+              </Badge>
+            )}
+          </Group>
+        ))}
+      </Stack>
+    </Card>
+  );
+}

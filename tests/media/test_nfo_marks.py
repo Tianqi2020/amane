@@ -12,6 +12,7 @@ from amane.media.nfo_marks import (
     FileMarksNfoOutcome,
     PatchOutcome,
     build_rules,
+    patch_nfo_discard_mark,
     patch_nfo_file_marks,
     patch_tags,
 )
@@ -1041,3 +1042,38 @@ async def test_patch_nfo_file_marks_empty_trailer_pattern_counts_every_video(tmp
     )
 
     assert result.outcome is FileMarksNfoOutcome.AMBIGUOUS
+
+
+DISCARD_LF = LF.replace("  <tag>巨乳</tag>\n", "  <tag>巨乳</tag>\n  <tag>弃置</tag>\n", 1)
+
+
+@pytest.mark.parametrize(
+    ("raw", "discarded", "outcome", "expected"),
+    [
+        (LF.encode(), True, FileMarksNfoOutcome.CHANGED, DISCARD_LF.encode()),
+        (DISCARD_LF.encode(), True, FileMarksNfoOutcome.UNCHANGED, DISCARD_LF.encode()),
+        (DISCARD_LF.encode(), False, FileMarksNfoOutcome.CHANGED, LF.encode()),
+        (LF.encode(), False, FileMarksNfoOutcome.UNCHANGED, LF.encode()),
+        (b"<movie>\n<title>A</title>\n", True, FileMarksNfoOutcome.FAILED, b"<movie>\n<title>A</title>\n"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_patch_nfo_discard_mark_without_video_on_disk(
+    tmp_path: Path, raw: bytes, discarded: bool, outcome: FileMarksNfoOutcome, expected: bytes
+) -> None:
+    """弃置后视频已不在盘上, NFO 仍按视频名定位; 其余字节不动."""
+    gone = tmp_path / "ABC-123.mp4"
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_bytes(raw)
+
+    result = await patch_nfo_discard_mark(gone, discarded=discarded, options=_cfg(), library_root=tmp_path)
+
+    assert result.outcome is outcome
+    assert nfo.read_bytes() == expected
+
+
+@pytest.mark.asyncio
+async def test_patch_nfo_discard_mark_no_nfo(tmp_path: Path) -> None:
+    result = await patch_nfo_discard_mark(tmp_path / "X-1.mp4", discarded=True, options=_cfg(), library_root=tmp_path)
+
+    assert result.outcome is FileMarksNfoOutcome.NO_NFO

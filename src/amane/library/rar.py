@@ -1,0 +1,230 @@
+"""rar 命令行程序的封装: 打包、校验、列出、解压. 全部同步, 调用方放进线程池.
+
+约束:
+
+- 子进程不开控制台窗口 (Windows 用 ``CREATE_NO_WINDOW``), 标准输入接空设备, 绝不等待输入 (没有密码时显式 ``-p-``).
+- 打包不带 ``-df`` 等会让 rar 删源文件的开关: 源文件由调用方在校验通过后自己处理.
+- 密码只出现在命令行里: 日志与异常信息里的命令一律不打印, 程序输出里出现的密码也替换成 ``***``.
+- 输出按 UTF-8 解码 (``-scfr``), 列表里的文件名才与磁盘上的一致; 列表的字段标签随 rar 的界面语言变化,
+  所以只按位置解析 (名称、类型、大小、压缩后大小), 不认标签文字.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import structlog
+
+logger = structlog.get_logger()
+
+_CREATE_NO_WINDOW = 0x08000000
+_POLL_SECONDS = 0.5
+_MASK = "***"
+_TAIL_LINES = 8
+_REAP_SECONDS = 5.0
+
+
+class RarError(Exception):
+    """rar 调用失败; 信息已去掉密码, 可以直接写进任务日志与结果."""
+
+
+class RarCancelled(RarError):
+    """调用方在 rar 运行期间要求取消, 进程已被结束."""
+
+
+@dataclass(frozen=True, slots=True)
+class RarEntry:
+    """压缩包里的一个文件."""
+
+    name: str
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
+class RarRun:
+    returncode: int
+    output: str
+    """标准输出与标准错误合并后的文本 (已去掉密码)."""
+
+
+def nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+@dataclass(frozen=True, slots=True)
+class RarTool:
+    """``exe`` 是 rar 程序的路径或命令名; ``password`` 为空表示不加密."""
+
+    exe: str
+    password: str = ""
+    recovery_percent: int = 0
+
+    def pack(self, archive: Path, members: Sequence[Path], *, cancel: threading.Event, timeout: float) -> RarRun:
+        """把 ``members`` (绝对路径, 只存文件名) 存储 (不压缩) 进新建的 ``archive``; 不删源文件.
+
+        ``archive`` 不能已存在: rar 会往已有压缩包里追加.
+        """
+        if archive.exists():
+            raise RarError(f"压缩包已存在, 不追加: {archive}")
+        switches = ["-m0", "-ep1", "-idq"]
+        if self.recovery_percent > 0:
+            switches.append(f"-rr{self.recovery_percent}%")
+        if self.password:
+            switches.append(f"-hp{self.password}")
+        return self._run("a", switches, [str(archive), *map(str, members)], cancel=cancel, timeout=timeout)
+
+    def test(self, archive: Path, *, cancel: threading.Event, timeout: float) -> RarRun:
+        """``rar t``: 校验压缩包里全部数据."""
+        return self._run("t", ["-idq", self._read_password_switch()], [str(archive)], cancel=cancel, timeout=timeout)
+
+    def list_entries(self, archive: Path, *, cancel: threading.Event, timeout: float) -> list[RarEntry]:
+        """``rar lt``: 列出包内文件 (名字与字节数). 解析不了就抛 ``RarError``, 不猜."""
+        run = self._run(
+            "lt",
+            ["-idcd", self._read_password_switch()],
+            [str(archive)],
+            cancel=cancel,
+            timeout=timeout,
+            check=True,
+        )
+        return parse_listing(run.output)
+
+    def extract(self, archive: Path, dest_dir: Path, *, cancel: threading.Event, timeout: float) -> RarRun:
+        """``rar x``: 解压到 ``dest_dir`` (已存在, 应为空目录); 不覆盖已有文件."""
+        destination = os.path.join(dest_dir, "")  # noqa: PTH118 - 要结尾带分隔符的字符串, rar 才把它当目录
+        return self._run(
+            "x",
+            ["-idq", "-o-", self._read_password_switch()],
+            [str(archive), destination],
+            cancel=cancel,
+            timeout=timeout,
+        )
+
+    def _read_password_switch(self) -> str:
+        return f"-p{self.password}" if self.password else "-p-"
+
+    def scrub(self, text: str) -> str:
+        """去掉文本里的密码."""
+        return text.replace(self.password, _MASK) if self.password else text
+
+    def _run(
+        self,
+        command: str,
+        switches: Sequence[str],
+        operands: Sequence[str],
+        *,
+        cancel: threading.Event,
+        timeout: float,
+        check: bool = False,
+    ) -> RarRun:
+        # ``--`` 之后的参数一律当文件名, 文件名以 "-" 开头也不会被当成开关.
+        argv = [self.exe, command, "-scfr", *switches, "--", *operands]
+        creationflags = _CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        try:
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            raise RarError(f"无法启动 rar ({self.exe}): {self.scrub(str(exc))}") from exc
+        waited = 0.0
+        while True:
+            try:
+                raw, _ = process.communicate(timeout=_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                waited += _POLL_SECONDS
+                if cancel.is_set():
+                    _kill(process)
+                    raise RarCancelled(f"rar {command} 已取消") from None
+                if waited >= timeout:
+                    _kill(process)
+                    raise RarError(f"rar {command} 超过 {int(timeout)} 秒未结束, 已终止") from None
+                continue
+            break
+        output = self.scrub(raw.decode("utf-8", errors="replace"))
+        run = RarRun(returncode=process.returncode, output=output)
+        if run.returncode != 0:
+            raise RarError(f"rar {command} 失败 (退出码 {run.returncode}): {tail(output)}")
+        if check and not output.strip():
+            raise RarError(f"rar {command} 没有输出")
+        return run
+
+
+def _kill(process: subprocess.Popen[bytes]) -> None:
+    """结束子进程并回收; 它的子孙还攥着输出管道时不无限等下去."""
+    process.kill()
+    try:
+        process.communicate(timeout=_REAP_SECONDS)
+    except subprocess.TimeoutExpired:
+        logger.warning("rar output pipe still held after kill", pid=process.pid)
+
+
+def tail(output: str, lines: int = _TAIL_LINES) -> str:
+    """输出末尾的几行非空行, 用于错误说明."""
+    kept = [line.strip() for line in output.splitlines() if line.strip()]
+    return " | ".join(kept[-lines:]) if kept else "(无输出)"
+
+
+def parse_listing(output: str) -> list[RarEntry]:
+    """解析 ``rar lt`` 的输出.
+
+    空行分块: 第一块是压缩包自身的信息, 之后每块是一个条目, 前四行依次是名称、类型、大小、压缩后大小 (``标签: 值``).
+    条目块的结构对不上、大小不是整数都抛 ``RarError``, 宁可校验失败也不凭猜测放行.
+    """
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    for line in output.splitlines():
+        if line.strip():
+            current.append(line)
+        elif current:
+            blocks.append(current)
+            current = []
+    if current:
+        blocks.append(current)
+    if len(blocks) < 2:
+        raise RarError("无法解析 rar 的文件列表: 没有条目")
+    entries: list[RarEntry] = []
+    for block in blocks[1:]:
+        if len(block) < 4:
+            raise RarError(f"无法解析 rar 的文件列表: 条目只有 {len(block)} 行")
+        name = _value(block[0])
+        size_text = _value(block[2])
+        if not name or not size_text.isdigit():
+            raise RarError("无法解析 rar 的文件列表: 名称或大小的格式不符")
+        entries.append(RarEntry(name=nfc(name), size=int(size_text)))
+    return entries
+
+
+def _value(line: str) -> str:
+    """``标签: 值`` 取值 (只按第一个冒号切, 文件名里可以有冒号以外的任何字符)."""
+    _, _, value = line.partition(": ")
+    return value.strip()
+
+
+def locate_rar(configured: str) -> str:
+    """配置的 rar 程序对应的可执行文件路径; 找不到抛 ``RarError``.
+
+    带路径分隔符的按文件路径找, 只有程序名的到 PATH 里找.
+    """
+    value = configured.strip()
+    if not value:
+        raise RarError("尚未设置 rar 程序路径 (设置 → 弃置 → rar_path)")
+    if "/" in value or "\\" in value:
+        if not Path(value).is_file():
+            raise RarError(f"找不到 rar 程序: {value}")
+        return value
+    found = shutil.which(value)
+    if found is None:
+        raise RarError(f"在 PATH 里找不到 rar 程序: {value}")
+    return found

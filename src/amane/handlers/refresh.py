@@ -88,6 +88,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                             trailer_pattern=library.trailer_pattern,
                             patterns=payload.patterns or [],
                             media_extensions=self._media_extensions,
+                            protected_dirs=[Path(p) for p in await self._repo.list_discarded_video_dirs()],
                         )
                         if library is not None
                         else None
