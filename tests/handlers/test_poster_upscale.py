@@ -188,14 +188,14 @@ class _Client:
 
     async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
         self.downloads += 1
+        reject = kwargs.get("reject_final_url")
+        if self.placeholder and callable(reject) and reject("https://s/now_printing/x.jpg"):
+            return False
         if not self.ok:
             return False
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(_jpeg(_SMALL, "blue"))
         return True
-
-    async def resolve_final_url(self, url: str, **kwargs: object) -> str:
-        return "https://s/now_printing/x.jpg" if self.placeholder else url
 
     async def get_filesize(self, url: str, **kwargs: object) -> int | None:
         return None
