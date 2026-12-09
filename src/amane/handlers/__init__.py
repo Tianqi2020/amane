@@ -9,6 +9,7 @@ from .genre_canon import *
 from .models import *
 from .nfo_field_sync import *
 from .nfo_tag_repair import *
+from .poster_upscale import *
 from .protocol import FollowupTask, ProgressCallback, TaskHandler, TaskResult
 from .r18_import import *
 from .refresh import *
@@ -17,6 +18,7 @@ from .scan_invalid import *
 from .scrape import *
 from .semantic import *
 from .series_refresh import *
+from .tag_translate_leftover import *
 from .tag_translation_repair import *
 from .test_mode import *
 from .upscale import *
