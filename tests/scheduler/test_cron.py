@@ -87,5 +87,7 @@ async def test_due_poster_upscale_schedule_enqueues_task(repo: Repository) -> No
         "library_id": 2,
         "media_file_ids": None,
         "limit": 9,
+        "window_end": None,
+        "deadline": None,
         "force": True,
     }
