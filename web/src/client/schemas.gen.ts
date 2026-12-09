@@ -6781,7 +6781,7 @@ export const HotSettingsSchema = {
                 concurrency: 10,
                 poll_interval: 2,
                 start_interval: 0,
-                shutdown_timeout: 0,
+                shutdown_timeout: 3,
                 held_types: []
             }
         },
@@ -14829,6 +14829,13 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Translation Failed'
         },
+        translation_failures: {
+            items: {
+                $ref: '#/components/schemas/TranslationFailure'
+            },
+            type: 'array',
+            title: 'Translation Failures'
+        },
         actor_sources: {
             additionalProperties: {
                 items: {
@@ -18089,6 +18096,16 @@ export const TaskChildItemSchema = {
             title: 'Failed Descendants',
             default: 0
         },
+        translation_failed: {
+            type: 'boolean',
+            title: 'Translation Failed',
+            default: false
+        },
+        translation_failed_descendants: {
+            type: 'integer',
+            title: 'Translation Failed Descendants',
+            default: 0
+        },
         created_at: {
             anyOf: [
                 {
@@ -18402,6 +18419,11 @@ export const TaskGroupItemSchema = {
             title: 'Organize Waiting',
             default: false
         },
+        translation_failed: {
+            type: 'integer',
+            title: 'Translation Failed',
+            default: 0
+        },
         awaiting_review: {
             type: 'integer',
             title: 'Awaiting Review',
@@ -18590,6 +18612,16 @@ export const TaskListItemSchema = {
         failed_descendants: {
             type: 'integer',
             title: 'Failed Descendants',
+            default: 0
+        },
+        translation_failed: {
+            type: 'boolean',
+            title: 'Translation Failed',
+            default: false
+        },
+        translation_failed_descendants: {
+            type: 'integer',
+            title: 'Translation Failed Descendants',
             default: 0
         },
         created_at: {
@@ -18840,6 +18872,16 @@ export const TaskResponseSchema = {
         failed_descendants: {
             type: 'integer',
             title: 'Failed Descendants',
+            default: 0
+        },
+        translation_failed: {
+            type: 'boolean',
+            title: 'Translation Failed',
+            default: false
+        },
+        translation_failed_descendants: {
+            type: 'integer',
+            title: 'Translation Failed Descendants',
             default: 0
         },
         created_at: {
@@ -19671,6 +19713,53 @@ export const TranslatableFieldSchema = {
     ]
 } as const;
 
+export const TranslationFailureSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        kind: {
+            $ref: '#/components/schemas/TranslationFailureKind'
+        },
+        status_code: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Status Code'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count',
+            default: 1
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'kind'
+    ],
+    title: 'TranslationFailure',
+    description: '一个字段上某类翻译请求失败的汇总 (同字段、同原因、同状态码合成一条).'
+} as const;
+
+export const TranslationFailureKindSchema = {
+    type: 'string',
+    enum: [
+        'unreachable',
+        'timeout',
+        'http_error',
+        'invalid_output',
+        'other'
+    ],
+    title: 'TranslationFailureKind'
+} as const;
+
 export const TrashBatchKindSchema = {
     type: 'string',
     enum: [
@@ -20468,7 +20557,7 @@ export const WorkerConfigSchema = {
             maximum: 120,
             minimum: 0,
             title: 'Shutdown Timeout',
-            default: 0,
+            default: 3,
             'x-hidden': true
         },
         held_types: {

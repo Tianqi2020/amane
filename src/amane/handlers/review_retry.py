@@ -351,13 +351,24 @@ class ReviewRetryService:
             self._progress = RetryProgress()
             self._stopped = False
         self._progress.total += sum(len(unit.ids) for unit in units)
-        task = asyncio.create_task(self._run_batch(units, sink))
+        # 还没开始执行的单元: 批量在它们开始前就被取消时, 协程不会运行, finally 释放不了忙碌标记.
+        unstarted = {id(unit): unit for unit in units}
+        task = asyncio.create_task(self._run_batch(units, sink, unstarted))
         self._tasks.add(task)
+        # 先结算没开始的单元, 再移出任务集合: cancel() / 状态查询看到的总是结算后的进度.
+        task.add_done_callback(lambda _: self._settle_unstarted(unstarted))
         task.add_done_callback(self._tasks.discard)
         return submission(background=True, results=[])
 
-    async def _run_batch(self, units: Sequence[_Unit], sink: _Sink) -> None:
-        await asyncio.gather(*(self._execute(unit, sink, limited=True) for unit in units))
+    async def _run_batch(self, units: Sequence[_Unit], sink: _Sink, unstarted: dict[int, _Unit]) -> None:
+        await asyncio.gather(*(self._execute(unit, sink, limited=True, unstarted=unstarted) for unit in units))
+
+    def _settle_unstarted(self, unstarted: dict[int, _Unit]) -> None:
+        """批量结束时仍没开始的单元 (开始前就被取消): 释放忙碌标记, 条目记为跳过."""
+        for unit in unstarted.values():
+            self._release(unit)
+            self._account(unit, unit.results(NfoRetryOutcome.SKIPPED))
+        unstarted.clear()
 
     def _release(self, unit: _Unit) -> None:
         busy = self._busy_fields if unit.kind is NfoRetryItemKind.FIELD else self._busy_identities
@@ -379,8 +390,12 @@ class ReviewRetryService:
                     p.failed += 1
         p.done += len(unit.ids)
 
-    async def _execute(self, unit: _Unit, sink: _Sink, *, limited: bool) -> list[RetryItemResult]:
+    async def _execute(
+        self, unit: _Unit, sink: _Sink, *, limited: bool, unstarted: dict[int, _Unit] | None = None
+    ) -> list[RetryItemResult]:
         """执行一个单元: 开始前重新取裁决器 (配置变更后可能已不可用), 异常转成失败结果, 总是释放忙碌标记."""
+        if unstarted is not None:
+            unstarted.pop(id(unit), None)
         results = unit.results(NfoRetryOutcome.SKIPPED)
         try:
             if limited:
