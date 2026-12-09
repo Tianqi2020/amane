@@ -54,6 +54,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   series_refresh: IconBooks,
   facet_dedup: IconArrowMerge,
   nfo_field_sync: IconFileText,
+  poster_upscale: IconArrowsDiagonal,
   tag_translation_repair: IconLanguage,
 });
 

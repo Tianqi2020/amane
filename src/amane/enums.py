@@ -255,4 +255,5 @@ class TaskType(StrEnum):
     DISCARD_RESTORE = "discard_restore"
     FACET_DEDUP = "facet_dedup"
     NFO_FIELD_SYNC = "nfo_field_sync"
+    POSTER_UPSCALE = "poster_upscale"
     TAG_TRANSLATION_REPAIR = "tag_translation_repair"
