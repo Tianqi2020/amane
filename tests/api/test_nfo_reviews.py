@@ -236,6 +236,7 @@ async def test_resolve_cleans_generated_tags_from_candidates(
     assert stored.tags == ["单体作品", "巨乳", "OL", "3P・4P"]
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_resolve_reuses_queued_organize(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     from amane.handlers import OrganizePayload
 
