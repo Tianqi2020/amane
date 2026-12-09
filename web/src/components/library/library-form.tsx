@@ -55,6 +55,7 @@ import {
 } from "@/lib/exhaustive-maps";
 import classes from "./library-form.module.css";
 import { templateCatalogFromPlaceholders } from "./template-highlight";
+import { templateUsesPlaceholder } from "./template-highlight";
 import { TemplateInput } from "./template-input";
 
 /** 创建/编辑共用: 宽屏两列, 窄屏仍单列. */
@@ -372,6 +373,11 @@ export function LibraryFormFields({
         .map((lib) => ({ path: lib.path, name: lib.name })),
     [libraries?.items, libraryId],
   );
+  // 单集库只收没有系列的片, 模板里的 {series} 会写成 Unknown; 后端保存时同样拒绝.
+  const seriesError = (template: string): string | undefined =>
+    value.series_kind === "single" && templateUsesPlaceholder(template, "series")
+      ? t("singleSeriesTemplateError")
+      : undefined;
   const [sidecarOpen, setSidecarOpen] = useState<string | null>(null);
 
   const placeholders = schema?.placeholders ?? [];
@@ -541,6 +547,7 @@ export function LibraryFormFields({
       <TemplateInput
         label={t("fieldVideoTemplate")}
         description={t("fieldVideoTemplateHint")}
+        error={seriesError(value.video_template)}
         catalog={catalog}
         value={value.video_template}
         onChange={(e) => onChange({ ...value, video_template: e.currentTarget.value })}
@@ -549,6 +556,7 @@ export function LibraryFormFields({
         label={t("fieldLinkTemplate")}
         description={t("fieldLinkTemplateHint")}
         placeholder={t("fieldLinkTemplatePlaceholder")}
+        error={seriesError(value.link_template)}
         catalog={catalog}
         value={value.link_template}
         onChange={(e) => onChange({ ...value, link_template: e.currentTarget.value })}
@@ -567,6 +575,7 @@ export function LibraryFormFields({
         <TemplateInput
           label={t("fieldStrmContentTemplate")}
           description={t("fieldStrmContentTemplateHint")}
+          error={seriesError(value.strm_content_template)}
           catalog={catalog}
           value={value.strm_content_template}
           onChange={(e) => onChange({ ...value, strm_content_template: e.currentTarget.value })}
@@ -646,6 +655,7 @@ export function LibraryFormFields({
                         : undefined
                     }
                     placeholder={optionalDefaults?.[key]}
+                    error={seriesError(value[key])}
                     catalog={catalog}
                     value={value[key]}
                     onChange={(e) => onChange({ ...value, [key]: e.currentTarget.value })}
