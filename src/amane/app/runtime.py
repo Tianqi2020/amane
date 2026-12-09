@@ -636,6 +636,8 @@ def build_handlers(
         base_url=hot.llm.base_url,
         model=hot.llm.model,
         rate_limit=hot.llm.rate_limit,
+        max_concurrency=hot.llm.max_concurrency,
+        timeout=hot.llm.timeout,
         proxy=hot.network.proxy,
         system_prompt=hot.llm.system_prompt,
         field_prompts=hot.llm.field_prompts,
