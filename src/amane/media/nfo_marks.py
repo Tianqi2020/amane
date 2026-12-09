@@ -8,7 +8,8 @@ import re
 import shutil
 import stat
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from xml.sax.saxutils import escape, unescape
@@ -16,13 +17,16 @@ from xml.sax.saxutils import escape, unescape
 import structlog
 from pydantic import BaseModel, ConfigDict
 
-from ..config import NfoConfig
+from ..config import NfoConfig, NfoTagRule
+from ..db.models import FacetKind
+from ..db.repo_types import FacetRename
 from ..enums import NfoTagCategory, NfoTagElement
 from ..library import fsops
 from ..library.journal import get_journal
 from ..library.rules import DEFAULT_TRAILER_PATTERN, is_skipped_media, is_video_media
 from ..parsing import NFO_DEFINITION_LABELS
 from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
+from ..utils.name_key import match_key
 from ..utils.threads import in_thread
 from .nfo_backup import NfoLookup, backup_existing_nfo, find_nfo
 
@@ -481,15 +485,14 @@ def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path
 
 def _patch_nfo(
     video_path: Path,
-    rules: list[TagRule],
+    patch_text: Callable[[str], TextPatch],
     *,
-    format3d: str | None,
     options: NfoConfig,
     nfo_path: Path | None,
     trailer_pattern: str | None,
     library_root: Path | None,
 ) -> FileMarksNfoResult:
-    """定位视频旁的 NFO, 按规则打补丁并原子写回; 无变化不写盘. 不改数据库."""
+    """定位视频旁的 NFO, 按 ``patch_text`` 打补丁并原子写回; 无变化不写盘. 不改数据库."""
     found = _locate_nfo(video_path, nfo_path, trailer_pattern)
     if found is NfoLookup.NONE:
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.NO_NFO)
@@ -506,7 +509,7 @@ def _patch_nfo(
     except UnicodeDecodeError:
         return _failed(nfo, "NFO 不是 UTF-8 编码")
 
-    patch = patch_tags(text, rules, format3d=format3d)
+    patch = patch_text(text)
     if patch.outcome is PatchOutcome.FAILED:
         return _failed(nfo, patch.reason or "补丁失败")
     if patch.outcome is PatchOutcome.UNCHANGED:
@@ -548,8 +551,7 @@ def patch_nfo_file_marks(
     )
     return _patch_nfo(
         video_path,
-        rules,
-        format3d=format3d,
+        lambda text: patch_tags(text, rules, format3d=format3d),
         options=options,
         nfo_path=nfo_path,
         trailer_pattern=trailer_pattern,
@@ -573,8 +575,7 @@ def patch_nfo_discard_mark(
     rule = _rule(options, NfoTagCategory.DISCARDED, None, present=discarded)
     return _patch_nfo(
         video_path,
-        [] if rule is None else [rule],
-        format3d=None,
+        lambda text: patch_tags(text, [] if rule is None else [rule]),
         options=options,
         nfo_path=None,
         trailer_pattern=trailer_pattern,
@@ -743,3 +744,146 @@ def patch_nfo_rating(
         return NfoRatingResult(outcome=NfoRatingOutcome.FAILED, path=nfo, reason=error)
     logger.info("nfo rating patched", path=str(nfo), old=patch.old, new=wanted)
     return NfoRatingResult(outcome=NfoRatingOutcome.CHANGED, path=nfo, old=patch.old, new=wanted)
+
+
+# ---- 分类改名: 片商 / 发行商 / 系列 / 演员 的名字原地替换
+
+
+@dataclass(frozen=True, slots=True)
+class _NameSlot:
+    """NFO 里一处存放分类名的文本."""
+
+    group: str
+    """去重范围: 同一种元素 (如 ``tag`` 与 ``genre`` 各自成组) 内同值只留第一个."""
+    element: tuple[int, int]
+    """整个元素的区间, 去重时整个删掉 (演员是整个 ``<actor>`` 块)."""
+    text: tuple[int, int]
+    """被替换的文本区间 (含两侧空白)."""
+    value: str
+    prefix: str = ""
+    suffix: str = ""
+    """标签写法的前后缀: 只有 ``prefix + 名字 + suffix`` 整体才是这处文本."""
+
+    @property
+    def name(self) -> str:
+        return self.value[len(self.prefix) : len(self.value) - len(self.suffix)]
+
+
+def _simple_slots(
+    text: str, element: str, *, group: str | None = None, prefix: str = "", suffix: str = ""
+) -> list[_NameSlot]:
+    slots: list[_NameSlot] = []
+    for m in _element_re(element).finditer(_mask(text)):
+        value = _value(text[m.start(1) : m.end(1)])
+        if value.startswith(prefix) and value.endswith(suffix) and len(value) >= len(prefix) + len(suffix):
+            slots.append(_NameSlot(group or element, m.span(), m.span(1), value, prefix, suffix))
+    return slots
+
+
+def _nested_name_slots(text: str, element: str) -> list[_NameSlot]:
+    """``<element>`` 块里 ``<name>`` 的文本; ``<set>`` 另认没有子元素的旧写法 ``<set>名字</set>``."""
+    masked = _mask(text)
+    slots: list[_NameSlot] = []
+    for block in _element_re(element).finditer(masked):
+        inner_start, inner_end = block.span(1)
+        name = _element_re("name").search(masked, inner_start, inner_end)
+        if name is not None:
+            slots.append(
+                _NameSlot(element, block.span(), name.span(1), _value(text[name.start(1) : name.end(1)])),
+            )
+        elif element == "set" and "<" not in masked[inner_start:inner_end]:
+            slots.append(_NameSlot(element, block.span(), block.span(1), _value(text[inner_start:inner_end])))
+    return slots
+
+
+def _tag_slots(text: str, rule: NfoTagRule | None) -> list[_NameSlot]:
+    """片商 / 发行商标签: 写法为空或不含值占位符时没有这类标签."""
+    if rule is None or not rule.template or "{value}" not in rule.template:
+        return []
+    prefix, _, suffix = rule.template.partition("{value}")
+    return [slot for kind in ("genre", "tag") for slot in _simple_slots(text, kind, prefix=prefix, suffix=suffix)]
+
+
+def _slots_for(text: str, kind: FacetKind, options: NfoConfig) -> list[_NameSlot]:
+    match kind:
+        case FacetKind.STUDIO:
+            return [
+                *_simple_slots(text, "studio"),
+                *_simple_slots(text, "maker"),
+                *_tag_slots(text, options.tags.get(NfoTagCategory.STUDIO)),
+            ]
+        case FacetKind.PUBLISHER:
+            return [
+                *_simple_slots(text, "publisher"),
+                *_simple_slots(text, "label"),
+                *_tag_slots(text, options.tags.get(NfoTagCategory.PUBLISHER)),
+            ]
+        case FacetKind.SERIES:
+            return [*_simple_slots(text, "series"), *_nested_name_slots(text, "set")]
+        case FacetKind.ACTOR:
+            return _nested_name_slots(text, "actor")
+        case _:
+            return []
+
+
+def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoConfig) -> str:
+    """名字的比对键等于 ``old`` 的文本换成 ``new``; 替换后同组重复值只留第一个."""
+    key = match_key(old)
+    slots = [s for s in _slots_for(text, kind, options) if match_key(s.name) == key and s.name != new]
+    if not slots:
+        return text
+    for slot in sorted(slots, key=lambda s: s.text[0], reverse=True):
+        start, end = slot.text
+        content = text[start:end]
+        lead = content[: len(content) - len(content.lstrip())]
+        trail = content[len(content.rstrip()) :]
+        text = text[:start] + lead + escape(slot.prefix + new + slot.suffix) + trail + text[end:]
+    seen: set[tuple[str, str]] = set()
+    duplicates: list[tuple[int, int]] = []
+    for slot in sorted(_slots_for(text, kind, options), key=lambda s: s.text[0]):
+        if slot.name != new:
+            continue
+        if (slot.group, slot.value) in seen:
+            duplicates.append(slot.element)
+        seen.add((slot.group, slot.value))
+    for element in sorted(set(duplicates), reverse=True):
+        start, end = _span_to_delete(text, *element)
+        text = text[:start] + text[end:]
+    return text
+
+
+def rename_facets_in_text(text: str, renames: Sequence[FacetRename], options: NfoConfig) -> TextPatch:
+    """纯文本变换: 按改名逐条替换 NFO 里的片商 / 发行商 / 系列 / 演员名, 其它字节不变."""
+    result = text
+    for rename in renames:
+        if rename.old != rename.new:
+            result = _rename_slots(result, rename.kind, rename.old, rename.new, options)
+    if result == text:
+        return TextPatch(outcome=PatchOutcome.UNCHANGED, text=text)
+    return TextPatch(
+        outcome=PatchOutcome.CHANGED,
+        text=result,
+        added=list(dict.fromkeys(r.new for r in renames)),
+        removed=list(dict.fromkeys(r.old for r in renames)),
+    )
+
+
+@in_thread
+def patch_nfo_facet_renames(
+    video_path: Path,
+    *,
+    renames: Sequence[FacetRename],
+    options: NfoConfig,
+    nfo_path: Path | None = None,
+    trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
+    library_root: Path | None = None,
+) -> FileMarksNfoResult:
+    """把视频旁 NFO 里命中的旧名换成新名 (比对键相等即命中); 无变化不写盘, 写法与备份同 ``patch_nfo_file_marks``."""
+    return _patch_nfo(
+        video_path,
+        lambda text: rename_facets_in_text(text, renames, options),
+        options=options,
+        nfo_path=nfo_path,
+        trailer_pattern=trailer_pattern,
+        library_root=library_root,
+    )
