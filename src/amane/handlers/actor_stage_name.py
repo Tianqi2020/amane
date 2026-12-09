@@ -7,7 +7,7 @@
 多人共演的作品不算, 否则只共演过一部的另一个人也会被认成同一人.
 """
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 
 import structlog
@@ -19,13 +19,13 @@ from ..db.actor_person import locked_fields_of
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
-from ..enums import ActorField
+from ..enums import ActorField, SiteName
 from ..utils.name_key import match_key
 from .nfo_field_sync import nfo_sync_payload
 
 logger = structlog.get_logger()
 
-__all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_film_count"]
+__all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_film_count", "is_actor_scraped"]
 
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
@@ -34,6 +34,11 @@ MIN_MERGE_FILMS = 2
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
     """两份番号 (按番号规范化后) 的交集大小."""
     return len({fold_number(n) for n in library} & {fold_number(n) for n in listed})
+
+
+def is_actor_scraped(raw: Mapping[str, object] | None) -> bool:
+    """演员的站点快照里有 sougouwiki 以外的站点才算刮削过: 艺名核对只会留下 sougouwiki 快照 (含没找到的), 不顶替档案刮削."""
+    return any(site != SiteName.SOUGOUWIKI for site in raw or {})
 
 
 @dataclass
