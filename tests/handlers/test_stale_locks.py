@@ -1,0 +1,178 @@
+"""刮削写库前解开确认过时的锁: 旧译文留下的中文标题、旧导入留下的配信日; 以及取自旧 NFO 的标题不翻译."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import HotSettings, NfoImportConfig
+from amane.crawlers.models import MediaMetadata
+from amane.enums import Language, MetadataField
+from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.llm.adjudicator import Choice, Ruling
+from amane.parsing import ContentType
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+F = MetadataField
+JA_TITLE = "テスト作品の題名"
+ZH_TITLE = "这是测试作品的标题"
+
+NFO = f"""<movie><num>ABC-123</num><title>{JA_TITLE}</title><premiered>2021-07-22</premiered></movie>"""
+
+
+class Online:
+    def __init__(
+        self, release: str = "2021-07-22", physical: str | None = "2021-07-22", digital: str | None = "2021-07-13"
+    ):
+        self.fields = {"release": release, "release_physical": physical, "release_digital": digital}
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate({"number": "ABC-123", "title": JA_TITLE, **self.fields})
+
+
+class Factory:
+    def __init__(self, crawler: object) -> None:
+        self._crawler = crawler
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return {"javdb": self._crawler}
+
+
+class ChineseTranslator:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, MetadataField]] = []
+
+    async def translate(self, text, target, field, *, use_cache=True):
+        self.calls.append((text, field))
+        return ZH_TITLE
+
+
+class PreferNfo:
+    async def adjudicate(self, number, conflicts):
+        return {c.field: Ruling(choice=Choice.NFO, confidence=0.95, reason="取旧 NFO") for c in conflicts}
+
+
+def _config(*, title_language: Language, translate: bool = False) -> HotSettings:
+    config = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=True))
+    config.scraping.field_language = {F.TITLE: title_language}
+    config.llm.translate_fields = [F.TITLE] if translate else []
+    return config
+
+
+async def _media(repo: Repository, tmp_path: Path, *, with_nfo: bool) -> int:
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    if with_nfo:
+        (video.parent / "ABC-123.nfo").write_text(NFO, encoding="utf-8")
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    return media.id
+
+
+async def _stored(repo: Repository, *, title: str, release: str, locked: list[MetadataField]) -> int:
+    meta = await repo.upsert_metadata("ABC-123", title=title, release=release)
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, locked)
+    return meta.id
+
+
+def _payload(media_id: int) -> ScrapePayload:
+    return ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, media_file_id=media_id)
+
+
+def _handler(
+    repo: Repository, store: ResourceStore, config: HotSettings, online: Online, translator=None, adjudicator=None
+) -> ScrapeHandler:
+    return ScrapeHandler(
+        repo=repo,
+        factory=Factory(online),
+        resource_store=store,
+        pipeline_config=config,
+        translator=translator,
+        adjudicator=adjudicator,
+    )
+
+
+@pytest.mark.asyncio
+async def test_locked_translated_title_is_replaced_by_japanese(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    result = await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(
+        _payload(media_id)
+    )
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.title == JA_TITLE
+
+
+@pytest.mark.asyncio
+async def test_locked_title_kept_when_target_is_chinese(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    await _stored(repo, title=ZH_TITLE, release="2021-07-13", locked=[F.TITLE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    await _handler(repo, resource_store, _config(title_language=Language.ZH_CN), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.title == ZH_TITLE and F.TITLE in meta.locked_fields
+
+
+@pytest.mark.asyncio
+async def test_locked_japanese_title_edited_by_user_stays(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    await _stored(repo, title="手で直した日本語の題名", release="2021-07-13", locked=[F.TITLE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.title == "手で直した日本語の題名"
+
+
+@pytest.mark.asyncio
+async def test_title_taken_from_legacy_nfo_is_not_translated(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """网上标题与 NFO 写法有差别时取 NFO 的; 取自 NFO 的标题不送翻译, 落库值与 NFO 一致."""
+    nfo_title = JA_TITLE + "（完全版）"
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    (video.parent / "ABC-123.nfo").write_text(
+        f"<movie><num>ABC-123</num><title>{nfo_title}</title><premiered>2021-07-22</premiered></movie>",
+        encoding="utf-8",
+    )
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    translator = ChineseTranslator()
+    handler = _handler(
+        repo,
+        resource_store,
+        _config(title_language=Language.ZH_CN, translate=True),
+        Online(),
+        translator=translator,
+        adjudicator=PreferNfo(),
+    )
+
+    await handler.handle(_payload(media.id))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.field_sources.get("title") == "local_nfo"
+    assert meta.title == nfo_title
+    assert (nfo_title, F.TITLE) not in translator.calls
