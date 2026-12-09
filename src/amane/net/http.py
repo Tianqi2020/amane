@@ -349,6 +349,7 @@ class WebClient:
         max_attempts: int | None = None,
         egress: EgressPolicy | None = None,
         stream: bool = False,
+        challenge_fails_fast: bool = False,
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -366,6 +367,11 @@ class WebClient:
         403/406 另按「站点拦下此指纹」处理: 换下一个未试过的指纹重发, 换过的指纹对该 host 保持.
         轮换不占重试次数, 单次请求最多换 ``_MAX_IMPERSONATE_ROTATIONS`` 次; 该 host 的指纹全部被拒后
         不再轮换, 按原状态失败.
+
+        ``challenge_fails_fast``: Cloudflare 质询应答 (``cf-mitigated: challenge`` 头, 或质询状态码加质询页正文)
+        换指纹与重试都无用, 只有调用方能把请求转给浏览器 / solver 时才传 True, 此时一次请求即以
+        ``cloudflare_challenge`` 失败, 日志只记 info. 不传时质询仍按原逻辑轮换 / 重试 (无处可转), 只把过程日志降为 info,
+        最终失败照记 error.
         """
         ensure_http_scheme(url)
         if egress is None:
@@ -382,6 +388,7 @@ class WebClient:
                 ok_statuses=ok_statuses,
                 max_attempts=max_attempts,
                 stream=stream,
+                challenge_fails_fast=challenge_fails_fast,
             )
 
         current_method: HttpMethod = method
@@ -402,6 +409,7 @@ class WebClient:
                 ok_statuses=ok_statuses,
                 max_attempts=max_attempts,
                 stream=stream,
+                challenge_fails_fast=challenge_fails_fast,
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -431,6 +439,7 @@ class WebClient:
         ok_statuses: frozenset[int] | None = None,
         max_attempts: int | None = None,
         stream: bool = False,
+        challenge_fails_fast: bool = False,
     ) -> Response:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
@@ -484,7 +493,7 @@ class WebClient:
                     reason=FailureReason.CLOUDFLARE_CHALLENGE if challenged else None,
                 )
                 should_retry = resp.status_code in _RETRYABLE_STATUS_CODES
-                if challenged:
+                if challenged and challenge_fails_fast:
                     # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
                     break
 
@@ -504,7 +513,7 @@ class WebClient:
                     logger.warning("host rejected every fingerprint", url=url, status=resp.status_code)
                 elif rotations < _MAX_IMPERSONATE_ROTATIONS:
                     rotations += 1
-                    logger.warning(
+                    (logger.info if challenged else logger.warning)(
                         "impersonate rotated",
                         url=url,
                         status=resp.status_code,
@@ -533,10 +542,10 @@ class WebClient:
             await asyncio.sleep(wait)
 
         await self._close(resp)
-        # 质询是预期内的转交, 不是故障: 上层转浏览器失败时自会报错.
+        # 快速失败的质询是预期内的转交, 不是故障: 上层转浏览器失败时自会报错.
         if get_bound_http_recorder() is not None:
             log_failed = logger.debug
-        elif challenged:
+        elif challenged and challenge_fails_fast:
             log_failed = logger.info
         else:
             log_failed = logger.error
@@ -610,8 +619,16 @@ class WebClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
         use_proxy: bool = True,
+        challenge_fails_fast: bool = False,
     ) -> str:
-        resp = await self.request("GET", url, headers=headers, cookies=cookies, use_proxy=use_proxy)
+        resp = await self.request(
+            "GET",
+            url,
+            headers=headers,
+            cookies=cookies,
+            use_proxy=use_proxy,
+            challenge_fails_fast=challenge_fails_fast,
+        )
         try:
             resp.encoding = encoding
             return resp.text

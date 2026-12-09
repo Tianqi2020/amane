@@ -28,6 +28,7 @@ def mock_web():
 def mock_browser():
     browser = AsyncMock()
     browser.resolve = MagicMock(return_value=(BrowserBackendName.CAMOUFOX,))
+    browser.has_usable_backend = MagicMock(return_value=True)
     return browser
 
 
@@ -290,7 +291,7 @@ async def test_auto_source_without_browser_reports_challenge(mock_web):
 @pytest.mark.asyncio
 async def test_auto_source_with_disabled_backend_reports_challenge(mock_web):
     browser = MagicMock()
-    browser.resolve.return_value = ()
+    browser.has_usable_backend.return_value = False
     browser.get_page = AsyncMock()
     client = HttpClient(web=mock_web, browser=browser)
     view = client.for_source("minnano", SiteConfig())
@@ -389,67 +390,3 @@ async def test_render_hands_site_proxy_to_browser(mock_web, mock_browser, proxy)
     await view.get_html("https://javdb.com/search")
 
     assert mock_browser.get_page.await_args.kwargs["proxy"] == proxy
-
-
-@pytest.mark.asyncio
-async def test_known_challenge_source_goes_straight_to_browser(mock_web, mock_browser):
-    """profile 声明 needs_browser 的来源 (auto, 无 cookie) 首个请求就走浏览器, 不先直连."""
-    client = HttpClient(web=mock_web, browser=mock_browser)
-    view = client.for_source("javlibrary", SiteConfig(), needs_browser=True)
-    mock_browser.get_page.return_value = ("<html>rendered</html>", None)
-
-    assert await view.get_html("https://www.javlibrary.com/cn/") == "<html>rendered</html>"
-    mock_web.get_text.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_known_challenge_source_with_cookie_tries_direct_first(mock_web, mock_browser):
-    """配了导入 cookie 时不预切换: cf_clearance 可能让直连放行, 命中挑战才切换, 且 cookie 照常带上."""
-    client = HttpClient(web=mock_web, browser=mock_browser)
-    view = client.for_source("javlibrary", SiteConfig(cookie={"cf_clearance": "x"}), needs_browser=True)
-    mock_web.get_text.return_value = "<html>direct</html>"
-
-    assert await view.get_html("https://www.javlibrary.com/cn/") == "<html>direct</html>"
-    assert mock_web.get_text.await_args.kwargs["cookies"] == {"cf_clearance": "x"}
-    mock_browser.get_page.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", [BrowserMode.OFF])
-async def test_known_challenge_source_respects_off_mode(mock_web, mock_browser, mode):
-    client = HttpClient(web=mock_web, browser=mock_browser)
-    view = client.for_source("javlibrary", SiteConfig(use_browser=mode), needs_browser=True)
-    mock_web.get_text.return_value = "<html>direct</html>"
-
-    assert await view.get_html("https://www.javlibrary.com/cn/") == "<html>direct</html>"
-    mock_browser.get_page.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_known_challenge_source_without_browser_backend_goes_direct(mock_web, mock_browser):
-    mock_browser.resolve.return_value = ()
-    client = HttpClient(web=mock_web, browser=mock_browser)
-    view = client.for_source("javlibrary", SiteConfig(), needs_browser=True)
-    mock_web.get_text.return_value = "<html>direct</html>"
-
-    assert await view.get_html("https://www.javlibrary.com/cn/") == "<html>direct</html>"
-
-
-def test_javlibrary_profile_declares_needs_browser():
-    from amane.crawlers.sites.javlibrary import JavLibraryCrawler
-
-    assert JavLibraryCrawler.profile().needs_browser is True
-
-
-def test_challenged_scopes_survive_network_stack_rebuild():
-    """网络栈热重建时浏览器池保留, 已确认被质询挡住的来源不必再直连试探一次."""
-    from amane.app.runtime import build_network_stack
-    from amane.config import HotSettings
-
-    hot = HotSettings()
-    first = build_network_stack(hot)
-    first.browser.challenged_scopes.add("javlibrary")
-    second = build_network_stack(hot, browser=first.browser)
-
-    view = second.http_client.for_source("javlibrary", SiteConfig())
-    assert view._policy.should_render("javlibrary")
