@@ -1097,6 +1097,10 @@ class IdentityReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+INTENT_MOVING = "move"
+INTENT_SIDECARS_PENDING = "sidecars_pending"
+
+
 class OrganizeIntent(SQLModel, table=True):
     """整理要挪动一个文件的意图记录: 移动前写入, 路径提交 (或确认没挪) 后清除; 每个文件只有一行.
 
@@ -1116,6 +1120,9 @@ class OrganizeIntent(SQLModel, table=True):
     dest_library_id: int | None = None
     move_mode: str | None = None
     """挪动方式 (``MoveMode`` 的值): 对账时只有「移动」才会补删源, 复制 / 链接方式两边都在是正常状态."""
+    phase: str = Field(default="move", sa_column_kwargs={"server_default": "move"})
+    """``move``: 挪动前写入, 路径提交后清除. ``sidecars_pending``: 对账已把路径补提交, 但 NFO / 链接 / 图片 / 字幕
+    还没写全, 记录保留到补排的整理成功落盘才清除 (用户在启动询问里丢弃补排的整理也不会丢掉这个标记, 下次启动再排)."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 

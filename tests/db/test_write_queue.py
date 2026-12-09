@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+import amane.db.shielded as shielded
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.file import commit_organized_media_file
@@ -176,6 +177,9 @@ async def test_cancelling_write_rolls_back_followups_and_releases_queue(
 
     with monkeypatch.context() as patch:
         patch.setattr(AsyncSession, "commit", pause_commit)
+        # 被替换的提交永不结束 (真实语句总会结束): 取消屏蔽的等待上限压到很短, 才轮得到取消
+        patch.setattr(shielded, "CANCEL_GRACE_S", 0.05)
+        patch.setattr(shielded, "CANCEL_WAIT_LIMIT_S", 0.1)
         async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT), asyncio.TaskGroup() as tasks:
             writing = tasks.create_task(repo.complete_task_with_followups(parent.id, {}, followups))
             await before_commit.wait()
