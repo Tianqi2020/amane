@@ -73,6 +73,12 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
             await self.report_progress(start, len(pending), "清理标签")
             await self._repair_batch(result, pending[start : start + _BATCH], static, splits, resolve)
 
+        generated_rows = [
+            row.id
+            for row in await self._repo.list_auto_tag_translations()
+            if is_generated_tag(row.source, rule_sets) or is_promo_tag(row.source)
+        ]
+        result.translations_deleted = await self._repo.delete_tag_translations(generated_rows)
         await self._repo.delete_unlinked_tags(sorted(names))
         remaining = {e.name for e in await self._repo.list_facet_dedup_entities(FacetKind.TAG)}
         result.tags_deleted = len(
