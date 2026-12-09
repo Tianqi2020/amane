@@ -57,9 +57,11 @@ def _exact(text: str) -> str:
 class TagTranslator:
     """查表优先, 未命中才翻译并写表. 全程不抛: 失败的标签保留原文并在结果里标出."""
 
-    def __init__(self, repo: Repository, translator: Translator) -> None:
+    def __init__(self, repo: Repository, translator: Translator, *, persist: bool = True) -> None:
         self._repo = repo
         self._translator = translator
+        self._persist = persist
+        """假则只翻译不写译名表 (维护任务的试跑; 写表由调用方在确认译名可用后自己做)."""
 
     async def translate(self, tags: list[str], target: Language, *, use_cache: bool) -> TagTranslationOutcome:
         # 比对键会把繁体转简体, 日文「時間停止」与译名「时间停止」同键: 先按标签自己的键查表 (命中就用表里的译名),
@@ -96,6 +98,18 @@ class TagTranslator:
                 out.append(translated)
         return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=failed)
 
+    async def resolve(self, tags: list[str], target: Language, *, use_cache: bool) -> dict[str, str | None]:
+        """需要翻译的标签 (规则同 ``translate``) → 译名: 键为 ``match_key(标签)``; 翻译失败的为 ``None``.
+
+        查表优先、表里没有的才问翻译器; 不需要翻译的标签不在结果里. 全程不抛.
+        """
+        defined = {_exact(name) for name in await self._repo.tag_translated_names(target)}
+        pending: dict[str, str] = {}
+        for tag in tags:
+            if tag.strip() and not _is_vr(tag) and tag_needs_translation(tag.strip(), target):
+                pending.setdefault(match_key(tag), tag.strip())
+        return await self._resolve(pending, defined, target, use_cache=use_cache)
+
     @staticmethod
     def _glyphs(tag: str, target: Language, defined: set[str]) -> str:
         """目标是中文时的非翻译标签: 纯汉字转成目标字形, 其余 (VR、含假名的、拉丁字母与符号) 与表内译名原样保留."""
@@ -127,6 +141,8 @@ class TagTranslator:
         if translated is None:
             logger.warning("tag translation failed, keeping original")
             return None
+        if not self._persist:
+            return translated
         # 并发刮削同一个新标签时只有一行落表, 其余读回已有的那一行, 译名以表为准.
         row = await self._repo.add_tag_translation(source, translated, target)
         return row.translated
