@@ -48,6 +48,7 @@
       "file_marks": "Update file marks",
       "duplicate": "Duplicate review",
       "restore": "Restore",
+      "poster_upscale": "Poster upscale",
       "unknown": "Other"
     }
   },
@@ -196,6 +197,7 @@
     "symlink": "Symbolic Link"
   },
   "fieldVideoTemplate": "Video Path Template",
+  "singleSeriesTemplateError": "A single-title library only takes films without a series, so {series} in a template would become Unknown. Remove {series} from the template or change the library type.",
   "fieldVideoTemplateHint": "Relative or absolute path; see placeholder badges below",
   "fieldLinkTemplate": "Link Path Template",
   "fieldLinkTemplateHint": "Organize creates an STRM file or symbolic link here. Must be an absolute path outside the library",

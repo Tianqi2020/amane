@@ -161,6 +161,18 @@ async def test_user_config_takes_priority(crawler):
         ("MVSD-001", "mvg.jp"),  # MVG
         ("ROYD-001", "hhh-av.com"),  # Hunter (ROYD series)
         ("CJOD-001", "bi-av.com"),  # Bi
+        ("JUR-001", "www.madonna-av.com"),  # Madonna (补漏)
+        ("MIDA-001", "moodyz.com"),  # MOODYZ (补漏)
+        ("HUBLK-001", "hhh-av.com"),  # Hunter (补漏)
+        ("HUNTC-001", "hhh-av.com"),  # Hunter (补漏)
+        ("HHKL-001", "hhh-av.com"),  # Hunter (补漏)
+        ("EBWH-001", "www.av-e-body.com"),  # EBody (补漏)
+        ("HNDS-001", "honnaka.jp"),  # Honnaka (补漏)
+        ("FPRE-001", "fitch-av.com"),  # Fitch (补漏)
+        ("NPJS-001", "nanpa-japan.jp"),  # NanpaJapan (补漏)
+        ("MFYD-001", "tameikegoro.jp"),  # Tameikegoro (补漏)
+        ("YUJ-001", "attackers.net"),  # Attackers (补漏)
+        ("PRST-001", "premium-beauty.com"),  # PremiumBeauty (补漏)
     ],
 )
 async def test_route_by_series_prefix(crawler, number: str, expected_domain: str):

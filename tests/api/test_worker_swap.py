@@ -396,3 +396,36 @@ async def test_unrelated_config_change_does_not_rebuild_worker(
     assert (await client.get(f"tasks/{task_id}")).json()["status"] == "running"
     blocker.generations[0][2].set()
     await _await_status(client, task_id, "done")
+
+
+async def _running_count(client: AsyncClient, task_ids: list[int]) -> int:
+    statuses = [(await client.get(f"tasks/{task_id}")).json()["status"] for task_id in task_ids]
+    return statuses.count("running")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_concurrency_caps_running_tasks(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], safe_path: Path
+) -> None:
+    """worker.concurrency: 取 1 时三个阻塞任务只有一个在跑; 改为 3 重建后三个同时在跑 (旧代任务计入上限)."""
+    client, blocker, runtime = swap_client
+    library_id = await _create_library(client, safe_path)
+
+    runtime.config.update({"worker": {"concurrency": 1}})
+    await runtime.apply_rebuild()
+    task_ids = [await _submit_refresh(client, library_id) for _ in range(3)]
+    await asyncio.wait_for(blocker.generations[-1][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+    # 否定判断: 多给认领循环几轮机会, 仍不得有第二个任务开始.
+    await asyncio.sleep(0.5)
+    assert await _running_count(client, task_ids) == 1
+
+    runtime.config.update({"worker": {"concurrency": 3}})
+    await runtime.apply_rebuild()
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while await _running_count(client, task_ids) != 3:
+            await asyncio.sleep(0.02)
+
+    for _hot, _started, release in blocker.generations:
+        release.set()
+    for task_id in task_ids:
+        await _await_status(client, task_id, "done")

@@ -13,6 +13,7 @@ from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
+from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
     SeriesAlert,
@@ -49,6 +50,8 @@ __all__ = [
     "OrphanEntity",
     "OrphanKindScan",
     "OrphansRepoMixin",
+    "ProvenanceCounts",
+    "ProvenanceRepoMixin",
     "ReadjudicateFile",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
@@ -60,6 +63,9 @@ __all__ = [
     "SeriesFolderReviewsRepoMixin",
     "SeriesRef",
     "SeriesWorkRow",
+    "StageCounts",
+    "StageEntry",
+    "StaleRow",
     "TagReviewCandidates",
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",

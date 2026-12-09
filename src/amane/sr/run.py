@@ -5,12 +5,14 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import structlog
 
 from ..utils.process import run_process
 from .args import build_args
 from .binary import ensure_binary
+from .post import finalize_output
 from .tool import get_preset_meta
 
 if TYPE_CHECKING:
@@ -90,13 +92,16 @@ async def _run_SR(input: Path, output: Path, config: SrConfig, data_dir: Path, *
 
     input_size = input.stat().st_size if input.is_file() else 0
 
+    mid: Path | None = None
     try:
         # 确保二进制可用
         binary_path = await ensure_binary(tool, data_dir)
         log.debug("sr binary ready", path=str(binary_path))
 
-        # 生成参数
-        args = build_args(input, output, config)
+        # 生成参数: 工具写 PNG 中间件, 之后由 finalize_output 落成最终文件
+        if input.is_file():
+            mid = output.with_name(f"{output.stem}.{uuid4().hex}.srmid.png")
+        args = build_args(input, mid or output, config)
         log.debug("sr args", args=args)
 
         # 确保输出目录存在
@@ -126,7 +131,21 @@ async def _run_SR(input: Path, output: Path, config: SrConfig, data_dir: Path, *
                 stderr=stderr,
             )
 
-        # 校验输出
+        # 校验输出; 先落成目标倍数与质量, 体积与日志以最终产物为准
+        if mid is not None:
+            if not mid.is_file():
+                return SrResult(
+                    False, error="进程正常退出但无输出文件", duration_ms=duration, stdout=stdout, stderr=stderr
+                )
+            await asyncio.to_thread(
+                finalize_output,
+                input,
+                mid,
+                output,
+                outscale=config.outscale,
+                output_format=config.output_format,
+                jpeg_quality=config.jpeg_quality,
+            )
         output_size = output.stat().st_size if output.is_file() else 0
         if output.is_file() or (output.is_dir() and any(output.iterdir())):
             if input_size and output_size:
@@ -163,6 +182,10 @@ async def _run_SR(input: Path, output: Path, config: SrConfig, data_dir: Path, *
         duration = (time.monotonic() - started) * 1000
         log.error("sr unexpected error", error=str(e), exc_info=True)
         return SrResult(False, error=str(e), duration_ms=duration)
+
+    finally:
+        if mid is not None:
+            mid.unlink(missing_ok=True)
 
 
 def _fmt_size(n: int) -> str:

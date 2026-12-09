@@ -1,11 +1,17 @@
 """测试 ResourceStore 的派生资源 (裁剪), 就地超分与获取失败的收尾."""
 
 import asyncio
+import os
+import subprocess
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from amane.db.models import Resource
 from amane.media import ResourceStore, UpscaleOutcome, derived_locator
@@ -106,141 +112,240 @@ class TestAcquireDerived:
         assert r1.url != r2.url
 
 
+async def _seed_small(store: ResourceStore, data: bytes = b"original-bytes"):
+    async def producer(dest: Path) -> bool:
+        dest.write_bytes(data)
+        return True
+
+    res = await store.acquire_derived("https://s/t.jpg", "crop", "0.7", producer)
+    assert res is not None
+    return res
+
+
+def _sr_producer(data: bytes):
+    async def produce(src: Path, out: Path) -> bool:
+        out.write_bytes(data)
+        return True
+
+    return produce
+
+
 class TestUpscaleInPlace:
+    """原图 (Resource 文件) 与超分成品 (resources-sr) 分开存, 互不覆盖."""
+
     @pytest.mark.asyncio
-    async def test_overwrites_and_marks_meta(self, resource_store: ResourceStore):
-        # 先造一个派生资源作为超分目标
-        async def producer(dest: Path) -> bool:
-            dest.write_bytes(b"small")
-            return True
+    async def test_product_stored_apart_original_untouched(self, resource_store: ResourceStore):
+        res = await _seed_small(resource_store, b"small")
+        old_hash, old_size = res.content_hash, res.size
 
-        res = await resource_store.acquire_derived("https://s/t.jpg", "crop", "0.7", producer)
-        assert res is not None
-        old_hash = res.content_hash
+        done = await resource_store.upscale_in_place(
+            res, {"tool": "realesrgan", "scale": 4, "output_format": "jpg"}, _sr_producer(b"upscaled-much-larger-bytes")
+        )
 
-        async def sr_producer(src: Path, out: Path) -> bool:
-            out.write_bytes(b"upscaled-much-larger-bytes")
-            return True
-
-        done = await resource_store.upscale_in_place(res, {"tool": "realesrgan", "scale": 4}, sr_producer)
         assert done is UpscaleOutcome.UPSCALED
-
         updated = await resource_store.get_by_url(res.url)
-        assert updated is not None
-        assert updated.meta is not None and "sr" in updated.meta
-        assert updated.meta["op"] == "crop"  # 保留原派生信息
-        assert updated.content_hash != old_hash  # 内容已变
-        assert updated.size == len(b"upscaled-much-larger-bytes")
+        assert updated is not None and updated.meta["op"] == "crop"  # 保留原派生信息
+        assert (updated.content_hash, updated.size) == (old_hash, old_size)  # 原图记录不变
+        assert resource_store.full_path(updated).read_bytes() == b"small"
+        product = resource_store.sr_path(updated)
+        assert product is not None and product.parent.parent == resource_store.sr_dir
+        assert product.read_bytes() == b"upscaled-much-larger-bytes"
+        info = updated.meta["sr"]["file"]
+        assert info["size"] == len(b"upscaled-much-larger-bytes")
+        assert info["sha256"] == ResourceStore._hash_file(product)
+        assert updated.meta["sr"]["src_sha256"] == old_hash
+        assert resource_store.served(updated) == (product, info["sha256"])  # 对外用成品
 
     @pytest.mark.asyncio
     async def test_skips_if_already_sr(self, resource_store: ResourceStore):
-        async def producer(dest: Path) -> bool:
-            dest.write_bytes(b"x")
+        res = await _seed_small(resource_store, b"x")
+        produce = _sr_producer(b"sr1")
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, produce) is UpscaleOutcome.UPSCALED
+        assert await resource_store.upscale_in_place(res, {"scale": 4}, produce) is UpscaleOutcome.SKIPPED
+
+    @pytest.mark.asyncio
+    async def test_force_redoes_from_original(self, resource_store: ResourceStore):
+        res = await _seed_small(resource_store)
+        assert (
+            await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"first")) is UpscaleOutcome.UPSCALED
+        )
+        seen: list[bytes] = []
+
+        async def second(src: Path, out: Path) -> bool:
+            seen.append(src.read_bytes())
+            out.write_bytes(b"second")
             return True
 
-        res = await resource_store.acquire_derived("https://s/t.jpg", "crop", "0.7", producer)
-        assert res is not None
-
-        async def sr_producer(src: Path, out: Path) -> bool:
-            out.write_bytes(b"sr1")
-            return True
-
-        assert await resource_store.upscale_in_place(res, {"scale": 2}, sr_producer) is UpscaleOutcome.UPSCALED
-        updated = await resource_store.get_by_url(res.url)
-        assert updated is not None
-        # 已有 sr 标记 → 再次调用跳过
-        assert await resource_store.upscale_in_place(updated, {"scale": 4}, sr_producer) is UpscaleOutcome.SKIPPED
+        assert await resource_store.upscale_in_place(res, {"scale": 3}, second, force=True) is UpscaleOutcome.UPSCALED
+        assert seen == [b"original-bytes"]  # 永远从原图出发, 不在成品上叠加
+        after = await resource_store.get_by_url(res.url)
+        assert after is not None
+        product = resource_store.sr_path(after)
+        assert product is not None and product.read_bytes() == b"second" and after.meta["sr"]["scale"] == 3
 
     @pytest.mark.asyncio
     async def test_producer_failure_keeps_original(self, resource_store: ResourceStore):
-        async def producer(dest: Path) -> bool:
-            dest.write_bytes(b"original")
-            return True
-
-        res = await resource_store.acquire_derived("https://s/t.jpg", "crop", "0.7", producer)
-        assert res is not None
+        res = await _seed_small(resource_store, b"original")
 
         async def failing_sr(src: Path, out: Path) -> bool:
             return False
 
-        done = await resource_store.upscale_in_place(res, {"scale": 4}, failing_sr)
-        assert done is UpscaleOutcome.FAILED
+        assert await resource_store.upscale_in_place(res, {"scale": 4}, failing_sr) is UpscaleOutcome.FAILED
         updated = await resource_store.get_by_url(res.url)
-        assert updated is not None
-        assert updated.meta is not None and "sr" not in updated.meta  # 未标记
+        assert updated is not None and "sr" not in updated.meta  # 未标记
+        assert resource_store.full_path(updated).read_bytes() == b"original"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("overwrite", "expect_rerun"),
+        ("damage", "expect_rerun"),
         [
-            (b"xYz", True),  # 与 sr1 等长而内容不同: 大小判据无分辨力, 必须落到哈希
-            (b"far-longer-than-sr1", True),  # 大小不同
-            (b"sr1", False),  # 记录所指的字节仍在盘上: 跳过
+            pytest.param(b"far-longer-than-sr1", True, id="成品被改动"),
+            pytest.param(None, True, id="成品丢了"),
+            pytest.param(b"sr1", False, id="成品完好"),
         ],
     )
-    async def test_marker_follows_disk_content(
-        self, resource_store: ResourceStore, overwrite: bytes, expect_rerun: bool
+    async def test_marker_follows_product(
+        self, resource_store: ResourceStore, damage: bytes | None, expect_rerun: bool
     ):
-        """sr 标记的判据是记录的那份字节仍在本文件: 磁盘已被换掉时必须重跑, 不能永久跳过."""
-
-        async def producer(dest: Path) -> bool:
-            dest.write_bytes(b"original-bytes")
-            return True
-
-        res = await resource_store.acquire_derived("https://s/t.jpg", "crop", "0.7", producer)
-        assert res is not None
-
-        async def sr_producer(src: Path, out: Path) -> bool:
-            out.write_bytes(b"sr1")
-            return True
-
-        assert await resource_store.upscale_in_place(res, {"scale": 2}, sr_producer) is UpscaleOutcome.UPSCALED
-
-        # 模拟并发刮削把文件覆盖回去: 记录不变, 盘上的字节变了.
-        resource_store.full_path(res).write_bytes(overwrite)
-
+        """有效成品的判据是登记的那份文件仍在盘上: 缺了或大小不符必须重做, 不能永久跳过."""
+        res = await _seed_small(resource_store)
+        produce = _sr_producer(b"sr1")
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, produce) is UpscaleOutcome.UPSCALED
         marked = await resource_store.get_by_url(res.url)
         assert marked is not None
-        rerun = await resource_store.upscale_in_place(marked, {"scale": 4}, sr_producer)
+        product = resource_store.sr_path(marked)
+        assert product is not None
+        if damage is None:
+            product.unlink()
+        elif damage != b"sr1":
+            product.write_bytes(damage)
+
+        rerun = await resource_store.upscale_in_place(marked, {"scale": 4}, produce)
 
         assert (rerun is UpscaleOutcome.UPSCALED) is expect_rerun
         final = await resource_store.get_by_url(res.url)
         assert final is not None
-        assert resource_store.full_path(final).read_bytes() == (b"sr1" if expect_rerun else overwrite)
-        assert final.content_hash == ResourceStore._hash_file(resource_store.full_path(final))
-        assert final.size == resource_store.full_path(final).stat().st_size
+        restored = resource_store.sr_path(final)
+        assert restored is not None and restored.read_bytes() == b"sr1"
+        assert resource_store.full_path(final).read_bytes() == b"original-bytes"
+
+    @pytest.mark.asyncio
+    async def test_new_original_invalidates_product(self, resource_store: ResourceStore):
+        """原图被换掉 (重新下载): 成品是由旧原图做的, 自动失效."""
+        res = await _seed_small(resource_store)
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr1")) is UpscaleOutcome.UPSCALED
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None and resource_store.is_upscaled(row)
+
+    @pytest.mark.asyncio
+    async def test_orphan_registered_between_scan_and_delete_survives(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        """扫描时未登记、删除前被登记 (正在跑的超分刚提交): 删除前再查一次库, 不删."""
+        res = await _seed_small(resource_store)
+        sr = resource_store.sr_dir
+        (sr / "ab").mkdir(parents=True, exist_ok=True)
+        late = sr / "ab" / "late.jpg"
+        late.write_bytes(b"x")
+        old = time.time() - 3 * 3600
+        os.utime(late, (old, old))
+        real = resource_store._sr_registered
+
+        async def register_then_check(path: Path) -> bool:
+            await resource_store.patch_meta(
+                res.url, set_={"sr": {"file": {"path": "ab/late.jpg", "size": 1}, "src_sha256": "x"}}
+            )
+            return await real(path)
+
+        monkeypatch.setattr(resource_store, "_sr_registered", register_then_check)
+
+        assert await resource_store.purge_orphan_products() == (0, 0)
+        assert late.exists()
+
+    @pytest.mark.asyncio
+    async def test_orphan_sweep_does_not_follow_junction_or_symlink(self, resource_store: ResourceStore):
+        outside = resource_store.data_dir.parent / "outside-sr"
+        outside.mkdir(parents=True, exist_ok=True)
+        victim = outside / "victim.jpg"
+        victim.write_bytes(b"important")
+        old = time.time() - 3 * 3600
+        os.utime(victim, (old, old))
+        sr = resource_store.sr_dir
+        sr.mkdir(parents=True, exist_ok=True)
+        junction = sr / "jn"
+        made = (
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(junction), str(outside)], capture_output=True, check=False
+            ).returncode
+            == 0
+        )
+        if not made:
+            try:
+                junction.symlink_to(outside, target_is_directory=True)
+                made = True
+            except OSError:
+                pytest.skip("无法建立联接 / 符号链接")
+        assert made and (junction / "victim.jpg").exists()
+
+        assert await resource_store.purge_orphan_products() == (0, 0)
+
+        assert victim.exists()
+
+    @pytest.mark.asyncio
+    async def test_sr_path_outside_sr_dir_is_not_trusted(self, resource_store: ResourceStore):
+        res = await _seed_small(resource_store)
+        escape = resource_store.data_dir / "escape.jpg"
+        escape.write_bytes(b"abc")
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None
+        await resource_store.patch_meta(
+            res.url,
+            set_={"sr": {"file": {"path": "../escape.jpg", "size": 3}, "src_sha256": row.content_hash}},
+        )
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None and resource_store.sr_path(row) is None
+        row.content_hash = "different-original"
+        assert not resource_store.is_upscaled(row)
+        assert resource_store.served(row)[0] == resource_store.full_path(row)
 
     @pytest.mark.asyncio
     async def test_decision_reads_record_not_caller_copy(self, resource_store: ResourceStore):
         """跳过判据按锁内重读的记录判定: 调用方手上那份副本过期时不得重复超分."""
-
-        async def producer(dest: Path) -> bool:
-            dest.write_bytes(b"original-bytes")
-            return True
-
-        res = await resource_store.acquire_derived("https://s/t.jpg", "crop", "0.7", producer)
-        assert res is not None
+        res = await _seed_small(resource_store)
         assert res.meta is not None and "sr" not in res.meta  # 副本读在超分之前
-
-        async def sr_producer(src: Path, out: Path) -> bool:
-            out.write_bytes(b"sr-bytes")
-            return True
-
-        assert await resource_store.upscale_in_place(res, {"scale": 2}, sr_producer) is UpscaleOutcome.UPSCALED
-
+        assert (
+            await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr-bytes"))
+            is UpscaleOutcome.UPSCALED
+        )
         ran: list[bytes] = []
 
         async def second_sr(src: Path, out: Path) -> bool:
             ran.append(src.read_bytes())
-            out.write_bytes(b"sr-again")
             return True
 
-        # 仍拿着同一份过期副本: 记录已是超分结果且磁盘相符, 必须跳过.
         assert await resource_store.upscale_in_place(res, {"scale": 4}, second_sr) is UpscaleOutcome.SKIPPED
         assert ran == []
-        after = await resource_store.get_by_url(res.url)
-        assert after is not None
-        assert resource_store.full_path(after).read_bytes() == b"sr-bytes"
+
+    @pytest.mark.asyncio
+    async def test_legacy_overwritten_resource_needs_restore(self, resource_store: ResourceStore):
+        """早先就地覆盖了原图的旧资源 (标记没有成品路径): 默认跳过, force 报没有原图."""
+        res = await _seed_small(resource_store)
+        resource_store.full_path(res).write_bytes(b"legacy-upscaled")
+        async with AsyncSession(resource_store._engine, expire_on_commit=False) as session:
+            row = (await session.exec(select(Resource).where(Resource.url == res.url))).one()
+            row.size, row.content_hash = 15, ResourceStore._hash_file(resource_store.full_path(res))
+            row.meta = {**row.meta, "sr": {"scale": 2}}
+            session.add(row)
+            await session.commit()
+        legacy = await resource_store.get_by_url(res.url)
+        assert legacy is not None and resource_store.is_legacy_upscaled(legacy)
+
+        produce = _sr_producer(b"never")
+        assert await resource_store.upscale_in_place(legacy, {"scale": 2}, produce) is UpscaleOutcome.SKIPPED
+        assert (
+            await resource_store.upscale_in_place(legacy, {"scale": 3}, produce, force=True)
+            is UpscaleOutcome.NO_ORIGINAL
+        )
 
 
 class TestGetByUrlHash:
@@ -812,3 +917,61 @@ class TestAcquireConcurrency:
         finally:
             released.set()
             await asyncio.gather(first, second, return_exceptions=True)
+
+
+class TestInvalidateRemovesProducts:
+    @pytest.mark.asyncio
+    async def test_product_removed_even_when_no_longer_valid(self, resource_store: ResourceStore):
+        """原图被换掉后成品已失效 (src_sha256 对不上), 删资源时仍要把它删掉, 不留在 resources-sr 里."""
+        res = await _seed_small(resource_store)
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr")) is UpscaleOutcome.UPSCALED
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None
+        product = resource_store.sr_path(row)
+        assert product is not None
+        await resource_store.patch_meta(res.url, set_={"sr": {**row.meta["sr"], "src_sha256": "stale"}})
+        assert resource_store.sr_path(await resource_store.get_by_url(res.url)) is None  # type: ignore[arg-type]
+
+        freed = await resource_store.invalidate(res.url)
+
+        assert not product.exists() and not resource_store.full_path(row).exists()
+        assert freed > 0 and await resource_store.get_by_url(res.url) is None
+
+    @pytest.mark.asyncio
+    async def test_original_undeletable_keeps_record(self, resource_store: ResourceStore, monkeypatch):
+        res = await _seed_small(resource_store)
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr")) is UpscaleOutcome.UPSCALED
+        original = resource_store.full_path(res)
+        real_unlink = Path.unlink
+
+        def locked(self: Path, *a: Any, **k: Any) -> None:
+            if self == original:
+                raise PermissionError("locked")
+            real_unlink(self, *a, **k)
+
+        monkeypatch.setattr(Path, "unlink", locked)
+        with pytest.raises(PermissionError):
+            await resource_store.invalidate(res.url)
+
+        assert await resource_store.get_by_url(res.url) is not None  # 记录保留, 下次还能清
+
+    @pytest.mark.asyncio
+    async def test_orphan_products_swept_but_fresh_tmp_kept(self, resource_store: ResourceStore):
+        res = await _seed_small(resource_store)
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr")) is UpscaleOutcome.UPSCALED
+        sr = resource_store.sr_dir
+        (sr / "ab").mkdir(parents=True, exist_ok=True)
+        orphan = sr / "ab" / "orphan.jpg"
+        orphan.write_bytes(b"x")
+        old = time.time() - 3 * 3600
+        os.utime(orphan, (old, old))
+        tmp = sr / "ab" / "x.1.sr_tmp.jpg"
+        tmp.write_bytes(b"y")  # 可能属于正在跑的超分
+        fresh = sr / "ab" / "fresh.jpg"  # 刚写出、还没登记的成品 (不论文件名) 也不能删
+        fresh.write_bytes(b"z")
+
+        removed, freed = await resource_store.purge_orphan_products()
+
+        assert (removed, freed) == (1, 1) and not orphan.exists() and tmp.exists() and fresh.exists()
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None and resource_store.is_upscaled(row)

@@ -96,8 +96,10 @@
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
-    "nfo_tag_repair": "Clean legacy NFO tags",
-    "tag_translation_repair": "Repair tag translations"
+    "poster_upscale": "Upscale posters",
+    "tag_translation_repair": "Repair tag translations",
+    "tag_translate_leftover": "Translate leftover tags",
+    "nfo_tag_repair": "Clean legacy NFO tags"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -140,6 +142,15 @@
       "failed": "Failed",
       "ok": "Succeeded",
       "cache_hit": "Cached"
+    },
+    "excludedSeparator": ", ",
+    "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",
+    "excluded": "Excluded: {{site}} (not the same film as {{main}} etc.: {{dimensions}})",
+    "excludedDimension": {
+      "date": "date",
+      "runtime": "runtime",
+      "actors": "actors",
+      "title": "title"
     },
     "detail": {
       "unknown": "Unknown reason"
@@ -214,6 +225,20 @@
       "failed_one": "result.testModeUndo.failed",
       "failed_other": "result.testModeUndo.failed"
     },
+    "posterUpscale": {
+      "stopped": "Stopped, {{value}} left",
+      "repaired": "Originals restored {{value}}",
+      "recropped": "Re-cropped {{value}}",
+      "placePending": "Placement pending {{value}}",
+      "outsideWindow": "Outside the run window, not run",
+      "repairAborted": "Repeated download failures, legacy repair aborted",
+      "gpuBusy": "GPU busy with translation, stopped",
+      "disabled": "Upscaling is off; not run",
+      "upscaled": "Upscaled {{value}}",
+      "placed": "Library posters updated {{value}}",
+      "skipped": "Skipped {{value}}",
+      "failed": "Failed {{value}}"
+    },
     "seriesRefreshed": "Refreshed {{value}}",
     "seriesNewWorks": "New works {{value}}",
     "seriesResolved": "Series linked {{value}}",
@@ -234,6 +259,41 @@
       "reorganize": "Reorganize queued {{value}}",
       "skippedUnorganized": "Skipped (staging library) {{value}}"
     },
+    "tagLeftover": {
+      "dryRun": "Dry run, nothing changed",
+      "candidates": "Candidates {{value}}",
+      "translated": "Usable translations {{value}}",
+      "merged": "Merged into existing {{value}}",
+      "failed": "Failed {{value}}",
+      "skipped": "Skipped {{value}}",
+      "tagsChanged": "Tags changed {{value}}",
+      "metadataAffected": "Films {{value}}",
+      "nfoSyncTasks": "NFO sync tasks {{value}}",
+      "backup": "Backup: {{value}}",
+      "nfoSyncDisabled": "NFO sync is off; these renames will not be written to NFO files",
+      "status": {
+        "planned": "planned",
+        "changed": "changed",
+        "failed": "failed",
+        "skipped": "skipped"
+      },
+      "merge": "merged",
+      "films_one": "{{count}} film",
+      "films_other": "{{count}} films"
+    },
+    "tagRepair": {
+      "translationsDeleted": "Translations removed {{value}}",
+      "rulesDeleted": "Alias rules removed {{value}}",
+      "tagsChanged": "Tags renamed or merged {{value}}",
+      "metadataAffected": "Films {{value}}",
+      "nfoSyncTasks": "NFO sync tasks {{value}}",
+      "ambiguous": "Ambiguous, skipped {{value}}",
+      "filmsReverted": "Films reverted {{value}}",
+      "unverifiable": "No source tags, untouched {{value}}",
+      "ruleSkipped": "Skipped by alias rule {{value}}",
+      "moveFailed": "Renames failed {{value}}",
+      "filmsDeduped": "Films with the original dropped {{value}}"
+    },
     "nfoTagRepair": {
       "filmsChanged": "Films changed {{value}}",
       "marksRemoved": "File marks and label tags removed {{value}}",
@@ -246,19 +306,6 @@
       "reviewsCleaned": "Review records cleaned {{value}}",
       "gluedBlocked": "Split names blocked by rules {{value}}",
       "gluedUnknownSkipped": "No evidence, not split {{value}}"
-    },
-    "tagRepair": {
-      "translationsDeleted": "Translations removed {{value}}",
-      "rulesDeleted": "Alias rules removed {{value}}",
-      "tagsChanged": "Tags renamed or merged {{value}}",
-      "metadataAffected": "Films {{value}}",
-      "nfoSyncTasks": "NFO sync tasks {{value}}",
-      "ambiguous": "Ambiguous, skipped {{value}}",
-      "filmsReverted": "Films reverted {{value}}",
-      "filmsDeduped": "Films with the original dropped {{value}}",
-      "unverifiable": "No source tags, untouched {{value}}",
-      "ruleSkipped": "Skipped by alias rule {{value}}",
-      "moveFailed": "Renames failed {{value}}"
     }
   },
   "status": {
@@ -296,8 +343,10 @@
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
-      "nfo_tag_repair": "Clean legacy NFO tags",
-      "tag_translation_repair": "Repair tag translations"
+      "poster_upscale": "Upscale posters",
+      "tag_translation_repair": "Repair tag translations",
+      "tag_translate_leftover": "Translate leftover tags",
+      "nfo_tag_repair": "Clean legacy NFO tags"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -561,6 +610,36 @@
         "description": "Overwrite existing images and person fields on the media server"
       }
     },
+    "poster_upscale": {
+      "library_id": {
+        "label": "Library",
+        "description": "Only films in this library; leave empty for all libraries"
+      },
+      "media_file_ids": {
+        "label": "Media files",
+        "description": "Only the posters of these media files; leave empty for no limit"
+      },
+      "limit": {
+        "label": "Limit",
+        "description": "Most posters to attempt in one run; leave empty for no limit"
+      },
+      "window_start": {
+        "label": "Window start",
+        "description": "Local time HH:MM (e.g. 02:00); give it together with the window end. Stops when not inside [start, end) at launch or before each poster; may cross midnight. Leave empty for no limit"
+      },
+      "window_end": {
+        "label": "Window end",
+        "description": "Local time HH:MM (e.g. 08:00); stops after the current poster and continues next run. Leave empty for no limit"
+      },
+      "deadline": {
+        "label": "Absolute deadline",
+        "description": "Absolute deadline (ISO 8601); the earlier of this and the window end applies"
+      },
+      "force": {
+        "label": "Ignore upscaled mark",
+        "description": "Redo already upscaled posters whose settings (preset, scale, format, quality) differ from the current ones, always from the original; identical ones are left alone"
+      }
+    },
     "series_refresh": {
       "series_id": {
         "label": "Series",
@@ -590,6 +669,12 @@
           "actor": "Actor",
           "tag": "Tag"
         }
+      }
+    },
+    "tag_translate_leftover": {
+      "dry_run": {
+        "label": "Dry run",
+        "description": "Only translate and list; do not write the table, change the library or back up"
       }
     }
   },

@@ -43,6 +43,7 @@ function copyInputMetrics(input: HTMLInputElement, highlight: HTMLElement): void
 interface TemplateInputProps {
   label?: ReactNode;
   description?: ReactNode;
+  error?: ReactNode;
   placeholder?: string;
   value: string;
   onChange: (event: ChangeEvent<HTMLInputElement>) => void;
@@ -54,6 +55,7 @@ interface TemplateInputProps {
 export function TemplateInput({
   label,
   description,
+  error,
   placeholder,
   value,
   onChange,
@@ -97,7 +99,7 @@ export function TemplateInput({
   const tokens = filled ? tokenizeTemplate(value, catalog) : [];
 
   return (
-    <Input.Wrapper label={label} description={description} id={uid}>
+    <Input.Wrapper label={label} description={description} error={error} id={uid}>
       <div className={classes.shell}>
         <div ref={highlightRef} className={classes.highlight} aria-hidden>
           <span className={classes.highlightInner}>
@@ -113,6 +115,7 @@ export function TemplateInput({
           ref={inputRef}
           value={value}
           placeholder={placeholder}
+          error={error != null}
           spellCheck={false}
           autoComplete="off"
           classNames={{
