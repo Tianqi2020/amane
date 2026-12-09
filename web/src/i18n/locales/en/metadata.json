@@ -518,7 +518,7 @@
     "origin": "Source",
     "auto": "Automatic",
     "manual": "Manual",
-    "retranslateNote": "Films already in the library are not re-translated automatically. To re-translate their tags from this table, select them in the film list and rescrape with the translation cache kept (the sites are not fetched again).",
+    "retranslateNote": "Films already in the library are not re-translated automatically. To re-translate their tags from this table, select them in the film list and use \"Scrape\" (does not re-fetch cached data), not \"Force Scrape\".",
     "openMetadata": "Open film list"
   }
 }

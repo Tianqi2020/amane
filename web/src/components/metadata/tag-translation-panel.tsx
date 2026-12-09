@@ -123,7 +123,7 @@ function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     ...listTagTranslationsOptions({
       query: {
         search: search.trim() || undefined,
@@ -164,7 +164,12 @@ function TranslationTable() {
           ))}
         </Table.Tbody>
       </Table>
-      {!isLoading && total === 0 && (
+      {isError && (
+        <Text c="red" size="sm" ta="center" py="md">
+          {extractErrorMessage(error, t("common:toast.operationFailed"))}
+        </Text>
+      )}
+      {!isLoading && !isError && total === 0 && (
         <Text c="dimmed" size="sm" ta="center" py="md">
           {t("common:status.empty")}
         </Text>
