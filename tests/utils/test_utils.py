@@ -1,7 +1,7 @@
 import pytest
 
 from amane.enums import Language
-from amane.utils.glyphs import to_target_glyphs
+from amane.utils.glyphs import is_target_glyph, to_target_glyphs
 from amane.utils.language import has_han, has_kana, has_letter, needs_llm_translation, tag_needs_translation
 
 
@@ -130,10 +130,16 @@ def test_tag_needs_translation(s, target, expected):
         (
             "検査・権利・歩・図・帯・実・売・険・浜・沢・応・恵・薬・変・乗",
             Language.ZH_CN,
-            "检查・权利・步・图・带・实・卖・险・滨・泽・应・惠・药・变・乘",
+            "检查・权利・步・图・带・实・卖・险・浜・泽・应・惠・药・变・乘",
         ),
         ("単体作品", Language.ZH_TW, "單體作品"),
         ("不倫", Language.ZH_TW, "不倫"),
+        ("沙家浜", Language.ZH_CN, "沙家浜"),
+        ("芸香", Language.ZH_CN, "芸香"),
+        ("薫", Language.ZH_CN, "薰"),
+        ("内臓", Language.ZH_TW, "內臟"),
+        ("内臓", Language.ZH_CN, "内脏"),
+        ("発", Language.ZH_TW, "發"),
         ("中文字幕", Language.ZH_CN, "中文字幕"),
         ("数码马赛克", Language.ZH_CN, "数码马赛克"),
         ("3P", Language.ZH_CN, "3P"),
@@ -146,3 +152,19 @@ def test_tag_needs_translation(s, target, expected):
 def test_to_target_glyphs(text, target, expected):
     assert to_target_glyphs(text, target) == expected
     assert to_target_glyphs(expected, target) == expected  # 幂等: 目标字形转换后不变
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "expected"),
+    [
+        ("不伦", Language.ZH_CN, True),
+        ("不倫", Language.ZH_CN, False),
+        ("不倫", Language.ZH_TW, True),
+        ("单体作品", Language.ZH_TW, False),
+        ("中出し", Language.ZH_CN, False),
+        ("3P", Language.ZH_CN, True),
+        ("不倫", Language.JP, True),
+    ],
+)
+def test_is_target_glyph(text, target, expected):
+    assert is_target_glyph(text, target) is expected
