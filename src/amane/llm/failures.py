@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from enum import StrEnum
 
 from ..enums import MetadataField
@@ -62,21 +63,34 @@ def classify_exception(exc: BaseException) -> tuple[TranslationFailureKind, int 
     return TranslationFailureKind.OTHER, None
 
 
-_collector: ContextVar[list[FailureEvent] | None] = ContextVar("translation_failures", default=None)
+@dataclass
+class TranslationRecorder:
+    failures: list[FailureEvent] = dc_field(default_factory=list)
+    successes: int = 0
+    """真正发出 LLM 请求并拿到可用译文的次数 (缓存命中、无需翻译、与别的任务合并的请求都不计)."""
+
+
+_collector: ContextVar[TranslationRecorder | None] = ContextVar("translation_failures", default=None)
 
 
 @contextmanager
-def collect_failures() -> Iterator[list[FailureEvent]]:
-    """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_failure`` 都进这个列表."""
-    events: list[FailureEvent] = []
-    token = _collector.set(events)
+def collect_failures() -> Iterator[TranslationRecorder]:
+    """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_failure`` / ``record_success`` 都进这个对象."""
+    recorder = TranslationRecorder()
+    token = _collector.set(recorder)
     try:
-        yield events
+        yield recorder
     finally:
         _collector.reset(token)
 
 
 def record_failure(field: MetadataField, kind: TranslationFailureKind, status_code: int | None = None) -> None:
-    events = _collector.get()
-    if events is not None:
-        events.append(FailureEvent(field, kind, status_code))
+    recorder = _collector.get()
+    if recorder is not None:
+        recorder.failures.append(FailureEvent(field, kind, status_code))
+
+
+def record_success() -> None:
+    recorder = _collector.get()
+    if recorder is not None:
+        recorder.successes += 1

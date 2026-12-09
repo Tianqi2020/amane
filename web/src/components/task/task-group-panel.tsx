@@ -122,7 +122,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             { value: "all", label: t("groups.view.all") },
           ]}
         />
-        {(group.translation_failed ?? 0) > 0 && (
+        {((group.translation_failed ?? 0) > 0 || translationFailedOnly) && (
           <Switch
             size="xs"
             label={t("groups.translationFailedFilter")}
