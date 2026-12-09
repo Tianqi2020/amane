@@ -114,7 +114,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `discard` (Hot)
 
-`rar_path` (Rar.exe, 默认到常见安装位置与 PATH 里找)、`archive_root` (等待上传文件夹, 空则功能不可用)、`password`、`recovery_percent` (0 到 10)、`preset_reasons` (新原因由弃置接口自动并入). `archive_root` 必须是绝对路径, `PATCH /config` 另校验它不在任何媒体库之内也不包住任何库 (422); `password` 属密钥, 进 secrets 文件并在任务记录导出里脱敏. 流程见 [task-system.md](task-system.md) 弃置.
+`rar_path` (Rar.exe, 默认到常见安装位置与 PATH 里找)、`archive_root` (等待上传文件夹, 空则功能不可用)、`password`、`recovery_percent` (0 到 10)、`preset_reasons` (新原因由弃置接口自动并入). `archive_root` 必须是绝对路径, `PATCH /config` 另校验它不在任何媒体库之内也不包住任何库 (422); `password` 与隐藏字段 `previous_passwords` (`ConfigManager.preview` 在密码变更时自动追加旧值) 属密钥, 进 secrets 文件并在任务记录导出里脱敏. 流程见 [task-system.md](task-system.md) 弃置.
 
 ## `facet_dedup` (Hot)
 
