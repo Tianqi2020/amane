@@ -188,8 +188,8 @@ async def _split_into_siblings(repo: RepoDep, media: MediaFile, other: MediaFile
     assert target.id is not None
     await repo.update_media_file(media.id, metadata_id=target.id)
     use_cache = {CacheKind.trans}
-    tasks = await repo.create_tasks(
-        TaskType.SCRAPE,
+    # 走排队刮削去重: 文件已有排队中的刮削任务时覆盖它的载荷, 不再新建.
+    submitted = await repo.submit_scrape_tasks(
         [
             ScrapePayload(
                 number=metadata.number,
@@ -198,9 +198,9 @@ async def _split_into_siblings(repo: RepoDep, media: MediaFile, other: MediaFile
                 use_cache=use_cache,
             )
             for file_id in (media.id, other.id)
-        ],
+        ]
     )
-    return [task.id for task in tasks if task.id is not None]
+    return [task.id for task, _overwritten in submitted if task.id is not None]
 
 
 async def _resolve_locked(

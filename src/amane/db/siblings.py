@@ -21,7 +21,8 @@ def years_of(meta: Metadata) -> set[int]:
 
 
 def match_sibling(siblings: Sequence[Metadata], year: int | None, *, exclude_id: int | None = None) -> Metadata | None:
-    """与 ``year`` 对得上的兄弟条目: variant 就是该年份的优先, 其次发行年份相符的 (按 id 升序先到先得).
+    """与 ``year`` 对得上的兄弟条目: variant 就是该年份的优先, 其次发行年份相符的 (按 id 升序先到先得);
+    都没有时, 发行年份或年份 variant 只差一年 (跨年发售) 的条目恰好一个就取它, 不止一个就不猜.
 
     ``year`` 为 None 时没有可比的依据, 返回 None. ``exclude_id`` 用来排除文件当前所属的条目.
     """
@@ -31,7 +32,18 @@ def match_sibling(siblings: Sequence[Metadata], year: int | None, *, exclude_id:
     for meta in pool:
         if meta.variant == str(year):
             return meta
-    return next((meta for meta in pool if year in years_of(meta)), None)
+    exact = next((meta for meta in pool if year in years_of(meta)), None)
+    if exact is not None:
+        return exact
+    near = [meta for meta in pool if any(abs(y - year) == 1 for y in _years_with_variant(meta))]
+    return near[0] if len(near) == 1 else None
+
+
+def _years_with_variant(meta: Metadata) -> set[int]:
+    years = years_of(meta)
+    if meta.variant.isdigit() and len(meta.variant) == 4:
+        years.add(int(meta.variant))
+    return years
 
 
 def new_variant_label(existing: Iterable[str], year: int | None) -> str:

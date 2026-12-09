@@ -75,6 +75,25 @@ def _status_expr() -> ColumnElement[str]:
     )
 
 
+_STATUS_RANK = {
+    SeriesWorkStatus.OWNED.value: 2,
+    SeriesWorkStatus.METADATA_ONLY.value: 1,
+    SeriesWorkStatus.MISSING.value: 0,
+}
+
+
+def _one_row_per_work[W: SeriesCatalogWork](rows: Sequence[tuple[W, str]]) -> list[tuple[W, str]]:
+    """同号有多个条目 (兄弟条目, 见 ``Metadata.variant``) 时按番号外连接会给同一作品出多行; 每个作品只留一行,
+    状态取最好的 (有文件 > 只有资料 > 缺), 保持首次出现的顺序."""
+    best: dict[int, tuple[W, str]] = {}
+    for work, status in rows:
+        key = work.id if work.id is not None else id(work)
+        kept = best.get(key)
+        if kept is None or _STATUS_RANK[status] > _STATUS_RANK[kept[1]]:
+            best[key] = (work, status)
+    return list(best.values())
+
+
 class SeriesCatalogsRepoMixin(RepositoryMixinBase):
     # --- 解析: 本地系列 ↔ DMM 系列 ID ---
 
@@ -256,7 +275,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             stmt = select(SeriesCatalogWork, _status_expr()).outerjoin(
                 Metadata, metadata_number_matches(col(SeriesCatalogWork.number))
             )
-            rows = (await session.exec(stmt)).all()
+            rows = _one_row_per_work((await session.exec(stmt)).all())
             numbers: dict[int, list[str]] = {i: [] for i in ids}
             for work, _status in rows:
                 numbers[work.catalog_id].append(work.number)
@@ -321,7 +340,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 .where(col(SeriesCatalogWork.catalog_id) == catalog_id)
                 .order_by(col(SeriesCatalogWork.release).desc(), col(SeriesCatalogWork.number))
             )
-            found = (await session.exec(stmt)).all()
+            found = _one_row_per_work((await session.exec(stmt)).all())
             limited = limited_edition_numbers(w.number for w, _ in found)
             works = [
                 SeriesWorkRow(work=w, status=SeriesWorkStatus(s), limited=canonical_number(w.number) in limited)
