@@ -142,11 +142,14 @@ async def test_refusal_like_reason_on_a_real_choice_does_not_split() -> None:
 @pytest.mark.asyncio
 async def test_unparsable_combined_then_plot_group_cases() -> None:
     other = _answer(_ok("tags", "nfo"))
-    # 空正文与明确拒答 -> 规则保留 NFO 简介.
-    for plot_reply in ("", "I'm sorry, I can't discuss this content."):
-        model, _ = _model("not json", other, plot_reply)
-        rulings = await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT])
-        assert rulings is not None and rulings[F.PLOT].rule and rulings[F.PLOT].choice is Choice.NFO
+    # 明确拒答 -> 规则保留 NFO 简介.
+    model, _ = _model("not json", other, "I'm sorry, I can't discuss this content.")
+    rulings = await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT])
+    assert rulings is not None and rulings[F.PLOT].rule and rulings[F.PLOT].choice is Choice.NFO
+    # 空正文多半是输出被截断: 不当拒答, 算失败.
+    model, _ = _model("not json", other, "")
+    rulings = await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT])
+    assert rulings is not None and rulings[F.PLOT].failed and not rulings[F.PLOT].rule
     # 非 JSON 但不是拒答: 不套规则, 算失败 (无法判断), 其它组照常.
     model, _ = _model("not json", other, "随便说点什么")
     rulings = await _adj(model).try_adjudicate("ABC-123", [TAGS, PLOT])
@@ -318,6 +321,31 @@ async def test_rule1_alias_is_applied_before_the_model() -> None:
     assert decided == {} and [c.field for c in rest] == [F.ACTORS, F.TAGS]
 
 
+@pytest.mark.asyncio
+async def test_rule1_recognizes_new_name_with_old_name_in_parentheses() -> None:
+    """CSCT-012 / HNDS-073 / SDDE-736 / REAL-845 这类「新名（旧名）」与旧名 (或同样写法) 对得上, 与 narrow 同一拆法."""
+    c = _actors(
+        ["寺田ここの", "甲"], ["夏向ここの（寺田ここの）", "甲"], {"javbus": ["夏向ここの（寺田ここの）", "甲"]}
+    )
+
+    decided, rest = await apply_conflict_rules([c], _ctx())
+
+    assert rest == [] and decided[F.ACTORS].rule and decided[F.ACTORS].choice is Choice.NFO
+    # 括号里的旧名也送去查别名表 (id 相同才算同一人).
+    seen: list[set[str]] = []
+
+    async def ids(names: Collection[str]) -> Mapping[str, int]:
+        seen.append(set(names))
+        return {}
+
+    await apply_conflict_rules([c], RuleContext(ids, None))
+    assert {"夏向ここの", "寺田ここの"} <= seen[0]
+    # 旧名不同的另一人不算.
+    other = _actors(["寺田ここの"], ["夏向ここの（別の人）"], {})
+    decided, rest = await apply_conflict_rules([other], _ctx())
+    assert decided == {} and rest == [other]
+
+
 def test_needs_fallback_only_when_model_undecided_or_low() -> None:
     assert needs_fallback(UNDECIDED, 0.5) and needs_fallback(LOW, 0.5)
     assert not needs_fallback(SURE_ONLINE, 0.5)  # 模型已定下的不改写
@@ -465,3 +493,35 @@ def test_file_duration_must_match_consistent_sites_and_not_dropped_ones() -> Non
         NFO_SNAP, {"a": {**NFO_SNAP, "runtime": 100}, "b": NFO_SNAP}, file_duration=166 * 60
     )
     assert consistent == {"b"}
+
+
+def test_chapter_numbers_do_not_make_titles_consistent() -> None:
+    base = "人妻と過ごす濃厚な夜の物語 第2章"
+    other = "人妻と過ごす濃厚な夜の物語 第3章"
+    rt = {"runtime": 100}
+    nfo = {"title": base, "actors": [], **rt}
+    assert split_sites_by_nfo(nfo, {"a": {"title": other, "actors": [], **rt}})[0] == set()
+    # 标题只差数字、演员有交集也不够: 第 2 章与第 3 章的演员常相同, 标题这一项不能算吻合, 单靠时长也只有一项.
+    assert split_sites_by_nfo(nfo, {"a": {"title": other, "actors": [], "runtime": 300}})[0] == set()
+
+
+def test_title_wildcards_fullwidth_and_ascii_star_but_not_zero() -> None:
+    nfo = {"title": "夏の終わりに●●した彼女との思い出", "actors": [], "runtime": 100}
+    rt = {"runtime": 100}
+    for mask in ("＊＊", "**", "○○", "◯◯"):
+        site = {"title": f"夏の終わりに{mask}した彼女との思い出", "actors": [], **rt}
+        assert split_sites_by_nfo(nfo, {"s": site})[0] == {"s"}, mask
+    # 〇 (数字零的写法) 不再当通配: 「〇〇」换成别的字时, 不能靠通配吻合.
+    zero = {"title": "夏の終わりに〇〇した彼女との思い出", "actors": [], **rt}
+    other = {"title": "夏の終わりに告白した彼女との想い出ですよ", "actors": [], **rt}
+    assert split_sites_by_nfo({**nfo, "title": zero["title"]}, {"s": {**other, "runtime": 300}})[0] == set()
+
+
+def test_file_matching_only_dropped_sites_gives_up_but_both_sides_matching_keeps_narrowing() -> None:
+    raw = {"a": {**NFO_SNAP, "runtime": 170}, "b": {**NFO_SNAP, "runtime": 100}, "c": {**BUNDLE, "runtime": 168}}
+    # 文件 168: 被丢的 c 吻合, 但一致的 a (170) 也吻合 -> 照常改用一致站 (时长对不上的 b 去掉).
+    consistent, others = split_sites_by_nfo(NFO_SNAP, raw, file_duration=168 * 60)
+    assert consistent == {"a"} and others == {"b", "c"}
+    # 文件 120: 谁都对不上 -> 一致站的时长与文件不吻合, 都不算一致.
+    consistent, _ = split_sites_by_nfo(NFO_SNAP, raw, file_duration=120 * 60)
+    assert consistent == set()

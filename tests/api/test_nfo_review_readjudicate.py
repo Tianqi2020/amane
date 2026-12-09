@@ -170,6 +170,10 @@ async def test_retry_identity_no_with_nfo_consistent_sites_rescrapes(
     # 重刮之前待审记录原样保留.
     still = await repo.get_identity_review(held.id)
     assert still is not None and still.status is IdentityReviewStatus.PENDING
+    # 提交重刮时就已记 NARROWED: 不管重刮成不成, 再点一次重试不会重复重刮.
+    assert "narrowed" in still.difference_reasons
+    again = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
+    assert again["items"][0]["outcome"] == "pending" and again["rescrape_task_ids"] == []
 
 
 @pytest.mark.asyncio(loop_scope="function")
