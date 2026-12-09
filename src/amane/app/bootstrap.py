@@ -117,7 +117,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 事件总线须先于日志, 以便日志转发到 WS
     event_bus = EventBus()
-    setup_logging(hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir)
+    setup_logging(
+        hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
+    )
 
     logger.info("starting amane service", data_dir=str(cold.data_dir))
 
@@ -239,6 +241,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
     )
+    repo.set_group_notifier(worker.notify_groups)
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start

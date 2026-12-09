@@ -57,10 +57,7 @@ def _stub_client() -> WebClient:
         dest.write_bytes(PAYLOADS[url])
         return True
 
-    async def resolve_final_url(url: str, **_kwargs: object) -> str:
-        return url
-
-    return AsyncMock(spec=WebClient, download=download, resolve_final_url=resolve_final_url)
+    return AsyncMock(spec=WebClient, download=download)
 
 
 @dataclass
@@ -544,3 +541,11 @@ def test_walk_usage_skips_links_and_handles_missing(tmp_path: Path) -> None:
     assert walk_usage(root / "a.bin") == (10, 1)
     with pytest.raises(OSError):
         walk_usage(tmp_path / "nope")
+
+
+def test_backups_directory_is_a_database_backup() -> None:
+    from amane.app.data_usage.models import DataUsageType
+    from amane.app.data_usage.scope import classify_data_name
+
+    assert classify_data_name("backups") is DataUsageType.DATABASE_BACKUP
+    assert classify_data_name("amane.db.pre-migrate-x.bak") is DataUsageType.DATABASE_BACKUP
