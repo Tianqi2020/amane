@@ -501,6 +501,53 @@
     "leftoverTitle": "翻译库里还含假名的标签",
     "leftoverBody": "找出库里仍含假名、译名表里没有对应条目的标签, 用刮削同一套翻译器翻译 (不重刮): 译名可用的写进译名表 (非手动) 并把库里的标签改名, 新译名已存在则合并, 之后同步改写受影响影片的 NFO (受「合并后同步改写 NFO」设置控制). 译名仍含假名或翻译失败的不改, 记在任务结果里. 改库前先备份数据库. 促销活动名、拼接坏的标签与文件属性类标签不翻译. 建议先点「试跑」看清单, 并先清掉垃圾标签再正式翻译. 需要大模型翻译已启用且标签翻译已开启.",
     "leftoverDryRunSubmitted": "已提交试跑, 结果见任务页.",
-    "leftoverSubmitted": "已提交翻译任务, 结果见任务页."
+    "leftoverSubmitted": "已提交翻译任务, 结果见任务页.",
+    "nfoRepair": "清理旧 NFO 标签",
+    "nfoRepairTitle": "清理旧 NFO 导入的生成型标签",
+    "nfoRepairBody": "将执行: 1. 去掉影片标签里由旧工具或本程序整理时生成的条目: 文件属性标记 (中文字幕、分辨率、帧率等)、「片商: X」这类伪标签、与番号前缀相同的标签、促销活动名 (含「％OFF」「セール」); 这些由整理按实际文件生成, 不是影片类型; 2. 把旧工具拼坏的「X·4P」拆回 X 与「3P・4P」(X 须是库里已有的标签); 3. 删除随之没有影片关联、也不是收藏的标签; 4. 同步改写受影响影片的 NFO (受「合并后同步改写 NFO」设置控制, 不改设了整理去向的源库; 文件属性标记仍由「更新文件标记」按规则写入, 这里不动). 不需要标签翻译; 可重复执行.",
+    "nfoRepairSubmitted": "已提交清理任务, 结果见任务页."
+  },
+  "completeness": {
+    "section": "信息完整度",
+    "mode": "缺信息",
+    "modes": {
+      "any": "不限",
+      "required": "缺必需项",
+      "items": "缺指定项"
+    },
+    "items": {
+      "title": "标题",
+      "plot": "简介",
+      "release": "发售日",
+      "runtime": "片长",
+      "studio": "制作商",
+      "publisher": "发行商",
+      "series": "系列",
+      "directors": "导演",
+      "actors": "演员",
+      "tags": "分类标签",
+      "rating": "评分",
+      "thumb": "封面",
+      "poster": "海报",
+      "extrafanart": "剧照",
+      "trailer": "预告片"
+    },
+    "requiredHint": "必需项缺失的部数: {{items}}. 必需项可在设置里调整",
+    "unscrapedOnly": "只看没刮到的",
+    "unscrapedOnlyHint": "排除来源本来就没有的缺项 (如素人片没有导演)",
+    "statsScope": "数字为全库 {{total}} 部 (不含已弃置) 中缺该项的部数, 不随上方筛选变化",
+    "badge": "缺 {{count}} 项",
+    "badgeTitle": "缺 {{count}} 项必需信息",
+    "sourceNone": "来源没有",
+    "detailTitle": "信息完整度",
+    "detailSummary": "必需项缺 {{count}} 项",
+    "detailComplete": "必需项齐全",
+    "state": {
+      "present": "有",
+      "missing": "没刮到",
+      "source_none": "来源没有"
+    },
+    "required": "必需",
+    "detailHint": "「没刮到」指各来源里有这项数据或没有可查的来源记录, 重新刮削可能补上; 「来源没有」指所有来源都没给这项."
   }
 }

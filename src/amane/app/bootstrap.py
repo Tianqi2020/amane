@@ -20,6 +20,7 @@ from ..db.profiling import DbLogPolicy
 from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LibraryTaskLocks
+from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
@@ -37,7 +38,7 @@ from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, build_handlers, build_network_stack, build_r18_db
+from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -198,6 +199,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     library_locks = LibraryTaskLocks()
     inventory_store = InventoryStore()
     semantic_service = SemanticService(repo, resource_store, cold.data_dir, hot.semantic)
+    hot_source = LiveHotSource(
+        config,
+        translation_cache=translation_cache,
+        translation_coalescer=translation_coalescer,
+        web_client=web_client,
+    )
     handlers = build_handlers(
         repo,
         factory,
@@ -212,6 +219,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         library_locks=library_locks,
         inventory_store=inventory_store,
         semantic=semantic_service,
+        hot_source=hot_source,
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -230,6 +238,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("rating recompute failed", exc_info=True)
     else:
         logger.info("ratings recomputed", changed=rating_changed)
+
+    # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
+    try:
+        duration_summary = await check_durations(repo, hot.video_info)
+    except Exception:
+        logger.warning("duration recheck failed", exc_info=True)
+    else:
+        logger.info("durations rechecked", changed=duration_summary.changed)
 
     worker = AsyncWorker(
         repo=repo,
@@ -282,6 +298,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             use_polling=hot.watcher.use_polling,
             media_extensions=hot.watcher.media_extensions,
             debounce_seconds=hot.watcher.debounce_seconds,
+            video_info=lambda: config.hot.video_info,
         )
         await watcher_service.start()
     except Exception:
@@ -309,6 +326,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         image_token=image_token,
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
+        hot_source=hot_source,
         r18_db=r18_db,
         agent_service=agent_service,
         plugin_manager=plugin_manager,

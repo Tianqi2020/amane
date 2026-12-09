@@ -25,6 +25,7 @@ from pathlib import Path
 
 import structlog
 
+from ..utils.path import link_target
 from .journal import JournalOp, fingerprint_of, get_journal
 from .rules import PART_SUFFIX, UNDO_DIRNAME
 
@@ -59,7 +60,7 @@ def raw_move(source: Path, dest: Path) -> None:
     else:
         return
     if source.is_symlink():
-        dest.symlink_to(source.readlink())
+        dest.symlink_to(link_target(source))
         source.unlink()
         return
     if source.is_dir():
@@ -100,7 +101,7 @@ def staged_move(source: Path, dest: Path) -> None:
     else:
         return
     if source.is_symlink():
-        dest.symlink_to(source.readlink())
+        dest.symlink_to(link_target(source))
         source.unlink()
         return
     if source.is_dir():

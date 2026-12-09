@@ -52,6 +52,7 @@ const VERDICT_I18N_KEY = exhaustiveRecord<IdentityVerdict>()({
   undecided: "identity.verdict.undecided",
   low_confidence: "identity.verdict.low_confidence",
   unavailable: "identity.verdict.unavailable",
+  duration: "identity.verdict.duration",
 } as const satisfies Record<IdentityVerdict, ParseKeys<"nfoReviews">>);
 
 const DASH = "—";
@@ -198,6 +199,25 @@ export function IdentityReviews() {
   );
 }
 
+/** 片长不符: 标称片长 (差异里的 nfo 位) 与实际片长 (online 位), 单位都是分钟; 文案按界面语言拼. */
+function DurationDifference({ item }: { item: IdentityReviewItem }) {
+  const { t } = useTranslation("nfoReviews");
+  const diff = item.differences.find((d) => d.field === "runtime");
+  return (
+    <Stack gap={2}>
+      <Text size="sm">
+        {t("identity.durationMismatch", {
+          expected: show(diff?.nfo ?? null),
+          actual: show(diff?.online ?? null),
+        })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("identity.durationHint")}
+      </Text>
+    </Stack>
+  );
+}
+
 function ReviewRow({
   item,
   busy,
@@ -261,43 +281,49 @@ function ReviewRow({
         )}
       </Table.Td>
       <Table.Td>
-        {item.differences.some((d) => d.site != null) && (
-          <Text size="xs" c="dimmed">
-            {t("identity.sourceNote")}
-          </Text>
+        {item.kind === "duration" ? (
+          <DurationDifference item={item} />
+        ) : (
+          <>
+            {item.differences.some((d) => d.site != null) && (
+              <Text size="xs" c="dimmed">
+                {t("identity.sourceNote")}
+              </Text>
+            )}
+            <Table withRowBorders={false} verticalSpacing={2} horizontalSpacing="xs">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th />
+                  <Table.Th>{t("columns.nfo")}</Table.Th>
+                  <Table.Th>{t("columns.online")}</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {item.differences.map((d) => (
+                  <Table.Tr key={`${d.field}:${d.site ?? ""}`}>
+                    <Table.Td>
+                      <Text size="xs">
+                        {d.site != null
+                          ? t("identity.siteField", { field: t(`fields.${d.field}`), site: d.site })
+                          : t(`fields.${d.field}`)}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" style={{ wordBreak: "break-word" }}>
+                        {show(d.nfo)}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" style={{ wordBreak: "break-word" }}>
+                        {show(d.online)}
+                      </Text>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </>
         )}
-        <Table withRowBorders={false} verticalSpacing={2} horizontalSpacing="xs">
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th />
-              <Table.Th>{t("columns.nfo")}</Table.Th>
-              <Table.Th>{t("columns.online")}</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {item.differences.map((d) => (
-              <Table.Tr key={`${d.field}:${d.site ?? ""}`}>
-                <Table.Td>
-                  <Text size="xs">
-                    {d.site != null
-                      ? t("identity.siteField", { field: t(`fields.${d.field}`), site: d.site })
-                      : t(`fields.${d.field}`)}
-                  </Text>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs" style={{ wordBreak: "break-word" }}>
-                    {show(d.nfo)}
-                  </Text>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs" style={{ wordBreak: "break-word" }}>
-                    {show(d.online)}
-                  </Text>
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
       </Table.Td>
       <Table.Td>
         <Stack gap={2}>
@@ -318,7 +344,7 @@ function ReviewRow({
               {t("confidence", { value: item.confidence.toFixed(2) })}
             </Text>
           )}
-          {item.reason !== "" && (
+          {item.reason !== "" && item.kind !== "duration" && (
             <Text size="xs" c="dimmed" style={{ wordBreak: "break-word" }}>
               {item.reason}
             </Text>
@@ -341,15 +367,17 @@ function ReviewRow({
               >
                 {t("identity.actions.different")}
               </Button>
-              <Button
-                size="compact-xs"
-                variant="subtle"
-                loading={retrying}
-                disabled={retryDisabled}
-                onClick={onRetry}
-              >
-                {retrying ? t("retry.retrying") : t("retry.button")}
-              </Button>
+              {item.kind !== "duration" && (
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  loading={retrying}
+                  disabled={retryDisabled}
+                  onClick={onRetry}
+                >
+                  {retrying ? t("retry.retrying") : t("retry.button")}
+                </Button>
+              )}
             </Group>
           </Stack>
         ) : (

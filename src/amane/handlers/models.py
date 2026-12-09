@@ -174,6 +174,8 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    duration_check_failed: bool = Field(default=False, exclude_if=lambda v: not v)
+    """片长核对出错, 这次没排自动整理 (片长不符的文件不能在审核记录建出来之前被整理走); 无此情况时不出现在载荷里. 重刮或下次核对会补上."""
     excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """站级身份核对排除的站; 没有时不出现在载荷里."""
     disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -739,6 +741,33 @@ class NfoFieldSyncResult(BaseModel):
     """提交的整理任务数."""
 
 
+# --- VIDEO INFO BACKFILL ---
+
+
+class VideoInfoBackfillPayload(BaseModel):
+    """给还没有实际片长的文件补读视频信息 (只读容器头); 已有片长的跳过, 中断后再提交即接着做."""
+
+    library_id: int | None = Field(default=None, description="只补这个库的文件; 空表示全部库")
+
+
+class VideoInfoBackfillResult(BaseModel):
+    type: Literal[TaskType.VIDEO_INFO_BACKFILL] = TaskType.VIDEO_INFO_BACKFILL
+    total: int = 0
+    """范围内的文件数 (含已有片长的)."""
+    skipped: int = 0
+    """已有片长, 没有再读的文件数."""
+    probed: int = 0
+    """本次读到片长并写入的文件数."""
+    unreadable: int = 0
+    """读不出片长的文件数 (文件不在盘上、容器没有时长、不是视频等); 下次提交会再试."""
+    untrusted: int = 0
+    """按扩展名预先跳过的文件数: 传输流 / 节目流 (.ts / .m2ts / .mpg / .vob 等) 没有可信的整段时长, 不读盘."""
+    duration_checked: int = 0
+    """补读后做了片长核对的影片数."""
+    duration_flagged: int = 0
+    """核对后新进身份审核的「片长不符」数."""
+
+
 # --- FACET DEDUP ---
 
 
@@ -764,6 +793,39 @@ class FacetDedupResult(BaseModel):
     """没有配置大模型, 只做了确定性合并, 规则候选全部进了审核."""
     llm_failed: bool = False
     """至少有一批大模型没有返回可用结果, 其中的规则候选交给了人工确认."""
+
+
+# --- NFO TAG REPAIR ---
+
+
+class NfoTagRepairPayload(BaseModel):
+    """补救旧 NFO 导入的标签: 无载荷, 判定口径取 NFO 标签写法的当前设置与默认设置."""
+
+
+class NfoTagRepairResult(BaseModel):
+    type: Literal[TaskType.NFO_TAG_REPAIR] = TaskType.NFO_TAG_REPAIR
+    films_changed: int = 0
+    """标签有改动的影片数."""
+    marks_removed: int = 0
+    """去掉的文件属性标记与「名: 值」伪标签 (影片与标签的关联数)."""
+    prefixes_removed: int = 0
+    """去掉的番号前缀标签数 (关联数)."""
+    promos_removed: int = 0
+    """去掉的促销标签数 (关联数)."""
+    glued_split: int = 0
+    """拆开的拼坏标签数 (关联数)."""
+    glued_unknown_skipped: int = 0
+    """形如 ``X·4P`` 但 X 不是库里已有的标签, 无依据而不拆的标签数 (实体数)."""
+    tags_deleted: int = 0
+    """随之删除的标签实体数 (没有影片关联且不是收藏)."""
+    glued_blocked: int = 0
+    """拆出的名字被标签治理规则屏蔽而没写入的数 (关联数)."""
+    reviews_cleaned: int = 0
+    """清洗了候选值的标签字段审核记录数 (``nfo_field_reviews`` 里存的旧 NFO 值与网上值)."""
+    translations_deleted: int = 0
+    """删除的译名行数: 自动译名 (``manual`` 为假), 原文是生成型标签 (如「帧率:60FPS」)."""
+    nfo_sync_tasks: int = 0
+    """提交的 NFO 同步任务数."""
 
 
 # --- TAG TRANSLATION REPAIR ---
@@ -797,6 +859,8 @@ class TagTranslationRepairResult(BaseModel):
     """新名会被别名规则改走而跳过的改名数."""
     move_failed: int = 0
     """改名中途出错、已回滚并跳过的数目."""
+    films_deduped: int = 0
+    """同片里日文原词与其中文译词并存、去掉原词的影片数."""
 
 
 # --- TAG TRANSLATE LEFTOVER ---

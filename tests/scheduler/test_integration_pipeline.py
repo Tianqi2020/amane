@@ -27,6 +27,7 @@ from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.parsing import ContentType
 from amane.plugins.models import SourceDescriptor, SourceTrait
 from amane.scheduler.watcher import DEBOUNCE_SECONDS, FileWatcher
+from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -285,15 +286,13 @@ class TestRefreshHandler:
             str(tmp_path / name): value for name, value in expected.items()
         }
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_add_scan_reads_symlink_target_size(self, repo: Repository, tmp_path: Path) -> None:
         target = tmp_path / "target.bin"
         path = tmp_path / "MIDV-001.mp4"
         target.write_bytes(b"abcd")
-        try:
-            path.symlink_to(target)
-        except OSError as exc:
-            pytest.skip(f"symlink not supported: {exc}")
+        path.symlink_to(target)
         broken = tmp_path / "MIDV-002.mp4"
         broken.symlink_to(tmp_path / "missing.bin")
 

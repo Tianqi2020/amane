@@ -10,6 +10,7 @@ import pytest
 
 from amane.library import FootprintNotice, FootprintNoticeKind, InventoryEntryKind, InventoryReason, build_footprint
 from amane.library.cleanup import footprint as footprint_module
+from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -259,6 +260,7 @@ class TestFootprint:
         assert outcome.inventory.truncated is False
         assert outcome.inventory.dropped == 0
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_alias_index_path_is_notice(self, repo: Repository, tmp_path: Path) -> None:
         """库根与索引写法不一致 (旧库的符号链接别名) 时给出可操作的提示, 而不是静默什么都不删."""

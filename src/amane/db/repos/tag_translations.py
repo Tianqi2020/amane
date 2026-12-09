@@ -170,6 +170,16 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 if row.id is not None and not _KANA_OR_LATIN.search(row.source)
             ]
 
+    async def list_auto_tag_translations(self) -> list[MechanicalTagTranslation]:
+        """全部 ``manual`` 为假的译名行 (任何语言)."""
+        async with self._session() as session:
+            rows = await session.exec(select(TagTranslation).where(col(TagTranslation.manual).is_(False)))
+            return [
+                MechanicalTagTranslation(id=row.id, source=row.source, translated=row.translated)
+                for row in rows
+                if row.id is not None
+            ]
+
     async def delete_tag_translations(self, ids: Sequence[int]) -> int:
         """按 id 删译名行, 返回删除行数."""
         async with self._write_session() as session:
@@ -206,7 +216,9 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                         for tag in (payload.get("tags") or [])
                         if isinstance(tag, str)
                     ]
-                    films.append(TagFilmRaw(metadata_id=meta.id, tags=list(meta.tags), raw_tags=raw_tags))
+                    films.append(
+                        TagFilmRaw(metadata_id=meta.id, tags=list(meta.tags), raw_tags=raw_tags, number=meta.number)
+                    )
             return films
 
     async def set_film_tags(self, changes: Sequence[MetadataFacetChange]) -> list[MetadataFacetChange]:
@@ -226,6 +238,22 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                     await session.delete(tag)
             await session.commit()
             return applied
+
+    async def delete_unlinked_tags(self, names: Sequence[str]) -> int:
+        """删掉 ``names`` 里没有影片关联、也不是收藏的标签实体, 返回删除数; 有关联或已收藏的不动."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            deleted = 0
+            for part in chunks(sorted(set(names))):
+                for tag in (await session.exec(select(Tag).where(col(Tag.name).in_(part)))).all():
+                    linked = (
+                        await session.exec(select(MetadataTag.metadata_id).where(MetadataTag.tag_id == tag.id))
+                    ).first()
+                    if linked is None and not tag.is_favorite:
+                        await session.delete(tag)
+                        deleted += 1
+            await session.commit()
+            return deleted
 
     async def move_library_tag(
         self, old_name: str, new_name: str, *, keep_vr: bool = False, keep_rules: bool = True

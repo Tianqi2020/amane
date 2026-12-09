@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,13 +16,14 @@ from .actor import ActorFetcher, GFriendsActorCrawler, actor_registry
 from .base import Crawler
 from .registry import registry
 from .series import SeriesCatalogSource
-from .sites import DmmCrawler, R18DevCrawler
+from .sites import DmmCrawler, LocalNfoCrawler, R18DevCrawler
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from ..aggregate import CrawlerLike
     from ..config import SiteConfig
+    from ..parsing.generated_tags import NfoTagRules
     from .actor import ActorCrawler
     from .connectivity import ConnectivityProbe
     from .http import HttpClient
@@ -90,6 +91,7 @@ class CrawlerFactory:
         gfriends_repo: str | None = None,
         plugin_manager: PluginManager | None = None,
         plugin_configs: dict[str, PluginConfig] | None = None,
+        nfo_tag_rules: Sequence[NfoTagRules] = (),
     ):
         self._http = http_client
         self._site_configs: dict[str, SiteConfig] = {str(k): v for k, v in (site_configs or {}).items()}
@@ -98,6 +100,7 @@ class CrawlerFactory:
         self._gfriends_repo = gfriends_repo
         self._plugin_manager = plugin_manager
         self._plugin_configs = plugin_configs or {}
+        self._nfo_tag_rules = nfo_tag_rules
         self._instances: dict[str, Crawler | FilmSourceProvider] = {}
         self._actor_instances: dict[str, ActorCrawler] = {}
 
@@ -110,10 +113,12 @@ class CrawlerFactory:
         cls = registry.get(name)
         if cls is not None:
             site_config = self._site_configs.get(name)
-            client = self._http.for_source(name, site_config, _profile_urls(cls))
+            client = self._http.for_source(name, site_config, _profile_urls(cls), cls.profile().login_probe)
             # R18DevCrawler 额外注入只读 DB.
             if cls is R18DevCrawler:
                 instance: Crawler = R18DevCrawler(client=client, config=site_config, db=self._r18_db)
+            elif cls is LocalNfoCrawler:
+                instance = LocalNfoCrawler(client=client, config=site_config, tag_rules=self._nfo_tag_rules)
             else:
                 instance = cls(client=client, config=site_config)
             self._instances[name] = instance

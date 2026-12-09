@@ -278,14 +278,14 @@ async def test_delete_missing_media_file_conditions(repo: Repository, tmp_path: 
     """按缺失删行: 路径变了不删、有意图记录不删、条件满足才删."""
     lib, media, src, dest = await _setup(repo, tmp_path)
     assert media.id is not None
-    assert await repo.delete_missing_media_file(media.id, str(dest)) is False  # 路径不是行里的那条
+    assert not await repo.delete_missing_media_file(media.id, str(dest))  # 路径不是行里的那条
     await repo.begin_organize_intent(
         media.id, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
     )
-    assert await repo.delete_missing_media_file(media.id, media.path) is False  # 有意图
+    assert not await repo.delete_missing_media_file(media.id, media.path)  # 有意图
     assert await repo.get_media_file(media.id) is not None
     await repo.clear_organize_intent(media.id)
-    assert await repo.delete_missing_media_file(media.id, media.path) is True
+    assert await repo.delete_missing_media_file(media.id, media.path)
     assert await repo.get_media_file(media.id) is None
 
 

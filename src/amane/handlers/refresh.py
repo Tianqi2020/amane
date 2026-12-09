@@ -12,10 +12,12 @@ from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
 from ..utils.threads import path_exists, path_is_dir
 from ._common import register_media_file
+from .duration_review import check_durations
 from .models import RefreshPayload, RefreshResult, ScanMode, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
 if TYPE_CHECKING:
+    from ..config import VideoInfoConfig
     from ..db.models import MediaFile
     from ..db.repo_types import MediaFileUpdates
     from ..db.repository import Repository
@@ -33,11 +35,14 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         repo: Repository,
         media_extensions: Sequence[str] | None = None,
         inventory_store: InventoryStore | None = None,
+        *,
+        video_info: VideoInfoConfig | None = None,
     ):
         super().__init__(payload_t=RefreshPayload, result_t=RefreshResult)
         self._repo = repo
         self._media_extensions = frozenset(media_extensions) if media_extensions else MEDIA_EXTENSIONS
         self._inventory_store = inventory_store
+        self._video_info = video_info
 
     async def handle(self, payload: RefreshPayload) -> TaskResult[RefreshResult]:
         scan_dir = Path(payload.path)
@@ -55,6 +60,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         )
 
         added = removed = scrape = subtitles = 0
+        duration_changed: set[int] = set()
 
         existing = await self._repo.list_media_files(library_id=payload.library_id, limit=None)
         existing_by_path = {nfc_path(f.path): f for f in existing}
@@ -110,7 +116,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         existing_by_path[file_key] = media
                         added += 1
                     else:
-                        subtitles += await self._sync_media_file(existing_by_path[file_key], hit)
+                        subtitles += await self._sync_media_file(existing_by_path[file_key], hit, duration_changed)
                 if added:
                     logger.info("new files discovered", path=payload.path, count=added)
 
@@ -136,8 +142,16 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                     for media in missing:
                         assert media.id is not None
                         # 路径已被整理改走、或有未收尾整理意图的行不删 (同一写事务里核对).
-                        if await self._repo.delete_missing_media_file(media.id, media.path):
-                            removed += 1
+                        if gone := await self._repo.delete_missing_media_file(media.id, media.path):
+                            removed += gone.count
+                            duration_changed.update(gone.metadata_ids)  # 副本少了一份: 剩下的分段重新判
+
+        if duration_changed and self._video_info is not None:
+            # 时长变了 (补读到 / 内容换了作废) 的影片重新核对片长.
+            try:
+                await check_durations(self._repo, self._video_info, sorted(duration_changed))
+            except Exception:
+                logger.warning("duration check after scan failed", exc_info=True)
 
         media_files = await self._repo.list_media_files(
             library_id=payload.library_id, status=payload.scrape, limit=None
@@ -169,7 +183,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
 
         return TaskResult(True, result=RefreshResult(added=added, removed=removed, scrape=scrape), followups=followups)
 
-    async def _sync_media_file(self, media: MediaFile, hit: LibraryHit) -> int:
+    async def _sync_media_file(self, media: MediaFile, hit: LibraryHit, duration_changed: set[int]) -> int:
         updates: MediaFileUpdates = {}
         if media.has_external_subtitle != hit.has_companion_subtitle:
             updates["has_external_subtitle"] = hit.has_companion_subtitle
@@ -177,11 +191,15 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             updates["size"] = hit.size
         if media.video_height is None or "size" in updates:
             # 补读尚无实测值的行, 并在文件大小变了 (内容换了) 时重读; 读不出时保持原值, 下次扫描再试一次, 不另做失败缓存.
+            if "size" in updates:
+                updates["duration"] = None  # 内容换了: 旧片长作废, 重读成功再覆盖
             video_size = await probe_video_size(hit.path)
             if video_size is not None:
                 updates["video_width"] = video_size.width
                 updates["video_height"] = video_size.height
                 updates["video_frame_rate"] = video_size.frame_rate
+                if video_size.duration is not None:
+                    updates["duration"] = video_size.duration
         if "video_height" not in updates and media.video_height is None and media.definition is not None:
             # 无实测值时有效分辨率取文件名标记, 文件名变化后复核; 有实测值的行不随文件名变化.
             definition = effective_definition(None, parse_file_info(hit.path).definition)
@@ -189,6 +207,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 updates["definition"] = definition
         if not updates:
             return 0
+        if "duration" in updates and updates["duration"] != media.duration and media.metadata_id is not None:
+            duration_changed.add(media.metadata_id)
         assert media.id is not None
         updated = await self._repo.update_media_file(media.id, **updates)
         return int(updated is not None and "has_external_subtitle" in updates)
