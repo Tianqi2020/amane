@@ -14,7 +14,7 @@ import pytest
 
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
-from amane.crawlers.sites.waap import WaapCrawler
+from amane.crawlers.sites.waap import WaapCrawler, _display_number
 from amane.enums import ActorGender
 
 FIXTURES = Path(__file__).parent / "fixtures" / "waap"
@@ -50,7 +50,7 @@ async def test_hit_parses_all_fields() -> None:
     result = await crawler.fetch(SearchQuery(number="ECB-173"))
 
     assert result == MediaMetadata(
-        number="ECB173",
+        number="ECB-173",
         title="唾液だだ漏れ接吻と精子を飲むフェラチオ",
         actors=[
             FilmActor(name=name, gender=ActorGender.FEMALE)
@@ -144,3 +144,11 @@ async def test_item_page_with_other_number_is_rejected() -> None:
     crawler, _ = _crawler({other: _page("item_ecb173.html")})
 
     assert await crawler._scrape(other) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("ECB173", "ECB-173"), ("1DT-SWD001", "SWD-001"), ("DTSL001", "DTSL-001"), ("ecb173", "ECB-173")],
+)
+def test_display_number_matches_other_sites(code: str, expected: str) -> None:
+    assert _display_number(code) == expected
