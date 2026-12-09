@@ -109,3 +109,35 @@ def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool)
 
     assert crawler.accepts(SearchQuery(number=number)) is accepted
     web.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_trailer_is_the_dmm_mp4_in_data_movie_path() -> None:
+    """试看动画取 ``data-movie-path`` (DMM 的 mp4 文件地址). ``avsa001_trailer.html`` 是手作的最小页面, 题名与人名架空."""
+    web = AsyncMock()
+    web.request.return_value = SimpleNamespace(
+        status_code=200, text=(FIXTURES / "avsa001_trailer.html").read_text(encoding="utf-8")
+    )
+    crawler = MousouzokuCrawler(HttpClient(web=web))
+
+    result = await crawler.fetch(SearchQuery(number="AVSA-001"))
+
+    assert result is not None
+    assert result.number == "AVSA-001"
+    assert result.trailer_urls == ["https://cc3001.dmm.co.jp/litevideo/freepv/a/avs/avsa001/avsa001_dm_w.mp4"]
+
+
+@pytest.mark.asyncio
+async def test_page_with_other_number_is_rejected() -> None:
+    """页面自报的品番 (``33dpmx001`` 去掉数字前缀) 与地址里的品番不一致时是未命中."""
+    crawler, _ = _crawler(200, (FIXTURES / "dpmx001.html").read_text(encoding="utf-8"))
+
+    assert await crawler.fetch(SearchQuery(number="DPMX-002")) is None
+
+
+@pytest.mark.asyncio
+async def test_page_without_number_field_is_rejected() -> None:
+    page = (FIXTURES / "dpmx001.html").read_text(encoding="utf-8").replace("33dpmx001", "")
+    crawler, _ = _crawler(200, page)
+
+    assert await crawler.fetch(SearchQuery(number="DPMX-001")) is None

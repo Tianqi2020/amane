@@ -156,6 +156,7 @@ async def test_unshaped_number_sends_no_request() -> None:
         ("NSFS-001", True),
         ("nsps036", True),
         ("BNSPS-001", True),
+        ("BNSR-019", True),  # 品番（レンタル）的前缀, 只在 ながえ 出现
         ("NGVR-019", True),
         ("SSIS-001", False),
         ("NS-001", False),  # 前缀必须整段相等
@@ -167,3 +168,70 @@ def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool)
 
     assert crawler.accepts(SearchQuery(number=number)) is accepted
     web.get_text.assert_not_awaited()
+
+
+def _search_with(*extra_items: str) -> str:
+    """在真实检索页的主列表里追加若干条目 (模糊检索会把无关作品排在前面)."""
+    page = _page("search_nsfs-001.html")
+    return page.replace("</ul>", "".join(extra_items) + "</ul>", 1)
+
+
+def _item(work_id: int, stem: str) -> str:
+    base = f"{BASE}/wp/wp-content/uploads/2021/05/{stem}-02.jpg"
+    return (
+        f'<li class="item clearfix"><div class="thumb"><a href="{BASE}/works/{work_id}/"><img src="{base}"></a></div>'
+        f'<div class="info"><dl><dt class="title"><a href="{BASE}/works/{work_id}/">其他作品</a></dt></dl></div></li>'
+    )
+
+
+@pytest.mark.asyncio
+async def test_matching_candidate_ranked_fourth_is_tried_first() -> None:
+    """模糊检索把正确作品排在第 4: 按缩略图文件名先挑前缀与数值一致者, 不被 ``_MAX_CANDIDATES`` 挤掉."""
+    others = [_item(100 + i, f"BNSPS-00{i}") for i in range(3)]
+    first = _search_with()  # 真实条目 (NSFS-001) 在最前
+    # 把真实条目挪到最后: 拆出它再追加到其他条目之后.
+    head, tail = first.split('<li class="item clearfix">', 1)
+    item = '<li class="item clearfix">' + tail.split("</li>", 1)[0] + "</li>"
+    rest = tail.split("</li>", 1)[1]
+    page = head + "".join(others) + item + rest
+    crawler, _, requested = _crawler({"?s=NSFS-001": page, "/works/17639/": _page("work_17639.html")})
+
+    result = await crawler.fetch(SearchQuery(number="NSFS-001"))
+
+    assert result is not None
+    assert result.number == "NSFS-001"
+    assert requested == [f"{BASE}/?s=NSFS-001", WORK]
+
+
+@pytest.mark.asyncio
+async def test_candidates_other_than_work_pages_are_ignored() -> None:
+    """检索主列表里只有 ``/works/<数字>/`` 算作品; 活动页等链接不取详情."""
+    bogus = _item(1, "NSFS-001").replace(f"{BASE}/works/1/", f"{BASE}/news/1/")
+    page = _page("search_nsfs-001.html").replace('<li class="item clearfix">', bogus + '<li class="item clearfix">', 1)
+    crawler, _, requested = _crawler({"?s=NSFS-001": page, "/works/17639/": _page("work_17639.html")})
+
+    assert await crawler.fetch(SearchQuery(number="NSFS-001")) is not None
+    assert requested == [f"{BASE}/?s=NSFS-001", WORK]
+
+
+@pytest.mark.asyncio
+async def test_unverified_first_candidate_is_never_returned() -> None:
+    """``_search`` 只返回核对过品番的详情页地址: 首条不一致就是未命中, 不回退首条."""
+    crawler, _, _ = _crawler({"?s=NSFS-002": _page("search_nsfs-001.html"), "/works/17639/": _page("work_17639.html")})
+
+    assert await crawler._search(SearchQuery(number="NSFS-002")) is None
+
+
+@pytest.mark.asyncio
+async def test_unparsable_sale_date_falls_back_to_rental_then_digital_date() -> None:
+    """日期先各自规范化再回退: 「未定」不能压住有效日期; 缺セル発売日时实体版日期取レンタル開始日."""
+    # 夹具里セル発売日 2021年06月13日, レンタル開始日 2021年07月12日; 把前者改成「未定」.
+    work = _page("work_17639.html").replace("<td>2021年06月13日</td>", "<td>未定</td>")
+    assert "未定" in work
+    crawler, _, _ = _crawler({"?s=NSFS-001": _page("search_nsfs-001.html"), "/works/17639/": work})
+
+    result = await crawler.fetch(SearchQuery(number="NSFS-001"))
+
+    assert result is not None
+    assert result.release_physical == "2021-07-12"
+    assert result.release == "2021-07-12"

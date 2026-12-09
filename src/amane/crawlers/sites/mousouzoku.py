@@ -20,7 +20,7 @@ from ...enums import SiteName
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import MOUSOUZOKU_PREFIXES
-from ..parsing import extract_all_texts, extract_text
+from ..parsing import extract_all_texts, extract_text, prefix_digits
 
 _NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 _SLUG = re.compile(r"/works/detail/([a-z]+)(\d+)/?$")
@@ -65,6 +65,11 @@ class MousouzokuCrawler(Crawler):
         title = extract_text(html, '//h1[@class="ttl-works"]/text()')
         slug = _SLUG.search(url)
         if not title or slug is None:
+            return None
+        # 站点可能把入参转到相近品番的另一部: 页面自报的品番 (``33dpmx001``, 去掉数字前缀) 须与地址一致, 解析不到也不当作命中.
+        page_number = extract_text(html, f"{_field('品番')}//p/text()")
+        if prefix_digits(page_number) != (slug.group(1).upper(), int(slug.group(2))):
+            self.logger.warning("number mismatch", wanted=slug.group(0), found=page_number or None, url=url)
             return None
 
         release = extract_text(html, f"{_field('発売日')}//p[@class='tx-btn']/text()") or None

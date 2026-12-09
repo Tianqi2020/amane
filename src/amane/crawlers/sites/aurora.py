@@ -21,7 +21,7 @@ from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import AURORA_PREFIXES
-from ..parsing import extract_all_texts, extract_text
+from ..parsing import extract_all_texts, extract_text, prefix_digits
 
 _NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 #: 站点品番的数字至少 3 位 (``APNS-432``).
@@ -94,6 +94,11 @@ class AuroraCrawler(Crawler):
         # 作品番号栏是「<a>APNS</a>-432」, 文本节点分开, 拼起来再去空白.
         number = "".join(html.xpath(f"{_field('作品番号')}//li//text()").getall()).replace(" ", "").replace("　", "")
         if not number:
+            return None
+        # 站点可能把入参转到相近品番的另一部: 页面自报的作品番号须与地址一致.
+        wanted = url.rsplit("=", 1)[-1].rstrip("/")
+        if prefix_digits(number) != prefix_digits(wanted):
+            self.logger.warning("number mismatch", wanted=wanted, found=number, url=url)
             return None
 
         release = extract_text(html, f"{_field('発売日')}/text()") or None

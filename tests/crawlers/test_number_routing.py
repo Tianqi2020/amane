@@ -77,6 +77,9 @@ class TestCrawlerAccepts:
         faleno = _crawler(FalenoCrawler)
         assert faleno.accepts(SearchQuery("FSDSS-001"))
         assert faleno.accepts(SearchQuery("MGOLD-12"))
+        # JimmyScandal 与 FLN* 系列同在 faleno.jp 上, 前缀表来自站点 WP REST 全量导出.
+        assert faleno.accepts(SearchQuery("JIMMY-011"))
+        assert faleno.accepts(SearchQuery("FLNS-001"))
         assert not faleno.accepts(SearchQuery("DLDSS-001"))
         assert not faleno.accepts(SearchQuery("SSIS-001"))
         dahlia = _crawler(DahliaCrawler)

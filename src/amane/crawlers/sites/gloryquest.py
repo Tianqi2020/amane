@@ -19,7 +19,7 @@ from ...enums import SiteName
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import GLORYQUEST_PREFIXES
-from ..parsing import extract_all_texts, extract_text
+from ..parsing import extract_all_texts, extract_text, prefix_digits
 
 _NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 #: 站点番号的数字至少 3 位 (``GVH-801``).
@@ -59,6 +59,11 @@ class GloryQuestCrawler(Crawler):
         title = extract_text(html, '//h1[@itemprop="name"]/text()')
         number = extract_text(html, f"{_field('品番')}/text()")
         if not title or not number:
+            return None
+        # 站点可能把入参转到相近番号的另一部: 页面自报的品番须与请求的一致.
+        wanted = url.rsplit("=", 1)[-1]
+        if prefix_digits(number) != prefix_digits(wanted):
+            self.logger.warning("number mismatch", wanted=wanted, found=number, url=url)
             return None
 
         actors = extract_all_texts(html, '//p[span[@class="mds"][normalize-space()="出演"]]/a/text()')
