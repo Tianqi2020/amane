@@ -23,7 +23,7 @@
     "facet_dedup": "Duplicate names"
   },
   "sections": {
-    "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value",
+    "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
   },
@@ -572,13 +572,6 @@
     },
     "media_server": {
       "label": "Media server",
-      "kind": {
-        "label": "Type",
-        "options": {
-          "emby": "Emby",
-          "jellyfin": "Jellyfin"
-        }
-      },
       "url": {
         "label": "URL",
         "description": "Server address including scheme, port and optional subpath"
@@ -674,7 +667,7 @@
       },
       "api_key": {
         "label": "API key",
-        "description": "Key for the upstream service; stored only in the local config"
+        "description": "Key for the upstream service; stored only in the local config. Used when the method is API; facet dedup always uses this group of settings"
       },
       "api_type": {
         "label": "API type",
@@ -682,16 +675,19 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "API type. Used when the method is API; facet dedup always uses this group of settings"
       },
       "base_url": {
-        "label": "API endpoint"
+        "label": "API endpoint",
+        "description": "API endpoint. Used when the method is API; facet dedup always uses this group of settings"
       },
       "model": {
         "label": "Model"
       },
       "rate_limit": {
-        "label": "Requests per second"
+        "label": "Requests per second",
+        "description": "Requests per second. Used when the method is API; facet dedup always uses this group of settings"
       },
       "min_confidence": {
         "label": "Confidence threshold",
@@ -776,25 +772,13 @@
           "description": "Proxy for direct clearance reuse; empty means no proxy (same egress IP as the solver)"
         }
       },
-      "chunked_threshold": {
-        "label": "Chunked Threshold",
-        "description": "Use chunked download above this size (bytes)"
-      },
-      "chunk_size": {
-        "label": "Chunk Size",
-        "description": "Size of each chunk (bytes)"
-      },
-      "concurrency": {
-        "label": "Download Concurrency",
-        "description": "Maximum parallel chunk downloads"
-      },
       "rate_limits": {
         "label": "Rate Limits",
-        "description": "Limit request rate by host (e.g. javdb.com). Takes priority over per-site settings"
+        "description": "Limit requests per second by host (e.g. javdb.com); must be above 0. Takes priority over per-site settings; an address with a protocol or port is reduced to its host name"
       },
       "default_rate_limit": {
         "label": "Default Rate Limit",
-        "description": "Default request rate for sites without an override"
+        "description": "Only applies to hosts that are not configured in Rate Limits or in a site's settings (such as image CDNs); most sites have their own default limit and are not affected"
       }
     },
     "worker": {
@@ -954,7 +938,7 @@
     "llm": {
       "enabled": {
         "label": "Enable LLM Translation",
-        "description": "Translate text fields during scrape"
+        "description": "Translate text fields during scrape. An API key is also required; without a key this behaves as off"
       },
       "api_key": {
         "label": "API Key",
@@ -1019,20 +1003,8 @@
         },
         "options": {
           "title": "Title",
-          "actors": "Actors",
           "tags": "Tags",
-          "release": "Release Date",
-          "runtime": "Runtime",
-          "directors": "Directors",
-          "series": "Series",
-          "studio": "Studio",
-          "publisher": "Publisher",
-          "plot": "Plot",
-          "poster_urls": "Poster",
-          "thumb_urls": "Cover",
-          "trailer_urls": "Trailer",
-          "extrafanart": "Stills",
-          "score": "Score"
+          "plot": "Plot"
         }
       }
     },
@@ -1070,10 +1042,6 @@
       "max_tokens": {
         "label": "Max output tokens",
         "description": "Per-reply output cap. The provider rejects values above the model's limit"
-      },
-      "rate_limit": {
-        "label": "Max requests per second",
-        "description": "See the provider's docs; too high may trigger rate limiting"
       },
       "retry_initial_s": {
         "label": "Retry backoff start (s)",
@@ -1115,18 +1083,19 @@
       },
       "read_user": {
         "label": "Read-only Role",
-        "description": "Read-only account for queries. Created and granted by the importer"
+        "description": "Read-only account for queries, created and granted by the importer. Written to the database only during an import; re-import after renaming"
       },
       "read_password": {
-        "label": "Read-only Password"
+        "label": "Read-only Password",
+        "description": "Password of the read-only account. An import does not change the password of an existing account: changing only this breaks the query connection until the account in the database is updated"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
-        "description": "Timeout in seconds for a single query"
+        "description": "Timeout in seconds for a single query by the read-only account. Written to the database account only at the next import"
       },
       "download_url": {
         "label": "Data package URL",
-        "description": "r18.dev data package download URL"
+        "description": "r18.dev data package download URL. Empty means no automatic import: the import task succeeds and skips"
       },
       "psql_path": {
         "label": "psql Path"
@@ -1247,7 +1216,7 @@
     "semantic": {
       "auto_maintain": {
         "label": "Auto-maintain",
-        "description": "Recompute an entry's vectors as soon as its images change; keeps the model resident"
+        "description": "Recompute an entry's vectors as soon as its images change; keeps the model resident. Only takes effect once the model is downloaded and the index is built"
       }
     },
     "library_defaults": {
@@ -1389,5 +1358,11 @@
     "residuesCleared": "Leftovers cleared",
     "residuesConfirmTitle": "Clear leftovers?",
     "residuesConfirmBody": "This permanently deletes {{value}} leftover store folders ({{size}}). It cannot be undone."
-  }
+  },
+  "apply": {
+    "restart": "Takes effect after restarting Amane",
+    "next_import": "Takes effect at the next import",
+    "new_items": "Only affects items processed afterwards; items already processed are not redone"
+  },
+  "saveNote": "After saving, tasks that start later use the new settings; tasks already running finish with the old ones."
 }

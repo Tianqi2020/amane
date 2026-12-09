@@ -67,8 +67,9 @@ class TestSubmitTask:
 
         org = await client.post("tasks", json={"type": "organize", "library_id": lib.id})
         assert org.status_code == 202
-        assert org.json()["payload"]["write_nfo"] is True
-        assert set(org.json()["payload"]["copy_resources"]) == {"thumb", "poster", "extrafanart", "trailer"}
+        # 不快照库设置: 去向库在任务执行时才确定.
+        assert org.json()["payload"]["write_nfo"] is None
+        assert org.json()["payload"]["copy_resources"] is None
         assert "recursive" not in org.json()["payload"]
         assert "patterns" not in org.json()["payload"]
 
@@ -89,8 +90,8 @@ class TestSubmitTask:
         )
         (safe_path / "i").mkdir()
         inherited = await client.post("tasks", json={"type": "organize", "library_id": lib3.id})
-        assert inherited.json()["payload"]["write_nfo"] is False
-        assert inherited.json()["payload"]["copy_resources"] == ["thumb"]
+        assert inherited.json()["payload"]["write_nfo"] is None
+        assert inherited.json()["payload"]["copy_resources"] is None
 
         scrape = await client.post("tasks", json={"type": "scrape", "number": "MIDV-123"})
         assert scrape.status_code == 202

@@ -108,7 +108,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## Library 整理布局
 
-每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时沿用库设置, 非空则只覆盖该次任务.
+每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时在执行时取去向库设置 (提交时不快照), 非空则对该次任务全部文件生效.
 
 整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
 

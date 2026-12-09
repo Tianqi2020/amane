@@ -164,16 +164,19 @@ class LegacyNfoSummary(BaseModel):
 
 
 class OrganizePayload(LibraryBase):
-    """write_nfo / copy_resources 为 None 时沿用 Library 设置.
+    """write_nfo / copy_resources 为 None 时在执行时取去向库的设置.
+
+    去向库依次为纠错库、整理去向库、本库. 载荷不快照源库的这两项, 手动与自动整理 (载荷为空值) 因而一致;
+    显式给出时对本次全部文件生效.
 
     范围三选一: 缺省 (resolve 后 path 为库根) 处理该库全部索引; 显式 path 按前缀过滤;
     `media_file_ids` 为勾选快照 (空列表空跑). 显式 path 与 `media_file_ids` 不能同时给出.
     不含 `recursive` / `patterns`.
     """
 
-    write_nfo: bool | None = Field(default=None, description="覆盖 Library.write_nfo; None 沿用库设置")
+    write_nfo: bool | None = Field(default=None, description="覆盖去向库的 write_nfo; None 表示执行时取去向库设置")
     copy_resources: list[DownloadableResource] | None = Field(
-        default=None, description="覆盖 Library.copy_resources; None 沿用库设置"
+        default=None, description="覆盖去向库的 copy_resources; None 表示执行时取去向库设置"
     )
     media_file_ids: list[int] | None = Field(
         default=None,
@@ -198,11 +201,8 @@ class OrganizePayload(LibraryBase):
         await super().resolve(repo)
 
     def _apply_library(self, lib: Library) -> None:
-        if self.write_nfo is None:
-            self.write_nfo = lib.write_nfo
-        if self.copy_resources is None:
-            # JSON 列读回是 str; Pydantic dump 要 enum, 否则 UnexpectedValue 警告.
-            self.copy_resources = [DownloadableResource(r) for r in lib.copy_resources]
+        # write_nfo / copy_resources 保持 None: 去向库在任务执行时才确定, 提交时取本库的值会与自动整理不一致.
+        return
 
 
 ORGANIZE_CONFLICT_LIMIT = 200
