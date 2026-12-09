@@ -501,6 +501,10 @@
                 "en": "英文"
               }
             }
+          },
+          "cookie_expires": {
+            "label": "Cookie 过期时间",
+            "description": "由「导入 Cookie」写入, 不在界面编辑"
           }
         }
       },
@@ -1427,5 +1431,35 @@
     "next_import": "只在下一次导入时生效",
     "new_items": "只影响之后新处理的影片, 已处理的不会重做"
   },
-  "saveNote": "保存后, 之后开始的任务使用新设置; 已经在运行的任务继续用旧设置运行完."
+  "saveNote": "保存后, 之后开始的任务使用新设置; 已经在运行的任务继续用旧设置运行完.",
+  "siteCookie": {
+    "title": "导入 Cookie",
+    "import": "导入 Cookie",
+    "testLogin": "测试登录",
+    "doImport": "导入",
+    "close": "关闭",
+    "hint": "粘贴浏览器扩展导出的 Cookie (JSON、cookies.txt 或 name=value; name2=value2), 或选择文件. Cookie 是登录凭据, 只保存在本机配置里; 只会导入域名与本站相符的项.",
+    "placeholder": "在此粘贴 Cookie 文本",
+    "pickFile": "或选择导出的文件",
+    "mode": {
+      "replace": "替换原有 Cookie",
+      "merge": "合并到原有 Cookie"
+    },
+    "imported": "已导入 {{total}} 项",
+    "skipped": "已跳过 (域名不符或格式不对): {{items}}",
+    "importFailed": "导入失败",
+    "testFailed": "测试登录失败",
+    "expired": "以下 Cookie 已过期, 不再发送, 请重新导入: {{names}}",
+    "expiring": "以下 Cookie 将在 7 天内过期, 请尽快重新导入: {{names}}",
+    "test": {
+      "loggedIn": "已登录 (页面出现标记 {{marker}})",
+      "loggedOut": "未登录: Cookie 可能已失效或被站点拒绝 (页面出现标记 {{marker}})",
+      "unsupported": "该站不支持测试登录",
+      "noCookie": "该站没有可用的 Cookie, 请先导入",
+      "blocked": "无法判断: 请求被站点拦截 ({{failure}})",
+      "network": "无法判断: 请求失败 ({{failure}})",
+      "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
+      "sent": "本次请求带上的 Cookie: {{names}}"
+    }
+  }
 }
