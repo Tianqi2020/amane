@@ -1163,6 +1163,10 @@ class FacetDedupConfig(BaseModel):
     sync_nfo: bool = Field(
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
     )
+    actor_name_check: bool = Field(
+        default=True,
+        description="演员查重时逐个到 sougouwiki 核对艺名 (改成最新艺名、并入重复的演员); 每个演员约需几秒, 演员多时较久",
+    )
 
 
 class MediaServerConfig(BaseModel):
