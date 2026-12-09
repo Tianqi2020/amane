@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, override
 from urllib.parse import quote
@@ -23,6 +23,7 @@ from ...net.errors import FailureReason
 from ..base import Crawler, CrawlerProfile
 from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
+from ..number_prefix_data import PRESTIGE_PREFIXES
 from ..parsing import fold_number, select_number_index
 
 if TYPE_CHECKING:
@@ -229,7 +230,14 @@ class PrestigeCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.PRESTIGE, base_url="https://www.prestige-av.com")
+        return CrawlerProfile(
+            name=SiteName.PRESTIGE, base_url="https://www.prestige-av.com", number_prefixes=PRESTIGE_PREFIXES
+        )
+
+    @override
+    def accepts(self, query: SearchQuery) -> bool:
+        """同捆特典番号 (``TKTABW-125``) 按剥离前缀后的番号路由, 与检索的核对口径一致."""
+        return super().accepts(replace(query, number=strip_sku_prefix(query.number)))
 
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:

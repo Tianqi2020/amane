@@ -127,6 +127,8 @@ def compile_priority(
 
 
 class CrawlerLike(Protocol):
+    # 可选: 来源提供 ``accepts(query) -> bool`` 时, 引擎对返回 ``False`` 的番号跳过它 (片商专属站按番号前缀路由);
+    # 没有该方法的来源 (插件等) 一律参与.
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None: ...
 
 
@@ -251,6 +253,31 @@ async def execute_graph(
     return state
 
 
+def _drop_unrouted(
+    state: ExecutionState,
+    nodes: Sequence[FetchNode],
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    partial_result: AggregatedMetadata | None,
+) -> list[FetchNode]:
+    """剔除按番号路由判定不该查的来源: 与「来源不可用」同样记成已处理的空结果, 不进 failed / sites_queried.
+
+    已有该来源快照的节点照常复用, 不受路由影响.
+    """
+    routed_query = copy.copy(query)
+    routed_query.partial_result = partial_result
+    kept: list[FetchNode] = []
+    for node in nodes:
+        accepts = getattr(crawlers.get(node.site), "accepts", None)
+        if accepts is None or node.cache_key in snapshots or accepts(routed_query):
+            kept.append(node)
+            continue
+        state.fetched[node.cache_key] = None
+        current().debug("source skipped by number routing", site=node.site, number=query.number)
+    return kept
+
+
 async def _fetch_phase(
     state: ExecutionState,
     nodes: Sequence[FetchNode],
@@ -259,6 +286,7 @@ async def _fetch_phase(
     snapshots: Mapping[SourceKey, dict],
     partial_result: AggregatedMetadata | None,
 ) -> None:
+    nodes = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial_result)
     if not nodes:
         return
     results = await asyncio.gather(*(_fetch_one(node, query, crawlers, snapshots, partial_result) for node in nodes))
