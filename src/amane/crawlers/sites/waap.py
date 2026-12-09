@@ -43,6 +43,12 @@ def _identity(pattern: re.Pattern[str], text: str) -> tuple[str, int] | None:
     return (match.group(1).upper(), int(match.group(2))) if match else None
 
 
+def _display_number(code: str) -> str:
+    """站内品番 → 与其它站一致的写法: 去掉 ``1DT-`` 之类前缀, 字母与数字间补短横线 (``1DT-SWD001`` → ``SWD-001``)."""
+    match = _ITEMCODE.match(code.strip())
+    return f"{match.group(1).upper()}-{match.group(2)}" if match else code.strip()
+
+
 def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
@@ -109,7 +115,7 @@ class WaapCrawler(Crawler):
         samples = extract_all_texts(html, '//ul[contains(@class,"samplepicture_list")]//a/@href')
         label = text("レーベル")
         return MediaMetadata(
-            number=number,
+            number=_display_number(number),
             title=title,
             actors=film_actors(links("出演者")),
             studio=text("メーカー") or None,
