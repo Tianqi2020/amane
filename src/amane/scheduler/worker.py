@@ -225,7 +225,8 @@ class AsyncWorker:
 
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
-                task = await self._repo.claim_next_task()
+                held = self._get_hot().worker.held_types if self._get_hot is not None else ()
+                task = await (self._repo.claim_next_task(exclude_types=held) if held else self._repo.claim_next_task())
                 if task is not None:
                     if self._start_interval > 0:
                         self._next_claim_at = time.monotonic() + self._start_interval

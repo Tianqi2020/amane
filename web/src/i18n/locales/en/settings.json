@@ -819,6 +819,58 @@
         "label": "Start interval",
         "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait"
       },
+      "held_types": {
+        "label": "Held task types",
+        "description": "Task types listed here are not picked up (queued ones stay queued; running ones are unaffected); takes effect immediately. Also releasable from the Tasks page",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair"
+        },
+        "$": {
+          "options": {
+            "scrape": "Scrape",
+            "organize": "Organize",
+            "refresh": "Refresh",
+            "cleanup": "Cleanup",
+            "upscale": "Upscale",
+            "r18_import": "R18 import",
+            "actor_scrape": "Actor profile",
+            "rescrape": "Rescrape",
+            "scan_invalid": "Scan invalid",
+            "delete": "Delete",
+            "semantic_index": "Semantic index",
+            "semantic_benchmark": "Semantic benchmark",
+            "actor_push": "Actor push",
+            "test_mode_undo": "Undo test mode",
+            "series_refresh": "Series refresh",
+            "discard": "Discard",
+            "discard_restore": "Discard restore",
+            "facet_dedup": "Facet dedup",
+            "nfo_field_sync": "NFO field sync",
+            "poster_upscale": "Upscale posters",
+            "tag_translation_repair": "Tag translation repair"
+          }
+        }
+      },
       "shutdown_timeout": {
         "label": "Shutdown Timeout",
         "description": "Maximum time to wait for active tasks on shutdown (seconds)"
