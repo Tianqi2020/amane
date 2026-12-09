@@ -29,7 +29,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..config import NfoConfig
-from ..crawlers.models import MediaMetadata, SearchQuery
+from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
@@ -55,6 +55,7 @@ from ._common import ensure_oshash, finalize_media_file, record_provenance_by_st
 from .actor_stage_name import is_actor_scraped
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
 from .duration_review import check_durations, release_completed_copy
+from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import source_identity_finding, update_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity, narrowed_note
@@ -70,7 +71,6 @@ from .models import (
     TranslationFailure,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .tag_translation import TagTranslator
 
 logger = structlog.get_logger()
 
@@ -210,11 +210,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if file is not None and file_hash is None and any(name in self._file_hash_sources for name in crawlers):
             file_hash = await ensure_oshash(self._repo, file)
 
+        # 文件实际总时长 (多段 CD 取合计; 没读过或缺一段为 None): 旧 NFO 的文件时长判据与来源按片长挑同号异片都用它.
+        copy_seconds = await self._repo.copy_duration(file.id) if file is not None and file.id is not None else None
         q = SearchQuery(
             payload.number,
             file.path if file else None,
             file_hash,
             payload.content_type,
+            file_duration=FileDuration(
+                copy_seconds,
+                start_hot.video_info.duration_tolerance_percent,
+                start_hot.video_info.duration_tolerance_minutes,
+            )
+            if copy_seconds
+            else None,
         )
 
         field_priority = compile_priority(route, start_hot.scraping.field_priority, start_hot.scraping.field_blacklist)
@@ -267,7 +276,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 payload.number,
                 file.path,
                 result,
-                await self._repo.copy_duration(file.id),
+                copy_seconds,
                 min_confidence=start_hot.nfo_import.min_confidence,
                 narrow=narrow,
             )
@@ -309,8 +318,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         translation_failed: list[str] = []
         translation_failures: list[TranslationFailure] = []
-        if translator is not None:
-            with collect_failures() as recorder:
+        with collect_failures() as recorder:
+            if translator is not None:
                 translation_failed = await self._translate_metadata(
                     result.metadata,
                     translate_hot.scraping.field_language,
@@ -318,6 +327,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     translator=translator,
                     hot=translate_hot,
                 )
+            # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
+            if result.metadata.tags and await self._canonicalize_tags(
+                result.metadata, translate_hot, translator, CacheKind.trans in payload.use_cache
+            ):
+                translation_failed.append(str(MetadataField.TAGS))
+        if translator is not None:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
             self._note_translation_health(translation_failures, succeeded=recorder.successes > 0, number=payload.number)
 
@@ -847,7 +862,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("failed to build actor scrape followups", actors=actor_names)
             return []
 
-    async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
+    async def translate_value(
+        self, field: MetadataField, value: FieldValue, number: str = ""
+    ) -> tuple[FieldValue, bool]:
         """把审核页选定的取值按刮削同一条路径翻译 (``_translate_metadata``: 标题 / 简介走翻译器, 标签走译名表).
 
         字段不在 ``llm.translate_fields`` 里, 或没有翻译器 (LLM 翻译关闭, 刮削也直接写原文) 时原样返回、不算失败;
@@ -855,6 +872,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """
         hot = self._hot()
         translator = self._current_translator()
+        if field is MetadataField.TAGS and isinstance(value, list):
+            # 标签收敛不依赖翻译; 译名表与翻译器只在有翻译器且开了标签翻译时参与.
+            scratch = AggregatedMetadata(number=number)
+            scratch.tags = list(value)
+            failed_tags = await self._canonicalize_tags(scratch, hot, translator, True)
+            return scratch.tags, failed_tags
         if field not in hot.llm.translate_fields:
             return value, False
         if translator is None:
@@ -865,8 +888,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 scratch.title = value
             case MetadataField.PLOT, str():
                 scratch.plot = value
-            case MetadataField.TAGS, list():
-                scratch.tags = list(value)
             case _:
                 return value, False
         failed = await self._translate_metadata(
@@ -875,7 +896,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translated: FieldValue | None = {
             MetadataField.TITLE: scratch.title,
             MetadataField.PLOT: scratch.plot,
-            MetadataField.TAGS: scratch.tags,
         }[field]
         return (translated if translated is not None else value), str(field) in failed
 
@@ -917,25 +937,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata.plot = translated
             elif self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
                 failed.append(str(MetadataField.PLOT))
-        if (
-            MetadataField.TAGS in fields
-            and metadata.tags
-            and await self._translate_tags(translator, metadata, field_language, use_cache)
-        ):
-            failed.append(str(MetadataField.TAGS))
         return failed
 
-    async def _translate_tags(
-        self, translator: Translator, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
+    async def _canonicalize_tags(
+        self, metadata: AggregatedMetadata, hot: HotSettings, translator: Translator | None, use_cache: bool
     ) -> bool:
-        """标签按译名表翻译 (见 ``handlers/tag_translation.py``); 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
-        target = field_language.get(MetadataField.TAGS)
-        if target is None:
-            return False
+        """标签收敛 (见 ``handlers/genre_canon.py``): 生成型丢弃与类别映射不依赖翻译, 剩余标签仅在有翻译器且
+        ``llm.translate_fields`` 含标签时按译名表翻译. 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
+        target = hot.scraping.field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
         try:
-            outcome = await TagTranslator(self._repo, translator).translate(metadata.tags, target, use_cache=use_cache)
+            service = GenreCanonService(
+                self._repo,
+                target,
+                [hot.nfo.tags, NfoConfig().tags],
+                translator=translator if MetadataField.TAGS in hot.llm.translate_fields else None,
+                use_cache=use_cache,
+            )
+            outcome = await service.canonicalize(metadata.tags, metadata.number)
         except Exception as e:
-            current().warning("tag translation failed, keeping original", error=str(e))
+            current().warning("tag canonicalization failed, keeping original", error=str(e))
             return True
         metadata.tags = outcome.tags
         return outcome.failed

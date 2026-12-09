@@ -53,6 +53,7 @@ export type PanelOnlyTaskType =
   | "semantic_benchmark"
   | "facet_dedup"
   | "nfo_tag_repair"
+  | "genre_canonicalize"
   | "video_info_backfill"
   | "tag_translation_repair"
   | "tag_translate_leftover";
@@ -133,6 +134,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "facet_dedup",
   "nfo_field_sync",
   "nfo_tag_repair",
+  "genre_canonicalize",
   "video_info_backfill",
   "poster_upscale",
   "tag_translation_repair",
