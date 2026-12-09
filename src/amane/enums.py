@@ -256,3 +256,4 @@ class TaskType(StrEnum):
     FACET_DEDUP = "facet_dedup"
     NFO_FIELD_SYNC = "nfo_field_sync"
     TAG_TRANSLATION_REPAIR = "tag_translation_repair"
+    NFO_TAG_REPAIR = "nfo_tag_repair"

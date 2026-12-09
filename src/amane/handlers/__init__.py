@@ -7,6 +7,7 @@ from .facet_dedup import *
 from .file import *
 from .models import *
 from .nfo_field_sync import *
+from .nfo_tag_repair import *
 from .protocol import FollowupTask, ProgressCallback, TaskHandler, TaskResult
 from .r18_import import *
 from .refresh import *
