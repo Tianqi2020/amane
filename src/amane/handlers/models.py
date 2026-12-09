@@ -385,6 +385,48 @@ class UpscaleResult(BaseModel):
     failed: int
 
 
+# --- POSTER_UPSCALE ---
+
+
+class PosterUpscalePayload(BaseModel):
+    """批量补做海报超分. 范围不给 = 全部库; 判定见 ``handlers/poster_upscale.py``."""
+
+    library_id: int | None = Field(
+        default=None,
+        description="只处理该库的影片; 缺省为全部库",
+        json_schema_extra={"x-widget": "LibraryPicker"},
+    )
+    media_file_ids: list[int] | None = Field(default=None, description="只处理这些影片文件的海报; 缺省不限")
+    limit: int | None = Field(default=None, ge=1, description="单次最多尝试超分的海报数 (成功与失败都计); 空表示不限")
+    force: bool = Field(
+        default=False,
+        description=(
+            "已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; "
+            "参数相同的不重做. 默认只处理还没超分的"
+        ),
+    )
+
+
+class PosterUpscaleResult(BaseModel):
+    type: Literal[TaskType.POSTER_UPSCALE] = TaskType.POSTER_UPSCALE
+    enabled: bool = True
+    """``sr.enabled`` 关闭时任务不运行, 为假."""
+    candidates: int = 0
+    """待超分的海报资源数 (去重后)."""
+    upscaled: int = 0
+    failed: int = 0
+    skipped: int = 0
+    """尝试时发现已超分或文件缺失等而跳过的数."""
+    placed: int = 0
+    """已整理影片的库内海报被更新的文件数."""
+    place_failed: int = 0
+    """库内海报更新失败的文件数."""
+    restore_failed: int = 0
+    """要重新超分、但取不回原图 (下载失败、占位图、派生资源) 而跳过的数; 原因在 ``notes``."""
+    notes: list[str] = Field(default_factory=list)
+    """跳过项的原因 (最多 20 条)."""
+
+
 # --- SEMANTIC_INDEX ---
 
 

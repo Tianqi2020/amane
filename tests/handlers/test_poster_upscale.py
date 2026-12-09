@@ -1,0 +1,344 @@
+"""POSTER_UPSCALE: 批量补做海报超分. 判定可从数据查出 (无 sr 标记即待做), 已整理影片的库内海报随之更新."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from PIL import Image
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from amane.config import HotSettings
+from amane.db.models import Resource
+from amane.handlers import PosterUpscaleHandler, PosterUpscalePayload, find_pending_posters
+from amane.handlers import poster_upscale as mod
+from amane.media import ResourceStore, derived_locator
+from amane.sr.run import SrResult
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.library.journal import ChangeJournal
+
+_SMALL = (800, 538)
+_SR_SIZE = (1600, 1076)
+
+
+def _jpeg(size: tuple[int, int], color: str) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _cfg(*, enabled: bool = True) -> HotSettings:
+    cfg = HotSettings()
+    cfg.sr.enabled = enabled
+    cfg.watermark.enabled = False
+    return cfg
+
+
+async def _poster(store: ResourceStore, name: str, size: tuple[int, int]) -> str:
+    """落一张海报资源, 返回 Metadata 里用的内部 URL."""
+    data = _jpeg(size, "blue")
+
+    async def producer(dest: Path) -> bool:
+        dest.write_bytes(data)
+        return True
+
+    res = await store.acquire_derived(f"https://s/{name}.jpg", "crop", "0.7", producer)
+    assert res is not None
+    return f"/api/resources/{store.url_hash(res.url)}"
+
+
+async def _film(
+    repo: Repository, lib_id: int, lib_root: Path, number: str, poster_url: str | None, *, organized: bool = True
+) -> int:
+    meta = await repo.upsert_metadata(number, studio="S", poster_urls=[poster_url] if poster_url else [])
+    assert meta.id is not None
+    folder = lib_root / "S" / number
+    folder.mkdir(parents=True)
+    video = folder / f"{number}.mp4"
+    video.write_bytes(b"v")
+    if organized:
+        (folder / "poster.jpg").write_bytes(b"old-poster")
+    media = await repo.create_media_file(lib_id, path=str(video), metadata_id=meta.id, number=number)
+    assert media.id is not None
+    return media.id
+
+
+@pytest.fixture
+def fake_sr(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    calls: list[Path] = []
+
+    async def run(inp: Path, out: Path, cfg: object, data_dir: Path, **kwargs: object) -> SrResult:
+        calls.append(inp)
+        out.write_bytes(_jpeg(_SR_SIZE, "green"))
+        return SrResult(success=True, output=out)
+
+    monkeypatch.setattr(mod, "run_SR", run)
+    return calls
+
+
+async def _setup(repo: Repository, tmp_path: Path):
+    lib_root = tmp_path / "lib"
+    library = await repo.create_library(name="lib", path=str(lib_root))
+    assert library.id is not None
+    return library.id, lib_root
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_selection_missed_failed_done_and_force(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    small = await _poster(resource_store, "small", _SMALL)  # 超分关闭期间刮到的: 无标记
+    big = await _poster(resource_store, "big", (2000, 1400))  # 够大, 不需要
+    done = await _poster(resource_store, "done", _SMALL)
+    a = await _film(repo, lib_id, root, "A-001", small)
+    await _film(repo, lib_id, root, "A-002", big)
+    await _film(repo, lib_id, root, "A-003", done)
+    await _film(repo, lib_id, root, "A-004", None)  # 没有海报
+    await _film(repo, lib_id, root, "A-005", "https://never/downloaded.jpg")  # 没有本地资源
+    cfg = _cfg()
+
+    async def ok(inp: Path, out: Path, c: object, d: Path, **kw: object) -> SrResult:
+        out.write_bytes(_jpeg(_SR_SIZE, "green"))
+        return SrResult(success=True, output=out)
+
+    monkeypatch.setattr(mod, "run_SR", ok)
+    # 先把 done 做掉: 它带标记, 之后不再被选中
+    rec = await resource_store.get_by_url(derived_locator("https://s/done.jpg", "crop", "0.7"))
+    assert rec is not None
+    handler = PosterUpscaleHandler(repo, resource_store, cfg)
+    await handler.handle(PosterUpscalePayload(media_file_ids=[a + 2]))
+    assert resource_store.is_upscaled(await resource_store.get_by_url(rec.url))  # type: ignore[arg-type]
+
+    pending = await find_pending_posters(repo, resource_store, cfg.sr)
+    assert [c.media[0][0].number for c in pending] == ["A-001"]
+
+    # 失败: 不打标记, 仍在待做里
+    async def fail(inp: Path, out: Path, c: object, d: Path, **kw: object) -> SrResult:
+        return SrResult(success=False, error="boom")
+
+    monkeypatch.setattr(mod, "run_SR", fail)
+    failed = await handler.handle(PosterUpscalePayload())
+    assert failed.result is not None and (failed.result.failed, failed.result.upscaled) == (1, 0)
+    assert not failed.success
+    assert len(await find_pending_posters(repo, resource_store, cfg.sr)) == 1
+
+    # 成功: 之后不再待做; 超分后仍低于阈值的图也不会重复做 (标记为准)
+    monkeypatch.setattr(mod, "run_SR", ok)
+    again = await handler.handle(PosterUpscalePayload())
+    assert again.success and again.result is not None and again.result.upscaled == 1
+    assert await find_pending_posters(repo, resource_store, cfg.sr) == []
+    cfg.sr.max_dim_threshold = 8192  # 超分结果 (1600) 现在也低于阈值: 有标记的仍不重做, 没标记的大图 A-002 变成待做
+    cfg.sr.min_short_side = 4000
+    relaxed = await find_pending_posters(repo, resource_store, cfg.sr)
+    assert [c.media[0][0].number for c in relaxed] == ["A-002"]
+    # force 只重做「参数变了」的已超分海报; 参数相同的不动
+    same = await find_pending_posters(repo, resource_store, cfg.sr, force=True)
+    assert [c.media[0][0].number for c in same] == ["A-002"]
+    cfg.sr.outscale = 3
+    forced = await find_pending_posters(repo, resource_store, cfg.sr, force=True)
+    assert {c.media[0][0].number for c in forced} == {"A-001", "A-003", "A-002"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_force_redoes_from_original_only_when_params_changed(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    cfg = _cfg()
+    handler = PosterUpscaleHandler(repo, resource_store, cfg)
+
+    first = await handler.handle(PosterUpscalePayload())
+    record = await resource_store.get_by_url(derived_locator("https://s/p.jpg", "crop", "0.7"))
+    assert record is not None
+    orig = resource_store.original_path(record)
+    assert orig is not None and orig.parent.parent == resource_store.orig_dir  # 数据目录内, 不在媒体库
+    assert orig.read_bytes() == _jpeg(_SMALL, "blue")  # 原图字节原样留存
+    assert record.meta["sr"]["orig"]["width"] == _SMALL[0]
+    assert (record.meta["sr"]["outscale"], record.meta["sr"]["jpeg_quality"]) == (2, 92)
+
+    same = await handler.handle(PosterUpscalePayload(force=True))  # 参数没变: 不重做
+    cfg.sr.outscale = 3
+    default_run = await handler.handle(PosterUpscalePayload())  # 参数变了但没 force: 不重做
+    forced = await handler.handle(PosterUpscalePayload(force=True))
+
+    assert first.result is not None and first.result.upscaled == 1
+    assert same.result is not None and same.result.candidates == 0
+    assert default_run.result is not None and default_run.result.candidates == 0
+    assert forced.result is not None and forced.result.upscaled == 1
+    assert fake_sr[1] == orig  # 重新超分从原图出发, 不在超分结果上叠加
+    after = await resource_store.get_by_url(record.url)
+    assert after is not None and after.meta["sr"]["outscale"] == 3
+
+
+class _Client:
+    """替身下载通道: 按预设结果写出原图."""
+
+    def __init__(self, *, ok: bool = True, placeholder: bool = False) -> None:
+        self.ok, self.placeholder, self.downloads = ok, placeholder, 0
+
+    async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
+        self.downloads += 1
+        if not self.ok:
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(_jpeg(_SMALL, "blue"))
+        return True
+
+    async def resolve_final_url(self, url: str, **kwargs: object) -> str:
+        return "https://s/now_printing/x.jpg" if self.placeholder else url
+
+    async def get_filesize(self, url: str, **kwargs: object) -> int | None:
+        return None
+
+
+async def _marked_without_original(
+    repo: Repository, store: ResourceStore, tmp_path: Path, client: _Client, cfg: HotSettings, *, remote: bool
+):
+    """造一条「有 sr 标记、没有原图」的存量: 先正常超分, 再抹掉原图记录与文件."""
+    lib_id, root = await _setup(repo, tmp_path)
+    if remote:
+        assert await store.acquire("https://s/p.jpg", client) is not None  # type: ignore[arg-type]
+        url = "https://s/p.jpg"
+    else:
+        url = await _poster(store, "p", _SMALL)
+    await _film(repo, lib_id, root, "A-001", url)
+    await PosterUpscaleHandler(repo, store, cfg, web_client=client).handle(PosterUpscalePayload())  # type: ignore[arg-type]
+    locator = "https://s/p.jpg" if remote else derived_locator("https://s/p.jpg", "crop", "0.7")
+    record = await store.get_by_url(locator)
+    assert record is not None
+    orig = store.original_path(record)
+    assert orig is not None
+    orig.unlink()
+    async with AsyncSession(store._engine, expire_on_commit=False) as session:
+        row = (await session.exec(select(Resource).where(Resource.url == locator))).one()
+        sr = {k: v for k, v in row.meta["sr"].items() if k != "orig"}
+        row.meta = {**row.meta, "sr": sr}
+        session.add(row)
+        await session.commit()
+    client.downloads = 0
+    cfg.sr.outscale = 3  # 参数变了, force 才会重做
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_force_restores_missing_original_by_redownload(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    client, cfg = _Client(), _cfg()
+    await _marked_without_original(repo, resource_store, tmp_path, client, cfg, remote=True)
+
+    result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload(force=True)
+    )
+
+    assert result.result is not None and (result.result.upscaled, result.result.restore_failed) == (1, 0)
+    assert client.downloads == 1
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None
+    assert resource_store.original_path(record) is not None and record.meta["sr"]["outscale"] == 3
+    assert fake_sr[-1] == resource_store.original_path(record)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("client", "remote", "reason"),
+    [
+        pytest.param(_Client(ok=False), True, "重新下载失败", id="下载失败"),
+        pytest.param(_Client(placeholder=True), True, "占位图", id="占位图"),
+        pytest.param(_Client(), False, "派生资源", id="派生资源无来源"),
+    ],
+)
+async def test_missing_original_not_restorable_is_skipped_with_reason(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    client: _Client,
+    remote: bool,
+    reason: str,
+) -> None:
+    cfg = _cfg()
+    await _marked_without_original(repo, resource_store, tmp_path, _Client(), cfg, remote=remote)
+    calls_before = len(fake_sr)
+
+    result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload(force=True)
+    )
+
+    assert result.success and result.result is not None
+    assert (result.result.upscaled, result.result.restore_failed) == (0, 1)
+    assert reason in result.result.notes[0]
+    assert len(fake_sr) == calls_before  # 没有在已超分的图上叠加
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_disabled_sr_does_not_run(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg(enabled=False)).handle(PosterUpscalePayload())
+
+    assert not result.success and result.error is not None and "未启用" in result.error
+    assert result.result is not None and result.result.enabled is False
+    assert fake_sr == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scope_and_limit(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    lib_a, root_a = await _setup(repo, tmp_path)
+    other_root = tmp_path / "lib2"
+    other = await repo.create_library(name="lib2", path=str(other_root))
+    assert other.id is not None
+    await _film(repo, lib_a, root_a, "A-001", await _poster(resource_store, "p1", _SMALL))
+    await _film(repo, lib_a, root_a, "A-002", await _poster(resource_store, "p2", _SMALL))
+    await _film(repo, other.id, other_root, "B-001", await _poster(resource_store, "p3", _SMALL))
+    handler = PosterUpscaleHandler(repo, resource_store, _cfg())
+
+    scoped = await handler.handle(PosterUpscalePayload(library_id=other.id))
+    assert scoped.result is not None and scoped.result.upscaled == 1
+    limited = await handler.handle(PosterUpscalePayload(limit=1))
+    assert limited.result is not None and (limited.result.candidates, limited.result.upscaled) == (2, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organized_library_poster_updated_unorganized_untouched(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p1", _SMALL), organized=True)
+    await _film(repo, lib_id, root, "A-002", await _poster(resource_store, "p2", _SMALL), organized=False)
+
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+
+    assert result.success and result.result is not None
+    assert (result.result.upscaled, result.result.placed, result.result.place_failed) == (2, 1, 0)
+    with Image.open(root / "S" / "A-001" / "poster.jpg") as img:
+        assert img.size == _SR_SIZE
+    assert not (root / "S" / "A-002" / "poster.jpg").exists()  # 未整理: 只更新资源
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_poster_update_is_journaled_in_test_mode(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    test_mode_journal: ChangeJournal,
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p1", _SMALL))
+
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+
+    assert result.result is not None and result.result.placed == 1
+    assert test_mode_journal.effective_entries()  # 写盘经 fsops 记账, 可一键还原

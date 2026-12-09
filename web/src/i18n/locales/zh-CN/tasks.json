@@ -77,7 +77,8 @@
     "test_mode_undo": "撤回测试模式",
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
-    "nfo_field_sync": "同步 NFO 名称"
+    "nfo_field_sync": "同步 NFO 名称",
+    "poster_upscale": "补做海报超分"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -165,6 +166,13 @@
         "failed": "失败"
       }
     },
+    "posterUpscale": {
+      "disabled": "超分未启用, 未运行",
+      "upscaled": "已超分 {{value}}",
+      "placed": "更新库内海报 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "failed": "失败 {{value}}"
+    },
     "seriesRefreshed": "已刷新 {{value}}",
     "seriesNewWorks": "新作品 {{value}}",
     "seriesResolved": "新增系列 {{value}}",
@@ -212,7 +220,8 @@
       "test_mode_undo": "撤回测试模式",
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
-      "nfo_field_sync": "同步 NFO 名称"
+      "nfo_field_sync": "同步 NFO 名称",
+      "poster_upscale": "补做海报超分"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -471,6 +480,24 @@
       "force": {
         "label": "强制覆盖",
         "description": "覆盖媒体服务器上已有的头像与人物字段"
+      }
+    },
+    "poster_upscale": {
+      "library_id": {
+        "label": "媒体库",
+        "description": "只处理该库的影片; 留空表示全部库"
+      },
+      "media_file_ids": {
+        "label": "影片文件",
+        "description": "只处理这些影片文件的海报; 留空不限"
+      },
+      "limit": {
+        "label": "数量上限",
+        "description": "单次最多尝试超分的海报数; 留空不限"
+      },
+      "force": {
+        "label": "忽略已超分标记",
+        "description": "对已超分的海报再超分一次 (仍受尺寸与大小阈值限制; 不保留原图, 会在现有图上叠加放大)"
       }
     },
     "series_refresh": {

@@ -11151,6 +11151,116 @@ export const PluginResponseSchema = {
     title: 'PluginResponse'
 } as const;
 
+export const PosterUpscaleResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type',
+            default: 'poster_upscale'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        upscaled: {
+            type: 'integer',
+            title: 'Upscaled',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        placed: {
+            type: 'integer',
+            title: 'Placed',
+            default: 0
+        },
+        place_failed: {
+            type: 'integer',
+            title: 'Place Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'PosterUpscaleResult'
+} as const;
+
+export const PosterUpscaleSubmissionSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只处理该库的影片; 缺省为全部库',
+            'x-widget': 'LibraryPicker'
+        },
+        media_file_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Media File Ids',
+            description: '只处理这些影片文件的海报; 缺省不限'
+        },
+        limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit',
+            description: '单次最多尝试超分的海报数 (成功与失败都计); 空表示不限'
+        },
+        force: {
+            type: 'boolean',
+            title: 'Force',
+            description: '忽略「已超分」标记再超分一次 (仍受尺寸与大小阈值约束; 不保留原图, 在现有图上叠加放大)',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'PosterUpscaleSubmission'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -11866,7 +11976,8 @@ export const RoutineTypeSchema = {
         'r18_import',
         'rescrape',
         'semantic_index',
-        'series_refresh'
+        'series_refresh',
+        'poster_upscale'
     ],
     title: 'RoutineType'
 } as const;
@@ -12345,6 +12456,9 @@ export const ScheduleCreateRequestSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Submission',
@@ -12352,6 +12466,7 @@ export const ScheduleCreateRequestSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -12434,6 +12549,9 @@ export const ScheduleResponseSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Payload',
@@ -12441,6 +12559,7 @@ export const ScheduleResponseSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -14564,6 +14683,33 @@ export const SrConfigSchema = {
     title: 'SrConfig'
 } as const;
 
+export const SrPendingResponseSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '``sr.enabled``: 关闭时批量超分任务不运行'
+        },
+        pending_posters: {
+            type: 'integer',
+            title: 'Pending Posters',
+            description: '待超分的海报资源数 (按资源去重)'
+        },
+        pending_media_files: {
+            type: 'integer',
+            title: 'Pending Media Files',
+            description: '用到这些海报的影片文件数'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'pending_posters',
+        'pending_media_files'
+    ],
+    title: 'SrPendingResponse'
+} as const;
+
 export const SrPresetSchema = {
     type: 'string',
     enum: [
@@ -14847,6 +14993,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/SeriesRefreshSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/PosterUpscaleSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     }
                 ],
@@ -14859,6 +15008,7 @@ export const TaskBatchSubmitRequestSchema = {
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
+                        poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                         r18_import: '#/components/schemas/R18ImportSubmission',
                         refresh: '#/components/schemas/RefreshSubmission',
                         rescrape: '#/components/schemas/RescrapeSubmission',
@@ -15432,6 +15582,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SeriesRefreshResult'
                         },
                         {
+                            $ref: '#/components/schemas/PosterUpscaleResult'
+                        },
+                        {
                             $ref: '#/components/schemas/TestModeUndoResult'
                         },
                         {
@@ -15459,6 +15612,7 @@ export const TaskResponseSchema = {
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
                             rescrape: '#/components/schemas/RescrapeResult',
@@ -15643,7 +15797,8 @@ export const TaskTypeSchema = {
         'discard',
         'discard_restore',
         'facet_dedup',
-        'nfo_field_sync'
+        'nfo_field_sync',
+        'poster_upscale'
     ],
     title: 'TaskType'
 } as const;

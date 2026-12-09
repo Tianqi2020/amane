@@ -59,7 +59,13 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
             size = probe_size(full)
             file_bytes = full.stat().st_size if full.exists() else 0
             # 超分处的判据是标记加盘上字节; 已超分的图尺寸已达阈值, 在此跳过.
-            if not needs_upscale(size, file_bytes, max_dim_threshold=max_dim, max_bytes_threshold=max_bytes):
+            if not needs_upscale(
+                size,
+                file_bytes,
+                max_dim_threshold=max_dim,
+                max_bytes_threshold=max_bytes,
+                min_short_side=self._config.sr.min_short_side,
+            ):
                 skipped += 1
                 continue
 

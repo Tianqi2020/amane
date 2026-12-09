@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from PIL import Image
 
 from amane.config import SrConfig
 from amane.sr import SrPreset, run_SR
@@ -13,7 +14,7 @@ from amane.sr import SrPreset, run_SR
 @pytest.fixture
 def paths(tmp_path: Path) -> tuple[Path, Path, Path]:
     src = tmp_path / "in.jpg"
-    src.write_bytes(b"x" * 100)
+    Image.new("RGB", (40, 30), "blue").save(src)
     binary = tmp_path / "bin" / "tool.exe"
     binary.parent.mkdir()
     binary.write_bytes(b"")
@@ -39,7 +40,7 @@ async def test_thread_fallback_success(paths, tmp_path: Path):
 
     def fake_run(cmd, **kwargs):
         calls.append((cmd, kwargs))
-        out.write_bytes(b"y" * 300)
+        Image.new("RGB", (80, 60), "green").save(cmd[cmd.index("-o") + 1], "PNG")  # 工具写 PNG 中间件
         return subprocess.CompletedProcess(cmd, 0, b"ok", b"")
 
     p1, p2, p3 = _patches(binary, fake_run)
@@ -47,7 +48,7 @@ async def test_thread_fallback_success(paths, tmp_path: Path):
         result = await run_SR(src, out, _cfg(), tmp_path)
 
     assert result.success
-    assert result.output_size == 300
+    assert result.output_size == out.stat().st_size
     assert result.stdout == "ok"
     cmd, kwargs = calls[0]
     assert cmd[0] == binary

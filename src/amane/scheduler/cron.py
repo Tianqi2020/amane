@@ -12,6 +12,7 @@ from structlog.contextvars import bound_contextvars
 from ..db import RoutineType, TaskType
 from ..handlers import (
     CleanupPayload,
+    PosterUpscalePayload,
     R18ImportPayload,
     RescrapePayload,
     SemanticIndexPayload,
@@ -111,5 +112,7 @@ class CronScheduler:
                 await self._repo.create_task(TaskType.SEMANTIC_INDEX, SemanticIndexPayload.model_validate(payload))
             case RoutineType.SERIES_REFRESH:
                 await self._repo.create_task(TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload))
+            case RoutineType.POSTER_UPSCALE:
+                await self._repo.create_task(TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(payload))
             case _:
                 logger.warning("unknown task type", task_type=task_type)

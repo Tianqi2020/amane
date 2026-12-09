@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import RoutineType
+from amane.db.models import RoutineType, TaskType
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -88,8 +88,33 @@ class TestSchedules:
         assert series.json()["task_type"] == "series_refresh"
         assert series.json()["payload"] == {"type": "series_refresh", "series_id": None, "catalog_id": None}
 
+        poster = await client.post(
+            "schedules",
+            json={
+                "cron": "0 5 * * *",
+                "enabled": False,
+                "submission": {"type": "poster_upscale", "library_id": 2, "limit": 30},
+            },
+        )
+        assert poster.status_code == 201
+        assert poster.json()["task_type"] == "poster_upscale"
+        assert poster.json()["enabled"] is False
+        assert poster.json()["payload"] == {
+            "type": "poster_upscale",
+            "library_id": 2,
+            "media_file_ids": None,
+            "limit": 30,
+            "force": False,
+        }
+        # 手动立即补做: 直接提交同类型任务
+        manual = await client.post("tasks", json={"type": "poster_upscale", "limit": 5, "force": True})
+        assert manual.status_code in (200, 201, 202)
+        queued = await repo.list_tasks(task_types=[TaskType.POSTER_UPSCALE])
+        assert len(queued) == 1
+        assert queued[0].payload["limit"] == 5 and queued[0].payload["force"] is True
+
         listed = await client.get("schedules")
-        assert listed.json()["total"] == 6
+        assert listed.json()["total"] == 7
 
         sched = await repo.create_schedule(cron="0 0 * * *", task_type=RoutineType.CLEANUP, payload={}, name="old")
         sparse = await client.get(f"schedules/{sched.id}")

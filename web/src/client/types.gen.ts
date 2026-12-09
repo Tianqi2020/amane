@@ -5844,6 +5844,78 @@ export type PluginResponse = {
 };
 
 /**
+ * PosterUpscaleResult
+ */
+export type PosterUpscaleResult = {
+    /**
+     * Type
+     */
+    type?: 'poster_upscale';
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Upscaled
+     */
+    upscaled?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Placed
+     */
+    placed?: number;
+    /**
+     * Place Failed
+     */
+    place_failed?: number;
+};
+
+/**
+ * PosterUpscaleSubmission
+ */
+export type PosterUpscaleSubmission = {
+    /**
+     * Library Id
+     *
+     * 只处理该库的影片; 缺省为全部库
+     */
+    library_id?: number | null;
+    /**
+     * Media File Ids
+     *
+     * 只处理这些影片文件的海报; 缺省不限
+     */
+    media_file_ids?: Array<number> | null;
+    /**
+     * Limit
+     *
+     * 单次最多尝试超分的海报数 (成功与失败都计); 空表示不限
+     */
+    limit?: number | null;
+    /**
+     * Force
+     *
+     * 忽略「已超分」标记再超分一次 (仍受尺寸与大小阈值约束; 不保留原图, 在现有图上叠加放大)
+     */
+    force?: boolean;
+    /**
+     * Type
+     */
+    type: 'poster_upscale';
+};
+
+/**
  * R18Config
  *
  * 放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
@@ -6300,7 +6372,7 @@ export type RetriedRow = {
 /**
  * RoutineType
  */
-export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh';
+export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale';
 
 /**
  * RuntimePaths
@@ -6608,7 +6680,9 @@ export type ScheduleCreateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
 };
 
 /**
@@ -6657,7 +6731,9 @@ export type ScheduleResponse = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
     /**
      * Enabled
      */
@@ -7779,6 +7855,30 @@ export type SrConfig = {
 };
 
 /**
+ * SrPendingResponse
+ */
+export type SrPendingResponse = {
+    /**
+     * Enabled
+     *
+     * ``sr.enabled``: 关闭时批量超分任务不运行
+     */
+    enabled: boolean;
+    /**
+     * Pending Posters
+     *
+     * 待超分的海报资源数 (按资源去重)
+     */
+    pending_posters: number;
+    /**
+     * Pending Media Files
+     *
+     * 用到这些海报的影片文件数
+     */
+    pending_media_files: number;
+};
+
+/**
  * SrPreset
  */
 export type SrPreset = 'realesr-photo-4x' | 'waifu-photo-2x';
@@ -7921,7 +8021,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission>;
 };
 
 /**
@@ -8239,6 +8339,8 @@ export type TaskResponse = {
     } & SemanticBenchmarkResult) | ({
         type: 'series_refresh';
     } & SeriesRefreshResult) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleResult) | ({
         type: 'test_mode_undo';
     } & TestModeUndoResult) | ({
         type: 'discard';
@@ -8344,7 +8446,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'poster_upscale';
 
 /**
  * TaskWorkerResponse
@@ -12630,6 +12732,38 @@ export type TriggerScheduleResponses = {
 
 export type TriggerScheduleResponse = TriggerScheduleResponses[keyof TriggerScheduleResponses];
 
+export type GetSrPendingData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Library Id
+         *
+         * 只统计该库; 缺省为全部库
+         */
+        library_id?: number | null;
+    };
+    url: '/api/sr/pending';
+};
+
+export type GetSrPendingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSrPendingError = GetSrPendingErrors[keyof GetSrPendingErrors];
+
+export type GetSrPendingResponses = {
+    /**
+     * Successful Response
+     */
+    200: SrPendingResponse;
+};
+
+export type GetSrPendingResponse = GetSrPendingResponses[keyof GetSrPendingResponses];
+
 export type DesktopInfoData = {
     body?: never;
     path?: never;
@@ -12839,6 +12973,8 @@ export type SubmitTaskData = {
     } & SemanticBenchmarkSubmission) | ({
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission);
     path?: never;

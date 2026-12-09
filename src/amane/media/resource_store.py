@@ -8,6 +8,7 @@
 import asyncio
 import hashlib
 import re
+import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -138,6 +139,8 @@ class UpscaleOutcome(StrEnum):
     UPSCALED = "upscaled"
     SKIPPED = "skipped"
     FAILED = "failed"
+    NO_ORIGINAL = "no_original"
+    """记录带 ``sr`` 标记而没有留存原图 (标记早于原图留存): 要重新超分得先 ``restore_original``."""
 
 
 class ResourceStore:
@@ -392,9 +395,14 @@ class ResourceStore:
         resource: Resource,
         sr_args: dict,
         producer: Callable[[Path, Path], Awaitable[bool]],
+        *,
+        force: bool = False,
     ) -> UpscaleOutcome:
-        """``sr`` 标记的判据是该标记所指的那份字节仍在盘上; 磁盘已被换掉时按未超分处理, 重跑后重新
-        记录 — 标记与内容因此不会永久不一致.
+        """就地超分, 原图另存一份 (``orig_dir``, 路径记在 ``meta["sr"]["orig"]``); 重新超分永远从原图出发.
+
+        ``sr`` 标记的判据是该标记所指的那份字节仍在盘上; 磁盘已被换掉 (例如重新下载) 时盘上就是新的原图,
+        按未超分处理, 原图随之重新留存 — 标记与内容因此不会永久不一致.
+        已超分的记录: 默认跳过; ``force`` 时以留存的原图为输入, 没有原图返回 ``NO_ORIGINAL``.
         """
         async with self._serialized(resource.url):
             # 调用方的 Resource 可能已过期 (并发调用刚改过), 标记与哈希一律按锁内重读的行判定.
@@ -412,9 +420,18 @@ class ResourceStore:
             tmp = src.with_name(f"{src.stem}.{uuid4().hex}.sr_tmp{src.suffix}")
             try:
                 try:
-                    if record.meta and "sr" in record.meta and self._matches_record(src, record):
+                    marker = (record.meta or {}).get("sr")
+                    marked = isinstance(marker, dict) and self._matches_record(src, record)
+                    if marked and not force:
                         return UpscaleOutcome.SKIPPED
-                    ok = await producer(src, tmp)
+                    if marked:
+                        orig = self.original_path(record)
+                        if orig is None:
+                            return UpscaleOutcome.NO_ORIGINAL
+                        source, orig_info = orig, dict(marker["orig"])  # type: ignore[index]
+                    else:
+                        source, orig_info = src, None
+                    ok = await producer(source, tmp)
                 except Exception as exc:
                     logger.warning("upscale in place error", url=record.url, error=str(exc))
                     return UpscaleOutcome.FAILED
@@ -422,11 +439,18 @@ class ResourceStore:
                     logger.warning("upscale producer failed", url=record.url)
                     return UpscaleOutcome.FAILED
 
+                try:
+                    if orig_info is None:
+                        orig_info = self._keep_original(record, src)
+                except OSError as exc:
+                    logger.warning("keep original failed", url=record.url, error=str(exc))
+                    return UpscaleOutcome.FAILED
+
                 # 输出格式由超分配置决定, 在写入排队前量取暂存产物.
                 size = tmp.stat().st_size
                 content_hash = self._hash_file(tmp)
                 mime = detect_media_type(tmp)
-                new_meta = {**(record.meta or {}), "sr": sr_args}
+                new_meta = {**(record.meta or {}), "sr": {**sr_args, "orig": orig_info}}
                 async with self._write_session() as session:
                     result = await session.exec(select(Resource).where(Resource.url == record.url))
                     row = result.first()
@@ -447,6 +471,88 @@ class ResourceStore:
                 return UpscaleOutcome.UPSCALED
             finally:
                 tmp.unlink(missing_ok=True)
+
+    @property
+    def orig_dir(self) -> Path:
+        """超分前原图的存放处: 与 ``resources`` 同级的 ``resources-orig``, 在数据目录内, 不进媒体库."""
+        return self._base_dir.with_name(f"{self._base_dir.name}-orig")
+
+    def original_path(self, record: Resource) -> Path | None:
+        """留存的原图; 记录没有登记或文件不在盘上返回 None."""
+        sr = (record.meta or {}).get("sr")
+        orig = sr.get("orig") if isinstance(sr, dict) else None
+        rel = orig.get("path") if isinstance(orig, dict) else None
+        if not isinstance(rel, str) or not rel:
+            return None
+        path = self.orig_dir / rel
+        return path if path.is_file() else None
+
+    def _orig_target(self, record: Resource) -> Path:
+        h = _url_hash(record.url)
+        return self.orig_dir / h[:2] / f"{h}{Path(record.file_path).suffix}"
+
+    def _keep_original(self, record: Resource, source: Path) -> dict:
+        """把 ``source`` 复制为原图 (先写临时名再改名), 返回登记在 ``meta["sr"]["orig"]`` 的描述."""
+        target = self._orig_target(record)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(f"{target.stem}.{uuid4().hex}.part{target.suffix}")
+        try:
+            shutil.copyfile(source, part)
+            part.replace(target)
+        finally:
+            part.unlink(missing_ok=True)
+        return self._orig_info(target)
+
+    def _orig_info(self, path: Path) -> dict:
+        size = probe_size(path)
+        return {
+            "path": path.relative_to(self.orig_dir).as_posix(),
+            "size": path.stat().st_size,
+            "width": size[0] if size else None,
+            "height": size[1] if size else None,
+            "sha256": self._hash_file(path),
+        }
+
+    async def restore_original(self, resource: Resource, client: WebClient) -> str | None:
+        """已超分却没有留存原图的资源: 从 ``Resource.url`` 重新下载原图并登记. 成功返回 None, 否则返回原因.
+
+        复用获取通道的占位图识别; 派生资源 (裁切产物) 没有可下载的来源, 不处理. 盘上的超分结果不动.
+        """
+        url = resource.url
+        if not url.startswith(("http://", "https://")):
+            return "派生资源没有可重新下载的来源"
+        async with self._serialized(url):
+            async with self._session() as session:
+                record = (await session.exec(select(Resource).where(Resource.url == url))).first()
+            if record is None:
+                return "资源记录已不存在"
+            if not isinstance((record.meta or {}).get("sr"), dict):
+                return "资源没有超分记录"
+            if self.original_path(record) is not None:
+                return None
+            if _is_placeholder_url(await client.resolve_final_url(url)):
+                return "上游已把该图换成占位图"
+            target = self._orig_target(record)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_name(f"{target.stem}.{uuid4().hex}.part{target.suffix}")
+            try:
+                if not await client.download(url, part):
+                    return "重新下载失败"
+                if not is_image_mime(detect_media_type(part)):
+                    return "下载到的不是图片"
+                async with self._write_session() as session:
+                    row = (await session.exec(select(Resource).where(Resource.url == url))).first()
+                    if row is None:
+                        return "资源记录已不存在"
+                    part.replace(target)
+                    sr = dict((row.meta or {}).get("sr") or {})
+                    sr["orig"] = self._orig_info(target)
+                    row.meta = {**(row.meta or {}), "sr": sr}
+                    session.add(row)
+                    await session.commit()
+                return None
+            finally:
+                part.unlink(missing_ok=True)
 
     async def acquire_first(self, urls: list[str], client: WebClient) -> AcquireResult:
         if not urls:
@@ -498,6 +604,10 @@ class ResourceStore:
             await session.delete(record)
             await session.flush()
             path.unlink(missing_ok=True)
+            orig = self.original_path(record)
+            if orig is not None:
+                freed += orig.stat().st_size
+                orig.unlink(missing_ok=True)
             await session.commit()
             return freed
 
@@ -532,6 +642,10 @@ class ResourceStore:
             for chunk in iter(lambda: f.read(8192), b""):
                 h.update(chunk)
         return h.hexdigest()
+
+    def is_upscaled(self, record: Resource) -> bool:
+        """「已超分」: 记录带 ``sr`` 标记, 且盘上仍是该标记所指的那份字节."""
+        return bool(record.meta and "sr" in record.meta and self._matches_record(self.full_path(record), record))
 
     def _matches_record(self, path: Path, record: Resource) -> bool:
         """路径上的字节是否仍是 ``record`` 记的那份."""
