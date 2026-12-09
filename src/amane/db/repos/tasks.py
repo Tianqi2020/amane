@@ -6,6 +6,7 @@ from typing import NamedTuple
 from pydantic import BaseModel
 from sqlalchemy import and_, asc, bindparam, func, insert, text, update
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.functions import coalesce, count
 from sqlmodel import col, select
@@ -41,10 +42,27 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
 
 
 def translation_failed_clause() -> ColumnElement[bool]:
-    """刮削任务的结果里记了翻译失败字段 (``translation_failed`` 为空时载荷里没有这个键)."""
+    """刮削任务的结果里记了翻译失败字段, 且这是该影片最近一次完成的刮削.
+
+    ``translation_failed`` 为空时载荷里没有这个键. 同一影片 (``result.metadata_id``) 之后若又有完成的刮削
+    (重新翻译 / 重刮), 以后一次为准: 补译成功则不再计; 仍失败则由后一次计, 多次失败只算一次.
+    """
+    later = aliased(Task)
+    superseded = (
+        select(1)
+        .where(
+            col(later.type) == TaskType.SCRAPE,
+            col(later.status) == TaskStatus.DONE,
+            col(later.id) > col(Task.id),
+            func.json_extract(col(later.result), "$.metadata_id")
+            == func.json_extract(col(Task.result), "$.metadata_id"),
+        )
+        .exists()
+    )
     return and_(
         col(Task.type) == TaskType.SCRAPE,
         func.json_extract(col(Task.result), "$.translation_failed").is_not(None),
+        ~superseded,
     )
 
 
