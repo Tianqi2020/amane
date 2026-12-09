@@ -116,3 +116,47 @@ async def test_due_legacy_utc_schedule_advances_in_utc(repo: Repository) -> None
     updated = await repo.get_schedule(schedule.id)
     assert updated is not None and updated.next_run is not None
     assert (updated.next_run.hour, updated.next_run.minute) == (3, 0)
+
+
+def test_local_cron_in_repeated_fall_back_hour_is_after_now() -> None:
+    """夏令时回拨 (2026-11-01 02:00 ADT → 01:00 AST): 本地 01:00-02:00 出现两遍, 第二遍里的下次时间不得早于 now (Q59)."""
+    # 第二遍 01:10 AST = 05:10 UTC; 01:30 第一遍 (04:30 UTC) 已过.
+    now = datetime(2026, 11, 1, 5, 10, tzinfo=UTC)
+    result = next_run_after("30 1 * * *", True, now, HALIFAX)
+    assert result > now
+    assert result == datetime(2026, 11, 2, 5, 30, tzinfo=UTC)  # 次日 01:30 AST
+    # 第一遍里还没到的 01:30 照常触发.
+    assert next_run_after("30 1 * * *", True, datetime(2026, 11, 1, 4, 10, tzinfo=UTC), HALIFAX) == datetime(
+        2026, 11, 1, 4, 30, tzinfo=UTC
+    )
+    # 每分钟的 cron 在重复的一小时里也只往后走.
+    minutely = next_run_after("* * * * *", True, now, HALIFAX)
+    assert minutely > now and minutely - now <= timedelta(hours=1)
+
+
+def test_local_cron_in_spring_gap_is_deterministic() -> None:
+    """春季跳过的本地 02:00-03:00 (2026-03-08): 02:30 按跳变前偏移 (AST) 解析为 06:30 UTC, 即 ADT 03:30; 当天只触发一次."""
+    before = datetime(2026, 3, 7, 12, 0, tzinfo=UTC)
+    fired = next_run_after("30 2 * * *", True, before, HALIFAX)
+    assert fired == datetime(2026, 3, 8, 6, 30, tzinfo=UTC)
+    assert next_run_after("30 2 * * *", True, fired, HALIFAX) == datetime(2026, 3, 9, 5, 30, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_tick_fires_once_in_repeated_fall_back_hour(repo: Repository) -> None:
+    schedule = await repo.create_schedule(
+        cron="30 1 * * *",
+        cron_local=True,
+        task_type=RoutineType.CLEANUP,
+        payload={"type": "cleanup"},
+        next_run=datetime(2026, 11, 1, 4, 30, tzinfo=UTC),
+    )
+    assert schedule.id is not None
+    clock = [datetime(2026, 11, 1, 4, 31, tzinfo=UTC)]  # 第一遍 01:31 ADT: 到期触发
+    scheduler = CronScheduler(repo, clock=lambda: clock[0], tz=HALIFAX)
+    await scheduler._tick()
+    assert len(await repo.list_tasks(task_types=[TaskType.CLEANUP])) == 1
+    for minute in (10, 11, 40):  # 第二遍 01:xx AST 每分钟的检查都不再触发
+        clock[0] = datetime(2026, 11, 1, 5, minute, tzinfo=UTC)
+        await scheduler._tick()
+    assert len(await repo.list_tasks(task_types=[TaskType.CLEANUP])) == 1
