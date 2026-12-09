@@ -526,6 +526,58 @@
     "repair": "Repair translations and tags",
     "repairTitle": "Repair tag translations and tag glyphs",
     "repairBody": "This will: 1. delete automatic translations whose original has no kana and no letters (such tags are only glyph-converted and never stored), together with the Chinese-to-Japanese alias rules they produced; 2. rename library tags to the target glyphs (kanji-only tags are converted, tags with kana follow the table, same-key tags are merged); 3. rename library tags named after a deleted translation back to the target glyphs of their original; 4. rewrite NFO files of affected films (controlled by the NFO rewrite setting; staging libraries are not touched). Requires tag translation on with a Chinese target; safe to run again.",
-    "repairSubmitted": "Repair task submitted; see the task page for the result."
+    "repairSubmitted": "Repair task submitted; see the task page for the result.",
+    "leftover": "Translate leftover tags",
+    "leftoverDryRun": "Dry run (list only)",
+    "leftoverTitle": "Translate library tags that still contain kana",
+    "leftoverBody": "Finds library tags that still contain kana and have no row in the table, and translates them with the same translator the scraper uses (no re-scrape). Usable translations are stored in the table (automatic) and the library tags are renamed, merging when the new name already exists; affected NFO files are then rewritten (controlled by the NFO rewrite setting). Translations that still contain kana, and failures, are left alone and listed in the task result. The database is backed up first. Promotion names, glued tags and file-attribute tags are not translated. Run the dry run first and clean up junk tags before translating for real. Requires LLM translation enabled and tag translation on.",
+    "leftoverDryRunSubmitted": "Dry run submitted; see the task page for the result.",
+    "leftoverSubmitted": "Translate task submitted; see the task page for the result."
+  },
+  "completeness": {
+    "section": "Information completeness",
+    "mode": "Missing information",
+    "modes": {
+      "any": "Any",
+      "required": "Missing required",
+      "items": "Missing selected"
+    },
+    "items": {
+      "title": "Title",
+      "plot": "Plot",
+      "release": "Release date",
+      "runtime": "Runtime",
+      "studio": "Studio",
+      "publisher": "Publisher",
+      "series": "Series",
+      "directors": "Directors",
+      "actors": "Actors",
+      "tags": "Tags",
+      "rating": "Rating",
+      "thumb": "Cover",
+      "poster": "Poster",
+      "extrafanart": "Stills",
+      "trailer": "Trailer"
+    },
+    "requiredHint": "Entries missing each required item: {{items}}. Required items can be changed in Settings",
+    "unscrapedOnly": "Only not scraped",
+    "unscrapedOnlyHint": "Ignore items no source provides (e.g. amateur titles have no director)",
+    "statsScope": "Counts cover all {{total}} entries (discarded excluded) and do not change with the filters above",
+    "badge_one": "Missing {{count}} item",
+    "badge_other": "Missing {{count}} items",
+    "badgeTitle_one": "Missing {{count}} required item",
+    "badgeTitle_other": "Missing {{count}} required items",
+    "sourceNone": "not in source",
+    "detailTitle": "Information completeness",
+    "detailSummary_one": "Missing {{count}} required item",
+    "detailSummary_other": "Missing {{count}} required items",
+    "detailComplete": "All required items present",
+    "state": {
+      "present": "Present",
+      "missing": "Not scraped",
+      "source_none": "Not in source"
+    },
+    "required": "Required",
+    "detailHint": "\"Not scraped\" means some source has it (or no source record exists to check); re-scraping may fill it. \"Not in source\" means no source provides it."
   }
 }

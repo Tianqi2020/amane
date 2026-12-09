@@ -24,6 +24,7 @@ from amane.library import (
     scan_trash,
 )
 from amane.library.cleanup import inventory as inventory_module
+from tests.helpers import requires_symlink
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -239,6 +240,7 @@ class TestScanInventory:
         assert inventory.scope_path == lib / "work"
         assert _reasons(inventory, lib) == {"work/ad.mkv": InventoryReason.BLACKLIST}
 
+    @requires_symlink
     def test_broken_symlink_entry(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         lib.mkdir()

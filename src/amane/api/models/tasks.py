@@ -39,11 +39,15 @@ from ...handlers import (
     SemanticIndexResult,
     SeriesRefreshPayload,
     SeriesRefreshResult,
+    TagTranslateLeftoverPayload,
+    TagTranslateLeftoverResult,
     TagTranslationRepairPayload,
     TagTranslationRepairResult,
     TestModeUndoResult,
     UpscalePayload,
     UpscaleResult,
+    VideoInfoBackfillPayload,
+    VideoInfoBackfillResult,
 )
 from ...parsing import ContentType, infer_content_type, parse_file_info
 
@@ -78,7 +82,9 @@ TaskResultPayload = Annotated[
     | DiscardRestoreResult
     | FacetDedupResult
     | NfoFieldSyncResult
-    | TagTranslationRepairResult,
+    | VideoInfoBackfillResult
+    | TagTranslationRepairResult
+    | TagTranslateLeftoverResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -336,8 +342,16 @@ class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
 
+class VideoInfoBackfillSubmission(VideoInfoBackfillPayload):
+    type: Literal["video_info_backfill"]
+
+
 class TagTranslationRepairSubmission(TagTranslationRepairPayload):
     type: Literal["tag_translation_repair"]
+
+
+class TagTranslateLeftoverSubmission(TagTranslateLeftoverPayload):
+    type: Literal["tag_translate_leftover"]
 
 
 class SemanticIndexSubmission(BaseModel):
@@ -384,7 +398,9 @@ TaskSubmission = Annotated[
     | SeriesRefreshSubmission
     | PosterUpscaleSubmission
     | FacetDedupSubmission
-    | TagTranslationRepairSubmission,
+    | VideoInfoBackfillSubmission
+    | TagTranslationRepairSubmission
+    | TagTranslateLeftoverSubmission,
     Field(discriminator="type"),
 ]
 

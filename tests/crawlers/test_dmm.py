@@ -374,7 +374,7 @@ async def test_fetch_requires_same_film_to_merge(digital_fields: dict[str, objec
     assert mono is not None
     actor = mono.actors[0].name
     fields = {k: ([{"name": actor}] if k == "actresses" else v) for k, v in digital_fields.items()}
-    response = {"data": {"ppvContent": {**_DIGITAL_RESPONSE["data"]["ppvContent"], **fields}}}
+    response: dict[str, object] = {"data": {"ppvContent": {**_DIGITAL_RESPONSE["data"]["ppvContent"], **fields}}}
     client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital=response)
     meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
     assert meta is not None

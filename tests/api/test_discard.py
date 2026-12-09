@@ -187,7 +187,7 @@ async def test_list_discarded_filter_combines_with_search_and_paging(
         if number in {"ABC-002", "XYZ-002"}:
             await _mark_discarded(repo, meta, video, tmp_path / "upload" / f"{number}.rar")
 
-    async def numbers_of(**params: object) -> tuple[list[str], int]:
+    async def numbers_of(**params: str | int) -> tuple[list[str], int]:
         response = await client.get("metadata", params={"sort_by": "number", "order": "asc", **params})
         assert response.status_code == 200, response.text
         body = response.json()

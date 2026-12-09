@@ -24,11 +24,13 @@ class SiteName(StrEnum):
     TENMUSUME = "10musume"
     ONEPONDO = "1pondo"
     AIRAV = "airav"
+    AURORA = "aurora"
     AVBASE = "avbase"
     AVSOX = "avsox"
     C0930 = "c0930"
     CARIBBEANCOM = "caribbeancom"
     DAHLIA = "dahlia"
+    DEEPS = "deeps"
     DMM = "dmm"
     FALENO = "faleno"
     FC2 = "fc2"
@@ -38,6 +40,7 @@ class SiteName(StrEnum):
     GETCHU = "getchu"
     GFRIENDS = "gfriends"
     GIGA = "giga"
+    GLORYQUEST = "gloryquest"
     H0930 = "h0930"
     H4610 = "h4610"
     HEYZO = "heyzo"
@@ -50,12 +53,15 @@ class SiteName(StrEnum):
     LOCAL_NFO = "local_nfo"
     MGSTAGE = "mgstage"
     MINNANO = "minnano"
+    MOUSOUZOKU = "mousouzoku"
     MURAMURA = "muramura"
+    NAGAE = "nagae"
     OFFICIAL = "official"
     PACOPACOMAMA = "pacopacomama"
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
     THEPORNDB = "theporndb"
+    WAAP = "waap"
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
 
@@ -173,6 +179,26 @@ class MetadataField(StrEnum):
     SCORE = "score"
 
 
+class CompletenessItem(StrEnum):
+    """影片信息完整度的检查项; 判定 (SQL 与 Python 两份) 在 ``db/completeness.py``."""
+
+    TITLE = "title"
+    PLOT = "plot"
+    RELEASE = "release"
+    RUNTIME = "runtime"
+    STUDIO = "studio"
+    PUBLISHER = "publisher"
+    SERIES = "series"
+    DIRECTORS = "directors"
+    ACTORS = "actors"
+    TAGS = "tags"
+    RATING = "rating"
+    THUMB = "thumb"
+    POSTER = "poster"
+    EXTRAFANART = "extrafanart"
+    TRAILER = "trailer"
+
+
 class ActorField(StrEnum):
     """演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形."""
 
@@ -255,5 +281,7 @@ class TaskType(StrEnum):
     DISCARD_RESTORE = "discard_restore"
     FACET_DEDUP = "facet_dedup"
     NFO_FIELD_SYNC = "nfo_field_sync"
+    VIDEO_INFO_BACKFILL = "video_info_backfill"
     POSTER_UPSCALE = "poster_upscale"
     TAG_TRANSLATION_REPAIR = "tag_translation_repair"
+    TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"

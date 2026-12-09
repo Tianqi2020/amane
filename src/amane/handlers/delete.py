@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.repo_types import RemovedMediaFiles
 from ..library import (
     MEDIA_EXTENSIONS,
     CleanupInventory,
@@ -29,6 +30,7 @@ from ..library.cleanup.orphan import JunkKind, classify_junk
 from ..utils.path import is_name_surrogate, path_key
 from ..utils.threads import in_thread, path_is_dir
 from ._common import LibraryTaskLocks
+from .duration_review import recheck_after_removal
 from .models import DeletePayload, DeleteResult
 from .protocol import TaskHandler, TaskResult
 
@@ -217,14 +219,15 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         if not targets:
             return 0
         keys = _path_keys(targets, root=None)
-        removed = 0
+        removed: list[RemovedMediaFiles] = []
         for media in await self._repo.list_media_files(library_id=library_id, limit=None):
             if media.id is None:
                 continue
             if _matches(media.path, exact=keys, subtrees=keys):
-                await self._repo.delete_media_file(media.id)
-                removed += 1
-        return removed
+                removed.append(await self._repo.delete_media_file(media.id))
+        # 删掉的行连带删了挂在上面的片长审核: 同一份副本剩下的分段 (没被删的) 重判, 否则门卡会放行.
+        await recheck_after_removal(self._repo, self._config.video_info if self._config is not None else None, removed)
+        return sum(gone.count for gone in removed)
 
 
 def _path_keys(paths: Sequence[str | Path], *, root: Path | None) -> set[str]:

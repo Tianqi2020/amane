@@ -1013,6 +1013,79 @@ export type CommentUpdateRequest = {
 };
 
 /**
+ * CompletenessConfig
+ *
+ * 影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算.
+ */
+export type CompletenessConfig = {
+    /**
+     * Required
+     *
+     * 必需的信息项; 缺其中任何一项的影片算信息不完整
+     */
+    required?: Array<CompletenessItem>;
+};
+
+/**
+ * CompletenessEntry
+ */
+export type CompletenessEntry = {
+    item: CompletenessItem;
+    state: CompletenessState;
+    /**
+     * Required
+     */
+    required: boolean;
+};
+
+/**
+ * CompletenessItem
+ *
+ * 影片信息完整度的检查项; 判定 (SQL 与 Python 两份) 在 ``db/completeness.py``.
+ */
+export type CompletenessItem = 'title' | 'plot' | 'release' | 'runtime' | 'studio' | 'publisher' | 'series' | 'directors' | 'actors' | 'tags' | 'rating' | 'thumb' | 'poster' | 'extrafanart' | 'trailer';
+
+/**
+ * CompletenessState
+ */
+export type CompletenessState = 'present' | 'missing' | 'source_none';
+
+/**
+ * CompletenessStatsItem
+ */
+export type CompletenessStatsItem = {
+    item: CompletenessItem;
+    /**
+     * Required
+     */
+    required: boolean;
+    /**
+     * Missing
+     */
+    missing: number;
+    /**
+     * Source None
+     */
+    source_none: number;
+};
+
+/**
+ * CompletenessStatsResponse
+ *
+ * 口径: 全库, 不含已弃置的影片; 不随列表筛选、搜索变化.
+ */
+export type CompletenessStatsResponse = {
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Items
+     */
+    items: Array<CompletenessStatsItem>;
+};
+
+/**
  * ConnectivityCheckRequest
  *
  * 缺省或空 ``source_ids`` = 探测当前配置真正会请求的全部来源.
@@ -1091,6 +1164,105 @@ export type ContentDifference = 'actors' | 'year' | 'duration' | 'studio';
  * ContentType
  */
 export type ContentType = 'censored' | 'uncensored' | 'chinese' | 'western' | 'fc2' | 'amateur' | 'hentai';
+
+/**
+ * CookieImportRequest
+ */
+export type CookieImportRequest = {
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Mode
+     */
+    mode?: 'replace' | 'merge';
+};
+
+/**
+ * CookieImportResponse
+ */
+export type CookieImportResponse = {
+    /**
+     * Imported
+     */
+    imported: Array<CookieItemResponse>;
+    /**
+     * Skipped
+     */
+    skipped: Array<CookieSkippedResponse>;
+};
+
+/**
+ * CookieItemResponse
+ */
+export type CookieItemResponse = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Expires
+     */
+    expires: number | null;
+    status: CookieStatus;
+};
+
+/**
+ * CookieListResponse
+ */
+export type CookieListResponse = {
+    /**
+     * Items
+     */
+    items: Array<CookieItemResponse>;
+};
+
+/**
+ * CookieSkipReason
+ */
+export type CookieSkipReason = 'domain_mismatch' | 'invalid';
+
+/**
+ * CookieSkippedResponse
+ */
+export type CookieSkippedResponse = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Domain
+     */
+    domain: string | null;
+    reason: CookieSkipReason;
+};
+
+/**
+ * CookieStatus
+ */
+export type CookieStatus = 'valid' | 'expiring_soon' | 'expired' | 'session';
+
+/**
+ * CookieTestResponse
+ */
+export type CookieTestResponse = {
+    state: LoginState | null;
+    reason?: LoginUnknownReason | null;
+    failure?: FailureReason | null;
+    /**
+     * Url
+     */
+    url?: string | null;
+    /**
+     * Marker
+     */
+    marker?: string | null;
+    /**
+     * Sent Cookies
+     */
+    sent_cookies?: Array<string>;
+};
 
 /**
  * CropAvatarRequest
@@ -1432,6 +1604,20 @@ export type DesktopResponse = {
      * Supervised
      */
     supervised?: boolean;
+};
+
+/**
+ * DisagreementMajority
+ */
+export type DisagreementMajority = {
+    /**
+     * Value
+     */
+    value: string | number | Array<string>;
+    /**
+     * Sites
+     */
+    sites: Array<string>;
 };
 
 /**
@@ -1833,6 +2019,30 @@ export type ErrorRow = {
      * Message
      */
     message: string;
+};
+
+/**
+ * ExcludedSource
+ *
+ * 站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.
+ */
+export type ExcludedSource = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Conflicts With
+     */
+    conflicts_with?: Array<string>;
+    /**
+     * Dimensions
+     */
+    dimensions?: Array<string>;
+    /**
+     * Needs Review
+     */
+    needs_review?: boolean;
 };
 
 /**
@@ -2577,6 +2787,33 @@ export type FeedUpdateRequest = {
 };
 
 /**
+ * FieldDisagreement
+ *
+ * 取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.
+ */
+export type FieldDisagreement = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Chosen Site
+     */
+    chosen_site: string;
+    /**
+     * Chosen
+     */
+    chosen: string | number | Array<string>;
+    majority: DisagreementMajority;
+    /**
+     * Values
+     */
+    values: {
+        [key: string]: string | number | Array<string>;
+    };
+};
+
+/**
  * FileItem
  */
 export type FileItem = {
@@ -2847,12 +3084,14 @@ export type HotSettings = {
     nfo?: NfoConfig;
     nfo_import?: NfoImportConfig;
     facet_dedup?: FacetDedupConfig;
+    video_info?: VideoInfoConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
     network?: NetworkConfig;
     sr?: SrConfig;
     semantic?: SemanticConfig;
     feature_tags?: FeatureTagsConfig;
+    completeness?: CompletenessConfig;
     library_defaults?: LibraryDefaultsConfig;
     watermark?: WatermarkConfig;
     llm?: LlmConfig;
@@ -2878,7 +3117,7 @@ export type IdentityAction = 'same';
 /**
  * IdentityDifference
  *
- * 旧 NFO 与网上不一致的一项 (标题仅供参考).
+ * 旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.
  */
 export type IdentityDifference = {
     field: MetadataField;
@@ -2890,6 +3129,10 @@ export type IdentityDifference = {
      * Online
      */
     online: string | number | Array<string> | null;
+    /**
+     * Site
+     */
+    site?: string | null;
 };
 
 /**
@@ -2931,6 +3174,7 @@ export type IdentityReviewItem = {
      * Metadata Id
      */
     metadata_id: number;
+    kind: IdentityReviewKind;
     /**
      * Number
      */
@@ -2973,6 +3217,13 @@ export type IdentityReviewItem = {
 };
 
 /**
+ * IdentityReviewKind
+ *
+ * 身份审核的来源; 同一个文件可以同时有两种, 各管各的.
+ */
+export type IdentityReviewKind = 'nfo' | 'duration';
+
+/**
  * IdentityReviewListResponse
  */
 export type IdentityReviewListResponse = {
@@ -2996,7 +3247,7 @@ export type IdentityReviewStatus = 'pending' | 'resolved';
  *
  * 为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.
  */
-export type IdentityVerdict = 'no' | 'undecided' | 'low_confidence' | 'unavailable';
+export type IdentityVerdict = 'no' | 'undecided' | 'low_confidence' | 'unavailable' | 'duration';
 
 /**
  * ImageTrashListing
@@ -3839,6 +4090,16 @@ export type LoggingConfig = {
 };
 
 /**
+ * LoginState
+ */
+export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
+
+/**
+ * LoginUnknownReason
+ */
+export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported';
+
+/**
  * Manufacturer
  */
 export type Manufacturer = 'attackers' | 'befree' | 'bi' | 'bibian' | 'das' | 'ebody' | 'fitch' | 'hajime_kikaku' | 'honnaka' | 'hunter' | 'idea_pocket' | 'kawaii' | 'kirakira' | 'madonna' | 'miman' | 'mko_labo' | 'moodyz' | 'muku' | 'mvg' | 'nanpa_japan' | 'oppai' | 'opera' | 'premium_beauty' | 'rookie' | 's1' | 'tameikegoro' | 'tosatsu' | 'v' | 'wanz_factory';
@@ -4322,6 +4583,10 @@ export type MetadataBatchScrapeResponse = {
 export type MetadataDetailResponse = {
     metadata: MetadataResponse;
     /**
+     * Completeness
+     */
+    completeness?: Array<CompletenessEntry>;
+    /**
      * Files
      */
     files: Array<MediaFileResponse>;
@@ -4578,6 +4843,14 @@ export type MetadataListItem = {
      * Discarded At
      */
     discarded_at?: string | null;
+    /**
+     * Missing
+     */
+    missing?: Array<CompletenessItem>;
+    /**
+     * Missing Source None
+     */
+    missing_source_none?: Array<CompletenessItem>;
     /**
      * Created At
      */
@@ -4883,6 +5156,14 @@ export type MetadataResponse = {
      * Discarded At
      */
     discarded_at?: string | null;
+    /**
+     * Missing
+     */
+    missing?: Array<CompletenessItem>;
+    /**
+     * Missing Source None
+     */
+    missing_source_none?: Array<CompletenessItem>;
     /**
      * Created At
      */
@@ -5672,7 +5953,7 @@ export type OrganizeConflict = {
  *
  * 整理未处理的原因.
  */
-export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate' | 'identity_unconfirmed';
+export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate' | 'identity_unconfirmed' | 'segments_pending';
 
 /**
  * OrganizeResult
@@ -7221,6 +7502,22 @@ export type ScrapeResult = {
      * Translation Failed
      */
     translation_failed?: Array<string>;
+    /**
+     * Duration Check Failed
+     */
+    duration_check_failed?: boolean;
+    /**
+     * Excluded Sources
+     */
+    excluded_sources?: Array<ExcludedSource>;
+    /**
+     * Disputed Sources
+     */
+    disputed_sources?: Array<ExcludedSource>;
+    /**
+     * Field Disagreements
+     */
+    field_disagreements?: Array<FieldDisagreement>;
 };
 
 /**
@@ -7299,19 +7596,19 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
      * Field Priority
      */
     field_priority?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
      * Field Blacklist
      */
     field_blacklist?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
      * Field Language
@@ -8230,6 +8527,12 @@ export type SiteConfig = {
         [key: string]: string;
     };
     /**
+     * Cookie Expires
+     */
+    cookie_expires?: {
+        [key: string]: number;
+    };
+    /**
      * Api Token
      */
     api_token?: string | null;
@@ -8268,7 +8571,7 @@ export type SiteConfig = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -8568,6 +8871,114 @@ export type StaleProvenanceResponse = {
 export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
 
 /**
+ * TagTranslateLeftoverItem
+ */
+export type TagTranslateLeftoverItem = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Translated
+     */
+    translated?: string | null;
+    /**
+     * New Name
+     */
+    new_name?: string | null;
+    /**
+     * Films
+     */
+    films?: number;
+    /**
+     * Merged
+     */
+    merged?: boolean;
+    status: TagTranslateLeftoverStatus;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+};
+
+/**
+ * TagTranslateLeftoverResult
+ */
+export type TagTranslateLeftoverResult = {
+    /**
+     * Type
+     */
+    type?: 'tag_translate_leftover';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Backup
+     */
+    backup?: string | null;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Translated
+     */
+    translated?: number;
+    /**
+     * Merged
+     */
+    merged?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Tags Changed
+     */
+    tags_changed?: number;
+    /**
+     * Metadata Affected
+     */
+    metadata_affected?: number;
+    /**
+     * Nfo Sync Tasks
+     */
+    nfo_sync_tasks?: number;
+    /**
+     * Nfo Sync Disabled
+     */
+    nfo_sync_disabled?: boolean;
+    /**
+     * Items
+     */
+    items?: Array<TagTranslateLeftoverItem>;
+};
+
+/**
+ * TagTranslateLeftoverStatus
+ */
+export type TagTranslateLeftoverStatus = 'planned' | 'changed' | 'failed' | 'skipped';
+
+/**
+ * TagTranslateLeftoverSubmission
+ */
+export type TagTranslateLeftoverSubmission = {
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Type
+     */
+    type: 'tag_translate_leftover';
+};
+
+/**
  * TagTranslationItem
  */
 export type TagTranslationItem = {
@@ -8774,7 +9185,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | TagTranslationRepairSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -9389,8 +9800,12 @@ export type TaskResponse = {
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
+        type: 'video_info_backfill';
+    } & VideoInfoBackfillResult) | ({
         type: 'tag_translation_repair';
-    } & TagTranslationRepairResult) | null;
+    } & TagTranslationRepairResult) | ({
+        type: 'tag_translate_leftover';
+    } & TagTranslateLeftoverResult) | null;
 };
 
 /**
@@ -9486,7 +9901,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'poster_upscale' | 'tag_translation_repair';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'tag_translate_leftover';
 
 /**
  * TaskWorkerHoldRequest
@@ -10194,6 +10609,86 @@ export type ValidationError = {
 export type VersionSource = 'nfo' | 'filename' | 'content_type' | 'none';
 
 /**
+ * VideoInfoBackfillResult
+ */
+export type VideoInfoBackfillResult = {
+    /**
+     * Type
+     */
+    type?: 'video_info_backfill';
+    /**
+     * Total
+     */
+    total?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Probed
+     */
+    probed?: number;
+    /**
+     * Unreadable
+     */
+    unreadable?: number;
+    /**
+     * Untrusted
+     */
+    untrusted?: number;
+    /**
+     * Duration Checked
+     */
+    duration_checked?: number;
+    /**
+     * Duration Flagged
+     */
+    duration_flagged?: number;
+};
+
+/**
+ * VideoInfoBackfillSubmission
+ */
+export type VideoInfoBackfillSubmission = {
+    /**
+     * Library Id
+     *
+     * 只补这个库的文件; 空表示全部库
+     */
+    library_id?: number | null;
+    /**
+     * Type
+     */
+    type: 'video_info_backfill';
+};
+
+/**
+ * VideoInfoConfig
+ *
+ * 视频文件信息 (画面大小、帧率、片长) 的补读与片长核对.
+ */
+export type VideoInfoConfig = {
+    /**
+     * Probe Concurrency
+     *
+     * 「补读视频信息」任务同时读取的文件数; NAS 网络盘不宜调高
+     */
+    probe_concurrency?: number;
+    /**
+     * Duration Tolerance Percent
+     *
+     * 片长核对容差的比例 (占标称片长的百分比); 与分钟数取较大者
+     */
+    duration_tolerance_percent?: number;
+    /**
+     * Duration Tolerance Minutes
+     *
+     * 片长核对容差的绝对分钟数; 与比例算出的值取较大者
+     */
+    duration_tolerance_minutes?: number;
+};
+
+/**
  * WatcherConfig
  */
 export type WatcherConfig = {
@@ -10372,6 +10867,96 @@ export type GetConfigSchemaResponses = {
 };
 
 export type GetConfigSchemaResponse = GetConfigSchemaResponses[keyof GetConfigSchemaResponses];
+
+export type ListCookiesData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/cookies';
+};
+
+export type ListCookiesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListCookiesError = ListCookiesErrors[keyof ListCookiesErrors];
+
+export type ListCookiesResponses = {
+    /**
+     * Successful Response
+     */
+    200: CookieListResponse;
+};
+
+export type ListCookiesResponse = ListCookiesResponses[keyof ListCookiesResponses];
+
+export type ImportSiteCookiesData = {
+    body: CookieImportRequest;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/cookies/import';
+};
+
+export type ImportSiteCookiesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImportSiteCookiesError = ImportSiteCookiesErrors[keyof ImportSiteCookiesErrors];
+
+export type ImportSiteCookiesResponses = {
+    /**
+     * Successful Response
+     */
+    200: CookieImportResponse;
+};
+
+export type ImportSiteCookiesResponse = ImportSiteCookiesResponses[keyof ImportSiteCookiesResponses];
+
+export type TestSiteLoginData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/cookies/test';
+};
+
+export type TestSiteLoginErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TestSiteLoginError = TestSiteLoginErrors[keyof TestSiteLoginErrors];
+
+export type TestSiteLoginResponses = {
+    /**
+     * Successful Response
+     */
+    200: CookieTestResponse;
+};
+
+export type TestSiteLoginResponse = TestSiteLoginResponses[keyof TestSiteLoginResponses];
 
 export type GetCleanupInventoryData = {
     body?: never;
@@ -11038,6 +11623,22 @@ export type GetMetadataSchemaResponses = {
 
 export type GetMetadataSchemaResponse = GetMetadataSchemaResponses[keyof GetMetadataSchemaResponses];
 
+export type GetCompletenessStatsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/completeness';
+};
+
+export type GetCompletenessStatsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CompletenessStatsResponse;
+};
+
+export type GetCompletenessStatsResponse = GetCompletenessStatsResponses[keyof GetCompletenessStatsResponses];
+
 export type ListMetadataData = {
     body?: never;
     path?: never;
@@ -11188,6 +11789,24 @@ export type ListMetadataData = {
          * Saved query preset id; AND with other filters via SQL subquery
          */
         saved_query_id?: number | null;
+        /**
+         * Missing
+         *
+         * Filter entries missing any of these information items
+         */
+        missing?: Array<CompletenessItem> | null;
+        /**
+         * Missing Required
+         *
+         * Filter entries missing any required information item (see completeness.required)
+         */
+        missing_required?: boolean;
+        /**
+         * Missing Unscraped
+         *
+         * With missing / missing_required: ignore items no source provides
+         */
+        missing_unscraped?: boolean;
     };
     url: '/api/metadata';
 };
@@ -14357,8 +14976,12 @@ export type SubmitTaskData = {
     } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
+        type: 'video_info_backfill';
+    } & VideoInfoBackfillSubmission) | ({
         type: 'tag_translation_repair';
-    } & TagTranslationRepairSubmission);
+    } & TagTranslationRepairSubmission) | ({
+        type: 'tag_translate_leftover';
+    } & TagTranslateLeftoverSubmission);
     path?: never;
     query?: never;
     url: '/api/tasks';

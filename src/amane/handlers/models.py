@@ -132,6 +132,34 @@ def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
     )
 
 
+class ExcludedSource(BaseModel):
+    """站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它."""
+
+    site: str
+    conflicts_with: list[str] = Field(default_factory=list)
+    """与之判为「不同片」的主群成员."""
+    dimensions: list[str] = Field(default_factory=list)
+    """冲突的维度: ``date`` / ``runtime`` / ``actors`` / ``title``."""
+    needs_review: bool = False
+    """为真表示只是存疑 (没有排除, 取值照旧), 同时记了身份待审."""
+
+
+class DisagreementMajority(BaseModel):
+    value: str | int | list[str]
+    sites: list[str]
+
+
+class FieldDisagreement(BaseModel):
+    """取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值."""
+
+    field: str
+    chosen_site: str
+    chosen: str | int | list[str]
+    majority: DisagreementMajority
+    values: dict[str, str | int | list[str]]
+    """各站原值 (含取值站), 按站点名."""
+
+
 class ScrapeResult(BaseModel):
     type: Literal[TaskType.SCRAPE] = TaskType.SCRAPE
     metadata_id: int | None = None
@@ -148,6 +176,14 @@ class ScrapeResult(BaseModel):
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
     warnings: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """聚合期的数据质量提示 (如「演员可能不全」: javlibrary 每部最多只列 10 人); 没有时不出现在载荷里."""
+    duration_check_failed: bool = Field(default=False, exclude_if=lambda v: not v)
+    """片长核对出错, 这次没排自动整理 (片长不符的文件不能在审核记录建出来之前被整理走); 无此情况时不出现在载荷里. 重刮或下次核对会补上."""
+    excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """站级身份核对排除的站; 没有时不出现在载荷里."""
+    disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """站级身份核对存疑的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 没有排除, 只记了身份待审; 没有时不出现在载荷里."""
+    field_disagreements: list[FieldDisagreement] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """字段级比对记录 (只记录, 不改值); 没有时不出现在载荷里."""
 
 
 class LegacyNfoSummary(BaseModel):
@@ -707,6 +743,33 @@ class NfoFieldSyncResult(BaseModel):
     """提交的整理任务数."""
 
 
+# --- VIDEO INFO BACKFILL ---
+
+
+class VideoInfoBackfillPayload(BaseModel):
+    """给还没有实际片长的文件补读视频信息 (只读容器头); 已有片长的跳过, 中断后再提交即接着做."""
+
+    library_id: int | None = Field(default=None, description="只补这个库的文件; 空表示全部库")
+
+
+class VideoInfoBackfillResult(BaseModel):
+    type: Literal[TaskType.VIDEO_INFO_BACKFILL] = TaskType.VIDEO_INFO_BACKFILL
+    total: int = 0
+    """范围内的文件数 (含已有片长的)."""
+    skipped: int = 0
+    """已有片长, 没有再读的文件数."""
+    probed: int = 0
+    """本次读到片长并写入的文件数."""
+    unreadable: int = 0
+    """读不出片长的文件数 (文件不在盘上、容器没有时长、不是视频等); 下次提交会再试."""
+    untrusted: int = 0
+    """按扩展名预先跳过的文件数: 传输流 / 节目流 (.ts / .m2ts / .mpg / .vob 等) 没有可信的整段时长, 不读盘."""
+    duration_checked: int = 0
+    """补读后做了片长核对的影片数."""
+    duration_flagged: int = 0
+    """核对后新进身份审核的「片长不符」数."""
+
+
 # --- FACET DEDUP ---
 
 
@@ -765,3 +828,61 @@ class TagTranslationRepairResult(BaseModel):
     """新名会被别名规则改走而跳过的改名数."""
     move_failed: int = 0
     """改名中途出错、已回滚并跳过的数目."""
+
+
+# --- TAG TRANSLATE LEFTOVER ---
+
+
+class TagTranslateLeftoverPayload(BaseModel):
+    """翻译库里还含假名、译名表里没有对应条目的标签 (不重刮). 目标语言取标签翻译的设置."""
+
+    dry_run: bool = False
+    """只翻译并列出清单, 不写译名表、不改库、不备份."""
+
+
+class TagTranslateLeftoverStatus(StrEnum):
+    PLANNED = "planned"
+    """dry_run: 译名可用, 真跑会改."""
+    CHANGED = "changed"
+    FAILED = "failed"
+    """翻译没有拿到可用译文, 或改名出错."""
+    SKIPPED = "skipped"
+    """译名不可用 (仍含假名等) 或没有可改的标签."""
+
+
+class TagTranslateLeftoverItem(BaseModel):
+    source: str
+    """库里的标签 (同比对键的多种写法取第一个)."""
+    translated: str | None = None
+    """翻译器给的译名 (落库前); 翻译失败为空."""
+    new_name: str | None = None
+    """库里改成的名字 (译名转目标字形后); 没改的为空."""
+    films: int = 0
+    """涉及的影片数 (改动前该标签的影片数; 实际改了的以 ``metadata_affected`` 为准)."""
+    merged: bool = False
+    """新名已有标签, 并入了它."""
+    status: TagTranslateLeftoverStatus
+    reason: str | None = None
+
+
+class TagTranslateLeftoverResult(BaseModel):
+    type: Literal[TaskType.TAG_TRANSLATE_LEFTOVER] = TaskType.TAG_TRANSLATE_LEFTOVER
+    dry_run: bool = False
+    backup: str | None = None
+    """改库前的数据库备份路径 (dry_run 不备份)."""
+    candidates: int = 0
+    """含假名且译名表没有条目的标签数 (按比对键合并后)."""
+    translated: int = 0
+    """译名可用的标签数 (dry_run 是将要改的, 否则是已改的)."""
+    merged: int = 0
+    """其中并入已有标签的数."""
+    failed: int = 0
+    """翻译失败或改名出错的标签数."""
+    skipped: int = 0
+    """译名仍含假名、已是定名、库里没有可改标签等而不改的标签数."""
+    tags_changed: int = 0
+    metadata_affected: int = 0
+    nfo_sync_tasks: int = 0
+    nfo_sync_disabled: bool = False
+    """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
+    items: list[TagTranslateLeftoverItem] = Field(default_factory=list)
