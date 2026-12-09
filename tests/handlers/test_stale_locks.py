@@ -54,6 +54,19 @@ class ChineseTranslator:
         return ZH_TITLE
 
 
+class CachedOutputs:
+    """只认一条标题译文的翻译器替身: 实现 ``is_cached_output``."""
+
+    def __init__(self, outputs: set[str]) -> None:
+        self.outputs = outputs
+
+    async def translate(self, text, target, field, *, use_cache=True):
+        return None
+
+    async def is_cached_output(self, text: str, field: MetadataField) -> bool:
+        return field is F.TITLE and text in self.outputs
+
+
 class PreferNfo:
     async def adjudicate(self, number, conflicts):
         return {c.field: Ruling(choice=Choice.NFO, confidence=0.95, reason="取旧 NFO") for c in conflicts}
@@ -217,3 +230,34 @@ async def test_title_taken_from_legacy_nfo_is_not_translated(
     assert meta.field_sources.get("title") == "local_nfo"
     assert meta.title == nfo_title
     assert (nfo_title, F.TITLE) not in translator.calls
+
+
+@pytest.mark.asyncio
+async def test_locked_pure_kanji_japanese_title_stays(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """用户手改的纯汉字日文标题 (无假名): 不像中文、也不是缓存里的译文, 不解锁."""
+    await _stored(repo, title="東京の夜景", release="2021-07-13", locked=[F.TITLE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.title == "東京の夜景" and F.TITLE in meta.locked_fields
+
+
+@pytest.mark.asyncio
+async def test_locked_title_equal_to_cached_translation_is_released(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """库里的标题恰是翻译缓存里的一条标题译文 (即便是纯汉字): 认作旧译文, 解锁."""
+    await _stored(repo, title="東京の夜景", release="2021-07-13", locked=[F.TITLE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+    translator = CachedOutputs({"東京の夜景"})
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online(), translator=translator).handle(
+        _payload(media_id)
+    )
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.title == JA_TITLE
