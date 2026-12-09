@@ -38,6 +38,7 @@ class SiteName(StrEnum):
     PACOPACOMAMA = "pacopacomama"
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
+    SOUGOUWIKI = "sougouwiki"
     THEPORNDB = "theporndb"
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"

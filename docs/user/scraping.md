@@ -140,6 +140,7 @@
 | wikipedia | 资料来源 | 女、男 | Wikidata 与维基百科, 提供简介与身材信息, 见 [维基简介](#wikipedia) |
 | theporndb | 资料来源 | 女、男 | 与影片共用 API Token |
 | avbase | 资料来源 | 女、男 | 资料字段较少, 默认排在最后 |
+| sougouwiki | 资料来源 | 女 | seesaawiki.jp 上的素人系総合 wiki, 只提供艺名与作品番号, 用来判断演员改名; 限速约每 3 秒一次 |
 | gfriends | 头像来源 | 女 | GitHub 上的 gFriends 头像仓库 |
 
 ## 类型路由 {#content-routes}
