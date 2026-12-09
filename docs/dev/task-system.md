@@ -235,7 +235,7 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 
 核对口径只在 `handlers/duration_review.py::judge_duration`: 影片所有文件的实际时长相加 (多段 CD) 对照 `Metadata.runtime` (分钟), 容差 `max(标称 × video_info.duration_tolerance_percent / 100, video_info.duration_tolerance_minutes)` (默认 10% 与 5 分钟), 差值大于容差才判, 恰好等于算相符, 偏长偏短同样判. 标称缺失 / 为 0、没有文件、任一文件时长缺失都不判 (多段缺一段凑不出总长).
 
-不符的写进**身份审核** (`identity_reviews`, 见 [api.md](api.md)): `verdict = DURATION`, `reason = "片长不符：标称 X 分 / 实际 Y 分"`, `file_duration` 是总秒数, `differences = [{"field": "runtime", "nfo": X, "online": Y}]` (界面据此按语言拼文案), 挂在该影片编号最小的文件上 (每个文件只有一行, 多段影片只建一条). 审核页「是同一部片」(`resolve`) 记为人工确认, 之后核对不再碰它. `identity_gate` 对待审的文件同样拦整理. 与旧 NFO 身份核对共用一行时: 文件已有别的原因的待审时片长核对不覆盖; 旧 NFO 判不是同一部时接管该行; 旧 NFO 导入「通过」(`clear_pending_identity`) 清不掉片长不符的待审; `DURATION` 行不进大模型重试 (`list_pending_identity_reviews` 排除), 人工确认过的 `DURATION` 行不算确认过旧 NFO 的差别 (`_stays_confirmed`).
+不符的写进**身份审核** (`identity_reviews`, 见 [api.md](api.md)): `verdict = DURATION`, `reason = "片长不符：标称 X 分 / 实际 Y 分"`, `file_duration` 是总秒数, `differences = [{"field": "runtime", "nfo": X, "online": Y}]` (界面据此按语言拼文案), 挂在该影片编号最小的文件上 (每个文件只有一行, 多段影片只建一条). 审核页「是同一部片」(`resolve`) 记为人工确认, 之后核对不再碰它. `identity_gate` 对待审的文件同样拦整理, 并且按影片拦: 所属影片有待确认的「片长不符」时, 该影片的所有分段都被拦, 确认后一起放行. 与旧 NFO 身份核对共用一行时: 文件已有别的原因的待审时片长核对不覆盖; 旧 NFO 判不是同一部时接管该行; 旧 NFO 导入「通过」(`clear_pending_identity`) 清不掉片长不符的待审; `DURATION` 行不进大模型重试 (`list_pending_identity_reviews` 排除), 人工确认过的 `DURATION` 行不算确认过旧 NFO 的差别 (`_stays_confirmed`).
 
 `sync_duration_review` 在一个写事务里: 不符且没有记录 → 新建; 已有待确认的 → 数字变了才刷新 (同一原因不重复建); 此前被撤掉 (`RECHECKED`) 的 → 重新转待审; 人工确认 (`CONFIRMED`) 的 → 不动; 相符 → 仍待确认的记为 `RECHECKED` 撤掉.
 
