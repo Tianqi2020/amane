@@ -1,0 +1,185 @@
+"""数据管理的条目模型与分类策略. 条目的名称与后果说明由前端按 ``type`` 翻译, 后端只给代码."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from pydantic import BaseModel
+
+
+class DataUsageLevel(StrEnum):
+    SAFE = "safe"
+    """放心清: 只是运行产生的副本或历史记录."""
+    REDOWNLOAD = "redownload"
+    """清了需要时会重新下载、重算或重建."""
+    LOSSY = "lossy"
+    """清了会丢东西, 不可恢复."""
+    PROTECTED = "protected"
+    """只显示, 不可清."""
+
+
+class DataUsageType(StrEnum):
+    DATABASE = "database"
+    DATABASE_BACKUP = "database_backup"
+    CONFIG = "config"
+    IMAGE_CACHE = "image_cache"
+    TRAILER_CACHE = "trailer_cache"
+    UNREFERENCED_RESOURCES = "unreferenced_resources"
+    UNTRACKED_RESOURCES = "untracked_resources"
+    TRANSLATION_CACHE = "translation_cache"
+    SEMANTIC_INDEX = "semantic_index"
+    SEMANTIC_MODELS = "semantic_models"
+    SR_TOOLS = "sr_tools"
+    GFRIENDS_INDEX = "gfriends_index"
+    AGENT_SESSIONS = "agent_sessions"
+    PLUGINS = "plugins"
+    TEST_MODE = "test_mode"
+    WATERMARKS = "watermarks"
+    OTHER_DATA = "other_data"
+    APP_LOGS = "app_logs"
+    TASK_LOGS = "task_logs"
+    LIBRARY_TRASH = "library_trash"
+    LIBRARY_UNDO = "library_undo"
+
+
+@dataclass(frozen=True)
+class TypePolicy:
+    level: DataUsageLevel
+    needs_idle_worker: bool = False
+    """清除会动 worker 可能正在用的东西 (资源文件、工具二进制、模型): 须没有任务在执行."""
+
+
+POLICIES: dict[DataUsageType, TypePolicy] = {
+    DataUsageType.DATABASE: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.CONFIG: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.PLUGINS: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.TEST_MODE: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.WATERMARKS: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.OTHER_DATA: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.UNTRACKED_RESOURCES: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.LIBRARY_UNDO: TypePolicy(DataUsageLevel.PROTECTED),
+    DataUsageType.DATABASE_BACKUP: TypePolicy(DataUsageLevel.SAFE),
+    DataUsageType.UNREFERENCED_RESOURCES: TypePolicy(DataUsageLevel.SAFE, needs_idle_worker=True),
+    DataUsageType.APP_LOGS: TypePolicy(DataUsageLevel.SAFE),
+    DataUsageType.TASK_LOGS: TypePolicy(DataUsageLevel.SAFE),
+    DataUsageType.IMAGE_CACHE: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
+    DataUsageType.TRAILER_CACHE: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
+    DataUsageType.TRANSLATION_CACHE: TypePolicy(DataUsageLevel.REDOWNLOAD),
+    DataUsageType.SEMANTIC_INDEX: TypePolicy(DataUsageLevel.REDOWNLOAD),
+    DataUsageType.SEMANTIC_MODELS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
+    DataUsageType.SR_TOOLS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
+    DataUsageType.GFRIENDS_INDEX: TypePolicy(DataUsageLevel.REDOWNLOAD),
+    DataUsageType.AGENT_SESSIONS: TypePolicy(DataUsageLevel.LOSSY),
+    DataUsageType.LIBRARY_TRASH: TypePolicy(DataUsageLevel.LOSSY),
+}
+
+DATA_LOCATION = "data_dir"
+LOG_LOCATION = "log_dir"
+LIBRARY_LOCATION_PREFIX = "library:"
+
+DATA_TYPES = frozenset(
+    {
+        DataUsageType.DATABASE,
+        DataUsageType.DATABASE_BACKUP,
+        DataUsageType.CONFIG,
+        DataUsageType.IMAGE_CACHE,
+        DataUsageType.TRAILER_CACHE,
+        DataUsageType.UNREFERENCED_RESOURCES,
+        DataUsageType.UNTRACKED_RESOURCES,
+        DataUsageType.TRANSLATION_CACHE,
+        DataUsageType.SEMANTIC_INDEX,
+        DataUsageType.SEMANTIC_MODELS,
+        DataUsageType.SR_TOOLS,
+        DataUsageType.GFRIENDS_INDEX,
+        DataUsageType.AGENT_SESSIONS,
+        DataUsageType.PLUGINS,
+        DataUsageType.TEST_MODE,
+        DataUsageType.WATERMARKS,
+        DataUsageType.OTHER_DATA,
+    }
+)
+LOG_TYPES = frozenset({DataUsageType.APP_LOGS, DataUsageType.TASK_LOGS})
+LIBRARY_TYPES = frozenset({DataUsageType.LIBRARY_TRASH, DataUsageType.LIBRARY_UNDO})
+
+
+def library_location(library_id: int) -> str:
+    return f"{LIBRARY_LOCATION_PREFIX}{library_id}"
+
+
+def item_key(location: str, kind: DataUsageType) -> str:
+    return f"{location}/{kind.value}"
+
+
+class DataUsageItem(BaseModel):
+    key: str
+    """稳定标识 ``{位置}/{类型}``, 清除接口按它指认条目."""
+    location: str
+    """``data_dir`` / ``log_dir`` / ``library:{id}``."""
+    location_label: str
+    type: DataUsageType
+    path: str
+    """展示用; 一个条目可能由同目录下的若干文件组成, 此处给目录或主文件."""
+    size_bytes: int
+    file_count: int
+    level: DataUsageLevel
+    clearable: bool
+    """协议级可清: 级别不是 ``protected`` 且没有扫描错误."""
+    needs_idle_worker: bool = False
+    error: str | None = None
+    """该条扫描失败 (媒体库不可达、超时等) 的原因; 不影响其它条目."""
+
+
+class DataUsageLocation(BaseModel):
+    location: str
+    label: str
+    path: str
+    total_bytes: int
+    free_bytes: int | None = None
+    """所在磁盘剩余空间; 读不到时为空."""
+    error: str | None = None
+
+
+class DataUsageResponse(BaseModel):
+    items: list[DataUsageItem]
+    locations: list[DataUsageLocation]
+    libraries_included: bool
+    """本次是否扫描了媒体库 (``include_libraries``)."""
+    running_tasks: int
+    """此刻正在执行的任务数; 非零时需要 worker 空闲的条目不可清."""
+
+
+class DataClearRequest(BaseModel):
+    keys: list[str]
+
+
+class DataClearStatus(StrEnum):
+    CLEARED = "cleared"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    NOTHING = "nothing"
+    """范围内已经没有东西可清."""
+
+
+class DataClearResult(BaseModel):
+    key: str
+    status: DataClearStatus
+    freed_bytes: int = 0
+    removed: int = 0
+    """删除的文件 / 记录 / 条目数, 口径随条目类型而异."""
+    moved_to_undo: bool = False
+    """测试模式开启: 内容挪进了 ``.amane_undo`` 而不是真删, 没有释放空间."""
+    error: str | None = None
+
+
+class DataClearResponse(BaseModel):
+    results: list[DataClearResult]
+    freed_bytes: int
+
+
+class DataUsageRefusal(Exception):
+    """清除请求本身不合规 (未知条目、不可清条目): 对应 422."""
+
+
+class DataUsageBusy(Exception):
+    """有任务在执行, 暂不能清除需要 worker 空闲的条目: 对应 409."""

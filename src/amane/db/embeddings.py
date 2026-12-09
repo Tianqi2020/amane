@@ -552,6 +552,24 @@ class EmbeddingStore:
             self._notify(metadata_ids if model_id is None else ())
         return removed
 
+    async def clear(self) -> int:
+        """清空全部向量并回收文件空间 (模型登记保留), 返回删除的行数. 文件不存在时不创建.
+
+        经通知通道告知检索侧重装 (装出来是空索引); 向量需重新跑索引任务生成.
+        """
+        if not self.exists:
+            return 0
+        conn = await self._ensure()
+        cur = await conn.execute("DELETE FROM media_embeddings")
+        removed = max(0, cur.rowcount)
+        await conn.commit()
+        # VACUUM 不能在事务内; WAL 模式下还要截断日志文件, 否则空间不会还给磁盘.
+        await conn.execute("VACUUM")
+        await conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if removed:
+            self._notify()
+        return removed
+
 
 def _empty_index(model_id: int, dim: int, generation: int) -> EmbeddingIndex:
     return EmbeddingIndex(

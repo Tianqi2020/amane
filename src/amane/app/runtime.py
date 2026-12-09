@@ -254,6 +254,11 @@ class AppRuntime:
     _closing: bool = field(default=False, repr=False)
     _stopped: bool = field(default=False, repr=False)
 
+    @property
+    def running_task_count(self) -> int:
+        """正在执行的任务数: 当前 worker 加上仍在排空的退役 worker."""
+        return self.worker.active_count + sum(entry.worker.active_count for entry in self._retiring)
+
     def __post_init__(self) -> None:
         if self._r18_config is None:
             self._r18_config = self.config.hot.r18.model_copy(deep=True)

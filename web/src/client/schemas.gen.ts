@@ -2002,6 +2002,293 @@ export const CropPosterRequestSchema = {
     description: '从封面图按像素框裁切海报 (相对 thumb 当前本地文件像素; 含就地超分后尺寸).'
 } as const;
 
+export const DataClearRequestSchema = {
+    properties: {
+        keys: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Keys'
+        }
+    },
+    type: 'object',
+    required: [
+        'keys'
+    ],
+    title: 'DataClearRequest'
+} as const;
+
+export const DataClearResponseSchema = {
+    properties: {
+        results: {
+            items: {
+                $ref: '#/components/schemas/DataClearResult'
+            },
+            type: 'array',
+            title: 'Results'
+        },
+        freed_bytes: {
+            type: 'integer',
+            title: 'Freed Bytes'
+        }
+    },
+    type: 'object',
+    required: [
+        'results',
+        'freed_bytes'
+    ],
+    title: 'DataClearResponse'
+} as const;
+
+export const DataClearResultSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        status: {
+            $ref: '#/components/schemas/DataClearStatus'
+        },
+        freed_bytes: {
+            type: 'integer',
+            title: 'Freed Bytes',
+            default: 0
+        },
+        removed: {
+            type: 'integer',
+            title: 'Removed',
+            default: 0
+        },
+        moved_to_undo: {
+            type: 'boolean',
+            title: 'Moved To Undo',
+            default: false
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'status'
+    ],
+    title: 'DataClearResult'
+} as const;
+
+export const DataClearStatusSchema = {
+    type: 'string',
+    enum: [
+        'cleared',
+        'partial',
+        'failed',
+        'nothing'
+    ],
+    title: 'DataClearStatus'
+} as const;
+
+export const DataUsageItemSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        location: {
+            type: 'string',
+            title: 'Location'
+        },
+        location_label: {
+            type: 'string',
+            title: 'Location Label'
+        },
+        type: {
+            $ref: '#/components/schemas/DataUsageType'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        size_bytes: {
+            type: 'integer',
+            title: 'Size Bytes'
+        },
+        file_count: {
+            type: 'integer',
+            title: 'File Count'
+        },
+        level: {
+            $ref: '#/components/schemas/DataUsageLevel'
+        },
+        clearable: {
+            type: 'boolean',
+            title: 'Clearable'
+        },
+        needs_idle_worker: {
+            type: 'boolean',
+            title: 'Needs Idle Worker',
+            default: false
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'location',
+        'location_label',
+        'type',
+        'path',
+        'size_bytes',
+        'file_count',
+        'level',
+        'clearable'
+    ],
+    title: 'DataUsageItem'
+} as const;
+
+export const DataUsageLevelSchema = {
+    type: 'string',
+    enum: [
+        'safe',
+        'redownload',
+        'lossy',
+        'protected'
+    ],
+    title: 'DataUsageLevel'
+} as const;
+
+export const DataUsageLocationSchema = {
+    properties: {
+        location: {
+            type: 'string',
+            title: 'Location'
+        },
+        label: {
+            type: 'string',
+            title: 'Label'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        total_bytes: {
+            type: 'integer',
+            title: 'Total Bytes'
+        },
+        free_bytes: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Free Bytes'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        }
+    },
+    type: 'object',
+    required: [
+        'location',
+        'label',
+        'path',
+        'total_bytes'
+    ],
+    title: 'DataUsageLocation'
+} as const;
+
+export const DataUsageResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/DataUsageItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        locations: {
+            items: {
+                $ref: '#/components/schemas/DataUsageLocation'
+            },
+            type: 'array',
+            title: 'Locations'
+        },
+        libraries_included: {
+            type: 'boolean',
+            title: 'Libraries Included'
+        },
+        running_tasks: {
+            type: 'integer',
+            title: 'Running Tasks'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'locations',
+        'libraries_included',
+        'running_tasks'
+    ],
+    title: 'DataUsageResponse'
+} as const;
+
+export const DataUsageTypeSchema = {
+    type: 'string',
+    enum: [
+        'database',
+        'database_backup',
+        'config',
+        'image_cache',
+        'trailer_cache',
+        'unreferenced_resources',
+        'untracked_resources',
+        'translation_cache',
+        'semantic_index',
+        'semantic_models',
+        'sr_tools',
+        'gfriends_index',
+        'agent_sessions',
+        'plugins',
+        'test_mode',
+        'watermarks',
+        'other_data',
+        'app_logs',
+        'task_logs',
+        'library_trash',
+        'library_undo'
+    ],
+    title: 'DataUsageType'
+} as const;
+
 export const DeleteResultSchema = {
     properties: {
         type: {
