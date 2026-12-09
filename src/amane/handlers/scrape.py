@@ -310,7 +310,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translation_failed: list[str] = []
         translation_failures: list[TranslationFailure] = []
         if translator is not None:
-            with collect_failures() as failure_events:
+            with collect_failures() as recorder:
                 translation_failed = await self._translate_metadata(
                     result.metadata,
                     translate_hot.scraping.field_language,
@@ -318,8 +318,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     translator=translator,
                     hot=translate_hot,
                 )
-            translation_failures = summarize_translation_failures(translation_failed, failure_events)
-            self._note_translation_health(translation_failures, number=payload.number)
+            translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
+            self._note_translation_health(translation_failures, succeeded=recorder.successes > 0, number=payload.number)
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧导入 / 旧译文留下的锁.
         await self._release_stale_locks(
@@ -507,13 +507,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             followups=[*actor_followups, *organize_followups],
         )
 
-    def _note_translation_health(self, failures: Sequence[TranslationFailure], *, number: str) -> None:
-        """翻译服务连续不可用时只记汇总 error (首次与其后每隔一段), 恢复时记一条 info; 逐部的失败已在各自任务结果里."""
+    def _note_translation_health(self, failures: Sequence[TranslationFailure], *, succeeded: bool, number: str) -> None:
+        """翻译服务连续不可用时只记汇总 error (首次与其后每隔一段), 恢复时记一条 info; 逐部的失败已在各自任务结果里.
+
+        只有真正发出 LLM 请求并成功 (``succeeded``) 才清零计数: 本部没发出请求 (缓存命中、原文已是目标语言、
+        标题取自旧 NFO) 不改计数, 合并请求里原因未知的失败也不算成功.
+        """
         unavailable = [f for f in failures if f.kind in UNAVAILABLE_KINDS]
         if not unavailable:
-            if self._unavailable_streak >= UNAVAILABLE_STREAK_FIRST:
-                logger.info("translation service reachable again", failed_scrapes=self._unavailable_streak)
-            self._unavailable_streak = 0
+            if succeeded:
+                if self._unavailable_streak >= UNAVAILABLE_STREAK_FIRST:
+                    logger.info("translation service reachable again", failed_scrapes=self._unavailable_streak)
+                self._unavailable_streak = 0
             return
         self._unavailable_streak += 1
         streak = self._unavailable_streak

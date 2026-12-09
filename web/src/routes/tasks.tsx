@@ -546,6 +546,11 @@ function TasksPage() {
       >
         {t("translationFailed.filter")}
       </Button>
+      {search.translationFailed === true ? (
+        <Text size="xs" c="dimmed" w="100%">
+          {t("translationFailed.filterHint")}
+        </Text>
+      ) : null}
     </>
   );
   const typeChips = <TypeFilterChips selected={search.type ?? []} onToggle={toggleType} />;

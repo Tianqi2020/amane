@@ -814,13 +814,14 @@ class TestScrapeTranslation:
         from structlog.testing import capture_logs
 
         from amane.enums import Language, MetadataField
-        from amane.llm.failures import TranslationFailureKind, record_failure
+        from amane.llm.failures import TranslationFailureKind, record_failure, record_success
 
         class Flaky:
             up = False
 
             async def translate(self, text, target, field, *, use_cache=True):
                 if self.up:
+                    record_success()
                     return "译文"
                 record_failure(field, TranslationFailureKind.HTTP_ERROR, 502)
                 return None
@@ -835,8 +836,14 @@ class TestScrapeTranslation:
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
         payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
         with capture_logs() as logs:
-            for _ in range(5):
+            for step in range(7):
+                # 夹着没发出任何翻译请求的片 (这里是翻译字段为空): 不改连续计数.
+                config.llm.translate_fields = [] if step in (1, 3) else [MetadataField.TITLE]
                 res = await h.handle(payload)
+            config.llm.translate_fields = []
+            await h.handle(payload)
+            assert not [e for e in logs if e["event"] == "translation service reachable again"]
+            config.llm.translate_fields = [MetadataField.TITLE]
             flaky.up = True
             await h.handle(payload)
 
@@ -845,7 +852,7 @@ class TestScrapeTranslation:
         errors = [e for e in logs if e["log_level"] == "error" and "translation service unavailable" in e["event"]]
         assert len(errors) == 1
         assert errors[0]["consecutive_scrapes"] == 3 and errors[0]["status_code"] == 502
-        assert any(e["event"] == "translation service reachable again" for e in logs)
+        assert next(e for e in logs if e["event"] == "translation service reachable again")["failed_scrapes"] == 5
 
 
 # --- RefreshHandler 测试 ---

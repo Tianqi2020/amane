@@ -208,6 +208,19 @@ def _translator_over(handler, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_success_counted_only_for_real_requests(cache):
+    """真发出请求拿到译文计一次成功; 缓存命中与无需翻译不计."""
+    from amane.llm.failures import collect_failures
+
+    t = _translator(_recording_model("译文")[0], cache)
+    with collect_failures() as rec:
+        assert await t.translate("Hello", Language.ZH_CN, MetadataField.TITLE) == "译文"
+        assert await t.translate("Hello", Language.ZH_CN, MetadataField.TITLE) == "译文"  # 缓存命中
+        assert await t.translate("你好", Language.ZH_CN, MetadataField.TITLE) is None  # 已是目标语言
+    assert rec.successes == 1 and rec.failures == []
+
+
+@pytest.mark.asyncio
 async def test_failure_reason_collected_for_http_status(monkeypatch):
     """网关 502: 开了收集器时记下 http_error 与状态码; 没开收集器时行为不变 (返回 None)."""
     from amane.llm.failures import TranslationFailureKind, collect_failures
@@ -216,9 +229,9 @@ async def test_failure_reason_collected_for_http_status(monkeypatch):
         return httpx2.Response(502, json={"error": {"message": "bad gateway"}}, headers={"retry-after": "0.01"})
 
     t = _translator_over(handler, monkeypatch)
-    with collect_failures() as events:
+    with collect_failures() as rec:
         assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) is None
-    assert [(e.field, e.kind, e.status_code) for e in events] == [
+    assert [(e.field, e.kind, e.status_code) for e in rec.failures] == [
         (MetadataField.PLOT, TranslationFailureKind.HTTP_ERROR, 502)
     ]
     assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) is None
@@ -233,9 +246,9 @@ async def test_failure_reason_collected_for_connection_error(monkeypatch):
         raise httpx2.ConnectError("refused", request=request)
 
     t = _translator_over(handler, monkeypatch)
-    with collect_failures() as events:
+    with collect_failures() as rec:
         assert await t.translate("Hello", Language.ZH_CN, MetadataField.TITLE) is None
-    assert [e.kind for e in events] == [TranslationFailureKind.UNREACHABLE]
+    assert [e.kind for e in rec.failures] == [TranslationFailureKind.UNREACHABLE]
 
 
 @pytest.mark.asyncio
@@ -243,9 +256,9 @@ async def test_empty_result_recorded_as_invalid_output():
     from amane.llm.failures import TranslationFailureKind, collect_failures
 
     t = _translator(_recording_model("")[0])
-    with collect_failures() as events:
+    with collect_failures() as rec:
         assert await t.translate("Hello", Language.ZH_CN, MetadataField.TITLE) is None
-    assert [e.kind for e in events] == [TranslationFailureKind.INVALID_OUTPUT]
+    assert [e.kind for e in rec.failures] == [TranslationFailureKind.INVALID_OUTPUT]
 
 
 @pytest.mark.asyncio
