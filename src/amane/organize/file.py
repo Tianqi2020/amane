@@ -143,9 +143,9 @@ def execute_organize(
 
         match mode:
             case MoveMode.MOVE:
-                fsops.move(disk_source, dest, library_root=library_root)
+                fsops.move(disk_source, dest, library_root=library_root, mover=fsops.staged_move)
             case MoveMode.COPY:
-                fsops.create(dest, lambda: disk_source.copy(dest), library_root=library_root)
+                fsops.create(dest, lambda: fsops.staged_copy(disk_source, dest), library_root=library_root)
             case MoveMode.HARDLINK:
                 fsops.create(dest, lambda: dest.hardlink_to(disk_source), library_root=library_root)
             case MoveMode.SYMLINK:
