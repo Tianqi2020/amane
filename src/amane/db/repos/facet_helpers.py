@@ -1396,9 +1396,9 @@ async def _load_facet_values_by_ids(session: AsyncSession, metadata_ids: Sequenc
         ).all()
         scalars = (
             await session.exec(
-                select(
-                    col(Metadata.id), col(Metadata.studio), col(Metadata.publisher), col(Metadata.series)
-                ).where(in_chunk)
+                select(col(Metadata.id), col(Metadata.studio), col(Metadata.publisher), col(Metadata.series)).where(
+                    in_chunk
+                )
             )
         ).all()
         scalar_rows = {
