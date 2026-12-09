@@ -16,6 +16,8 @@ from ...handlers import (
     CleanupResult,
     DeletePayload,
     DeleteResult,
+    DiscardRestoreResult,
+    DiscardResult,
     OrganizePayload,
     OrganizeResult,
     R18ImportPayload,
@@ -63,7 +65,9 @@ TaskResultPayload = Annotated[
     | SemanticIndexResult
     | SemanticBenchmarkResult
     | SeriesRefreshResult
-    | TestModeUndoResult,
+    | TestModeUndoResult
+    | DiscardResult
+    | DiscardRestoreResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -78,7 +82,7 @@ class TaskListItem(BaseModel):
     type: TaskType
     status: TaskStatus
     title: str | None = None
-    """scrape→番号, actor_scrape→演员名, refresh/organize/trash→库名."""
+    """scrape / discard→番号, actor_scrape→演员名, refresh/organize/trash→库名."""
     error: str | None = None
     retries: int = 0
     priority: int = 0

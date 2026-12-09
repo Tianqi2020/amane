@@ -113,6 +113,8 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "rescrape",
   "scan_invalid",
   "delete",
+  "discard",
+  "discard_restore",
   "semantic_index",
   "semantic_benchmark",
   "actor_push",

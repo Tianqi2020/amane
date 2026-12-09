@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ...db import Metadata
+from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...enums import ActorGender, MetadataField
 from ...handlers import CacheKind
@@ -77,15 +78,19 @@ class MetadataListItem(BaseModel):
     三态: 只有列表与详情查询会填它, 单条写接口原样回条目而不查标签, 因此留空表示「本次响应不为
     收藏态背书」, 与「明确未收藏」的 false 区分开. 客户端写后一律重取列表, 不按响应回填.
     """
+    discarded_at: datetime | None = None
+    """弃置时刻; 非空即弃置状态 (视频已移出媒体库, 只留元数据与预告片)."""
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
 
 class MetadataResponse(MetadataListItem):
-    """详情与单条写接口的全量条目: 在列表项之上补 raw / field_sources."""
+    """详情与单条写接口的全量条目: 在列表项之上补 raw / field_sources / 弃置记录."""
 
     field_sources: dict = {}
     raw: dict = {}
+    discard: DiscardRecord | None = None
+    """弃置的原因、评价与压缩包位置; 只在弃置状态下有值."""
 
 
 if TYPE_CHECKING:
@@ -106,6 +111,8 @@ PartialMetadata = create_partial_model(
         "rating",
         "release_physical",
         "release_digital",
+        "discarded_at",
+        "discard",
     ),
     json_schema_extras={
         "extrafanart_urls": anyof_extras(kv({"v-x-long": True})),
@@ -239,3 +246,54 @@ class MetadataUserTagsRequest(BaseModel):
 
 class MetadataUserTagsResponse(UserTagLinksResponse):
     skipped: int = Field(default=0, description="请求内重复的条目 id 数量; 已去重")
+
+
+DISCARD_MAX_REASONS = 20
+DISCARD_MAX_REASON_LENGTH = 64
+DISCARD_MAX_COMMENT_LENGTH = 2000
+
+
+class MetadataDiscardRequest(BaseModel):
+    """弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设."""
+
+    reasons: list[str] = Field(
+        default_factory=list, max_length=DISCARD_MAX_REASONS, description="弃置原因; 去首尾空白、去空、去重"
+    )
+    comment: str = Field(default="", max_length=DISCARD_MAX_COMMENT_LENGTH, description="文字评价, 可空")
+
+    @field_validator("reasons")
+    @classmethod
+    def _clean_reasons(cls, value: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(item.strip() for item in value if item.strip()))
+        for item in cleaned:
+            if len(item) > DISCARD_MAX_REASON_LENGTH:
+                raise ValueError(f"单条原因最长 {DISCARD_MAX_REASON_LENGTH} 个字符")
+        return cleaned
+
+    @field_validator("comment")
+    @classmethod
+    def _strip_comment(cls, value: str) -> str:
+        return value.strip()
+
+
+class MetadataDiscardRestoreRequest(BaseModel):
+    clear_only: bool = Field(
+        default=False,
+        description="只清除弃置状态, 不解压放回; 压缩包已不在时由用户确认后使用 (不带它而压缩包缺失会被拒绝)",
+    )
+
+
+class MetadataDiscardTaskResponse(BaseModel):
+    task_id: int
+
+
+class DiscardArchiveStatus(BaseModel):
+    archive_path: str
+    video_path: str
+    exists: bool
+
+
+class MetadataDiscardArchivesResponse(BaseModel):
+    """弃置记录里每个压缩包现在是否还在原位置, 撤销前用来决定能否解压放回."""
+
+    archives: list[DiscardArchiveStatus]

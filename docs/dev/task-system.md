@@ -14,6 +14,8 @@
 | `ORGANIZE` | 范围内已有 Metadata 的 MediaFile 按路径模板落盘, 并删除本次腾空的目录; 缺资源时 `acquire` 可出站 HTTP | 扫描磁盘、运行爬虫、修改 Metadata |
 | `SCAN_INVALID` | 遍历库产出清理清单 (文件黑名单 / 小于最小视频大小 / 残留目录 / 空目录), 写入进程内清单存放 | 一切写操作 |
 | `DELETE` | 按清单标识删除文件与目录, 删对应索引, 按需剪枝 | 整库重新扫描、重新生成清单、写 NFO、回收 Resource |
+| `DISCARD` | 弃置影片: 把条目全部视频与外挂字幕打成 rar 放进等待上传文件夹, 校验后移出媒体库, 写弃置状态 | 联网、修改元数据字段、清理番号文件夹里的图片与 NFO |
+| `DISCARD_RESTORE` | 撤销弃置: 校验 rar 后解压放回原位置并重新登记, 清弃置状态; 或只清状态 | 删除 rar、联网 |
 | `SEMANTIC_INDEX` | 遍历 Metadata 编码封面与剧照, 对账写 `{data_dir}/embeddings.db`; 首次运行会下载模型 | 不动文件、不写 Metadata |
 | `SEMANTIC_BENCHMARK` | 抽样本地封面与剧照测嵌入吞吐与文本查询延迟, 不写索引 | 不动文件、不写 Metadata / 向量 |
 | `SERIES_REFRESH` | 为本地系列确定 DMM 系列 ID (快照 `series_id`、r18 镜像、DMM 详情页), 拉取该系列全部作品并并入清单 (只增不删, 来源不再给出的标 `in_source=false`, 首次不标「新」); 不给范围时刷新全部系列; 连续 5 次请求失败即中止. 可作定时例行, 不自动建 Schedule | 刮削缺片、写 Metadata / Resource |
@@ -25,7 +27,7 @@ ORGANIZE 的入队来源只有三处: API / Agent 提交, retry 重跑, 库开�
 
 ORGANIZE 只读取范围内的 `MediaFile` 行: 缺省为该库全部索引, 显式 `path` 按前缀过滤, `media_file_ids` 为勾选快照 (含其它库的 id 则 422); 后两者同时给出则 422. 库根必须是已存在的目录, 否则失败; `media_file_ids` 未给出且 path 为子目录时该子目录也必须存在 — 避免网络盘掉线时把选中行当失效索引删掉. 无 Metadata 的行与命中文件黑名单 / 最小视频大小 / 预告片规则的行跳过落盘; 路径落在保留目录内的行删除索引. SCAN_INVALID 的 `path` 同样可限定子目录. 整理默认与预告片跳过正则见 [data-model.md](data-model.md).
 
-入队互斥在 `create_task`: queued / running 的 ACTOR_SCRAPE 按 `payload.actor_id` 复用已有行; ORGANIZE 与 DELETE 每次提交都新建行, 禁止复用, 同库的二者共用 `LibraryTaskLocks` 在执行期串行 (都在同一棵树上动文件). 不同库 / 不同演员仍并行. `ACTOR_PUSH` 不做入队互斥: 重复推送按当前服务器状态重算, 是幂等的. API、Agent、链式入队、retry 都经由 `create_task`, Worker 不按类型加锁; 终态之后允许再入队; 互斥不比较 payload 其它字段. 检查与插入使用同一[写事务](database.md#写入事务边界).
+入队互斥在 `create_task`: queued / running 的 ACTOR_SCRAPE 按 `payload.actor_id` 复用已有行; ORGANIZE 与 DELETE 每次提交都新建行, 禁止复用, 同库的二者共用 `LibraryTaskLocks` 在执行期串行 (都在同一棵树上动文件); DISCARD / DISCARD_RESTORE 也共用它 (按库 id 升序取锁), 且按 `payload.metadata_id` 在入队前互斥 (见下「弃置」). 不同库 / 不同演员仍并行. `ACTOR_PUSH` 不做入队互斥: 重复推送按当前服务器状态重算, 是幂等的. API、Agent、链式入队、retry 都经由 `create_task`, Worker 不按类型加锁; 终态之后允许再入队; 互斥不比较 payload 其它字段. 检查与插入使用同一[写事务](database.md#写入事务边界).
 
 ## 任务图 (TaskLink)
 
@@ -215,6 +217,21 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 - **次序**: 后继在父的完成事务里创建, 父此刻已是 DONE, 因此整理必然发生在该文件刮削完成之后 — 不需要批次屏障, 也不依赖优先级. 按番号刮削没有 `MediaFile` (库因而未知), 不整理.
 - **失败**: 刮削业务失败 / 崩溃 / 取消都不产生整理 (重试成功后仍会链出). 完成事务失败与后继构建失败这两条路径下文件同样停在「已刮削未落盘」, 开关开着也不会自愈, 需手动整理或重新刮削.
 - **读取**: 整理结果只在任务列表与任务结果里读. 整理是对文件集合的操作, 不是库的属性, 多次整理之间不构成先后关系, 因此库响应不设整理摘要.
+
+## 弃置
+
+`DISCARD` / `DISCARD_RESTORE` 只经 `POST /metadata/{id}/discard` 与 `/discard/restore` 入队 (不进通用提交入口), 同一条目有排队或运行中的弃置 / 撤销任务时 409. 会删真实视频, 顺序是安全不变量 (`handlers/discard.py`, 文件侧在 `library/discard.py`, rar 调用在 `library/rar.py`):
+
+1. **预检**: 非 `.strm`、非链接、真实路径在库内、同名 rar 不存在、目标盘空间 ≥ max(1.05, 1 + 恢复记录占比 + 0.02) 倍原大小. 任一项不过则一个字节都不动.
+2. **打包校验**: 打成随机名 `.{stem}.{8 位十六进制}.partial.rar`, `rar t` 退出码为 0, `rar lt` 按位置解析核对文件名与字节数, 源文件大小与修改时间前后一致; 全部通过才改成正式名 (从不覆盖). 多视频时任一失败整体不动原文件, 已打好的包一并撤掉.
+3. **两步移走**: 原文件先在原目录改成 `.amane-discard-*` 暂存名 (整批全成或全放回, 同时探测文件是否被占用); 再在一个事务里写 `Metadata.discarded_at` / `discard` 并删除这些 `MediaFile` 行 (`apply_metadata_discard`); 成功后才真正删暂存文件. 数据库失败则放回原名并撤掉 rar. 暂存之后整段 `asyncio.shield`, 取消不会停在中间态.
+4. **rar 位置**: 设 A 为 `archive_root` 的父目录; 视频目录在 A 之下放 `archive_root/{相对 A 的路径}/{stem}.rar`, 否则放 `archive_root/{库目录名}/{相对库根的路径}/{stem}.rar`. `archive_root` 须是已存在的绝对目录, 不在任何库之内也不包住任何库 (保存设置时与运行时都校验).
+5. **密码**: 打包用 `-hp` (同时加密文件名), 读取用 `-p`, 无密码显式 `-p-`; 日志、异常与任务记录里一律替换为 `***`.
+6. **NFO**: 视频旁的 NFO 加「弃置」标签 (`NfoTagCategory.DISCARDED`, 写法随 `nfo.tags`, 视频已不在盘上也按名字定位); 失败只记日志. 撤销时去掉.
+7. **残留判定**: 弃置后番号文件夹只剩 NFO 与图片, 是有意保留的 (以后放回视频即可播放). `OrphanScan.protected_dirs` 取自全部已弃置条目记录的原视频所在目录 (`list_discarded_video_dirs`), 这些目录及其上级不判为残留 (SCAN_INVALID / REFRESH 的清单与 DELETE 的复验一致), 目录里命中黑名单等的无效文件照旧列出.
+8. **撤销**: 压缩包缺失时 API 返回 409, 须带 `clear_only` 才只清状态. 解压到 rar 所在目录下的 `.amane-restore-*` 临时目录, 校验文件名与字节数后再放回; 目标已存在则整体失败不覆盖; rar 本身保留. 已弃置条目不能合并. 撤销后 rar 留在等待上传文件夹, 再次弃置会因同名 rar 已存在而被拒 (不覆盖), 错误文字指明该 rar, 请用户先移走或删除.
+
+测试模式下暂存文件的「真删」走 `fsops.remove`, 即进存放处而不真删; 「全部还原」会放回视频但不撤弃置状态, 须用「撤销弃置」.
 
 ## 测试模式
 

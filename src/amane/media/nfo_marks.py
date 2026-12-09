@@ -336,7 +336,7 @@ def _rule(options: NfoConfig, category: NfoTagCategory, value: str | None, *, pr
     if not rule.template:
         return None
     writes = rule.element is not NfoTagElement.NONE
-    if category is NfoTagCategory.SUBTITLE:
+    if category in (NfoTagCategory.SUBTITLE, NfoTagCategory.DISCARDED):
         template = rule.template
         wanted = template if present and writes else None
         return TagRule(owns=lambda v: v == template, wanted=wanted, element=rule.element)
@@ -479,30 +479,17 @@ def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path
     return backed_up
 
 
-@in_thread
-def patch_nfo_file_marks(
+def _patch_nfo(
     video_path: Path,
+    rules: list[TagRule],
     *,
-    has_subtitle: bool,
-    definition_label: str | None,
-    frame_rate_label: str | None,
     format3d: str | None,
     options: NfoConfig,
-    nfo_path: Path | None = None,
-    trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
-    library_root: Path | None = None,
+    nfo_path: Path | None,
+    trailer_pattern: str | None,
+    library_root: Path | None,
 ) -> FileMarksNfoResult:
-    """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式, 校正视频旁 NFO.
-
-    分辨率 / 帧率为 None 表示读不出、``format3d`` 为 None 表示未知, 这几类不碰已有标签; ``format3d`` 为 "NONE" 才删.
-    ``nfo_path`` 是整理模板算出的 NFO 路径 (已绑定条目), 存在则用它, 不存在则退回视频旁的口径找; 缺省直接按视频旁的口径找.
-    ``trailer_pattern`` 是库的预告片规则 (文件名正则, 空表示关闭), 命中的视频不算「别的视频」.
-    不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
-    写入先落临时文件再改名顶替, 失败不会截断原文件.
-    """
-    rules = build_rules(
-        options, has_subtitle=has_subtitle, definition_label=definition_label, frame_rate_label=frame_rate_label
-    )
+    """定位视频旁的 NFO, 按规则打补丁并原子写回; 无变化不写盘. 不改数据库."""
     found = _locate_nfo(video_path, nfo_path, trailer_pattern)
     if found is NfoLookup.NONE:
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.NO_NFO)
@@ -533,3 +520,63 @@ def patch_nfo_file_marks(
         return _failed(nfo, f"写入 NFO 失败: {exc}")
     logger.info("nfo file marks patched", path=str(nfo), added=patch.added, removed=patch.removed)
     return FileMarksNfoResult(outcome=FileMarksNfoOutcome.CHANGED, path=nfo, added=patch.added, removed=patch.removed)
+
+
+@in_thread
+def patch_nfo_file_marks(
+    video_path: Path,
+    *,
+    has_subtitle: bool,
+    definition_label: str | None,
+    frame_rate_label: str | None,
+    format3d: str | None,
+    options: NfoConfig,
+    nfo_path: Path | None = None,
+    trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
+    library_root: Path | None = None,
+) -> FileMarksNfoResult:
+    """按视频是否有字幕、分辨率显示档位、帧率显示值与 3D 格式, 校正视频旁 NFO.
+
+    分辨率 / 帧率为 None 表示读不出、``format3d`` 为 None 表示未知, 这几类不碰已有标签; ``format3d`` 为 "NONE" 才删.
+    ``nfo_path`` 是整理模板算出的 NFO 路径 (已绑定条目), 存在则用它, 不存在则退回视频旁的口径找; 缺省直接按视频旁的口径找.
+    ``trailer_pattern`` 是库的预告片规则 (文件名正则, 空表示关闭), 命中的视频不算「别的视频」.
+    不改数据库. 无变化不写盘. 开启 ``backup_existing`` 时先按「只备份一次」保留原件为 ``.nfo.bak``;
+    写入先落临时文件再改名顶替, 失败不会截断原文件.
+    """
+    rules = build_rules(
+        options, has_subtitle=has_subtitle, definition_label=definition_label, frame_rate_label=frame_rate_label
+    )
+    return _patch_nfo(
+        video_path,
+        rules,
+        format3d=format3d,
+        options=options,
+        nfo_path=nfo_path,
+        trailer_pattern=trailer_pattern,
+        library_root=library_root,
+    )
+
+
+@in_thread
+def patch_nfo_discard_mark(
+    video_path: Path,
+    *,
+    discarded: bool,
+    options: NfoConfig,
+    trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
+    library_root: Path | None = None,
+) -> FileMarksNfoResult:
+    """在视频旁的 NFO 里加上 (``discarded``) 或去掉「弃置」标签, 写法随 ``nfo.tags``; 其它字节不变.
+
+    ``video_path`` 可以已不在磁盘上: NFO 只按视频的名字与所在目录定位. 写法为空或写入位置为 none 时只会去掉旧标签.
+    """
+    rule = _rule(options, NfoTagCategory.DISCARDED, None, present=discarded)
+    return _patch_nfo(
+        video_path,
+        [] if rule is None else [rule],
+        format3d=None,
+        options=options,
+        nfo_path=None,
+        trailer_pattern=trailer_pattern,
+        library_root=library_root,
+    )

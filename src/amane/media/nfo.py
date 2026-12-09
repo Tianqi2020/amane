@@ -88,6 +88,7 @@ def _tag_items(
         (NfoTagCategory.DEFINITION, definition_label),
         (NfoTagCategory.FRAME_RATE, frame_rate_label),
         (NfoTagCategory.SUBTITLE, "" if has_subtitle else None),
+        (NfoTagCategory.DISCARDED, "" if metadata.discarded_at is not None else None),
     ]
     return items
 
@@ -98,7 +99,7 @@ def _write_tags(code: StringIO, opts: NfoConfig, items: list[tuple[NfoTagCategor
         rule = opts.tags[category]
         if value is None or not rule.active:
             continue
-        text = rule.template if category is NfoTagCategory.SUBTITLE else rule.text(value)
+        text = rule.template if category in (NfoTagCategory.SUBTITLE, NfoTagCategory.DISCARDED) else rule.text(value)
         if not text.strip():
             continue
         for element in (NfoTagElement.TAG, NfoTagElement.GENRE):

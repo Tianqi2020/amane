@@ -1273,6 +1273,185 @@ export type DesktopResponse = {
 };
 
 /**
+ * DiscardArchiveStatus
+ */
+export type DiscardArchiveStatus = {
+    /**
+     * Archive Path
+     */
+    archive_path: string;
+    /**
+     * Video Path
+     */
+    video_path: string;
+    /**
+     * Exists
+     */
+    exists: boolean;
+};
+
+/**
+ * DiscardConfig
+ *
+ * 弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走.
+ */
+export type DiscardConfig = {
+    /**
+     * Rar Path
+     *
+     * rar 命令行程序 (Rar.exe, 不是 WinRAR.exe); 只写程序名时到 PATH 里找
+     */
+    rar_path?: string;
+    /**
+     * Archive Root
+     *
+     * 等待上传文件夹: 弃置影片的 rar 放在这里. 必须是已存在的目录的绝对路径, 不能在任何媒体库之内, 也不能把媒体库包在里面; 留空时弃置功能不可用
+     */
+    archive_root?: string;
+    /**
+     * Password
+     *
+     * rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它
+     */
+    password?: string;
+    /**
+     * Recovery Percent
+     *
+     * rar 恢复记录占比 (-rr), 抵御压缩包局部损坏; 0 关闭
+     */
+    recovery_percent?: number;
+    /**
+     * Preset Reasons
+     *
+     * 弃置对话框里可选的原因; 填写新原因时会自动加入这里
+     */
+    preset_reasons?: Array<string>;
+};
+
+/**
+ * DiscardRecord
+ *
+ * 弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``.
+ */
+export type DiscardRecord = {
+    /**
+     * Reasons
+     */
+    reasons?: Array<string>;
+    /**
+     * Comment
+     */
+    comment?: string;
+    /**
+     * Archives
+     */
+    archives?: Array<DiscardedArchive>;
+};
+
+/**
+ * DiscardRestoreResult
+ */
+export type DiscardRestoreResult = {
+    /**
+     * Type
+     */
+    type?: 'discard_restore';
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Restored
+     *
+     * 放回媒体库的文件
+     */
+    restored?: Array<string>;
+    /**
+     * Cleared Only
+     */
+    cleared_only?: boolean;
+    /**
+     * Nfo
+     */
+    nfo?: string;
+};
+
+/**
+ * DiscardResult
+ */
+export type DiscardResult = {
+    /**
+     * Type
+     */
+    type?: 'discard';
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Archives
+     *
+     * 生成的 rar 路径
+     */
+    archives?: Array<string>;
+    /**
+     * Moved Files
+     */
+    moved_files?: number;
+    /**
+     * Bytes Moved
+     */
+    bytes_moved?: number;
+    /**
+     * Nfo
+     */
+    nfo?: string;
+    /**
+     * Leftovers
+     *
+     * 已打包但没能删掉的暂存文件
+     */
+    leftovers?: Array<string>;
+};
+
+/**
+ * DiscardedArchive
+ *
+ * 一个视频连同它的外挂字幕打成的 rar.
+ */
+export type DiscardedArchive = {
+    /**
+     * Library Id
+     */
+    library_id: number;
+    /**
+     * Archive Path
+     */
+    archive_path: string;
+    video: DiscardedMember;
+    /**
+     * Subtitles
+     */
+    subtitles?: Array<DiscardedMember>;
+};
+
+/**
+ * DiscardedMember
+ *
+ * 压缩包里的一个文件: 原路径 (弃置前在媒体库里的位置) 与字节数.
+ */
+export type DiscardedMember = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Size
+     */
+    size: number;
+};
+
+/**
  * DownloadableResource
  *
  * 影片附属资源类型: 刮削写入 Resource, 整理时按库配置复制到库路径.
@@ -2294,6 +2473,7 @@ export type HotSettings = {
     worker?: WorkerConfig;
     logging?: LoggingConfig;
     test_mode?: TestModeConfig;
+    discard?: DiscardConfig;
     /**
      * Plugins
      */
@@ -3751,6 +3931,60 @@ export type MetadataDetailResponse = {
 };
 
 /**
+ * MetadataDiscardArchivesResponse
+ *
+ * 弃置记录里每个压缩包现在是否还在原位置, 撤销前用来决定能否解压放回.
+ */
+export type MetadataDiscardArchivesResponse = {
+    /**
+     * Archives
+     */
+    archives: Array<DiscardArchiveStatus>;
+};
+
+/**
+ * MetadataDiscardRequest
+ *
+ * 弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.
+ */
+export type MetadataDiscardRequest = {
+    /**
+     * Reasons
+     *
+     * 弃置原因; 去首尾空白、去空、去重
+     */
+    reasons?: Array<string>;
+    /**
+     * Comment
+     *
+     * 文字评价, 可空
+     */
+    comment?: string;
+};
+
+/**
+ * MetadataDiscardRestoreRequest
+ */
+export type MetadataDiscardRestoreRequest = {
+    /**
+     * Clear Only
+     *
+     * 只清除弃置状态, 不解压放回; 压缩包已不在时由用户确认后使用 (不带它而压缩包缺失会被拒绝)
+     */
+    clear_only?: boolean;
+};
+
+/**
+ * MetadataDiscardTaskResponse
+ */
+export type MetadataDiscardTaskResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+};
+
+/**
  * MetadataField
  */
 export type MetadataField = 'title' | 'plot' | 'actors' | 'directors' | 'tags' | 'series' | 'release' | 'runtime' | 'publisher' | 'studio' | 'poster_urls' | 'thumb_urls' | 'trailer_urls' | 'extrafanart' | 'score';
@@ -3891,6 +4125,10 @@ export type MetadataListItem = {
      * Is Favorite
      */
     is_favorite?: boolean | null;
+    /**
+     * Discarded At
+     */
+    discarded_at?: string | null;
     /**
      * Created At
      */
@@ -4047,7 +4285,7 @@ export type MetadataPartial = {
 /**
  * MetadataResponse
  *
- * 详情与单条写接口的全量条目: 在列表项之上补 raw / field_sources.
+ * 详情与单条写接口的全量条目: 在列表项之上补 raw / field_sources / 弃置记录.
  */
 export type MetadataResponse = {
     /**
@@ -4181,6 +4419,10 @@ export type MetadataResponse = {
      */
     is_favorite?: boolean | null;
     /**
+     * Discarded At
+     */
+    discarded_at?: string | null;
+    /**
      * Created At
      */
     created_at?: string | null;
@@ -4200,6 +4442,7 @@ export type MetadataResponse = {
     raw?: {
         [key: string]: unknown;
     };
+    discard?: DiscardRecord | null;
 };
 
 /**
@@ -4557,7 +4800,7 @@ export type NfoSummary = {
  *
  * NFO 的 ``<genre>`` / ``<tag>`` 里可写入的标签类别; 每类各有写入位置与写法 (``NfoConfig.tags``).
  */
-export type NfoTagCategory = 'genres' | 'studio' | 'publisher' | 'definition' | 'frame_rate' | 'subtitle';
+export type NfoTagCategory = 'genres' | 'studio' | 'publisher' | 'definition' | 'frame_rate' | 'subtitle' | 'discarded';
 
 /**
  * NfoTagElement
@@ -7231,7 +7474,11 @@ export type TaskResponse = {
         type: 'series_refresh';
     } & SeriesRefreshResult) | ({
         type: 'test_mode_undo';
-    } & TestModeUndoResult) | null;
+    } & TestModeUndoResult) | ({
+        type: 'discard';
+    } & DiscardResult) | ({
+        type: 'discard_restore';
+    } & DiscardRestoreResult) | null;
 };
 
 /**
@@ -7327,7 +7574,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore';
 
 /**
  * TaskWorkerResponse
@@ -8846,6 +9093,12 @@ export type ListMetadataData = {
          */
         has_subtitle?: boolean | null;
         /**
+         * Discarded
+         *
+         * Filter by discard state (true: only discarded; false: exclude discarded)
+         */
+        discarded?: boolean | null;
+        /**
          * Vr
          *
          * Filter by VR marker (entry tag vocabulary)
@@ -9182,6 +9435,96 @@ export type MergeMetadataResponses = {
 };
 
 export type MergeMetadataResponse = MergeMetadataResponses[keyof MergeMetadataResponses];
+
+export type DiscardMetadataData = {
+    body: MetadataDiscardRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/discard';
+};
+
+export type DiscardMetadataErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DiscardMetadataError = DiscardMetadataErrors[keyof DiscardMetadataErrors];
+
+export type DiscardMetadataResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardTaskResponse;
+};
+
+export type DiscardMetadataResponse = DiscardMetadataResponses[keyof DiscardMetadataResponses];
+
+export type GetDiscardArchivesData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/discard/archives';
+};
+
+export type GetDiscardArchivesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetDiscardArchivesError = GetDiscardArchivesErrors[keyof GetDiscardArchivesErrors];
+
+export type GetDiscardArchivesResponses = {
+    /**
+     * Successful Response
+     */
+    200: MetadataDiscardArchivesResponse;
+};
+
+export type GetDiscardArchivesResponse = GetDiscardArchivesResponses[keyof GetDiscardArchivesResponses];
+
+export type RestoreDiscardData = {
+    body: MetadataDiscardRestoreRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/discard/restore';
+};
+
+export type RestoreDiscardErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestoreDiscardError = RestoreDiscardErrors[keyof RestoreDiscardErrors];
+
+export type RestoreDiscardResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardTaskResponse;
+};
+
+export type RestoreDiscardResponse = RestoreDiscardResponses[keyof RestoreDiscardResponses];
 
 export type ListNfoReviewsData = {
     body?: never;

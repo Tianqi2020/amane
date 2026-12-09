@@ -1,3 +1,5 @@
+import asyncio
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -5,12 +7,22 @@ from fastapi import APIRouter, HTTPException
 from pydantic import ValidationError
 
 from ...config import HotSettings
+from ...db import Repository
 from ...events import Event, EventType
-from ..deps import ConfigDep, PluginManagerDep, RuntimeDep
+from ...library.discard import DiscardError, ensure_outside_libraries
+from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
 
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/config", tags=["config"])
+
+
+async def _check_archive_root(archive_root: str, repo: Repository) -> None:
+    """等待上传文件夹不能在任何媒体库之内, 也不能把媒体库包在里面; 抛 ``DiscardError``."""
+    if not archive_root:
+        return
+    libraries = await repo.list_libraries()
+    await asyncio.to_thread(ensure_outside_libraries, Path(archive_root), [Path(lib.path) for lib in libraries])
 
 
 @router.get("")
@@ -19,7 +31,7 @@ async def get_config(config: ConfigDep) -> HotSettings:
 
 
 @router.patch("")
-async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep) -> HotSettings:
+async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> HotSettings:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化."""
     changed_sections = list(req.keys())
     logger.info("config update requested", sections=changed_sections)
@@ -28,8 +40,10 @@ async def update_config(req: dict[str, Any], config: ConfigDep, runtime: Runtime
         preview = config.preview(req)
         if runtime.plugin_manager is not None:
             runtime.plugin_manager.validate_hot_settings(preview, require_available=False)
+        if "discard" in req:
+            await _check_archive_root(preview.discard.archive_root, repo)
         config.update(req)
-    except (KeyError, ValidationError, ValueError) as e:
+    except (KeyError, ValidationError, ValueError, DiscardError) as e:
         logger.warning("config update rejected", error=str(e), sections=changed_sections)
         raise HTTPException(status_code=422, detail=str(e)) from e
 

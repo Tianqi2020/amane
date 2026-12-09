@@ -18,7 +18,8 @@
     "semantic": "Semantic Search",
     "feature_tags": "Feature tags",
     "library_defaults": "Library templates",
-    "test_mode": "Test mode"
+    "test_mode": "Test mode",
+    "discard": "Discard"
   },
   "sections": {
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value",
@@ -593,7 +594,8 @@
           "publisher": "Publisher",
           "definition": "Resolution",
           "frame_rate": "Frame rate",
-          "subtitle": "Chinese subtitles"
+          "subtitle": "Chinese subtitles",
+          "discarded": "Discarded"
         },
         "$": {
           "label": "Kind",
@@ -1206,6 +1208,28 @@
       "enabled": {
         "label": "Enabled",
         "description": "Log every change to library files, keep originals instead of deleting them, and undo or commit later. Database changes are not rolled back"
+      }
+    },
+    "discard": {
+      "rar_path": {
+        "label": "rar program",
+        "description": "The Rar.exe command line (not WinRAR.exe); a bare name is looked up on PATH"
+      },
+      "archive_root": {
+        "label": "Upload staging folder",
+        "description": "Where the rar of a discarded film is placed. Must be an existing absolute directory, outside every library and not containing one; leave empty to disable discarding"
+      },
+      "password": {
+        "label": "rar password",
+        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records"
+      },
+      "recovery_percent": {
+        "label": "Recovery record (%)",
+        "description": "rar recovery record that survives partial corruption of the archive; 0 turns it off"
+      },
+      "preset_reasons": {
+        "label": "Preset reasons",
+        "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
       }
     }
   },
