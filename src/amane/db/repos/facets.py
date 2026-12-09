@@ -79,6 +79,18 @@ from .facet_helpers import (
 )
 
 
+def _snapshot_stale(raw: dict[str, object] | None, site: str, stale_before: datetime) -> bool:
+    snapshot = (raw or {}).get(site)
+    stamp = snapshot.get("fetched_at") if isinstance(snapshot, dict) else None
+    if not isinstance(stamp, str):
+        return True
+    try:
+        taken = datetime.fromisoformat(stamp)
+    except ValueError:
+        return True
+    return taken.replace(tzinfo=taken.tzinfo or stale_before.tzinfo) < stale_before
+
+
 async def _rows_by_names[T: Actor | Director | Tag | Studio | Publisher | Series](
     session: AsyncSession, model: type[T], names: Sequence[str]
 ) -> list[T]:
@@ -353,6 +365,25 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 .order_by(col(Metadata.number))
             )
             return [str(number) for number in (await session.exec(stmt)).all()]
+
+    async def list_actors_for_name_check(self, *, stale_before: datetime, site: str) -> list[int]:
+        """要向 ``site`` 核对艺名的演员 id (升序): 有影片、性别为女或未知, 且 raw 里没有该站快照或快照早于 ``stale_before``.
+
+        快照时间取自 ``raw[site]["fetched_at"]``; 缺失或写坏的视为过期.
+        """
+        async with self._session() as session:
+            stmt = (
+                select(Actor.id, Actor.raw)
+                .where(
+                    col(Actor.gender).in_([ActorGender.FEMALE, ActorGender.UNKNOWN]),
+                    col(Actor.id).in_(select(col(MetadataActor.actor_id))),
+                )
+                .order_by(col(Actor.id))
+            )
+            rows = (await session.exec(stmt)).all()
+        return [
+            int(actor_id) for actor_id, raw in rows if actor_id is not None and _snapshot_stale(raw, site, stale_before)
+        ]
 
     async def find_actors_like_name(self, name: str, *, exclude_id: int | None = None) -> list[Actor]:
         """展示名或别名与 ``name`` 相同、或比对键相等 (名字含汉字或假名) 的演员, 不含 ``exclude_id``; 只读."""

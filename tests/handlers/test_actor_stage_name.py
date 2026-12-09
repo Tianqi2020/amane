@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -10,13 +11,15 @@ import pytest
 
 from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
+from amane.crawlers.block import FailureReason
 from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from amane.enums import ActorField, ActorGender, SiteName
-from amane.handlers import NfoFieldSyncPayload
+from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_stage_name import films_overlap
-from amane.handlers.models import ActorScrapePayload, ActorScrapeResult
+from amane.handlers.models import ActorScrapePayload, ActorScrapeResult, FacetDedupResult
 from amane.handlers.protocol import TaskResult
+from amane.net.errors import SourceError
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -293,3 +296,185 @@ async def test_name_conflict_does_not_fail_the_scrape(repo: Repository, monkeypa
     await _scrape(repo, _hot(), actor_id, meta)
 
     assert await _name(repo, actor_id) == "旧名"
+
+
+class _ScriptedCrawler:
+    """按查找名给结果: ``ActorMetadata`` 命中, ``None`` 未命中, 异常则抛出."""
+
+    def __init__(self, answers: dict[str, ActorMetadata | Exception | None]) -> None:
+        self._answers = answers
+        self.calls: list[str] = []
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.calls.append(name)
+        answer = self._answers.get(name)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _dedup(
+    repo: Repository, crawler: _ScriptedCrawler | None, *, name_check: bool = True, sync_nfo: bool = True
+) -> FacetDedupHandler:
+    hot = HotSettings()
+    hot.facet_dedup = FacetDedupConfig(actor_name_check=name_check, sync_nfo=sync_nfo)
+    factory = None if crawler is None else _Factory({"sougouwiki": crawler})
+    return FacetDedupHandler(repo, hot, actor_factory=factory)
+
+
+async def _check(handler: FacetDedupHandler) -> FacetDedupResult:
+    result = await handler.handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+    assert result.success and result.result is not None
+    return result.result
+
+
+@pytest.mark.asyncio
+async def test_name_check_renames_merges_and_remembers_the_answer(repo: Repository) -> None:
+    await repo.upsert_metadata("SNOS-1", actors=["河北彩伽", "彩花"])
+    await repo.upsert_metadata("SNOS-2", actors=["彩花"])
+    await repo.upsert_metadata("ELSE-1", actors=["路人"])
+    actor_id = await _female(repo, "河北彩伽")
+    await _female(repo, "彩花")
+    await _female(repo, "路人")
+    answer = _meta(
+        names=["河北彩伽", "河北彩花", "彩花"], current="河北彩花", films=["SNOS-1", "SNOS-2"], page_name="河北彩伽"
+    )
+    crawler = _ScriptedCrawler({"河北彩伽": answer, "彩花": answer, "路人": None})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert (
+        result.name_checked,
+        result.name_renamed,
+        result.name_merged,
+        result.name_pending,
+        result.name_not_found,
+        result.name_failed,
+    ) == (2, 1, 1, 0, 1, 0)
+    assert await _name(repo, actor_id) == "河北彩花"
+    names = sorted(a.name for a in await repo.list_actors())
+    assert names == ["河北彩花", "路人"]
+    sources = {r.source for r in (await repo.list_facet_dedup_reviews())[0]}
+    assert sources == {FacetDedupSource.SOUGOUWIKI}
+    survivor = await repo.get_actor(actor_id)
+    assert survivor is not None and survivor.raw["sougouwiki"]["current_name"] == "河北彩花"
+
+    # 快照还新: 再查一次不再请求, 也不重复改动.
+    calls = len(crawler.calls)
+    again = await _check(_dedup(repo, crawler))
+    assert len(crawler.calls) == calls
+    assert (again.name_checked, again.name_renamed, again.name_merged) == (0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_name_check_not_found_is_remembered_and_stale_snapshot_is_rechecked(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", ["MY-1"])
+    crawler = _ScriptedCrawler({"甲": None})
+    handler = _dedup(repo, crawler)
+
+    first = await _check(handler)
+    assert (first.name_checked, first.name_not_found) == (1, 1)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw["sougouwiki"]["fetched_at"] is not None
+    assert (await _check(handler)).name_checked == 0
+    assert crawler.calls == ["甲"]
+
+    old = (datetime.now(UTC) - timedelta(days=45)).isoformat()
+    await repo.update_actor(actor_id, raw={"sougouwiki": {"fetched_at": old}})
+    assert (await _check(handler)).name_checked == 1
+    assert crawler.calls == ["甲", "甲"]
+
+
+@pytest.mark.asyncio
+async def test_name_check_gate_and_lookup_names(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    await _actor(repo, "乙", ["MY-2"])
+    alias_actor = await _actor(repo, "丙", ["MY-3"])
+    await repo.add_actor_alias(alias_actor, "丙别名")
+    foreign = _meta(names=["甲", "甲甲"], current="甲甲", films=["OTHER-1"])
+    crawler = _ScriptedCrawler(
+        {
+            "甲": foreign,
+            "乙": SourceError(FailureReason.NOT_FOUND, detail="404"),
+            "丙": None,
+            "丙别名": _meta(names=["丙", "丙别名"], current="丙", films=["MY-3"]),
+        }
+    )
+
+    result = await _check(_dedup(repo, crawler))
+
+    # 乙在站点上被答复「没有」: 与未命中同样计未找到.
+    # 甲: 番号对不上不采信; 乙: 站点答复「没有」按未命中; 丙: 展示名未命中后换别名查到.
+    assert (result.name_checked, result.name_not_found, result.name_renamed) == (3, 2, 0)
+    assert crawler.calls == ["甲", "乙", "丙", "丙别名"]
+
+
+@pytest.mark.asyncio
+async def test_name_check_only_asks_eligible_actors(repo: Repository) -> None:
+    await _actor(repo, "女优", ["MY-1"])
+    male_id = await _actor(repo, "男优", ["MY-2"])
+    await repo.batch_set_actor_gender([male_id], ActorGender.MALE)
+    async with repo._write_session() as session:
+        session.add(Actor(name="没有影片", gender=ActorGender.FEMALE))
+        await session.commit()
+    crawler = _ScriptedCrawler({})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert crawler.calls == ["女优"]
+    assert result.name_checked == 1
+
+
+@pytest.mark.asyncio
+async def test_name_check_stops_after_consecutive_failures(repo: Repository) -> None:
+    for index in range(7):
+        await _actor(repo, f"演员{index}", [f"MY-{index}"])
+    boom = SourceError(FailureReason.NETWORK, detail="down")
+    crawler = _ScriptedCrawler({f"演员{index}": boom for index in range(7)})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert (result.name_failed, result.name_checked, result.name_check_stopped) == (5, 0, True)
+    assert len(crawler.calls) == 5
+    # 失败的不写快照, 下次还会核对.
+    assert len(await repo.list_actors_for_name_check(stale_before=datetime.now(UTC), site="sougouwiki")) == 7
+
+
+@pytest.mark.parametrize(
+    ("case", "name_check", "has_factory"),
+    [("配置关了", False, True), ("没有演员来源工厂", True, False)],
+)
+@pytest.mark.asyncio
+async def test_name_check_skipped(repo: Repository, case: str, name_check: bool, has_factory: bool) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    crawler = _ScriptedCrawler({})
+
+    result = await _check(_dedup(repo, crawler if has_factory else None, name_check=name_check))
+
+    assert crawler.calls == [] and result.name_checked == 0, case
+
+
+@pytest.mark.asyncio
+async def test_name_check_unavailable_source(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    hot = HotSettings()
+    result = await _check(FacetDedupHandler(repo, hot, actor_factory=_Factory({})))
+    assert result.name_check_unavailable and result.name_checked == 0
+
+
+@pytest.mark.asyncio
+async def test_name_check_counts_pending(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    await _actor(repo, "乙", ["ELSE-1"])
+    crawler = _ScriptedCrawler({"甲": _meta(names=["甲", "乙"], current=None, films=["MY-1"]), "乙": None})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert (result.name_pending, result.name_merged, result.name_renamed) == (1, 0, 0)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [r.names for r in rows] == [["甲", "乙"]]
+    # 再查重不会清掉 sougouwiki 的待审行.
+    await repo.update_actor(1, raw={})
+    again = await _check(_dedup(repo, crawler))
+    assert again.pending == 0
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[1] == 1
