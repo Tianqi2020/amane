@@ -175,7 +175,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 比对键只用于判断「是不是同一个」, 且只在自动写入 (`WriteMode.AUTO`, 刮削) 时用于归一; 手动写入 (PATCH、合并等) 保留用户写的值. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 标签逐个同样归并后去重保序, 属于 `parsing/file_info.py::VR_TAGS` 的写法不归并, 同键候选里有 VR 写法时只归到它 (VR 判定要求标签整体等于该词表). 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建; 名字不含汉字或假名 (纯拉丁字母, 如大小写不同的两个英文名) 时不按键解析.
 
-`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
+`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm` / `sougouwiki`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
 
 ### 演员身份与人物元数据
 
@@ -192,7 +192,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Actor` 另存人物元数据 (`gender` / 生日 / 身材 / 简介 / `image_urls` / `provider_ids` / `source_urls` / `raw`). `gender` 的 `unknown` 视为标量空位, 可被刮削填空或手动修改覆盖; `birthday` 与 `Metadata.release` 同为 `YYYY-MM-DD`; `image_urls[0]` 是主图 (详情 / 头像墙), 用户可编辑次序; 头像裁切以其为源, 结果前插并保留原图.
 
-档案刮削**不修改** `Actor.name`: 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
+档案刮削**不修改** `Actor.name` (唯一例外是 sougouwiki 的最新艺名, 见 [task-system.md](task-system.md) ACTOR_SCRAPE): 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
 
 ## 用户注解 (与爬取隔离)
 

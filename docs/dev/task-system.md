@@ -19,7 +19,7 @@
 | `SEMANTIC_INDEX` | 遍历 Metadata 编码封面与剧照, 对账写 `{data_dir}/embeddings.db`; 首次运行会下载模型 | 不动文件、不写 Metadata |
 | `SEMANTIC_BENCHMARK` | 抽样本地封面与剧照测嵌入吞吐与文本查询延迟, 不写索引 | 不动文件、不写 Metadata / 向量 |
 | `SERIES_REFRESH` | 为本地系列确定 DMM 系列 ID (快照 `series_id`、r18 镜像、DMM 详情页), 拉取该系列全部作品并并入清单 (只增不删, 来源不再给出的标 `in_source=false`, 首次不标「新」); 不给范围时刷新全部系列; 连续 5 次请求失败即中止. 可作定时例行, 不自动建 Schedule | 刮削缺片、写 Metadata / Resource |
-| `FACET_DEDUP` | 片商 / 发行商 / 系列 / 演员 / 标签的重名查重: 比对键相同的自动合并; 片商 / 发行商 / 系列 / 标签另按规则候选与大模型分组, 把握不低于 `facet_dedup.min_confidence` 且开着 `auto_merge` 的自动合并, 其余写成待审行 | 联网 (仅大模型)、修改影片其它字段、写文件 |
+| `FACET_DEDUP` | 片商 / 发行商 / 系列 / 演员 / 标签的重名查重 (演员另到 sougouwiki 核对艺名): 比对键相同的自动合并; 片商 / 发行商 / 系列 / 标签另按规则候选与大模型分组, 把握不低于 `facet_dedup.min_confidence` 且开着 `auto_merge` 的自动合并, 其余写成待审行 | 联网 (仅大模型)、修改影片其它字段、写文件 |
 | `NFO_FIELD_SYNC` | 合并或改名后, 受影响影片的 NFO 里片商 / 发行商 / 系列 / 演员 / 标签的旧名按比对键换成新名 (标签按 `nfo.tags.genres` 的写法模板匹配 `<genre>` / `<tag>`); `reorganize` 时对相关库提交整理 | 联网、修改数据库、动图片 |
 | `ACTOR_PUSH` | 读取演员与已落盘头像, 匹配媒体服务器的同名人物并写回字段 / 主图 | 创建人物、修改影片、补下载头像 |
 
@@ -199,6 +199,8 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 `ActorScrapeHandler` 按 `HotSettings.actor_scraping` 的资料来源 / 头像来源顺序获取 (见 [config.md](config.md)). **站点之间并发, 站内按查找名串行**: 只有「名字未命中」(`not_found` / `no_usable_metadata`) 才换下一个名, 其余 `SourceError` 立即中止本站并记该原因. 裁站按 `Actor.gender` 与各站 `profile().genders`: 性别为 `unknown` 时只先查同时覆盖两性的站, 其余站**暂缓**, 第一段结束后按学到的性别对暂缓站再判一次, 可用则补一段, 未取得性别则不补; 未查站不发 HTTP、不消费其 raw 缓存. 聚合是标量填空 (含 `gender`, `unknown` 当空) + 头像优先, 无影片字段 DAG. `use_cache` 与影片同型: 含 `metadata` 时按**已查**站复用 `Actor.raw` 跳过爬虫 (非法快照降级为重爬), 且只决定是否重新爬取, 不改变写回规则. 写回以本次聚合结果为准, 空位取库内值, 锁定字段保留库内值; 参与且有结果的站点整段覆盖 `Actor.raw`, 未参与站点的快照保留; 别名并入别名行.
 
+**采信与最新艺名** (`handlers/actor_stage_name.py`): 站点结果带 `film_numbers` 而与库里该演员的影片没有番号交集时整站丢弃. sougouwiki 结果采信后, `current_name` 与展示名 (比对键) 不同且演员别名没锁时经 `rename_actor_with_review` 切换展示名 (旧名入别名, 影片出演者批量改写), 并按 `facet_dedup.sync_nfo` 提交 `NFO_FIELD_SYNC`; 标题里其它艺名若是另一个演员的展示名或别名 (精确或比对键相等), 与本演员影片有共同番号的并入本演员, 否则记待审行; 最新艺名已是另一个演员的展示名时按同一规则并入它或待审. 都在 `facet_dedup_reviews` 记 `source=sougouwiki` 的行 (切换与并入为 `auto_merged`, 可撤销), 刮削路径不调大模型. 切换或并入遇到名字冲突只记警告, 不让刮削失败.
+
 **链式自动触发**: `actor_scraping.auto_scrape` 开启 (默认) 时, 影片 SCRAPE 成功后在 `ScrapeHandler` 末尾按清洗解析后的 `meta.actors` 查询 Actor 实体, **`Actor.raw` 非空 (已刮过) 则跳过**, 其余以 **`priority=-1`** 入队 (不抢占影片任务优先级); 同 `actor_id` 已有 queued / running 时复用入队互斥. 链式块内异常只记录 warning, 不阻断刮削主流程.
 
 ## CLEANUP 悬空引用回收
@@ -237,7 +239,8 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 - **大模型分组**: 名单按键排序, 每批最多 300 个, 附影片数与常见番号前缀, 规则候选作为「请特别判断」一并发送; 只允许使用名单里的名字, 组内名字必须都在输入里且不少于 2 个, `canonical` 不在组内则置空, 格式不对整批作废并记日志 (`llm/facet_dedup.py`). 大模型已判过而没有成组的候选不再提出; 整批失败或候选跨批的, 规则候选交人工. 没有配置大模型时规则候选全部待审, 结果里用 `llm_unconfigured` / `llm_failed` 标明, 文案由前端按多语言显示.
 - **标准名**: 组内影片最多; 打平取大模型给的 `canonical`, 再取 id 最小. 一组一个事务 (`merge_facet_group`): 标准名是新名字时影片最多的实体改名后并入其余.
 - **判过的组**: 驳回或撤销过的名字集合不再提出; 新组里有两个以上名字同属某个集合时 (比对键组、规则候选、大模型组都一样) 不自动合并, 整组转待审.
-- **待审替换**: 每次查重先整体替换该分类原有的待审行; 已处理的行保留.
+- **待审替换**: 每次查重先整体替换该分类原有的待审行 (`source=sougouwiki` 的待审行除外, 它们由演员刮削与核对逐条追加); 已处理的行保留.
+- **演员艺名核对** (仅 `kind=actor`, `facet_dedup.actor_name_check`): 键分组之后, 对有影片、性别为女或未知、`raw` 里没有 sougouwiki 快照或快照 (`fetched_at`) 超过 30 天的演员逐个查 sougouwiki (受站点限速, 按展示名与别名顺序, 只有「没有这个名字」才换下一个), 结果含未找到都写回 `raw` 快照, 之后按 ACTOR_SCRAPE 同一规则采信与改名. 连续 5 个演员请求失败即停止, 失败的下次再核对; 结果带核对数、改名数、合并数、待审数、未找到数、失败数.
 - 不做入队互斥: 重复提交按当前库重算, 结果幂等.
 
 自动与手动合并、分类页的改名与合并 (片商、发行商、系列、演员) 在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`; 查重每合并一组就在任务内 `create_task` 提交 (中途取消或出错也不漏), 接口路径同样经 `create_task`. `NFO_FIELD_SYNC` 与整理共用 `LibraryTaskLocks`, 对绑定条目的每个文件按「更新文件标记」同一口径定位 NFO (整理模板路径, 退回视频旁; 视频不在盘上也按名字定位), 设置了链接模板的库位置不确定, 计入 `not_found`. 原地补丁只替换文本、不改其它字节, 无变化不写文件, 同一元素内因此重复的值只留第一个 (`media/nfo_marks.py::patch_nfo_facet_renames`). `reorganize` 只对视频模板含相关占位符的库提交 `ORGANIZE`. 撤销合并只改回名字仍是标准名的影片, 按记录倒着还原规则 (合并后规则又被改过则整体拒绝, 不改任何东西), 演员的原别名挂回被并演员; 爬取侧分类的自填新名不把标准名实体改回旧名, 旧名实体新建, 标准名实体只在没有影片引用时删除. 反向同步仅限恰好换掉一个名字的影片.
