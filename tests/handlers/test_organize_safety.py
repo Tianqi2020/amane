@@ -893,6 +893,7 @@ async def test_pending_intent_with_file_gone_in_organize_scope_does_not_loop(
     """
     lib, media_id, dest = await _setup_pending(repo, tmp_path)
     assert lib.id is not None
+    await _drop_queued_organize(repo)
     queued = await _organize_task_count(repo)
     dest.unlink()
     for _ in range(2):
@@ -1036,3 +1037,236 @@ async def test_stale_intent_not_matching_row_path_is_cleared(repo: Repository, t
     assert row is not None and Path(row.path) == src
     assert await repo.list_organize_intents() == []
     assert old_dest.exists() and src.exists()
+
+
+# --- Opus 修补第 2 轮: 提交期间取消、保留条件、enqueue 参数、暂缓不清、删行入口 ---
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_cancelled_during_commit_still_queues_sidecars(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """对账补提交时被取消 (提交照样写完, 之后才抛取消): 记录已是待补, 下次对账仍排补写并补落字幕."""
+    import amane.handlers.file as handler_file
+    from amane.db.models import TaskStatus, TaskType
+    from amane.handlers.file import reconcile_organize_intent
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    (src.parent / "NSFS-039.srt").write_text("subtitle")
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
+    )
+    dest.parent.mkdir(parents=True)
+    src.rename(dest)
+    real_commit = handler_file.commit_organized_media_file
+
+    async def commit_then_cancelled(*args: object, **kwargs: object) -> bool:
+        await real_commit(*args, **kwargs)  # type: ignore[arg-type]
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(handler_file, "commit_organized_media_file", commit_then_cancelled)
+    intent = await repo.get_organize_intent(media.id)
+    assert intent is not None
+    with pytest.raises(asyncio.CancelledError):
+        await reconcile_organize_intent(repo, intent)
+    monkeypatch.setattr(handler_file, "commit_organized_media_file", real_commit)
+    row = await repo.get_media_file(media.id)
+    assert row is not None and Path(row.path) == dest  # 提交已写完
+    await _assert_sidecars_pending(repo, media.id)
+
+    await reconcile_organize_intents(repo)  # 下一次启动
+    await _assert_sidecars_pending(repo, media.id)
+    queued = [
+        t
+        for t in await repo.list_tasks(task_types=[TaskType.ORGANIZE], statuses=[TaskStatus.QUEUED])
+        if media.id in (t.payload or {}).get("media_file_ids", [])
+    ]
+    assert queued, "提交期间被取消后, 下次对账应排补写附属文件的整理"
+    assert (dest.parent / "NSFS-039.srt").exists() and not (src.parent / "NSFS-039.srt").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_kept_when_intent_library_root_unreachable(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """补排的整理没成功, 但记录的库根 (去向库, 如 NAS) 不可达: 无从确认, 标记保留."""
+    lib, media_id, dest = await _setup_pending(repo, tmp_path)
+    assert lib.id is not None
+    intent = await repo.get_organize_intent(media_id)
+    assert intent is not None
+    await repo.begin_organize_intent(  # 阶段保留, 库根改成一个不可达的目录
+        media_id,
+        source_path=intent.source_path,
+        dest_path=intent.dest_path,
+        library_root=str(tmp_path / "offline"),
+        dest_library_id=None,
+    )
+    await repo.update_media_file(media_id, metadata_id=None)  # 让整理跳过它
+    await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, media_file_ids=[media_id])
+    )
+    await _assert_sidecars_pending(repo, media_id)
+    assert dest.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_kept_when_moved_but_commit_failed(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补排的整理把视频挪到新目标后返回失败、按磁盘对账时提交也失败: 视频在目标而库记录指着源, 标记保留待对账."""
+    from amane.handlers.file import FileOperationsResult
+    from amane.organize import PlaceOutcome
+
+    lib, media_id, dest = await _setup_pending(repo, tmp_path)
+    assert lib.id is not None
+    new_dest = Path(lib.path) / "Renamed" / "NSFS-039.mp4"
+
+    async def move_then_fail(*_a: object, on_move_start: Callable[[], None], **_k: object) -> FileOperationsResult:
+        await repo.begin_organize_intent(
+            media_id, source_path=str(dest), dest_path=str(new_dest), library_root=lib.path, dest_library_id=None
+        )
+        on_move_start()
+        new_dest.parent.mkdir(parents=True)
+        dest.rename(new_dest)
+        return FileOperationsResult(outcome=PlaceOutcome.FAILED, error="after move")
+
+    async def commit_fails(*_a: object, **_k: object) -> bool:
+        raise OSError("database is locked")
+
+    monkeypatch.setattr("amane.handlers.file.apply_file_operations", move_then_fail)
+    monkeypatch.setattr("amane.handlers.file.commit_organized_media_file", commit_fails)
+    result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, media_file_ids=[media_id])
+    )
+    assert result.result is not None and result.result.failed == 1
+    intents = await repo.list_organize_intents()
+    assert [(i.phase, Path(i.dest_path)) for i in intents] == [(INTENT_SIDECARS_PENDING, new_dest)]
+    row = await repo.get_media_file(media_id)
+    assert row is not None and Path(row.path) == dest and new_dest.exists()
+
+
+async def _drop_queued_organize(repo: Repository) -> None:
+    """对账排出的补写整理从队列拿掉: 模拟它已被 worker 认领在跑 (RUNNING 不算覆盖, 新入队不会被去重吞掉)."""
+    from amane.db.models import TaskType
+
+    await repo.delete_tasks(t.id for t in await repo.list_tasks(task_types=[TaskType.ORGANIZE], limit=1000))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_settle_by_disk_on_pending_not_moved_does_not_enqueue(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补排的整理写下新目标、挪动没发生就返回失败: 按磁盘对账走待补分支, 不另建 ORGANIZE (否则循环)."""
+    from amane.handlers.file import FileOperationsResult
+    from amane.organize import PlaceOutcome
+
+    lib, media_id, dest = await _setup_pending(repo, tmp_path)
+    assert lib.id is not None
+    await _drop_queued_organize(repo)
+    queued = await _organize_task_count(repo)
+    new_dest = Path(lib.path) / "Renamed" / "NSFS-039.mp4"
+
+    async def fail_without_move(*_a: object, on_move_start: Callable[[], None], **_k: object) -> FileOperationsResult:
+        await repo.begin_organize_intent(
+            media_id, source_path=str(dest), dest_path=str(new_dest), library_root=lib.path, dest_library_id=None
+        )
+        on_move_start()
+        return FileOperationsResult(outcome=PlaceOutcome.FAILED, error="before move")
+
+    monkeypatch.setattr("amane.handlers.file.apply_file_operations", fail_without_move)
+    await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, media_file_ids=[media_id])
+    )
+    assert await _organize_task_count(repo) == queued
+    assert dest.exists() and not new_dest.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_prune_on_pending_outside_library_does_not_enqueue(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """清点步骤遇到待补且视频在库根之外 (删行被意图挡住): 对账不另建 ORGANIZE."""
+    lib, media_id, dest = await _setup_pending(repo, tmp_path)
+    assert lib.id is not None
+    await _drop_queued_organize(repo)
+    queued = await _organize_task_count(repo)
+    outside = tmp_path / "outside" / "NSFS-039.mp4"
+    outside.parent.mkdir()
+    dest.rename(outside)
+    await repo.update_media_file(media_id, path=str(outside))
+    await repo.begin_organize_intent(
+        media_id, source_path=str(outside), dest_path=str(outside), library_root=lib.path, dest_library_id=None
+    )
+    await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, media_file_ids=[media_id])
+    )
+    assert await _organize_task_count(repo) == queued
+    assert outside.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_held_back_after_failed_duration_recheck_keeps_marker(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """片长重判出错、这次暂缓的待补文件: 之后还会被整理, 标记不清."""
+    lib, media_id, _dest = await _setup_pending(repo, tmp_path)
+    assert lib.id is not None
+    row = await repo.get_media_file(media_id)
+    assert row is not None
+    gone = await repo.create_media_file(  # 同一部片的另一份, 磁盘上已不在: 清点删掉它后重判片长
+        lib.id,
+        path=str(Path(lib.path) / "incoming" / "NSFS-039-B.mp4"),
+        number="NSFS-039",
+        status=MediaFileStatus.SCRAPED,
+        metadata_id=row.metadata_id,
+    )
+    assert gone.id is not None
+
+    async def recheck_fails(*_a: object, **_k: object) -> bool:
+        return False
+
+    monkeypatch.setattr("amane.handlers.file.recheck_after_removal", recheck_fails)
+    result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, media_file_ids=[media_id, gone.id])
+    )
+    assert result.result is not None and result.result.skipped >= 1
+    await _assert_sidecars_pending(repo, media_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_undo_of_media_path_drops_intent(repo: Repository, tmp_path: Path) -> None:
+    """测试模式撤回把库记录改回原路径: 这部片的整理意图 (含待补) 一并删掉, 免得对账再排整理把撤回做回去."""
+    from amane.handlers.test_mode import TestModeUndoHandler
+    from amane.library.journal import JournalEntry, JournalOp
+
+    lib, media_id, dest = await _setup_pending(repo, tmp_path)
+    intent = await repo.get_organize_intent(media_id)
+    assert intent is not None
+    src = Path(intent.source_path)
+    dest.rename(src)  # 文件系统已撤回
+    entry = JournalEntry(
+        seq=1, ts="t", op=JournalOp.MEDIA_PATH, path=str(src), dest=str(dest), media_file_id=media_id, library_id=lib.id
+    )
+    outcome = await TestModeUndoHandler(repo)._undo_media_path(entry)
+    assert outcome.status.name == "UNDONE"
+    assert await repo.list_organize_intents() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_and_library_delete_drop_intents(repo: Repository, tmp_path: Path) -> None:
+    """弃置影片、删库删掉 MediaFile 行时, 同事务删意图记录."""
+    from amane.db.discard import DiscardRecord
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert lib.id is not None and media.id is not None and media.metadata_id is not None
+    other = await repo.create_media_file(lib.id, path=str(src.parent / "ABC-001.mp4"), number="ABC-001")
+    assert other.id is not None
+    for mid in (media.id, other.id):
+        await repo.begin_organize_intent(
+            mid, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
+        )
+    assert await repo.apply_metadata_discard(media.metadata_id, DiscardRecord(reasons=["x"]), [media.id])
+    assert [i.media_file_id for i in await repo.list_organize_intents()] == [other.id]
+    await repo.delete_library(lib.id)
+    assert await repo.list_organize_intents() == []
