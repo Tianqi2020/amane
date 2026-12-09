@@ -14916,6 +14916,11 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Translation Failed'
         },
+        translation_ran: {
+            type: 'boolean',
+            title: 'Translation Ran',
+            default: true
+        },
         translation_failures: {
             items: {
                 $ref: '#/components/schemas/TranslationFailure'
