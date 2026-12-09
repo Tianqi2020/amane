@@ -824,6 +824,10 @@ class NfoReviewChoice(StrEnum):
     """人工另填的值."""
 
 
+RULE_REASON_PREFIX = "规则:"
+"""规则定值的字段审核 (``LLM`` 状态、``confidence`` 为空) 的 ``reason`` 前缀; 这类行不加锁."""
+
+
 class NfoFieldReview(SQLModel, table=True):
     """旧 NFO 导入时一个冲突字段的判定记录; 只记两边都有值且不一致的字段.
 

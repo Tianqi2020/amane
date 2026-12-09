@@ -248,7 +248,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         if unfinished.total:
             if policy == "restart":
                 try:
-                    await restart_unfinished(repo, resume_scope, auto_on_scrape=hot.nfo_import.auto_on_scrape)
+                    await restart_unfinished(repo, resume_scope)
                 except Exception:
                     # 重新开始出错不能让程序起不来: 退回询问, 旧任务原样留在队列里等用户决定.
                     logger.error("resume restart failed, falling back to ask", exc_info=True)

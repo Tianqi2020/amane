@@ -50,8 +50,6 @@ class ResumeOutcome(BaseModel):
     """无法改成重刮的整理 (审核页 / 手动提交、按目录或整库范围) 原样重提的条数."""
     kept_organized: int = 0
     """已整理落盘而没有重刮的影片数."""
-    cleared_field_reviews: int = 0
-    """一定会重新读旧 NFO 的重刮范围内清掉的字段审核 (待审与大模型判定的; 人工的保留)."""
 
 
 async def snapshot_unfinished(repo: Repository) -> frozenset[int]:
@@ -97,34 +95,7 @@ def _refresh_covers(refresh: RefreshPayload, media: MediaFile) -> bool:
     return refresh.library_id == media.library_id and media.status in refresh.scrape
 
 
-async def _clear_stale_reviews(
-    repo: Repository,
-    new_scrapes: Sequence[tuple[ScrapePayload, int]],
-    files: dict[int, MediaFile],
-    *,
-    auto_on_scrape: bool,
-) -> int:
-    """清掉本次重刮一定会重新判定的影片的旧字段审核, 返回清掉的条数.
-
-    范围: 重提的、有文件的刮削, 且载荷 ``legacy_nfo`` 为真, 或 ``nfo_import.auto_on_scrape`` 开着 (此时有文件的刮削都读旧 NFO).
-    只按番号的刮削与刷新派生的刮削不在范围内: 它们不一定读旧 NFO, 清了就没人重新判定.
-    身份待审不在这里删: 暂扣保持到重刮经 ``record_identity`` 重新判定完成.
-    """
-    metadata_ids: set[int] = set()
-    for scrape, _ in new_scrapes:
-        if scrape.media_file_id is None or not (scrape.legacy_nfo or auto_on_scrape):
-            continue
-        media = files.get(scrape.media_file_id)
-        if media is not None and media.metadata_id is not None:
-            metadata_ids.add(media.metadata_id)
-    cleared = await repo.clear_stale_field_reviews(metadata_ids)
-    logger.info("resume restart cleared stale reviews", field_reviews=cleared, metadata=len(metadata_ids))
-    return cleared
-
-
-async def restart_unfinished(
-    repo: Repository, scope: Collection[int], *, auto_on_scrape: bool = False
-) -> ResumeOutcome:
+async def restart_unfinished(repo: Repository, scope: Collection[int]) -> ResumeOutcome:
     """取消未完成的链上任务, 把还没整理落盘的影片重新刮削 (``use_cache`` 只含译文缓存).
 
     - 排队的刮削: 同一文件多条只留 id 最大的那条的载荷 (优先级取最大); 按番号刮削 (无文件) 同理按番号去重.
@@ -146,6 +117,7 @@ async def restart_unfinished(
         if task.type is TaskType.SCRAPE:
             scrape = ScrapePayload.model_validate(payload)
             scrape.use_cache = set(RESTART_CACHE)
+            scrape.reimport_reset = True
             key: int | str = (
                 scrape.media_file_id if scrape.media_file_id is not None else f"{scrape.number}:{scrape.content_type}"
             )
@@ -190,6 +162,7 @@ async def restart_unfinished(
         if parent is not None and len(ids) == 1:
             scrape = ScrapePayload.model_validate(parent.payload or {})
             scrape.use_cache = set(RESTART_CACHE)
+            scrape.reimport_reset = True
             scrape.media_file_id = todo[0]
             scrapes.setdefault(todo[0], (scrape, parent.priority))
         else:
@@ -222,12 +195,6 @@ async def restart_unfinished(
         # 不留半批: 把本次已建的新任务取消, 旧任务仍在队列里 (取消旧任务是最后一步, 失败时多半一个也没取消).
         await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=[task.id for task in created if task.id is not None])
         raise
-    try:
-        # 新任务都建好、旧任务都取消之后才清: 失败只留着旧审核 (无害, 暂扣也还在), 不回滚任务.
-        cleared_fields = await _clear_stale_reviews(repo, new_scrapes, files, auto_on_scrape=auto_on_scrape)
-    except Exception:
-        logger.warning("resume restart: clearing stale reviews failed", exc_info=True)
-        cleared_fields = 0
     outcome = ResumeOutcome(
         action="restart",
         cancelled=cancelled,
@@ -235,7 +202,6 @@ async def restart_unfinished(
         resubmitted_refreshes=len(refreshes),
         resubmitted_organizes=len(organize_resubmits),
         kept_organized=len(kept_organized),
-        cleared_field_reviews=cleared_fields,
     )
     logger.info("resume restart", **outcome.model_dump(exclude={"action"}))
     return outcome
