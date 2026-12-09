@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import structlog.testing
 from curl_cffi.const import CurlECode
 from curl_cffi.requests.exceptions import IncompleteRead
 
@@ -1032,3 +1033,86 @@ class TestBoundedDownload:
 
         # 判别边界落在「有没有切断」: 内核收发缓冲会吃掉几 MiB, 不能按 MB 级余量断言
         assert sent < total // 2
+
+
+class TestCloudflareChallenge:
+    """质询应答: 调用方能转浏览器 (``challenge_fails_fast``) 时一次失败, 否则照旧轮换 / 重试, 日志按场合降级."""
+
+    _BODY = b"<script>window._cf_chl_opt={cvId:'3'}</script>"
+    _URL = "https://www.javlibrary.com/cn/"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "headers", "body"),
+        [
+            (403, {}, _BODY),
+            (403, {"cf-mitigated": "challenge"}, b""),
+            (429, {"cf-mitigated": "challenge"}, b""),
+            (429, {}, _BODY),
+            (503, {"cf-mitigated": "Challenge"}, b"x"),
+            (503, {}, b"<title>Just a moment...</title> cloudflare"),
+        ],
+    )
+    async def test_fast_fail_sends_single_request(
+        self, monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], body: bytes
+    ):
+        session = _StubSession(_StubResponse(status=status, headers=headers, content=body))
+        client = _blocked_client(monkeypatch, session, max_retries=3)
+
+        with pytest.raises(RequestError) as exc_info:
+            await client.request("GET", self._URL, challenge_fails_fast=True)
+
+        assert len(session.calls) == 1
+        assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
+
+    @pytest.mark.asyncio
+    async def test_fast_fail_logs_info_only(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=403, content=self._BODY))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
+            await client.request("GET", self._URL, challenge_fails_fast=True)
+
+        assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["info"]
+        assert not any(e["event"] == "impersonate rotated" for e in logs)
+
+    @pytest.mark.asyncio
+    async def test_without_fast_fail_still_rotates_and_final_failure_is_error(self, monkeypatch: pytest.MonkeyPatch):
+        """get_json / get_bytes / download 等无处可转的调用: 轮换照旧, 过程日志降 info, 最终失败仍 error."""
+        session = _StubSession(_StubResponse(status=403, content=self._BODY))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError) as exc_info:
+            await client.request("GET", self._URL)
+
+        assert len(session.calls) == _MAX_IMPERSONATE_ROTATIONS + 1
+        assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
+        assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["error"]
+        assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} == {"info"}
+
+    @pytest.mark.asyncio
+    async def test_plain_403_rotates_and_logs_warning_and_error(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=403, content=b"forbidden"))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError) as exc_info:
+            await client.request("GET", "https://blocked.example/x", challenge_fails_fast=True)
+
+        assert len(session.calls) == _MAX_IMPERSONATE_ROTATIONS + 1
+        assert exc_info.value.reason is FailureReason.HTTP_ERROR
+        assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["error"]
+        assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} == {"warning"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [429, 503])
+    async def test_plain_retryable_status_still_retries_with_fast_fail(
+        self, monkeypatch: pytest.MonkeyPatch, status: int
+    ):
+        """没有质询特征的 429 / 503 不是质询: 照常重试."""
+        session = _StubSession(_StubResponse(status=status, content=b"slow down"))
+        client = _blocked_client(monkeypatch, session, max_retries=2)
+
+        with pytest.raises(RequestError):
+            await client.request("GET", self._URL, challenge_fails_fast=True)
+
+        assert len(session.calls) == 3
