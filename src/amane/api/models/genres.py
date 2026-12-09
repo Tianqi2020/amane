@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ...enums import GenreMappingAction, GenreMappingOrigin
 from ...parsing.genre_canon import GenreKind
@@ -25,9 +25,26 @@ class GenreCatalogResponse(BaseModel):
     items: list[GenreItem]
 
 
+NAME_SEPARATORS = "、・･·,，/／;；|"
+"""显示名里不许出现的分隔符: 复合类别名会按它们拆出别名, 新名含它们会让别名索引失真."""
+MAX_NAME_LENGTH = 40
+
+
 class GenreNameRequest(BaseModel):
     zh_cn: str | None = Field(default=None, description="简中显示名; 空表示不覆盖")
     zh_tw: str | None = Field(default=None, description="繁中显示名; 空表示不覆盖")
+
+    @field_validator("zh_cn", "zh_tw")
+    @classmethod
+    def _valid_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        name = value.strip()
+        if len(name) > MAX_NAME_LENGTH:
+            raise ValueError(f"显示名不能超过 {MAX_NAME_LENGTH} 个字符")
+        if any(ch in NAME_SEPARATORS or not ch.isprintable() for ch in name):
+            raise ValueError("显示名不能含分隔符 (、・·,/ 等) 或控制字符")
+        return name
 
 
 class GenreNameResponse(BaseModel):

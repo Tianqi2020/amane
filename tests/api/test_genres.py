@@ -51,6 +51,42 @@ async def test_rename_then_reset_follows_library_tags_without_nfo_sync(client: A
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_rename_rejects_names_that_would_not_decide_back_to_the_genre(
+    client: AsyncClient, repo: Repository
+) -> None:
+    await repo.upsert_metadata("GNB-1", tags=["NTR", "痴女"])
+    await repo.upsert_metadata("GNB-2", tags=["绿帽"])  # 库里已有这个写法, 还没有映射
+    await repo.upsert_metadata("GNB-3", tags=["寝取"])
+    await repo.set_genre_mapping("绿帽客", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="绿帽客")
+    await repo.upsert_metadata("GNB-4", tags=["绿帽客"])
+    cases = [
+        ("痴女", 409),  # 已是别的类别的显示名
+        ("偷拍", 409),
+        ("绿帽", 409),  # 库里已有同比对键、不属于本类别的标签
+        ("绿帽客", 409),  # 已被手动判成表外分类
+        ("寝取、绿帽", 422),  # 不许含分隔符 (会被拆成别名)
+        ("寝取·绿帽", 422),
+        ("x" * 41, 422),
+    ]
+    for name, status in cases:
+        assert (await client.put(f"genres/{NTR}/name", json={"zh_cn": name})).status_code == status, name
+    assert (await repo.list_genre_name_overrides()) == {}
+    meta = await repo.get_metadata_by_number("GNB-1")
+    assert meta is not None and meta.tags == ["NTR", "痴女"]
+    # 只改属于本类别的影片, 其它影片的标签原样.
+    ok = await client.put(f"genres/{NTR}/name", json={"zh_cn": "戴绿帽"})
+    assert ok.status_code == 200 and ok.json()["changed_metadata"] == 2
+    for number, expected in [
+        ("GNB-1", ["戴绿帽", "痴女"]),
+        ("GNB-3", ["戴绿帽"]),
+        ("GNB-2", ["绿帽"]),
+        ("GNB-4", ["绿帽客"]),
+    ]:
+        meta = await repo.get_metadata_by_number(number)
+        assert meta is not None and meta.tags == expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(("code", "status"), [("不存在", 404), (ATTR, 400)], ids=["unknown-code", "attribute-category"])
 async def test_rename_rejects_bad_code(client: AsyncClient, code: str, status: int) -> None:
     assert (await client.put(f"genres/{code}/name", json={"zh_cn": "x"})).status_code == status
