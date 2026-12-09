@@ -251,13 +251,13 @@
     "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
     "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?",
     "sources": {
+      "show": "Sources",
+      "hide": "Hide sources",
       "legacyNfo": "Legacy NFO",
-      "showFilms": "Films",
-      "hideFilms": "Hide",
       "more": "{{num}} more not listed",
-      "inexact": "(inferred)",
-      "inexactHint": "No site snapshot contains this exact spelling (a facet rule rewrote it); the source is the site the field was taken from",
-      "note": "Sources are the sites whose raw snapshot contains this exact spelling. Films marked inferred only tell which site the field was taken from."
+      "inferred": "Inferred (the field's primary site):",
+      "inferredHint": "No site snapshot contains this spelling (nor an original rewritten into it by an alias rule or translation); only the site the field was mainly taken from is known",
+      "loadFailed": "Failed to load sources"
     }
   },
   "retry": {
