@@ -21,6 +21,7 @@ import {
   IconTags,
   IconTrashX,
   IconUser,
+  IconVideo,
   IconZoomExclamation,
 } from "@tabler/icons-react";
 import type {
@@ -58,6 +59,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   nfo_field_sync: IconFileText,
   nfo_tag_repair: IconTagOff,
   genre_canonicalize: IconTags,
+  video_info_backfill: IconVideo,
   poster_upscale: IconArrowsDiagonal,
   tag_translation_repair: IconLanguage,
   tag_translate_leftover: IconLanguage,

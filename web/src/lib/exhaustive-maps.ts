@@ -9,6 +9,7 @@
 import type {
   ActorSortField,
   CacheKind,
+  CompletenessItem,
   ContentType,
   DownloadableResource,
   EmbeddingKind,
@@ -52,7 +53,7 @@ export type PanelOnlyTaskType =
   | "facet_dedup"
   | "nfo_tag_repair"
   | "genre_canonicalize"
-  | "tag_translation_repair";
+  | "video_info_backfill"
   | "tag_translation_repair"
   | "tag_translate_leftover";
 
@@ -133,6 +134,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "nfo_field_sync",
   "nfo_tag_repair",
   "genre_canonicalize",
+  "video_info_backfill",
   "poster_upscale",
   "tag_translation_repair",
   "tag_translate_leftover",
@@ -198,6 +200,25 @@ export const METADATA_MATCH_KINDS = exhaustiveTuple<MetadataMatchGroup>()(
   "director",
   "tag",
   "user_tag",
+);
+
+/** 信息完整度检查项; 顺序即界面显示顺序. */
+export const COMPLETENESS_ITEMS = exhaustiveTuple<CompletenessItem>()(
+  "title",
+  "plot",
+  "release",
+  "runtime",
+  "studio",
+  "publisher",
+  "series",
+  "directors",
+  "actors",
+  "tags",
+  "rating",
+  "thumb",
+  "poster",
+  "extrafanart",
+  "trailer",
 );
 
 export const FEED_ITEM_STATES = exhaustiveTuple<FeedItemState>()("active", "ignored", "all");

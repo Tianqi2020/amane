@@ -712,6 +712,7 @@ class TestScrapeTranslation:
             )
 
         assert result.success is True
+        assert result.result is not None
         assert result.result.translation_failed == ["title"]
         warned = [e for e in logs if e["event"] == "plot translation failed, kept original"]
         assert warned and warned[0]["field"] == "title"
@@ -747,6 +748,7 @@ class TestScrapeTranslation:
         second = await h.handle(payload)
 
         assert first.success is True and second.success is True
+        assert first.result is not None
         assert first.result.translation_failed == []
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None
@@ -781,6 +783,7 @@ class TestScrapeTranslation:
         )
 
         assert result.success is True
+        assert result.result is not None
         assert result.result.translation_failed == ["tags"]
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None and metadata.tags == ["Zzzz"]

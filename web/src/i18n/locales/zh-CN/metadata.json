@@ -556,5 +556,48 @@
       "savedNoRename": "已保存.",
       "note": "显示名优先级: 译名表里手动定的译名 > 这里改的 > 内置改写 > JavLibrary 原名. 改名后库里已有的对应标签随之改名 (只改库, 不写 NFO)."
     }
+  },
+  "completeness": {
+    "section": "信息完整度",
+    "mode": "缺信息",
+    "modes": {
+      "any": "不限",
+      "required": "缺必需项",
+      "items": "缺指定项"
+    },
+    "items": {
+      "title": "标题",
+      "plot": "简介",
+      "release": "发售日",
+      "runtime": "片长",
+      "studio": "制作商",
+      "publisher": "发行商",
+      "series": "系列",
+      "directors": "导演",
+      "actors": "演员",
+      "tags": "分类标签",
+      "rating": "评分",
+      "thumb": "封面",
+      "poster": "海报",
+      "extrafanart": "剧照",
+      "trailer": "预告片"
+    },
+    "requiredHint": "必需项缺失的部数: {{items}}. 必需项可在设置里调整",
+    "unscrapedOnly": "只看没刮到的",
+    "unscrapedOnlyHint": "排除来源本来就没有的缺项 (如素人片没有导演)",
+    "statsScope": "数字为全库 {{total}} 部 (不含已弃置) 中缺该项的部数, 不随上方筛选变化",
+    "badge": "缺 {{count}} 项",
+    "badgeTitle": "缺 {{count}} 项必需信息",
+    "sourceNone": "来源没有",
+    "detailTitle": "信息完整度",
+    "detailSummary": "必需项缺 {{count}} 项",
+    "detailComplete": "必需项齐全",
+    "state": {
+      "present": "有",
+      "missing": "没刮到",
+      "source_none": "来源没有"
+    },
+    "required": "必需",
+    "detailHint": "「没刮到」指各来源里有这项数据或没有可查的来源记录, 重新刮削可能补上; 「来源没有」指所有来源都没给这项."
   }
 }
