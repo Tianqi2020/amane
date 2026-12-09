@@ -32,6 +32,17 @@ class FileDuration:
         )
         return verdict is None
 
+    def far_from(self, runtime_minutes: int | None) -> bool | None:
+        """标称片长与文件时长差得很远: 差距大于 ``max(标称 × 30%, 30 分, 2 × 片长核对容差)`` 为 True (取三者里最严的).
+
+        用于判断两个来源条目是不是根本不同的片 (总集编对单体片), 比普通的「片长不符」严得多; 不判时为 None.
+        """
+        if runtime_minutes is None or runtime_minutes <= 0 or self.seconds <= 0:
+            return None
+        expected = runtime_minutes * 60.0
+        tolerance = max(expected * self.tolerance_percent / 100, self.tolerance_minutes * 60.0)
+        return abs(self.seconds - expected) > max(expected * 0.3, 30 * 60.0, 2 * tolerance)
+
 
 @dataclass
 class SearchQuery:
