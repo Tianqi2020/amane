@@ -79,7 +79,8 @@
     "test_mode_undo": "撤回测试模式",
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
-    "nfo_field_sync": "同步 NFO 名称"
+    "nfo_field_sync": "同步 NFO 名称",
+    "tag_translation_repair": "修复标签译名"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -184,7 +185,20 @@
       "unchanged": "无变化 {{value}}",
       "notFound": "没找到 NFO {{value}}",
       "failed": "失败 {{value}}",
-      "reorganize": "已提交整理 {{value}} 个"
+      "reorganize": "已提交整理 {{value}} 个",
+      "skippedUnorganized": "跳过 (源库未整理) {{value}}"
+    },
+    "tagRepair": {
+      "translationsDeleted": "删除译名 {{value}}",
+      "rulesDeleted": "删除别名规则 {{value}}",
+      "tagsChanged": "改名或并入标签 {{value}}",
+      "metadataAffected": "影片 {{value}}",
+      "nfoSyncTasks": "NFO 同步任务 {{value}}",
+      "ambiguous": "无法确定改回 {{value}}",
+      "filmsReverted": "按片改回影片 {{value}}",
+      "unverifiable": "没有刮削原文、未动 {{value}}",
+      "ruleSkipped": "别名规则改走、跳过 {{value}}",
+      "moveFailed": "改名失败 {{value}}"
     }
   },
   "status": {
@@ -216,7 +230,8 @@
       "test_mode_undo": "撤回测试模式",
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
-      "nfo_field_sync": "同步 NFO 名称"
+      "nfo_field_sync": "同步 NFO 名称",
+      "tag_translation_repair": "修复标签译名"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -599,5 +614,12 @@
     "awaitingReview": "等审核 {{count}}",
     "clearIncludeFailed": "含失败",
     "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}"
+  },
+  "held": {
+    "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
+    "release": "放行",
+    "confirmTitle": "放行被挡住的任务？",
+    "confirmOrganize": "将开始整理 {{count}} 个排队任务，会移动/改名库内的文件。",
+    "confirmCounts": "排队任务数：{{lines}}。"
   }
 }

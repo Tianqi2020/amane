@@ -960,3 +960,20 @@ def test_facet_dedup_config_defaults() -> None:
     config = HotSettings().facet_dedup
 
     assert (config.min_confidence, config.auto_merge, config.sync_nfo) == (0.8, True, True)
+
+
+@pytest.mark.parametrize(
+    ("llm", "language", "expected"),
+    [
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.ZH_CN, Language.ZH_CN),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.ZH_TW, Language.ZH_TW),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.JP, None),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.EN, None),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["title"]}, Language.ZH_CN, None),
+        ({"enabled": False, "api_key": "k", "translate_fields": ["tags"]}, Language.ZH_CN, None),
+        ({"enabled": True, "api_key": None, "translate_fields": ["tags"]}, Language.ZH_CN, None),
+    ],
+)
+def test_tag_glyph_target_requires_tag_translation_and_chinese_target(llm: dict, language: Language, expected) -> None:
+    hot = HotSettings.model_validate({"llm": llm, "scraping": {"field_language": {"tags": language}}})
+    assert hot.tag_glyph_target() == expected

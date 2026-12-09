@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
@@ -447,19 +447,19 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(Task, task_id)
 
-    async def claim_next_task(self) -> Task | None:
-        """认领优先级最高的 QUEUED 行, 标为 RUNNING.
+    async def claim_next_task(self, exclude_types: Collection[TaskType] = ()) -> Task | None:
+        """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
 
         选择与写入分两条语句, 因此 UPDATE 再带 ``status == QUEUED``: 候选在两步之间被取消,
         或被并发的认领取走时命中 0 行, 本轮不认领 (下一轮再取).
         """
         async with self._write_session() as session:
+            query = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
+            if exclude_types:
+                query = query.where(col(Task.type).not_in(list(exclude_types)))
             candidate = (
                 await session.exec(
-                    select(col(Task.id))
-                    .where(col(Task.status) == TaskStatus.QUEUED)
-                    .order_by(col(Task.priority).desc(), asc(col(Task.created_at)), col(Task.id).asc())
-                    .limit(1)
+                    query.order_by(col(Task.priority).desc(), asc(col(Task.created_at)), col(Task.id).asc()).limit(1)
                 )
             ).first()
             if candidate is None:

@@ -38,6 +38,7 @@ from ..handlers import (
     SemanticBenchmarkHandler,
     SemanticIndexHandler,
     SeriesRefreshHandler,
+    TagTranslationRepairHandler,
     TestModeUndoHandler,
     UpscaleHandler,
 )
@@ -302,7 +303,9 @@ class AppRuntime:
 
     def _hot_key(self) -> str:
         """重建所依赖的热配置指纹: 去掉改动即时生效、与 worker / 处理器 / 网络栈无关的分区."""
-        return self.config.hot.model_dump_json(exclude=REBUILD_INERT_SECTIONS)
+        exclude: dict[str, Any] = dict.fromkeys(REBUILD_INERT_SECTIONS, True)
+        exclude["worker"] = {"held_types": True}  # worker 每次认领时现读, 不必重建
+        return self.config.hot.model_dump_json(exclude=exclude)
 
     def current_adjudicator(self) -> ConflictAdjudicator | None:
         """当前 worker 的刮削处理器所用的裁决器 (随热配置重建而更新); 未启用或缺密钥时为 None."""
@@ -708,6 +711,7 @@ def build_handlers(
         TaskType.FACET_DEDUP: FacetDedupHandler(
             repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy)
         ),
+        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
