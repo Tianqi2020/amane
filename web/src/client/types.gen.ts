@@ -5650,6 +5650,12 @@ export type OrphanCleanupResponse = {
      * Deleted Total
      */
     deleted_total?: number;
+    /**
+     * Backup
+     *
+     * 删除前生成的数据库备份路径; dry_run 时为空
+     */
+    backup?: string | null;
 };
 
 /**
@@ -8319,15 +8325,9 @@ export type TaskResumeResponse = {
     /**
      * Cleared Field Reviews
      *
-     * 重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留)
+     * 一定会重新读旧 NFO 的重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留); 身份待审不清, 由重刮重新判定
      */
     cleared_field_reviews?: number;
-    /**
-     * Cleared Identity Reviews
-     *
-     * 重刮范围内清掉的身份待审数 (清掉即解除暂扣)
-     */
-    cleared_identity_reviews?: number;
 };
 
 /**
