@@ -272,8 +272,9 @@ class LocalNfoCrawler(Crawler):
         # base_url 仅占位 (本源不发 HTTP); 保留以满足注册表 / 限速器构建约定.
         return CrawlerProfile(name=SiteName.LOCAL_NFO, base_url="http://localhost")
 
-    def __init__(self, client: HttpClient, config: SiteConfig | None = None):
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None, tag_rules: Sequence[NfoTagRules] = ()):
         super().__init__(client, config=config)
+        self._tag_rules = tag_rules
 
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:
@@ -292,7 +293,7 @@ class LocalNfoCrawler(Crawler):
             self.logger.info("miss", duration_s=elapsed)
             return None
         path, content = found
-        result = parse_nfo(content, query.number)
+        result = parse_nfo(content, query.number, tag_rules=self._tag_rules)
         if result is None:
             self.logger.warning("nfo unparsable", path=str(path))
             return None

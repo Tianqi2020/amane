@@ -46,8 +46,8 @@ _VALUE = "{value}"
 _BUILTIN_VALUELESS = frozenset({"中文字幕"})
 """MDCx 写的无值标记; 与本程序默认写法相同, 但不依赖设置."""
 
-_PROMO_RE = re.compile(r"[%％]\s*(?:OFF|オフ)|セール(?!ス)|キャンペーン", re.IGNORECASE)
-"""DMM / MGS 的促销活动名 (``50％OFFセール第7弾`` 等), 不是影片类型. ``セールスマン`` 之类不算."""
+_PROMO_RE = re.compile(r"[%％]\s*(?:OFF|オフ)|セール(?!ス)|キャンペーン(?!ガール)", re.IGNORECASE)
+"""DMM / MGS 的促销活动名 (``50％OFFセール第7弾`` 等), 不是影片类型. ``セールスマン`` 与 DMM 分类 ``キャンペーンガール`` 不算."""
 
 _GLUE_DOTS = "·・･•‧∙"
 _GLUED_RE = re.compile(rf"^(?P<head>.+?)\s*[{_GLUE_DOTS}]\s*4P$", re.IGNORECASE)
@@ -68,6 +68,9 @@ def _template_match(category: NfoTagCategory, template: str, name: str) -> bool:
     if _VALUE not in template:
         return name == _norm(template)
     prefix, _, suffix = (_norm(part) for part in template.partition(_VALUE))
+    if not prefix and not suffix:
+        # 只有 {value} 的写法与影片类型无法区分, 任何分类都不参与.
+        return False
     value = name[len(prefix) : len(name) - len(suffix)] if len(name) > len(prefix) + len(suffix) else ""
     if not value or not (name.startswith(prefix) and name.endswith(suffix)):
         return False
@@ -76,8 +79,7 @@ def _template_match(category: NfoTagCategory, template: str, name: str) -> bool:
         return value in _DEFINITIONS
     if category is NfoTagCategory.FRAME_RATE:
         return _FRAME_RATE_RE.fullmatch(value) is not None
-    # 只有 {value} 的写法与影片类型无法区分, 不当生成型.
-    return bool(prefix or suffix)
+    return True
 
 
 def number_prefixes(number: str | None) -> set[str]:
@@ -151,7 +153,7 @@ def clean_imported_tags(
     for tag in tags:
         if is_generated_tag(tag, rules, number):
             continue
-        parts = split_glued_tag(tag)
-        for part in parts or [tag]:
-            out.setdefault(part)
+        for part in split_glued_tag(tag) or [tag]:
+            if not is_generated_tag(part, rules, number):
+                out.setdefault(part)
     return list(out)
