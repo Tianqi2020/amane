@@ -4,7 +4,7 @@ import hashlib
 import os
 import shutil
 import tempfile
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
+from PIL import Image
 
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent
@@ -64,6 +65,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.duplicates import nfo_version
+from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import single_library_series_template_error
@@ -583,6 +585,14 @@ async def reconcile_organize_intents(repo: Repository, safe_dirs: Sequence[Path]
     )
 
 
+def _organized_note(dest_name: str, legacy_resources: Sequence[str]) -> str:
+    """工作记录「说明」列: 去向库, 以及线上没有可用资源时改用了源目录旧资源."""
+    notes = [f"到 {dest_name}"] if dest_name else []
+    if legacy_resources:
+        notes.append("线上无可用资源, 用了源目录旧资源: " + "、".join(legacy_resources))
+    return "; ".join(notes)
+
+
 @dataclass
 class FileOperationsResult:
     outcome: PlaceOutcome
@@ -592,6 +602,8 @@ class FileOperationsResult:
     """CONFLICT 时被占用的目标路径."""
     subtitle_conflicts: list[SubtitleConflict] = field(default_factory=list)
     error: str | None = None
+    legacy_resources: list[str] = field(default_factory=list)
+    """线上没有可用资源、改用源目录旧文件的资源类别 (thumb / poster / fanart / trailer / extrafanart)."""
 
 
 async def execute_file_operations(
@@ -613,6 +625,8 @@ async def execute_file_operations(
     trash_batch: TrashBatch | None = None,
     before_move: Callable[[Path, Path], Awaitable[None]] | None = None,
     subtitle_extensions: Sequence[str] | None = None,
+    source_library: Library | None = None,
+    legacy_context: LegacyContext | None = None,
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_external_subtitle``.
 
@@ -626,6 +640,9 @@ async def execute_file_operations(
     视频已经落到新位置, 调用方必须据此把数据库路径提交过去.
 
     ``subtitle_extensions`` 是在源视频旁发现字幕的扩展名, 应取源文件所在库的设置; None 时取 ``library`` 的设置.
+
+    ``source_library`` 是源文件所在库: 线上拿不到某类资源 (无 URL / 下载失败 / 占位图) 时, 按它的模板与常见命名在
+    源目录里找旧资源, 复制 (不是移动) 到新位置. 未传时只按常见命名找.
     """
     source_path = await existing_disk_path(Path(media_file.path))
     if source_path is None:
@@ -646,10 +663,11 @@ async def execute_file_operations(
         return FileOperationsResult(outcome=PlaceOutcome.FAILED, error=check.error)
 
     # 下载图片; 水印打在库路径副本上, 不能修改 Resource 原图.
-    if web_client and download_images:
+    legacy_used: list[str] = []
+    if download_images:
         logger.debug("downloading images via store", number=metadata.number)
         kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
-        await _download_images_via_store(
+        legacy_used = await _download_images_via_store(
             metadata,
             resource_store,
             web_client,
@@ -661,6 +679,9 @@ async def execute_file_operations(
             watermark_dir=watermark_dir,
             library=library,
             trash_batch=trash_batch,
+            source_video=source_path,
+            source_library=source_library,
+            legacy_context=legacy_context,
         )
 
     # 发现字幕: 必须在视频移动前检查同目录.
@@ -758,7 +779,10 @@ async def execute_file_operations(
     if org_result.outcome is PlaceOutcome.PLACED:
         logger.debug("file operations done", number=metadata.number, dest=str(org_result.dest), mode=str(move_mode))
         return FileOperationsResult(
-            outcome=PlaceOutcome.PLACED, dest=org_result.dest, subtitle_conflicts=subtitle_conflicts
+            outcome=PlaceOutcome.PLACED,
+            dest=org_result.dest,
+            subtitle_conflicts=subtitle_conflicts,
+            legacy_resources=legacy_used,
         )
     logger.debug("file operations failed", number=metadata.number, error=org_result.error)
     return FileOperationsResult(outcome=PlaceOutcome.FAILED, error=org_result.error)
@@ -779,6 +803,7 @@ async def apply_file_operations(
     trash_batch: TrashBatch | None = None,
     dest_library: Library | None = None,
     on_move_start: Callable[[], None] | None = None,
+    legacy_context: LegacyContext | None = None,
 ) -> FileOperationsResult | None:
     """缺少 media_file_id 或对应记录时返回 None (跳过, 不视为失败).
 
@@ -850,6 +875,8 @@ async def apply_file_operations(
         trash_batch=trash_batch,
         before_move=_record_intent,
         subtitle_extensions=library.subtitle_extensions,
+        source_library=library,
+        legacy_context=legacy_context,
     )
     if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
         await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
@@ -1006,6 +1033,8 @@ class PlaceResult(StrEnum):
     """开启「保留已有图片」且目标已存在, 原样保留."""
     CROP_FAILED = "crop_failed"
     """从封面裁切海报失败, 库内现有海报原样保留."""
+    SKIPPED = "skipped"
+    """旧资源读不了或已损坏 (截断的 png 等): 没写, 记了警告, 整理照常继续."""
     NOT_CROPPABLE = "not_croppable"
     """按配置与内容类型不允许从封面裁切海报."""
 
@@ -1083,10 +1112,48 @@ class LibraryImagePlacer:
             raise
         return PlaceResult.WRITTEN
 
-    def place(self, source: Path, target: Path, *, cover: bool = False) -> PlaceResult:
-        """``cover`` 为真时在库外副本上打水印; ``source`` 本身不会被改动."""
+    def _as_jpeg(self, source: Path) -> Path | None:
+        """非 JPEG 的图 (旧资源里的 png / webp) 在库外临时目录转成 JPEG, 质量取 ``scraping.jpeg_quality``.
+
+        读不了或已损坏 (截断、解压炸弹保护等) 返回 None, 由调用方跳过这张."""
+        try:
+            with Image.open(source) as img:
+                if img.format == "JPEG":
+                    return source
+                quality = self._config.scraping.jpeg_quality if self._config is not None else 95
+                out = self._staging(".jpg")
+                img.convert("RGB").save(out, "JPEG", quality=quality)
+                return out
+        except Exception as exc:  # 各图片插件对损坏文件抛的异常类型不一 (OSError / ValueError / SyntaxError / DecompressionBombError ...)
+            logger.warning("legacy image unreadable, skipped", source=str(source), error=str(exc))
+            return None
+
+    @staticmethod
+    def _legacy_readable(source: Path) -> bool:
+        try:
+            with source.open("rb") as f:
+                f.read(1)
+        except OSError as exc:
+            logger.warning("legacy file unreadable, skipped", source=str(source), error=str(exc))
+            return False
+        return True
+
+    def place(
+        self, source: Path, target: Path, *, cover: bool = False, ensure_jpeg: bool = False, legacy: bool = False
+    ) -> PlaceResult:
+        """``cover`` 为真时在库外副本上打水印; ``source`` 本身不会被改动.
+
+        ``legacy`` 为真表示源是源目录里的旧资源: 读不了 (权限、已损坏) 时返回 ``SKIPPED``, 不让一张坏文件拖垮整理.
+        ``ensure_jpeg`` 为真且目标是 .jpg / .jpeg 时, 内容不是 JPEG 的源先转成 JPEG 再落盘 (模板名不变)."""
         if self._keep and target.exists():
             return PlaceResult.KEPT
+        if legacy and not self._legacy_readable(source):
+            return PlaceResult.SKIPPED
+        if ensure_jpeg and target.suffix.lower() in (".jpg", ".jpeg"):
+            converted = self._as_jpeg(source)
+            if converted is None:
+                return PlaceResult.SKIPPED
+            source = converted
         final = source
         if cover and self._stamps:
             final = self._staging(target.suffix)
@@ -1094,8 +1161,8 @@ class LibraryImagePlacer:
             self._apply_watermark(final)
         return self._install(final, target)
 
-    def place_cropped_poster(self, thumb_source: Path, target: Path) -> PlaceResult:
-        """从未打水印的封面源文件裁切海报, 水印只在裁出的海报上打一层."""
+    def place_cropped_poster(self, thumb_source: Path, target: Path, *, watermark: bool = True) -> PlaceResult:
+        """从未打水印的封面源文件裁切海报, 水印只在裁出的海报上打一层 (``watermark`` 为假时不打)."""
         if self._keep and target.exists():
             return PlaceResult.KEPT
         config = self._config
@@ -1116,7 +1183,8 @@ class LibraryImagePlacer:
             # 裁切失败是软失败 (与刮削期一致): 库内现有海报原样保留, 只记错误日志, 不使整理失败.
             logger.error("poster crop failed, existing poster kept", poster=str(target))
             return PlaceResult.CROP_FAILED
-        self._apply_watermark(cropped)
+        if watermark:
+            self._apply_watermark(cropped)
         return self._install(cropped, target)
 
 
@@ -1135,13 +1203,31 @@ def _place_library_images(
     watermark_dir: Path | None,
     library_root: Path | None = None,
     trash_batch: TrashBatch | None = None,
-) -> bool:
-    # 复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上.
-    # fanart 没有刮削来源, 内容取 thumb, 随 thumb 一同重写.
-    # 逐张处理 (库外生成 → 逐字节比较 → 不同才回收旧图再写入) 由 LibraryImagePlacer 完成.
+    thumb_legacy: bool = False,
+    poster_legacy: bool = False,
+    trailer_target: Path | None = None,
+    fanart_from_thumb: bool = False,
+    fanart_local: Path | None = None,
+    legacy_kinds: set[str] | None = None,
+) -> tuple[bool, set[str]]:
+    """返回 (预告片已校验, ``legacy_kinds`` 里真正写进新位置的类别).
+
+    复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上.
+    fanart 没有刮削来源, 内容取 thumb, 随 thumb 一同重写.
+    逐张处理 (库外生成 → 逐字节比较 → 不同才回收旧图再写入) 由 LibraryImagePlacer 完成.
+
+    旧资源 (``*_legacy``) 只补新位置缺的, 按原样复制不打水印; 旧封面只在新位置没有海报时才裁海报 (裁出的也不打水印).
+    ``fanart_from_thumb``: 新位置已有 thumb、缺 fanart, 用新位置的 thumb 补 fanart.
+    """
     keep = config.scraping.keep_existing_images if config is not None else False
     batch = trash_batch if trash_batch is not None else TrashBatch.start(TrashBatchKind.UNKNOWN)
     trailer_verified = False
+    wanted = legacy_kinds or set()
+    written: set[str] = set()
+
+    def wrote(kind: str, result: PlaceResult) -> None:
+        if kind in wanted and result is PlaceResult.WRITTEN:
+            written.add(kind)
 
     with LibraryImagePlacer(
         config=config,
@@ -1152,26 +1238,73 @@ def _place_library_images(
         trash_batch=batch,
         keep=keep,
     ) as placer:
+        if fanart_from_thumb and DownloadableResource.thumb in kinds and not _is_nonempty_file_sync(paths.fanart):
+            placer.place(paths.thumb, paths.fanart)
+        if (
+            fanart_local is not None
+            and DownloadableResource.thumb in kinds
+            and not _is_nonempty_file_sync(paths.fanart)
+        ):
+            wrote("fanart", placer.place(fanart_local, paths.fanart, **_jpeg(True)))
+
         if thumb_local is not None and DownloadableResource.thumb in kinds:
-            placer.place(thumb_local, paths.thumb, cover=True)
-            placer.place(thumb_local, paths.fanart)
+            if not (thumb_legacy and paths.thumb.exists()):
+                wrote("thumb", placer.place(thumb_local, paths.thumb, cover=not thumb_legacy, **_jpeg(thumb_legacy)))
+            if not (thumb_legacy and paths.fanart.exists()):
+                wrote("thumb", placer.place(thumb_local, paths.fanart, **_jpeg(thumb_legacy)))
 
         if DownloadableResource.poster in kinds:
             if poster_local is not None:
-                placer.place(poster_local, paths.poster, cover=True)
-            elif thumb_local is not None:
-                placer.place_cropped_poster(thumb_local, paths.poster)
+                wrote(
+                    "poster",
+                    placer.place(poster_local, paths.poster, cover=not poster_legacy, **_jpeg(poster_legacy)),
+                )
+            elif thumb_local is not None and not (thumb_legacy and _is_nonempty_file_sync(paths.poster)):
+                # 坏的旧封面不会从这里抛出 (crop_poster 内部转成 CROP_FAILED); 媒体库写入失败照常抛出.
+                placer.place_cropped_poster(thumb_local, paths.poster, watermark=not thumb_legacy)
 
         if trailer_local is not None and DownloadableResource.trailer in kinds:
-            trailer_verified = _place_trailer(placer, trailer_local, paths.trailer)
+            target = trailer_target or paths.trailer
+            if "trailer" in wanted:
+                existed = _is_nonempty_file_sync(target)
+                trailer_verified = _place_trailer(placer, trailer_local, target, legacy=True)
+                if not existed and _is_nonempty_file_sync(target):
+                    written.add("trailer")
+            else:
+                trailer_verified = _place_trailer(placer, trailer_local, target)
 
         # 已有剧照目录视为一整套, 不往里混入命名规则不同的新图.
         extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
         if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
             for name, p in extrafanart_targets:
-                placer.place(p, paths.extrafanart_dir / name)
+                wrote(
+                    "extrafanart",
+                    placer.place(
+                        p, paths.extrafanart_dir / name, **({"legacy": True} if "extrafanart" in wanted else {})
+                    ),
+                )
 
-    return trailer_verified
+    return trailer_verified, written
+
+
+async def _cached_first_local(urls: list[str], store: ResourceStore) -> Path | None:
+    """只查缓存 (不下载): 内部 ``/api/resources/<hash>`` 按 hash 找, 外部 URL 按地址找."""
+    for url in urls:
+        token = internal_url_hash(url)
+        if token is not None:
+            found = await store.get_by_url_hash(token)
+            if found is not None:
+                return found[1]
+            continue
+        path = await store.resolve(url)
+        if path is not None:
+            return await store.preferred(url, path)
+    return None
+
+
+def _jpeg(legacy: bool) -> dict[str, bool]:
+    """旧资源: 读不了就跳过, 落盘前确保是 JPEG (见 ``LibraryImagePlacer.place``); 线上资源不带这些参数."""
+    return {"legacy": True, "ensure_jpeg": True} if legacy else {}
 
 
 def _file_sha256(path: Path) -> str:
@@ -1182,20 +1315,20 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path) -> bool:
+def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path, *, legacy: bool = False) -> bool:
     """放置预告片; 仅当库内文件已确认与缓存一致时返回真, 调用方据此才可清缓存.
 
     源文件在放置前消失 (并发任务已清掉缓存) 只跳过预告片, 不使整理失败.
     WRITTEN 比大小与 SHA-256; UNCHANGED 时 ``_install`` 已逐字节比较过, 只比大小.
     """
     try:
-        result = placer.place(source, target)
+        result = placer.place(source, target, legacy=True) if legacy else placer.place(source, target)
     except FileNotFoundError:
         if source.exists():
             raise
         logger.warning("trailer cache file vanished, trailer skipped", source=str(source), target=str(target))
         return False
-    if result is PlaceResult.KEPT:
+    if result in (PlaceResult.KEPT, PlaceResult.SKIPPED):
         return False
     try:
         if target.stat().st_size != source.stat().st_size:
@@ -1216,18 +1349,20 @@ def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path) -> bo
     return True
 
 
-@in_thread
-def _is_nonempty_file(path: Path) -> bool:
+def _is_nonempty_file_sync(path: Path) -> bool:
     try:
         return path.is_file() and path.stat().st_size > 0
     except OSError:
         return False
 
 
+_is_nonempty_file = in_thread(_is_nonempty_file_sync)
+
+
 async def _download_images_via_store(
     metadata: Metadata,
     store: ResourceStore,
-    client: WebClient,
+    client: WebClient | None,
     paths: ResolvedPaths,
     config: HotSettings | None,
     kinds: set[DownloadableResource],
@@ -1236,20 +1371,26 @@ async def _download_images_via_store(
     watermark_dir: Path | None = None,
     library: Library | None = None,
     trash_batch: TrashBatch | None = None,
-) -> None:
-    """优先用 Resource 已有文件; 缺失则现场 acquire.
+    source_video: Path | None = None,
+    source_library: Library | None = None,
+    legacy_context: LegacyContext | None = None,
+) -> list[str]:
+    """优先用 Resource 已有文件; 缺失则现场 acquire. 返回改用源目录旧资源的类别.
+
+    线上没有可用资源 (无 URL / 下载失败 / 占位图, 或没有网络客户端) 的类别, 在 ``source_video`` 所在目录找旧刮削
+    留下的同类文件 (见 ``organize/legacy_assets.py``), 复制到新位置; 线上有可用资源时不用旧的.
 
     剧照文件名在这里渲染: 补零宽度取决于本轮剧照数量, 只有拿到文件列表后才定得下来.
     """
-    thumb_local = None
-    if DownloadableResource.thumb in kinds:
-        thumb_urls = metadata.thumb_urls
-        thumb_local = await acquire_first_local(thumb_urls, store, client) if thumb_urls else None
 
-    poster_local = None
-    if DownloadableResource.poster in kinds:
-        poster_urls = metadata.poster_urls
-        poster_local = await acquire_first_local(poster_urls, store, client) if poster_urls else None
+    async def online_local(urls: list[str]) -> Path | None:
+        if not urls:
+            return None
+        # 没有网络客户端时只查缓存 (含内部 /api/resources 资源): 缓存里有就是线上有.
+        return await acquire_first_local(urls, store, client) if client else await _cached_first_local(urls, store)
+
+    thumb_local = await online_local(metadata.thumb_urls) if DownloadableResource.thumb in kinds else None
+    poster_local = await online_local(metadata.poster_urls) if DownloadableResource.poster in kinds else None
 
     trailer_url: str | None = None
     trailer_local = None
@@ -1261,7 +1402,12 @@ async def _download_images_via_store(
             if trailer_local is not None:
                 trailer_url = url
                 break
-        if trailer_local is None and metadata.trailer_urls and not await _is_nonempty_file(paths.trailer):
+        if (
+            trailer_local is None
+            and client is not None
+            and metadata.trailer_urls
+            and not await _is_nonempty_file(paths.trailer)
+        ):
             trailer_url, trailer_local = await _acquire_first_hit(
                 metadata.trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES
             )
@@ -1269,18 +1415,74 @@ async def _download_images_via_store(
     extrafanart: list[Path] = []
     if DownloadableResource.extrafanart in kinds:
         extrafanart_by_site = metadata.extrafanart_urls
-        if extrafanart_by_site:
+        if extrafanart_by_site and client is not None:
             priority = list(extrafanart_by_site.keys())
             extrafanart = await store.acquire_extrafanart(extrafanart_by_site, priority, client)
+
+    # 线上没拿到的类别回退到源目录旧资源 (只补新位置缺的; 线上有就不用旧的, 剧照部分下载成功也算有).
+    thumb_legacy = poster_legacy = fanart_from_thumb = False
+    legacy_kinds: set[str] = set()
+    trailer_target = paths.trailer
+    extrafanart_legacy = False
+    present = await _present_targets(paths)
+    thumb_needed = DownloadableResource.thumb in kinds and thumb_local is None and not {"thumb", "fanart"} <= present
+    poster_needed = DownloadableResource.poster in kinds and poster_local is None and "poster" not in present
+    trailer_needed = (
+        DownloadableResource.trailer in kinds and trailer_local is None and not await _is_nonempty_file(paths.trailer)
+    )
+    extrafanart_needed = DownloadableResource.extrafanart in kinds and not extrafanart
+    fanart_only = thumb_needed and "thumb" in present
+    if fanart_only:
+        # 新位置已有 thumb、缺 fanart: 不用源目录旧 thumb 顶替已有的 thumb, 只补 fanart (见下).
+        thumb_needed = False
+    fanart_local: Path | None = None
+    if source_video is not None and (
+        thumb_needed or poster_needed or trailer_needed or extrafanart_needed or fanart_only
+    ):
+        legacy = await _find_legacy_assets(source_video, metadata, source_library, paths, legacy_context)
+        if thumb_needed:
+            # fanart 与 thumb 同源: 没有旧 thumb 时用旧 fanart 顶上.
+            thumb_local = legacy.thumb or legacy.fanart
+            if thumb_local is not None:
+                thumb_legacy = True
+                legacy_kinds.add("thumb")
+        if fanart_only and legacy.fanart is not None:
+            # 有旧 fanart 时优先用它 (新位置的 thumb 可能打过封面角标, fanart 不该带).
+            fanart_local = legacy.fanart
+            legacy_kinds.add("fanart")
+        if poster_needed and legacy.poster is not None:
+            poster_local, poster_legacy = legacy.poster, True
+            legacy_kinds.add("poster")
+        if trailer_needed and legacy.trailer is not None:
+            candidate_target = paths.trailer
+            if legacy.trailer.suffix.lower() != paths.trailer.suffix.lower():
+                candidate_target = paths.trailer.with_suffix(legacy.trailer.suffix)
+            # 换了扩展名的目标上已有预告片时同样视为已入库.
+            if not await _is_nonempty_file(candidate_target):
+                trailer_local, trailer_target = legacy.trailer, candidate_target
+                legacy_kinds.add("trailer")
+        if extrafanart_needed and legacy.extrafanart:
+            extrafanart = legacy.extrafanart
+            extrafanart_legacy = True
+            legacy_kinds.add("extrafanart")
+
+    if fanart_only and fanart_local is None and not (config is not None and config.watermark.enabled):
+        # 没有旧 fanart: 没开封面角标时 thumb 是干净的, 拿新位置的 thumb 补 fanart; 开了就不补 (fanart 不该带角标).
+        fanart_from_thumb = True
 
     # 名字与源文件成对落地: 文件名模板只能在这里渲染, 宽度取决于本轮张数.
     extrafanart_targets: list[tuple[str, Path]] = []
     if extrafanart:
         template = library.extrafanart_name_template if library is not None else None
         names = render_extrafanart_names(template or EXTRAFANART_NAME_TEMPLATE_DEFAULT, paths.context, len(extrafanart))
+        if extrafanart_legacy:
+            # 旧剧照保留原扩展名 (png / webp 不改名成 .jpg).
+            names = [
+                Path(name).with_suffix(src.suffix.lower()).name for name, src in zip(names, extrafanart, strict=True)
+            ]
         extrafanart_targets = list(zip(names, extrafanart, strict=True))
 
-    trailer_verified = await _place_library_images(
+    trailer_verified, written = await _place_library_images(
         paths,
         thumb_local=thumb_local,
         poster_local=poster_local,
@@ -1293,12 +1495,71 @@ async def _download_images_via_store(
         watermark_dir=watermark_dir,
         library_root=Path(library.path) if library is not None else None,
         trash_batch=trash_batch,
+        thumb_legacy=thumb_legacy,
+        poster_legacy=poster_legacy,
+        trailer_target=trailer_target,
+        fanart_from_thumb=fanart_from_thumb,
+        fanart_local=fanart_local,
+        legacy_kinds=legacy_kinds,
     )
+    # 只有真写进新位置的才算用了旧资源 (原地整理逐字节相同 / 开了「保留已有图片」时不误报).
+    legacy_used = sorted(written)
+    if legacy_used:
+        logger.info(
+            "online resources unavailable, copied legacy files from source directory",
+            number=metadata.number,
+            kinds=legacy_used,
+            source_dir=str(source_video.parent) if source_video is not None else "",
+        )
     if trailer_verified and trailer_url is not None:
         try:
             await store.invalidate(trailer_url)
         except Exception as exc:  # 删缓存是回收空间, 失败 (例如文件被并发任务占用) 不影响整理结果
             logger.warning("failed to evict trailer cache", url=trailer_url, error=str(exc))
+    return legacy_used
+
+
+@in_thread
+def _present_targets(paths: ResolvedPaths) -> set[str]:
+    """新位置上已经有内容的图片类目标 (旧资源只补缺, 不覆盖已有的)."""
+    named = {"thumb": paths.thumb, "poster": paths.poster, "fanart": paths.fanart}
+    return {name for name, path in named.items() if _is_nonempty_file_sync(path)}
+
+
+@in_thread
+def _snapshot_source_titles(
+    directories: set[Path], media_extensions: Iterable[str], subtitle_extensions: Iterable[str]
+) -> dict[str, frozenset[str]]:
+    return snapshot_titles(directories, media_extensions, subtitle_extensions)
+
+
+@in_thread
+def _find_legacy_assets(
+    source_video: Path,
+    metadata: Metadata,
+    source_library: Library | None,
+    paths: ResolvedPaths,
+    context: LegacyContext | None = None,
+) -> LegacyAssets:
+    """旧资源与新位置同一路径 (原地整理) 的候选被跳过; 新位置剧照目录已有内容时不再往里混旧剧照."""
+    assets = find_legacy_assets(
+        source_video,
+        metadata,
+        source_library,
+        target_thumb=paths.thumb,
+        target_poster=paths.poster,
+        target_fanart=paths.fanart,
+        target_trailer=paths.trailer,
+        target_extrafanart_dir=paths.extrafanart_dir,
+        video_extensions=context.video_extensions if context is not None else (),
+        known_titles=context.known_titles if context is not None else None,
+    )
+    try:
+        if assets.extrafanart and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir()):
+            assets.extrafanart = []
+    except OSError:
+        assets.extrafanart = []
+    return assets
 
 
 @in_thread
@@ -1494,6 +1755,13 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         conflicts: list[OrganizeConflict] = []
         failed = 0
         total = len(live)
+        # 旧资源回退要判断目录里是不是只有一部片: 先于任何视频被挪走, 按源目录记一份片数快照 (之后目录会被腾空).
+        legacy_ctx = LegacyContext(
+            frozenset(media_extensions),
+            await _snapshot_source_titles(
+                {Path(mf.path).parent for mf in live}, media_extensions, library.subtitle_extensions
+            ),
+        )
         # 本次任务共用一个回收批次: 关闭保留已有图片时, 被替换的旧图都归入同一个批次目录.
         trash_batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
         # 只有移动方式会移走源文件, 复制 / 硬链接 / 符号链接不腾空目录.
@@ -1669,7 +1937,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             number=_metadata.number,
                             source=_path,
                             dest=result.dest,
-                            note=(f"到 {_dest_name}" if _dest_name else "") if placed else (result.error or ""),
+                            note=_organized_note(_dest_name, result.legacy_resources)
+                            if placed
+                            else (result.error or ""),
                         )
 
                     await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
@@ -1684,6 +1954,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         on_cancel_settled=_record_settled,
                         hot=file_hot,
                         web_client=web_client,
+                        legacy_context=legacy_ctx,
                     )
                     if fop_result is None:
                         skipped += 1
@@ -1711,7 +1982,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                     number=metadata.number,
                                     source=path_str,
                                     dest=fop_result.dest,
-                                    note=f"到 {dest_library.name}" if dest_library is not None else "",
+                                    note=_organized_note(
+                                        dest_library.name if dest_library is not None else "",
+                                        fop_result.legacy_resources,
+                                    ),
                                 )
                             if collect_prune:
                                 prune_candidates.update(ancestor_dirs(file_path, library_root=library_root))
@@ -1808,6 +2082,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         hot: HotSettings,
         web_client: WebClient | None,
         on_cancel_settled: Callable[[FileOperationsResult | None], Awaitable[None]] | None = None,
+        legacy_context: LegacyContext | None = None,
     ) -> FileOperationsResult | None:
         """一个文件的「挪动 -> 附属文件 -> 提交数据库路径」: 取消到来时不会停在中间.
 
@@ -1830,6 +2105,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 target_library,
                 hot,
                 web_client,
+                legacy_context,
             )
         )
         work.add_done_callback(_consume_exception)
@@ -1869,6 +2145,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         target_library: Library,
         hot: HotSettings,
         web_client: WebClient | None,
+        legacy_context: LegacyContext | None = None,
     ) -> FileOperationsResult | None:
         media_id = media_file.id
         stale = await self._repo.get_organize_intent(media_id) if media_id is not None else None
@@ -1905,6 +2182,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 trash_batch=trash_batch,
                 dest_library=dest_library,
                 on_move_start=gate.mark,
+                legacy_context=legacy_context,
             )
         except IntentWriteError as exc:
             # 意图没写成就没有挪动: 只这一个文件失败, 整批继续.
