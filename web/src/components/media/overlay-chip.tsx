@@ -17,7 +17,7 @@ export const OVERLAY_CHIP_STYLE = {
 
 interface OverlayChipProps {
   children: ReactNode;
-  title?: string;
+  title?: ReactNode;
   "aria-label"?: string;
 }
 
