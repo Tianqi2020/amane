@@ -841,7 +841,8 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "facet_dedup": "分类去重",
-          "nfo_field_sync": "NFO 字段同步"
+          "nfo_field_sync": "NFO 字段同步",
+          "tag_translation_repair": "修复译名与标签"
         },
         "$": {
           "options": {
@@ -863,7 +864,8 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "facet_dedup": "分类去重",
-            "nfo_field_sync": "NFO 字段同步"
+            "nfo_field_sync": "NFO 字段同步",
+            "tag_translation_repair": "修复译名与标签"
           }
         }
       },
