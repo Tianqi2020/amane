@@ -10,7 +10,12 @@ import {
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { OrganizeResult, SiteOutcomeKind, SiteOutcomeRecord } from "@/client/types.gen";
+import type {
+  ExcludedSource,
+  OrganizeResult,
+  SiteOutcomeKind,
+  SiteOutcomeRecord,
+} from "@/client/types.gen";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -42,6 +47,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
         <>
           <MetadataLink metadataId={metadataId} />
           <OutcomeGroups outcomes={outcomes} />
+          <ExcludedSources items={result.excluded_sources ?? []} />
+          <ExcludedSources items={result.disputed_sources ?? []} disputed />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -700,6 +707,33 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
           {t("result.organize.conflictsTruncated", { count: dropped })}
         </Text>
       ) : null}
+    </Stack>
+  );
+}
+
+/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
+function ExcludedSources({
+  items,
+  disputed = false,
+}: {
+  items: ExcludedSource[];
+  disputed?: boolean;
+}) {
+  const { t } = useTranslation("tasks");
+  if (items.length === 0) return null;
+  return (
+    <Stack gap={4}>
+      {items.map((item) => (
+        <Text key={item.site} size="sm" c="orange">
+          {t(disputed ? "result.disputed" : "result.excluded", {
+            site: item.site,
+            main: (item.conflicts_with ?? []).join(", "),
+            dimensions: (item.dimensions ?? [])
+              .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
+              .join(t("result.excludedSeparator")),
+          })}
+        </Text>
+      ))}
     </Stack>
   );
 }
