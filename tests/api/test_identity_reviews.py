@@ -42,7 +42,7 @@ async def test_list(client: AsyncClient, repo: Repository) -> None:
     item = body["items"][0]
     assert (item["number"], item["verdict"], item["confidence"], item["reason"]) == (NUMBER, "no", 0.8, "演员不同")
     assert item["path"].endswith(f"{NUMBER}.mp4") and item["file_duration"] == 6000
-    assert item["differences"] == [{"field": "actors", "nfo": ["甲"], "online": ["乙"]}]
+    assert item["differences"] == [{"field": "actors", "nfo": ["甲"], "online": ["乙"], "site": None}]
     assert (await client.get("identity-reviews", params={"status": "resolved"})).json()["total"] == 0
     assert (await client.get("identity-reviews", params={"status": "bogus"})).status_code == 422
 
