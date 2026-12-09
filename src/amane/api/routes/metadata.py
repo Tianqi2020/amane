@@ -24,7 +24,7 @@ from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem
 from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
-from ...library.discard import DiscardError, check_archive_root
+from ...library.discard import ArchiveState, DiscardError, archive_state, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
 from ...parsing import FilePhaseSummary as ParsedFilePhase
@@ -649,7 +649,11 @@ async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, presets:
         await runtime.apply_rebuild()
 
 
-async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode) -> bool:
+async def _archive_states(record: DiscardRecord, archive_root: str) -> list[ArchiveState]:
+    return [await asyncio.to_thread(archive_state, a.archive_path, archive_root) for a in record.archives]
+
+
+async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode, archive_root: str) -> bool:
     """单部与批量撤销共用的逐部判断, 返回 ``clear_only`` (真 = 只清除弃置状态, 假 = 解压放回); 不能办的抛 ``_Refusal``.
 
     单部端点的两种请求就是 ``RESTORE`` 与 ``CLEAR_ONLY``; ``AUTO`` 只给批量用.
@@ -662,23 +666,32 @@ async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode) -> bool:
         if mode is DiscardRestoreMode.RESTORE:
             raise _Refusal(DiscardSkipReason.RECORD_CORRUPT, 409, "弃置记录已损坏, 只能清除弃置状态") from exc
         return True  # 记录已不可用, 只能清除状态
-    exists = [await asyncio.to_thread(Path(a.archive_path).is_file) for a in record.archives]
+    states = await _archive_states(record, archive_root)
+    # 判不了的 (盘符不在、共享断开) 不能当成缺失: 缺失会引到「只清状态」, 记录一丢压缩包就没人指向了.
+    for archive, state in zip(record.archives, states, strict=True):
+        if state is ArchiveState.UNREACHABLE:
+            raise _Refusal(
+                DiscardSkipReason.ARCHIVE_UNREACHABLE,
+                409,
+                f"无法访问压缩包所在位置 (盘符或共享未连接?): {archive.archive_path}",
+            )
+    present = [state is ArchiveState.PRESENT for state in states]
     if mode is DiscardRestoreMode.RESTORE:
-        for archive, found in zip(record.archives, exists, strict=True):
+        for archive, found in zip(record.archives, present, strict=True):
             if not found:
                 raise _Refusal(DiscardSkipReason.ARCHIVE_MISSING, 409, f"压缩包不在原位置: {archive.archive_path}")
         return False
     if mode is DiscardRestoreMode.CLEAR_ONLY:
-        if any(exists):
+        if any(present):
             raise _Refusal(
                 DiscardSkipReason.ARCHIVE_PRESENT,
                 409,
                 "压缩包仍在原位置, 只清除弃置状态会让它没有记录指向; 请直接撤销弃置放回",
             )
         return True
-    if not any(exists):
+    if not any(present):
         return True
-    if not all(exists):
+    if not all(present):
         raise _Refusal(
             DiscardSkipReason.ARCHIVE_PARTIAL, 409, "只有部分压缩包还在原位置, 为不丢失它们的记录已跳过, 请单部处理"
         )
@@ -796,8 +809,8 @@ async def discard_metadata_batch(
 
 
 @router.get("/{metadata_id}/discard/archives")
-async def get_discard_archives(metadata_id: int, repo: RepoDep) -> MetadataDiscardArchivesResponse:
-    """弃置记录里每个压缩包现在是否还在原位置."""
+async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDep) -> MetadataDiscardArchivesResponse:
+    """弃置记录里每个压缩包现在的状态: 在原位置 / 缺失 / 无法访问 (盘符或共享未连接, 判不了, 不能当成缺失)."""
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
@@ -807,18 +820,20 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep) -> MetadataDisca
         record = DiscardRecord.model_validate(metadata.discard or {})
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
-    exists = await asyncio.gather(*(asyncio.to_thread(Path(a.archive_path).is_file) for a in record.archives))
+    states = await _archive_states(record, config.hot.discard.archive_root)
     return MetadataDiscardArchivesResponse(
         archives=[
-            DiscardArchiveStatus(archive_path=a.archive_path, video_path=a.video.path, exists=found)
-            for a, found in zip(record.archives, exists, strict=True)
+            DiscardArchiveStatus(
+                archive_path=a.archive_path, video_path=a.video.path, exists=state is ArchiveState.PRESENT, state=state
+            )
+            for a, state in zip(record.archives, states, strict=True)
         ]
     )
 
 
 @router.post("/{metadata_id}/discard/restore", status_code=202)
 async def restore_discard(
-    metadata_id: int, req: MetadataDiscardRestoreRequest, repo: RepoDep
+    metadata_id: int, req: MetadataDiscardRestoreRequest, repo: RepoDep, config: ConfigDep
 ) -> MetadataDiscardTaskResponse:
     """撤销弃置: 压缩包校验后解压放回原位置并重新登记; 提交 ``DISCARD_RESTORE`` (只经此端点入队).
 
@@ -829,7 +844,11 @@ async def restore_discard(
     if metadata is None:
         raise _NOT_FOUND.as_http()
     try:
-        await _plan_restore(metadata, DiscardRestoreMode.CLEAR_ONLY if req.clear_only else DiscardRestoreMode.RESTORE)
+        await _plan_restore(
+            metadata,
+            DiscardRestoreMode.CLEAR_ONLY if req.clear_only else DiscardRestoreMode.RESTORE,
+            config.hot.discard.archive_root,
+        )
         _require_not_active(metadata_id, await _active_discard_ids(repo, [metadata_id]))
     except _Refusal as exc:
         raise exc.as_http() from exc
@@ -844,7 +863,7 @@ async def restore_discard(
 
 @router.post("/discard/restore/batch", status_code=202)
 async def restore_discard_batch(
-    req: MetadataDiscardRestoreBatchRequest, repo: RepoDep
+    req: MetadataDiscardRestoreBatchRequest, repo: RepoDep, config: ConfigDep
 ) -> MetadataDiscardRestoreBatchResponse:
     """批量撤销弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.
 
@@ -857,13 +876,21 @@ async def restore_discard_batch(
         DiscardBatchSkipped(metadata_id=mid, reason=DiscardSkipReason.DUPLICATE, detail="重复条目")
         for mid in _repeated(req.ids)
     ]
+    archive_root = config.hot.discard.archive_root
+    expected_clear = None if req.expected_clear_only_ids is None else set(req.expected_clear_only_ids)
     plans: dict[int, bool] = {}
     for mid in ids:
         metadata = metadata_by_id.get(mid)
         try:
             if metadata is None:
                 raise _NOT_FOUND
-            clear_only = await _plan_restore(metadata, req.mode)
+            clear_only = await _plan_restore(metadata, req.mode, archive_root)
+            if expected_clear is not None and clear_only != (mid in expected_clear):
+                raise _Refusal(
+                    DiscardSkipReason.PLAN_CHANGED,
+                    409,
+                    "压缩包的状态和试算时不一样了, 为免误清弃置状态已跳过, 请重新试算后再提交",
+                )
             _require_not_active(mid, active)
         except _Refusal as exc:
             skipped.append(exc.as_skipped(mid))
@@ -877,6 +904,8 @@ async def restore_discard_batch(
             task_ids=[],
             restore_count=len(plans) - clears,
             clear_only_count=clears,
+            restore_ids=[mid for mid, clear in plans.items() if not clear],
+            clear_only_ids=[mid for mid, clear in plans.items() if clear],
         )
     task_ids, reused, group_id = await _submit_group(
         repo,
@@ -888,8 +917,8 @@ async def restore_discard_batch(
         DiscardBatchSkipped(metadata_id=mid, reason=DiscardSkipReason.TASK_ACTIVE, detail=_TASK_ACTIVE_DETAIL)
         for mid in sorted(reused)
     )
-    submitted_plans = [clear for mid, clear in plans.items() if mid not in reused] if task_ids else []
-    clears = sum(submitted_plans)
+    submitted_plans = {mid: clear for mid, clear in plans.items() if mid not in reused} if task_ids else {}
+    clears = sum(submitted_plans.values())
     logger.info("discard restore batch submitted", submitted=len(task_ids), skipped=len(skipped), group_id=group_id)
     return MetadataDiscardRestoreBatchResponse(
         submitted=len(task_ids),
@@ -898,6 +927,8 @@ async def restore_discard_batch(
         group_id=group_id,
         restore_count=len(submitted_plans) - clears,
         clear_only_count=clears,
+        restore_ids=[mid for mid, clear in submitted_plans.items() if not clear],
+        clear_only_ids=[mid for mid, clear in submitted_plans.items() if clear],
     )
 
 

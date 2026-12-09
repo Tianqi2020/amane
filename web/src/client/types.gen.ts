@@ -736,6 +736,13 @@ export type ApprovalsRow = {
 };
 
 /**
+ * ArchiveState
+ *
+ * 压缩包现在的状态. 判不出来 (盘符不在、共享断开) 不能当成缺失: 缺失会让用户只清状态, 记录一丢压缩包就没人指向了.
+ */
+export type ArchiveState = 'present' | 'missing' | 'unreachable';
+
+/**
  * Body_install_plugin
  */
 export type BodyInstallPlugin = {
@@ -1636,6 +1643,10 @@ export type DiscardArchiveStatus = {
      * Exists
      */
     exists: boolean;
+    /**
+     * present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了
+     */
+    state: ArchiveState;
 };
 
 /**
@@ -1797,7 +1808,7 @@ export type DiscardResult = {
  *
  * 批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应.
  */
-export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'archive_present' | 'archive_partial' | 'record_corrupt';
+export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'archive_present' | 'archive_partial' | 'archive_unreachable' | 'plan_changed' | 'record_corrupt';
 
 /**
  * DiscardedArchive
@@ -5092,9 +5103,15 @@ export type MetadataDiscardRestoreBatchRequest = {
     /**
      * Dry Run
      *
-     * 只判断不入队: 返回会放回几部、只清状态几部与跳过清单
+     * 只判断不入队: 返回会放回 / 只清状态的影片与跳过清单
      */
     dry_run?: boolean;
+    /**
+     * Expected Clear Only Ids
+     *
+     * 试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 (压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态
+     */
+    expected_clear_only_ids?: Array<number> | null;
 };
 
 /**
@@ -5137,6 +5154,18 @@ export type MetadataDiscardRestoreBatchResponse = {
      * 只清除弃置状态的影片数; dry_run 时是将要清除的数
      */
     clear_only_count?: number;
+    /**
+     * Restore Ids
+     *
+     * 放回的影片 id (dry_run 时是将要放回的)
+     */
+    restore_ids?: Array<number>;
+    /**
+     * Clear Only Ids
+     *
+     * 只清状态的影片 id (dry_run 时是将要清除的)
+     */
+    clear_only_ids?: Array<number>;
 };
 
 /**

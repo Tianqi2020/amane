@@ -68,6 +68,35 @@ export interface MergedBatchResult {
   groupIds: number[];
   restoreCount: number;
   clearOnlyCount: number;
+  restoreIds: number[];
+  clearOnlyIds: number[];
+}
+
+export interface ChunkFailure {
+  /** 第几批失败 (从 1 起) 与总批数. */
+  batch: number;
+  batches: number;
+  error: unknown;
+}
+
+/**
+ * 依次提交每一批; 某批出错就停下, 已成功的批次照常返回, 调用方据此汇报并监视已提交的任务 (重试时已入队的
+ * 影片会被后端跳过, 不会重复).
+ */
+export async function runChunks<T, R>(
+  items: readonly T[],
+  call: (part: T[]) => Promise<R>,
+): Promise<{ responses: R[]; failure: ChunkFailure | null }> {
+  const parts = chunked(items);
+  const responses: R[] = [];
+  for (const [index, part] of parts.entries()) {
+    try {
+      responses.push(await call(part));
+    } catch (error) {
+      return { responses, failure: { batch: index + 1, batches: parts.length, error } };
+    }
+  }
+  return { responses, failure: null };
 }
 
 /** 合并分批提交的结果 (撤销的 restore_count / clear_only_count 弃置时没有, 按 0 算). */
@@ -78,6 +107,8 @@ export function mergeBatchResponses(
     group_id?: number | null;
     restore_count?: number;
     clear_only_count?: number;
+    restore_ids?: readonly number[];
+    clear_only_ids?: readonly number[];
   }[],
 ): MergedBatchResult {
   return {
@@ -86,5 +117,7 @@ export function mergeBatchResponses(
     groupIds: responses.flatMap((r) => (r.group_id == null ? [] : [r.group_id])),
     restoreCount: responses.reduce((sum, r) => sum + (r.restore_count ?? 0), 0),
     clearOnlyCount: responses.reduce((sum, r) => sum + (r.clear_only_count ?? 0), 0),
+    restoreIds: responses.flatMap((r) => r.restore_ids ?? []),
+    clearOnlyIds: responses.flatMap((r) => r.clear_only_ids ?? []),
   };
 }
