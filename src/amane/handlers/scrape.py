@@ -13,7 +13,7 @@ from ..aggregate import (
     aggregate,
     compile_priority,
 )
-from ..aggregate.reconcile import Verdict, assess_difference, reconcile
+from ..aggregate.reconcile import FieldValue, Verdict, assess_difference, reconcile
 from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
@@ -456,6 +456,34 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         except Exception:
             current().warning("failed to build actor scrape followups", actors=actor_names)
             return []
+
+    async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
+        """把审核页选定的取值按刮削同一条路径翻译 (``_translate_metadata``: 标题 / 简介走翻译器, 标签走译名表).
+
+        字段不在 ``llm.translate_fields`` 里时原样返回. 需要翻译却没有可用的翻译器, 或没拿到译文时第二项为 True,
+        调用方不应落库. 全程不抛.
+        """
+        if field not in self._config.llm.translate_fields:
+            return value, False
+        if self._translator is None:
+            return value, True
+        scratch = AggregatedMetadata(number="")
+        match field, value:
+            case MetadataField.TITLE, str():
+                scratch.title = value
+            case MetadataField.PLOT, str():
+                scratch.plot = value
+            case MetadataField.TAGS, list():
+                scratch.tags = list(value)
+            case _:
+                return value, False
+        failed = await self._translate_metadata(scratch, self._config.scraping.field_language, True)
+        translated: FieldValue | None = {
+            MetadataField.TITLE: scratch.title,
+            MetadataField.PLOT: scratch.plot,
+            MetadataField.TAGS: scratch.tags,
+        }[field]
+        return (translated if translated is not None else value), str(field) in failed
 
     async def _translate_metadata(
         self, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
