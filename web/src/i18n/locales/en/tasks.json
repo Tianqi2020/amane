@@ -251,7 +251,15 @@
       "pending": "To review: {{value}}",
       "skipped": "Skipped: {{value}}",
       "llmUnconfigured": "No LLM is configured; only exact-match merges were done",
-      "llmFailed": "The LLM returned nothing usable for some batches; those candidates need manual review"
+      "llmFailed": "The LLM returned nothing usable for some batches; those candidates need manual review",
+      "nameChecked": "Names checked: {{value}}",
+      "nameRenamed": "Switched to latest name: {{value}}",
+      "nameMerged": "Duplicates merged: {{value}}",
+      "namePending": "Name groups to review: {{value}}",
+      "nameNotFound": "Not found: {{value}}",
+      "nameFailed": "Request failed: {{value}}",
+      "nameCheckStopped": "Requests kept failing, so the name check stopped early; failed ones will be checked next time",
+      "nameCheckUnavailable": "The sougouwiki source is unavailable; names were not checked"
     },
     "nfoSync": {
       "patched": "Rewritten {{value}}",
