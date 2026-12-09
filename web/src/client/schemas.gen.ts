@@ -3237,7 +3237,7 @@ export const FacetDedupConfigSchema = {
         auto_merge: {
             type: 'boolean',
             title: 'Auto Merge',
-            description: '把握程度够高的重名组自动合并; 关闭后全部进审核页',
+            description: '把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组)',
             default: true
         },
         sync_nfo: {
@@ -3252,7 +3252,7 @@ export const FacetDedupConfigSchema = {
             },
             type: 'array',
             title: 'Llm Auto Merge Kinds',
-            description: '大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限'
+            description: '大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管'
         }
     },
     type: 'object',
