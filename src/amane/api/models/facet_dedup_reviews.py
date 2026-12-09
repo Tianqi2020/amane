@@ -43,3 +43,5 @@ class FacetDedupActionResponse(BaseModel):
     """提交的 NFO 同步任务; 关了同步或没有受影响的影片时为空."""
     skipped: int = 0
     """撤销时, 因为名字已被别处再改过而没有改回的影片数."""
+    restored: int = 0
+    """撤销时, 改回合并前名字的影片数."""
