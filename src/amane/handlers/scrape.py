@@ -23,18 +23,21 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..llm.protocol import TranslationOutputs
 from ..media import materialize_images
+from ..net.errors import FailureReason
 from ..observability import current
-from ..observability.models import SiteOutcomeKind
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance
-from .identity import record_identity
+from .identity import source_identity_finding, update_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
     ActorScrapePayload,
     CacheKind,
+    ExcludedSource,
+    FieldDisagreement,
     LegacyNfoSummary,
     OrganizePayload,
     ScrapePayload,
@@ -274,19 +277,32 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw=result.raw,
             # metadata 缓存生效时 raw 只替换/新增, 本次未取得的站点快照保留.
             merge_raw=use_metadata_cache,
+            # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
+            drop_raw_sites=[item["site"] for item in result.excluded_sources],
             tag_glyph_target=self._config.tag_glyph_target() if self._translator is not None else None,
         )
 
         assert meta.id is not None
+        # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
+        site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
+        unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
         if legacy is not None:
             _, outcome = legacy
             await self._repo.replace_nfo_reviews(meta.id, outcome.reviews)
-            if payload.media_file_id is not None:
-                await record_identity(self._repo, payload.media_file_id, meta.id, outcome.identity)
             if outcome.locked:
                 await self._repo.set_metadata_locks(
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
                 )
+        if payload.media_file_id is not None:
+            await update_identity(
+                self._repo,
+                payload.media_file_id,
+                meta.id,
+                has_legacy=legacy is not None,
+                nfo_finding=legacy[1].identity if legacy is not None else None,
+                site_finding=site_finding,
+                unverified_sites=unverified_sites,
+            )
 
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
 
@@ -314,6 +330,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             sites_used=len(set(result.field_sources.values())),
             fields_resolved=len(result.field_sources),
             failed_sites=result.failed_sites,
+            excluded_sources=[item["site"] for item in result.excluded_sources],
+            disputed_sources=[item["site"] for item in result.identity_disputes],
             actor_followups=len(actor_followups),
             organize_followups=len(organize_followups),
         )
@@ -328,6 +346,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
+                disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
+                field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
             followups=[*actor_followups, *organize_followups],
         )
@@ -641,3 +662,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if result:
             current().debug("field translated", field=str(field), target=str(target))
         return result
+
+
+_CHECKED_FAILURES = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+"""「没有这部片」的失败原因: 站点确实回答了, 算核对过 (其余失败是网络 / 过盾 / 解析问题, 没核对成)."""
+
+
+def _unverified_sites(
+    sites_queried: Sequence[str], failed_sites: Sequence[str], outcomes: Sequence[SiteOutcomeRecord]
+) -> set[str]:
+    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是「没有这部片」、且没有任何节点成功. 查不出原因的失败按没核对成算."""
+    reasons = {row.site: row.reason for row in outcomes}
+    failed = set(failed_sites)
+    ok: set[str] = set()
+    bad: set[str] = set()
+    for key in sites_queried:
+        site = key.split(":", 1)[0]
+        if key not in failed or reasons.get(key) in _CHECKED_FAILURES:
+            ok.add(site)
+        else:
+            bad.add(site)
+    return bad - ok
