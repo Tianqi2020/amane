@@ -17,7 +17,10 @@ class JavLibraryCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
-            name=SiteName.JAVLIBRARY, base_url="https://www.javlibrary.com", login_probe=JAVLIBRARY_LOGIN_PROBE
+            name=SiteName.JAVLIBRARY,
+            base_url="https://www.javlibrary.com",
+            login_probe=JAVLIBRARY_LOGIN_PROBE,
+            needs_browser=True,
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
