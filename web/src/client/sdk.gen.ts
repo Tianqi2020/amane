@@ -170,7 +170,7 @@ export const listMedia = <ThrowOnError extends boolean = false>(options?: Option
 /**
  * Batch Delete Media
  *
- * 批量删除媒体文件记录; 不存在的 id 计入 missing 而不是报错.
+ * 批量删除媒体文件记录; 不存在的 id 计入 missing 而不是报错. 删完重判受影响影片的片长 (副本少了分段).
  */
 export const batchDeleteMedia = <ThrowOnError extends boolean = false>(options: Options<BatchDeleteMediaData, ThrowOnError>): RequestResult<BatchDeleteMediaResponses, BatchDeleteMediaErrors, ThrowOnError> => (options.client ?? client).post<BatchDeleteMediaResponses, BatchDeleteMediaErrors, ThrowOnError>({
     url: '/api/media/batch/delete',
@@ -622,7 +622,11 @@ export const listIdentityReviews = <ThrowOnError extends boolean = false>(option
 /**
  * Resolve Identity Review
  *
- * 确认视频就是这部片: 清掉待审; 该文件所在的库开了自动整理时, 提交这一个文件的整理任务.
+ * 确认视频就是这部片 (或确认片长不符可以接受): 记为已确认; 所在的库开了自动整理时补排整理.
+ *
+ * 旧 NFO 审核 (``kind=nfo``): 提交这一个文件的整理任务. 片长不符 (``kind=duration``): 为这份副本 (多段 CD 合计) 里还没整理的
+ * 全部文件补排整理, 已有排队整理任务的不重复排. 排出的整理任务仍过整理处理器里的门卡: 同一个文件另一种审核还待确认就照样被拦.
+ * 确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
  *
  * 「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
  * 已处理的项返回 409.
