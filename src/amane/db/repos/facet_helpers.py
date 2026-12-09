@@ -746,7 +746,9 @@ async def _existing_entity_name(
     if len(rows) == 1:
         chosen = rows[0][1]
     else:
-        counted = [(-(await session.exec(count_of(entity_id, name))).one(), entity_id, name) for entity_id, name in rows]
+        counted = [
+            (-(await session.exec(count_of(entity_id, name))).one(), entity_id, name) for entity_id, name in rows
+        ]
         chosen = min(counted)[2]
     resolved = resolve_name(chosen, rules)
     return value if resolved is None else resolved
@@ -765,9 +767,7 @@ async def align_facets_to_existing(session: AsyncSession, meta: Metadata, rules_
         def scalar_count(_entity_id: int, name: str, column: Any = spec.meta_col) -> Any:
             return select(count()).where(column == name)
 
-        aligned = await _existing_entity_name(
-            session, spec.entity, scalar_count, value[0], rules_by_kind.get(kind, {})
-        )
+        aligned = await _existing_entity_name(session, spec.entity, scalar_count, value[0], rules_by_kind.get(kind, {}))
         if aligned != value[0]:
             write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
     tags = facet_field_values(meta).names(FacetKind.TAG)
