@@ -102,7 +102,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return TaskResult(success=False, error="尚未配置演员刮削站点")
 
         gender = actor.gender
-        # 性别已知时按该性别裁站; unknown 时其余站暂缓, 由第一段学到的性别决定是否补查.
+        # 性别已知时按该性别裁站; unknown 时其余站暂缓, 第一段学到性别则按性别补查, 没学到则照常补查.
         sites, gated = filter_sites_for_gender(configured, gender)
         deferred = gated if gender is ActorGender.UNKNOWN else []
 
@@ -153,8 +153,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # 段间: 用第一段学到的性别重判暂缓站; 未取得性别则维持不查.
         second: list[SiteName] = []
         learned = first_known_gender(results, profile_sites=all_profile_sites)
-        if deferred and learned is not None:
-            second, _ = filter_sites_for_gender(deferred, learned)
+        if deferred:
+            if learned is not None:
+                second, _ = filter_sites_for_gender(deferred, learned)
+            else:
+                # 第一段没学到性别 (avbase 只认「男優」、javdb 被登录墙挡住时常见): 不能把「未知」当成「不是女优」,
+                # 否则 minnano / sougouwiki / gfriends 永远查不到这个人 (台账 Q109). 查不到不算错.
+                second = list(deferred)
         if second:
             rec.info("actor scrape second phase", gender=learned, sites=list(second))
             rec.update_summary(eligible_sites=[*sites, *second], sites_queried=[*sites, *second])

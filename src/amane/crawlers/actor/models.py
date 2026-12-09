@@ -30,6 +30,8 @@ class ActorMetadata(BaseModel):
     """来源认为的最新艺名."""
     film_numbers: list[str] = Field(default_factory=list)
     """来源页面列出的作品番号 (大写), 用于确认页面与库里的演员是同一人."""
+    note: str | None = None
+    """来源页面给的备注原文 (如 avbase 的「男優」「男の娘」「ニューハーフ」); 只进 raw, 不参与聚合标量."""
     fetched_at: str | None = None
     """取到该快照的 UTC 时间 (ISO 8601), 存量核对据此判断快照是否过期."""
 
