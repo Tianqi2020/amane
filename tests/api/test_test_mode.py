@@ -77,7 +77,9 @@ async def test_undo_submits_one_task_and_blocks_commit(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.SCRAPE, TaskType.DELETE, TaskType.REFRESH])
+@pytest.mark.parametrize(
+    "task_type", [TaskType.ORGANIZE, TaskType.SCRAPE, TaskType.RESCRAPE, TaskType.DELETE, TaskType.REFRESH]
+)
 async def test_undo_rejected_while_other_tasks_queued(
     client: AsyncClient, repo: Repository, safe_path: Path, stop_worker: None, task_type: TaskType
 ) -> None:

@@ -21,7 +21,10 @@ def _difference_keys(differences: list[dict[str, Any]]) -> set[tuple[str, str]]:
     keys: set[tuple[str, str]] = set()
     for item in differences:
         field = str(item.get("field"))
-        value = "" if field == "title" else json.dumps(item.get("online"), sort_keys=True, ensure_ascii=False)
+        online = item.get("online")
+        if isinstance(online, list):
+            online = sorted(online, key=lambda v: json.dumps(v, sort_keys=True, ensure_ascii=False))  # 换顺序不算新差别
+        value = "" if field == "title" else json.dumps(online, sort_keys=True, ensure_ascii=False)
         keys.add((field, value))
     return keys
 

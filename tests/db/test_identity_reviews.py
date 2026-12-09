@@ -154,3 +154,25 @@ async def test_confirmed_review_ignores_title_value_changes(repo: Repository) ->
     assert first.id is not None
     await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
     assert (await hold("标题甲 (改)")).status is IdentityReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirmed_review_ignores_list_order(repo: Repository) -> None:
+    media_id, meta_id = await _seed(repo)
+
+    async def hold(online: list[str]):
+        return await repo.hold_identity(
+            media_id,
+            meta_id,
+            verdict=IdentityVerdict.UNDECIDED,
+            confidence=None,
+            reason="",
+            file_duration=None,
+            difference_reasons=["actors_disjoint"],
+            differences=[{"field": "actors", "nfo": ["甲"], "online": online}],
+        )
+
+    first = await hold(["乙", "丙"])
+    assert first.id is not None
+    await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
+    assert (await hold(["丙", "乙"])).status is IdentityReviewStatus.RESOLVED

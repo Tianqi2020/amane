@@ -48,6 +48,32 @@ def entry_library(entry: JournalEntry, libraries: list[Library]) -> int | None:
     return None
 
 
+def pair_media_paths(entries: list[JournalEntry]) -> list[JournalEntry]:
+    """撤回顺序: 文件条目倒序; 每条 MEDIA_PATH 紧跟在与它配对的 MOVE 之后, 未配对的放最后."""
+    moves_by_key: dict[tuple[str, str], list[JournalEntry]] = {}
+    for e in entries:
+        if e.op is JournalOp.MOVE and e.path and e.dest:
+            moves_by_key.setdefault((nfc_path(e.path), nfc_path(e.dest)), []).append(e)  # 升序
+    partner: dict[int, JournalEntry] = {}  # MOVE.seq -> MEDIA_PATH
+    unpaired: list[JournalEntry] = []
+    for e in sorted((e for e in entries if e.op is JournalOp.MEDIA_PATH), key=lambda x: x.seq):
+        key = (nfc_path(e.path), nfc_path(e.dest)) if e.path and e.dest else None
+        candidates = [m for m in moves_by_key.get(key, []) if m.seq < e.seq and m.seq not in partner] if key else []
+        if candidates:
+            partner[candidates[-1].seq] = e
+        else:
+            unpaired.append(e)
+    ordered: list[JournalEntry] = []
+    for e in reversed(entries):
+        if e.op is JournalOp.MEDIA_PATH:
+            continue
+        ordered.append(e)
+        if e.seq in partner:
+            ordered.append(partner[e.seq])
+    ordered += reversed(unpaired)
+    return ordered
+
+
 class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
     __test__ = False
 
@@ -77,21 +103,10 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             total = len(entries_todo)
             max_seq = max((e.seq for e in entries), default=0)
             blocked = await asyncio.to_thread(plan_undo, entries)
-            # 文件条目先倒序撤回, 数据库路径 (MEDIA_PATH) 最后统一处理: 依据的是文件撤回之后的磁盘实况.
-            # 数据库路径 (MEDIA_PATH) 与同一次挪动 (path、dest 相同的 MOVE) 紧挨着处理: 文件一挪回就改回数据库路径,
-            # 不把窗口留到整批结束; 没有配对的 MEDIA_PATH 仍排在最后.
-            pending_paths: dict[tuple[str, str], list[JournalEntry]] = {}
-            for e in reversed(entries_todo):
-                if e.op is JournalOp.MEDIA_PATH and e.path and e.dest:
-                    pending_paths.setdefault((nfc_path(e.path), nfc_path(e.dest)), []).append(e)
-            ordered: list[JournalEntry] = []
-            for e in reversed(entries_todo):
-                if e.op is JournalOp.MEDIA_PATH:
-                    continue
-                ordered.append(e)
-                if e.op is JournalOp.MOVE and e.path and e.dest:
-                    ordered.extend(pending_paths.pop((nfc_path(e.path), nfc_path(e.dest)), []))
-            ordered += [e for group in pending_paths.values() for e in group]
+            # 数据库路径 (MEDIA_PATH) 与它对应的那一次挪动 (path、dest 相同的 MOVE) 紧挨着处理: 文件一挪回就改回数据库路径,
+            # 不把窗口留到整批结束. 一条 MEDIA_PATH 只配一条 MOVE: 取 seq 比它小、离它最近且还没被配走的那条
+            # (同一文件 A→B、B→A、A→B 往返时 path/dest 重复, 不能把几条都挂在同一处); 没配上的 MEDIA_PATH 排在最后.
+            ordered = pair_media_paths(entries_todo)
             await self.report_progress(0, total, "undo")
             # 文件先挪回、数据库路径最后才改回: 这段时间监控会把挪回来的文件当新文件重新登记 / 刮削 / 整理,
             # 原行成幽灵. 还原期间让监控忽略涉及的库; 数据库路径改回后, 涉及的库另排 REFRESH 补上真正的新增.
@@ -153,7 +168,11 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         followups = []
         # 暂停期间监控丢掉的事件靠 REFRESH 补上: 给所有被暂停的库排一次 (不只撤回过东西的库).
         refresh_libs = sorted(locked) if entries_todo else sorted(touched)
+        # 撤回期间库可能已被删 (删库接口在撤回排队 / 运行时拒绝, 这里再兜一层): 跳过, 不让一个缺失的库把整个撤回标失败.
+        current_ids = {lib.id for lib in await self._repo.list_libraries()}
         for lib_id in refresh_libs:
+            if lib_id not in current_ids:
+                continue
             library = next(lib for lib in libraries if lib.id == lib_id)
             refresh = RefreshPayload(library_id=lib_id, scan={ScanMode.add}, scrape=set())
             await refresh.resolve(self._repo)
