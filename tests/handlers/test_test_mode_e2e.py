@@ -43,9 +43,6 @@ class _ImageClient:
         Image.new("RGB", (200, 280), "blue").save(dest)
         return True
 
-    async def resolve_final_url(self, url: str, **kwargs) -> str:
-        return url
-
 
 def _red(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)

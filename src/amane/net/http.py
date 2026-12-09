@@ -7,7 +7,7 @@ import asyncio
 import random
 import re
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
 from uuid import uuid4
 
@@ -55,10 +55,40 @@ def _rewrites_to_get(status: int, method: str) -> bool:
     return status in (301, 302) and method == "POST"
 
 
+_LOG_DOWNLOAD_BYTES = 5 * 1024**2
+"""超过此大小的下载完成时记一条 info (主机 / 字节 / 耗时 / 续传次数); 图片不记."""
+
+_REPLACE_ATTEMPTS = 3
+
 _MAX_RESUMES = 3
 """单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
 
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
+
+
+class _StreamResult(NamedTuple):
+    written: int
+    resumes: int
+
+
+async def _replace_with_retry(src: Path, dst: Path) -> None:
+    """改名到目标. Windows 上目标被杀软 / 索引器短暂占用会抛 ``PermissionError``, 重试几次."""
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(0.2)
+
+
+def _validator(resp: Response) -> str | None:
+    """``If-Range`` 用的校验值: 优先强 ETag, 否则 Last-Modified; 弱 ETag 不能用于 ``If-Range``."""
+    etag = (resp.headers.get("ETag") or "").strip()
+    if etag and not etag.startswith("W/"):
+        return etag
+    return (resp.headers.get("Last-Modified") or "").strip() or None
 
 
 def _content_range(resp: Response) -> tuple[int | None, int | None]:
@@ -641,8 +671,10 @@ class WebClient:
         """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
 
         内存只占一个缓冲块, 与文件大小无关. 整段下载在限速器上算一次请求 (重试与断流续传另计).
-        断流时用 ``Range`` 从已写字节处续传, 最多 ``_MAX_RESUMES`` 次; 上游不支持 ``Range``
-        (续传请求回 200 而非 206) 时丢弃已写部分, 在这条应答上从头重下. 有长度声明时, 落盘字节数必须与之相等.
+        读流中断 (curl 异常) 时用 ``Range`` 从已写字节处续传, 带 ``If-Range`` 防止资源中途变化,
+        最多 ``_MAX_RESUMES`` 次, 每次前退避 1-2 秒. 无法续传的情形从头重下, 同样计入次数:
+        上游忽略 ``Range`` (续传请求回 200)、应答带 ``Content-Encoding`` (已写的是解码后的字节, 与编码流的位置无关).
+        有长度声明时, 落盘字节数必须与之相等; 续传应答给出的总长与首次不同也判失败.
 
         ``max_bytes`` 给定时不信任 ``Content-Length``: 超过上限即中止并切断上游.
         ``reject_final_url`` 在拿到首个应答头 (重定向终址已知) 后调用, 返回真则不读正文并返回 False,
@@ -651,11 +683,12 @@ class WebClient:
         失败时 ``dest`` 保持原状, 临时文件一并清除.
         """
         tmp = dest.with_name(f"{dest.name}.{uuid4().hex[:8]}.part")
+        t0 = time.monotonic()
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             # 响应体直接落盘, 不进 HTTP 记录器 (否则录制会把整份正文读进内存).
             with skip_body_recording():
-                ok = await self._stream_to_file(
+                result = await self._stream_to_file(
                     url,
                     tmp,
                     use_proxy=use_proxy,
@@ -663,15 +696,26 @@ class WebClient:
                     max_bytes=max_bytes,
                     reject_final_url=reject_final_url,
                 )
-            if not ok:
+            if result is None:
                 return False
-            tmp.replace(dest)
+            await _replace_with_retry(tmp, dest)
+            if result.written > _LOG_DOWNLOAD_BYTES:
+                logger.info(
+                    "download complete",
+                    host=httpx.URL(url).host,
+                    bytes=result.written,
+                    duration_s=round(time.monotonic() - t0, 2),
+                    resumes=result.resumes,
+                )
             return True
         except OSError as e:
             logger.error("file write failed", path=str(dest), error=str(e))
             return False
         finally:
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("temp file cleanup failed", path=str(tmp), error=str(e))
 
     async def _stream_to_file(
         self,
@@ -682,22 +726,25 @@ class WebClient:
         egress: EgressPolicy | None,
         max_bytes: int | None,
         reject_final_url: Callable[[str], bool] | None,
-    ) -> bool:
+    ) -> _StreamResult | None:
         written = 0
         expected: int | None = None
+        validator: str | None = None
+        encoded = False
         resumes = 0
         checked = False
         while True:
-            resuming = written > 0
+            # 编码流 (Content-Encoding) 的续传位置与已写的解码字节对不上, 只能重来.
+            resuming = written > 0 and not encoded
+            if written > 0 and encoded:
+                written = 0
+            headers: dict[str, str] | None = None
+            if resuming:
+                headers = {"Range": f"bytes={written}-"}
+                if validator:
+                    headers["If-Range"] = validator
             try:
-                resp = await self.request(
-                    "GET",
-                    url,
-                    headers={"Range": f"bytes={written}-"} if resuming else None,
-                    use_proxy=use_proxy,
-                    egress=egress,
-                    stream=True,
-                )
+                resp = await self.request("GET", url, headers=headers, use_proxy=use_proxy, egress=egress, stream=True)
             except RequestError as e:
                 logger.error(
                     "download failed",
@@ -706,23 +753,34 @@ class WebClient:
                     reason=e.reason,
                     error=e.message,
                 )
-                return False
+                return None
 
-            interrupted: Exception | None = None
+            interrupted: CurlError | None = None
             try:
                 if not checked:
                     checked = True
                     if reject_final_url is not None and reject_final_url(str(resp.url) if resp.url else url):
-                        return False
-                if resuming and resp.status_code == 206:
-                    resumed_at = _content_range(resp)[0]
-                    if resumed_at != written:
-                        logger.error("resume range mismatch", url=url, expected=written, got=resumed_at)
-                        return False
-                elif resuming:
-                    logger.warning("range ignored, restarting download", url=url, status=resp.status_code, had=written)
+                        return None
+                partial = resp.status_code == 206
+                if resuming and partial:
+                    resumed_at, total = _content_range(resp)
+                    if resumed_at != written or (expected is not None and total != expected):
+                        logger.error(
+                            "resume range mismatch",
+                            url=url,
+                            expected_offset=written,
+                            got_offset=resumed_at,
+                            expected_total=expected,
+                            got_total=total,
+                        )
+                        return None
+                else:
+                    if resuming:
+                        logger.warning("range ignored, restarting download", url=url, status=resp.status_code)
                     written = 0
-                expected = _expected_size(resp, written)
+                    encoded = bool(resp.headers.get("Content-Encoding"))
+                    validator = _validator(resp)
+                    expected = _expected_size(resp, 0)
                 try:
                     async with aiofiles.open(tmp, "ab" if written else "wb") as f:
                         try:
@@ -730,31 +788,37 @@ class WebClient:
                                 written += len(chunk)
                                 if max_bytes is not None and written > max_bytes:
                                     logger.error("download exceeds size cap", url=url, bytes=written, cap=max_bytes)
-                                    return False
-                                await f.write(chunk)
-                        except Exception as e:
-                            # 读流中断才续传; 写盘失败 (磁盘满等) 续传也无济于事, 直接失败.
-                            if isinstance(e, OSError) and not isinstance(e, ConnectionError):
-                                raise
+                                    return None
+                                try:
+                                    await f.write(chunk)
+                                except OSError as e:
+                                    logger.error("file write failed", path=str(tmp), error=str(e))
+                                    return None
+                        except CurlError as e:
+                            # curl 的读流异常 (超时 / 断连 / 读不全) 同时是 OSError 子类, 须先于写盘错误判定.
                             interrupted = e
                 except OSError as e:
                     logger.error("file write failed", path=str(tmp), error=str(e))
-                    return False
+                    return None
+                except Exception as e:
+                    logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
+                    return None
             finally:
                 await self._close(resp)
 
             if expected is not None and written > expected:
                 logger.error("download length mismatch", url=url, expected=expected, got=written)
-                return False
+                return None
             if expected == written or (expected is None and interrupted is None):
-                return True
+                return _StreamResult(written, resumes)
 
             resumes += 1
             reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"
             if resumes > _MAX_RESUMES:
                 logger.error("download stream failed", url=url, written=written, expected=expected, error=reason)
-                return False
+                return None
             logger.warning("download interrupted, resuming", url=url, written=written, expected=expected, error=reason)
+            await asyncio.sleep(random.uniform(1, 2))
 
     async def close(self) -> None:
         try:

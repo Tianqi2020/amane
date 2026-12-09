@@ -459,9 +459,6 @@ class _FakeImageClient:
         Image.new("RGB", (200, 280), "blue").save(dest)
         return True
 
-    async def resolve_final_url(self, url: str, **kwargs) -> str:
-        return url
-
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_organize_writes_subtitle_tag_for_external_subtitle(
