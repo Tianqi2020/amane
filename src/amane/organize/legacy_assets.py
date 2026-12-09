@@ -37,7 +37,47 @@ SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".idx")
 _SIDECAR_SUFFIX_RE = re.compile(
     r"(?i)^(.+)-(?:poster|thumb|fanart|trailer|landscape|cover|folder|banner|logo|clearart)$"
 )
-_SUBTITLE_LANG_RE = re.compile(r"(?i)\.[a-z]{2,8}(?:-[a-z]{2,4})?$")
+# 字幕名里跟在片名后面的语言 / 属性标记 (X.chs.srt、X.zh.forced.srt): 只认这些, 剥到不剩为止.
+_SUBTITLE_TAGS = frozenset(
+    {
+        "zh",
+        "chs",
+        "cht",
+        "cn",
+        "tw",
+        "hk",
+        "chi",
+        "zho",
+        "zh-cn",
+        "zh-tw",
+        "zh-hk",
+        "zh-hans",
+        "zh-hant",
+        "sc",
+        "tc",
+        "ja",
+        "jp",
+        "jpn",
+        "en",
+        "eng",
+        "ko",
+        "kor",
+        "forced",
+        "sdh",
+        "cc",
+        "default",
+        "hi",
+    }
+)
+# 通用 NFO 名不属于某一部片.
+_GENERIC_NFO_STEMS = frozenset({"movie", "folder", "tvshow", "season", "album", "artist", "index"})
+
+
+def _subtitle_title_stem(stem: str) -> str:
+    parts = stem.split(".")
+    while len(parts) > 1 and parts[-1].lower() in _SUBTITLE_TAGS:
+        parts.pop()
+    return ".".join(parts)
 
 
 @dataclass(frozen=True)
@@ -110,11 +150,19 @@ def _title_key(stem: str) -> str:
     return key
 
 
-def title_keys(directory: Path, video_extensions: Iterable[str] = ()) -> frozenset[str]:
+def _dotted(ext: str) -> str:
+    ext = ext.strip().lower()
+    return ext if ext.startswith(".") else f".{ext}"
+
+
+def title_keys(
+    directory: Path, video_extensions: Iterable[str] = (), subtitle_extensions: Iterable[str] = ()
+) -> frozenset[str]:
     """目录里出现过的片 (按番号归并后的名字): 现有视频, 以及旧刮削留下的痕迹 -- ``X.nfo``、带前缀的
     ``X-poster`` / ``-thumb`` / ``-fanart`` / ``-trailer``、字幕 ``X.srt`` / ``X.zh.srt``. 视频被移走后
     痕迹还在, 所以后一部片不会因为目录里只剩自己而认领共用文件. 读不了目录时返回空集合."""
     exts = {e.lower() for e in video_extensions} | set(VIDEO_EXTENSIONS)
+    sub_exts = {_dotted(e) for e in subtitle_extensions} | set(SUBTITLE_EXTENSIONS)
     keys: set[str] = set()
     try:
         for entry in directory.iterdir():
@@ -124,9 +172,10 @@ def title_keys(directory: Path, video_extensions: Iterable[str] = ()) -> frozens
             sidecar = _SIDECAR_SUFFIX_RE.match(stem)
             if sidecar is not None:
                 keys.add(_title_key(sidecar.group(1)))
-            elif suffix in SUBTITLE_EXTENSIONS:
-                keys.add(_title_key(_SUBTITLE_LANG_RE.sub("", stem)))
-                keys.add(_title_key(stem))
+            elif suffix in sub_exts:
+                keys.add(_title_key(_subtitle_title_stem(stem)))
+            elif suffix == ".nfo" and stem.lower() in _GENERIC_NFO_STEMS:
+                continue
             elif (suffix == ".nfo" or suffix in exts) and stem.lower() != "trailer":  # 无前缀 trailer.mp4 不是另一部片
                 keys.add(_title_key(stem))
     except OSError:
@@ -139,6 +188,7 @@ def sole_title(
     video: Path,
     video_extensions: Iterable[str] = (),
     known: frozenset[str] = frozenset(),
+    subtitle_extensions: Iterable[str] = (),
 ) -> bool:
     """目录里的片 (现有视频 + 旧刮削痕迹 + 任务开始时的快照 ``known``) 按番号归并后只有 ``video`` 这一部.
     读不了目录时按「不止一部」处理 (不认领共用文件)."""
@@ -148,7 +198,9 @@ def sole_title(
         next(directory.iterdir(), None)
     except OSError:
         return False
-    return (title_keys(directory, video_extensions) | known | {_title_key(video.stem)}) == {_title_key(video.stem)}
+    return (title_keys(directory, video_extensions, subtitle_extensions) | known | {_title_key(video.stem)}) == {
+        _title_key(video.stem)
+    }
 
 
 def _names_title(path: Path, video: Path, metadata: Metadata) -> bool:
@@ -186,6 +238,7 @@ def find_legacy_assets(
     target_extrafanart_dir: Path | None = None,
     video_extensions: Iterable[str] = (),
     known_titles: Mapping[str, frozenset[str]] | None = None,
+    subtitle_extensions: Iterable[str] | None = None,
 ) -> LegacyAssets:
     """同步, 调用方放进线程. ``target_*`` 是新位置的路径, 与旧文件同一路径的候选被跳过.
 
@@ -200,6 +253,10 @@ def find_legacy_assets(
         except Exception as exc:  # 模板渲染失败只丢掉模板这一路, 常见命名照常找
             logger.warning("source library templates unusable for legacy assets", error=str(exc))
 
+    # 字幕扩展名: 调用方给的 (整理任务取库设置) 或源库的设置, 再并上内置清单.
+    if subtitle_extensions is None:
+        subtitle_extensions = source_library.subtitle_extensions if source_library is not None else ()
+    subtitle_extensions = tuple(subtitle_extensions)
     sole_cache: dict[str, bool] = {}
     skipped_shared: list[str] = []
 
@@ -207,7 +264,9 @@ def find_legacy_assets(
         parent = path.parent
         key = path_key(parent)
         if key not in sole_cache:
-            sole_cache[key] = sole_title(parent, video, video_extensions, (known_titles or {}).get(key, frozenset()))
+            sole_cache[key] = sole_title(
+                parent, video, video_extensions, (known_titles or {}).get(key, frozenset()), subtitle_extensions
+            )
         return sole_cache[key]
 
     def candidates(kind: str, templated_path: Path | None, extensions: Sequence[str], *, image: bool) -> list[Path]:
@@ -269,7 +328,9 @@ def find_legacy_assets(
     return assets
 
 
-def snapshot_titles(directories: Iterable[Path], video_extensions: Iterable[str] = ()) -> dict[str, frozenset[str]]:
+def snapshot_titles(
+    directories: Iterable[Path], video_extensions: Iterable[str] = (), subtitle_extensions: Iterable[str] = ()
+) -> dict[str, frozenset[str]]:
     """同步, 调用方放进线程: 每个目录里此刻的片 (见 ``title_keys``), 键是 ``path_key(目录)``."""
-    exts = tuple(video_extensions)
-    return {path_key(d): title_keys(d, exts) for d in directories}
+    exts, sub_exts = tuple(video_extensions), tuple(subtitle_extensions)
+    return {path_key(d): title_keys(d, exts, sub_exts) for d in directories}
