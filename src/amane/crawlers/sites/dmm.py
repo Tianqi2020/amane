@@ -279,6 +279,8 @@ class DmmCrawler(Crawler):
         partner = self._mono_partner(primary, urls, exact_ids)
         if partner is None:
             result = await self._scrape(primary, options)
+            if _parse_category(primary) in _MERGEABLE_PRIMARY:
+                result = await self._physical_if_digital_differs(query, primary, result, None, None, options) or result
         else:
             candidates = self._primary_candidates(primary, urls, exact_ids)
             fetched = await asyncio.gather(
@@ -286,13 +288,79 @@ class DmmCrawler(Crawler):
             )
             partner_result = fetched[-1]
             primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
-            result = self._combine(primary_url, partner, primary_result, partner_result)
+            result = await self._physical_if_digital_differs(
+                query, primary_url, primary_result, partner, partner_result, options
+            )
+            if result is None:
+                result = self._combine(primary_url, partner, primary_result, partner_result)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
+
+    async def _physical_if_digital_differs(
+        self,
+        query: SearchQuery,
+        primary_url: str,
+        primary: MediaMetadata | BaseException | None,
+        partner_url: str | None,
+        partner: MediaMetadata | BaseException | None,
+        options: FetchOptions | None,
+    ) -> MediaMetadata | None:
+        """同号的配信版与实体版可能是两部片 (MOON-003: 配信是总集编, 实体版才是单体片).
+
+        文件片长已知、配信页标称片长与之相差很远 (``FileDuration.far_from``, 比片长核对容差严得多, 只差一点的同一部片
+        不换) 时改用实体版: 通販页 (没有就按 cid 推导一个) 片长与文件吻合, 才不再用配信页片长. 实体版与配信页核对
+        还是同一部片 (只是片长标得不同) 时照旧合并、仅片长取实体版; 不是同一部片才只用实体版. 实体版缺席 / 抓不到 /
+        片长也对不上时返回 ``None``, 交回原合并流程. 拿不到文件片长或配信页没有片长时不判.
+        """
+        file_duration = query.file_duration
+        if file_duration is None or not isinstance(primary, MediaMetadata):
+            return None
+        if file_duration.far_from(primary.runtime) is not True:
+            return None
+        derived = partner_url is None
+        if partner_url is None:
+            partner_url = self._physical_url(query.number)
+            if partner_url is None:
+                return None
+            try:
+                partner = await self._scrape(partner_url, options)
+            except Exception as exc:
+                self.logger.warning("derived mono page failed", url=partner_url, error=str(exc))
+                return None
+        if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
+            return None
+        same = _same_film(primary, partner)
+        fields = {
+            "number": query.number,
+            "digital": primary_url,
+            "digital_runtime": primary.runtime,
+            "mono": partner_url,
+            "mono_runtime": partner.runtime,
+            "same_film": same,
+        }
+        self.logger.info("digital runtime far from file, mono page matches", **fields)
+        if derived:
+            # 推导出的 cid 是猜的, 留一条 warning 方便事后核对.
+            self.logger.warning("mono page found by derived cid", **fields)
+            current().warning("dmm: mono page found by derived cid", **fields)
+        if same:
+            return merge_digital_mono(primary, partner).model_copy(update={"runtime": partner.runtime})
+        return partner
+
+    @staticmethod
+    def _physical_url(number: str) -> str | None:
+        """番号 → 通販页 cid 推导 (``1`` + 小写前缀 + 至少 3 位数字, 如 MOON-003 → 1moon003); 番号拆不出前缀与数字时没有."""
+        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
+        if not match:
+            return None
+        prefix, digits = match.groups()
+        if len(digits) >= 5 and digits.startswith("00"):
+            digits = digits[2:]
+        return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1{prefix}{digits.zfill(3)}/"
 
     def _primary_candidates(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> list[str]:
         """与主来源同分类、cid 去前缀后与检索番号精确相等的候选 (含主来源本身, 保持搜索排序), 最多 3 个;
