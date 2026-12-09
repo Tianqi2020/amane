@@ -683,6 +683,14 @@ def is_vr_tag(tag: str) -> bool:
     return tag.strip().casefold() in VR_TAGS
 
 
+def is_protected_vr_spelling(tag: str) -> bool:
+    """这个写法是不是不能被改名或字形转换动的 VR 写法: 比 ``is_vr_tag`` 宽, 先做 NFKC (「ＶＲ専用」也算).
+
+    只用于补救任务与 NFO 改名的保护; VR 判定 (``Metadata.vr`` 与 SQL 筛选) 仍用 ``is_vr_tag``.
+    """
+    return unicodedata.normalize("NFKC", tag).strip().casefold() in VR_TAGS
+
+
 def is_vr(tags: Iterable[str]) -> bool:
     """VR 判定只依据标签. 番号里的 VR 混在厂商前缀里 (MDVR-123 是 VR, SVR-123 不是), 故不按番号判定.
 

@@ -20,6 +20,7 @@ from ..models import (
     Series,
     Studio,
     Tag,
+    TagTranslation,
 )
 from ..repo_types import (
     FacetChange,
@@ -29,6 +30,7 @@ from ..repo_types import (
     FacetUndo,
     MergeRecord,
     MetadataFacetChange,
+    TagTranslationSnapshot,
     _utcnow,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -130,6 +132,19 @@ async def _restore_named_entities(session: AsyncSession, kind: FacetKind, record
     if not used:
         await session.delete(entity)
         await session.flush()
+
+
+async def _restore_translation_rows(session: AsyncSession, record: MergeRecord) -> None:
+    """合并时译名表跟着改名的行还原; 只还原译名仍是标准名的行 (之后被人改过的不动)."""
+    for snapshot in record.translation_rows:
+        row = await session.get(TagTranslation, snapshot.id)
+        if row is None or row.translated != record.canonical:
+            continue
+        row.translated = snapshot.translated
+        row.manual = snapshot.manual
+        row.updated_at = _utcnow()
+        session.add(row)
+    await session.flush()
 
 
 def _combine_changes(
@@ -351,6 +366,22 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.refresh(row)
             return FacetGroupMerge(review=row, change=combined)
 
+    async def record_facet_dedup_translation_rows(self, review_id: int, rows: Sequence[TagTranslationSnapshot]) -> None:
+        """把合并后译名表跟着改名的行记进审核行, 撤销时还原; 同一行只记最早的值."""
+        if not rows:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(FacetDedupReview, review_id)
+            if review is None or review.status not in _UNDOABLE:
+                return
+            record = MergeRecord.model_validate(review.affected)
+            known = {row.id for row in record.translation_rows}
+            record.translation_rows.extend(row for row in rows if row.id not in known)
+            review.affected = record.model_dump(mode="json")
+            session.add(review)
+            await session.commit()
+
     async def undo_facet_group(self, review_id: int) -> FacetUndo | None:
         """撤销一次合并: 还原合并写下的别名规则, 把名字仍是标准名的影片改回旧值. 不存在返回 None.
 
@@ -392,6 +423,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                         session.add(canonical_entity)
                         await session.flush()
             restored = await restore_facet_values(session, kind, record.changes)
+            if kind == FacetKind.TAG:
+                await _restore_translation_rows(session, record)
             if kind == FacetKind.ACTOR:
                 await _restore_source_actors(session, record)
             else:
