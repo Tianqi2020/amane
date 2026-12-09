@@ -25,7 +25,9 @@ from ..handlers import (
     DeleteHandler,
     DiscardHandler,
     DiscardRestoreHandler,
+    FacetDedupHandler,
     LibraryTaskLocks,
+    NfoFieldSyncHandler,
     OrganizeHandler,
     R18ImportHandler,
     RefreshHandler,
@@ -42,6 +44,7 @@ from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import build_adjudicator
+from ..llm.facet_dedup import build_facet_grouper
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
@@ -684,6 +687,10 @@ def build_handlers(
         TaskType.SEMANTIC_INDEX: SemanticIndexHandler(semantic),
         TaskType.SEMANTIC_BENCHMARK: SemanticBenchmarkHandler(semantic),
         TaskType.SERIES_REFRESH: SeriesRefreshHandler(repo, factory),
+        TaskType.FACET_DEDUP: FacetDedupHandler(
+            repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy)
+        ),
+        TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
