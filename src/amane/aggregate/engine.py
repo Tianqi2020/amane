@@ -28,7 +28,7 @@ from ..observability import current, invoke_source
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .disagreement import find_field_disagreements
-from .identity import SiteExclusion, build_views, exclusions_by_key, judge_new_sites, judge_sites
+from .identity import AUTHORITATIVE_SITES, SiteExclusion, build_views, exclusions_by_key, judge_new_sites, judge_sites
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -277,7 +277,9 @@ async def execute_graph(
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
         _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
-        _check_identity(graph, state, second)
+        if _check_identity(graph, state, second):
+            # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
+            state.result = AggregatedMetadata(number=state.number)
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
         rules = await _load_rules(load_rules, graph, state, queried, base=rules)
         _resolve_scalars(graph, state, rules)
@@ -299,13 +301,11 @@ async def execute_graph(
     return state
 
 
-def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> None:
+def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:
     """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
     views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
-    if not views:
-        return
-    if state.identity_frozen:
-        return
+    if not views or state.identity_frozen:
+        return False
     if state.main_sites:
         by_site = {
             v.site: v
@@ -321,6 +321,15 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
         state.identity_frozen = not judgement.settled
         state.first_site = views[0].site
         found, disputed = judgement.excluded, judgement.disputed
+    # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
+    reopened = bool(state.excluded) and any(site in AUTHORITATIVE_SITES for site in disputed)
+    if reopened:
+        for exclusion in state.excluded.values():
+            exclusion.needs_review = True
+            state.disputed[exclusion.site] = exclusion
+        state.excluded.clear()
+        state.identity_frozen = True
+        found = {}
     keys = [(node.site, node.cache_key) for node in phase_nodes]
     state.excluded.update(exclusions_by_key(found, keys))
     state.disputed.update(disputed)
@@ -340,6 +349,7 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
             dimensions=exclusion.dimensions,
             conflicts_with=exclusion.conflicts_with,
         )
+    return reopened
 
 
 def _drop_unrouted(

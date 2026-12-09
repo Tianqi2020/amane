@@ -23,8 +23,9 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..llm.protocol import TranslationOutputs
 from ..media import materialize_images
+from ..net.errors import FailureReason
 from ..observability import current
-from ..observability.models import SiteOutcomeKind
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
@@ -281,8 +282,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         assert meta.id is not None
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
         site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
-        failed = set(result.failed_sites)
-        fetched_sites = {key.split(":", 1)[0] for key in result.sites_queried if key not in failed}
+        unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
         if legacy is not None:
             _, outcome = legacy
             await self._repo.replace_nfo_reviews(meta.id, outcome.reviews)
@@ -298,7 +298,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 has_legacy=legacy is not None,
                 nfo_finding=legacy[1].identity if legacy is not None else None,
                 site_finding=site_finding,
-                fetched_sites=fetched_sites,
+                unverified_sites=unverified_sites,
             )
 
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
@@ -648,3 +648,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if result:
             current().debug("field translated", field=str(field), target=str(target))
         return result
+
+
+_CHECKED_FAILURES = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+"""「没有这部片」的失败原因: 站点确实回答了, 算核对过 (其余失败是网络 / 过盾 / 解析问题, 没核对成)."""
+
+
+def _unverified_sites(
+    sites_queried: Sequence[str], failed_sites: Sequence[str], outcomes: Sequence[SiteOutcomeRecord]
+) -> set[str]:
+    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是「没有这部片」、且没有任何节点成功. 查不出原因的失败按没核对成算."""
+    reasons = {row.site: row.reason for row in outcomes}
+    failed = set(failed_sites)
+    ok: set[str] = set()
+    bad: set[str] = set()
+    for key in sites_queried:
+        site = key.split(":", 1)[0]
+        if key not in failed or reasons.get(key) in _CHECKED_FAILURES:
+            ok.add(site)
+        else:
+            bad.add(site)
+    return bad - ok
