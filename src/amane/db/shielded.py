@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
@@ -36,8 +35,17 @@ CANCEL_REAP_S = 2.0
 
 
 async def _reap(task: asyncio.Future[Any]) -> None:
-    with suppress(asyncio.CancelledError):  # 已在取消流程里, 不因再次取消提前返回
-        await asyncio.wait({task}, timeout=CANCEL_REAP_S)
+    """有界地等已被取消的内层收尾; 期间再来的取消不让它提前返回 (外层本来就要重抛取消)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + CANCEL_REAP_S
+    while not task.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return
+        try:
+            await asyncio.wait({task}, timeout=remaining)
+        except asyncio.CancelledError:
+            continue
 
 
 async def run_uncancellable[T](awaitable: Awaitable[T]) -> T:
@@ -54,10 +62,14 @@ async def run_uncancellable[T](awaitable: Awaitable[T]) -> T:
         while not task.done():
             waited = loop.time() - t0
             if waited >= CANCEL_WAIT_LIMIT_S:
-                logger.error(
-                    "database operation still running after cancellation, giving up", waited_s=round(waited, 1)
-                )
                 task.cancel()
+                await _reap(task)
+                logger.error(
+                    "database operation still running after cancellation, giving up; "
+                    "the database may stay locked until amane is restarted, please restart it",
+                    waited_s=round(waited, 1),
+                    settled=task.done(),
+                )
                 break
             stop_at = CANCEL_WAIT_LIMIT_S if warned else min(CANCEL_GRACE_S, CANCEL_WAIT_LIMIT_S)
             try:

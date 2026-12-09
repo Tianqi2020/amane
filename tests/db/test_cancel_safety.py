@@ -127,3 +127,65 @@ async def test_run_uncancellable_gives_up_on_a_hung_operation(monkeypatch: pytes
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=2)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_give_up_waits_for_inner_cleanup_before_reraising(monkeypatch: pytest.MonkeyPatch) -> None:
+    """上限到期后取消内层, 先有界地等内层收尾 (``_reap``) 再重抛; error 写明需要重启.
+
+    前两轮只定义了 ``_reap`` 没在到期分支调用, 上面的挂死用例照样通过 (内层被取消立即结束, 等不等都一样);
+    这里的内层被取消后还要一小段时间清理, 不等它收尾就重抛时 ``cleaned`` 仍为假, 漏接即失败.
+    """
+    from structlog.testing import capture_logs
+
+    monkeypatch.setattr(shielded, "CANCEL_GRACE_S", 0.02)
+    monkeypatch.setattr(shielded, "CANCEL_WAIT_LIMIT_S", 0.1)
+    cleaned = False
+
+    async def hung_then_slow_cleanup() -> None:
+        nonlocal cleaned
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)  # 关连接之类的收尾
+            cleaned = True
+            raise
+
+    with capture_logs() as logs:
+        task = asyncio.create_task(run_uncancellable(hung_then_slow_cleanup()))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        assert cleaned is True, "到期分支应先等内层收尾再重抛"
+    give_up = [e for e in logs if "giving up" in e["event"]]
+    assert give_up and "restart" in give_up[0]["event"] and give_up[0]["settled"] is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_give_up_reap_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """内层被取消后迟迟不收尾: 等满 ``CANCEL_REAP_S`` 就重抛, 关停不被它拖住; 等待期间再来的取消不让它提前返回."""
+    monkeypatch.setattr(shielded, "CANCEL_GRACE_S", 0.02)
+    monkeypatch.setattr(shielded, "CANCEL_WAIT_LIMIT_S", 0.1)
+    monkeypatch.setattr(shielded, "CANCEL_REAP_S", 0.3)
+    release = asyncio.Event()
+
+    async def stubborn() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()  # 取消只送一次, 这里不会再被打断
+            raise
+
+    task = asyncio.create_task(run_uncancellable(stubborn()))
+    await asyncio.sleep(0.01)
+    t0 = time.monotonic()
+    task.cancel()
+    await asyncio.sleep(0.15)  # 已进入收尾等待
+    task.cancel()  # 再次取消: 仍等满上限
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
+    elapsed = time.monotonic() - t0
+    assert 0.35 <= elapsed < 3, elapsed
+    release.set()
+    await asyncio.sleep(0.01)
