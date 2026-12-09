@@ -37,6 +37,7 @@ class Repository(
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
     repos.SeriesCatalogsRepoMixin,
+    repos.TagTranslationsRepoMixin,
     repos.TasksRepoMixin,
 ):
     def __init__(

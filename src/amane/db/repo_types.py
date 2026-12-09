@@ -35,6 +35,7 @@ from .models import (
     MetadataSortField,
     RoutineType,
     SortOrder,
+    TagTranslation,
     Task,
     TaskSortField,
     has_subtitle_predicate,
@@ -265,6 +266,14 @@ class FacetChange(BaseModel):
     @property
     def metadata_ids(self) -> list[int]:
         return [change.metadata_id for change in self.changes]
+
+
+class TagTranslationChange(BaseModel):
+    """改一行标签译名的结果: 该行、旧译名, 以及库里标签随之改名或合并的变化 (库里没有旧译名的标签时为空)."""
+
+    item: TagTranslation
+    old: str
+    facet: FacetChange | None = None
 
 
 class FacetDedupEntity(BaseModel):

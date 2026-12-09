@@ -11,6 +11,7 @@ from sqlmodel import JSON, Field, SQLModel, col, select
 from ..enums import (
     ActorGender,
     DownloadableResource,
+    Language,
     LibraryAutomation,
     LibraryIngest,
     LibrarySeriesKind,
@@ -732,6 +733,28 @@ class FacetRule(SQLModel, table=True):
     source_name: str = Field(nullable=False, index=True)
     action: FacetRuleAction = Field()
     target_name: str | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class TagTranslation(SQLModel, table=True):
+    """标签译名表: 同一个原文 (按比对键) 在同一目标语言下固定同一个译名.
+
+    只存影片类型标签的译名; ``Metadata.tags`` 里是译文, 原文留在 ``raw`` 的站点快照里.
+    """
+
+    __tablename__ = "tag_translations"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("source_key", "target_lang", name="uq_tag_translations_key_lang"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    source: str = Field(nullable=False, index=True)
+    """规范原文: 第一次翻译时的写法."""
+    source_key: str = Field(nullable=False, index=True)
+    """``utils/name_key.py::match_key(source)``."""
+    translated: str = Field(nullable=False, index=True)
+    target_lang: Language = Field(nullable=False)
+    manual: bool = Field(default=False, nullable=False)
+    """用户改过; 为假表示翻译器给出的译名."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

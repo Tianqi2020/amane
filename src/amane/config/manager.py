@@ -844,14 +844,24 @@ PromptText = Annotated[str, Field(max_length=PROMPT_MAX_LENGTH, json_schema_extr
 """提示词文本框: ``x-long`` 声明多行, 顶层字段与 dict 值共用同一控制符."""
 
 
+type TranslatableField = Literal[MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS]
+"""翻译功能支持的字段. 系列不翻译: 文件夹名与 NFO 合集都用原文."""
+
+TRANSLATABLE_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS)
+
+
+def _default_translate_fields() -> list[TranslatableField]:
+    return [MetadataField.TITLE, MetadataField.PLOT]
+
+
 class LLMConfig(BaseModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
     enabled: bool = False
     """关闭时刮削管线跳过翻译步骤."""
 
-    translate_fields: list[MetadataField] = Field(default_factory=lambda: [MetadataField.TITLE, MetadataField.PLOT])
-    """当前仅支持文本标量字段 (title/plot)."""
+    translate_fields: list[TranslatableField] = Field(default_factory=_default_translate_fields)
+    """支持标题、简介与标签. 标签按译名表翻译 (``handlers/tag_translation.py``); 其余取值在加载时丢弃."""
 
     system_prompt: str | None = Field(default=None, max_length=PROMPT_MAX_LENGTH, json_schema_extra={"x-long": True})
     """自定义 system 提示词的指令部分; 空白等价于未配置, 使用内置.
@@ -882,6 +892,15 @@ class LLMConfig(BaseModel):
 
     本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
     """
+
+    @field_validator("translate_fields", mode="before")
+    @classmethod
+    def _drop_unsupported_fields(cls, value: object) -> object:
+        """丢弃不支持的字段 (旧配置里可能勾过系列等); 重复项只留第一个."""
+        if not isinstance(value, list):
+            return value
+        supported = {str(field) for field in TRANSLATABLE_FIELDS}
+        return list(dict.fromkeys(item for item in value if str(item) in supported))
 
     @field_validator("system_prompt")
     @classmethod

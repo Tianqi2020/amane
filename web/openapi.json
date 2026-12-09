@@ -6414,6 +6414,133 @@
         }
       }
     },
+    "/api/tag-translations": {
+      "get": {
+        "tags": [
+          "tag-translations"
+        ],
+        "summary": "List Tag Translations",
+        "operationId": "list_tag_translations",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按原文或译名搜索",
+              "title": "Search"
+            },
+            "description": "按原文或译名搜索"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagTranslationListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tag-translations/{translation_id}": {
+      "patch": {
+        "tags": [
+          "tag-translations"
+        ],
+        "summary": "Update Tag Translation",
+        "description": "改译名并置为手动. 库里用旧译名的标签换成新译名 (新译名已存在则合并), 并同步受影响影片的 NFO.",
+        "operationId": "update_tag_translation",
+        "parameters": [
+          {
+            "name": "translation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Translation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagTranslationUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagTranslationUpdateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tasks": {
       "get": {
         "tags": [
@@ -14605,7 +14732,7 @@
           },
           "translate_fields": {
             "items": {
-              "$ref": "#/components/schemas/MetadataField"
+              "$ref": "#/components/schemas/TranslatableField"
             },
             "type": "array",
             "title": "Translate Fields"
@@ -22882,6 +23009,111 @@
         "title": "StereoFormat",
         "description": "3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体."
       },
+      "TagTranslationItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "translated": {
+            "type": "string",
+            "title": "Translated"
+          },
+          "target_lang": {
+            "$ref": "#/components/schemas/Language"
+          },
+          "manual": {
+            "type": "boolean",
+            "title": "Manual"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "translated",
+          "target_lang",
+          "manual",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "TagTranslationItem"
+      },
+      "TagTranslationListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TagTranslationItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "TagTranslationListResponse"
+      },
+      "TagTranslationUpdateRequest": {
+        "properties": {
+          "translated": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Translated",
+            "description": "新译名; 库里用旧译名的影片会一并改成它"
+          }
+        },
+        "type": "object",
+        "required": [
+          "translated"
+        ],
+        "title": "TagTranslationUpdateRequest"
+      },
+      "TagTranslationUpdateResponse": {
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/TagTranslationItem"
+          },
+          "changed_metadata": {
+            "type": "integer",
+            "title": "Changed Metadata"
+          },
+          "sync_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Sync Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "item",
+          "changed_metadata",
+          "sync_task_ids"
+        ],
+        "title": "TagTranslationUpdateResponse"
+      },
       "TaskBatchAction": {
         "type": "string",
         "enum": [
@@ -24256,6 +24488,14 @@
         ],
         "title": "ToolSummary",
         "description": "目录索引里的一条: 够选工具, 不够直接构造复杂入参."
+      },
+      "TranslatableField": {
+        "type": "string",
+        "enum": [
+          "title",
+          "plot",
+          "tags"
+        ]
       },
       "TrashBatchKind": {
         "type": "string",
