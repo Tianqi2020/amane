@@ -14908,6 +14908,7 @@ export const SiteConfigSchema = {
         use_proxy: {
             type: 'boolean',
             title: 'Use Proxy',
+            description: '关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)',
             default: true
         },
         proxy: {
@@ -14919,7 +14920,8 @@ export const SiteConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Proxy'
+            title: 'Proxy',
+            description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理'
         },
         use_browser: {
             $ref: '#/components/schemas/BrowserMode',
