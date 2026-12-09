@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.aurora import AuroraCrawler, page_number
+from amane.enums import ActorGender
 from amane.net.errors import FailureReason, SourceError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "aurora"
@@ -53,7 +54,10 @@ async def test_hit_parses_all_fields_after_two_step_age_confirmation() -> None:
     assert result == MediaMetadata(
         number="APAO-999",
         title="テスト作品タイトル",
-        actors=[{"name": "テスト女優A", "gender": "female"}, {"name": "テスト女優B", "gender": "female"}],
+        actors=[
+            FilmActor(name="テスト女優A", gender=ActorGender.FEMALE),
+            FilmActor(name="テスト女優B", gender=ActorGender.FEMALE),
+        ],
         studio="オーロラプロジェクト・アネックス",
         release="2026-12-08",
         release_physical="2026-12-08",

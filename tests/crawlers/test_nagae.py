@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.nagae import NagaeCrawler, page_number
+from amane.enums import ActorGender
 
 FIXTURES = Path(__file__).parent / "fixtures" / "nagae"
 BASE = "https://www.nagae-style.com"
@@ -56,7 +57,7 @@ async def test_hit_parses_all_fields() -> None:
     assert result == MediaMetadata(
         number="NSFS-001",
         title="泣きぼくろの誘惑 通野未帆 ベスト",
-        actors=[{"name": "通野未帆", "gender": "female"}],
+        actors=[FilmActor(name="通野未帆", gender=ActorGender.FEMALE)],
         studio="ながえスタイル",
         release="2021-06-13",
         release_physical="2021-06-13",

@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.mousouzoku import MousouzokuCrawler, page_slug
+from amane.enums import ActorGender
 
 FIXTURES = Path(__file__).parent / "fixtures" / "mousouzoku"
 URL = "https://www.mousouzoku-av.com/works/detail/dpmx001/"
@@ -39,7 +40,7 @@ async def test_hit_parses_all_fields() -> None:
     assert result == MediaMetadata(
         number="DPMX-001",
         title="セレビッチ！〜誘惑の完全着衣〜",
-        actors=[{"name": "風間ゆみ", "gender": "female"}],
+        actors=[FilmActor(name="風間ゆみ", gender=ActorGender.FEMALE)],
         studio="AVS collector’s",
         release="2014-09-25",
         release_physical="2014-09-25",
