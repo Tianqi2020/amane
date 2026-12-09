@@ -1382,6 +1382,62 @@ async def _scalar_changes(
     return sorted(changes, key=lambda change: change.metadata_id)
 
 
+async def _load_facet_values_by_ids(session: AsyncSession, metadata_ids: Sequence[int]) -> dict[int, FacetFieldValues]:
+    """按影片 id 读真值六字段 (只取治理需要的列)."""
+    loaded: dict[int, FacetFieldValues] = {}
+    for chunk in chunks(sorted(set(metadata_ids))):
+        rows = (
+            await session.exec(
+                select(
+                    col(Metadata.id),
+                    col(Metadata.actors),
+                    col(Metadata.directors),
+                    col(Metadata.tags),
+                    col(Metadata.studio),
+                    col(Metadata.publisher),
+                    col(Metadata.series),
+                ).where(col(Metadata.id).in_(chunk))
+            )
+        ).all()
+        for metadata_id, actors, directors, tags, studio, publisher, series in rows:
+            if metadata_id is None:
+                continue
+            loaded[int(metadata_id)] = FacetFieldValues(
+                actors=list(actors or []),
+                directors=list(directors or []),
+                tags=list(tags or []),
+                studio=studio,
+                publisher=publisher,
+                series=series,
+            )
+    return loaded
+
+
+async def restore_facet_values(
+    session: AsyncSession, kind: FacetKind, changes: Sequence[MetadataFacetChange]
+) -> list[MetadataFacetChange]:
+    """撤销合并: 本 kind 真值仍等于 ``after`` 的影片改回 ``before``, 并按改回的值重建投影; 返回实际改回的.
+
+    真值已被别处再改过的影片不动. 不执行治理规则: 调用方须先删掉合并写下的别名规则. 须在写事务内调用.
+    """
+    current = await _load_facet_values_by_ids(session, [change.metadata_id for change in changes])
+    rewrites: list[tuple[int, FacetFieldValues, FacetFieldValues]] = []
+    restored: list[MetadataFacetChange] = []
+    for change in changes:
+        before_values = current.get(change.metadata_id)
+        if before_values is None or before_values.names(kind) != change.after:
+            continue
+        rewrites.append((change.metadata_id, before_values, before_values.with_names(kind, change.before)))
+        restored.append(change)
+    await _write_facet_values(session, rewrites, _utcnow())
+    if kind in LINK_FACETS and LINK_FACETS[kind].build is not None:
+        await _rebuild_link_projections(
+            session, LINK_FACETS[kind], [(metadata_id, after.names(kind)) for metadata_id, _, after in rewrites]
+        )
+    await _ensure_scalar_entities(session, rewrites)
+    return restored
+
+
 async def _move_links_to_target(
     session: AsyncSession, spec: _LinkFacetSpec, target_id: int, source_ids: set[int]
 ) -> None:
