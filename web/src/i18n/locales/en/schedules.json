@@ -80,7 +80,8 @@
     "series_refresh": {
       "all": "All series",
       "series": "Series #{{id}}",
-      "catalog": "Catalog #{{id}}"
+      "catalog": "Catalog #{{id}}",
+      "subscribed": "Subscribed series"
     }
   },
   "labels": {
