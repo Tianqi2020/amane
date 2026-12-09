@@ -1,7 +1,7 @@
 """organize_intents
 
 Revision ID: f3a91c7d2b46
-Revises: aaeaf5996ffa
+Revises: ce11ed57f4a7
 Create Date: 2026-12-08 23:30:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "f3a91c7d2b46"
-down_revision: str | None = "aaeaf5996ffa"
+down_revision: str | None = "ce11ed57f4a7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
