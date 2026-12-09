@@ -5231,6 +5231,426 @@ export const FootprintNoticeKindSchema = {
     description: '未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.'
 } as const;
 
+export const GenreCanonicalizeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'genre_canonicalize',
+            title: 'Type',
+            default: 'genre_canonicalize'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        tags_before: {
+            type: 'integer',
+            title: 'Tags Before',
+            default: 0
+        },
+        tags_after: {
+            type: 'integer',
+            title: 'Tags After',
+            default: 0
+        },
+        films_changed: {
+            type: 'integer',
+            title: 'Films Changed',
+            default: 0
+        },
+        mapped: {
+            type: 'integer',
+            title: 'Mapped',
+            default: 0
+        },
+        attr_dropped: {
+            type: 'integer',
+            title: 'Attr Dropped',
+            default: 0
+        },
+        kept: {
+            type: 'integer',
+            title: 'Kept',
+            default: 0
+        },
+        pending_review: {
+            type: 'integer',
+            title: 'Pending Review',
+            default: 0
+        },
+        llm_decided: {
+            type: 'integer',
+            title: 'Llm Decided',
+            default: 0
+        },
+        seeded: {
+            type: 'integer',
+            title: 'Seeded',
+            default: 0
+        },
+        translation_failed: {
+            type: 'integer',
+            title: 'Translation Failed',
+            default: 0
+        },
+        split: {
+            type: 'integer',
+            title: 'Split',
+            default: 0
+        },
+        skipped_locked: {
+            type: 'integer',
+            title: 'Skipped Locked',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'GenreCanonicalizeResult'
+} as const;
+
+export const GenreCanonicalizeSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只预览: 按同一口径算数, 不写库、不联网',
+            default: false
+        },
+        use_llm: {
+            type: 'boolean',
+            title: 'Use Llm',
+            description: '把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)',
+            default: true
+        },
+        tags: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Tags',
+            description: '只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库'
+        },
+        type: {
+            type: 'string',
+            const: 'genre_canonicalize',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'GenreCanonicalizeSubmission'
+} as const;
+
+export const GenreCatalogResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/GenreItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'GenreCatalogResponse'
+} as const;
+
+export const GenreItemSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        group: {
+            type: 'string',
+            title: 'Group'
+        },
+        kind: {
+            $ref: '#/components/schemas/GenreKind'
+        },
+        ja: {
+            type: 'string',
+            title: 'Ja'
+        },
+        jl_zh: {
+            type: 'string',
+            title: 'Jl Zh'
+        },
+        en: {
+            type: 'string',
+            title: 'En'
+        },
+        builtin_zh_cn: {
+            type: 'string',
+            title: 'Builtin Zh Cn'
+        },
+        builtin_zh_tw: {
+            type: 'string',
+            title: 'Builtin Zh Tw'
+        },
+        zh_cn: {
+            type: 'string',
+            title: 'Zh Cn'
+        },
+        zh_tw: {
+            type: 'string',
+            title: 'Zh Tw'
+        },
+        overridden: {
+            type: 'boolean',
+            title: 'Overridden'
+        }
+    },
+    type: 'object',
+    required: [
+        'code',
+        'group',
+        'kind',
+        'ja',
+        'jl_zh',
+        'en',
+        'builtin_zh_cn',
+        'builtin_zh_tw',
+        'zh_cn',
+        'zh_tw',
+        'overridden'
+    ],
+    title: 'GenreItem'
+} as const;
+
+export const GenreKindSchema = {
+    type: 'string',
+    enum: [
+        'content',
+        'attr'
+    ],
+    title: 'GenreKind'
+} as const;
+
+export const GenreMappingActionSchema = {
+    type: 'string',
+    enum: [
+        'map',
+        'attr',
+        'keep',
+        'review'
+    ],
+    title: 'GenreMappingAction',
+    description: '标签写法落到 JavLibrary 类别表的处理方式.'
+} as const;
+
+export const GenreMappingOriginSchema = {
+    type: 'string',
+    enum: [
+        'seed',
+        'rule',
+        'llm',
+        'manual'
+    ],
+    title: 'GenreMappingOrigin'
+} as const;
+
+export const GenreMappingRequestSchema = {
+    properties: {
+        source_name: {
+            type: 'string',
+            minLength: 1,
+            title: 'Source Name'
+        },
+        action: {
+            $ref: '#/components/schemas/GenreMappingAction',
+            description: 'map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃'
+        },
+        code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Code',
+            description: 'action 为 map 时的类别代码'
+        },
+        keep_as: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Keep As',
+            description: 'action 为 keep 时并入哪个已有的保留组 (组的规范名); 空表示自成一组'
+        }
+    },
+    type: 'object',
+    required: [
+        'source_name',
+        'action'
+    ],
+    title: 'GenreMappingRequest'
+} as const;
+
+export const GenreNameRequestSchema = {
+    properties: {
+        zh_cn: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Zh Cn',
+            description: '简中显示名; 空表示不覆盖'
+        },
+        zh_tw: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Zh Tw',
+            description: '繁中显示名; 空表示不覆盖'
+        }
+    },
+    type: 'object',
+    title: 'GenreNameRequest'
+} as const;
+
+export const GenreNameResponseSchema = {
+    properties: {
+        item: {
+            $ref: '#/components/schemas/GenreItem'
+        },
+        renamed_tag: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Renamed Tag'
+        },
+        changed_metadata: {
+            type: 'integer',
+            title: 'Changed Metadata',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'item'
+    ],
+    title: 'GenreNameResponse'
+} as const;
+
+export const GenreReviewItemSchema = {
+    properties: {
+        source_name: {
+            type: 'string',
+            title: 'Source Name'
+        },
+        raw_names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Raw Names'
+        },
+        film_count: {
+            type: 'integer',
+            title: 'Film Count'
+        },
+        suggested_code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggested Code'
+        },
+        suggested_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggested Name'
+        },
+        confidence: {
+            type: 'number',
+            title: 'Confidence'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        origin: {
+            $ref: '#/components/schemas/GenreMappingOrigin'
+        }
+    },
+    type: 'object',
+    required: [
+        'source_name',
+        'film_count',
+        'confidence',
+        'reason',
+        'origin'
+    ],
+    title: 'GenreReviewItem'
+} as const;
+
+export const GenreReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/GenreReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'GenreReviewListResponse'
+} as const;
+
 export const HTTPValidationErrorSchema = {
     properties: {
         detail: {
@@ -17419,6 +17839,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/NfoTagRepairSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/GenreCanonicalizeSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/VideoInfoBackfillSubmission'
                     },
                     {
@@ -17436,6 +17859,7 @@ export const TaskBatchSubmitRequestSchema = {
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
+                        genre_canonicalize: '#/components/schemas/GenreCanonicalizeSubmission',
                         nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
                         poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
@@ -18440,6 +18864,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/NfoTagRepairResult'
                         },
                         {
+                            $ref: '#/components/schemas/GenreCanonicalizeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/VideoInfoBackfillResult'
                         },
                         {
@@ -18459,6 +18886,7 @@ export const TaskResponseSchema = {
                             discard: '#/components/schemas/DiscardResult',
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
+                            genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
@@ -18655,6 +19083,7 @@ export const TaskTypeSchema = {
         'poster_upscale',
         'tag_translation_repair',
         'nfo_tag_repair',
+        'genre_canonicalize',
         'tag_translate_leftover'
     ],
     title: 'TaskType'
