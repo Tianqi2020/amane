@@ -10857,6 +10857,18 @@ export const OrphanCleanupResponseSchema = {
             type: 'integer',
             title: 'Deleted Total',
             default: 0
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup',
+            description: '删除前生成的数据库备份路径; dry_run 时为空'
         }
     },
     type: 'object',
@@ -15569,13 +15581,7 @@ export const TaskResumeResponseSchema = {
         cleared_field_reviews: {
             type: 'integer',
             title: 'Cleared Field Reviews',
-            description: '重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留)',
-            default: 0
-        },
-        cleared_identity_reviews: {
-            type: 'integer',
-            title: 'Cleared Identity Reviews',
-            description: '重刮范围内清掉的身份待审数 (清掉即解除暂扣)',
+            description: '一定会重新读旧 NFO 的重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留); 身份待审不清, 由重刮重新判定',
             default: 0
         }
     },

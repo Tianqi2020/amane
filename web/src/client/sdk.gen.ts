@@ -149,7 +149,9 @@ export const listFiles = <ThrowOnError extends boolean = false>(options: Options
  *
  * 找出没有任何影片引用、且用户没动过的分类实体; ``dry_run=false`` 才删除.
  *
- * 判定依据见 ``db/repos/orphans.py::scan_orphans``. 删除时队列里有排队或运行中的刮削 / 整理 / 刷新 / 演员刮削则 409, 等队列空了再执行.
+ * 判定依据见 ``db/repos/orphans.py::scan_orphans``. 删除不可撤回: 删除前先用 SQLite 在线备份把数据库复制到数据目录下的
+ * ``backups/`` (文件名 ``amane.db.pre-migrate-orphans-<时间戳>.bak``, 保留最近 5 份), 备份失败就不删.
+ * 队列里有任何排队或运行中的任务时 409, 等队列空了再执行 (dry_run 不受限).
  */
 export const cleanupOrphans = <ThrowOnError extends boolean = false>(options?: Options<CleanupOrphansData, ThrowOnError>): RequestResult<CleanupOrphansResponses, CleanupOrphansErrors, ThrowOnError> => (options?.client ?? client).post<CleanupOrphansResponses, CleanupOrphansErrors, ThrowOnError>({
     url: '/api/maintenance/orphans',
