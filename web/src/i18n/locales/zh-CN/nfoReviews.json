@@ -156,6 +156,10 @@
     "confirmed": "已确认, 该文件可以整理",
     "differentHint": "该文件保持搁置. 请手动修改番号后重新刮削; 重新刮削判定为同一部片时, 这条待审会自动清除.",
     "fileDuration": "文件时长 {{minutes}} 分钟",
+    "sourceNote": "左: 主群来源, 右: 该来源",
+    "sourceConflict": "来源之间不是同一部片",
+    "sourceConflictTag": "来源之间不一致",
+    "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "待确认",
       "resolved": "已处理"
