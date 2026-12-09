@@ -34,12 +34,6 @@ class FakeClient:
             Image.new("RGB", self.image_size, "blue").save(dest)
         return True
 
-    async def get_filesize(self, url: str, **kwargs):
-        return None
-
-    async def resolve_final_url(self, url: str, **kwargs) -> str:
-        return url
-
 
 def _pixel(path: Path) -> tuple[int, int, int]:
     with Image.open(path) as img:

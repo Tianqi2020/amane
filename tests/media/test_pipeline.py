@@ -54,9 +54,6 @@ class FakeClient:
             img.save(dest, exif=exif)
         return True
 
-    async def get_filesize(self, url: str, **kwargs) -> int | None:
-        return None
-
 
 @pytest.mark.asyncio
 async def test_poster_cropped_when_candidate_small(resource_store: ResourceStore, tmp_path: Path):
@@ -352,9 +349,6 @@ class _GatedClient:
         dest.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", self._sizes[url], "blue").save(dest)
         return True
-
-    async def get_filesize(self, url: str, **kwargs: object) -> int | None:
-        return None
 
 
 @pytest.mark.asyncio
