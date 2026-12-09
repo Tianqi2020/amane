@@ -27,7 +27,7 @@ import structlog
 
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, FieldValue, Verdict
-from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind, TaskType
+from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
 from ..enums import ActorGender, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
@@ -544,14 +544,12 @@ class ReviewRetryService:
             library = await self._repo.get_library(library_id)
             if library is None or not library.auto_organize:
                 continue
-            task = await self._repo.create_task(
-                TaskType.ORGANIZE,
+            tasks = await self._repo.enqueue_organize(
                 OrganizePayload(library_id=library_id, media_file_ids=media_ids),
                 group_id=await self._group_for(sink),
             )
             sink.organized_media.update(media_ids)
-            if task.id is not None:
-                sink.organize.append(task.id)
+            sink.organize.extend(t.id for t, _reused in tasks if t.id is not None and t.id not in sink.organize)
 
     async def _group_for(self, sink: _Sink) -> int | None:
         """一次重试提交 = 一个 READJUDICATE 分组 (重试派生的重刮 / 整理都归它), 首次用到时才建."""
