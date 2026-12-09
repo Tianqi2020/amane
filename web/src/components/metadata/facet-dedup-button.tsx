@@ -1,4 +1,4 @@
-import { Button } from "@mantine/core";
+import { Button, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconArrowMerge } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
@@ -37,13 +37,15 @@ export function FacetDedupButton({ kind }: { kind: FacetDedupKind }) {
       }),
   });
   return (
-    <Button
-      variant="default"
-      leftSection={<IconArrowMerge size={16} />}
-      loading={submit.isPending}
-      onClick={() => submit.mutate({ body: { type: "facet_dedup", kind } })}
-    >
-      {t("dedup.find")}
-    </Button>
+    <Tooltip label={t("dedup.actorHint")} disabled={kind !== "actor"} multiline w={280} withArrow>
+      <Button
+        variant="default"
+        leftSection={<IconArrowMerge size={16} />}
+        loading={submit.isPending}
+        onClick={() => submit.mutate({ body: { type: "facet_dedup", kind } })}
+      >
+        {t("dedup.find")}
+      </Button>
+    </Tooltip>
   );
 }

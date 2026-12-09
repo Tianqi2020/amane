@@ -508,6 +508,7 @@
   },
   "dedup": {
     "find": "Find duplicates",
+    "actorHint": "Also checks each actor's name on sougouwiki: switches to the latest stage name and merges duplicate actors. This can take a long time with many actors.",
     "submitted": "Looking for duplicates.",
     "openReviews": "Open \"Duplicate names\" in Review"
   },
