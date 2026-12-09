@@ -46,6 +46,11 @@ def _pixel(path: Path) -> tuple[int, int, int]:
         return cast("tuple[int, int, int]", img.convert("RGB").getpixel((0, 0)))
 
 
+async def _seed_trailer(store: ResourceStore) -> None:
+    """预告片放进缓存: 缓存没有而库里已有预告片时整理不会重新下载, 要覆盖旧预告片须先有缓存."""
+    assert await store.acquire("https://s/trailer.mp4", cast("WebClient", FakeClient())) is not None
+
+
 def _paths(base: Path) -> ResolvedPaths:
     return ResolvedPaths(
         video=base / "MIDV-123" / "MIDV-123.mp4",
@@ -467,6 +472,7 @@ async def test_in_place_existing_artifacts(resource_store: ResourceStore, tmp_pa
         Image.new("RGB", (800, 538), "red").save(image)
         before[image] = _pixel(image)
     paths.trailer.write_bytes(b"old trailer")
+    await _seed_trailer(resource_store)
 
     mf = MediaFile(path=str(paths.video), library_id=1)
     meta = Metadata(
@@ -825,6 +831,7 @@ async def test_replaced_images_move_to_trash(resource_store: ResourceStore, tmp_
         Image.new("RGB", (800, 538), "red").save(image)
         before[image] = _pixel(image)
     paths.trailer.write_bytes(b"old trailer")
+    await _seed_trailer(resource_store)
     batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
 
     await _organize_images(resource_store, src, paths, keep=False, batch=batch, library=lib)
@@ -1131,3 +1138,158 @@ def test_placer_cropped_poster_failure_keeps_existing(tmp_path: Path, monkeypatc
     with _placer(tmp_path) as placer:
         assert placer.place_cropped_poster(thumb, target) is PlaceResult.CROP_FAILED
     assert target.read_bytes() == b"old"
+
+
+# --- 预告片缓存: 写进库并校验无误后清掉 ---
+
+TRAILER_URL = "https://s/trailer.mp4"
+
+
+class _CountingClient(FakeClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.downloads: list[str] = []
+
+    async def download(self, url: str, dest: Path, **kwargs) -> bool:
+        self.downloads.append(url)
+        return await super().download(url, dest, **kwargs)
+
+
+async def _organize_trailer(
+    store: ResourceStore,
+    tmp_path: Path,
+    *,
+    keep: bool = False,
+    seed: bool = True,
+    existing: bytes | None = None,
+    client: _CountingClient | None = None,
+) -> tuple[ResolvedPaths, _CountingClient, PlaceOutcome]:
+    client = client or _CountingClient()
+    if seed:
+        assert await store.acquire(TRAILER_URL, cast("WebClient", FakeClient())) is not None
+    src = tmp_path / "src" / "MIDV-123.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"movie")
+    paths = _paths(tmp_path / "out")
+    if existing is not None:
+        paths.trailer.parent.mkdir(parents=True)
+        paths.trailer.write_bytes(existing)
+    result = await execute_file_operations(
+        media_file=MediaFile(path=str(src), library_id=1),
+        metadata=Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], trailer_urls=[TRAILER_URL]),
+        paths=paths,
+        move_mode=MoveMode.COPY,
+        resource_store=store,
+        file_info=parse_file_info(src),
+        web_client=cast("WebClient", client),
+        config=HotSettings(scraping=ScrapingConfig(keep_existing_images=keep)),
+    )
+    return paths, client, result.outcome
+
+
+async def _cached(store: ResourceStore) -> bool:
+    return await store.get_by_url(TRAILER_URL) is not None
+
+
+@pytest.mark.parametrize(
+    ("existing", "keep", "evicted", "expected"),
+    [
+        pytest.param(None, False, True, b"video", id="written"),
+        pytest.param(b"video", False, True, b"video", id="unchanged"),
+        pytest.param(b"old trailer", False, True, b"video", id="replaced"),
+        pytest.param(b"old trailer", True, False, b"old trailer", id="kept"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_trailer_cache_evicted_after_verified_placement(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    existing: bytes | None,
+    keep: bool,
+    evicted: bool,
+    expected: bytes,
+) -> None:
+    """WRITTEN / UNCHANGED 校验后清缓存 (记录与文件); KEPT 不清."""
+    cache_file = await resource_store.acquire(TRAILER_URL, cast("WebClient", FakeClient()))
+    assert cache_file is not None
+    paths, _, outcome = await _organize_trailer(resource_store, tmp_path, keep=keep, seed=False, existing=existing)
+    assert outcome is PlaceOutcome.PLACED
+    assert paths.trailer.read_bytes() == expected
+    assert (not await _cached(resource_store)) is evicted
+    assert cache_file.exists() is not evicted
+
+
+@pytest.mark.parametrize("written", [b"VIDEO", b"vid", b""], ids=["same-size-other-hash", "other-size", "empty"])
+@pytest.mark.asyncio
+async def test_trailer_cache_kept_when_library_file_differs(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: bytes
+) -> None:
+    """库内文件与缓存大小或哈希不一致时不清缓存."""
+
+    def corrupt(source: Path, target: Path, library_root: Path | None = None) -> None:
+        target.write_bytes(written if target.name == "trailer.mp4" else source.read_bytes())
+
+    monkeypatch.setattr("amane.handlers.file._write_into_library", corrupt)
+    paths, _, outcome = await _organize_trailer(resource_store, tmp_path)
+    assert outcome is PlaceOutcome.PLACED
+    assert paths.trailer.read_bytes() == written
+    assert await _cached(resource_store)
+
+
+@pytest.mark.parametrize(
+    ("existing", "downloads"),
+    [
+        pytest.param(b"old trailer", 0, id="already-in-library"),
+        pytest.param(None, 1, id="not-in-library"),
+        pytest.param(b"", 1, id="empty-in-library"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_trailer_not_downloaded_again_when_already_in_library(
+    resource_store: ResourceStore, tmp_path: Path, existing: bytes | None, downloads: int
+) -> None:
+    """缓存没有时: 库内已有非空预告片则不下载并原样保留, 没有或为空才下载 (随后清缓存)."""
+    paths, client, outcome = await _organize_trailer(resource_store, tmp_path, seed=False, existing=existing)
+    assert outcome is PlaceOutcome.PLACED
+    assert len(client.downloads) == downloads + 1  # 另有一次是封面
+    assert (TRAILER_URL in client.downloads) is bool(downloads)
+    assert paths.trailer.read_bytes() == (existing if downloads == 0 else b"video")
+    assert paths.thumb.exists()
+    assert not await _cached(resource_store)
+
+
+@pytest.mark.asyncio
+async def test_trailer_vanished_cache_only_skips_trailer(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """放置时缓存文件已被并发任务清掉: 只跳过预告片, 封面照常, 任务不失败."""
+    original = LibraryImagePlacer.place
+
+    def place(self: LibraryImagePlacer, source: Path, target: Path, *, cover: bool = False) -> PlaceResult:
+        if target.name == "trailer.mp4":
+            source.unlink()
+        return original(self, source, target, cover=cover)
+
+    monkeypatch.setattr(LibraryImagePlacer, "place", place)
+    paths, _, outcome = await _organize_trailer(resource_store, tmp_path)
+    assert outcome is PlaceOutcome.PLACED
+    assert not paths.trailer.exists()
+    assert paths.thumb.exists()
+
+
+@pytest.mark.asyncio
+async def test_trailer_cache_evict_failure_does_not_fail_organize(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清缓存出错 (如文件被占用) 只记 warning, 整理照常成功."""
+    calls: list[str] = []
+
+    async def boom(url: str) -> None:
+        calls.append(url)
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(resource_store, "invalidate", boom)
+    paths, _, outcome = await _organize_trailer(resource_store, tmp_path)
+    assert outcome is PlaceOutcome.PLACED
+    assert paths.trailer.read_bytes() == b"video"
+    assert calls == [TRAILER_URL]
