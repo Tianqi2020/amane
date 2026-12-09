@@ -4820,7 +4820,12 @@ export const HotSettingsSchema = {
                         'dmm',
                         'javdb',
                         'javbus',
-                        'official'
+                        'official',
+                        'faleno',
+                        'dahlia',
+                        'deeps',
+                        'gloryquest',
+                        'nagae'
                     ],
                     chinese: [
                         'iqqtv',
@@ -4994,6 +4999,21 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    deeps: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     dmm: {
                         browser_backend: [],
                         cookie: {},
@@ -5115,6 +5135,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     giga: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    gloryquest: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5310,6 +5345,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     muramura: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    nagae: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -13512,6 +13562,7 @@ export const ScrapingConfigSchema = {
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13520,6 +13571,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13532,6 +13584,7 @@ export const ScrapingConfigSchema = {
                         'local_nfo',
                         'mgstage',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
@@ -13563,6 +13616,7 @@ export const ScrapingConfigSchema = {
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13571,6 +13625,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13583,6 +13638,7 @@ export const ScrapingConfigSchema = {
                         'local_nfo',
                         'mgstage',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
@@ -13614,6 +13670,7 @@ export const ScrapingConfigSchema = {
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13622,6 +13679,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13634,6 +13692,7 @@ export const ScrapingConfigSchema = {
                         'local_nfo',
                         'mgstage',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
@@ -15218,7 +15277,12 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae'
             ]
         },
         extra_number_prefixes: {
@@ -15231,7 +15295,12 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae'
             ]
         },
         rate_limit: {
@@ -15282,6 +15351,7 @@ export const SiteNameSchema = {
         'c0930',
         'caribbeancom',
         'dahlia',
+        'deeps',
         'dmm',
         'faleno',
         'fc2',
@@ -15291,6 +15361,7 @@ export const SiteNameSchema = {
         'getchu',
         'gfriends',
         'giga',
+        'gloryquest',
         'h0930',
         'h4610',
         'heyzo',
@@ -15304,6 +15375,7 @@ export const SiteNameSchema = {
         'mgstage',
         'minnano',
         'muramura',
+        'nagae',
         'official',
         'pacopacomama',
         'prestige',

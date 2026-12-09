@@ -101,7 +101,16 @@ _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
-_SITES_WITH_NUMBER_ROUTING: list[Any] = [SiteName.GIGA, SiteName.PRESTIGE, SiteName.MGSTAGE]
+_SITES_WITH_NUMBER_ROUTING: list[Any] = [
+    SiteName.GIGA,
+    SiteName.PRESTIGE,
+    SiteName.MGSTAGE,
+    SiteName.FALENO,
+    SiteName.DAHLIA,
+    SiteName.DEEPS,
+    SiteName.GLORYQUEST,
+    SiteName.NAGAE,
+]
 
 
 def _languages_schema(schema: dict[str, Any]) -> None:
@@ -118,6 +127,11 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVDB,
         SiteName.JAVBUS,
         SiteName.OFFICIAL,
+        SiteName.FALENO,
+        SiteName.DAHLIA,
+        SiteName.DEEPS,
+        SiteName.GLORYQUEST,
+        SiteName.NAGAE,
     ],
     ContentType.UNCENSORED: [
         SiteName.JAVDB,

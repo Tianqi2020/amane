@@ -21,6 +21,7 @@ from .sites import (
     C0930Crawler,
     CaribbeanComCrawler,
     DahliaCrawler,
+    DeepsCrawler,
     DmmCrawler,
     FalenoCrawler,
     FC2ClubCrawler,
@@ -29,6 +30,7 @@ from .sites import (
     FreejavbtCrawler,
     GetchuCrawler,
     GigaCrawler,
+    GloryQuestCrawler,
     H0930Crawler,
     H4610Crawler,
     HeyzoCrawler,
@@ -41,6 +43,7 @@ from .sites import (
     LocalNfoCrawler,
     MGStageCrawler,
     MuramuraCrawler,
+    NagaeCrawler,
     OfficialCrawler,
     OnePondoCrawler,
     PacoPacoMamaCrawler,
@@ -70,6 +73,9 @@ registry.register(AvbaseCrawler)
 registry.register(XCityCrawler)
 registry.register(DahliaCrawler)
 registry.register(FalenoCrawler)
+registry.register(DeepsCrawler)
+registry.register(GloryQuestCrawler)
+registry.register(NagaeCrawler)
 registry.register(GigaCrawler)
 registry.register(Kin8Crawler)
 registry.register(FC2ClubCrawler)
@@ -99,6 +105,7 @@ __all__ = [
     "CaribbeanComCrawler",
     "Crawler",
     "DahliaCrawler",
+    "DeepsCrawler",
     "DmmCrawler",
     "FC2ClubCrawler",
     "FC2Crawler",
@@ -110,6 +117,7 @@ __all__ = [
     "GFriendsActorCrawler",
     "GetchuCrawler",
     "GigaCrawler",
+    "GloryQuestCrawler",
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
@@ -127,6 +135,7 @@ __all__ = [
     "MetadataField",
     "MinnanoActorCrawler",
     "MuramuraCrawler",
+    "NagaeCrawler",
     "OfficialCrawler",
     "OnePondoCrawler",
     "PacoPacoMamaCrawler",

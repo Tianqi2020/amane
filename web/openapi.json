@@ -14024,7 +14024,12 @@
                   "dmm",
                   "javdb",
                   "javbus",
-                  "official"
+                  "official",
+                  "faleno",
+                  "dahlia",
+                  "deeps",
+                  "gloryquest",
+                  "nagae"
                 ],
                 "chinese": [
                   "iqqtv",
@@ -14198,6 +14203,21 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "deeps": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
                 "dmm": {
                   "browser_backend": [],
                   "cookie": {},
@@ -14319,6 +14339,21 @@
                   "use_proxy": true
                 },
                 "giga": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "gloryquest": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -14514,6 +14549,21 @@
                   "use_proxy": true
                 },
                 "muramura": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "nagae": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -22552,6 +22602,7 @@
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22560,6 +22611,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -22572,6 +22624,7 @@
                   "local_nfo",
                   "mgstage",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
@@ -22603,6 +22656,7 @@
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22611,6 +22665,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -22623,6 +22678,7 @@
                   "local_nfo",
                   "mgstage",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
@@ -22654,6 +22710,7 @@
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22662,6 +22719,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -22674,6 +22732,7 @@
                   "local_nfo",
                   "mgstage",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
@@ -24219,7 +24278,12 @@
             "x-visible-keys": [
               "giga",
               "prestige",
-              "mgstage"
+              "mgstage",
+              "faleno",
+              "dahlia",
+              "deeps",
+              "gloryquest",
+              "nagae"
             ]
           },
           "extra_number_prefixes": {
@@ -24232,7 +24296,12 @@
             "x-visible-keys": [
               "giga",
               "prestige",
-              "mgstage"
+              "mgstage",
+              "faleno",
+              "dahlia",
+              "deeps",
+              "gloryquest",
+              "nagae"
             ]
           },
           "rate_limit": {
@@ -24282,6 +24351,7 @@
           "c0930",
           "caribbeancom",
           "dahlia",
+          "deeps",
           "dmm",
           "faleno",
           "fc2",
@@ -24291,6 +24361,7 @@
           "getchu",
           "gfriends",
           "giga",
+          "gloryquest",
           "h0930",
           "h4610",
           "heyzo",
@@ -24304,6 +24375,7 @@
           "mgstage",
           "minnano",
           "muramura",
+          "nagae",
           "official",
           "pacopacomama",
           "prestige",

@@ -17,7 +17,7 @@
 
 | 类型 | 意图 | 不纳入默认表 |
 |------|------|----------|
-| censored | 中文索引 → FANZA 权威图文 → 稳定镜像 → 可空返回的官网 / r18 | 单厂牌 API (Prestige 等对每个候选 SKU 都请求); iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前) |
+| censored | 中文索引 → FANZA 权威图文 → 稳定镜像 → 可空返回的官网 / r18 | 单厂牌 API (Prestige 等对每个候选 SKU 都请求; faleno / dahlia / deeps / gloryquest / nagae 按番号路由, 前缀不符不发请求); iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前) |
 | uncensored | 有独立无碼区的索引 + 无碼专站 | — |
 | fc2 | javdb 分类 + 专用索引 + 官方电子市场 + BT 与在线看索引排在链尾 | fc2club (跳转镜像不稳定) |
 | chinese | 有國產区的中文站第一, 综合 / BT 兜底 | javdb 当第一源 |
@@ -71,9 +71,15 @@
 
 **official** — Will / Outvision 官网集群; 前缀对不上不发 HTTP.
 
+**faleno / dahlia / deeps / gloryquest / nagae** — 单厂牌官网, 按番号前缀路由 (前缀表见 [crawlers.md](crawlers.md) 的「番号路由」), 前缀不在表内不发请求, 因此顺序排在 official 之后纳入 censored 默认表. 此前 faleno / dahlia 不在默认表, 理由是它们对每部片都发 REST 请求; 有了前缀路由这个理由不再成立.
+- faleno / dahlia 同属一个 WordPress `works` 主题 (共用 `sites/wp_works.py`), faleno.jp 兼发 maryGOLD 与 JimmyScandal, 发行商按番号前缀判定.
+- **deeps.net** (DEEP'S) — `/item/detail.php?<小写番号带短横线>`, 静态 UTF-8, 无年龄墙. 不存在的番号回 200 与「この商品は廃盤もしくは存在しません」, 没有 `table.t1`, 以此判未命中. 出演栏是企划描述 (「本物素人娘50人」)、监督栏是制作公司, 都不写进 actors / directors. 封面 `img/<前缀>/<番号>.jpg` 是正反面合一的横版全封 (实测 1500x1000), 没有竖版正面, 只写 thumb. 预告取 DMM litevideo 的 iframe 地址 (播放页, 不是视频文件). 発売日是 DVD 发售日, 写 release 与 release_physical. studio 固定「ディープス」.
+- **gloryquest.tv** (グローリークエスト) — `/item.php?id=<大写番号带短横线>`, 静态 UTF-8, R18 弹窗只在前端. 不存在的番号回 200 的空页 (标题、品番、简介全空, 封面 `/package/800/.jpg`), 以标题或品番为空判未命中. 旧作也是空页 (实测 `GVH-001`), 站内只留较新的作品. 封面 `/package/800/<小写无横线>.jpg` 是正反面合一的横版全封 (800x538); 页面上点封面只是把同一张图放大, 没有单独的背面或竖版地址, 只写 thumb. 无剧照、无预告. 発売日是 DVD 发售日 (release 与 release_physical). studio 固定「グローリークエスト」.
+- **nagae-style.com** (ながえスタイル) — 作品页 `/works/<WP 数字 ID>/`, ID 与番号无关. 作品类型 `works` 没有开放 WP REST (`/wp-json/wp/v2/types` 只有 post / page / attachment / wp_block), 因此走站内检索 `/?s=<番号>` → 详情页, 两次请求. 检索是子串模糊匹配 (`NSPS-001` 会命中 `BNSPS-001`), 逐个核对详情页「品番」栏 (セル / レンタル任一与查询番号的前缀和数值一致), 最多核对 3 个候选; 检索结果只取 `#primary` 内的 `#works-list`, 侧栏的新着作品不算. セル発売日 → release_physical, 配信日 → release_digital, release 取前者. 封面: 详情页主图 `<番号>-01.jpg` 是横版全封 (1280x855) 写 thumb; 竖版正面 `-02.jpg` 只在检索结果缩略图出现 (360x510), 写 poster. 站内检索是模糊匹配, 番号数字补到 3 位再查 (`NGVR-19` → `NGVR-019`). studio 固定「ながえスタイル」.
+
 **r18dev** — 未配 PG 直接 skip; dump 图片补全后是 DMM CDN, 见 [crawlers.md](crawlers.md).
 
-**prestige / faleno / dahlia / giga** — 单厂牌, 对每个候选 SKU 都发 API 请求, 不纳入默认表; prestige / giga / mgstage 按番号前缀路由, 只对前缀表内的番号发请求, 见 [crawlers.md](crawlers.md) 的「番号路由」; prestige 的商品常只有同捆特典版 SKU (番号前带 `TKT` / `GOOE` 等前缀), 裸番号直连会落空, 因此先用站点全量 SKU 索引查同番号再挑裸番号版, 索引不可用时退回直连与站点检索, 见 [crawlers.md](crawlers.md) 的「来源自建索引」; faleno / dahlia 同属一个 WordPress `works` 主题 (共用 `sites/wp_works.py`), faleno.jp 兼发 maryGOLD 与 JimmyScandal, 发行商按番号前缀判定. **giga** 的检索与商品页要求年龄确认会话 (经 `/cookie_set.php` 领取) 与站内 Referer, 缺任一项都只回年龄确认页; 确认态是出站通道 cookie 罐里的一份会话, 未确认的请求会覆盖它, 因此该来源同一时刻只允许一个请求在途 (领取与取页都在内). **xcity.jp** 与 DMM 重叠且年龄墙严格, 同样不纳入; 检索与详情要求站内 Referer, 检索结果行没有品番, 只能按详情页确认.
+**prestige / giga** — 单厂牌, 对每个候选 SKU 都发 API 请求, 不纳入默认表; prestige / giga / mgstage 按番号前缀路由, 只对前缀表内的番号发请求, 见 [crawlers.md](crawlers.md) 的「番号路由」; prestige 的商品常只有同捆特典版 SKU (番号前带 `TKT` / `GOOE` 等前缀), 裸番号直连会落空, 因此先用站点全量 SKU 索引查同番号再挑裸番号版, 索引不可用时退回直连与站点检索, 见 [crawlers.md](crawlers.md) 的「来源自建索引」; **giga** 的检索与商品页要求年龄确认会话 (经 `/cookie_set.php` 领取) 与站内 Referer, 缺任一项都只回年龄确认页; 确认态是出站通道 cookie 罐里的一份会话, 未确认的请求会覆盖它, 因此该来源同一时刻只允许一个请求在途 (领取与取页都在内). **xcity.jp** 与 DMM 重叠且年龄墙严格, 同样不纳入; 检索与详情要求站内 Referer, 检索结果行没有品番, 只能按详情页确认.
 
 ## 官网与 FANZA
 
