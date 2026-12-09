@@ -81,7 +81,8 @@
     "facet_dedup": "查找重复",
     "nfo_field_sync": "同步 NFO 名称",
     "poster_upscale": "补做海报超分",
-    "tag_translation_repair": "修复标签译名"
+    "tag_translation_repair": "修复标签译名",
+    "tag_translate_leftover": "翻译残留标签"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -223,6 +224,27 @@
       "unverifiable": "没有刮削原文、未动 {{value}}",
       "ruleSkipped": "别名规则改走、跳过 {{value}}",
       "moveFailed": "改名失败 {{value}}"
+    },
+    "tagLeftover": {
+      "dryRun": "试跑, 未改动",
+      "candidates": "候选标签 {{value}}",
+      "translated": "译名可用 {{value}}",
+      "merged": "其中并入已有标签 {{value}}",
+      "failed": "失败 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "tagsChanged": "已改标签 {{value}}",
+      "metadataAffected": "影片 {{value}}",
+      "nfoSyncTasks": "NFO 同步任务 {{value}}",
+      "backup": "备份: {{value}}",
+      "nfoSyncDisabled": "NFO 同步已关闭, 本次改名不会写进 NFO",
+      "status": {
+        "planned": "将改",
+        "changed": "已改",
+        "failed": "失败",
+        "skipped": "跳过"
+      },
+      "merge": "并入",
+      "films": "{{count}} 部"
     }
   },
   "status": {
@@ -256,7 +278,8 @@
       "facet_dedup": "查找重复",
       "nfo_field_sync": "同步 NFO 名称",
       "poster_upscale": "补做海报超分",
-      "tag_translation_repair": "修复标签译名"
+      "tag_translation_repair": "修复标签译名",
+      "tag_translate_leftover": "翻译残留标签"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -580,6 +603,12 @@
           "actor": "演员",
           "tag": "标签"
         }
+      }
+    },
+    "tag_translate_leftover": {
+      "dry_run": {
+        "label": "只试跑",
+        "description": "只翻译并列出清单, 不写译名表、不改库、不备份"
       }
     }
   },

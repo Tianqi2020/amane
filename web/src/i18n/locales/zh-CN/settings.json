@@ -869,7 +869,8 @@
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
-          "tag_translation_repair": "修复译名与标签"
+          "tag_translation_repair": "修复译名与标签",
+          "tag_translate_leftover": "翻译残留标签"
         },
         "$": {
           "options": {
@@ -893,7 +894,8 @@
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
-            "tag_translation_repair": "修复译名与标签"
+            "tag_translation_repair": "修复译名与标签",
+            "tag_translate_leftover": "翻译残留标签"
           }
         }
       },
