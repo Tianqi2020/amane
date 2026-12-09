@@ -5,16 +5,19 @@ import {
   IconCheck,
   IconDatabase,
   IconExternalLink,
+  IconLanguageOff,
   IconUser,
 } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type {
   ExcludedSource,
   OrganizeResult,
   SiteOutcomeKind,
   SiteOutcomeRecord,
+  TranslationFailure,
 } from "@/client/types.gen";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
@@ -46,6 +49,10 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return (
         <>
           <MetadataLink metadataId={metadataId} />
+          <TranslationFailedAlert
+            fields={result.translation_failed ?? []}
+            failures={result.translation_failures ?? []}
+          />
           <OutcomeGroups outcomes={outcomes} />
           <ExcludedSources items={result.excluded_sources ?? []} />
           <ExcludedSources items={result.disputed_sources ?? []} disputed />
@@ -893,6 +900,63 @@ function ExcludedSources({
         </Text>
       ))}
     </Stack>
+  );
+}
+
+const TRANSLATION_FIELDS = ["title", "plot", "tags"] as const;
+
+function translationFieldLabel(t: TFunction<"tasks">, field: string): string {
+  const known = TRANSLATION_FIELDS.find((name) => name === field);
+  return known == null ? field : t(`result.translationFailed.field.${known}`);
+}
+
+function translationKindLabel(t: TFunction<"tasks">, failure: TranslationFailure): string {
+  return t(`result.translationFailed.kind.${failure.kind}`, { status: failure.status_code ?? "" });
+}
+
+/** 翻译服务出错、影片仍是原文: 醒目提示, 列出失败字段与原因类别、次数. */
+function TranslationFailedAlert({
+  fields,
+  failures,
+}: {
+  fields: string[];
+  failures: TranslationFailure[];
+}) {
+  const { t } = useTranslation("tasks");
+  if (fields.length === 0) return null;
+  const separator = t("result.translationFailed.separator");
+  const reasons = [...new Set(failures.map((f) => translationKindLabel(t, f)))];
+  const summary = t("result.translationFailed.summary", {
+    fields: fields.map((f) => translationFieldLabel(t, f)).join(separator),
+    reasons: (reasons.length > 0 ? reasons : [t("result.translationFailed.kind.other")]).join(
+      separator,
+    ),
+  });
+  return (
+    <Alert
+      color="orange"
+      variant="light"
+      icon={<IconLanguageOff size={16} />}
+      title={t("result.translationFailed.title")}
+    >
+      <Stack gap={4}>
+        <Text size="sm" fw={500}>
+          {summary}
+        </Text>
+        {failures.map((f) => (
+          <Text key={`${f.field}:${f.kind}:${f.status_code ?? ""}`} size="sm">
+            {t("result.translationFailed.item", {
+              field: translationFieldLabel(t, f.field),
+              reason: translationKindLabel(t, f),
+            })}
+            {(f.count ?? 1) > 1 ? t("result.translationFailed.times", { count: f.count }) : ""}
+          </Text>
+        ))}
+        <Text size="xs" c="dimmed">
+          {t("result.translationFailed.hint")}
+        </Text>
+      </Stack>
+    </Alert>
   );
 }
 
