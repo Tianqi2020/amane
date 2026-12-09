@@ -32,6 +32,8 @@ from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
 from .theporndb import ThePornDBCrawler
+from .wayback_dmm import WaybackDmmCrawler
+from .wayback_official import WaybackOfficialCrawler
 from .xcity import XCityCrawler
 
 __all__ = [
@@ -69,5 +71,7 @@ __all__ = [
     "R18DevCrawler",
     "TenMusumeCrawler",
     "ThePornDBCrawler",
+    "WaybackDmmCrawler",
+    "WaybackOfficialCrawler",
     "XCityCrawler",
 ]

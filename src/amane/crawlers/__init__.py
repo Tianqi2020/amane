@@ -48,6 +48,8 @@ from .sites import (
     R18DevCrawler,
     TenMusumeCrawler,
     ThePornDBCrawler,
+    WaybackDmmCrawler,
+    WaybackOfficialCrawler,
     XCityCrawler,
 )
 
@@ -85,6 +87,8 @@ registry.register(H4610Crawler)
 registry.register(HeyzoCrawler)
 registry.register(C0930Crawler)
 registry.register(H0930Crawler)
+registry.register(WaybackDmmCrawler)
+registry.register(WaybackOfficialCrawler)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -136,6 +140,8 @@ __all__ = [
     "TenMusumeCrawler",
     "ThePornDBActorCrawler",
     "ThePornDBCrawler",
+    "WaybackDmmCrawler",
+    "WaybackOfficialCrawler",
     "WikipediaActorCrawler",
     "XCityCrawler",
     "actor_registry",

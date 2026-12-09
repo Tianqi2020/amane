@@ -56,6 +56,8 @@ class SiteName(StrEnum):
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
     THEPORNDB = "theporndb"
+    WAYBACK_DMM = "wayback_dmm"
+    WAYBACK_OFFICIAL = "wayback_official"
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
 
