@@ -1040,6 +1040,8 @@ class FacetDedupSource(StrEnum):
     RULE = "rule"
     """规则候选 (括号拆分、前后缀), 没有大模型判定."""
     LLM = "llm"
+    SOUGOUWIKI = "sougouwiki"
+    """演员刮削 / 存量核对时, sougouwiki 页面标题里同一人的其它艺名与最新艺名."""
 
 
 class FacetDedupReview(SQLModel, table=True):
