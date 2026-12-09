@@ -20,6 +20,7 @@ from parsel import Selector
 from amane.enums import ActorGender, SiteName
 from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
+from amane.utils.jp_variants import to_standard
 
 from ...base import CrawlerProfile
 from ...parsing import fold_name, is_same_name
@@ -28,16 +29,15 @@ from ..models import ActorMetadata
 
 _PAGE_PATH = "/w/sougouwiki/d/"
 _ENCODING = "euc_jis_2004"
-# 站点 (eucJP-ms) 与 Python 编码都编不出的异体字, 换成常用字再试.
-_VARIANT_CHARS = str.maketrans({"髙": "高", chr(0xFA11): "崎", chr(0xFA10): "塚", chr(0x20BB7): "吉"})
 _TITLE_TAIL_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
 _NAME_SPLIT_RE = re.compile(r"[／/]")
 _ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+(\S+)$")
 _CAST_HEAD_RE = re.compile(r"^出演者\s*[：:]")
 # 标题行末尾的站内导航链接: (レーベル一覧) (シリーズ一覧) 等.
 _NAV_LINKS_RE = re.compile(r"(?:\s*\([^()]*一覧\))+\s*$")
+# 链接文字取 string(): 有的跳转页把目标名包在 <span class="fsize"> 里, 直接取 a/text() 会是空.
 _REDIRECT_XPATH = (
-    '//div[contains(@class,"user-area")]//a[contains(preceding-sibling::text()[1], "リダイレクト")]/text()'
+    'string((//div[contains(@class,"user-area")]//a[contains(preceding-sibling::text()[1], "リダイレクト")])[1])'
 )
 _TITLE_XPATH = '(//div[contains(@class,"user-area")]//h3)[1]'
 _LATEST_WORKS = 10
@@ -84,7 +84,7 @@ def page_url(base_url: str, name: str) -> str | None:
         encoded = target.encode(_ENCODING)
     except UnicodeEncodeError:
         try:
-            encoded = target.translate(_VARIANT_CHARS).encode(_ENCODING)
+            encoded = to_standard(target).encode(_ENCODING)
         except UnicodeEncodeError:
             return None
     return f"{base_url}{_PAGE_PATH}{quote(encoded, safe='')}"
