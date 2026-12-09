@@ -74,7 +74,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 扩展键清单与类型见 `web/src/components/schema-form/schema/types.ts`; 下列两个键是前后端契约, 后端经 `ApplyTiming` / `_visible_when` 写入, 前端在 `FieldRouter` 与 `FieldChrome` 消费:
 
-- **`x-apply`**: 改动的生效时机, 取值 `restart` (观察器等只在启动时构造的对象读取, 须重启)、`next_import` (只在下一次 r18 导入时写入数据库角色)、`new_items` (只影响之后新处理的影片, 已整理、已刮削、已缓存的不重做). 只给叶子字段标注; 立即或经重建生效的字段不标. 设置页顶部的全局说明 (之后开始的任务用新设置, 在运行的任务不受影响) 对所有字段成立, 不用 `x-apply` 重复.
+- **`x-apply`**: 改动的生效时机, 取值 `restart` (观察器等只在启动时构造的对象读取, 须重启)、`next_import` (只在下一次 r18 导入时写入数据库角色)、`new_items` (只影响之后新处理的影片, 已整理、已刮削、已缓存的不重做). 只给叶子字段标注; 立即或经重建生效的字段不标. 设置页顶部的全局说明 (之后开始的任务用新设置, 在运行的任务接下来的步骤也用新设置) 对所有字段成立, 不用 `x-apply` 重复.
 - **`x-visible-when`**: `{"field": 兄弟字段名, "in": [取值...]}`, 同一父对象内该兄弟字段的取值 (按字符串比较) 在列表内才显示本字段; 隐藏的字段仍随表单提交, 值不被清空. 只用于对另一字段取值无意义的字段 (`nfo_import.cli_*` 只在 `provider=claude_cli` 时显示). 被其它功能共用的字段不得隐藏: `nfo_import.api_*` 同时供分类查重使用, 始终显示.
 
 ## 配置项增补规范
@@ -137,6 +137,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 ## `facet_dedup` (Hot)
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
+
+## `video_info` (Hot)
+
+`probe_concurrency` (默认 2, 1 到 8, 「补读视频信息」同时读的文件数)、`duration_tolerance_percent` (默认 10, 0 到 100, 占标称片长的百分比)、`duration_tolerance_minutes` (默认 5, 0 到 600). 片长容差取两者算出的较大值; 保存后后台按新值重判已有的「片长不符」审核. 口径与触发时机见 [task-system.md](task-system.md) 片长核对.
 
 ## `test_mode` (Hot)
 

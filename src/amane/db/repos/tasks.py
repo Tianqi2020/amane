@@ -1,5 +1,5 @@
 import json
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
@@ -563,6 +563,80 @@ class TasksRepoMixin(RepositoryMixinBase):
                 )
                 for media_id, flag in rows.all():
                     out.setdefault(int(media_id), bool(flag))
+        return out
+
+    async def submit_redo_scrapes(
+        self,
+        payloads: Sequence[BaseModel],
+        covers: Callable[[dict[str, object]], bool],
+        *,
+        group_id: int | None = None,
+    ) -> list[Task | None]:
+        """按步骤重做的刮削入队, 与 ``payloads`` 同序; 同番号已有 QUEUED / RUNNING 的刮削且 ``covers(其载荷)`` 为真的, 不再新建 (该项为 None).
+
+        与 ``submit_scrape_tasks`` 不同, 不覆盖排队任务的载荷: 重做要的缓存组合可能比排队的更弱, 覆盖会把已排的整步重做降级.
+        查找与新建在同一个 ``BEGIN IMMEDIATE`` 事务里.
+        """
+        if not payloads:
+            return []
+        dumped = [_payload_dict(payload) for payload in payloads]
+        numbers = sorted({str(d["number"]) for d in dumped})
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            group = await _resolve_group_id(session, group_id)
+            active: dict[str, list[dict[str, object]]] = {}
+            extracted = func.json_extract(col(Task.payload), "$.number")
+            for chunk in chunks(numbers):
+                rows = await session.exec(
+                    select(extracted, col(Task.payload)).where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status).in_(_ACTIVE_STATUSES),
+                        extracted.in_(chunk),
+                    )
+                )
+                for number, payload in rows.all():
+                    active.setdefault(str(number), []).append(payload or {})
+            fresh: list[int] = []
+            for index, data in enumerate(dumped):
+                if any(covers(old) for old in active.get(str(data["number"]), ())):
+                    continue
+                # 同一批里同番号的重复请求只留第一条, 也把它当作已有任务.
+                active.setdefault(str(data["number"]), []).append(data)
+                fresh.append(index)
+            created = await _insert_tasks(
+                session, [_PendingTask(TaskType.SCRAPE, dumped[i], 0, None, group) for i in fresh]
+            )
+            await session.commit()
+        self._notify_groups([group])
+        out: list[Task | None] = [None] * len(dumped)
+        for index, task in zip(fresh, created, strict=True):
+            out[index] = task
+        return out
+
+    async def active_organize_file_ids(self, media_ids: Sequence[int]) -> set[int]:
+        """这些文件里已被某条 QUEUED / RUNNING 的整理 (显式 ``media_file_ids`` 且没有关掉 ``write_nfo``) 覆盖的."""
+        ids = list(dict.fromkeys(media_ids))
+        out: set[int] = set()
+        if not ids:
+            return out
+        stmt = text(
+            "SELECT DISTINCT je.value FROM tasks t, json_each(t.payload, '$.media_file_ids') je "
+            "WHERE t.type = :type AND t.status IN :statuses AND je.value IN :ids "
+            "AND COALESCE(json_extract(t.payload, '$.write_nfo'), 1) != 0"
+        ).bindparams(bindparam("ids", expanding=True), bindparam("statuses", expanding=True))
+        async with self._session() as session:
+            connection = await session.connection()
+            for chunk in chunks(ids):
+                rows = await connection.execute(
+                    stmt,
+                    {
+                        "type": TaskType.ORGANIZE.name,
+                        "statuses": [status.name for status in _ACTIVE_STATUSES],
+                        "ids": chunk,
+                    },
+                )
+                out.update(int(row[0]) for row in rows.all())
         return out
 
     async def get_task(self, task_id: int) -> Task | None:

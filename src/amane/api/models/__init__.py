@@ -149,6 +149,7 @@ from .tasks import (
     CleanupSubmission,
     DeleteSubmission,
     FacetDedupSubmission,
+    NfoTagRepairSubmission,
     OrganizeSubmission,
     PosterUpscaleSubmission,
     R18ImportSubmission,
@@ -180,6 +181,7 @@ from .tasks import (
     TaskWorkerHoldRequest,
     TaskWorkerResponse,
     UpscaleSubmission,
+    VideoInfoBackfillSubmission,
 )
 from .test_mode import (
     TestModeClearResiduesResponse,
@@ -290,6 +292,7 @@ __all__ = [
     "MetadataUserTagsRequest",
     "MetadataUserTagsResponse",
     "NfoRatingCounts",
+    "NfoTagRepairSubmission",
     "OptionalPathTemplateDefaults",
     "OrganizeSubmission",
     "PartialMetadata",
@@ -360,6 +363,7 @@ __all__ = [
     "UserTagResponse",
     "UserTagsCreateRequest",
     "UserTagsCreateResponse",
+    "VideoInfoBackfillSubmission",
     "normalize_feed_group",
     "path_template_schema",
     "to_media_file_response",
