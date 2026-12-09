@@ -149,6 +149,8 @@
     "organizeToHint": "整理好的影片挪到这个文件夹; 留空则整理在本库. 可选已有的媒体库, 或浏览选一个新文件夹 (保存时自动建库, 不监控、不自动整理)",
     "misfitTo": "纠错到",
     "misfitToHint": "放错库的影片 (单集库里的系列片, 系列库里的单集片) 整理到这个文件夹. 可选已有的媒体库, 或浏览选一个新文件夹 (保存时自动建库)",
+    "outputIgnoredNotice": "已设整理去向: 整理时按去向库的路径模板、链接、写 NFO 和复制资源设置落盘, 本库的这几项不生效; 整理方式、预告片与黑名单规则、最小文件大小、字幕扩展名、系列判定仍使用本库的设置.",
+    "misfitOutputNote": "放错库的影片按纠错库的模板落盘.",
     "pathPlaceholder": "选择已有媒体库, 或填写 / 浏览文件夹"
   },
   "ingest": {
@@ -169,11 +171,11 @@
   "fieldPatterns": "匹配模式",
   "fieldPatternsHint": "逗号分隔的通配符, 如 *.mp4,*.mkv",
   "fieldTrailerPattern": "预告片文件名正则",
-  "fieldTrailerPatternHint": "匹配则视为预告片, 跳过扫描和监控",
+  "fieldTrailerPatternHint": "匹配则视为预告片, 跳过扫描和监控; 已登记的文件须重新扫描才会按新规则判定",
   "fieldBlacklistPatterns": "文件黑名单正则",
-  "fieldBlacklistPatternsHint": "每行一条正则, 命中则视为无效文件, 扫描时跳过, 清理时列为候选",
+  "fieldBlacklistPatternsHint": "每行一条正则, 命中则视为无效文件, 扫描时跳过, 清理时列为候选; 已登记的文件须重新扫描才会按新规则判定",
   "fieldMinFileSize": "最小视频大小",
-  "fieldMinFileSizeHint": "小于此大小的视频视为无效文件, 清理时列为候选",
+  "fieldMinFileSizeHint": "小于此大小的视频视为无效文件, 清理时列为候选; 已登记的文件须重新扫描才会按新规则判定",
   "fieldSubtitleExtensions": "字幕扩展名",
   "fieldSubtitleExtensionsHint": "逗号分隔",
   "fieldMoveMode": "整理方式",
