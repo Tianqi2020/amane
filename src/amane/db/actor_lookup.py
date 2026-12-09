@@ -9,6 +9,7 @@ from __future__ import annotations
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..utils.jp_variants import lookup_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
 from .models import Actor, ActorAlias
@@ -29,8 +30,19 @@ async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
 
 
 async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[str]:
-    """展示名在前, 随后别名行按 position."""
-    return [actor.name, *await list_actor_aliases(session, actor.id or 0)]
+    """展示名在前, 随后别名行按 position, 最后是这些名字的日文异体字写法 (``竹內`` -> ``竹内``).
+
+    异体字写法只用来查站点, 不写回演员名, 也不进别名; 排在所有真名之后, 站点先试真名再试变体.
+    """
+    names = [actor.name, *await list_actor_aliases(session, actor.id or 0)]
+    seen = set(names)
+    variants: list[str] = []
+    for name in names:
+        for variant in lookup_variants(name)[1:]:
+            if variant not in seen:
+                seen.add(variant)
+                variants.append(variant)
+    return [*names, *variants]
 
 
 async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: bool = False) -> Actor | None:
