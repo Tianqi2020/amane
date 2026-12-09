@@ -9,6 +9,7 @@ from ...handlers import (
     CleanupPayload,
     DeletePayload,
     FacetDedupPayload,
+    NfoTagRepairPayload,
     OrganizePayload,
     R18ImportPayload,
     RefreshPayload,
@@ -27,6 +28,7 @@ from ..models import (
     CleanupSubmission,
     DeleteSubmission,
     FacetDedupSubmission,
+    NfoTagRepairSubmission,
     OrganizeSubmission,
     R18ImportSubmission,
     RefreshSubmission,
@@ -60,6 +62,7 @@ ResolvedPayload = (
     | SemanticBenchmarkPayload
     | SeriesRefreshPayload
     | FacetDedupPayload
+    | NfoTagRepairPayload
     | TagTranslationRepairPayload
 )
 
@@ -111,6 +114,8 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             )
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
+        case NfoTagRepairSubmission():
+            return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
         case TagTranslationRepairSubmission():
             return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
         case _:
