@@ -1,4 +1,14 @@
-import { Badge, Box, Button, Group, SegmentedControl, Stack, Table, Text } from "@mantine/core";
+import {
+  Badge,
+  Box,
+  Button,
+  Checkbox,
+  Group,
+  SegmentedControl,
+  Stack,
+  Table,
+  Text,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -18,6 +28,8 @@ import type {
   IdentityVerdict,
 } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
+import { RetryToolbar } from "@/components/reviews/retry-toolbar";
+import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 
@@ -54,6 +66,8 @@ export function IdentityReviews() {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<IdentityReviewStatus>("pending");
   const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const retry = useReviewRetry();
 
   const { data, isLoading } = useQuery(
     listIdentityReviewsOptions({
@@ -62,6 +76,29 @@ export function IdentityReviews() {
   );
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  const canRetry = status === "pending";
+  const allOnPage = items.length > 0 && items.every((i) => selected.has(i.id));
+
+  function toggle(id: number, on: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  /** 表头复选框只作用于本页, 不动其它页已选的条目. */
+  function togglePage(on: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const i of items) {
+        if (on) next.add(i.id);
+        else next.delete(i.id);
+      }
+      return next;
+    });
+  }
 
   const resolve = useMutation({
     ...resolveIdentityReviewMutation(),
@@ -92,9 +129,18 @@ export function IdentityReviews() {
           if (next == null) return;
           setStatus(next);
           setPage(1);
+          setSelected(new Set());
         }}
         data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
       />
+      {canRetry && (
+        <RetryToolbar
+          retry={retry}
+          kind="identity"
+          selected={[...selected]}
+          onAccepted={() => setSelected(new Set())}
+        />
+      )}
       {items.length === 0 && !isLoading ? (
         <Text c="dimmed" ta="center" py="xl">
           {t("identity.empty")}
@@ -104,11 +150,22 @@ export function IdentityReviews() {
           <Table verticalSpacing="sm" highlightOnHover miw={900}>
             <Table.Thead>
               <Table.Tr>
+                {canRetry && (
+                  <Table.Th w={36}>
+                    <Checkbox
+                      size="xs"
+                      aria-label={t("retry.selectAll")}
+                      checked={allOnPage}
+                      indeterminate={!allOnPage && items.some((i) => selected.has(i.id))}
+                      onChange={(e) => togglePage(e.currentTarget.checked)}
+                    />
+                  </Table.Th>
+                )}
                 <Table.Th w={170}>{t("columns.number")}</Table.Th>
                 <Table.Th w={260}>{t("identity.columns.path")}</Table.Th>
                 <Table.Th>{t("identity.columns.differences")}</Table.Th>
                 <Table.Th w={220}>{t("identity.columns.verdict")}</Table.Th>
-                <Table.Th w={status === "pending" ? 220 : 160}>{t("columns.actions")}</Table.Th>
+                <Table.Th w={status === "pending" ? 300 : 160}>{t("columns.actions")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -116,7 +173,13 @@ export function IdentityReviews() {
                 <ReviewRow
                   key={item.id}
                   item={item}
-                  busy={resolve.isPending}
+                  busy={resolve.isPending || retry.isBusyIdentity(item.id)}
+                  selectable={canRetry}
+                  selected={selected.has(item.id)}
+                  onSelect={(on) => toggle(item.id, on)}
+                  retrying={retry.isBusyIdentity(item.id)}
+                  retryDisabled={retry.submitting}
+                  onRetry={() => retry.retry({ identity_review_ids: [item.id] })}
                   onSame={() =>
                     resolve.mutate({ path: { review_id: item.id }, body: { action: "same" } })
                   }
@@ -135,14 +198,36 @@ function ReviewRow({
   item,
   busy,
   onSame,
+  selectable,
+  selected,
+  onSelect,
+  retrying,
+  retryDisabled,
+  onRetry,
 }: {
   item: IdentityReviewItem;
   busy: boolean;
   onSame: () => void;
+  selectable: boolean;
+  selected: boolean;
+  onSelect: (on: boolean) => void;
+  retrying: boolean;
+  retryDisabled: boolean;
+  onRetry: () => void;
 }) {
   const { t } = useTranslation("nfoReviews");
   return (
     <Table.Tr>
+      {selectable && (
+        <Table.Td>
+          <Checkbox
+            size="xs"
+            aria-label={t("retry.select")}
+            checked={selected}
+            onChange={(e) => onSelect(e.currentTarget.checked)}
+          />
+        </Table.Td>
+      )}
       <Table.Td>
         <Link
           to="/meta/$metadataId"
@@ -233,6 +318,15 @@ function ReviewRow({
                 }
               >
                 {t("identity.actions.different")}
+              </Button>
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                loading={retrying}
+                disabled={retryDisabled}
+                onClick={onRetry}
+              >
+                {retrying ? t("retry.retrying") : t("retry.button")}
               </Button>
             </Group>
           </Stack>

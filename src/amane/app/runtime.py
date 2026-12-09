@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
+from ..aggregate.reconcile import FieldValue
 from ..config import R18Config, RatingConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
@@ -17,7 +18,7 @@ from ..crawlers.factory import CrawlerFactory
 from ..crawlers.http import HttpClient
 from ..crawlers.r18dev import R18Database
 from ..db.models import TaskType
-from ..enums import SiteName
+from ..enums import MetadataField, SiteName
 from ..handlers import (
     ActorPushHandler,
     ActorScrapeHandler,
@@ -63,6 +64,8 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
+    from ..handlers.review_retry import ReviewRetryService
+    from ..llm.adjudicator import ConflictAdjudicator
     from ..media import ResourceStore
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
@@ -241,6 +244,8 @@ class AppRuntime:
     semantic: SemanticService | None = None
     browser: BrowserPool | None = None
     r18_handle: R18Handle | None = None
+    review_retry: ReviewRetryService | None = None
+    """审核页「重试」的执行与进度; 首次使用时由接口层创建."""
     resume_pending: bool = False
     resume_scope: frozenset[int] = frozenset()
     """启动清扫后排队的刮削 / 整理 / 演员刮削 / 刷新的 id 集合: 待决定的恢复只处理它们."""
@@ -298,6 +303,18 @@ class AppRuntime:
     def _hot_key(self) -> str:
         """重建所依赖的热配置指纹: 去掉改动即时生效、与 worker / 处理器 / 网络栈无关的分区."""
         return self.config.hot.model_dump_json(exclude=REBUILD_INERT_SECTIONS)
+
+    def current_adjudicator(self) -> ConflictAdjudicator | None:
+        """当前 worker 的刮削处理器所用的裁决器 (随热配置重建而更新); 未启用或缺密钥时为 None."""
+        handler = self.worker.handler(TaskType.SCRAPE)
+        return handler.adjudicator if isinstance(handler, ScrapeHandler) else None
+
+    async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
+        """审核页重试选定的取值按当前翻译配置翻译 (与刮削同一条路径); 第二项为 True 表示有翻译器却没翻成."""
+        handler = self.worker.handler(TaskType.SCRAPE)
+        if not isinstance(handler, ScrapeHandler):
+            return value, True
+        return await handler.translate_value(field, value)
 
     def _apply_instant_settings(self) -> None:
         hot = self.config.hot
@@ -571,6 +588,8 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
+            if self.review_retry is not None:
+                await self.review_retry.aclose()
             # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.
             requeued, failed = await self.repo.recover_interrupted_tasks(
                 REQUEUE_ON_SHUTDOWN, error="Task marked as failed due to application restart"

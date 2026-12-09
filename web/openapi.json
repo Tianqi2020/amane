@@ -2557,6 +2557,92 @@
         }
       }
     },
+    "/api/nfo-reviews/retry": {
+      "post": {
+        "tags": [
+          "nfo-reviews"
+        ],
+        "summary": "Retry Nfo Reviews",
+        "description": "把待审条目 (字段冲突与视频身份) 重新交给大模型判定一次, 不重刮.\n\n只处理仍待审的条目; 已在重试中的不重复提交. 一部片的字段冲突合成一次请求, 结果按刮削时同一套规则落库\n(把握度够才采用并改为大模型判定, 否则仍待审). 身份审核存的差异摘要能重建问题时直接重问; 不能时改为对该文件\n提交带旧 NFO 的刮削. 本次要问的不超过一部片 / 一个文件时同步执行并返回结果; 更多时放后台, 进度见\n``GET /nfo-reviews/retry/status``. 大模型裁决未启用或不可用时返回 409.",
+        "operationId": "retry_nfo_reviews",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NfoRetryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NfoRetryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/nfo-reviews/retry/status": {
+      "get": {
+        "tags": [
+          "nfo-reviews"
+        ],
+        "summary": "Nfo Retry Status",
+        "description": "后台重试的进度 (按条目计数, 累计到全部做完; 之后再提交时清零), 与仍在重试中的条目 id.",
+        "operationId": "nfo_retry_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NfoRetryStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/nfo-reviews/retry/cancel": {
+      "post": {
+        "tags": [
+          "nfo-reviews"
+        ],
+        "summary": "Cancel Nfo Retry",
+        "description": "停止后台重试: 已完成的保留, 没做完的不再继续. 没有批量在跑时无操作.",
+        "operationId": "cancel_nfo_retry",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NfoRetryStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/series-folder-reviews": {
       "get": {
         "tags": [
@@ -18633,6 +18719,215 @@
         ],
         "title": "NfoReadjudicateResponse",
         "description": "没有经过大模型 (未启用、请求失败或答复无法解析) 而转了人工的待审条目, 以及重新刮削的提交结果."
+      },
+      "NfoRetryItem": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/NfoRetryItemKind"
+          },
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/NfoRetryOutcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "outcome"
+        ],
+        "title": "NfoRetryItem"
+      },
+      "NfoRetryItemKind": {
+        "type": "string",
+        "enum": [
+          "field",
+          "identity"
+        ],
+        "title": "NfoRetryItemKind",
+        "description": "审核页「重试」的条目类别."
+      },
+      "NfoRetryOutcome": {
+        "type": "string",
+        "enum": [
+          "decided",
+          "pending",
+          "rescrape",
+          "skipped",
+          "failed"
+        ],
+        "title": "NfoRetryOutcome",
+        "description": "审核页「重试」一条的结果."
+      },
+      "NfoRetryRequest": {
+        "properties": {
+          "field_review_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Field Review Ids",
+            "description": "要重试的字段冲突判定记录 id"
+          },
+          "identity_review_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Identity Review Ids",
+            "description": "要重试的身份审核 id"
+          },
+          "all_pending": {
+            "type": "boolean",
+            "title": "All Pending",
+            "description": "为真时重试全部待审条目, 忽略上面两个列表",
+            "default": false
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NfoRetryItemKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "配合 all_pending: 只重试这一类; 缺省为两类都重试"
+          }
+        },
+        "type": "object",
+        "title": "NfoRetryRequest"
+      },
+      "NfoRetryResponse": {
+        "properties": {
+          "accepted_fields": {
+            "type": "integer",
+            "title": "Accepted Fields"
+          },
+          "accepted_identities": {
+            "type": "integer",
+            "title": "Accepted Identities"
+          },
+          "skipped_not_pending": {
+            "type": "integer",
+            "title": "Skipped Not Pending"
+          },
+          "skipped_in_flight": {
+            "type": "integer",
+            "title": "Skipped In Flight"
+          },
+          "background": {
+            "type": "boolean",
+            "title": "Background"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NfoRetryItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "rescrape_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Rescrape Task Ids"
+          },
+          "organize_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Organize Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "accepted_fields",
+          "accepted_identities",
+          "skipped_not_pending",
+          "skipped_in_flight",
+          "background",
+          "items",
+          "rescrape_task_ids",
+          "organize_task_ids"
+        ],
+        "title": "NfoRetryResponse"
+      },
+      "NfoRetryStatus": {
+        "properties": {
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "done": {
+            "type": "integer",
+            "title": "Done"
+          },
+          "decided": {
+            "type": "integer",
+            "title": "Decided"
+          },
+          "pending": {
+            "type": "integer",
+            "title": "Pending"
+          },
+          "rescrape": {
+            "type": "integer",
+            "title": "Rescrape"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "organize_queued": {
+            "type": "integer",
+            "title": "Organize Queued"
+          },
+          "busy_field_review_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Busy Field Review Ids"
+          },
+          "busy_identity_review_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Busy Identity Review Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "running",
+          "total",
+          "done",
+          "decided",
+          "pending",
+          "rescrape",
+          "skipped",
+          "failed",
+          "organize_queued",
+          "busy_field_review_ids",
+          "busy_identity_review_ids"
+        ],
+        "title": "NfoRetryStatus"
       },
       "NfoReviewChoice": {
         "type": "string",
