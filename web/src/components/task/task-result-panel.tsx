@@ -284,6 +284,13 @@ function NfoTagRepairCounts({
       <Badge variant="light" color="gray">
         {t("result.nfoTagRepair.tagsDeleted", { value: result.tags_deleted ?? 0 })}
       </Badge>
+      {(result.translations_deleted ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.nfoTagRepair.translationsDeleted", {
+            value: result.translations_deleted ?? 0,
+          })}
+        </Badge>
+      )}
       <Badge variant="light" color="gray">
         {t("result.nfoTagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
       </Badge>
