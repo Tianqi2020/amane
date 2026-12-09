@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import time
 from urllib.parse import quote, urljoin
 
 from parsel import Selector
@@ -22,7 +23,7 @@ from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import NAGAE_PREFIXES
-from ..parsing import extract_all_texts, extract_text
+from ..parsing import extract_all_texts, extract_text, prefix_digits
 
 _NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 #: 站点番号的数字至少 3 位 (``NSFS-001`` / ``NGVR-019``).
@@ -31,13 +32,6 @@ _DIGITS = 3
 _MAX_CANDIDATES = 3
 _MINUTES = re.compile(r"\d+")
 _WORK_URL = re.compile(r"/works/\d+/?$")
-#: DMM 式 cid (``nsfs00001``, 数字补到 5 位) 或缩略图文件名 (``NSFS-001``).
-_HINT = re.compile(r"^(?:\d+)?([A-Za-z]+)[\s_-]*(\d+)$")
-
-
-def _hint_identity(text: str) -> tuple[str, int] | None:
-    match = _HINT.match(text)
-    return (match.group(1).upper(), int(match.group(2))) if match else None
 
 
 def page_number(number: str) -> str | None:
@@ -46,12 +40,6 @@ def page_number(number: str) -> str | None:
     if match is None:
         return None
     return f"{match.group(1).upper()}-{match.group(2).zfill(_DIGITS)}"
-
-
-def _identity(number: str) -> tuple[str, int] | None:
-    """番号 → (字母前缀, 数字值), 比较时忽略短横线与补零."""
-    match = _NUMBER.match(number.strip())
-    return (match.group(1).upper(), int(match.group(2))) if match else None
 
 
 def _info(label_prefix: str) -> str:
@@ -65,11 +53,6 @@ class NagaeCrawler(Crawler):
         return CrawlerProfile(
             name=SiteName.NAGAE, base_url="https://www.nagae-style.com", number_prefixes=NAGAE_PREFIXES
         )
-
-    def __init__(self, client, config=None) -> None:
-        super().__init__(client, config=config)
-        # ``_search`` 为核对品番已取过详情页, 解析结果按地址暂存, 由紧随其后的 ``_scrape`` 取走, 同一页不取两次.
-        self._verified: dict[str, MediaMetadata] = {}
 
     def _candidates(self, html: Selector, wanted: tuple[str, int]) -> list[tuple[str, str | None]]:
         """检索结果 (详情页地址, 竖版缩略图地址); 只取主列表 (跳过侧栏) 里指向 ``/works/<数字>/`` 的链接.
@@ -88,27 +71,40 @@ class NagaeCrawler(Crawler):
             hints = [*item.xpath('.//a[contains(@href,"cid=")]/@href').re(r"cid=([A-Za-z0-9_]+)")]
             if thumb:
                 hints.append(thumb.rsplit("/", 1)[-1].rsplit(".", 1)[0].removesuffix("-02").removesuffix("-01"))
-            (matched if any(_hint_identity(h) == wanted for h in hints) else others).append((link, thumb))
+            (matched if any(prefix_digits(h) == wanted for h in hints) else others).append((link, thumb))
         return [*matched, *others]
 
-    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        """检索 → 逐个核对详情页品番, 返回核对通过的详情页地址 (检索命中不构成确认)."""
+    async def _find(self, query: SearchQuery) -> MediaMetadata | None:
+        """检索 → 逐个核对详情页品番, 返回核对通过的结果 (检索命中不构成确认). 核对要读详情页, 所以结果就在这里解析好,
+        同一页不取两次; 中间结果只在本次调用的局部变量里, 实例不留跨查询的状态."""
         number = page_number(query.number)
-        wanted = _identity(query.number)
+        wanted = prefix_digits(query.number)
         if number is None or wanted is None:
             return None
         search = Selector(text=await self.client.get_html(f"{self.base_url}/?s={quote(number)}"))
         for url, poster in self._candidates(search, wanted)[:_MAX_CANDIDATES]:
             result = self._parse(await self.client.get_html(url), url, poster=poster, wanted=wanted)
             if result is not None:
-                self._verified[url] = result
-                return url
+                return result
         return None
 
+    async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        t0 = time.monotonic()
+        result = await self._find(query)
+        if result is None:
+            self.logger.warning("search miss", number=query.number)
+            return None
+        self.logger.info("search hit", number=query.number, url=result.source_url)
+        self.logger.info(
+            "scrape ok", number=query.number, title=result.title, duration_s=round(time.monotonic() - t0, 2)
+        )
+        return result
+
+    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        result = await self._find(query)
+        return result.source_url if result else None
+
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        verified = self._verified.pop(url, None)
-        if verified is not None:
-            return verified
         return self._parse(await self.client.get_html(url), url, poster=None)
 
     def _parse(
@@ -121,7 +117,7 @@ class NagaeCrawler(Crawler):
 
         # 品番栏有「品番（セル）」与「品番（レンタル）」等; 查询号对上其中任一个即算同一部, 展示取对上的那个.
         numbers = extract_all_texts(html, _info("品番"))
-        matched = next((n for n in numbers if wanted is None or _identity(n) == wanted), None)
+        matched = next((n for n in numbers if wanted is None or prefix_digits(n) == wanted), None)
         if matched is None:
             return None
 
