@@ -235,3 +235,21 @@ class TestConfigValidationRoutes:
         assert path.read_bytes() == file_before
         assert (await client.get("config")).json() == hot_before
         assert calls == [True, False]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_logging_level_change_applies_to_logger_immediately(client: AsyncClient) -> None:
+    """logging.level: 经 PATCH 修改后 amane 日志器的级别立即随之改变 (不依赖重建)."""
+    import logging
+
+    logger = logging.getLogger("amane")
+    original = logger.level
+    levels: dict[str, int] = {}
+    try:
+        for name in ("INFO", "DEBUG"):
+            resp = await client.patch("config", json={"logging": {"level": name}})
+            assert resp.status_code == 200
+            levels[name] = logger.level
+    finally:
+        logger.setLevel(original)
+    assert levels == {"INFO": logging.INFO, "DEBUG": logging.DEBUG}
