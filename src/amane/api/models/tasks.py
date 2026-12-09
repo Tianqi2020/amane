@@ -100,6 +100,11 @@ class TaskListItem(BaseModel):
     """TaskLink 出边数. 树节点是否可展开看这个."""
     child_status: TaskChildStatusCounts = Field(default_factory=TaskChildStatusCounts)
     """折叠节点据此标失败/运行数, 不必展开整层."""
+    pending_descendants: int = 0
+    """仍排队/运行中的后裔数 (含多层). 仅对已完成/失败的任务计算, 其余为 0;
+    大于 0 时「清除」会跳过该任务."""
+    failed_descendants: int = 0
+    """失败的后裔数 (含多层); 计算范围同 pending_descendants. 大于 0 且没有一并清除时「清除」会跳过该任务."""
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -164,6 +169,13 @@ class TaskBatchRequest(BaseModel):
 class TaskBatchResponse(BaseModel):
     affected: int = 0
     skipped: int = 0
+    """未处理的总数 = skipped_status + skipped_pending_descendants + skipped_failed_descendants (delete 时)."""
+    skipped_status: int = 0
+    """状态不适用该操作 (如删除排队中的任务)."""
+    skipped_pending_descendants: int = 0
+    """仅 delete: 还有排队/运行中的后续任务, 为保住链根而跳过."""
+    skipped_failed_descendants: int = 0
+    """仅 delete: 后续任务有失败且本次没一起清除, 为保住链根而跳过."""
     missing: int = 0
     submitted: int = 0
     task_ids: list[int] = Field(default_factory=list)
