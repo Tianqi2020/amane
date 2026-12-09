@@ -1435,6 +1435,20 @@ export type DesktopResponse = {
 };
 
 /**
+ * DisagreementMajority
+ */
+export type DisagreementMajority = {
+    /**
+     * Value
+     */
+    value: string | number | Array<string>;
+    /**
+     * Sites
+     */
+    sites: Array<string>;
+};
+
+/**
  * DiscardArchiveStatus
  */
 export type DiscardArchiveStatus = {
@@ -1833,6 +1847,30 @@ export type ErrorRow = {
      * Message
      */
     message: string;
+};
+
+/**
+ * ExcludedSource
+ *
+ * 站级身份核对排除的站: 它和主群多数站认成了不同的片, 取值与拼接字段都不含它.
+ */
+export type ExcludedSource = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Conflicts With
+     */
+    conflicts_with?: Array<string>;
+    /**
+     * Dimensions
+     */
+    dimensions?: Array<string>;
+    /**
+     * Needs Review
+     */
+    needs_review?: boolean;
 };
 
 /**
@@ -2577,6 +2615,33 @@ export type FeedUpdateRequest = {
 };
 
 /**
+ * FieldDisagreement
+ *
+ * 取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.
+ */
+export type FieldDisagreement = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Chosen Site
+     */
+    chosen_site: string;
+    /**
+     * Chosen
+     */
+    chosen: string | number | Array<string>;
+    majority: DisagreementMajority;
+    /**
+     * Values
+     */
+    values: {
+        [key: string]: string | number | Array<string>;
+    };
+};
+
+/**
  * FileItem
  */
 export type FileItem = {
@@ -2878,7 +2943,7 @@ export type IdentityAction = 'same';
 /**
  * IdentityDifference
  *
- * 旧 NFO 与网上不一致的一项 (标题仅供参考).
+ * 旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.
  */
 export type IdentityDifference = {
     field: MetadataField;
@@ -2890,6 +2955,10 @@ export type IdentityDifference = {
      * Online
      */
     online: string | number | Array<string> | null;
+    /**
+     * Site
+     */
+    site?: string | null;
 };
 
 /**
@@ -7153,6 +7222,14 @@ export type ScrapeResult = {
      * Translation Failed
      */
     translation_failed?: Array<string>;
+    /**
+     * Excluded Sources
+     */
+    excluded_sources?: Array<ExcludedSource>;
+    /**
+     * Field Disagreements
+     */
+    field_disagreements?: Array<FieldDisagreement>;
 };
 
 /**
