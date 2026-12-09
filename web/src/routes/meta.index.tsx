@@ -697,7 +697,7 @@ function MetaIndexPage() {
           {discarded !== null && (
             <BrowseFilterChip
               color="orange"
-              label={`${t("search.discarded")}: ${discarded ? t("search.yes") : t("search.no")}`}
+              label={t(discarded ? "search.discardedOnly" : "search.discardedExclude")}
               onRemove={() => setDiscardedFilter(null)}
             />
           )}
