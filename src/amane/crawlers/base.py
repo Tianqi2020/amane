@@ -7,9 +7,11 @@ import structlog
 
 from ..enums import ActorGender
 from ..net.connectivity import ConnectivityOutcome
+from ..net.cookie_import import live_cookies
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
 from .http import HttpClient
+from .login_probe import LoginProbe
 
 if TYPE_CHECKING:
     from ..aggregate.engine import CrawlerLike
@@ -42,6 +44,8 @@ class CrawlerProfile:
     genders: frozenset[ActorGender] | None = None
     # 片商专属站的内置番号前缀表; ``None`` = 不按番号路由 (通用站). 用户可经站点设置补充或关闭, 见 ``number_routing``.
     number_prefixes: frozenset[str] | None = None
+    # 登录探测声明; ``None`` = 该站不支持「测试登录」. 见 ``login_probe``.
+    login_probe: LoginProbe | None = None
 
     def effective_capabilities(self) -> frozenset[SourceCapability]:
         return self.capabilities or frozenset({SourceCapability.FILM_METADATA})
@@ -86,7 +90,7 @@ class Crawler(ABC):
         if self.config.base_url:
             self.base_url = self.config.base_url.rstrip("/")
 
-        for k, v in self.config.cookie.items():
+        for k, v in live_cookies(self.config.cookie, self.config.cookie_expires, time.time()).items():
             self.cookies[k] = v
 
     @property
