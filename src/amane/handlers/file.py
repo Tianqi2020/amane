@@ -41,6 +41,7 @@ from ..media import (
 )
 from ..media import write_nfo as write_nfo_file
 from ..media.nfo_backup import backup_existing_nfo
+from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
@@ -721,17 +722,19 @@ async def commit_organized_media_file(
     return True
 
 
-async def _resolve_local(url: str, store: ResourceStore, client: WebClient) -> Path | None:
+async def _resolve_local(
+    url: str, store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
+) -> Path | None:
     """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出)."""
-    return await store.acquire(url, client)
+    return await store.acquire(url, client, max_bytes=max_bytes)
 
 
 async def _acquire_first_hit(
-    urls: list[str], store: ResourceStore, client: WebClient
+    urls: list[str], store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
 ) -> tuple[str | None, Path | None]:
     """按序取第一个能拿到本地文件的候选, 连同命中的 URL 一起返回."""
     for url in urls:
-        path = await _resolve_local(url, store, client)
+        path = await _resolve_local(url, store, client, max_bytes=max_bytes)
         if path:
             return url, path
     return None, None
@@ -1040,7 +1043,9 @@ async def _download_images_via_store(
                 trailer_url = url
                 break
         if trailer_local is None and metadata.trailer_urls and not await _is_nonempty_file(paths.trailer):
-            trailer_url, trailer_local = await _acquire_first_hit(metadata.trailer_urls, store, client)
+            trailer_url, trailer_local = await _acquire_first_hit(
+                metadata.trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES
+            )
 
     extrafanart: list[Path] = []
     if DownloadableResource.extrafanart in kinds:

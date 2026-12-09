@@ -57,10 +57,7 @@ def _stub_client() -> WebClient:
         dest.write_bytes(PAYLOADS[url])
         return True
 
-    async def resolve_final_url(url: str, **_kwargs: object) -> str:
-        return url
-
-    return AsyncMock(spec=WebClient, download=download, resolve_final_url=resolve_final_url)
+    return AsyncMock(spec=WebClient, download=download)
 
 
 @dataclass

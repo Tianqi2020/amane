@@ -244,9 +244,6 @@ async def test_actor_scrape_internal_avatar_needs_no_request(
         async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
             raise AssertionError("内部 URL 不应触网")
 
-        async def resolve_final_url(self, url: str, **kwargs: object) -> str:
-            raise AssertionError("内部 URL 不应触网")
-
     factory = _FakeFactory(
         {
             "minnano": _FakeActorCrawler({"Cropped": ActorMetadata(name="Cropped")}),

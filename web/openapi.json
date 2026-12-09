@@ -18287,21 +18287,24 @@
             "maximum": 104857600.0,
             "minimum": 524288.0,
             "title": "Chunked Threshold",
-            "default": 2097152
+            "default": 2097152,
+            "x-hidden": true
           },
           "chunk_size": {
             "type": "integer",
             "maximum": 52428800.0,
             "minimum": 262144.0,
             "title": "Chunk Size",
-            "default": 1048576
+            "default": 1048576,
+            "x-hidden": true
           },
           "concurrency": {
             "type": "integer",
             "maximum": 50.0,
             "minimum": 1.0,
             "title": "Concurrency",
-            "default": 10
+            "default": 10,
+            "x-hidden": true
           },
           "rate_limits": {
             "additionalProperties": {
