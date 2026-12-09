@@ -157,6 +157,7 @@
     "differentHint": "The file stays on hold. Change its number by hand and scrape again; the entry clears itself once a re-scrape judges it the same film.",
     "fileDuration": "File duration: {{minutes}} min",
     "sourceNote": "Left: majority sources. Right: this source",
+    "sourceConflict": "Sources disagree on which film this is",
     "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "Pending",
