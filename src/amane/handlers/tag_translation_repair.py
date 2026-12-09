@@ -24,7 +24,7 @@ from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
 
-__all__ = ["TagTranslationRepairHandler"]
+__all__ = ["TagTranslationRepairHandler", "submit_rename_sync"]
 
 _SYNC_CHUNK = 1000
 
@@ -234,17 +234,27 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                 await self._move(run, canonical, canonical)
 
     async def _flush_sync(self, run: _Run) -> None:
-        """把攒下的改名按「改名集合 → 实际受影响影片」分组, 每组提交同步任务 (每 1000 部影片一个)."""
+        """把攒下的改名提交成 NFO 同步任务, 见 ``submit_rename_sync``."""
         pending, run.pending = run.pending, {}
-        if not self._hot.facet_dedup.sync_nfo or not pending:
-            return
-        groups: dict[tuple[tuple[str, str], ...], list[int]] = defaultdict(list)
-        for metadata_id, pairs in pending.items():
-            groups[tuple(pairs)].append(metadata_id)
-        for pairs, ids in groups.items():
-            renames = [FacetRename(kind=FacetKind.TAG, old=old, new=new) for old, new in pairs]
-            for start in range(0, len(ids), _SYNC_CHUNK):
-                payload = nfo_sync_payload(renames, ids[start : start + _SYNC_CHUNK])
-                if payload is not None:
-                    await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
-                    run.result.nfo_sync_tasks += 1
+        run.result.nfo_sync_tasks += await submit_rename_sync(self._repo, self._hot, pending)
+
+
+async def submit_rename_sync(repo: Repository, hot: HotSettings, pending: dict[int, list[tuple[str, str]]]) -> int:
+    """把攒下的改名按「改名集合 → 实际受影响影片」分组, 每组提交同步任务 (每 1000 部影片一个); 返回提交的任务数.
+
+    关了 ``facet_dedup.sync_nfo`` 时什么也不提交.
+    """
+    if not hot.facet_dedup.sync_nfo or not pending:
+        return 0
+    submitted = 0
+    groups: dict[tuple[tuple[str, str], ...], list[int]] = defaultdict(list)
+    for metadata_id, pairs in pending.items():
+        groups[tuple(pairs)].append(metadata_id)
+    for pairs, ids in groups.items():
+        renames = [FacetRename(kind=FacetKind.TAG, old=old, new=new) for old, new in pairs]
+        for start in range(0, len(ids), _SYNC_CHUNK):
+            payload = nfo_sync_payload(renames, ids[start : start + _SYNC_CHUNK])
+            if payload is not None:
+                await repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
+                submitted += 1
+    return submitted

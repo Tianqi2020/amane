@@ -15733,6 +15733,174 @@ export const StereoFormatSchema = {
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
 } as const;
 
+export const TagTranslateLeftoverItemSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        translated: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Translated'
+        },
+        new_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'New Name'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        merged: {
+            type: 'boolean',
+            title: 'Merged',
+            default: false
+        },
+        status: {
+            $ref: '#/components/schemas/TagTranslateLeftoverStatus'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'status'
+    ],
+    title: 'TagTranslateLeftoverItem'
+} as const;
+
+export const TagTranslateLeftoverResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type',
+            default: 'tag_translate_leftover'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        translated: {
+            type: 'integer',
+            title: 'Translated',
+            default: 0
+        },
+        merged: {
+            type: 'integer',
+            title: 'Merged',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        tags_changed: {
+            type: 'integer',
+            title: 'Tags Changed',
+            default: 0
+        },
+        metadata_affected: {
+            type: 'integer',
+            title: 'Metadata Affected',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/TagTranslateLeftoverItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    title: 'TagTranslateLeftoverResult'
+} as const;
+
+export const TagTranslateLeftoverStatusSchema = {
+    type: 'string',
+    enum: [
+        'planned',
+        'changed',
+        'failed',
+        'skipped'
+    ],
+    title: 'TagTranslateLeftoverStatus'
+} as const;
+
+export const TagTranslateLeftoverSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'TagTranslateLeftoverSubmission'
+} as const;
+
 export const TagTranslationItemSchema = {
     properties: {
         id: {
@@ -16100,6 +16268,9 @@ export const TaskBatchSubmitRequestSchema = {
                     },
                     {
                         $ref: '#/components/schemas/TagTranslationRepairSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/TagTranslateLeftoverSubmission'
                     }
                 ],
                 discriminator: {
@@ -16120,6 +16291,7 @@ export const TaskBatchSubmitRequestSchema = {
                         semantic_benchmark: '#/components/schemas/SemanticBenchmarkSubmission',
                         semantic_index: '#/components/schemas/SemanticIndexSubmission',
                         series_refresh: '#/components/schemas/SeriesRefreshSubmission',
+                        tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverSubmission',
                         tag_translation_repair: '#/components/schemas/TagTranslationRepairSubmission',
                         upscale: '#/components/schemas/UpscaleSubmission'
                     }
@@ -17109,6 +17281,9 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/TagTranslationRepairResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/TagTranslateLeftoverResult'
                         }
                     ],
                     discriminator: {
@@ -17132,6 +17307,7 @@ export const TaskResponseSchema = {
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
+                            tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
                             upscale: '#/components/schemas/UpscaleResult'
@@ -17311,7 +17487,8 @@ export const TaskTypeSchema = {
         'facet_dedup',
         'nfo_field_sync',
         'poster_upscale',
-        'tag_translation_repair'
+        'tag_translation_repair',
+        'tag_translate_leftover'
     ],
     title: 'TaskType'
 } as const;
