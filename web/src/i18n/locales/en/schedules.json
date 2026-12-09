@@ -7,6 +7,7 @@
     "name": "Name",
     "namePlaceholder": "e.g. Nightly Full Scan",
     "cron": "Schedule",
+    "typeLocked": "The task type ({{type}}) cannot be changed; delete and recreate to change it. A run missed while the app was stopped is executed once after startup.",
     "enabled": "Enabled"
   },
   "cron": {
@@ -27,9 +28,9 @@
     "hour": "Hour",
     "minute": "Minute",
     "minuteOfHour": "At minute",
-    "localTime": "Local time",
+    "localTime": "Machine local time",
     "customPlaceholder": "minute hour day month weekday",
-    "customHint": "Standard 5-field Cron, same as Linux crontab. Times are UTC",
+    "customHint": "Standard 5-field Cron, same as Linux crontab. Times are in the machine's local time",
     "dayJoiner": ", ",
     "weekdays": {
       "sun": "Sun",
@@ -80,7 +81,8 @@
     "series_refresh": {
       "all": "All series",
       "series": "Series #{{id}}",
-      "catalog": "Catalog #{{id}}"
+      "catalog": "Catalog #{{id}}",
+      "subscribed": "Subscribed series"
     }
   },
   "labels": {

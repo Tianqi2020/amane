@@ -1477,9 +1477,15 @@ export type DiscardConfig = {
     /**
      * Password
      *
-     * rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它
+     * rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包.
      */
     password?: string;
+    /**
+     * Previous Passwords
+     *
+     * 改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护
+     */
+    previous_passwords?: Array<string>;
     /**
      * Recovery Percent
      *
@@ -1599,6 +1605,10 @@ export type DiscardedArchive = {
      * Subtitles
      */
     subtitles?: Array<DiscardedMember>;
+    /**
+     * Password Id
+     */
+    password_id?: string | null;
 };
 
 /**
@@ -6849,6 +6859,8 @@ export type ScheduleCreateRequest = {
     name?: string | null;
     /**
      * Cron
+     *
+     * 5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.
      */
     cron: string;
     /**
@@ -6901,8 +6913,16 @@ export type ScheduleResponse = {
     name?: string | null;
     /**
      * Cron
+     *
+     * 5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.
      */
     cron: string;
+    /**
+     * Cron Local
+     *
+     * 假表示旧计划的 cron 按 UTC 解释, 首次修改 cron 后变为本机时间.
+     */
+    cron_local: boolean;
     task_type: RoutineType;
     /**
      * Payload
@@ -6936,6 +6956,9 @@ export type ScheduleResponse = {
 
 /**
  * ScheduleUpdateRequest
+ *
+ * PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;
+ * 修改 task_type 须删除后重建.
  */
 export type ScheduleUpdateRequest = {
     /**
@@ -6944,12 +6967,32 @@ export type ScheduleUpdateRequest = {
     name?: string | null;
     /**
      * Cron
+     *
+     * 5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.
      */
     cron?: string | null;
     /**
      * Enabled
      */
     enabled?: boolean | null;
+    /**
+     * Submission
+     *
+     * 新的任务参数; type 须与原任务类型一致
+     */
+    submission?: ({
+        type: 'cleanup';
+    } & CleanupSubmission) | ({
+        type: 'upscale';
+    } & UpscaleSubmission) | ({
+        type: 'r18_import';
+    } & R18ImportSubmission) | ({
+        type: 'rescrape';
+    } & RescrapeSubmission) | ({
+        type: 'semantic_index';
+    } & SemanticIndexSubmission) | ({
+        type: 'series_refresh';
+    } & SeriesRefreshSubmission) | null;
 };
 
 /**
@@ -7436,6 +7479,74 @@ export type SemanticStatusResponse = {
 };
 
 /**
+ * SeriesAlertCountResponse
+ */
+export type SeriesAlertCountResponse = {
+    /**
+     * Unread
+     */
+    unread: number;
+};
+
+/**
+ * SeriesAlertItem
+ *
+ * 订阅的系列里新出现、本地还没有的作品.
+ */
+export type SeriesAlertItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Catalog Id
+     */
+    catalog_id: number;
+    /**
+     * Catalog Name
+     */
+    catalog_name: string;
+    /**
+     * Series
+     */
+    series: Array<SeriesCatalogSeries>;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    /**
+     * Release
+     */
+    release: string | null;
+    /**
+     * Cover Url
+     */
+    cover_url: string | null;
+    /**
+     * First Seen At
+     */
+    first_seen_at: string;
+};
+
+/**
+ * SeriesAlertsResponse
+ */
+export type SeriesAlertsResponse = {
+    /**
+     * Items
+     */
+    items: Array<SeriesAlertItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * SeriesCatalogCounts
  */
 export type SeriesCatalogCounts = {
@@ -7495,6 +7606,14 @@ export type SeriesCatalogDetailResponse = {
      */
     error: string | null;
     /**
+     * Subscribed
+     */
+    subscribed: boolean;
+    /**
+     * Subscribed At
+     */
+    subscribed_at: string | null;
+    /**
      * Works
      */
     works: Array<SeriesWorkItem>;
@@ -7529,6 +7648,14 @@ export type SeriesCatalogItem = {
      * Error
      */
     error: string | null;
+    /**
+     * Subscribed
+     */
+    subscribed: boolean;
+    /**
+     * Subscribed At
+     */
+    subscribed_at: string | null;
 };
 
 /**
@@ -7747,6 +7874,18 @@ export type SeriesRefreshSubmission = {
      */
     catalog_id?: number | null;
     /**
+     * Subscribed Only
+     *
+     * 只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用
+     */
+    subscribed_only?: boolean;
+    /**
+     * Subscribe
+     *
+     * 刷新后把该系列的清单设为已订阅; 只能与 series_id 同用
+     */
+    subscribe?: boolean;
+    /**
      * Type
      */
     type: 'series_refresh';
@@ -7759,9 +7898,15 @@ export type SeriesSeenRequest = {
     /**
      * Catalog Ids
      *
-     * 要标为已看的清单; 不给表示全部
+     * 要标为已看的清单; 与 work_ids 都不给表示全部
      */
     catalog_ids?: Array<number> | null;
+    /**
+     * Work Ids
+     *
+     * 要标为已看的作品 id (见新片提醒的 id)
+     */
+    work_ids?: Array<number> | null;
 };
 
 /**
@@ -7772,6 +7917,44 @@ export type SeriesSeenResponse = {
      * Cleared
      */
     cleared: number;
+};
+
+/**
+ * SeriesSeriesSubscriptionRequest
+ */
+export type SeriesSeriesSubscriptionRequest = {
+    /**
+     * Subscribed
+     */
+    subscribed: boolean;
+};
+
+/**
+ * SeriesSubscriptionRequest
+ */
+export type SeriesSubscriptionRequest = {
+    /**
+     * Catalog Ids
+     */
+    catalog_ids: Array<number>;
+    /**
+     * Subscribed
+     */
+    subscribed: boolean;
+};
+
+/**
+ * SeriesSubscriptionResponse
+ */
+export type SeriesSubscriptionResponse = {
+    /**
+     * Changed
+     */
+    changed: number;
+    /**
+     * Task Id
+     */
+    task_id?: number | null;
 };
 
 /**
@@ -8729,6 +8912,18 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'tag_translation_repair';
 
 /**
+ * TaskWorkerHoldRequest
+ */
+export type TaskWorkerHoldRequest = {
+    /**
+     * Types
+     *
+     * 要挡住 / 放行的任务类型
+     */
+    types: Array<TaskType>;
+};
+
+/**
  * TaskWorkerResponse
  */
 export type TaskWorkerResponse = {
@@ -8736,6 +8931,12 @@ export type TaskWorkerResponse = {
      * Paused
      */
     paused: boolean;
+    /**
+     * Held Types
+     *
+     * 被挡住 (不认领) 的任务类型
+     */
+    held_types?: Array<TaskType>;
 };
 
 /**
@@ -9563,6 +9764,10 @@ export type WorkerConfig = {
      * Shutdown Timeout
      */
     shutdown_timeout?: number;
+    /**
+     * Held Types
+     */
+    held_types?: Array<TaskType>;
 };
 
 export type HealthCheckData = {
@@ -13515,6 +13720,56 @@ export type GetTaskWorkerResponses = {
 
 export type GetTaskWorkerResponse = GetTaskWorkerResponses[keyof GetTaskWorkerResponses];
 
+export type HoldTaskTypesData = {
+    body: TaskWorkerHoldRequest;
+    path?: never;
+    query?: never;
+    url: '/api/tasks/worker/hold';
+};
+
+export type HoldTaskTypesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type HoldTaskTypesError = HoldTaskTypesErrors[keyof HoldTaskTypesErrors];
+
+export type HoldTaskTypesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskWorkerResponse;
+};
+
+export type HoldTaskTypesResponse = HoldTaskTypesResponses[keyof HoldTaskTypesResponses];
+
+export type ReleaseTaskTypesData = {
+    body: TaskWorkerHoldRequest;
+    path?: never;
+    query?: never;
+    url: '/api/tasks/worker/release';
+};
+
+export type ReleaseTaskTypesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReleaseTaskTypesError = ReleaseTaskTypesErrors[keyof ReleaseTaskTypesErrors];
+
+export type ReleaseTaskTypesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskWorkerResponse;
+};
+
+export type ReleaseTaskTypesResponse = ReleaseTaskTypesResponses[keyof ReleaseTaskTypesResponses];
+
 export type PauseTaskWorkerData = {
     body?: never;
     path?: never;
@@ -14636,3 +14891,108 @@ export type MarkSeriesWorksSeenResponses = {
 };
 
 export type MarkSeriesWorksSeenResponse = MarkSeriesWorksSeenResponses[keyof MarkSeriesWorksSeenResponses];
+
+export type SetSeriesCatalogsSubscriptionData = {
+    body: SeriesSubscriptionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/series-catalogs/subscription';
+};
+
+export type SetSeriesCatalogsSubscriptionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetSeriesCatalogsSubscriptionError = SetSeriesCatalogsSubscriptionErrors[keyof SetSeriesCatalogsSubscriptionErrors];
+
+export type SetSeriesCatalogsSubscriptionResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesSubscriptionResponse;
+};
+
+export type SetSeriesCatalogsSubscriptionResponse = SetSeriesCatalogsSubscriptionResponses[keyof SetSeriesCatalogsSubscriptionResponses];
+
+export type SetSeriesSubscriptionData = {
+    body: SeriesSeriesSubscriptionRequest;
+    path: {
+        /**
+         * Series Id
+         */
+        series_id: number;
+    };
+    query?: never;
+    url: '/api/series-catalogs/by-series/{series_id}/subscription';
+};
+
+export type SetSeriesSubscriptionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetSeriesSubscriptionError = SetSeriesSubscriptionErrors[keyof SetSeriesSubscriptionErrors];
+
+export type SetSeriesSubscriptionResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesSubscriptionResponse;
+};
+
+export type SetSeriesSubscriptionResponse = SetSeriesSubscriptionResponses[keyof SetSeriesSubscriptionResponses];
+
+export type ListSeriesAlertsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/series-catalogs/alerts';
+};
+
+export type ListSeriesAlertsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListSeriesAlertsError = ListSeriesAlertsErrors[keyof ListSeriesAlertsErrors];
+
+export type ListSeriesAlertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesAlertsResponse;
+};
+
+export type ListSeriesAlertsResponse = ListSeriesAlertsResponses[keyof ListSeriesAlertsResponses];
+
+export type CountSeriesAlertsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/series-catalogs/alerts/count';
+};
+
+export type CountSeriesAlertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesAlertCountResponse;
+};
+
+export type CountSeriesAlertsResponse = CountSeriesAlertsResponses[keyof CountSeriesAlertsResponses];

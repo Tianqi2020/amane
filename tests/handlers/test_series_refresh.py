@@ -246,3 +246,53 @@ async def test_unknown_targets_fail_without_touching_sources(
 def test_payload_rejects_two_targets() -> None:
     with pytest.raises(ValidationError, match="不能同时指定"):
         SeriesRefreshPayload(series_id=1, catalog_id=1)
+
+
+def test_payload_subscription_validation() -> None:
+    with pytest.raises(ValidationError, match="subscribed_only"):
+        SeriesRefreshPayload(subscribed_only=True, series_id=1)
+    with pytest.raises(ValidationError, match="subscribed_only"):
+        SeriesRefreshPayload(subscribed_only=True, catalog_id=1)
+    with pytest.raises(ValidationError, match="subscribe"):
+        SeriesRefreshPayload(subscribe=True)
+    with pytest.raises(ValidationError, match="subscribe"):
+        SeriesRefreshPayload(subscribe=True, catalog_id=1)
+    assert SeriesRefreshPayload(subscribe=True, series_id=1).subscribe
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_subscribed_only_refreshes_subscribed_and_skips_resolution(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-001", series="系列甲", raw={"dmm": {"series_id": "111"}})
+    await repo.upsert_metadata("BBB-001", series="系列乙", raw={"dmm": {"series_id": "222"}})
+    await repo.upsert_metadata("CCC-001", series="系列丙", raw={"dmm": {"series_id": "333"}})
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    one = await repo.link_series_catalog(refs["系列甲"], "111", "甲")
+    await repo.link_series_catalog(refs["系列乙"], "222", "乙")
+    assert one.id is not None
+    await repo.set_series_catalogs_subscribed([one.id], True)
+    source = _source()
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload(subscribed_only=True))
+
+    assert result.success and result.result is not None
+    assert (result.result.resolved, result.result.refreshed) == (0, 1)
+    source.list_works.assert_awaited_once_with("111")
+    assert [r.name for r in await repo.list_series_without_catalog()] == ["系列丙"]  # 未解析的系列没动
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_subscribe_after_resolving(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-001", series="系列甲", raw={"dmm": {"series_id": "111"}})
+    await repo.upsert_metadata("BBB-001", series="系列乙", raw={"dmm": {"series_id": "222"}})
+    series_id = await _series_id(repo, "系列甲")
+
+    result = await _handler(repo, _source()).handle(SeriesRefreshPayload(series_id=series_id, subscribe=True))
+
+    assert result.success
+    subscribed = await repo.list_series_catalog_ids(subscribed_only=True)
+    catalog_id = await repo.get_series_catalog_id(series_id)
+    assert catalog_id is not None and subscribed == [catalog_id]
+
+    # 已有清单的系列再订阅 (幂等), 另一个系列不受影响.
+    again = await _handler(repo, _source()).handle(SeriesRefreshPayload(series_id=series_id, subscribe=True))
+    assert again.success and await repo.list_series_catalog_ids(subscribed_only=True) == [catalog_id]
