@@ -187,6 +187,7 @@ async def resolve_series_folder_review(
     if resolved is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
 
+    # 系列文件夹复核由整理本身产生, 处理后接着整理, 不看 Library.auto_organize (它只管刮削侧的后续整理).
     task = await repo.create_task(
         TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
     )
