@@ -246,7 +246,8 @@ async def test_try_variants_report_request_failure_as_none() -> None:
     assert await adjudicator.try_adjudicate("ABC-123", CONFLICTS) is None
     assert await adjudicator.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
     assert {r.choice for r in (await adjudicator.adjudicate("ABC-123", CONFLICTS)).values()} == {Choice.UNDECIDED}
-    # 答复正文有但不是约定的 JSON: 是「没把握」, 不是请求失败.
+    # 答复正文有但不是约定的 JSON: 同样算失败 (不覆盖原把握度与理由); 刮削路径仍当作没把握.
     garbled = LLMAdjudicator(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("not json")])), rate_limit=100)
-    rulings = await garbled.try_adjudicate("ABC-123", CONFLICTS)
-    assert rulings is not None and {r.choice for r in rulings.values()} == {Choice.UNDECIDED}
+    assert await garbled.try_adjudicate("ABC-123", CONFLICTS) is None
+    assert await garbled.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
+    assert {r.choice for r in (await garbled.adjudicate("ABC-123", CONFLICTS)).values()} == {Choice.UNDECIDED}

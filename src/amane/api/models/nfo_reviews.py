@@ -1,11 +1,10 @@
 from datetime import datetime
-from enum import StrEnum
 from typing import Self
 
 from pydantic import BaseModel, Field, model_validator
 
 from ...db.models import NfoReviewChoice, NfoReviewStatus
-from ...enums import MetadataField
+from ...enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
 
 
 class NfoReviewItem(BaseModel):
@@ -67,11 +66,6 @@ class NfoReadjudicateResponse(BaseModel):
     task_ids: list[int] = Field(default_factory=list)
 
 
-class NfoRetryItemKind(StrEnum):
-    FIELD = "field"
-    IDENTITY = "identity"
-
-
 class NfoRetryRequest(BaseModel):
     field_review_ids: list[int] = Field(
         default_factory=list, max_length=1000, description="要重试的字段冲突判定记录 id"
@@ -79,14 +73,6 @@ class NfoRetryRequest(BaseModel):
     identity_review_ids: list[int] = Field(default_factory=list, max_length=1000, description="要重试的身份审核 id")
     all_pending: bool = Field(default=False, description="为真时重试全部待审条目, 忽略上面两个列表")
     kind: NfoRetryItemKind | None = Field(default=None, description="配合 all_pending: 只重试这一类; 缺省为两类都重试")
-
-
-class NfoRetryOutcome(StrEnum):
-    DECIDED = "decided"
-    PENDING = "pending"
-    RESCRAPE = "rescrape"
-    SKIPPED = "skipped"
-    FAILED = "failed"
 
 
 class NfoRetryItem(BaseModel):

@@ -25,7 +25,6 @@ export interface ReviewRetry {
   /** 后台批量的进度; 没有批量在跑时为 undefined. */
   progress: NfoRetryStatus | undefined;
   /** 后台还有条目在重试 (行上的人工按钮据此禁用). */
-  anyRunning: boolean;
   cancel: () => void;
   cancelling: boolean;
 }
@@ -153,7 +152,6 @@ export function useReviewRetry(): ReviewRetry {
     isBusyIdentity: (id) =>
       busyIdentities.has(id) || (body?.identity_review_ids ?? []).includes(id),
     progress: running ? status.data : undefined,
-    anyRunning: running,
     cancel: () => cancel.mutate({}),
     cancelling: cancel.isPending,
   };

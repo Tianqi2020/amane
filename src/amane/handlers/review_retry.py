@@ -8,6 +8,14 @@
 请求失败 (冷却、找不到命令、接口报错) 与「大模型没把握」要分开: 失败时不改任何记录, 计入失败.
 只处理仍待审的条目; 人工处理过的与已被重刮替换的不动. 同一条目已在重试中时不重复提交.
 采用了新取值或清除了身份待审后, 所在库开启自动整理的, 为受影响的文件入队整理以重写 NFO (按文件去重).
+
+约定 (接口见 ``api/routes/nfo_reviews.py``):
+- 裁决器取自当前 worker 的刮削处理器 (``AppRuntime.current_adjudicator``), 每个单元开始前重取, 变为不可用即停止剩余单元;
+- 选定的网上值 / 合并值落库前按刮削同一条路径翻译 (``AppRuntime.translate_value``, 只翻 ``llm.translate_fields`` 里的字段),
+  翻译器不可用或没拿到译文记失败, 不落库;
+- 字段落库是一个写事务 (``settle_nfo_review``): 确认仍待审 -> 写值 (绕过字段锁, 写后仍锁定) -> ``field_sources`` 只改该键 -> 记录状态;
+- 身份审核存的比对完整 (``context`` 标记的项带上其余身份字段) 才直接重问, 否则 (老记录) 转重刮, 结果标 rescrape;
+- 单元 (一部片的字段冲突 / 一条身份审核) 不超过 1 个同步执行, 更多放后台协程, 进度按条目计数, 可取消.
 """
 
 import asyncio
@@ -19,9 +27,8 @@ import structlog
 
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, FieldValue, Verdict
-from ..api.models.nfo_reviews import NfoRetryItemKind, NfoRetryOutcome
 from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskType
-from ..enums import ActorGender, MetadataField
+from ..enums import ActorGender, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
     CheckedAdjudicator,
@@ -99,16 +106,24 @@ class _Sink:
     rescrape: list[int] = field(default_factory=list)
     organize: list[int] = field(default_factory=list)
     organized_media: set[int] = field(default_factory=set)
+    counted_organize: int = 0
+    """已计入批量进度的整理任务数."""
 
 
 @dataclass
 class _Unit:
     kind: NfoRetryItemKind
     ids: list[int]
-    run: Callable[[ConflictAdjudicator], Awaitable[list[RetryItemResult]]]
+    run: Callable[[ConflictAdjudicator, list[RetryItemResult]], Awaitable[list[RetryItemResult]]]
+    done: list[RetryItemResult] = field(default_factory=list)
+    """已经落库 (或已有定论) 的条目; 取消时据此区分「已做完」与「没做」."""
 
     def results(self, outcome: NfoRetryOutcome) -> list[RetryItemResult]:
         return [RetryItemResult(self.kind, i, outcome) for i in self.ids]
+
+    def unfinished(self, outcome: NfoRetryOutcome) -> list[RetryItemResult]:
+        finished = {r.id for r in self.done}
+        return [*self.done, *(RetryItemResult(self.kind, i, outcome) for i in self.ids if i not in finished)]
 
 
 def comparison_from_review(review: NfoFieldReview) -> FieldComparison:
@@ -179,10 +194,12 @@ class ReviewRetryService:
         repo: Repository,
         get_adjudicator: Callable[[], ConflictAdjudicator | None],
         get_min_confidence: Callable[[], float],
+        translate: Callable[[MetadataField, FieldValue], Awaitable[tuple[FieldValue, bool]]] | None = None,
         *,
         concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._repo = repo
+        self._translate = translate
         self._get_adjudicator = get_adjudicator
         self._get_min_confidence = get_min_confidence
         self._semaphore = asyncio.Semaphore(concurrency)
@@ -338,14 +355,20 @@ class ReviewRetryService:
                 results = await self._run_unit(unit)
         except asyncio.CancelledError:
             if limited:
-                self._account(unit, results)
+                # 取消时已落库的条目照实计入, 没做的才算跳过.
+                self._account(unit, unit.unfinished(NfoRetryOutcome.SKIPPED))
+                self._count_organize(sink)
             raise
         finally:
             self._release(unit)
         if limited:
             self._account(unit, results)
-            self._progress.organize_queued = max(self._progress.organize_queued, len(sink.organize))
+            self._count_organize(sink)
         return results
+
+    def _count_organize(self, sink: _Sink) -> None:
+        self._progress.organize_queued += len(sink.organize) - sink.counted_organize
+        sink.counted_organize = len(sink.organize)
 
     async def _run_unit(self, unit: _Unit) -> list[RetryItemResult]:
         if self._stopped:
@@ -356,7 +379,7 @@ class ReviewRetryService:
             logger.warning("review retry stopped: adjudicator unavailable")
             return unit.results(NfoRetryOutcome.SKIPPED)
         try:
-            return await unit.run(adjudicator)
+            return await unit.run(adjudicator, unit.done)
         except Exception:
             logger.exception("review retry unit failed", kind=str(unit.kind), ids=unit.ids)
             return unit.results(NfoRetryOutcome.FAILED)
@@ -364,21 +387,26 @@ class ReviewRetryService:
     def _field_unit(self, metadata_id: int, reviews: list[NfoFieldReview], sink: _Sink) -> _Unit:
         ids = [r.id for r in reviews if r.id is not None]
 
-        async def run(adjudicator: ConflictAdjudicator) -> list[RetryItemResult]:
-            return await self._retry_fields(adjudicator, metadata_id, reviews, sink)
+        async def run(adjudicator: ConflictAdjudicator, done: list[RetryItemResult]) -> list[RetryItemResult]:
+            return await self._retry_fields(adjudicator, metadata_id, reviews, sink, done)
 
         return _Unit(NfoRetryItemKind.FIELD, ids, run)
 
     def _identity_unit(self, review: IdentityReview, sink: _Sink) -> _Unit:
         assert review.id is not None
 
-        async def run(adjudicator: ConflictAdjudicator) -> list[RetryItemResult]:
-            return [await self._retry_identity(adjudicator, review, sink)]
+        async def run(adjudicator: ConflictAdjudicator, done: list[RetryItemResult]) -> list[RetryItemResult]:
+            return [await self._retry_identity(adjudicator, review, sink, done)]
 
         return _Unit(NfoRetryItemKind.IDENTITY, [review.id], run)
 
     async def _retry_fields(
-        self, adjudicator: ConflictAdjudicator, metadata_id: int, reviews: list[NfoFieldReview], sink: _Sink
+        self,
+        adjudicator: ConflictAdjudicator,
+        metadata_id: int,
+        reviews: list[NfoFieldReview],
+        sink: _Sink,
+        results: list[RetryItemResult],
     ) -> list[RetryItemResult]:
         def items(rows: Sequence[NfoFieldReview], outcome: NfoRetryOutcome) -> list[RetryItemResult]:
             return [RetryItemResult(NfoRetryItemKind.FIELD, r.id, outcome) for r in rows if r.id is not None]
@@ -387,7 +415,7 @@ class ReviewRetryService:
         usable = [r for r in reviews if r.nfo_value is not None and r.online_value is not None]
         if meta is None or not usable:
             return items(reviews, NfoRetryOutcome.SKIPPED)
-        results = items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED)
+        results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
         comparisons = [comparison_from_review(r) for r in usable]
         rulings: dict[MetadataField, Ruling] | None
         if isinstance(adjudicator, CheckedAdjudicator):
@@ -396,7 +424,8 @@ class ReviewRetryService:
             rulings = await adjudicator.adjudicate(meta.number, comparisons)
         if rulings is None:
             # 请求失败不是「没把握」: 不动记录.
-            return [*results, *items(usable, NfoRetryOutcome.FAILED)]
+            results.extend(items(usable, NfoRetryOutcome.FAILED))
+            return results
         # 与刮削同一套规则: apply_import 按把握度门槛定状态与选择, 值再按选择取.
         outcome = apply_import(
             AggregatedMetadata(number=meta.number), comparisons, rulings, min_confidence=self._get_min_confidence()
@@ -413,6 +442,12 @@ class ReviewRetryService:
                 assert new.choice is not None
                 assert review.nfo_value is not None and review.online_value is not None
                 value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value)
+                if self._translate is not None:
+                    # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
+                    value, translation_failed = await self._translate(review.field, value)
+                    if translation_failed:
+                        results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.FAILED))
+                        continue
                 updates = metadata_update(review.field, value)
                 site = NFO_SOURCE if new.choice is NfoReviewChoice.UNION else _online_source(review, raw)
                 source = (str(review.field), site)
@@ -444,7 +479,7 @@ class ReviewRetryService:
         return results
 
     async def _retry_identity(
-        self, adjudicator: ConflictAdjudicator, review: IdentityReview, sink: _Sink
+        self, adjudicator: ConflictAdjudicator, review: IdentityReview, sink: _Sink, done: list[RetryItemResult]
     ) -> RetryItemResult:
         assert review.id is not None
         review_id = review.id
@@ -489,10 +524,11 @@ class ReviewRetryService:
         )
         if settled is None:
             return result(NfoRetryOutcome.SKIPPED)
+        outcome = NfoRetryOutcome.PENDING if finding is not None else NfoRetryOutcome.DECIDED
+        done.append(result(outcome))
         if finding is None:
             await self._enqueue_organize([media], sink)
-            return result(NfoRetryOutcome.DECIDED)
-        return result(NfoRetryOutcome.PENDING)
+        return result(outcome)
 
     async def _enqueue_organize(self, media_files: Sequence[MediaFile], sink: _Sink) -> None:
         """为所在库开启自动整理的文件入队整理 (重写 NFO); 按文件去重, 同库的合成一个任务."""

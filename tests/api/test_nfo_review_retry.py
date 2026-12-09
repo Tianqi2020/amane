@@ -87,8 +87,20 @@ class FakeAdjudicator:
         raise AssertionError("重试应走 try_adjudicate_identity")
 
 
-def install(app: FastAPI, adjudicator: FakeAdjudicator | None) -> None:
+def install(app: FastAPI, adjudicator: FakeAdjudicator | None, *, translate: dict[str, str] | None = None) -> None:
+    """``translate`` 给出时, 选定的字符串取值按它翻译 (查不到的算翻译失败); 缺省原样写入."""
     app.state.runtime.current_adjudicator = lambda: adjudicator
+
+    async def translate_value(field: MetadataField, value: Any) -> tuple[Any, bool]:
+        if translate is None:
+            return value, False
+        items = value if isinstance(value, list) else [value]
+        if not all(isinstance(i, str) and i in translate for i in items):
+            return value, True
+        out = [translate[i] for i in items]  # type: ignore[index]
+        return (out if isinstance(value, list) else out[0]), False
+
+    app.state.runtime.translate_value = translate_value
 
 
 def review(
@@ -132,7 +144,7 @@ async def test_retry_fields_rebuilds_and_applies_like_scrape(
             F.TAGS: Ruling(choice=Choice.UNION, confidence=0.2, reason="拿不准"),
         }
     )
-    install(app, fake)
+    install(app, fake, translate={"日本語": "日语"})
 
     resp = await client.post("nfo-reviews/retry", json={"field_review_ids": list(ids.values())})
     assert resp.status_code == 200
@@ -158,7 +170,7 @@ async def test_retry_fields_rebuilds_and_applies_like_scrape(
     )
     # 字段本来就锁着: 写值绕过锁, 写完仍锁定; 来源只改这一个键.
     meta = await repo.get_metadata(metadata_id)
-    assert meta is not None and meta.title == "日本語"
+    assert meta is not None and meta.title == "日语"  # 选了网上值: 与刮削一样先翻译再写
     assert "title" in meta.locked_fields
     assert meta.field_sources["title"] == "dmm"
 
@@ -182,6 +194,34 @@ async def test_retry_fields_rebuilds_and_applies_like_scrape(
     media = (await repo.get_media_by_metadata_id(metadata_id))[0]
     assert task is not None and task.type is TaskType.ORGANIZE
     assert task.payload["media_file_ids"] == [media.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_translation_failure_does_not_write(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """需要翻译却没翻成: 该条记失败, 取值与记录都不动; 其它字段不受影响."""
+    metadata_id, ids = await seed_fields(repo)
+    online = Ruling(choice=Choice.ONLINE, confidence=0.9, reason="对")
+    install(app, FakeAdjudicator({F.TITLE: online, F.TAGS: online}), translate={"单体作品": "单体"})
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": list(ids.values())})).json()
+    assert {(i["id"], i["outcome"]) for i in body["items"]} == {(ids[F.TITLE], "failed"), (ids[F.TAGS], "decided")}
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.title == "中文标题" and meta.tags == ["单体"]
+    title_row = await repo.get_nfo_review(ids[F.TITLE])
+    assert title_row is not None and title_row.status is P and title_row.choice is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_runtime_translate_value_follows_translate_fields(client: AsyncClient, app: FastAPI) -> None:
+    """真实路径: 字段不在 ``llm.translate_fields`` 里原样返回; 在里面却没有翻译器则报失败."""
+    runtime = app.state.runtime
+    handler = runtime.worker.handler(TaskType.SCRAPE)
+    handler._config.llm.translate_fields = [F.PLOT]
+    assert await runtime.translate_value(F.TITLE, "日本語") == ("日本語", False)
+    assert await runtime.translate_value(F.TAGS, ["a"]) == (["a"], False)
+    handler._translator = None
+    assert await runtime.translate_value(F.PLOT, "日本語") == ("日本語", True)
 
 
 @pytest.mark.asyncio(loop_scope="function")
