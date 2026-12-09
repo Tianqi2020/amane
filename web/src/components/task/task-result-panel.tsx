@@ -284,6 +284,16 @@ function NfoTagRepairCounts({
       <Badge variant="light" color="gray">
         {t("result.nfoTagRepair.tagsDeleted", { value: result.tags_deleted ?? 0 })}
       </Badge>
+      {(result.reviews_cleaned ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.nfoTagRepair.reviewsCleaned", { value: result.reviews_cleaned ?? 0 })}
+        </Badge>
+      )}
+      {(result.glued_blocked ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.nfoTagRepair.gluedBlocked", { value: result.glued_blocked ?? 0 })}
+        </Badge>
+      )}
       {(result.translations_deleted ?? 0) > 0 && (
         <Badge variant="light" color="gray">
           {t("result.nfoTagRepair.translationsDeleted", {

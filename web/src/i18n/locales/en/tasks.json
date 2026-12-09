@@ -243,6 +243,8 @@
       "tagsDeleted": "Tags deleted {{value}}",
       "translationsDeleted": "Translations deleted {{value}}",
       "nfoSyncTasks": "NFO sync tasks {{value}}",
+      "reviewsCleaned": "Review records cleaned {{value}}",
+      "gluedBlocked": "Split names blocked by rules {{value}}",
       "gluedUnknownSkipped": "No evidence, not split {{value}}"
     },
     "tagRepair": {
