@@ -103,11 +103,10 @@ async def _follow_library(
 ) -> int:
     """只把属于本类别的标签 (按旧显示名判回本类别的) 在影片上换成新名, 不整体搬标签, 不写 NFO."""
     probe = GenreCanonService(repo, target, [], record_unknown=False, overrides=old_overrides)
-    names = {
-        entity.name
-        for entity in await repo.list_facet_dedup_entities(FacetKind.TAG)
-        if (await probe.decision(entity.name)).code == code
-    }
+    entities = [entity.name for entity in await repo.list_facet_dedup_entities(FacetKind.TAG)]
+    decided = await probe.decisions(entities)
+    # 只认确实映射到本类别的; 待审的建议类别、复合名拆出的部分 (未知但带建议) 不是本类别的标签.
+    names = {name for name, d in decided.items() if d.outcome is Outcome.MAPPED and d.code == code}
     names.add(old)
     keys = {k for name in names for k in (match_key(name), genre_key(name))}
     changes: list[MetadataFacetChange] = []
@@ -116,6 +115,17 @@ async def _follow_library(
         if renamed != film.tags:
             changes.append(MetadataFacetChange(metadata_id=film.metadata_id, before=renamed, after=film.tags))
     return len(await repo.set_film_tags(changes)) if changes else 0
+
+
+async def _remember_old_names(repo: RepoDep, code: str, old_pair: tuple[str | None, str | None]) -> None:
+    """改名前给旧的自定义名各写一条手动映射 (指向本类别): 旧 NFO 再导入时仍认得它; 已有映射行的不动."""
+    names = [name for name in old_pair if name]
+    existing = await repo.get_genre_mappings([genre_key(name) for name in names])
+    for name in names:
+        if genre_key(name) not in existing:
+            await repo.set_genre_mapping(
+                name, GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code, reason="改显示名前的旧名"
+            )
 
 
 async def _rename(
@@ -134,6 +144,7 @@ async def _rename(
         new_overrides[code] = (cn, tw)
     await _check_new_names(repo, code, old_overrides, new_overrides, target)
     old = await genre_display_name(repo, target, code)
+    await _remember_old_names(repo, code, old_overrides.get(code, (None, None)))
     await repo.set_genre_name_override(code, cn, tw)
     new = await genre_display_name(repo, target, code)
     renamed: str | None = None
