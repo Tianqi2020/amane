@@ -13,6 +13,7 @@ from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource
+from ..llm.failures import TranslationFailureKind
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
 from ..parsing import ContentType, infer_content_type
 from ..utils.path import is_descendant, is_resolved_path, resolved_path
@@ -160,6 +161,18 @@ class FieldDisagreement(BaseModel):
     """各站原值 (含取值站), 按站点名."""
 
 
+class TranslationFailure(BaseModel):
+    """一个字段上某类翻译请求失败的汇总 (同字段、同原因、同状态码合成一条)."""
+
+    field: str
+    """没翻成的字段名 (``title`` / ``plot`` / ``tags``)."""
+    kind: TranslationFailureKind
+    status_code: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    """``kind`` 为 ``http_error`` 时的 HTTP 状态码."""
+    count: int = 1
+    """失败的请求次数 (标签按条各请求一次)."""
+
+
 class ScrapeResult(BaseModel):
     type: Literal[TaskType.SCRAPE] = TaskType.SCRAPE
     metadata_id: int | None = None
@@ -174,6 +187,9 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    translation_failures: list[TranslationFailure] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """``translation_failed`` 里每个字段的失败原因与次数 (连不上 / HTTP 状态 / 超时 ...); 无失败时不出现在载荷里.
+    翻译没开启 (LLM 翻译关闭) 不算失败, 两者都为空."""
     actor_sources: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
     """多源合并时补进演员名单的人 → 给出他 (含佐证) 的来源; 没有补入时不出现在载荷里."""
     warnings: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
