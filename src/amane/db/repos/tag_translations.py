@@ -22,6 +22,7 @@ from ..repo_types import (
     TagTranslationChange,
     TagTranslationSnapshot,
     _utcnow,
+    parse_genre_codes,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values, revert_rule_changes
@@ -222,6 +223,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                             tags=list(meta.tags),
                             raw_tags=raw_tags,
                             number=meta.number,
+                            genre_codes=parse_genre_codes((meta.raw.get("javlibrary") or {}).get("genre_codes")),
                         )
                     )
             return films

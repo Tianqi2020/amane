@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, Field, field_validator
 
 from ...enums import GenreMappingAction, GenreMappingOrigin
@@ -70,6 +72,22 @@ class GenreReviewItem(BaseModel):
 
 class GenreReviewListResponse(BaseModel):
     items: list[GenreReviewItem]
+    total: int
+
+
+class LearnedGenreItem(BaseModel):
+    """从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读."""
+
+    code: str
+    name: str
+    kind: GenreKind
+    source: str = Field(description="来源站点, 目前只有 javlibrary")
+    first_number: str = Field(description="首次见到它的影片番号")
+    created_at: datetime
+
+
+class LearnedGenreListResponse(BaseModel):
+    items: list[LearnedGenreItem]
     total: int
 
 

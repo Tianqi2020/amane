@@ -5354,6 +5354,46 @@ export const GenreCanonicalizeResultSchema = {
             type: 'integer',
             title: 'Split',
             default: 0
+        },
+        hit_table: {
+            type: 'integer',
+            title: 'Hit Table',
+            default: 0
+        },
+        hit_seed: {
+            type: 'integer',
+            title: 'Hit Seed',
+            default: 0
+        },
+        hit_manual: {
+            type: 'integer',
+            title: 'Hit Manual',
+            default: 0
+        },
+        hit_llm: {
+            type: 'integer',
+            title: 'Hit Llm',
+            default: 0
+        },
+        hit_learned: {
+            type: 'integer',
+            title: 'Hit Learned',
+            default: 0
+        },
+        new_llm: {
+            type: 'integer',
+            title: 'New Llm',
+            default: 0
+        },
+        pending: {
+            type: 'integer',
+            title: 'Pending',
+            default: 0
+        },
+        miss_rate: {
+            type: 'number',
+            title: 'Miss Rate',
+            default: 0
         }
     },
     type: 'object',
@@ -7622,6 +7662,70 @@ export const LanguageSchema = {
         'en'
     ],
     title: 'Language'
+} as const;
+
+export const LearnedGenreItemSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        kind: {
+            $ref: '#/components/schemas/GenreKind'
+        },
+        source: {
+            type: 'string',
+            title: 'Source',
+            description: '来源站点, 目前只有 javlibrary'
+        },
+        first_number: {
+            type: 'string',
+            title: 'First Number',
+            description: '首次见到它的影片番号'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'code',
+        'name',
+        'kind',
+        'source',
+        'first_number',
+        'created_at'
+    ],
+    title: 'LearnedGenreItem',
+    description: '从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读.'
+} as const;
+
+export const LearnedGenreListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/LearnedGenreItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'LearnedGenreListResponse'
 } as const;
 
 export const LegacyNfoSummarySchema = {
