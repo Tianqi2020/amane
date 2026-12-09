@@ -10,7 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
-from ..actor_lookup import build_actor_lookup_names, list_actor_aliases, lookup_actors_by_name
+from ..actor_lookup import build_actor_lookup_names, find_actors_like_name, list_actor_aliases, lookup_actors_by_name
 from ..actor_person import (
     actor_to_aggregated,
     apply_aggregated_to_actor,
@@ -29,6 +29,7 @@ from ..models import (
     FacetRule,
     FacetSortField,
     Metadata,
+    MetadataActor,
     MetadataUserTag,
     Publisher,
     Series,
@@ -341,6 +342,22 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 elif all(actor.gender == ActorGender.MALE for actor in found):
                     out[name] = ActorGender.MALE
         return out
+
+    async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
+        """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""
+        async with self._session() as session:
+            stmt = (
+                select(Metadata.number)
+                .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                .where(col(MetadataActor.actor_id) == actor_id)
+                .order_by(col(Metadata.number))
+            )
+            return [str(number) for number in (await session.exec(stmt)).all()]
+
+    async def find_actors_like_name(self, name: str, *, exclude_id: int | None = None) -> list[Actor]:
+        """展示名或别名与 ``name`` 相同、或比对键相等 (名字含汉字或假名) 的演员, 不含 ``exclude_id``; 只读."""
+        async with self._session() as session:
+            return await find_actors_like_name(session, name, exclude_id=exclude_id)
 
     async def get_actor_lookup_names(self, actor_id: int) -> list[str] | None:
         """展示名加别名行. Actor 不存在返回 None."""

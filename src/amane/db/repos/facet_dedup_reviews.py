@@ -13,6 +13,7 @@ from ..models import (
     Actor,
     ActorAlias,
     FacetDedupReview,
+    FacetDedupSource,
     FacetDedupStatus,
     FacetKind,
     Metadata,
@@ -218,9 +219,12 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         """一次查重的待审结果整体替换该分类原有的待审行 (每次查重都重新算, 旧的待审不留)."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
+            # sougouwiki 的待审行由演员刮削与存量核对逐条追加, 查重不重算它们.
             await session.exec(
                 sqla_delete(FacetDedupReview).where(
-                    col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+                    col(FacetDedupReview.kind) == kind,
+                    col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                    col(FacetDedupReview.source) != FacetDedupSource.SOUGOUWIKI,
                 )
             )
             rows = [
@@ -241,6 +245,92 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             for row in rows:
                 await session.refresh(row)
             return rows
+
+    async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
+        """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            wanted = frozenset(draft.names)
+            known = (
+                await session.exec(
+                    select(FacetDedupReview.names, FacetDedupReview.status).where(
+                        col(FacetDedupReview.kind) == draft.kind,
+                        col(FacetDedupReview.status).in_(
+                            [FacetDedupStatus.PENDING, FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE]
+                        ),
+                    )
+                )
+            ).all()
+            for names, status in known:
+                if (status is FacetDedupStatus.PENDING and frozenset(names) == wanted) or (
+                    status is not FacetDedupStatus.PENDING and wanted <= frozenset(names)
+                ):
+                    return None
+            found = await _entities_by_name(session, draft.kind, draft.names)
+            if len(found) < len(wanted):
+                return None
+            counts: dict[str, int] = {}
+            for name, entity in found.items():
+                assert entity.id is not None
+                item = await get_facet(session, draft.kind, entity.id)
+                counts[name] = item.count if item is not None else 0
+            row = FacetDedupReview(
+                kind=draft.kind,
+                names=list(draft.names),
+                counts={name: counts[name] for name in draft.names},
+                suggested_canonical=draft.suggested_canonical,
+                confidence=draft.confidence,
+                reason=draft.reason,
+                source=draft.source,
+                status=FacetDedupStatus.PENDING,
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def rename_actor_with_review(
+        self, actor_id: int, new_name: str, draft: FacetGroupDraft
+    ) -> FacetGroupMerge | None:
+        """切换演员展示名 (旧名进别名, 影片出演者批量改写), 并在同一事务里记一条已自动合并的审核行供撤销.
+
+        演员不存在、名字没变或新名已是另一个演员的展示名时返回 ``None``, 什么都不写.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            actor = await session.get(Actor, actor_id)
+            if actor is None or actor.name == new_name:
+                return None
+            if (await _entities_by_name(session, FacetKind.ACTOR, [new_name])).get(new_name) is not None:
+                return None
+            old_name = actor.name
+            item = await get_facet(session, FacetKind.ACTOR, actor_id)
+            films = item.count if item is not None else 0
+            change = await rename_link_facet(session, LINK_FACETS[FacetKind.ACTOR], actor_id, new_name)
+            record = MergeRecord(
+                canonical=new_name,
+                sources=[old_name],
+                renamed_from=old_name,
+                changes=change.changes,
+                rule_changes=change.rule_changes,
+            )
+            row = FacetDedupReview(
+                kind=FacetKind.ACTOR,
+                names=[old_name, new_name],
+                counts={old_name: films, new_name: films},
+                suggested_canonical=new_name,
+                confidence=draft.confidence,
+                reason=draft.reason,
+                source=draft.source,
+                status=FacetDedupStatus.AUTO_MERGED,
+                decided_canonical=new_name,
+                affected=record.model_dump(mode="json"),
+                decided_at=_utcnow(),
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return FacetGroupMerge(review=row, change=change)
 
     async def reject_facet_dedup(self, review_id: int) -> FacetDedupReview | None:
         """记为「不是同一个」. 不存在返回 None; 不是待审抛 ``ValueError``."""
