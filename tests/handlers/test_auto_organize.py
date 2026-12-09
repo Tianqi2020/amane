@@ -100,6 +100,18 @@ async def test_auto_organize_disabled_chains_nothing(repo: Repository, tmp_path:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_auto_organize_skipped_while_test_mode_undo_pending(repo: Repository, tmp_path: Path) -> None:
+    """撤回排队或运行时不派自动整理, 免得刚挪回的文件又被整理走."""
+    _, media_id = await _library_with_file(repo, tmp_path, auto_organize=True)
+    await repo.create_task(TaskType.TEST_MODE_UNDO, {})
+
+    result = await _handler(repo).handle(ScrapePayload(number="MIDV-123", media_file_id=media_id))
+
+    assert result.success is True
+    assert _organize_followups(result) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_auto_organize_ignores_by_number_scrape(repo: Repository, tmp_path: Path) -> None:
     """按番号刮削没有可落盘的文件, 库未知, 因此不链整理."""
     await _library_with_file(repo, tmp_path, auto_organize=True)

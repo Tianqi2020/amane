@@ -204,6 +204,10 @@ async def delete_library(library_id: int, repo: RepoDep, runtime: RuntimeDep) ->
     existing = await repo.list_libraries()
     if not any(lib.id == library_id for lib in existing):
         raise HTTPException(status_code=404, detail="媒体库不存在")
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+    ):
+        raise HTTPException(status_code=409, detail="测试模式撤回在排队或运行, 请等它结束后再删除媒体库")
     sources = {lib.id: lib.name for lib in existing if library_id in (lib.organize_target_id, lib.misfit_target_id)}
     if sources:
         active = await repo.list_tasks(
