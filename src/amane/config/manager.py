@@ -528,6 +528,13 @@ class SiteConfig(SettingsModel):
         return languages
 
 
+_SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
+    # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
+    SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
+}
+"""个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
+
+
 class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
@@ -594,7 +601,7 @@ class ScrapingConfig(SettingsModel):
     )
 
     site_config: dict[str, SiteConfig] = Field(
-        default_factory=lambda: {str(site): SiteConfig() for site in SiteName},
+        default_factory=lambda: {str(site): SiteConfig(**_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName},
         json_schema_extra={"x-frozen-keys": True},
     )
     """含影片站与演员站."""
@@ -614,7 +621,7 @@ class ScrapingConfig(SettingsModel):
     @field_validator("site_config", mode="before")
     @classmethod
     def _complete_site_config(cls, v: Any) -> Any:
-        return _complete_frozen_dict(v, {str(site): {} for site in SiteName})
+        return _complete_frozen_dict(v, {str(site): dict(_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName})
 
     @field_validator("field_priority")
     @classmethod
@@ -1363,6 +1370,10 @@ class FacetDedupConfig(SettingsModel):
     )
     sync_nfo: bool = Field(
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
+    )
+    actor_name_check: bool = Field(
+        default=True,
+        description="演员查重时逐个到 sougouwiki 核对艺名 (改成最新艺名、并入重复的演员); 每个演员约需几秒, 演员多时较久",
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
