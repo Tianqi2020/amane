@@ -245,6 +245,8 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 `REQUEUE_ON_SHUTDOWN` 含 SCRAPE / ACTOR_SCRAPE / ORGANIZE. ORGANIZE 对取消的处理见 `OrganizeHandler._place_and_commit`: 一个文件的「挪动 → 附属文件 → 提交路径」被 shield, 取消到来时等它做完 (上限 `ORGANIZE_SHUTDOWN_GRACE`); 挪动前写 `organize_intents` 意图记录, 启动时 `reconcile_organize_intents` 对账补提交; 库监控 / 库刷新不按旧路径删有意图记录的行. 重建 worker 时退役 worker 仍在跑的任务计入新 worker 的并发上限 (`external_active`), `PATCH /api/config` 只改即时生效的分区 (`REBUILD_INERT_SECTIONS`) 或提交相同值时不重建. 
 
+整理被强杀后的对账 (Q86): 对账只补路径时, 意图记录改为 `phase=sidecars_pending` 保留 (不清除), 去向库根的工作文件记一行「整理被打断」, 留在源目录的字幕按模板补落到视频旁 (对账隔了一阵才做时, 这期间新放进源目录的同番号字幕也会被一并带走), 再排一个整理补写 NFO / 链接 / 图片. 记录要等补排的整理成功落盘才清; 用户在启动询问里丢弃补排的整理, 记录与工作文件仍在, 下次启动对账会再排一个 (`enqueue_organize` 去重, 启动时先放回被中断的任务再对账, 同一部片不会被两个整理处理). 强杀测试见 `tests/api/test_organize_crash_restart.py` (继续 / 重新开始 / 丢弃三条分支).
+
 整理挪动的已知限制:
 - 跨卷挪动 (`fsops.staged_move`) 在「检查目标不存在」与 `replace` 之间有极小的竞态; Windows 上 `Path.replace` 会覆盖, 未额外加锁.
 - 被保留的意图 (两边内容对不上、库根不可达、提交出错) 会一直留着: 监控 / 刷新 / 清理都不会删这一行, 每次启动对账都会再记一次 warning, 需要人工核对后手动处理.

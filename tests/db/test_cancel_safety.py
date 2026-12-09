@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import amane.db.shielded as shielded
@@ -78,8 +78,15 @@ async def test_slow_statement_outlives_grace_and_still_releases_lock(
     """取消时语句仍在跑且超过宽限: 继续等它结束 (不放弃取消屏蔽), 之后另一连接立即可写."""
     monkeypatch.setattr(shielded, "CANCEL_GRACE_S", 0.05)
     engine = await _engine(tmp_path, "production")
+    cte_started = asyncio.Event()
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def _mark(conn, cursor, statement, parameters, context, executemany):  # type: ignore[no-untyped-def]
+        if "WITH RECURSIVE" in statement:
+            cte_started.set()
+
     task = asyncio.create_task(_writer(engine, rows=1, slow=True))
-    await asyncio.sleep(0.3)  # 慢 CTE 已在执行
+    await asyncio.wait_for(cte_started.wait(), timeout=10)  # 慢 CTE 已交给驱动执行
     t0 = time.monotonic()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

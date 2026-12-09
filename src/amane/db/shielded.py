@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
@@ -28,6 +29,15 @@ CANCEL_WAIT_LIMIT_S = 40.0
 此时才真取消, 让关停不至于无限等.
 
 不选 ``sqlite3.interrupt()``: 取消到来时手里只有一个待等的 awaitable, 拿不到底层连接; 而语句本身总会自行结束."""
+
+
+CANCEL_REAP_S = 2.0
+"""放弃等待并取消内层之后, 再有界地等它收尾这么久, 免得会话关闭与仍在用连接的内层同时操作连接."""
+
+
+async def _reap(task: asyncio.Future[Any]) -> None:
+    with suppress(asyncio.CancelledError):  # 已在取消流程里, 不因再次取消提前返回
+        await asyncio.wait({task}, timeout=CANCEL_REAP_S)
 
 
 async def run_uncancellable[T](awaitable: Awaitable[T]) -> T:

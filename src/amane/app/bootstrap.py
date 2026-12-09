@@ -223,13 +223,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
-    # 先对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径), 再放回被中断的整理任务重跑.
-    committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
-    if committed or cleared or kept:
-        logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
+    # 补排经 enqueue_organize 去重, 放回的原任务已覆盖该文件时不再另建, 同一部片不会被两个整理重复处理.
     requeued, failed = await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN)
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
+    committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
+    if committed or cleared or kept:
+        logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
 
     # 评分是派生列: 升级迁移只回填旧口径, 这里按当前配置重算一次; 须先于 worker, 避免与抓取写入交错.
     try:
