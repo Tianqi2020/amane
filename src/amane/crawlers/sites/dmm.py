@@ -279,6 +279,8 @@ class DmmCrawler(Crawler):
         partner = self._mono_partner(primary, urls, exact_ids)
         if partner is None:
             result = await self._scrape(primary, options)
+            if _parse_category(primary) in _MERGEABLE_PRIMARY:
+                result = await self._physical_if_digital_differs(query, primary, result, None, None, options) or result
         else:
             candidates = self._primary_candidates(primary, urls, exact_ids)
             fetched = await asyncio.gather(
@@ -286,13 +288,69 @@ class DmmCrawler(Crawler):
             )
             partner_result = fetched[-1]
             primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
-            result = self._combine(primary_url, partner, primary_result, partner_result)
+            result = await self._physical_if_digital_differs(
+                query, primary_url, primary_result, partner, partner_result, options
+            )
+            if result is None:
+                result = self._combine(primary_url, partner, primary_result, partner_result)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=query.number, url=primary, duration_s=elapsed)
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
+
+    async def _physical_if_digital_differs(
+        self,
+        query: SearchQuery,
+        primary_url: str,
+        primary: MediaMetadata | BaseException | None,
+        partner_url: str | None,
+        partner: MediaMetadata | BaseException | None,
+        options: FetchOptions | None,
+    ) -> MediaMetadata | None:
+        """同号的配信版与实体版可能是两部片 (MOON-003: 配信是总集编, 实体版才是单体片).
+
+        文件片长已知、配信页标称片长与之不符 (超出片长核对容差) 时改用实体版: 通販页 (没有就按 cid 推导一个) 片长与文件
+        吻合则只用它、不与配信页合并; 实体版缺席 / 抓不到 / 片长也对不上时返回 ``None``, 交回原合并流程. 拿不到文件片长
+        或配信页没有片长时不判.
+        """
+        file_duration = query.file_duration
+        if file_duration is None or not isinstance(primary, MediaMetadata):
+            return None
+        if file_duration.matches(primary.runtime) is not False:
+            return None
+        if partner_url is None:
+            partner_url = self._physical_url(query.number)
+            if partner_url is None:
+                return None
+            try:
+                partner = await self._scrape(partner_url, options)
+            except RequestError, SourceError:
+                self.logger.info("derived mono page unavailable", url=partner_url)
+                return None
+        if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
+            return None
+        self.logger.info(
+            "digital runtime differs from file, using mono page",
+            digital=primary_url,
+            digital_runtime=primary.runtime,
+            mono=partner_url,
+            mono_runtime=partner.runtime,
+        )
+        current().info("dmm: digital page is a different film by runtime, using mono page", url=partner_url)
+        return partner
+
+    @staticmethod
+    def _physical_url(number: str) -> str | None:
+        """番号 → 通販页 cid 推导 (``1`` + 小写前缀 + 至少 3 位数字, 如 MOON-003 → 1moon003); 番号拆不出前缀与数字时没有."""
+        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
+        if not match:
+            return None
+        prefix, digits = match.groups()
+        if len(digits) >= 5 and digits.startswith("00"):
+            digits = digits[2:]
+        return f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1{prefix}{digits.zfill(3)}/"
 
     def _primary_candidates(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> list[str]:
         """与主来源同分类、cid 去前缀后与检索番号精确相等的候选 (含主来源本身, 保持搜索排序), 最多 3 个;
