@@ -10,10 +10,15 @@ from ...db.repo_types import WriteMode
 from ...db.repos import NfoReviewRow
 from ...handlers.legacy_nfo import chosen_value, metadata_update
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
-from ..deps import RepoDep
+from ...handlers.review_retry import AdjudicatorUnavailable, RetryKind, ReviewRetryService
+from ..deps import RepoDep, RuntimeDep
 from ..models.nfo_reviews import (
     NfoReadjudicateRequest,
     NfoReadjudicateResponse,
+    NfoRetryItem,
+    NfoRetryRequest,
+    NfoRetryResponse,
+    NfoRetryStatus,
     NfoReviewItem,
     NfoReviewListResponse,
     NfoReviewResolveRequest,
@@ -143,4 +148,68 @@ async def readjudicate_nfo_reviews(
     logger.info("nfo readjudicate submitted", matched=len(files), submitted=len(task_ids), overwritten=overwritten)
     return NfoReadjudicateResponse(
         matched=len(files), numbers=numbers, submitted=len(task_ids), overwritten=overwritten, task_ids=task_ids
+    )
+
+
+def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
+    if runtime.review_retry is None:
+        runtime.review_retry = ReviewRetryService(
+            runtime.repo, lambda: runtime.current_adjudicator(), lambda: runtime.config.hot.nfo_import.min_confidence
+        )
+    return runtime.review_retry
+
+
+@router.post("/retry")
+async def retry_nfo_reviews(req: NfoRetryRequest, runtime: RuntimeDep) -> NfoRetryResponse:
+    """把待审条目 (字段冲突与视频身份) 重新交给大模型判定一次, 不重刮.
+
+    只处理仍待审的条目; 已在重试中的不重复提交. 一部片的字段冲突合成一次请求, 结果按刮削时同一套规则落库
+    (把握度够才采用并改为大模型判定, 否则仍待审). 身份审核存的差异摘要能重建问题时直接重问; 不能时改为对该文件
+    提交带旧 NFO 的刮削. 本次要问的不超过一部片 / 一个文件时同步执行并返回结果; 更多时放后台, 进度见
+    ``GET /nfo-reviews/retry/status``. 大模型裁决未启用或不可用时返回 409.
+    """
+    service = _retry_service(runtime)
+    try:
+        submission = await service.submit(
+            field_review_ids=req.field_review_ids,
+            identity_review_ids=req.identity_review_ids,
+            all_pending=req.all_pending,
+            kind=RetryKind(req.kind.value) if req.kind is not None else None,
+        )
+    except AdjudicatorUnavailable as e:
+        raise HTTPException(status_code=409, detail="大模型裁决未启用或不可用, 请先在设置里启用并填好密钥") from e
+    logger.info(
+        "nfo review retry submitted",
+        fields=submission.accepted_fields,
+        identities=submission.accepted_identities,
+        background=submission.background,
+        in_flight=submission.skipped_in_flight,
+    )
+    return NfoRetryResponse(
+        accepted_fields=submission.accepted_fields,
+        accepted_identities=submission.accepted_identities,
+        skipped_not_pending=submission.skipped_not_pending,
+        skipped_in_flight=submission.skipped_in_flight,
+        background=submission.background,
+        items=[NfoRetryItem(kind=r.kind.value, id=r.id, outcome=r.outcome.value) for r in submission.results],
+        rescrape_task_ids=submission.rescrape_task_ids,
+    )
+
+
+@router.get("/retry/status")
+async def nfo_retry_status(runtime: RuntimeDep) -> NfoRetryStatus:
+    """后台重试的进度 (累计到全部做完; 之后再提交时清零), 与仍在重试中的条目 id."""
+    service = _retry_service(runtime)
+    p = service.progress
+    return NfoRetryStatus(
+        running=p.running,
+        total=p.total,
+        done=p.done,
+        decided=p.decided,
+        pending=p.pending,
+        rescrape=p.rescrape,
+        skipped=p.skipped,
+        failed=p.failed,
+        busy_field_review_ids=service.busy_field_ids,
+        busy_identity_review_ids=service.busy_identity_ids,
     )
