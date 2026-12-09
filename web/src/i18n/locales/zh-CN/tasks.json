@@ -123,6 +123,14 @@
       "ok": "成功",
       "cache_hit": "缓存"
     },
+    "excludedSeparator": "、",
+    "excluded": "已排除: {{site}} (与 {{main}} 等不是同一部: {{dimensions}})",
+    "excludedDimension": {
+      "date": "日期",
+      "runtime": "时长",
+      "actors": "演员",
+      "title": "标题"
+    },
     "detail": {
       "unknown": "原因未知"
     },
