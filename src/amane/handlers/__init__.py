@@ -21,3 +21,4 @@ from .tag_translate_leftover import *
 from .tag_translation_repair import *
 from .test_mode import *
 from .upscale import *
+from .video_info_backfill import *

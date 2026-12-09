@@ -1,0 +1,51 @@
+import { Badge, Group, Stack, Text, Tooltip } from "@mantine/core";
+import { IconAlertTriangle, IconCheck, IconMinus } from "@tabler/icons-react";
+import { useTranslation } from "react-i18next";
+import type { CompletenessEntry } from "@/client/types.gen";
+
+const STATE_STYLE = {
+  present: { color: "teal", Icon: IconCheck },
+  missing: { color: "yellow", Icon: IconAlertTriangle },
+  source_none: { color: "gray", Icon: IconMinus },
+} as const satisfies Record<CompletenessEntry["state"], unknown>;
+
+/** 详情页的完整度清单: 逐项显示有 / 没刮到 / 来源没有, 必需项加粗. */
+export function CompletenessDetail({ entries }: { entries: CompletenessEntry[] }) {
+  const { t } = useTranslation("metadata");
+  const missingRequired = entries.filter((entry) => entry.required && entry.state !== "present");
+  return (
+    <Stack gap={4}>
+      <Text size="sm" c={missingRequired.length > 0 ? "yellow.7" : "dimmed"}>
+        {missingRequired.length > 0
+          ? t("completeness.detailSummary", { count: missingRequired.length })
+          : t("completeness.detailComplete")}
+      </Text>
+      <Group gap={6}>
+        {entries.map((entry) => {
+          const { color, Icon } = STATE_STYLE[entry.state];
+          return (
+            <Tooltip
+              key={entry.item}
+              label={`${t(`completeness.state.${entry.state}`)}${entry.required ? ` / ${t("completeness.required")}` : ""}`}
+            >
+              <Badge
+                size="sm"
+                color={color}
+                variant={entry.state === "present" ? "light" : "filled"}
+                fw={entry.required ? 700 : 400}
+                leftSection={<Icon size={11} />}
+                style={{ textTransform: "none" }}
+              >
+                {t(`completeness.items.${entry.item}`)}
+                {entry.state === "source_none" ? ` (${t("completeness.sourceNone")})` : ""}
+              </Badge>
+            </Tooltip>
+          );
+        })}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("completeness.detailHint")}
+      </Text>
+    </Stack>
+  );
+}

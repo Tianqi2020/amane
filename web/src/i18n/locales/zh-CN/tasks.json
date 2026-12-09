@@ -80,6 +80,7 @@
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
     "nfo_field_sync": "同步 NFO 名称",
+    "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
     "tag_translation_repair": "修复标签译名",
     "tag_translate_leftover": "翻译残留标签",
@@ -150,7 +151,8 @@
         "subtitle_target_exists": "字幕目标路径已有其它文件",
         "series_mismatch": "系列文件夹与系列不一致, 待确认",
         "duplicate": "库里已有同番号同版本的文件, 待确认",
-        "identity_unconfirmed": "旧 NFO 与网上数据差别很大, 视频是不是这部片待确认"
+        "identity_unconfirmed": "视频是不是这部片待确认 (旧 NFO 与网上数据差别很大, 或片长与标称不符)",
+        "segments_pending": "这份多段副本还有分段没刮削, 自动整理暂缓, 刮完后自动补排 (手动整理不受限)"
       },
       "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志"
     },
@@ -227,6 +229,13 @@
       "moveFailed": "改名失败 {{value}}",
       "filmsDeduped": "同片去掉原词影片 {{value}}"
     },
+    "videoInfo": {
+      "probed": "已读取 {{value}}",
+      "skipped": "已有片长 {{value}}",
+      "unreadable": "读不出 {{value}}",
+      "untrusted": "TS / PS 等格式未读 {{value}}",
+      "flagged": "片长不符 {{value}}"
+    },
     "tagLeftover": {
       "dryRun": "试跑, 未改动",
       "candidates": "候选标签 {{value}}",
@@ -292,6 +301,7 @@
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
       "nfo_field_sync": "同步 NFO 名称",
+      "video_info_backfill": "补读视频信息",
       "poster_upscale": "补做海报超分",
       "tag_translation_repair": "修复标签译名",
       "tag_translate_leftover": "翻译残留标签",
@@ -606,6 +616,12 @@
       "subscribe": {
         "label": "刷新后订阅",
         "description": "把该系列的清单设为已订阅; 只能与系列同用"
+      }
+    },
+    "video_info_backfill": {
+      "library_id": {
+        "label": "媒体库",
+        "description": "只补这个库的文件; 留空为全部库. 已有片长的文件跳过"
       }
     },
     "facet_dedup": {

@@ -77,6 +77,7 @@ _NUMBER_ROUTING = "tests/crawlers/test_number_routing.py"
 _RECORDER = "tests/observability/test_recorder.py"
 _ORGANIZE = "tests/handlers/test_organize.py"
 _ORGANIZE_MISFIT = "tests/handlers/test_organize_misfit.py"
+_VIDEO_DURATION = "tests/handlers/test_video_duration.py"
 
 
 BEHAVIOR: dict[str, tuple[str, ...]] = {
@@ -102,6 +103,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.field_blacklist": (f"{_ENGINE}::TestComplexScenarios::test_per_field_blacklist_skips_site",),
     "scraping.site_config.*.cookie": (
         "tests/crawlers/test_site_cookie.py::test_film_site_requests_carry_configured_cookie",
+    ),
+    "scraping.site_config.*.cookie_expires": (
+        "tests/crawlers/test_cookie_expiry.py::test_expired_cookie_is_not_sent_direct",
     ),
     "agent.history_ttl_s": ("tests/agent/test_session_eviction.py::test_ttl_evicts_idle_sessions_only_after_expiry",),
     "agent.history_max_sessions": (
@@ -206,6 +210,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "feature_tags.favorite": (
         "tests/api/test_metadata_batch.py::TestMetadataBatchHttp::test_favorite_follows_configured_name",
     ),
+    "completeness.required": (
+        "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
+    ),
     "watermark.enabled": (f"{_FILE_OPS}::test_watermark_respects_enabled",),
     # --- 大模型翻译 ---
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
@@ -297,6 +304,18 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "schedule.enabled": (
         f"{_CRON_LOCAL}::test_reenabled_schedule_recomputes_next_run_and_does_not_fire",
         "tests/api/test_schedules_edit.py::test_reenable_recomputes_stale_next_run",
+    ),
+    "video_info.probe_concurrency": (
+        f"{_VIDEO_DURATION}::test_backfill_skips_existing_and_limits_concurrency",
+        f"{_VIDEO_DURATION}::test_backfill_concurrency_setting_and_library_scope",
+    ),
+    "video_info.duration_tolerance_percent": (
+        f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
+        f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
+    ),
+    "video_info.duration_tolerance_minutes": (
+        f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
+        f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
     ),
     "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
