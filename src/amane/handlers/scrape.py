@@ -19,13 +19,13 @@ from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import NfoReviewStatus, TaskStatus, TaskType
-from ..enums import ActorGender, MetadataField, SiteName
+from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..media import materialize_images
 from ..observability import current
 from ..observability.models import SiteOutcomeKind
 from ..plugins.models import SourceDescriptor, SourceTrait
-from ..utils.language import needs_llm_translation
+from ..utils.language import has_kana, is_garbled, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
 from .identity import record_identity
@@ -205,6 +205,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result.metadata, field_language, CacheKind.trans in payload.use_cache
             )
 
+        # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
+        await self._release_stale_locks(payload.number, result.metadata, field_language)
+
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
         thumb_out = result.metadata.thumb_urls
@@ -311,6 +314,33 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translation_failed=translation_failed,
             ),
             followups=[*actor_followups, *organize_followups],
+        )
+
+    async def _release_stale_locks(self, number: str, new: AggregatedMetadata, field_language: FieldLanguage) -> None:
+        """解开已锁字段里确认过时的值的锁, 让本次规则算出的值写入; 其余锁一概不动.
+
+        - 标题: 目标语言是日文, 库里的标题没有假名 (或带解码替换字符) 而本次标题是有假名的日文: 库里的是旧译文, 不是用户改的.
+        """
+        existing = await self._repo.get_metadata_by_number(number)
+        if existing is None or existing.id is None or not existing.locked_fields:
+            return
+        stale: set[str] = set()
+        old_title = existing.title or ""
+        if (
+            str(MetadataField.TITLE) in existing.locked_fields
+            and field_language.get(MetadataField.TITLE) == Language.JP
+            and old_title
+            and (is_garbled(old_title) or not has_kana(old_title))
+            and new.title
+            and has_kana(new.title)
+            and not is_garbled(new.title)
+        ):
+            stale.add(str(MetadataField.TITLE))
+        if not stale:
+            return
+        current().info("stale locks released", metadata_id=existing.id, fields=sorted(stale))
+        await self._repo.set_metadata_locks(
+            existing.id, {MetadataField(name) for name in existing.locked_fields if name not in stale}
         )
 
     async def _import_legacy_nfo(
@@ -504,7 +534,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         assert self._translator is not None
         failed: list[str] = []
         fields = self._config.llm.translate_fields
-        if MetadataField.TITLE in fields and metadata.title:
+        # 标题取自旧 NFO 时是用户自己的写法: 不翻译, 落库值才与审核记录里的 NFO 值一致 (解锁与重导入按它比对).
+        if (
+            MetadataField.TITLE in fields
+            and metadata.title
+            and metadata.field_sources.get(MetadataField.TITLE) != NFO_SOURCE
+        ):
             translated = await self._translate_field(metadata.title, field_language, MetadataField.TITLE, use_cache)
             if translated:
                 metadata.title = translated

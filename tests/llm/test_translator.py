@@ -562,3 +562,28 @@ async def test_failure_after_one_retry_returns_none():
     t = LLMTranslator(FunctionModel(respond), None, rate_limit=100.0)
     assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) is None
     assert attempts == 2
+
+
+class TestGarbledOutput:
+    """模型输出带解码替换字符 (被截断的字节): 当作没拿到译文, 不写缓存, 旧缓存里的乱码译文也不再命中."""
+
+    @pytest.mark.asyncio
+    async def test_garbled_result_dropped_and_not_cached(self, tmp_path) -> None:
+        model, calls = _recording_model("乱�码")
+        cache = TranslationCache(tmp_path / "t.db")
+        translator = _translator(model, cache)
+
+        assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) is None
+        assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) is None
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_garbled_cache_entry_is_a_miss(self, tmp_path) -> None:
+        cache = TranslationCache(tmp_path / "t.db")
+        await cache.put("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, "旧�译文")
+        model, calls = _recording_model("你好世界")
+        translator = _translator(model, cache)
+
+        assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) == "你好世界"
+        assert len(calls) == 1
+        assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) == "你好世界"
