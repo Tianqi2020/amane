@@ -16,6 +16,7 @@ from .files import router as files_router
 from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
 from .libraries import router as libraries_router
+from .maintenance import router as maintenance_router
 from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
@@ -45,6 +46,7 @@ router.include_router(config_router)
 router.include_router(cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(files_router)
+router.include_router(maintenance_router)
 router.include_router(media_router)
 router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)
