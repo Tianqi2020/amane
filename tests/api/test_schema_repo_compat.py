@@ -35,7 +35,7 @@ from amane.api.models import (
     MediaFileUpdateRequest,
     OptionalPathTemplateDefaults,
     PartialMetadata,
-    ScheduleUpdateRequest,
+    ScheduleUpdateFields,
 )
 from amane.api.models.saved_queries import SavedQueryUpdateRequest
 from amane.db import Feed, Library, MediaFile, Metadata, Repository, SavedQuery, Schedule
@@ -335,7 +335,7 @@ _DISCIPLINE = [
         },
     ),
     (LibraryUpdateRequest, LibraryUpdates, Library, {"id"}),
-    (ScheduleUpdateRequest, ScheduleUpdates, Schedule, {"id", "last_run", "next_run"}),
+    (ScheduleUpdateFields, ScheduleUpdates, Schedule, {"id", "last_run", "next_run", "cron_local"}),
     (
         PartialMetadata,
         MetadataFields,
