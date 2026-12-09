@@ -6302,6 +6302,58 @@
         }
       }
     },
+    "/api/sr/pending": {
+      "get": {
+        "tags": [
+          "sr"
+        ],
+        "summary": "Get Sr Pending",
+        "description": "与任务 ``poster_upscale`` 同一判定 (不含 ``force``); 未启用时仍按阈值统计, 并在 ``enabled`` 标明.",
+        "operationId": "get_sr_pending",
+        "parameters": [
+          {
+            "name": "library_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只统计该库; 缺省为全部库",
+              "title": "Library Id"
+            },
+            "description": "只统计该库; 缺省为全部库"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SrPendingResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/system/desktop": {
       "get": {
         "tags": [
@@ -6685,6 +6737,9 @@
                     "$ref": "#/components/schemas/SeriesRefreshSubmission"
                   },
                   {
+                    "$ref": "#/components/schemas/PosterUpscaleSubmission"
+                  },
+                  {
                     "$ref": "#/components/schemas/FacetDedupSubmission"
                   }
                 ],
@@ -6705,6 +6760,7 @@
                     "semantic_index": "#/components/schemas/SemanticIndexSubmission",
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
                     "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
+                    "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                     "facet_dedup": "#/components/schemas/FacetDedupSubmission"
                   }
                 },
@@ -19468,6 +19524,114 @@
         ],
         "title": "PluginResponse"
       },
+      "PosterUpscaleResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "poster_upscale",
+            "title": "Type",
+            "default": "poster_upscale"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "candidates": {
+            "type": "integer",
+            "title": "Candidates",
+            "default": 0
+          },
+          "upscaled": {
+            "type": "integer",
+            "title": "Upscaled",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "placed": {
+            "type": "integer",
+            "title": "Placed",
+            "default": 0
+          },
+          "place_failed": {
+            "type": "integer",
+            "title": "Place Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "PosterUpscaleResult"
+      },
+      "PosterUpscaleSubmission": {
+        "properties": {
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id",
+            "description": "只处理该库的影片; 缺省为全部库",
+            "x-widget": "LibraryPicker"
+          },
+          "media_file_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media File Ids",
+            "description": "只处理这些影片文件的海报; 缺省不限"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit",
+            "description": "单次最多尝试超分的海报数 (成功与失败都计); 空表示不限"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "description": "忽略「已超分」标记再超分一次 (仍受尺寸与大小阈值约束; 不保留原图, 在现有图上叠加放大)",
+            "default": false
+          },
+          "type": {
+            "type": "string",
+            "const": "poster_upscale",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "PosterUpscaleSubmission"
+      },
       "R18Config": {
         "properties": {
           "dsn": {
@@ -20163,7 +20327,8 @@
           "r18_import",
           "rescrape",
           "semantic_index",
-          "series_refresh"
+          "series_refresh",
+          "poster_upscale"
         ],
         "title": "RoutineType"
       },
@@ -20628,6 +20793,9 @@
               },
               {
                 "$ref": "#/components/schemas/SeriesRefreshSubmission"
+              },
+              {
+                "$ref": "#/components/schemas/PosterUpscaleSubmission"
               }
             ],
             "title": "Submission",
@@ -20635,6 +20803,7 @@
               "propertyName": "type",
               "mapping": {
                 "cleanup": "#/components/schemas/CleanupSubmission",
+                "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                 "r18_import": "#/components/schemas/R18ImportSubmission",
                 "rescrape": "#/components/schemas/RescrapeSubmission",
                 "semantic_index": "#/components/schemas/SemanticIndexSubmission",
@@ -20715,6 +20884,9 @@
               },
               {
                 "$ref": "#/components/schemas/SeriesRefreshSubmission"
+              },
+              {
+                "$ref": "#/components/schemas/PosterUpscaleSubmission"
               }
             ],
             "title": "Payload",
@@ -20722,6 +20894,7 @@
               "propertyName": "type",
               "mapping": {
                 "cleanup": "#/components/schemas/CleanupSubmission",
+                "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                 "r18_import": "#/components/schemas/R18ImportSubmission",
                 "rescrape": "#/components/schemas/RescrapeSubmission",
                 "semantic_index": "#/components/schemas/SemanticIndexSubmission",
@@ -22798,6 +22971,32 @@
         "type": "object",
         "title": "SrConfig"
       },
+      "SrPendingResponse": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "``sr.enabled``: 关闭时批量超分任务不运行"
+          },
+          "pending_posters": {
+            "type": "integer",
+            "title": "Pending Posters",
+            "description": "待超分的海报资源数 (按资源去重)"
+          },
+          "pending_media_files": {
+            "type": "integer",
+            "title": "Pending Media Files",
+            "description": "用到这些海报的影片文件数"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "pending_posters",
+          "pending_media_files"
+        ],
+        "title": "SrPendingResponse"
+      },
       "SrPreset": {
         "type": "string",
         "enum": [
@@ -23072,6 +23271,9 @@
                   "$ref": "#/components/schemas/SeriesRefreshSubmission"
                 },
                 {
+                  "$ref": "#/components/schemas/PosterUpscaleSubmission"
+                },
+                {
                   "$ref": "#/components/schemas/FacetDedupSubmission"
                 }
               ],
@@ -23084,6 +23286,7 @@
                   "delete": "#/components/schemas/DeleteSubmission",
                   "facet_dedup": "#/components/schemas/FacetDedupSubmission",
                   "organize": "#/components/schemas/OrganizeSubmission",
+                  "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                   "r18_import": "#/components/schemas/R18ImportSubmission",
                   "refresh": "#/components/schemas/RefreshSubmission",
                   "rescrape": "#/components/schemas/RescrapeSubmission",
@@ -23648,6 +23851,9 @@
                     "$ref": "#/components/schemas/SeriesRefreshResult"
                   },
                   {
+                    "$ref": "#/components/schemas/PosterUpscaleResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/TestModeUndoResult"
                   },
                   {
@@ -23675,6 +23881,7 @@
                     "facet_dedup": "#/components/schemas/FacetDedupResult",
                     "nfo_field_sync": "#/components/schemas/NfoFieldSyncResult",
                     "organize": "#/components/schemas/OrganizeResult",
+                    "poster_upscale": "#/components/schemas/PosterUpscaleResult",
                     "r18_import": "#/components/schemas/R18ImportResult",
                     "refresh": "#/components/schemas/RefreshResult",
                     "rescrape": "#/components/schemas/RescrapeResult",
@@ -23853,7 +24060,8 @@
           "discard",
           "discard_restore",
           "facet_dedup",
-          "nfo_field_sync"
+          "nfo_field_sync",
+          "poster_upscale"
         ],
         "title": "TaskType"
       },

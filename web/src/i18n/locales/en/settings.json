@@ -832,8 +832,8 @@
     },
     "sr": {
       "enabled": {
-        "label": "Upscale on scrape",
-        "description": "If off, you can still upscale later with a scheduled task"
+        "label": "Allow batch upscaling",
+        "description": "Scraping no longer upscales. Turn this on to let the \"Upscale posters\" task (manual or scheduled) process low-resolution posters that are not upscaled yet. While off, that task does not run"
       },
       "max_dim_threshold": {
         "label": "SR Dimension Threshold",

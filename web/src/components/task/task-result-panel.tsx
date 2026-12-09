@@ -100,6 +100,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
       return <SeriesRefreshCounts result={result} />;
+    case "poster_upscale":
+      return <PosterUpscaleCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -241,6 +243,42 @@ function NfoFieldSyncCounts({
       {reorganize > 0 && (
         <Badge variant="light" color="blue">
           {t("result.nfoSync.reorganize", { value: reorganize })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+function PosterUpscaleCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "poster_upscale" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const failedTotal = (result.failed ?? 0) + (result.place_failed ?? 0);
+  if (result.enabled === false) {
+    return (
+      <Badge variant="light" color="yellow">
+        {t("result.posterUpscale.disabled")}
+      </Badge>
+    );
+  }
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.posterUpscale.upscaled", { value: result.upscaled ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.posterUpscale.placed", { value: result.placed ?? 0 })}
+      </Badge>
+      {(result.skipped ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.skipped", { value: result.skipped ?? 0 })}
+        </Badge>
+      )}
+      {failedTotal > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.failed", { value: failedTotal })}
         </Badge>
       )}
     </Group>
