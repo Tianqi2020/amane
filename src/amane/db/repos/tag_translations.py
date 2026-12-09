@@ -24,10 +24,10 @@ from ..repo_types import (
     _utcnow,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values
+from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values, revert_rule_changes
 
-_KANA_OR_LATIN = re.compile(r"[぀-ヿA-Za-z]")
-"""平假名、片假名与拉丁字母, 同台账 C24 的判据; 汉字也算 Unicode 字母, 不能用 ``has_letter`` 判断."""
+_KANA_OR_LATIN = re.compile(r"[぀-ヿ･-ﾟA-Za-z]")
+"""平假名、片假名 (含半角片假名) 与拉丁字母, 比台账 C24 的判据多了半角片假名 (它们是合法的假名原文); 汉字也算 Unicode 字母, 不能用 ``has_letter`` 判断."""
 
 
 class TagTranslationsRepoMixin(RepositoryMixinBase):
@@ -122,14 +122,14 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             )
             return [(row_id, translated) for row_id, translated in rows.all() if row_id is not None]
 
-    async def delete_non_target_tag_alias_rules(self, target: Language) -> int:
-        """删掉「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 返回删除条数.
+    async def delete_non_target_tag_alias_rules(self, target: Language) -> list[tuple[str, str]]:
+        """删掉「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 返回删掉的 (源, 目标).
 
         这类规则会把已经转好的目标字形标签改回日文字形或含假名的写法. 规则与译名行无关, 可重复执行.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            deleted = 0
+            deleted: list[tuple[str, str]] = []
             for rule in (
                 await session.exec(
                     select(FacetRule).where(FacetRule.kind == FacetKind.TAG, FacetRule.action == FacetRuleAction.ALIAS)
@@ -138,7 +138,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 rule_target = rule.target_name or ""
                 if is_target_glyph(rule.source_name, target) and not is_target_glyph(rule_target, target):
                     await session.delete(rule)
-                    deleted += 1
+                    deleted.append((rule.source_name, rule_target))
             await session.commit()
             return deleted
 
@@ -227,11 +227,20 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return applied
 
-    async def move_library_tag(self, old_name: str, new_name: str, *, keep_vr: bool = False) -> FacetChange | None:
-        """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``."""
+    async def move_library_tag(
+        self, old_name: str, new_name: str, *, keep_vr: bool = False, keep_rules: bool = True
+    ) -> FacetChange | None:
+        """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``.
+
+        ``keep_rules`` 为假时, 这次改名写下的别名规则随即还原, 库里只留下真值与投影的改动.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             change = await _move_library_tag(session, old_name, new_name, keep_vr=keep_vr)
+            if change is not None and not keep_rules:
+                await revert_rule_changes(session, FacetKind.TAG, change.rule_changes)
+                change.rule_changes = []
+                change.aliased = []
             await session.commit()
             return change
 
