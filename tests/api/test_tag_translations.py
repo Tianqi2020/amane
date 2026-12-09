@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.db.models import TaskType
 from amane.enums import Language
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ async def test_list_search_and_paging(client: AsyncClient, repo: Repository) -> 
 async def test_patch_changes_translation_and_library_tags(client: AsyncClient, repo: Repository) -> None:
     row = await repo.add_tag_translation("ハーレム", "后宫", Language.ZH_CN)
     first = await repo.upsert_metadata("TTA-1", tags=["后宫", "剧情"])
-    await repo.upsert_metadata("TTA-2", tags=["后宫"])
+    second = await repo.upsert_metadata("TTA-2", tags=["后宫"])
     await repo.upsert_metadata("TTA-3", tags=["剧情"])
     assert first.id is not None
 
@@ -48,7 +49,12 @@ async def test_patch_changes_translation_and_library_tags(client: AsyncClient, r
     body = resp.json()
     assert body["item"]["translated"] == "后宫物" and body["item"]["manual"] is True
     assert body["changed_metadata"] == 2
-    assert isinstance(body["sync_task_ids"], list)
+    # 库里改了标签的两部片要同步 NFO: 一条 NFO_FIELD_SYNC, 改名为「后宫 → 后宫物」.
+    assert len(body["sync_task_ids"]) == 1
+    task = await repo.get_task(body["sync_task_ids"][0])
+    assert task is not None and task.type == TaskType.NFO_FIELD_SYNC
+    assert task.payload["renames"] == [{"kind": "tag", "old": "后宫", "new": "后宫物"}]
+    assert sorted(task.payload["metadata_ids"]) == sorted(m for m in [first.id, second.id] if m is not None)
 
     for number, expected in [("TTA-1", ["后宫物", "剧情"]), ("TTA-2", ["后宫物"]), ("TTA-3", ["剧情"])]:
         film = await repo.get_metadata_by_number(number)
