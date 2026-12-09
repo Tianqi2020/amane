@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..config import HotSettings, NfoConfig
-from ..db.models import Library, MediaFile, OrganizeIntent, TaskType
-from ..db.repo_types import MediaFileUpdates
+from ..config import HotSettings, NfoConfig, VideoInfoConfig
+from ..db.models import Library, MediaFile, OrganizeIntent
+from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -45,6 +45,7 @@ from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
+from ..observability.provenance import ProvenanceStage
 from ..organize import (
     EXTRAFANART_NAME_TEMPLATE_DEFAULT,
     MoveMode,
@@ -64,14 +65,23 @@ from ..organize import (
 )
 from ..organize.duplicates import nfo_version
 from ..organize.link import create_video_link
-from ..organize.misfit import is_misfit
+from ..organize.misfit import is_misfit, is_series_entry
+from ..organize.path_templates import single_library_series_template_error
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
-from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle, sync_effective_definition
+from ._common import (
+    LibraryTaskLocks,
+    effective_format3d,
+    record_provenance,
+    refresh_external_subtitle,
+    sync_effective_definition,
+)
 from .duplicates import duplicate_gate
+from .duration_review import recheck_after_removal
+from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
@@ -96,6 +106,18 @@ logger = structlog.get_logger()
 ORGANIZE_SHUTDOWN_GRACE = 120.0
 """取消 (关停 / 用户取消) 到来时, 等正在挪动的那个文件做完的上限 (秒)."""
 
+
+# 整理每个文件开始前比对的设置段: NFO、水印、图片落盘参数与网络栈.
+_ORGANIZE_SCOPES = (
+    "nfo",
+    "watermark",
+    "scraping.jpeg_quality",
+    "scraping.keep_existing_images",
+    "scraping.crop_poster",
+    "scraping.poster_ratio",
+    "scraping.poster_crop_skip_ratio",
+    "network",
+)
 
 _DETACHED: dict[int, asyncio.Task[Any]] = {}
 """宽限超时后被丢下继续跑的单文件收尾任务 (media_file_id -> task). 模块级: 设置变更会重建 handler, 实例级会丢.
@@ -350,9 +372,7 @@ async def reconcile_organize_intent(
     refreshed = await repo.get_media_file(media_id)
     if refreshed is not None:
         try:
-            await repo.create_task(
-                TaskType.ORGANIZE, OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id])
-            )
+            await repo.enqueue_organize(OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id]))
         except Exception as exc:
             logger.warning("organize follow-up enqueue failed", media_file_id=media_id, error=str(exc))
     return IntentOutcome.COMMITTED
@@ -623,7 +643,7 @@ async def apply_file_operations(
         if on_move_start is not None:
             on_move_start()
 
-    return await execute_file_operations(
+    fop = await execute_file_operations(
         media_file,
         metadata,
         paths,
@@ -643,6 +663,9 @@ async def apply_file_operations(
         before_move=_record_intent,
         subtitle_extensions=library.subtitle_extensions,
     )
+    if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
+        await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
+    return fop
 
 
 async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
@@ -732,7 +755,9 @@ async def _resolve_local(
     url: str, store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
 ) -> Path | None:
     """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出)."""
-    return await store.acquire(url, client, max_bytes=max_bytes)
+    path = await store.acquire(url, client, max_bytes=max_bytes)
+    # 整理落盘与写入库内的海报 / 封面: 有有效的超分成品就用成品, 否则是原图.
+    return await store.preferred(url, path) if path is not None else None
 
 
 async def _acquire_first_hit(
@@ -1109,8 +1134,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         watermark_dir: Path | None = None,
         *,
         library_locks: LibraryTaskLocks | None = None,
+        hot_source: HotSource | None = None,
     ):
         super().__init__(payload_t=OrganizePayload, result_t=OrganizeResult)
+        self._hot_source = hot_source
+        """注入后, 每个文件开始前经它重取热配置与网络栈; 没注入时用下面构造时的那份."""
         self._repo = repo
         self._config = config
         self._web_client = web_client
@@ -1118,6 +1146,12 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         self._safe_dirs = safe_dirs
         self._watermark_dir = watermark_dir
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
+
+    def _hot(self) -> HotSettings:
+        return self._hot_source.hot() if self._hot_source is not None else self._config
+
+    def _current_web_client(self) -> WebClient | None:
+        return self._hot_source.web_client() if self._hot_source is not None else self._web_client
 
     async def _load_scope(self, payload: OrganizePayload, library: Library) -> list[MediaFile]:
         assert library.id is not None
@@ -1181,7 +1215,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             logger.warning("organize scope missing", library_id=library.id, media_file_ids=payload.media_file_ids)
             skipped += 1
         library_root = Path(library.path)
-        media_extensions = frozenset(self._config.watcher.media_extensions) or MEDIA_EXTENSIONS
+        start_hot = self._hot()
+        media_extensions = frozenset(start_hot.watcher.media_extensions) or MEDIA_EXTENSIONS
         scan = LibraryScan(
             trailer_pattern=library.trailer_pattern,
             blacklist_patterns=library.blacklist_patterns,
@@ -1195,6 +1230,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 Path((organize_target or library).path), self._safe_dirs, library.name, library.path
             )
         live: list[MediaFile] = []
+        removed: list[RemovedMediaFiles] = []  # 删掉的行: 删完重判片长 (副本少了一份)
         prune_total = len(indexed)
         if prune_total:
             await self.report_progress(0, prune_total, "prune")
@@ -1204,7 +1240,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
                     if missing or not is_descendant(mf_path, library_root) or is_in_reserved_dir(mf_path):
                         # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
-                        if not await self._repo.delete_missing_media_file(mf.id, mf.path):
+                        if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
+                            removed.append(gone)
+                        else:
                             intent = await self._repo.get_organize_intent(mf.id)
                             if intent is not None:
                                 await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs)
@@ -1219,6 +1257,18 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             # 例如库曾用 patterns 收过 .txt). 仍按索引落盘, 不按扫描 glob 再裁一次.
                             live.append(mf)
                 await self.report_progress(i, prune_total, "prune")
+            if not await recheck_after_removal(self._repo, self._hot().video_info, removed):
+                # 重判出错: 剩下的分段可能刚失去挂在被删文件上的片长审核, 这次不放行它们. 之后的整理不会再为此重判
+                # (要等启动、库扫描或改容差时的核对), 所以记 warning 带文件 id.
+                affected = {i for gone in removed for i in gone.metadata_ids}
+                held_back = [mf for mf in live if mf.metadata_id in affected]
+                if held_back:
+                    logger.warning(
+                        "organize skipped files after failed duration recheck",
+                        media_file_ids=[mf.id for mf in held_back],
+                    )
+                    skipped += len(held_back)
+                    live = [mf for mf in live if mf.metadata_id not in affected]
         else:
             live = indexed
 
@@ -1245,9 +1295,15 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 await self.report_progress(1, 1, "done")
             else:
                 await self.report_progress(0, total, "organize")
+                baseline = start_hot
                 for i, media_file in enumerate(live, start=1):
                     path_str = media_file.path
                     file_path = Path(path_str)
+                    # 每个文件开始前重取热配置 (NFO、水印、资源复制、查重开关); 库设置在执行时已从库里读.
+                    file_hot = self._hot()
+                    web_client = self._current_web_client()
+                    if log_hot_change("organize_file", baseline, file_hot, _ORGANIZE_SCOPES, path=path_str):
+                        baseline = file_hot
                     metadata = (
                         await self._repo.get_metadata(media_file.metadata_id)
                         if media_file.metadata_id is not None
@@ -1282,7 +1338,33 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    if self._config.nfo.duplicate_check and (
+                    if (
+                        payload.skip_organized
+                        and media_file.id is not None
+                        and await self._repo.duration_segments_pending(media_file.id)
+                    ):
+                        # 多段副本还没凑齐 (同目录有同组分段还没挂上影片): 自动整理暂缓, 不建审核. 先整理走的分段会与后刮完的
+                        # 分到两个目录, 各自被判成「片长不符」. 最后一段刮完、核对通过后由刮削补排整组 (release_completed_copy);
+                        # 手动整理 (skip_organized 为假) 不受此限, 是剩下的分段刮不成时的出口.
+                        conflicted += _record_conflicts(
+                            conflicts,
+                            [
+                                OrganizeConflict(
+                                    path=path_str, target="", reason=OrganizeConflictReason.segments_pending
+                                )
+                            ],
+                        )
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.SEGMENTS_PENDING,
+                                number=metadata.number,
+                                source=path_str,
+                                note="同一份副本还有分段没刮削, 刮完后自动补排; 也可手动整理",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    if file_hot.nfo.duplicate_check and (
                         existing := await duplicate_gate(self._repo, media_file, metadata)
                     ):
                         # 库里已有同番号同版本的文件: 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
@@ -1312,7 +1394,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     if (
                         not is_misplaced
-                        and self._config.nfo.series_folder_check
+                        and file_hot.nfo.series_folder_check
                         and not await series_folder_gate(self._repo, media_file, metadata, library_root)
                     ):
                         # 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
@@ -1338,6 +1420,21 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     # 路径模板、库根、NFO 与资源复制取去向库; payload 显式给出的值优先.
                     target_library = dest_library if dest_library is not None else library
+                    if not is_series_entry(metadata.series) and (
+                        series_error := single_library_series_template_error(target_library)
+                    ):
+                        # 已存在的违规库: 不落盘, 免得写出 Unknown 系列目录.
+                        logger.warning("organize failed", path=path_str, error=series_error)
+                        failed += 1
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.FAILED,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"{target_library.name}: {series_error}",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
                     write_nfo = target_library.write_nfo if payload.write_nfo is None else payload.write_nfo
                     copy_resources = (
                         target_library.copy_resources if payload.copy_resources is None else payload.copy_resources
@@ -1375,6 +1472,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         dest_library=dest_library,
                         target_library=target_library,
                         on_cancel_settled=_record_settled,
+                        hot=file_hot,
+                        web_client=web_client,
                     )
                     if fop_result is None:
                         skipped += 1
@@ -1493,6 +1592,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         trash_batch: TrashBatch,
         dest_library: Library | None,
         target_library: Library,
+        hot: HotSettings,
+        web_client: WebClient | None,
         on_cancel_settled: Callable[[FileOperationsResult | None], Awaitable[None]] | None = None,
     ) -> FileOperationsResult | None:
         """一个文件的「挪动 -> 附属文件 -> 提交数据库路径」: 取消到来时不会停在中间.
@@ -1506,7 +1607,16 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         gate = _MoveGate()
         work = asyncio.create_task(
             self._place_and_commit_inner(
-                media_file, metadata, gate, write_nfo, copy_resources, trash_batch, dest_library, target_library
+                media_file,
+                metadata,
+                gate,
+                write_nfo,
+                copy_resources,
+                trash_batch,
+                dest_library,
+                target_library,
+                hot,
+                web_client,
             )
         )
         work.add_done_callback(_consume_exception)
@@ -1544,6 +1654,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         trash_batch: TrashBatch,
         dest_library: Library | None,
         target_library: Library,
+        hot: HotSettings,
+        web_client: WebClient | None,
     ) -> FileOperationsResult | None:
         media_id = media_file.id
         if media_id is not None and (stale := await self._repo.get_organize_intent(media_id)) is not None:
@@ -1560,11 +1672,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 self._repo,
                 media_id,
                 metadata,
-                self._config,
+                hot,
                 self._resource_store,
                 write_nfo=write_nfo,
                 copy_resources=copy_resources,
-                web_client=self._web_client,
+                web_client=web_client,
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermark_dir,
                 trash_batch=trash_batch,
@@ -1716,9 +1828,10 @@ def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[tuple[int, str]]
 class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
     """不因缺少 MediaFile 而删除 Metadata."""
 
-    def __init__(self, repo: Repository, resource_store: ResourceStore):
+    def __init__(self, repo: Repository, resource_store: ResourceStore, video_info: VideoInfoConfig | None = None):
         super().__init__(payload_t=CleanupPayload, result_t=CleanupResult)
         self._repo = repo
+        self._video_info = video_info
         self._resource_store = resource_store
 
     async def handle(self, payload: CleanupPayload) -> TaskResult[CleanupResult]:
@@ -1734,19 +1847,26 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
                 batch = await self._repo.list_media_files(limit=page, offset=offset)
                 if not batch:
                     break
-                missing_ids.extend(await _missing_media_ids([(mf.id, mf.path) for mf in batch if mf.id is not None]))
+                found = await _missing_media_ids([(mf.id, mf.path) for mf in batch if mf.id is not None])
+                missing_ids.extend(found)
                 offset += len(batch)
                 if len(batch) < page:
                     break
+            removed: list[RemovedMediaFiles] = []
             for media_id, media_path in missing_ids:
                 # 路径已被整理改走或有未收尾的整理意图的行不删.
-                if await self._repo.delete_missing_media_file(media_id, media_path):
-                    files_removed += 1
+                if gone := await self._repo.delete_missing_media_file(media_id, media_path):
+                    files_removed += gone.count
+                    removed.append(gone)
+            await recheck_after_removal(self._repo, self._video_info, removed)
 
         # 删除不被 Metadata / Actor URL 引用的 Resource.
         if payload.remove_unreferenced_resources:
             live_urls, live_hashes = await collect_live_resource_refs(self._repo)
             resources_removed = await self._resource_store.purge_unreferenced(live_urls, live_hashes)
+            # resources-sr 里没有任何记录登记的成品 (记录已删、输出格式换了遗留的) 一并清掉, 计入 resources_removed.
+            orphan_products, _ = await self._resource_store.purge_orphan_products()
+            resources_removed += orphan_products
 
         logger.info("cleanup completed", files_removed=files_removed, resources_removed=resources_removed)
 
