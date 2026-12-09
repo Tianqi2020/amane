@@ -22,7 +22,7 @@ import structlog
 
 from ..enums import BrowserMode
 from ..net.connectivity import ConnectivityOutcome, probe_get
-from ..net.cookie_import import expired_names
+from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .login_probe import LoginProbe, LoginState, detect_login_state
 
@@ -39,20 +39,6 @@ if TYPE_CHECKING:
     from ..net.http import WebClient
 
 logger = structlog.get_logger()
-
-# 二级后缀: ``co.jp`` / ``com.tw`` 一类, 注册域取三段 (无公共后缀表依赖的近似).
-_SECOND_LEVEL = frozenset({"co", "com", "ne", "or", "ac", "go", "org", "net", "gr", "ed"})
-
-
-def registered_domain(host: str) -> str:
-    """主机名的注册域: ``www.dmm.co.jp`` → ``dmm.co.jp``; IP 与单段主机原样返回."""
-    host = host.lower().rstrip(".")
-    labels = host.split(".")
-    if len(labels) <= 2 or all(label.isdigit() for label in labels):
-        return host
-    if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL:
-        return ".".join(labels[-3:])
-    return ".".join(labels[-2:])
 
 
 def _site_domains(urls: Iterable[str | None]) -> frozenset[str]:
@@ -165,10 +151,14 @@ class HttpClient:
         """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``.
 
         默认 cookie 只发给站点域名 (入口地址与 ``base_url`` 的注册域) 及其子域; 其它主机 (图片 CDN、第三方)
-        不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 不受此限.
+        不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 在站外照发, 但爬虫普遍传 ``cookies=self.cookies``
+        (已含配置的值): 站外 URL 上与默认 cookie 同名且同值的项一并剔除, 配置的值不外泄.
         """
-        if not self._default_cookies or not self._covers(url):
+        if not self._default_cookies:
             return dict(cookies) if cookies else None
+        if not self._covers(url):
+            outside = {k: v for k, v in (cookies or {}).items() if self._default_cookies.get(k) != v}
+            return outside or None
         now = time.time()
         gone = expired_names(self._cookie_expires, now)
         if gone:
