@@ -3,22 +3,26 @@ from enum import StrEnum
 
 from pydantic import BaseModel
 
-from ...db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
+from ...db.models import IdentityResolution, IdentityReviewKind, IdentityReviewStatus, IdentityVerdict
 from ...enums import MetadataField
 
 
 class IdentityDifference(BaseModel):
-    """旧 NFO 与网上不一致的一项 (标题仅供参考)."""
+    """旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项."""
 
     field: MetadataField
     nfo: str | int | list[str] | None
     online: str | int | list[str] | None
+    site: str | None = None
+    """仅站级身份核对: 被排除的站. 此时 ``nfo`` 是主群 (多数来源) 的取值, ``online`` 是该站的取值."""
 
 
 class IdentityReviewItem(BaseModel):
     id: int
     media_file_id: int
     metadata_id: int
+    kind: IdentityReviewKind
+    """来源: 旧 NFO 身份核对, 或一份副本的片长不符; 同一个文件可以同时有两条."""
     number: str
     title: str | None
     path: str

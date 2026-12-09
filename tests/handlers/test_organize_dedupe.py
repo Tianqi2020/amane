@@ -95,6 +95,57 @@ class TestFollowupReuse:
         )
         assert child.id != queued.id
 
+    async def _legacy(self, repo: Repository, ids: list[int], *, with_parent: bool, **opts: object) -> Task:
+        """PR 62 之前的整理载荷: 没有 skip_organized 键."""
+        payload = OrganizePayload(library_id=1, media_file_ids=ids).model_dump(mode="json")
+        del payload["skip_organized"]
+        payload.update(opts)
+        parent_id = await _claimed_scrape(repo) if with_parent else None
+        if parent_id is None:
+            return await repo.create_task(TaskType.ORGANIZE, payload)
+        [child] = await repo.complete_task_with_followups(
+            parent_id, None, [("organize:x", TaskType.ORGANIZE, payload, -1)]
+        )
+        return child
+
+    async def test_legacy_auto_organize_with_scrape_parent_is_reused(self, repo: Repository) -> None:
+        legacy = await self._legacy(repo, [7], with_parent=True)
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id == legacy.id
+        assert child.payload["skip_organized"] is True
+        assert child.root_task_id == scrape_id
+
+    async def test_legacy_without_parent_is_not_reused(self, repo: Repository) -> None:
+        legacy = await self._legacy(repo, [7], with_parent=False)
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id != legacy.id
+
+    async def test_legacy_with_different_options_is_not_reused(self, repo: Repository) -> None:
+        legacy = await self._legacy(repo, [7], with_parent=True, prune_empty_dirs=False)
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id != legacy.id
+
+    async def test_explicit_false_with_scrape_parent_is_not_reused(self, repo: Repository) -> None:
+        parent_id = await _claimed_scrape(repo)
+        payload = OrganizePayload(library_id=1, media_file_ids=[7], skip_organized=False).model_dump(mode="json")
+        [manual] = await repo.complete_task_with_followups(
+            parent_id, None, [("organize:x", TaskType.ORGANIZE, payload, -1)]
+        )
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id != manual.id
+
     async def test_overlapping_scope_is_reused_and_scopes_merge(self, repo: Repository) -> None:
         stale = await repo.create_task(TaskType.ORGANIZE, _auto([7, 8]))
         scrape_id = await _claimed_scrape(repo)
@@ -269,3 +320,58 @@ class TestOrganizedJudgement:
         )
         assert result.result is not None
         assert (result.result.already_organized, result.result.organized) == (0, 1)
+
+
+class TestSingleEntry:
+    """所有提交整理的入口 (repo.enqueue_organize) 不给同一文件重复排队."""
+
+    async def test_covered_file_is_not_queued_again(self, repo: Repository) -> None:
+        old = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7, 8]))
+        group = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "g")
+        got = await repo.enqueue_organize(OrganizePayload(library_id=1, media_file_ids=[7]), group_id=group.id)
+        assert [(t.id, reused) for t, reused in got] == [(old.id, True)]
+        assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
+        reloaded = await repo.get_task(old.id or 0)
+        assert reloaded is not None and reloaded.group_id != group.id  # 复用不改原组
+
+    async def test_different_options_create_new(self, repo: Repository) -> None:
+        await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7]))
+        for other in (
+            OrganizePayload(library_id=1, media_file_ids=[7], write_nfo=False),
+            OrganizePayload(library_id=1, media_file_ids=[7], prune_empty_dirs=False),
+            OrganizePayload(library_id=2, media_file_ids=[7]),
+        ):
+            [(task, reused)] = await repo.enqueue_organize(other)
+            assert reused is False and task.payload["media_file_ids"] == [7]
+        assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 4
+
+    async def test_partial_cover_creates_only_the_rest(self, repo: Repository) -> None:
+        old = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7]))
+        got = await repo.enqueue_organize(OrganizePayload(library_id=1, media_file_ids=[7, 8, 9]))
+        assert [reused for _, reused in got] == [True, False]
+        assert got[0][0].id == old.id
+        assert got[1][0].payload["media_file_ids"] == [8, 9]
+
+    async def test_running_does_not_cover(self, repo: Repository) -> None:
+        old = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7]))
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and claimed.id == old.id
+        [(task, reused)] = await repo.enqueue_organize(OrganizePayload(library_id=1, media_file_ids=[7]))
+        assert reused is False and task.id != old.id
+
+    async def test_concurrent_calls_create_one(self, repo: Repository) -> None:
+        import asyncio
+
+        payload = OrganizePayload(library_id=1, media_file_ids=[7])
+        results = await asyncio.gather(*(repo.enqueue_organize(payload) for _ in range(4)))
+        assert len({t.id for got in results for t, _ in got}) == 1
+        assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
+        assert sorted(reused for got in results for _, reused in got) == [False, True, True, True]
+
+    async def test_skip_organized_flag_does_not_matter(self, repo: Repository) -> None:
+        auto = await repo.create_task(TaskType.ORGANIZE, _auto([7]))
+        [(task, reused)] = await repo.enqueue_organize(OrganizePayload(library_id=1, media_file_ids=[7]))
+        assert reused is True and task.id == auto.id
+        plain = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[8]))
+        [(task, reused)] = await repo.enqueue_organize(_auto([8]))
+        assert reused is True and task.id == plain.id

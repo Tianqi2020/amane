@@ -10,7 +10,7 @@ ncnn-vulkan 实测:
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .tool import SrTool, get_preset_meta
+from .tool import SrTool, get_preset_meta, run_scale
 
 if TYPE_CHECKING:
     from ..config import SrConfig
@@ -28,12 +28,16 @@ def build_args(input: Path, output: Path, config: SrConfig) -> list[str]:
     else:
         cli += ["-m", preset_meta.model]
 
-    cli += ["-s", str(preset_meta.scale)]
-    cli += ["-f", config.output_format]
+    cli += ["-s", str(run_scale(config.preset, config.outscale))]
+    # 工具只写无损 PNG 中间件; 最终格式与质量由 ``sr.post`` 用 Pillow 编码 (ncnn 直出的 JPEG 体积约为 Pillow 的 3 倍).
+    cli += ["-f", "png"]
 
     # 降噪 (仅 waifu2x)
     if tool == SrTool.WAIFU2X and preset_meta.noise_level >= 0:
         cli += ["-n", str(preset_meta.noise_level)]
+
+    if config.tile > 0:
+        cli += ["-t", str(config.tile)]
 
     if config.tta:
         cli.append("-x")

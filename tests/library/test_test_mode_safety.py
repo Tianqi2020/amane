@@ -13,7 +13,8 @@ from amane.library import undo as undo_module
 from amane.library.journal import ChangeJournal, JournalOp, fingerprint_of
 from amane.library.rules import UNDO_DIRNAME
 from amane.library.undo import UndoStatus, commit_journal, plan_undo, undo_fs_entry
-from tests.helpers import tree_snapshot
+from amane.utils.path import link_target
+from tests.helpers import requires_symlink, tree_snapshot
 
 
 def _undo_all(journal: ChangeJournal) -> list[UndoStatus]:
@@ -234,20 +235,19 @@ def test_raw_move_refuses_directory_across_devices(tmp_path: Path, monkeypatch: 
     assert not (tmp_path / "out").exists()
 
 
+@requires_symlink
 def test_raw_move_never_copies_symlink_content_across_devices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "real.bin"
     target.write_bytes(b"big content")
     link = tmp_path / "link.bin"
-    try:
-        link.symlink_to(target)
-    except OSError:
-        pytest.skip("本机不允许创建符号链接")
+    link.symlink_to(target)
     _cross_device(monkeypatch)
     dest = tmp_path / "moved.bin"
 
     fsops.raw_move(link, dest)
 
-    assert dest.is_symlink() and dest.readlink() == target
+    # Windows 的 ``readlink`` 对绝对目标带扩展长度前缀 (反斜杠加问号), 与创建时给的写法不等; 经 link_target 去前缀再比.
+    assert dest.is_symlink() and link_target(dest) == target
     assert not link.is_symlink() and not os.path.lexists(link)
     assert target.read_bytes() == b"big content"
 

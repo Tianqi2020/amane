@@ -15,10 +15,10 @@ from ...db.models import (
     DuplicateReviewStatus,
     Library,
     MediaFile,
-    TaskType,
 )
 from ...db.repos import DuplicateReviewRow
 from ...handlers.duplicates import find_duplicates, trash_media_file
+from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import OrganizePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
 from ...organize.duplicates import NfoSummary, compare_content, file_version, nfo_summary
@@ -216,7 +216,7 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await repo.delete_media_file(other.id)
+            await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(other.id))
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.REPLACE, other_path=str(trashed))
             other = None
         case DuplicateAction.KEEP_OLD:
@@ -229,7 +229,7 @@ async def _resolve_locked(
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await repo.delete_media_file(media.id)
+            await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(media.id))
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_OLD, path=str(trashed))
             queue_organize = False
             media = None
@@ -242,13 +242,12 @@ async def _resolve_locked(
     task_ids: list[int] = []
     if queue_organize:
         # 重复复核由整理本身产生, 处理后接着整理, 不看 Library.auto_organize (它只管刮削侧的后续整理).
-        task = await repo.create_task(
-            TaskType.ORGANIZE,
+        for task, _reused in await repo.enqueue_organize(
             OrganizePayload(library_id=media_library_id, media_file_ids=[media_id]),
             group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
-        )
-        assert task.id is not None
-        task_ids.append(task.id)
+        ):
+            assert task.id is not None
+            task_ids.append(task.id)
     logger.info("duplicate review resolved", review_id=review_id, action=str(action), organize_tasks=task_ids)
     item = await asyncio.to_thread(
         _item,

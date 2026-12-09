@@ -39,6 +39,7 @@ class TrashBatchKind(StrEnum):
     FILE_MARKS = "file_marks"
     DUPLICATE = "duplicate"
     RESTORE = "restore"
+    POSTER_UPSCALE = "poster_upscale"
     UNKNOWN = "unknown"
 
 

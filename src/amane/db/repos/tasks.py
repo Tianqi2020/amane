@@ -1,5 +1,5 @@
 import json
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
@@ -99,7 +99,8 @@ async def _reusable_queued_organize(
 ) -> Task | None:
     """可被刮削后继接管的排队整理 (最早的一条): 同库、文件范围有交集, 且只限「刮削派生的自动整理」.
 
-    旧任务的载荷须带 ``skip_organized`` (自动整理后继独有的标志), 新载荷也须带; 并且 ``library_id`` /
+    旧任务的载荷须带 ``skip_organized`` (自动整理后继独有的标志), 新载荷也须带; 例外: PR 62 之前建的旧版自动整理
+    载荷没有该键 (不是显式 False), 只要有刮削类 (SCRAPE / RESCRAPE) 父任务入边且选项一致也算; 并且 ``library_id`` /
     ``path`` / ``write_nfo`` / ``copy_resources`` / ``prune_empty_dirs`` 都与新载荷一致. 手动 / 批量提交与
     分类改名同步 (``nfo_field_sync``) 建的整理有自己的选项与意图, 绝不被接管; 不满足就新建.
     """
@@ -118,16 +119,64 @@ async def _reusable_queued_organize(
         if candidate_id in exclude:
             continue
         task = await session.get(Task, candidate_id)
-        if task is not None and _same_auto_organize(task.payload or {}, payload):
+        if task is None:
+            continue
+        old = task.payload or {}
+        if _same_auto_organize(old, payload) or (
+            "skip_organized" not in old
+            and _same_auto_organize({**old, "skip_organized": True}, payload, defaults=True)
+            and await _has_scrape_parent(session, candidate_id)
+        ):
             return task
     return None
 
 
+async def _has_scrape_parent(session: AsyncSession, task_id: int) -> bool:
+    """有入边来自刮削类父任务 (SCRAPE / RESCRAPE): 旧版 (无 ``skip_organized`` 键) 自动整理的出身证明."""
+    found = (
+        await session.exec(
+            select(col(TaskLink.id))
+            .join(Task, col(Task.id) == col(TaskLink.parent_task_id))
+            .where(col(TaskLink.child_task_id) == task_id, col(Task.type).in_((TaskType.SCRAPE, TaskType.RESCRAPE)))
+            .limit(1)
+        )
+    ).first()
+    return found is not None
+
+
 _AUTO_ORGANIZE_KEYS = ("library_id", "path", "write_nfo", "copy_resources", "prune_empty_dirs")
+# OrganizePayload 各键的缺省值: 旧载荷缺键时按它与新载荷比较 (db 层不反向依赖 handlers, 故在此镜像).
+_AUTO_ORGANIZE_DEFAULTS: dict[str, object] = {
+    "path": "",
+    "write_nfo": None,
+    "copy_resources": None,
+    "prune_empty_dirs": True,
+}
 
 
-def _same_auto_organize(old: dict[str, object], new: dict[str, object]) -> bool:
-    return old.get("skip_organized") is True and all(old.get(k) == new.get(k) for k in _AUTO_ORGANIZE_KEYS)
+def _same_auto_organize(old: dict[str, object], new: dict[str, object], *, defaults: bool = False) -> bool:
+    """``defaults`` 为真时旧载荷缺的选项键按 OrganizePayload 缺省值比较 (旧版载荷不带 skip_organized 等后加字段)."""
+    if old.get("skip_organized") is not True:
+        return False
+    if not defaults:
+        return all(old.get(k) == new.get(k) for k in _AUTO_ORGANIZE_KEYS)
+    return all(
+        old.get(k, _AUTO_ORGANIZE_DEFAULTS.get(k)) == new.get(k, _AUTO_ORGANIZE_DEFAULTS.get(k))
+        for k in _AUTO_ORGANIZE_KEYS
+    )
+
+
+# 单入口去重比较的键: 与自动整理的五项相同, 不含 skip_organized (它只跳过已整理过的文件, 对未整理的文件
+# 两者都会整理; False 是 True 的超集), 缺键按缺省.
+_SINGLE_ENTRY_KEYS = _AUTO_ORGANIZE_KEYS
+_SINGLE_ENTRY_DEFAULTS: dict[str, object] = _AUTO_ORGANIZE_DEFAULTS
+
+
+def _same_organize_options(old: dict[str, object], new: dict[str, object]) -> bool:
+    return all(
+        old.get(k, _SINGLE_ENTRY_DEFAULTS.get(k)) == new.get(k, _SINGLE_ENTRY_DEFAULTS.get(k))
+        for k in _SINGLE_ENTRY_KEYS
+    )
 
 
 def _retarget_organize(task: Task, payload: dict[str, object], priority: int, root_id: int, group: int) -> None:
@@ -373,6 +422,67 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return tasks
 
+    async def enqueue_organize(
+        self,
+        payload: dict[str, object] | BaseModel,
+        priority: int = 0,
+        *,
+        group_id: int | None = None,
+    ) -> list[tuple[Task, bool]]:
+        """提交整理的统一入口 (Q07): 已被排队整理覆盖的文件不再新建. 返回 ``(任务, 是否复用既有任务)`` 列表.
+
+        载荷带显式 ``media_file_ids`` 时, 其中已出现在某个 ``QUEUED`` ORGANIZE 里、且那条整理的选项 (``library_id`` /
+        ``path`` / ``write_nfo`` / ``copy_resources`` / ``prune_empty_dirs``, 缺键按
+        ``OrganizePayload`` 缺省) 与本次一致的文件视为已覆盖. 全部覆盖则只返回既有任务 (按 id 升序, 不改它们的
+        分组与载荷); 部分覆盖只为剩下的文件新建一个任务 (排在列表末尾, 归 ``group_id`` 或缺省组); 都没覆盖就新建.
+        选项不一致的照常新建 (意图不同); ``RUNNING`` 的不算覆盖 (可能已经处理过该文件). 没有 ``media_file_ids``
+        (按路径 / 整库) 的载荷无法逐文件判断, 直接新建. 查询与新建在同一个 ``BEGIN IMMEDIATE`` 事务里,
+        并发的两次提交不会都新建.
+        """
+        data = _payload_dict(payload)
+        ids = list(dict.fromkeys(_organize_file_ids(data)))
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            covered: dict[int, Task] = {}
+            if ids:
+                stmt = text(
+                    "SELECT DISTINCT t.id, je.value FROM tasks t, json_each(t.payload, '$.media_file_ids') je "
+                    "WHERE t.type = :type AND t.status = :status AND je.value IN :ids ORDER BY t.id"
+                ).bindparams(bindparam("ids", expanding=True))
+                hits: dict[int, list[int]] = {}
+                for chunk in chunks(ids):
+                    rows = await connection.execute(
+                        stmt, {"type": TaskType.ORGANIZE.name, "status": TaskStatus.QUEUED.name, "ids": chunk}
+                    )
+                    for task_id, file_id in rows.all():
+                        hits.setdefault(int(task_id), []).append(int(file_id))
+                for task_id in sorted(hits):
+                    task = await session.get(Task, task_id)
+                    if task is None or not _same_organize_options(task.payload or {}, data):
+                        continue
+                    for file_id in hits[task_id]:
+                        covered.setdefault(file_id, task)
+            rest = [i for i in ids if i not in covered]
+            out: list[tuple[Task, bool]] = []
+            seen: set[int] = set()
+            for task in covered.values():
+                if task.id is not None and task.id not in seen:
+                    seen.add(task.id)
+                    out.append((task, True))
+            group: int | None = None
+            if rest or not ids:
+                group = await _resolve_group_id(session, group_id)
+                new_payload = {**data, "media_file_ids": rest} if ids else data
+                created = await _insert_tasks(
+                    session, [_PendingTask(TaskType.ORGANIZE, new_payload, priority, None, group)]
+                )
+                out.extend((task, False) for task in created)
+            await session.commit()
+        if group is not None:
+            self._notify_groups([group])
+        return out
+
     async def submit_scrape_tasks(
         self, payloads: Sequence[BaseModel], *, group_id: int | None = None
     ) -> list[tuple[Task, bool]]:
@@ -453,6 +563,80 @@ class TasksRepoMixin(RepositoryMixinBase):
                 )
                 for media_id, flag in rows.all():
                     out.setdefault(int(media_id), bool(flag))
+        return out
+
+    async def submit_redo_scrapes(
+        self,
+        payloads: Sequence[BaseModel],
+        covers: Callable[[dict[str, object]], bool],
+        *,
+        group_id: int | None = None,
+    ) -> list[Task | None]:
+        """按步骤重做的刮削入队, 与 ``payloads`` 同序; 同番号已有 QUEUED / RUNNING 的刮削且 ``covers(其载荷)`` 为真的, 不再新建 (该项为 None).
+
+        与 ``submit_scrape_tasks`` 不同, 不覆盖排队任务的载荷: 重做要的缓存组合可能比排队的更弱, 覆盖会把已排的整步重做降级.
+        查找与新建在同一个 ``BEGIN IMMEDIATE`` 事务里.
+        """
+        if not payloads:
+            return []
+        dumped = [_payload_dict(payload) for payload in payloads]
+        numbers = sorted({str(d["number"]) for d in dumped})
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            group = await _resolve_group_id(session, group_id)
+            active: dict[str, list[dict[str, object]]] = {}
+            extracted = func.json_extract(col(Task.payload), "$.number")
+            for chunk in chunks(numbers):
+                rows = await session.exec(
+                    select(extracted, col(Task.payload)).where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status).in_(_ACTIVE_STATUSES),
+                        extracted.in_(chunk),
+                    )
+                )
+                for number, payload in rows.all():
+                    active.setdefault(str(number), []).append(payload or {})
+            fresh: list[int] = []
+            for index, data in enumerate(dumped):
+                if any(covers(old) for old in active.get(str(data["number"]), ())):
+                    continue
+                # 同一批里同番号的重复请求只留第一条, 也把它当作已有任务.
+                active.setdefault(str(data["number"]), []).append(data)
+                fresh.append(index)
+            created = await _insert_tasks(
+                session, [_PendingTask(TaskType.SCRAPE, dumped[i], 0, None, group) for i in fresh]
+            )
+            await session.commit()
+        self._notify_groups([group])
+        out: list[Task | None] = [None] * len(dumped)
+        for index, task in zip(fresh, created, strict=True):
+            out[index] = task
+        return out
+
+    async def active_organize_file_ids(self, media_ids: Sequence[int]) -> set[int]:
+        """这些文件里已被某条 QUEUED / RUNNING 的整理 (显式 ``media_file_ids`` 且没有关掉 ``write_nfo``) 覆盖的."""
+        ids = list(dict.fromkeys(media_ids))
+        out: set[int] = set()
+        if not ids:
+            return out
+        stmt = text(
+            "SELECT DISTINCT je.value FROM tasks t, json_each(t.payload, '$.media_file_ids') je "
+            "WHERE t.type = :type AND t.status IN :statuses AND je.value IN :ids "
+            "AND COALESCE(json_extract(t.payload, '$.write_nfo'), 1) != 0"
+        ).bindparams(bindparam("ids", expanding=True), bindparam("statuses", expanding=True))
+        async with self._session() as session:
+            connection = await session.connection()
+            for chunk in chunks(ids):
+                rows = await connection.execute(
+                    stmt,
+                    {
+                        "type": TaskType.ORGANIZE.name,
+                        "statuses": [status.name for status in _ACTIVE_STATUSES],
+                        "ids": chunk,
+                    },
+                )
+                out.update(int(row[0]) for row in rows.all())
         return out
 
     async def get_task(self, task_id: int) -> Task | None:

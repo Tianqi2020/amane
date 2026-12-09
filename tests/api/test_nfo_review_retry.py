@@ -637,3 +637,44 @@ async def test_replace_nfo_reviews_keeps_manual_rows(repo: Repository) -> None:
     assert by_field[F.PLOT].id == ids[F.PLOT] and by_field[F.PLOT].status is NfoReviewStatus.MANUAL
     assert by_field[F.PLOT].nfo_value == "人工"
     assert by_field[F.STUDIO].status is P
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_cleans_generated_tags_from_candidates(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    meta = await repo.upsert_metadata("ABC-123", tags=["巨乳"])
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(
+        meta.id, [review(F.TAGS, P, ["中文字幕", "ABC", "巨乳", "OL·4P"], ["期間限定セール", "单体作品"])]
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    review_id = rows[0].review.id
+    install(app, FakeAdjudicator({F.TAGS: Ruling(choice=Choice.UNION, confidence=0.9, reason="互补")}))
+
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})
+
+    assert resp.status_code == 200
+    stored = await repo.get_metadata(meta.id)
+    assert stored is not None
+    assert stored.tags == ["单体作品", "巨乳", "OL", "3P・4P"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_reuses_queued_organize(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    from amane.handlers import OrganizePayload
+
+    metadata_id, ids = await seed_fields(repo, auto_organize=True)
+    media = (await repo.get_media_by_metadata_id(metadata_id))[0]
+    assert media.id is not None
+    queued = await repo.create_task(
+        TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
+    )
+    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="多站一致")})
+    install(app, fake, translate={"日本語": "日语"})
+
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE]]})).json()
+    assert body["organize_task_ids"] == [queued.id]
+    assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
