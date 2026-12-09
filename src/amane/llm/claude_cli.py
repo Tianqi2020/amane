@@ -21,6 +21,8 @@ from zoneinfo import ZoneInfo
 
 import structlog
 
+from ..config import NfoImportConfig
+
 logger = structlog.get_logger()
 
 _STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
@@ -228,3 +230,14 @@ class ClaudeCliClient:
                 )
             logger.warning("adjudicator request failed", number=number, error=outcome.error)
             return None
+
+
+def build_cli_client(config: NfoImportConfig) -> ClaudeCliClient:
+    """按 ``nfo_import`` 里的 ``cli_*`` 设置建客户端; 并发上限 (``cli_max_concurrency``) 是这个客户端自己的信号量."""
+    return ClaudeCliClient(
+        model=config.model,
+        path=config.cli_path,
+        max_concurrency=config.cli_max_concurrency,
+        timeout=config.cli_timeout,
+        workdir=config.cli_workdir,
+    )

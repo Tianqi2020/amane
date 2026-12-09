@@ -14,8 +14,10 @@ from structlog.testing import capture_logs
 
 from amane.aggregate.reconcile import compare_field
 from amane.config import NfoImportConfig, NfoLlmProvider
+from amane.db.models import FacetKind
 from amane.enums import MetadataField
 from amane.llm import claude_cli
+from amane.llm import facet_dedup as facet_dedup_llm
 from amane.llm.adjudicator import (
     Choice,
     ClaudeCliAdjudicator,
@@ -25,6 +27,7 @@ from amane.llm.adjudicator import (
     build_adjudicator,
 )
 from amane.llm.claude_cli import ClaudeCliClient, parse_reset_time, parse_result
+from amane.llm.facet_dedup import ClaudeCliFacetGrouper, DedupItem, LLMFacetGrouper, build_facet_grouper
 
 F = MetadataField
 
@@ -253,3 +256,56 @@ async def test_real_claude_cli_roundtrip(tmp_path: Any) -> None:
     text = await client.ask("REAL-1", "你是回声工具. 只原样输出用户给出的那一行文字, 不要加任何其它内容.", marker)
     assert text is not None
     assert marker in text, text
+
+
+FACET_ANSWER = json.dumps(
+    {"groups": [{"names": ["A社", "Ａ社"], "canonical": "A社", "confidence": 0.9, "reason": "全半角"}]},
+    ensure_ascii=False,
+)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_facet_grouper_uses_cli(fake_run: Any, tmp_path: Any) -> None:
+    fake = fake_run(_done(_stdout(FACET_ANSWER)))
+    grouper = ClaudeCliFacetGrouper(_client(tmp_path))
+    groups = await grouper.group(FacetKind.STUDIO, [DedupItem("A社", 3), DedupItem("Ａ社", 1)], [])
+    assert groups is not None and groups[0].names == ["A社", "Ａ社"]
+    assert "A社 | 3" in fake.calls[0]["input"].decode("utf-8")
+    assert "片商" in fake.calls[0]["args"][fake.calls[0]["args"].index("--system-prompt") + 1]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_facet_grouper_failure_returns_none(fake_run: Any, tmp_path: Any) -> None:
+    fake_run(_done(b"", 1, b"boom"))
+    grouper = ClaudeCliFacetGrouper(_client(tmp_path))
+    assert await grouper.group(FacetKind.STUDIO, [DedupItem("A社", 3), DedupItem("Ａ社", 1)], []) is None
+
+
+def test_build_facet_grouper_provider_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_http(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("claude_cli 方式不应构造 HTTP 模型")
+
+    monkeypatch.setattr(facet_dedup_llm, "build_model", no_http)
+    monkeypatch.setattr(facet_dedup_llm, "AsyncClient", no_http)
+    # 配了 api_key 也不走 API.
+    cli = NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, api_key="k")
+    assert isinstance(build_facet_grouper(cli), ClaudeCliFacetGrouper)
+    assert build_facet_grouper(NfoImportConfig(provider=NfoLlmProvider.CLAUDE_CLI)) is None  # 总开关
+    assert build_facet_grouper(NfoImportConfig(llm_enabled=True)) is None  # api 方式缺密钥
+
+
+def test_build_facet_grouper_api_unchanged() -> None:
+    api = NfoImportConfig(llm_enabled=True, api_key="k")
+    assert isinstance(build_facet_grouper(api), LLMFacetGrouper)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_facet_grouper_respects_cli_max_concurrency(fake_run: Any) -> None:
+    fake = fake_run(_done(_stdout(FACET_ANSWER)), delay=0.05)
+    grouper = build_facet_grouper(
+        NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, cli_max_concurrency=2)
+    )
+    assert grouper is not None
+    items = [DedupItem("A社", 3), DedupItem("Ａ社", 1)]
+    await asyncio.gather(*(grouper.group(FacetKind.STUDIO, items, []) for _ in range(6)))
+    assert fake.peak == 2

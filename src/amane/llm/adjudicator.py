@@ -24,7 +24,7 @@ from pydantic_ai.models import Model
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import MetadataField
-from .claude_cli import ClaudeCliClient
+from .claude_cli import ClaudeCliClient, build_cli_client
 from .model import build_model
 
 logger = structlog.get_logger()
@@ -357,15 +357,7 @@ def build_adjudicator(
     if not config.llm_enabled:
         return None
     if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return ClaudeCliAdjudicator(
-            ClaudeCliClient(
-                model=config.model,
-                path=config.cli_path,
-                max_concurrency=config.cli_max_concurrency,
-                timeout=config.cli_timeout,
-                workdir=config.cli_workdir,
-            )
-        )
+        return ClaudeCliAdjudicator(build_cli_client(config))
     if not config.api_key:
         return None
     http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
