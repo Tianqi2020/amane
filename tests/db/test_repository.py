@@ -480,6 +480,31 @@ class TestMediaFileRepo:
         assert write.updated is not None and write.updated.mosaic is Mosaic.UNCENSORED
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_path_keeps_subtitle_flag_when_new_name_has_no_marker(self, repo: Repository):
+        """内嵌字幕的片整理成不带 -C 的新名: 文件名中字标记是文件属性, 不被清掉."""
+        media = await repo.create_media_file(library_id=1, path="/video/AIAV-001-C.mp4", number="AIAV-001")
+        assert media.id is not None and media.has_subtitle_in_name is True
+
+        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001.mp4")
+        assert write.updated is not None and write.updated.has_subtitle_in_name is True
+
+        # 监控 / CloudDrive 改路径同样保留.
+        moved = await repo.update_media_file(media.id, path="/lib/AIAV-001/AIAV-001-CD1.mp4")
+        assert moved is not None and moved.has_subtitle_in_name is True
+
+        # 新名本身带标记时为 True.
+        write = await repo.update_media_file_path(media.id, "/lib/AIAV-001/AIAV-001-UC.mp4")
+        assert write.updated is not None and write.updated.has_subtitle_in_name is True
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_create_media_file_subtitle_flag_follows_path(self, repo: Repository):
+        """新建行 (非 keep) 按路径算: 无标记为 False, 有标记为 True."""
+        plain = await repo.create_media_file(library_id=1, path="/video/AIAV-002.mp4", number="AIAV-002")
+        marked = await repo.create_media_file(library_id=1, path="/video/AIAV-003-C.mp4", number="AIAV-003")
+        assert plain.has_subtitle_in_name is False
+        assert marked.has_subtitle_in_name is True
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_update_media_file_path_and_mosaic(self, repo: Repository):
         """监控 / CloudDrive 改路径也保留版本; 也可显式写入 mosaic (整理前记下 NFO 里的版本)."""
         from amane.parsing import Mosaic
