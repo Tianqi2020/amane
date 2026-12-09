@@ -251,7 +251,8 @@ class TestDecision:
             assert app.state.runtime.resume_pending is False
 
             tasks = await _tasks(repo)
-            new = [t for t in tasks if (t.id or 0) > late_scrape.id]
+            late_id = late_scrape.id or 0
+            new = [t for t in tasks if (t.id or 0) > late_id]
             scrapes = [t for t in new if t.type is TaskType.SCRAPE]
             by_file = {t.payload["media_file_id"]: t for t in scrapes}
             # 排队中的刮削一律重提 (含已落盘的 "done": 手动重刮); 多条合一; 派生整理按父刮削重刮.

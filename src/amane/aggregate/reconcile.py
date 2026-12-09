@@ -59,6 +59,7 @@ class FieldComparison:
     nfo: FieldValue | None
     online: FieldValue | None
     # 网上各站给出的非空原值, 按站点名; 只作判定证据, 不参与 verdict.
+    # 类体里 ``field`` 是下面的数据类字段名, 工厂只能经模块名取 (否则类型检查器判为未绑定).
     evidence: dict[str, FieldValue] = dataclasses.field(default_factory=dict)
     # 仅 ``Verdict.RULED``: 规则定下的值与依据 (写进判定记录的说明).
     decided: FieldValue | None = None

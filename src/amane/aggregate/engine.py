@@ -28,7 +28,17 @@ from ..observability import current, invoke_source
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .disagreement import find_field_disagreements
-from .identity import AUTHORITATIVE_SITES, SiteExclusion, build_views, exclusions_by_key, judge_new_sites, judge_sites
+from .identity import (
+    AUTHORITATIVE_SITES,
+    Relation,
+    SiteExclusion,
+    SiteView,
+    build_views,
+    compare_views,
+    exclusions_by_key,
+    judge_new_sites,
+    judge_sites,
+)
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -220,6 +230,8 @@ class ExecutionState:
     """第一段里路由顺序第一个有结果的站."""
     identity_frozen: bool = False
     """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
+    deferred: dict[str, SiteExclusion] = _f(default_factory=dict)
+    """第一段推迟确定排除的站 (单权威锚 + 聚合站扎堆, 已记成存疑): 第二段权威站与锚同一片时改成确定排除."""
     disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
     """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
@@ -304,8 +316,10 @@ async def execute_graph(
 def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:
     """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
     views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
-    if not views or state.identity_frozen:
+    if not views:
         return False
+    if state.identity_frozen:
+        return _resolve_deferred(graph, state, views, phase_nodes)
     if state.main_sites:
         by_site = {
             v.site: v
@@ -320,15 +334,12 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
         state.main_sites = judgement.main
         state.identity_frozen = not judgement.settled
         state.first_site = views[0].site
+        state.deferred = dict(judgement.deferred)
         found, disputed = judgement.excluded, judgement.disputed
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
     reopened = bool(state.excluded) and any(site in AUTHORITATIVE_SITES for site in disputed)
     if reopened:
-        for exclusion in state.excluded.values():
-            exclusion.needs_review = True
-            state.disputed[exclusion.site] = exclusion
-        state.excluded.clear()
-        state.identity_frozen = True
+        _reopen_exclusions(state)
         found = {}
     keys = [(node.site, node.cache_key) for node in phase_nodes]
     state.excluded.update(exclusions_by_key(found, keys))
@@ -350,6 +361,66 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
             conflicts_with=exclusion.conflicts_with,
         )
     return reopened
+
+
+def _reopen_exclusions(state: ExecutionState) -> None:
+    """撤销已确定的排除: 全部转为存疑 (取值与 raw 照旧, 记身份待审), 推迟的也不再裁定, 冻结后续核对."""
+    for exclusion in state.excluded.values():
+        exclusion.needs_review = True
+        state.disputed[exclusion.site] = exclusion
+    state.excluded.clear()
+    state.deferred = {}
+    state.identity_frozen = True
+
+
+def _resolve_deferred(
+    graph: FetchGraph, state: ExecutionState, views: Sequence[SiteView], phase_nodes: Sequence[FetchNode]
+) -> bool:
+    """第一段冻结时, 第二段的权威站仍与锚比对: 判同一片 => 推迟的那群聚合站改为确定排除 (返回 True, 调用方重取标量);
+    判不同片 => 维持存疑, 并把该权威站记成与锚的争议; 第一段已确定的排除一并撤销为存疑 (有撤销时同样返回 True)."""
+    if not state.deferred or not state.main_sites:
+        return False
+    new_auth = [v for v in views if v.site in AUTHORITATIVE_SITES and v.site not in state.main_sites]
+    if not new_auth:
+        return False
+    by_site = {
+        v.site: v
+        for v in build_views(
+            (node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
+        )
+    }
+    anchors = [by_site[s] for s in state.main_sites if s in by_site and s in AUTHORITATIVE_SITES]
+    relations = [compare_views(a, v).relation for a in anchors for v in new_auth]
+    if Relation.DIFFERENT in relations:
+        _, disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site)
+        state.disputed.update(disputed)
+        for exclusion in disputed.values():
+            current().warning(
+                "source identity disputed, nothing excluded",
+                site=exclusion.site,
+                number=state.number,
+                dimensions=exclusion.dimensions,
+                conflicts_with=exclusion.conflicts_with,
+            )
+        # 锚与第二段权威站冲突: 锚本身不可信, 第一段已确定的排除 (扎堆之外的站) 同样转为存疑, 调用方重取标量.
+        reopened = bool(state.excluded)
+        _reopen_exclusions(state)
+        return reopened
+    if Relation.SAME not in relations:
+        return False
+    nodes = [(node.site, node.cache_key) for node in graph.nodes]
+    state.excluded.update(exclusions_by_key(state.deferred, nodes))
+    for site, exclusion in state.deferred.items():
+        state.disputed.pop(site, None)
+        current().warning(
+            "source excluded by identity check",
+            site=site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
+        )
+    state.deferred = {}
+    return True
 
 
 def _drop_unrouted(

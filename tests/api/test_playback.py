@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import pytest
 
 from amane.playback.factory import SOURCE_ID_MAX_LEN
-from tests.helpers import HTTP_STUB_POLL_INTERVAL
+from tests.helpers import HTTP_STUB_POLL_INTERVAL, requires_symlink
 from tests.plugins.test_plugin_system import playback_plugin_source, write_plugin
 
 if TYPE_CHECKING:
@@ -409,6 +409,7 @@ class TestPlaybackHttp:
         finally:
             server.shutdown()
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_plugin_file_target_streams_indexed_file(
         self,

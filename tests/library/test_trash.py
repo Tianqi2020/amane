@@ -23,6 +23,7 @@ from amane.library import (
     restore_from_trash,
     trash,
 )
+from tests.helpers import requires_symlink
 
 
 def _batch(kind: TrashBatchKind = TrashBatchKind.ORGANIZE, *, at: datetime | None = None) -> TrashBatch:
@@ -205,17 +206,15 @@ def test_restore_rejects_invalid_items(
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before
 
 
+@requires_symlink
 def test_restore_rejects_symlink_escape(tmp_path: Path) -> None:
     """批次里的符号链接 (文件或目录) 指向库外时拒绝, 不读取也不移动链接目标."""
     root = tmp_path / "lib"
     batch_dir = _setup_batch(root)
     outside = tmp_path / "outside"
     _write(outside / "secret.jpg", b"s")
-    try:
-        (batch_dir / "link.jpg").symlink_to(outside / "secret.jpg")
-        (batch_dir / "dir").symlink_to(outside, target_is_directory=True)
-    except OSError:
-        pytest.skip("当前环境不能创建符号链接")
+    (batch_dir / "link.jpg").symlink_to(outside / "secret.jpg")
+    (batch_dir / "dir").symlink_to(outside, target_is_directory=True)
 
     results = restore_from_trash.sync(
         root, [RestoreItem(batch="b1", path="link.jpg"), RestoreItem(batch="b1", path="dir/secret.jpg")], _batch()

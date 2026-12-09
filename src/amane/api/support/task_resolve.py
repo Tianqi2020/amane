@@ -22,6 +22,7 @@ from ...handlers import (
     TagTranslateLeftoverPayload,
     TagTranslationRepairPayload,
     UpscalePayload,
+    VideoInfoBackfillPayload,
 )
 from ..models import (
     ActorPushSubmission,
@@ -43,6 +44,7 @@ from ..models import (
     TagTranslationRepairSubmission,
     TaskSubmission,
     UpscaleSubmission,
+    VideoInfoBackfillSubmission,
 )
 
 if TYPE_CHECKING:
@@ -65,6 +67,7 @@ ResolvedPayload = (
     | SeriesRefreshPayload
     | PosterUpscalePayload
     | FacetDedupPayload
+    | VideoInfoBackfillPayload
     | TagTranslationRepairPayload
     | TagTranslateLeftoverPayload
 )
@@ -119,6 +122,8 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(req.model_dump(exclude={"type"}))
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
+        case VideoInfoBackfillSubmission():
+            return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(library_id=req.library_id)
         case TagTranslationRepairSubmission():
             return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
         case TagTranslateLeftoverSubmission():

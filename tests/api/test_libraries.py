@@ -8,6 +8,7 @@ import pytest
 
 from amane.db.models import TaskType
 from amane.organize import VIDEO_TEMPLATE_DEFAULT
+from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient, Response
@@ -244,6 +245,7 @@ class TestLibraries:
         ]
         assert still == []
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_library_path_is_resolved(self, client: AsyncClient, safe_path: Path):
         """库路径解析为真实路径: 符号链接别名与真实路径只能留一种写法, 否则索引与清理清单都按字面路径分家."""
@@ -263,6 +265,7 @@ class TestLibraries:
         assert updated.status_code == 200
         assert updated.json()["path"] == str(real)
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_unchanged_library_path_keeps_its_form(self, client: AsyncClient, safe_path: Path, tmp_path: Path):
         """值没变就不改写路径形式.

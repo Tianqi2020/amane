@@ -26,6 +26,7 @@ from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
+from .duration_review import recheck_after_removal
 from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult, DiscardResult
 from .protocol import TaskHandler, TaskResult
 
@@ -258,6 +259,8 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             if not committed:
                 await asyncio.to_thread(self._rollback, staged, plans)
             raise
+        # 文件行随弃置删掉 (连带删了挂在上面的片长审核): 这部影片若还剩没弃置的文件, 重判它们的片长.
+        await recheck_after_removal(self._repo, self._hot.video_info, [payload.metadata_id])
         leftovers = await asyncio.to_thread(files.delete_staged, staged, plans)
         for problem in leftovers:
             logger.error("discard staged file not removed", detail=problem)
