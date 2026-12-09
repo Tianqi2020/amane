@@ -595,7 +595,7 @@ class MultiFactory:
 async def test_identity_no_reaggregates_with_nfo_consistent_sites(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """dmm 给的是合集, javdb / javbus 与 NFO 吻合: 判「不是」后只用后两者重新聚合, 不再待审, 全部快照仍保留."""
+    """dmm 给的是合集, javdb / javbus 与 NFO 吻合: 判「不是」后只用后两者重新聚合, 不再待审; 被丢的 dmm 记入 excluded_sources、清掉其快照."""
     adjudicator = IdentityFake(SameFilm.NO)
     handler = ScrapeHandler(
         repo=repo,
@@ -711,6 +711,64 @@ async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reason
     assert set(result.raw) == {"javdb", "javbus", "local_nfo"}
     # 标题仍冲突且没有裁决理由: 理由保持空, 不只剩一句「已改用…」.
     assert outcome.reviews and all(r.reason == "" for r in outcome.reviews)
+
+
+@pytest.mark.asyncio
+async def test_narrow_still_held_identity_with_empty_reason_names_dropped_sites(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """重新聚合后仍判「不是」且模型没给理由: 身份待审理由里仍写明改用与丢弃的站点, 与 NARROWED 标记一起可见."""
+    from amane.aggregate.models import AggregateResult
+
+    adjudicator = IdentityFake(SameFilm.NO)
+    adjudicator.ruling = IdentityRuling(same_film=SameFilm.NO, confidence=0.95, reason="")
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+    bundle_meta = {
+        "number": "ABC-123",
+        "title": "合集タイトル",
+        "actors": ["别人"],
+        "runtime": 1300,
+        "studio": "合集社",
+    }
+    bundle = MediaMetadata.model_validate(bundle_meta).model_dump()
+    same = MediaMetadata.model_validate(
+        {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100, "studio": "片商"}
+    ).model_dump()
+
+    def bundled(raw: dict[str, dict]) -> AggregateResult:
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300, studio="合集社"
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw=raw,
+            log="",
+        )
+
+    result = bundled({"dmm": bundle, "javdb": same, "javbus": same})
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        return bundled({k: v for k, v in raw.items() if k in sites})
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+
+    assert not isinstance(summary, str)
+    _, outcome = summary
+    assert outcome.identity is not None and "narrowed" in outcome.identity.difference_reasons
+    assert outcome.identity.reason == "已改用 javbus、javdb 的数据, 丢弃 dmm"
 
 
 @pytest.mark.asyncio

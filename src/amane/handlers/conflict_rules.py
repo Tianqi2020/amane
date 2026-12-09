@@ -5,7 +5,8 @@
 - **兜底规则 (后于大模型)**: 只在大模型判「无法判断」或把握低于门槛时才用, 绝不改写大模型已经定下的裁决; 且仅限两边演员有交集:
   - 规则 2: 网上演员名单恰好只有一个站点 (同站多语言算一站) 给出 -> 保留 NFO;
   - 规则 3: 与 NFO 名单一致 (别名归一后) 的站点数不少于不一致的站点数 (且至少一个) -> 保留 NFO.
-  - 同一人但网上名单带括号新艺名 (仅靠括号里的旧名对上): 选 ONLINE (保留带括号的新名, 信息更全).
+  - 同一人、仅靠括号里的旧名对上: 网上有人写成「新名（旧名）」而 NFO 对应的人没带括号 -> 选 ONLINE (信息更全);
+    反过来 NFO 带括号、网上只有旧名或新名 -> 保留 NFO; 两边各有一人带括号则不按此条定, 接着看规则 2、3.
   两边演员完全不重合、或 NFO 里的演员按演员库 / 来源性别全是男的, 不套规则 2、3 (留给身份判断 / 人工).
 
 规则裁决带 ``Ruling.rule = True``: 状态为「自动裁决」、不记把握度, 理由以 ``AUTO_RULE_PREFIX`` 开头写明依据.
@@ -106,6 +107,24 @@ def alias_rule(c: FieldComparison, ids: Mapping[str, int]) -> Ruling | None:
     return _rule(f"演员别名表认为两边是同一批人 ({'; '.join(pairs)}), 保留 NFO")
 
 
+def _bracket_sides(nfo: list[str], online: list[str], ids: Mapping[str, int]) -> tuple[bool, bool]:
+    """(网上有人带括号别名而 NFO 对应的人没带, NFO 有人带括号别名而网上对应的人没带)."""
+
+    def richer(side: list[str], other: list[str]) -> bool:
+        for name in side:
+            variants = actor_name_variants(name)
+            if len(variants) < 2:
+                continue
+            keys = {_key(v, ids) for v in variants}
+            if any(
+                len(actor_name_variants(o)) < 2 and keys & {_key(v, ids) for v in actor_name_variants(o)} for o in other
+            ):
+                return True
+        return False
+
+    return richer(online, nfo), richer(nfo, online)
+
+
 def fallback_rule(c: FieldComparison, ids: Mapping[str, int], genders: Mapping[str, ActorGender]) -> Ruling | None:
     """规则 2 / 3 (大模型没定下时的兜底); 不满足前提返回 None."""
     nfo_names = _names(c.nfo)
@@ -115,10 +134,14 @@ def fallback_rule(c: FieldComparison, ids: Mapping[str, int], genders: Mapping[s
     if not _overlap(nfo_groups, _groups(c.online, ids)):
         return None
     if _same_people(nfo_groups, _groups(c.online, ids)):
-        # 只因括号里的旧名才对上 (不然规则 1 早已定): 同一人, 网上名单带新艺名, 信息更全.
-        return Ruling(
-            choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} 同一人, 网上名单带新艺名"
-        )
+        # 只因括号里的旧名才对上 (不然规则 1 早已定): 同一人, 看哪边带「新名（旧名）」, 选信息更全的一边.
+        online_richer, nfo_richer = _bracket_sides(_names(c.nfo), _names(c.online), ids)
+        if online_richer and not nfo_richer:
+            return Ruling(
+                choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} 同一人, 网上名单带新艺名"
+            )
+        if nfo_richer and not online_richer:
+            return _rule("同一人, NFO 名单带新艺名")
     by_site: dict[str, list[Groups]] = {}
     for source, value in c.evidence.items():
         if isinstance(value, list):
