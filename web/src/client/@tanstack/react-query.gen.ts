@@ -1205,9 +1205,10 @@ export const rejectFacetDedupReviewMutation = (options?: Partial<Options<RejectF
 /**
  * Undo Facet Dedup Review
  *
- * 撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名一并删除, 并同步改回 NFO.
+ * 撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名规则还原, 并同步改回 NFO.
  *
- * 收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销, 否则 409.
+ * 收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销; 合并后相关规则又被改过时
+ * 无法自动撤销. 两种情况都返回 409 并带原因.
  */
 export const undoFacetDedupReviewMutation = (options?: Partial<Options<UndoFacetDedupReviewData>>): UseMutationOptions<UndoFacetDedupReviewResponse, UndoFacetDedupReviewError, Options<UndoFacetDedupReviewData>> => {
     const mutationOptions: UseMutationOptions<UndoFacetDedupReviewResponse, UndoFacetDedupReviewError, Options<UndoFacetDedupReviewData>> = {

@@ -17,6 +17,7 @@ import type { ParseKeys } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  getConfigOptions,
   listFacetDedupReviewsOptions,
   listFacetDedupReviewsQueryKey,
   mergeFacetDedupReviewMutation,
@@ -90,6 +91,9 @@ export function useFacetDedupPendingCount(): number {
 export function FacetDedupReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
+  const { data: config } = useQuery(getConfigOptions());
+  // 关了「同步 NFO」后合并与撤销都不会改 NFO, 确认框里不再写.
+  const syncNfo = config?.facet_dedup?.sync_nfo !== false;
   const [view, setView] = useState<View>("pending");
   const [page, setPage] = useState(1);
 
@@ -112,15 +116,7 @@ export function FacetDedupReviews() {
 
   const merge = useMutation({
     ...mergeFacetDedupReviewMutation(),
-    onSuccess: (res) => {
-      notifications.show({ message: t("facetDedup.merged"), color: "teal" });
-      if (res.skipped != null && res.skipped > 0) {
-        notifications.show({
-          message: t("facetDedup.mergeSkipped", { num: res.skipped }),
-          color: "yellow",
-        });
-      }
-    },
+    onSuccess: () => notifications.show({ message: t("facetDedup.merged"), color: "teal" }),
     onError,
     onSettled,
   });
@@ -132,7 +128,21 @@ export function FacetDedupReviews() {
   });
   const undo = useMutation({
     ...undoFacetDedupReviewMutation(),
-    onSuccess: () => notifications.show({ message: t("facetDedup.undone"), color: "teal" }),
+    onSuccess: (res) => {
+      const skipped = res.skipped ?? 0;
+      if (skipped === 0) {
+        notifications.show({ message: t("facetDedup.undone"), color: "teal" });
+        return;
+      }
+      // 之后又被改过的影片不动; 一部都没改回时用警告色并说明原因.
+      notifications.show({
+        message: t(res.restored === 0 ? "facetDedup.undoneNothing" : "facetDedup.undoneSkipped", {
+          num: skipped,
+        }),
+        color: "yellow",
+      });
+    },
+    // 409 带后端原因 (如合并后规则又被改过), onError 直接显示.
     onError,
     onSettled,
   });
@@ -144,26 +154,37 @@ export function FacetDedupReviews() {
     names: string[],
     all: boolean,
   ) {
-    const { ok, checked } = await confirmWithCheckbox({
+    const options = {
       title: t("facetDedup.confirmMergeTitle"),
       message: (
         <Stack gap="xs">
           <Text size="sm">
             {t("facetDedup.confirmMerge", { num: names.length, name: canonical })}
           </Text>
-          <Text size="xs" c="dimmed">
-            {t("facetDedup.syncNote")}
-          </Text>
-          <Text size="xs" c="dimmed">
-            {t("facetDedup.reorganizeWarning")}
-          </Text>
+          {syncNfo && (
+            <>
+              <Text size="xs" c="dimmed">
+                {t("facetDedup.syncNote")}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {t("facetDedup.reorganizeWarning")}
+              </Text>
+            </>
+          )}
         </Stack>
       ),
       confirmLabel: t("facetDedup.actions.merge"),
       danger: false,
       confirmColor: "orange",
-      checkbox: { label: t("facetDedup.reorganizeLabel") },
-    });
+    };
+    // 整理是同步 NFO 之后的步骤, 关了同步就没有勾选项.
+    const { ok, checked } = syncNfo
+      ? await confirmWithCheckbox({
+          ...options,
+          checkbox: { label: t("facetDedup.reorganizeLabel") },
+        })
+      : { ok: await confirm(options), checked: false };
+
     if (!ok) return;
     merge.mutate({
       path: { review_id: item.id },
@@ -174,7 +195,9 @@ export function FacetDedupReviews() {
   async function doUndo(item: FacetDedupReviewItem) {
     const ok = await confirm({
       title: t("facetDedup.actions.undo"),
-      message: t("facetDedup.confirmUndo", { name: item.decided_canonical ?? "" }),
+      message: t(syncNfo ? "facetDedup.confirmUndo" : "facetDedup.confirmUndoNoSync", {
+        name: item.decided_canonical ?? "",
+      }),
       confirmLabel: t("facetDedup.actions.undo"),
       danger: false,
       confirmColor: "orange",

@@ -1904,6 +1904,10 @@ export type FacetDedupActionResponse = {
      * Skipped
      */
     skipped?: number;
+    /**
+     * Restored
+     */
+    restored?: number;
 };
 
 /**

@@ -231,12 +231,14 @@
     "reorganizeWarning": "Emby treats a moved folder as a new item, so watch history may be lost.",
     "confirmUndo": "Only films that still use \"{{name}}\" are changed back to their old spelling; anything you edited since stays. The NFO files are restored too. Undo?",
     "merged": "Merged",
-    "mergeSkipped": "{{num}} spellings no longer exist and were skipped",
     "rejected": "Marked as not the same; it will not be suggested again",
     "undone": "Undone",
     "confirmMerge_one": "facetDedup.confirmMerge",
     "confirmMerge_other": "facetDedup.confirmMerge",
     "count_one": "facetDedup.count",
-    "count_other": "facetDedup.count"
+    "count_other": "facetDedup.count",
+    "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
+    "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
+    "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?"
   }
 }

@@ -231,8 +231,10 @@
     "reorganizeWarning": "Emby 会把挪过的文件夹当成新条目, 观看记录可能丢失.",
     "confirmUndo": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动; 并同步改回 NFO. 确定撤销?",
     "merged": "已合并",
-    "mergeSkipped": "{{num}} 个写法已不存在, 已跳过",
     "rejected": "已标记为不是同一个, 以后不再提出",
-    "undone": "已撤销"
+    "undone": "已撤销",
+    "undoneSkipped": "已撤销, 但有 {{num}} 部影片的名字之后被改过, 没有改回",
+    "undoneNothing": "没有改回任何影片: 这 {{num}} 部影片的名字之后都被改过 (或已不是合并后的名字), 只还原了别名规则",
+    "confirmUndoNoSync": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动. 确定撤销?"
   }
 }

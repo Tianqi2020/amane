@@ -3178,6 +3178,11 @@ export const FacetDedupActionResponseSchema = {
             type: 'integer',
             title: 'Skipped',
             default: 0
+        },
+        restored: {
+            type: 'integer',
+            title: 'Restored',
+            default: 0
         }
     },
     type: 'object',

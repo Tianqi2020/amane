@@ -525,9 +525,10 @@ export const rejectFacetDedupReview = <ThrowOnError extends boolean = false>(opt
 /**
  * Undo Facet Dedup Review
  *
- * 撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名一并删除, 并同步改回 NFO.
+ * 撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名规则还原, 并同步改回 NFO.
  *
- * 收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销, 否则 409.
+ * 收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销; 合并后相关规则又被改过时
+ * 无法自动撤销. 两种情况都返回 409 并带原因.
  */
 export const undoFacetDedupReview = <ThrowOnError extends boolean = false>(options: Options<UndoFacetDedupReviewData, ThrowOnError>): RequestResult<UndoFacetDedupReviewResponses, UndoFacetDedupReviewErrors, ThrowOnError> => (options.client ?? client).post<UndoFacetDedupReviewResponses, UndoFacetDedupReviewErrors, ThrowOnError>({ url: '/api/facet-dedup-reviews/{review_id}/undo', ...options });
 
