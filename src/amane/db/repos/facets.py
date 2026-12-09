@@ -1,4 +1,4 @@
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Unpack, cast
 
@@ -82,7 +82,7 @@ from .facet_helpers import (
 )
 
 
-def _snapshot_stale(raw: dict[str, object] | None, site: str, stale_before: datetime) -> bool:
+def _snapshot_stale(raw: Mapping[str, object] | None, site: str, stale_before: datetime) -> bool:
     snapshot = (raw or {}).get(site)
     stamp = snapshot.get("fetched_at") if isinstance(snapshot, dict) else None
     if not isinstance(stamp, str):
