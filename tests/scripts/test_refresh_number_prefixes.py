@@ -14,11 +14,11 @@ def _rows(maker: str, prefix: str, n: int, *, digits: int = 3) -> list[tuple[str
 class TestMakerSelection:
     def test_share_and_min_titles(self) -> None:
         rows = [
-            *_rows("DEEP'S", "DVDES", 5),  # 全属本片商
-            *_rows("DEEP'S", "MIXED", 4),  # 4 / 5 = 80% 刚好收
+            *_rows("ディープス", "DVDES", 5),  # 全属本片商
+            *_rows("ディープス", "MIXED", 4),  # 4 / 5 = 80% 刚好收
             *_rows("他社", "MIXED", 1),
-            *_rows("DEEP'S", "TWO", 2),  # 不足 3 部
-            *_rows("DEEP'S", "LOW", 3),  # 3 / 5 = 60% 不收
+            *_rows("ディープス", "TWO", 2),  # 不足 3 部
+            *_rows("ディープス", "LOW", 3),  # 3 / 5 = 60% 不收
             *_rows("他社", "LOW", 2),
         ]
         selected = r.stats_from_rows(rows).select("DEEPS")
@@ -26,9 +26,9 @@ class TestMakerSelection:
 
     def test_short_prefix_needs_95_percent(self) -> None:
         rows = [
-            *_rows("DEEP'S", "ABC", 9),
+            *_rows("ディープス", "ABC", 9),
             *_rows("他社", "ABC", 1),
-            *_rows("DEEP'S", "ABCD", 9),
+            *_rows("ディープス", "ABCD", 9),
             *_rows("他社", "ABCD", 1),
         ]
         selected = r.stats_from_rows(rows).select("DEEPS")
@@ -45,7 +45,7 @@ class TestMakerSelection:
         assert r.stats_from_rows(rows).select("GIGA") == {"GDBS"}
 
     def test_content_id_used_when_dvd_id_missing(self) -> None:
-        rows = [(None, f"h_1234abc{i:05d}", "DEEP'S") for i in range(3)]
+        rows = [(None, f"h_1234abc{i:05d}", "ディープス") for i in range(3)]
         stats = r.stats_from_rows(rows)
         assert stats.total["ABC"] == 3
 

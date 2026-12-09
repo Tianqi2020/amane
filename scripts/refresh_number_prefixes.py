@@ -104,7 +104,7 @@ class MakerRule:
 #: r18dev 口径; ``names`` / ``patterns`` 与模块文档串里的片商清单一致.
 MAKER_RULES: Mapping[str, MakerRule] = {
     "GIGA": MakerRule(names=frozenset({"GIGA"}), all_of_maker=True),
-    "DEEPS": MakerRule(names=frozenset({"DEEP'S"})),
+    "DEEPS": MakerRule(names=frozenset({"ディープス"})),
     "GLORYQUEST": MakerRule(names=frozenset({"グローリークエスト"})),
     "NAGAE": MakerRule(names=frozenset({"ながえスタイル"}), include=frozenset({"BNSR"})),
     "WAAP": MakerRule(
