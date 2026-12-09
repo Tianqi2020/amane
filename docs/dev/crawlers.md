@@ -25,6 +25,10 @@ CrawlerFactory (缓存实例)
 
 `MediaMetadata.actors` 是 `list[FilmActor]` (`name` + `gender`); 站点级 raw 快照与旧形态经 validator 收成 `gender=unknown`. 名字在 `FilmActor` 与 `ActorMetadata` 构造时收成落库取值 (`parsing/actor_name.py::normalize_actor_name`): 去掉尾部无码注记, 再按空白切段, 只在拼音文字姓名的名与姓之间保留空格 (前一段是拼音文字且后一段以字母开头; 东亚姓名与「Miu Aikawa 2世」这类后接东亚后缀的拼音文字姓名按段各自判定). 两个模型同一口径, 影片出演名与演员档案名才落到同一个实体上. 名单语义能判定性别时爬虫必须写出 `female` / `male`, 栏位无法判定则保持 `unknown`. 聚合锁定与落库填空见 [data-model.md](data-model.md).
 
+## 演员来源的身份线索
+
+`ActorMetadata` 的 `current_name` (来源认为的最新艺名)、`film_numbers` (来源页面列出的作品番号)、`fetched_at` 只进 `Actor.raw` 快照, 不参与聚合标量; 演员刮削处理 (`handlers/actor_scrape.py`) 读它们: 某站结果带非空 `film_numbers`、而该演员在库里有影片、两边番号 (`fold_number` 规范化后) 的独立作品交集为空 (共演作品不算, 见 task-system.md), 就丢弃该站结果并记日志 (查到的是同名的另一个人). 采信之后的改名与并入见 [task-system.md](task-system.md) ACTOR_SCRAPE. 只提供名字的来源 (sougouwiki) 注册在演员来源最后, 默认限速约每 3 秒一次, 地址里的名字按 `euc_jis_2004` 编码 (编不出的异体字先换常用字再试), 页面同样按它解码, 且不使用站内搜索.
+
 ## 片商与发行商
 
 `studio` 是片商 (メーカー), `publisher` 是发行商 (レーベル); DMM 侧即 メーカー 与 レーベル 两栏. 集团旗下的多个厂牌站必须按作品写出真实发行商 (faleno.jp 兼发 maryGOLD / JimmyScandal), 不允许用站点名或集团名顶替.
