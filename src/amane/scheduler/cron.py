@@ -24,11 +24,14 @@ from ..handlers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
 
 _CHECK_INTERVAL = 60.0
+_MAX_LOCAL_STEPS = 200
 
 
 def next_run_after(cron: str, cron_local: bool, now: datetime, tz: tzinfo | None = None) -> datetime:
@@ -41,9 +44,16 @@ def next_run_after(cron: str, cron_local: bool, now: datetime, tz: tzinfo | None
     if not cron_local:
         return croniter(cron, now.astimezone(UTC)).get_next(datetime)
     local_now = now.astimezone(tz).replace(tzinfo=None)
-    local_next = croniter(cron, local_now).get_next(datetime)
-    aware = local_next.astimezone() if tz is None else local_next.replace(tzinfo=tz)
-    return aware.astimezone(UTC)
+    it = croniter(cron, local_now)
+    # 去掉时区的墙钟丢了 fold: 回拨后重复的那一小时里, 墙钟换回 UTC 会落在第一遍, 早于 now. 逐个往后取直到晚于 now,
+    # 该小时内本已触发过的时刻因此不再重复触发. 墙钟每步至少前进一分钟, 重复的一小时最多空转 60 步.
+    for _ in range(_MAX_LOCAL_STEPS):
+        local_next = it.get_next(datetime)
+        aware = local_next.astimezone() if tz is None else local_next.replace(tzinfo=tz)
+        result = aware.astimezone(UTC)
+        if result > now:
+            return result
+    raise ValueError(f"cron 在 {_MAX_LOCAL_STEPS} 步内找不到晚于 {now.isoformat()} 的触发时间: {cron}")
 
 
 def edit_updates(current: Schedule, updates: ScheduleUpdates, now: datetime | None = None) -> ScheduleUpdates:
@@ -63,8 +73,11 @@ def edit_updates(current: Schedule, updates: ScheduleUpdates, now: datetime | No
 
 
 class CronScheduler:
-    def __init__(self, repo: Repository):
+    def __init__(self, repo: Repository, *, clock: Callable[[], datetime] | None = None, tz: tzinfo | None = None):
+        """``clock`` 与 ``tz`` 仅测试注入 (固定时刻与时区); 生产取当前时间与系统本地时区."""
         self._repo = repo
+        self._clock = clock or partial(datetime.now, UTC)
+        self._tz = tz
         self._running = False
         self._stop_signal = asyncio.Event()
 
@@ -92,7 +105,7 @@ class CronScheduler:
         logger.info("cron scheduler stopping")
 
     async def _tick(self) -> None:
-        now = datetime.now(UTC)
+        now = self._clock()
         schedules = await self._repo.list_schedules()
 
         for schedule in schedules:
@@ -103,7 +116,7 @@ class CronScheduler:
 
             if schedule.next_run is None:
                 # 尚无 next_run: 只写入下次触发时间
-                next_run = next_run_after(schedule.cron, schedule.cron_local, now)
+                next_run = next_run_after(schedule.cron, schedule.cron_local, now, self._tz)
                 await self._repo.update_schedule(schedule.id, next_run=next_run)
             else:
                 # 无时区则按 UTC
@@ -116,7 +129,7 @@ class CronScheduler:
                 logger.info("schedule triggered", payload=schedule.payload)
                 await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name or "")
 
-            new_next_run = next_run_after(schedule.cron, schedule.cron_local, now)
+            new_next_run = next_run_after(schedule.cron, schedule.cron_local, now, self._tz)
             await self._repo.update_schedule(schedule.id, last_run=now, next_run=new_next_run)
 
     async def _execute_task(self, schedule_id: int, task_type: RoutineType, payload: dict, title: str = "") -> None:
