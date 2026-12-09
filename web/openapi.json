@@ -18695,7 +18695,8 @@
           "field",
           "identity"
         ],
-        "title": "NfoRetryItemKind"
+        "title": "NfoRetryItemKind",
+        "description": "审核页「重试」的条目类别."
       },
       "NfoRetryOutcome": {
         "type": "string",
@@ -18706,7 +18707,8 @@
           "skipped",
           "failed"
         ],
-        "title": "NfoRetryOutcome"
+        "title": "NfoRetryOutcome",
+        "description": "审核页「重试」一条的结果."
       },
       "NfoRetryRequest": {
         "properties": {
