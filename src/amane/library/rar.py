@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import shutil
 import subprocess
@@ -30,6 +32,9 @@ _POLL_SECONDS = 0.5
 _MASK = "***"
 _TAIL_LINES = 8
 _REAP_SECONDS = 5.0
+# 指纹密钥是固定常量: 指纹只用来在已知密码里认出是哪一个, 不是保密手段; 常量变了, 旧记录的指纹就对不上.
+_FINGERPRINT_KEY = b"amane.discard.password-id.v1"
+_FINGERPRINT_LENGTH = 16
 
 
 class RarError(Exception):
@@ -38,6 +43,14 @@ class RarError(Exception):
 
 class RarCancelled(RarError):
     """调用方在 rar 运行期间要求取消, 进程已被结束."""
+
+
+def password_fingerprint(password: str) -> str | None:
+    """密码的指纹 (HMAC-SHA256 的前 16 位十六进制); 空密码 (不加密) 为 ``None``. 持久化格式, 改算法即让旧记录失效."""
+    if not password:
+        return None
+    digest = hmac.new(_FINGERPRINT_KEY, password.encode("utf-8"), hashlib.sha256).hexdigest()
+    return digest[:_FINGERPRINT_LENGTH]
 
 
 @dataclass(frozen=True, slots=True)

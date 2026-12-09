@@ -1477,9 +1477,15 @@ export type DiscardConfig = {
     /**
      * Password
      *
-     * rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它
+     * rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包.
      */
     password?: string;
+    /**
+     * Previous Passwords
+     *
+     * 改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护
+     */
+    previous_passwords?: Array<string>;
     /**
      * Recovery Percent
      *
@@ -1599,6 +1605,10 @@ export type DiscardedArchive = {
      * Subtitles
      */
     subtitles?: Array<DiscardedMember>;
+    /**
+     * Password Id
+     */
+    password_id?: string | null;
 };
 
 /**
@@ -6840,6 +6850,8 @@ export type ScheduleCreateRequest = {
     name?: string | null;
     /**
      * Cron
+     *
+     * 5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.
      */
     cron: string;
     /**
@@ -6892,8 +6904,16 @@ export type ScheduleResponse = {
     name?: string | null;
     /**
      * Cron
+     *
+     * 5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.
      */
     cron: string;
+    /**
+     * Cron Local
+     *
+     * 假表示旧计划的 cron 按 UTC 解释, 首次修改 cron 后变为本机时间.
+     */
+    cron_local: boolean;
     task_type: RoutineType;
     /**
      * Payload
@@ -6927,6 +6947,9 @@ export type ScheduleResponse = {
 
 /**
  * ScheduleUpdateRequest
+ *
+ * PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;
+ * 修改 task_type 须删除后重建.
  */
 export type ScheduleUpdateRequest = {
     /**
@@ -6935,12 +6958,32 @@ export type ScheduleUpdateRequest = {
     name?: string | null;
     /**
      * Cron
+     *
+     * 5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.
      */
     cron?: string | null;
     /**
      * Enabled
      */
     enabled?: boolean | null;
+    /**
+     * Submission
+     *
+     * 新的任务参数; type 须与原任务类型一致
+     */
+    submission?: ({
+        type: 'cleanup';
+    } & CleanupSubmission) | ({
+        type: 'upscale';
+    } & UpscaleSubmission) | ({
+        type: 'r18_import';
+    } & R18ImportSubmission) | ({
+        type: 'rescrape';
+    } & RescrapeSubmission) | ({
+        type: 'semantic_index';
+    } & SemanticIndexSubmission) | ({
+        type: 'series_refresh';
+    } & SeriesRefreshSubmission) | null;
 };
 
 /**

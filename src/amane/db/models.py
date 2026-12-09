@@ -478,6 +478,8 @@ class Schedule(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str | None = None
     cron: str = Field(nullable=False)
+    cron_local: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    """cron 的时区口径: 真按本机时间 (含夏令时) 解释, 假按 UTC. 迁移前的行为假, 新建行为真; 持久化格式契约."""
     task_type: RoutineType = Field()
     payload: dict = Field(default_factory=dict, sa_column=Column(JSON))
     enabled: bool = Field(default=True)

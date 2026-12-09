@@ -7,6 +7,7 @@
     "name": "名称",
     "namePlaceholder": "例如: 每晚全量扫描",
     "cron": "运行时间",
+    "typeLocked": "任务类型 ({{type}}) 不可修改, 须删除后重建. 应用停机期间错过的一次会在启动后补跑.",
     "enabled": "启用"
   },
   "cron": {
@@ -27,9 +28,9 @@
     "hour": "时",
     "minute": "分",
     "minuteOfHour": "第几分钟",
-    "localTime": "本地时间",
+    "localTime": "按本机时间",
     "customPlaceholder": "分 时 日 月 星期",
-    "customHint": "标准 5 段 Cron, 与 Linux crontab 相同. 时刻按 UTC",
+    "customHint": "标准 5 段 Cron, 与 Linux crontab 相同. 时刻按本机时间",
     "dayJoiner": "、",
     "weekdays": {
       "sun": "日",
