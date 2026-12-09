@@ -96,6 +96,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <FacetDedupCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
+    case "tag_translation_repair":
+      return <TagTranslationRepairCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
@@ -222,6 +224,7 @@ function NfoFieldSyncCounts({
   const notFound = result.not_found ?? 0;
   const failed = result.failed ?? 0;
   const reorganize = result.reorganize_tasks ?? 0;
+  const skipped = result.skipped_unorganized ?? 0;
   return (
     <Group gap="xs">
       <Badge variant="light" color="teal">
@@ -235,6 +238,11 @@ function NfoFieldSyncCounts({
           {t("result.nfoSync.notFound", { value: notFound })}
         </Badge>
       )}
+      {skipped > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.nfoSync.skippedUnorganized", { value: skipped })}
+        </Badge>
+      )}
       {failed > 0 && (
         <Badge variant="light" color="red">
           {t("result.nfoSync.failed", { value: failed })}
@@ -244,6 +252,55 @@ function NfoFieldSyncCounts({
         <Badge variant="light" color="blue">
           {t("result.nfoSync.reorganize", { value: reorganize })}
         </Badge>
+      )}
+    </Group>
+  );
+}
+
+function TagTranslationRepairCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "tag_translation_repair" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const ambiguous = result.ambiguous_skipped ?? 0;
+  const warnings = [
+    ["unverifiable", result.unverifiable_skipped ?? 0],
+    ["ruleSkipped", result.rule_skipped ?? 0],
+    ["moveFailed", result.move_failed ?? 0],
+  ] as const;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.tagRepair.translationsDeleted", { value: result.translations_deleted ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.tagRepair.rulesDeleted", { value: result.alias_rules_deleted ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.tagsChanged", { value: result.tags_changed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.metadataAffected", { value: result.metadata_affected ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.tagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.filmsReverted", { value: result.films_reverted ?? 0 })}
+      </Badge>
+      {ambiguous > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.tagRepair.ambiguous", { value: ambiguous })}
+        </Badge>
+      )}
+      {warnings.map(
+        ([key, value]) =>
+          value > 0 && (
+            <Badge key={key} variant="light" color="yellow">
+              {t(`result.tagRepair.${key}`, { value })}
+            </Badge>
+          ),
       )}
     </Group>
   );

@@ -2,6 +2,7 @@
 
 只改名字文本 (片商 / 发行商 / 系列 / 演员), 不联网、不改 Metadata、不动图片. NFO 的定位与「更新文件标记」一致:
 绑定条目优先按整理模板算出的路径找, 找不到退回视频旁; 设置了链接模板的库位置不确定, 跳过.
+设了整理去向的库 (源库, 影片尚未整理) 不改 NFO、也不退回视频旁的 NFO, 只计入结果的「跳过: 源库未整理」: 整理时会写新 NFO.
 勾选「同时按模板整理」时, 补丁之后对视频模板用到相关占位符的库提交整理 (会挪动文件夹).
 """
 
@@ -91,11 +92,13 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             for library_id in sorted(by_library):
                 await stack.enter_async_context(await self._locks.get(library_id))
             for library_id, group in sorted(by_library.items()):
+                library = libraries.get(library_id)
                 for media in group:
-                    outcome = await self._patch_one(
-                        media, metadata.get(media.metadata_id or 0), libraries.get(library_id), renames
-                    )
-                    self._count(result, outcome)
+                    if library is not None and library.organize_target_id is not None:
+                        result.skipped_unorganized += 1
+                    else:
+                        outcome = await self._patch_one(media, metadata.get(media.metadata_id or 0), library, renames)
+                        self._count(result, outcome)
                     done += 1
                     await self.report_progress(done, len(files), f"{done}/{len(files)}")
 
@@ -165,7 +168,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         followups: list[FollowupTask] = []
         for library_id, group in sorted(by_library.items()):
             library = libraries.get(library_id)
-            if library is None or not _template_uses(library, kinds):
+            if library is None or library.organize_target_id is not None or not _template_uses(library, kinds):
                 continue
             ids = sorted(m.id for m in group if m.id is not None)
             for start in range(0, len(ids), _ORGANIZE_CHUNK):
