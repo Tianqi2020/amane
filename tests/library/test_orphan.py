@@ -25,7 +25,7 @@ from amane.library import (
     scan_inventory,
 )
 from amane.library.cleanup import inventory as inventory_module
-from tests.helpers import make_junction
+from tests.helpers import make_junction, requires_symlink
 
 # 判定用的固定时刻; 夹具文件的 mtime 统一设成它, 冷却期因此不影响默认用例.
 _NOW = 1_800_000_000.0
@@ -527,6 +527,7 @@ class TestScopeLayer:
             "old/poster.jpg": InventoryReason.ORPHAN,
         }
 
+    @requires_symlink
     def test_root_symlink_entry_is_marked(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         target = tmp_path / "outside.nfo"

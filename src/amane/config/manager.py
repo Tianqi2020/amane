@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Self, Union, get_args, get_origin
 from urllib.parse import urlsplit
 
 import structlog
@@ -33,6 +33,7 @@ from ..enums import (
     ApiType,
     BrowserBackendName,
     BrowserMode,
+    CompletenessItem,
     DownloadableResource,
     Language,
     MetadataField,
@@ -421,6 +422,16 @@ class SiteConfig(SettingsModel):
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
     cookie: dict[str, str] = {}
+    cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
+    """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
+
+    @model_validator(mode="after")
+    def _prune_cookie_expires(self) -> Self:
+        """过期记录只保留仍在 ``cookie`` 里的键 (手工删改 cookie 后不留孤记录)."""
+        stale = [name for name in self.cookie_expires if name not in self.cookie]
+        for name in stale:
+            del self.cookie_expires[name]
+        return self
 
     @field_validator("proxy")
     @classmethod
@@ -1346,6 +1357,10 @@ type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
+def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
+    return ["studio", "publisher", "actor"]
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1359,7 +1374,7 @@ class FacetDedupConfig(SettingsModel):
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
-        default_factory=lambda: ["studio", "publisher", "actor"],
+        default_factory=_default_llm_auto_merge_kinds,
         description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
     )
 
@@ -1472,6 +1487,30 @@ class FeatureTagsConfig(SettingsModel):
         return name
 
 
+class CompletenessConfig(SettingsModel):
+    """影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算."""
+
+    required: list[CompletenessItem] = Field(
+        default_factory=lambda: [
+            CompletenessItem.TITLE,
+            CompletenessItem.PLOT,
+            CompletenessItem.RELEASE,
+            CompletenessItem.RUNTIME,
+            CompletenessItem.STUDIO,
+            CompletenessItem.ACTORS,
+            CompletenessItem.TAGS,
+            CompletenessItem.THUMB,
+            CompletenessItem.POSTER,
+        ],
+        description="必需的信息项; 缺其中任何一项的影片算信息不完整",
+    )
+
+    @field_validator("required")
+    @classmethod
+    def _dedupe(cls, value: list[CompletenessItem]) -> list[CompletenessItem]:
+        return list(dict.fromkeys(value))
+
+
 class LibraryDefaultsConfig(SettingsModel):
     """新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库."""
 
@@ -1555,6 +1594,7 @@ class HotSettings(SettingsModel):
     sr: SrConfig = SrConfig()
     semantic: SemanticConfig = SemanticConfig()
     feature_tags: FeatureTagsConfig = FeatureTagsConfig()
+    completeness: CompletenessConfig = Field(default_factory=CompletenessConfig)
     library_defaults: LibraryDefaultsConfig = LibraryDefaultsConfig()
     watermark: WatermarkConfig = WatermarkConfig()
     llm: LLMConfig = LLMConfig()
