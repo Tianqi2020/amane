@@ -46,9 +46,15 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
 
 _DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
-"""``download`` 一律走 HTTP/1.1. 进程默认指纹每次启动随机选, 选到 Firefox (firefox133/135) 时 curl 按 Firefox 的
-HTTP/2 设置协商, 经日本代理拉 DMM 预告片只有约 0.1–0.4 MB/s; 同一 URL 交替对比, 其它指纹或 HTTP/1.1 为 1.6–4.5 MB/s
-(2026-12-09 实测). 单文件下载用不上 HTTP/2 多路复用; 只改 ALPN 协商的协议版本, 指纹的其余 TLS 特征不变."""
+"""``download`` 在 Firefox 指纹下改走的协议版本 (Chrome 指纹照旧按指纹协商 HTTP/2, 不受影响).
+
+Firefox 的 HTTP/2 每流初始窗口只有 128KB (Chrome 约 6MB), 经日本代理往返 0.3–1 秒时单流只有 0.1–0.4 MB/s:
+同一 URL 交替对比, firefox133/135 走 HTTP/2 拉 DMM 预告片 0.1–0.4 MB/s, 走 HTTP/1.1 或 Chrome 走 HTTP/2 为 1.6–4.5 MB/s
+(2026-12-09 实测; 40 部新刮削 600s → 330s). 代价: 这条连接的 TLS 只声明 http/1.1 (ALPN, JA4 随之变化), 空闲连接在
+libcurl 保活期内可能被同 host、同代理的页面请求复用. 14 个图床实测两种协议的应答一致."""
+
+_HTTP_VERSION_NAMES = {1: "1.0", 2: "1.1", 3: "2", 30: "3"}
+"""CURLINFO_HTTP_VERSION 的取值 → 可读版本号, 记进下载日志."""
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
@@ -74,6 +80,8 @@ _CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
 class _StreamResult(NamedTuple):
     written: int
     resumes: int
+    http_version: int | None = None
+    """最后一次应答实际用的协议 (CURLINFO_HTTP_VERSION 取值), 记进日志, 便于核对下载是否走了 HTTP/1.1."""
 
 
 async def _replace_with_retry(src: Path, dst: Path) -> None:
@@ -355,7 +363,7 @@ class WebClient:
         egress: EgressPolicy | None = None,
         stream: bool = False,
         challenge_fails_fast: bool = False,
-        http_version: CurlHttpVersion | None = None,
+        for_download: bool = False,
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -378,6 +386,9 @@ class WebClient:
         换指纹与重试都无用, 只有调用方能把请求转给浏览器 / solver 时才传 True, 此时一次请求即以
         ``cloudflare_challenge`` 失败, 日志只记 info. 不传时质询仍按原逻辑轮换 / 重试 (无处可转), 只把过程日志降为 info,
         最终失败照记 error.
+
+        ``for_download``: 资源下载专用 (``download`` 传入). 该 host 当前用 Firefox 指纹时改走 HTTP/1.1,
+        见 ``_DOWNLOAD_HTTP_VERSION``; 其余请求按指纹协商, 与不传相同.
         """
         ensure_http_scheme(url)
         if egress is None:
@@ -395,7 +406,7 @@ class WebClient:
                 max_attempts=max_attempts,
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
-                http_version=http_version,
+                for_download=for_download,
             )
 
         current_method: HttpMethod = method
@@ -417,7 +428,7 @@ class WebClient:
                 max_attempts=max_attempts,
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
-                http_version=http_version,
+                for_download=for_download,
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -448,9 +459,9 @@ class WebClient:
         max_attempts: int | None = None,
         stream: bool = False,
         challenge_fails_fast: bool = False,
-        http_version: CurlHttpVersion | None = None,
+        for_download: bool = False,
     ) -> Response:
-        """单次请求的尝试循环; 重定向策略由 ``request`` 决定. ``http_version`` 为 None 时按指纹协商 (通常 HTTP/2)."""
+        """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
         headers = _with_same_origin_referer(host, headers, self._same_origin_referer_hosts)
         await self._limiters.get(host).acquire()
@@ -469,6 +480,8 @@ class WebClient:
             sent += 1
             resp = None
             impersonate = self._fingerprints.select(key)
+            # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
+            http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
             should_retry = False
             try:
                 resp = await self._session.request(
@@ -483,7 +496,7 @@ class WebClient:
                     allow_redirects=allow_redirects,
                     impersonate=impersonate,
                     stream=stream,
-                    http_version=http_version,  # None 时用会话默认 (按指纹协商)
+                    http_version=http_version,  # None: 不设该选项, 按指纹协商
                 )
                 extra_ok = ok_statuses or frozenset()
                 if (
@@ -766,6 +779,7 @@ class WebClient:
                     bytes=result.written,
                     duration_s=round(time.monotonic() - t0, 2),
                     resumes=result.resumes,
+                    http_version=_HTTP_VERSION_NAMES.get(result.http_version or 0, result.http_version),
                 )
             return True
         except OSError as e:
@@ -794,6 +808,7 @@ class WebClient:
         encoded = False
         resumes = 0
         checked = False
+        negotiated: int | None = None
         while True:
             # 编码流 (Content-Encoding) 的续传位置与已写的解码字节对不上, 只能重来.
             resuming = written > 0 and not encoded
@@ -813,7 +828,7 @@ class WebClient:
                     use_proxy=use_proxy,
                     egress=egress,
                     stream=True,
-                    http_version=_DOWNLOAD_HTTP_VERSION,
+                    for_download=True,
                 )
             except RequestError as e:
                 logger.error(
@@ -833,6 +848,7 @@ class WebClient:
                     checked = True
                     if reject_final_url is not None and reject_final_url(str(resp.url) if resp.url else url):
                         return None
+                negotiated = getattr(resp, "http_version", None)
                 partial = resp.status_code == 206
                 if resuming and partial:
                     resumed_at, total = _content_range(resp)
@@ -885,7 +901,7 @@ class WebClient:
                 logger.error("download length mismatch", url=url, expected=expected, got=written)
                 return None
             if expected == written or (expected is None and interrupted is None):
-                return _StreamResult(written, resumes)
+                return _StreamResult(written, resumes, negotiated)
 
             resumes += 1
             reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"

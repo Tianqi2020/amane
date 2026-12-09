@@ -269,8 +269,8 @@ class AsyncWorker:
                 interval_wait = self._next_claim_at - time.monotonic()
                 if interval_wait > 0:
                     if not exempt:
-                        with suppress(TimeoutError):
-                            await asyncio.wait_for(self._stop_signal.wait(), interval_wait)
+                        # 至多等一个 poll_interval 就回来重读配置: 期间新加的免限类型不必等满整个间隔.
+                        await self._sleep_until_woken(min(self._poll_interval, interval_wait))
                         continue
                     exclude = {*exclude, *(t for t in TaskType if t not in exempt)}
 
