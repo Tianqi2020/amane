@@ -593,7 +593,7 @@ class NfoFieldSyncResult(BaseModel):
 # --- FACET DEDUP ---
 
 
-type FacetDedupKind = Literal[FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR]
+type FacetDedupKind = Literal[FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR, FacetKind.TAG]
 """可查重的分类; 演员只做比对键合并, 不请大模型."""
 
 

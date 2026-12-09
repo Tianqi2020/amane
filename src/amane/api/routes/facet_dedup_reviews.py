@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FacetDedupReview, FacetDedupStatus, FacetKind
 from ...handlers.nfo_field_sync import reverse_sync_payloads
+from ...parsing import is_vr_tag
 from ..deps import ConfigDep, RepoDep
 from ..models.facet_dedup_reviews import (
     FacetDedupActionResponse,
@@ -74,6 +75,8 @@ async def merge_facet_dedup_review(
     names = list(dict.fromkeys(req.names)) if req.names is not None else list(review.names)
     if not set(names) <= set(review.names) or len(names) < 2:
         raise HTTPException(status_code=422, detail="要合并的写法必须是这一组里的至少两个")
+    if review.kind == FacetKind.TAG and any(is_vr_tag(name) for name in names) and not is_vr_tag(canonical):
+        raise HTTPException(status_code=422, detail="这一组里有 VR 的固定写法, 标准名必须选它")
     try:
         merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
     except ValueError as e:

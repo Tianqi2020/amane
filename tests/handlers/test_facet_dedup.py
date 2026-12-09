@@ -137,7 +137,11 @@ async def test_llm_group_follows_confidence_and_switch(
         FacetDedupPayload(kind=FacetKind.STUDIO)
     )
 
-    assert result.result is not None and result.result.llm_used and not (result.result.llm_unconfigured or result.result.llm_failed)
+    assert (
+        result.result is not None
+        and result.result.llm_used
+        and not (result.result.llm_unconfigured or result.result.llm_failed)
+    )
     [row], _ = await repo.list_facet_dedup_reviews()
     assert row.status is status and row.source is FacetDedupSource.LLM and row.confidence == confidence
     # 影片多的是标准名, 不管大模型建议哪个.
@@ -333,3 +337,56 @@ async def test_latin_only_actor_key_groups_go_pending(repo: Repository) -> None:
     assert await _entity_names(repo, FacetKind.ACTOR) == ["AIKA", "Aika", "三上悠亜"]
     [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert sorted(row.names) == ["AIKA", "Aika"] and row.source is FacetDedupSource.KEY
+
+
+async def _tags(repo: Repository, spec: dict[str, int]) -> None:
+    """直接造标签实体与影片 (绕过写库期归一); 影片数 = 关联行数."""
+    from amane.db.models import MetadataTag, Tag
+
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in spec.items():
+            tag = Tag(name=name)
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            for _ in range(films):
+                serial += 1
+                meta = Metadata(number=f"G-{serial}", tags=[name])
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag.id, position=0))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_tag_key_groups_merge_and_sync_nfo(repo: Repository) -> None:
+    await _tags(repo, {"3P・4P": 3, "3P、4P": 1, "3P,4P": 1, "4时间以上作品": 2, "4時間以上作品": 1, "剧情": 1})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (2, 0)
+    assert await _entity_names(repo, FacetKind.TAG) == ["3P・4P", "4时间以上作品", "剧情"]
+    syncs = await _sync_payloads(repo)
+    assert sorted((r.kind, r.old, r.new) for p in syncs for r in p.renames) == sorted(
+        [
+            (FacetKind.TAG, "3P、4P", "3P・4P"),
+            (FacetKind.TAG, "3P,4P", "3P・4P"),
+            (FacetKind.TAG, "4時間以上作品", "4时间以上作品"),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_tag_vr_spelling_is_always_the_canonical_name(repo: Repository) -> None:
+    """VR 判定要求标签整体等于固定词表: 同一组里有它的写法时, 标准名必须取它, 不管影片数."""
+    await _tags(repo, {"ＶＲ": 5, "VR": 1, "高清VR": 9, "VR専用": 0})
+    grouper = FakeGrouper([[_group(["高清VR", "VR専用"], canonical="高清VR", confidence=0.95)]])
+
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    assert result.result is not None and result.result.auto_merged == 2
+    assert await _entity_names(repo, FacetKind.TAG) == ["VR", "VR専用"]
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert sorted((r.source.value, r.decided_canonical) for r in rows) == [("key", "VR"), ("llm", "VR専用")]

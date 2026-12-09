@@ -14,6 +14,7 @@ from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
 from ..db.repository import Repository
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
+from ..parsing import is_vr_tag
 from ..utils.name_key import has_han_or_kana
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
@@ -30,9 +31,17 @@ _MAX_CANDIDATE = 8
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
 
 
-def _ranked(entities: Sequence[FacetDedupEntity], hint: str | None = None) -> list[FacetDedupEntity]:
-    """影片数多的在前, 打平先看 ``hint`` (大模型建议的标准名), 再看 id."""
-    return sorted(entities, key=lambda e: (-e.count, e.name != hint, e.id))
+def _ranked(
+    entities: Sequence[FacetDedupEntity], hint: str | None = None, *, kind: FacetKind | None = None
+) -> list[FacetDedupEntity]:
+    """影片数多的在前, 打平先看 ``hint`` (大模型建议的标准名), 再看 id.
+
+    标签的 VR 例外: 组内有 ``VR_TAGS`` 里的写法时它排最前 (VR 判定要求标签整体等于该词表).
+    """
+    return sorted(
+        entities,
+        key=lambda e: (kind == FacetKind.TAG and not is_vr_tag(e.name), -e.count, e.name != hint, e.id),
+    )
 
 
 def rule_candidates(entities: Sequence[FacetDedupEntity]) -> list[frozenset[str]]:
@@ -115,7 +124,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             if entity.match_key:
                 by_key.setdefault(entity.match_key, []).append(entity)
         for key in sorted(by_key):
-            group = _ranked(by_key[key])
+            group = _ranked(by_key[key], kind=run.kind)
             if len(group) < 2:
                 continue
             names = [entity.name for entity in group]
@@ -187,7 +196,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         for group in candidates:
             if group in evaluated or group & consumed:
                 continue
-            members = _ranked([by_name[name] for name in group])
+            members = _ranked([by_name[name] for name in group], kind=run.kind)
             counts = {e.name: e.count for e in members}
             draft = FacetGroupDraft(
                 kind=run.kind,
@@ -210,7 +219,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         if len(names) < 2 or consumed.intersection(names) or self._declined(names, declined):
             run.result.skipped += 1
             return
-        members = _ranked([by_name[name] for name in names], group.canonical)
+        members = _ranked([by_name[name] for name in names], group.canonical, kind=run.kind)
         draft = FacetGroupDraft(
             kind=run.kind,
             names=[e.name for e in members],

@@ -29,7 +29,13 @@ def test_match_key_backfill_and_downgrade(alembic_cfg: Config) -> None:
         for table in _TABLES:
             conn.execute(
                 text(f"INSERT INTO {table} (name, created_at, updated_at) VALUES (:n, '2026-01-01', '2026-01-01')"),
-                [{"n": "ＡＢ Ｃ"}, {"n": "SWITCH（SWITCH）"}, {"n": "ワンズファクトリー"}, {"n": "3P、4P​"}, {"n": "4時間以上"}],
+                [
+                    {"n": "ＡＢ Ｃ"},
+                    {"n": "SWITCH（SWITCH）"},
+                    {"n": "ワンズファクトリー"},
+                    {"n": "3P、4P​"},
+                    {"n": "4時間以上"},
+                ],
             )
         actor_id = conn.execute(text("SELECT id FROM actors LIMIT 1")).scalar_one()
         conn.execute(

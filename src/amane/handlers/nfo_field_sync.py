@@ -31,7 +31,7 @@ logger = structlog.get_logger()
 __all__ = ["NFO_SYNC_KINDS", "NfoFieldSyncHandler", "nfo_sync_payload", "reverse_sync_payloads"]
 
 NFO_SYNC_KINDS: frozenset[FacetKind] = frozenset(
-    {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR}
+    {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR, FacetKind.TAG}
 )
 """NFO 里存有名字文本的分类."""
 
@@ -40,6 +40,7 @@ _TEMPLATE_PLACEHOLDERS: dict[FacetKind, tuple[str, ...]] = {
     FacetKind.PUBLISHER: ("publisher",),
     FacetKind.SERIES: ("series",),
     FacetKind.ACTOR: ("actor", "actors", "actress", "actresses"),
+    FacetKind.TAG: (),
 }
 _ORGANIZE_CHUNK = 500
 

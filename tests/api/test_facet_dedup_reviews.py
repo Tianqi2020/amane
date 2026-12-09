@@ -178,7 +178,7 @@ async def test_sync_switch_off_submits_nothing(
 async def test_facet_page_rename_and_merge_submit_sync(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
-    cases = [(FacetKind.STUDIO, True), (FacetKind.SERIES, True), (FacetKind.ACTOR, True), (FacetKind.TAG, False)]
+    cases = [(FacetKind.STUDIO, True), (FacetKind.SERIES, True), (FacetKind.ACTOR, True), (FacetKind.TAG, True)]
     for kind, queued in cases:
         await _film(repo, f"{kind.value}-1", kind, "旧名甲")
         await _film(repo, f"{kind.value}-2", kind, "旧名乙")
@@ -197,7 +197,7 @@ async def test_facet_page_rename_and_merge_submit_sync(
         mine = [t for t in tasks if t.renames[0].kind is kind]
         assert len(mine) == (2 if queued else 0), kind
         assert sorted((t.renames[0].old, t.renames[0].new, t.reorganize) for t in mine) == (
-            [("旧名乙", "新名", False), ("旧名甲", "新名", True)] if queued else []
+            [("旧名乙", "新名", False), ("旧名甲", "新名", kind is not FacetKind.TAG)] if queued else []
         ), kind
 
 
@@ -237,3 +237,42 @@ async def test_undo_conflict_returns_409_with_reason(client: AsyncClient, repo: 
     assert undone.status_code == 409 and "无法自动撤销" in undone.json()["detail"]
     row = await repo.get_facet_dedup_review(review_id)
     assert row is not None and row.status is FacetDedupStatus.MERGED
+
+
+async def test_tag_group_with_vr_spelling_must_use_it_as_canonical(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    from amane.db.models import MetadataTag, Tag
+
+    async with repo._write_session() as session:
+        for index, (name, films) in enumerate({"高清VR": 3, "VR": 1}.items()):
+            tag = Tag(name=name)
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            for film in range(films):
+                meta = Metadata(number=f"V-{index}-{film}", tags=[name])
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag.id, position=0))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.TAG,
+        names=["高清VR", "VR"],
+        suggested_canonical="高清VR",
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.TAG, [(draft, {"高清VR": 3, "VR": 1})])
+
+    refused = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "高清VR"})
+    custom = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "超高清"})
+    accepted = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "VR"})
+
+    assert refused.status_code == 422 and "VR" in refused.json()["detail"]
+    assert custom.status_code == 422
+    assert accepted.status_code == 200, accepted.text
+    assert [(t.renames[0].kind, t.renames[0].old, t.renames[0].new) for t in await _sync_tasks(repo)] == [
+        (FacetKind.TAG, "高清VR", "VR")
+    ]

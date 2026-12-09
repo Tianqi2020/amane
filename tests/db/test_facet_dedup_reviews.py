@@ -81,7 +81,7 @@ async def test_actor_entities_count_links(repo: Repository) -> None:
 
 async def test_unsupported_kind_is_rejected(repo: Repository) -> None:
     with pytest.raises(ValueError, match="不支持"):
-        await repo.list_facet_dedup_entities(FacetKind.TAG)
+        await repo.list_facet_dedup_entities(FacetKind.DIRECTOR)
 
 
 @pytest.mark.parametrize("kind", SCALAR)
@@ -412,3 +412,74 @@ async def test_merge_by_id_rechecks_pending_inside_the_lock(repo: Repository) ->
     with pytest.raises(ValueError, match="已处理"):
         await repo.merge_facet_group(FacetKind.SERIES, pending.names, "S1", review=pending.id)
     assert await _names(repo, FacetKind.SERIES) == ["S 1", "S1"]
+
+
+async def _tag_films(repo: Repository, spec: dict[str, list[str]]) -> dict[str, int]:
+    from amane.db.models import MetadataTag, Tag
+
+    ids: dict[str, int] = {}
+    async with repo._write_session() as session:
+        for name, numbers in spec.items():
+            tag = Tag(name=name)
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            for number in numbers:
+                meta = Metadata(number=number, tags=[name])
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                ids[number] = meta.id
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag.id, position=0))
+        await session.commit()
+    return ids
+
+
+async def _tag_names(repo: Repository) -> list[str]:
+    from amane.db.models import Tag
+
+    async with repo._session() as session:
+        return sorted((await session.exec(select(Tag.name))).all())
+
+
+async def test_tag_merge_and_undo(repo: Repository) -> None:
+    ids = await _tag_films(repo, {"3P・4P": ["M-1", "M-2"], "3P、4P": ["M-3"], "Other": ["M-4"]})
+    entities = {e.name: e for e in await repo.list_facet_dedup_entities(FacetKind.TAG)}
+    assert (entities["3P・4P"].count, entities["3P、4P"].count) == (2, 1)
+    assert entities["3P・4P"].match_key == entities["3P、4P"].match_key
+    draft = _draft(FacetKind.TAG, ["3P・4P", "3P、4P"])
+
+    merged = await repo.merge_facet_group(
+        FacetKind.TAG, draft.names, "3P・4P", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+
+    assert merged is not None and merged.review.id is not None
+    assert await _tag_names(repo) == ["3P・4P", "Other"]
+    meta = await repo.get_metadata(ids["M-3"])
+    assert meta is not None and meta.tags == ["3P・4P"]
+
+    await repo.undo_facet_group(merged.review.id)
+
+    assert await _tag_names(repo) == ["3P、4P", "3P・4P", "Other"]
+    meta = await repo.get_metadata(ids["M-3"])
+    assert meta is not None and meta.tags == ["3P、4P"]
+    async with repo._session() as session:
+        assert (await session.exec(select(FacetRule))).all() == []
+
+
+async def test_tag_undo_keeps_a_new_name_other_films_now_use(repo: Repository) -> None:
+    ids = await _tag_films(repo, {"A 1": ["M-1"], "A1": ["M-2", "M-3"], "Elsewhere": ["M-4"]})
+    merged = await repo.merge_facet_group(
+        FacetKind.TAG,
+        ["A 1", "A1"],
+        "Brand New",
+        review=(_draft(FacetKind.TAG, ["A 1", "A1"]), FacetDedupStatus.MERGED),
+    )
+    assert merged is not None and merged.review.id is not None
+    await repo.update_metadata(ids["M-4"], tags=["Brand New"])
+
+    await repo.undo_facet_group(merged.review.id)
+
+    assert await _tag_names(repo) == ["A 1", "A1", "Brand New", "Elsewhere"]
+    meta = await repo.get_metadata(ids["M-4"])
+    assert meta is not None and meta.tags == ["Brand New"]

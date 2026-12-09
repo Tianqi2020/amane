@@ -746,7 +746,7 @@ def patch_nfo_rating(
     return NfoRatingResult(outcome=NfoRatingOutcome.CHANGED, path=nfo, old=patch.old, new=wanted)
 
 
-# ---- 分类改名: 片商 / 发行商 / 系列 / 演员 的名字原地替换
+# ---- 分类改名: 片商 / 发行商 / 系列 / 演员 / 影片类型标签 的名字原地替换
 
 
 @dataclass(frozen=True, slots=True)
@@ -797,7 +797,7 @@ def _nested_name_slots(text: str, element: str) -> list[_NameSlot]:
 
 
 def _tag_slots(text: str, rule: NfoTagRule | None) -> list[_NameSlot]:
-    """片商 / 发行商标签: 写法为空或不含值占位符时没有这类标签."""
+    """标签写法 (片商 / 发行商 / 影片类型): 写法为空或不含值占位符时没有这类标签."""
     if rule is None or not rule.template or "{value}" not in rule.template:
         return []
     prefix, _, suffix = rule.template.partition("{value}")
@@ -822,6 +822,8 @@ def _slots_for(text: str, kind: FacetKind, options: NfoConfig) -> list[_NameSlot
             return [*_simple_slots(text, "series"), *_nested_name_slots(text, "set")]
         case FacetKind.ACTOR:
             return _nested_name_slots(text, "actor")
+        case FacetKind.TAG:
+            return _tag_slots(text, options.tags.get(NfoTagCategory.GENRES))
         case _:
             return []
 
@@ -853,7 +855,7 @@ def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoCo
 
 
 def rename_facets_in_text(text: str, renames: Sequence[FacetRename], options: NfoConfig) -> TextPatch:
-    """纯文本变换: 按改名逐条替换 NFO 里的片商 / 发行商 / 系列 / 演员名, 其它字节不变."""
+    """纯文本变换: 按改名逐条替换 NFO 里的片商 / 发行商 / 系列 / 演员名与影片类型标签, 其它字节不变."""
     result = text
     for rename in renames:
         if rename.old != rename.new:
