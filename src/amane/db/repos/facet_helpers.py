@@ -755,13 +755,17 @@ async def align_scalar_facets_to_existing(session: AsyncSession, meta: Metadata,
             write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
 
 
-async def apply_facet_rules_to_metadata(session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind) -> None:
+async def apply_facet_rules_to_metadata(
+    session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind, *, align_keys: bool = False
+) -> None:
     """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用.
 
-    规则之后, 标量分类再按比对键归到库里已有的同键实体; 须在投影重建之前, 投影按最终真值建实体.
+    ``align_keys`` 只在自动写入 (刮削) 打开: 规则之后, 标量分类与标签再按比对键归到库里已有的同键实体;
+    须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值.
     """
     apply_metadata_facet_fields(meta, rules_by_kind)
-    await align_scalar_facets_to_existing(session, meta, rules_by_kind)
+    if align_keys:
+        await align_scalar_facets_to_existing(session, meta, rules_by_kind)
     session.add(meta)
     await session.flush()
 
@@ -848,9 +852,7 @@ async def _upsert_alias(
         if existing is not None:
             if journal is not None:
                 journal.append(
-                    RuleChange(
-                        source_name=source, before_action=existing.action, before_target=existing.target_name
-                    )
+                    RuleChange(source_name=source, before_action=existing.action, before_target=existing.target_name)
                 )
             await session.delete(existing)
             await session.flush()
@@ -1240,6 +1242,8 @@ async def clean_actor_names(
     meta: Metadata,
     actor_genders: Mapping[str, ActorGender] | None = None,
     rules_by_kind: RulesByKind | None = None,
+    *,
+    align_keys: bool = False,
 ) -> None:
     """拆 ``name(alias1, alias2)``: 展示名留真值, 别名并入 ActorAlias.
     须在 ``apply_facet_rules_to_metadata`` 之前运行. block 在解析前查原始名、解析后查展示名.
@@ -1248,7 +1252,7 @@ async def clean_actor_names(
     别名并入同样跳过别名已锁的演员.
 
     ``rules_by_kind`` 是调用方按本行候选名定向读取的规则, 覆盖原始名、``name(alias)`` 拆出的展示名
-    省略时现读规则表.
+    省略时现读规则表. ``align_keys`` 只在刮削 (自动写入) 打开: 名字按比对键归到已有演员, 手动写入保留用户写的名字.
     """
     raw_names = normalize_names(meta.actors)
     if not raw_names:
@@ -1263,7 +1267,7 @@ async def clean_actor_names(
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
-        actor = await resolve_actor_by_name(session, name)
+        actor = await resolve_actor_by_name(session, name, by_key=align_keys)
         assert actor is not None
         if _is_blocked(actor_rules, actor.name):
             continue
@@ -1485,9 +1489,7 @@ async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: S
             rows[rule.source_name] = rule
             state[rule.source_name] = (rule.action, rule.target_name)
     for change in reversed(changes):
-        expected = (
-            None if change.after_action is None else (change.after_action, change.after_target)
-        )
+        expected = None if change.after_action is None else (change.after_action, change.after_target)
         if state[change.source_name] != expected:
             raise UndoConflictError("合并后相关的别名规则又被改过, 无法自动撤销")
         state[change.source_name] = (

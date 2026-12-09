@@ -317,3 +317,19 @@ async def test_completed_merges_queue_sync_even_if_the_run_fails_later(repo: Rep
     [sync] = await _sync_payloads(repo)
     assert [(r.old, r.new) for r in sync.renames] == [("Foo Bar", "FooBar")]
     assert await _entity_names(repo) == ["FooBar", "Moodyz", "Moodyz Diva"]
+
+
+@pytest.mark.asyncio
+async def test_latin_only_actor_key_groups_go_pending(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="AIKA"), Actor(name="Aika"), Actor(name="三上悠亜"), Actor(name="三上 悠亜")])
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (1, 1)
+    assert await _entity_names(repo, FacetKind.ACTOR) == ["AIKA", "Aika", "三上悠亜"]
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(row.names) == ["AIKA", "Aika"] and row.source is FacetDedupSource.KEY

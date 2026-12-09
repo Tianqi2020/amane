@@ -15,8 +15,6 @@ from ..models import (
     FacetDedupReview,
     FacetDedupStatus,
     FacetKind,
-    FacetRule,
-    FacetRuleAction,
     Metadata,
     MetadataActor,
     Publisher,

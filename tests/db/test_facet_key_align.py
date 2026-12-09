@@ -136,7 +136,7 @@ async def test_actor_resolves_by_key(repo: Repository, name: str, expect_existin
     actor_id = await _actor(repo, "三上悠亜")
     await _alias(repo, actor_id, "みかみゆあ")
     async with repo._write_session() as session:
-        actor = await resolve_actor_by_name(session, name)
+        actor = await resolve_actor_by_name(session, name, by_key=True)
         assert actor is not None
         assert (actor.id == actor_id) is expect_existing
         if not expect_existing:
@@ -150,7 +150,7 @@ async def test_actor_key_ambiguity_creates_new_entity(repo: Repository) -> None:
     second = await _actor(repo, "Other")
     await _alias(repo, second, "yua-mikami")
     async with repo._write_session() as session:
-        actor = await resolve_actor_by_name(session, "yua mikami")
+        actor = await resolve_actor_by_name(session, "yua mikami", by_key=True)
         assert actor is not None
         assert actor.id not in (first, second)
         assert actor.name == "yua mikami"
@@ -167,3 +167,44 @@ async def test_match_key_follows_rename_and_insert(repo: Repository) -> None:
         session.add(studio)
         await session.commit()
         assert studio.match_key == "cd"
+
+
+@pytest.mark.parametrize(
+    ("existing", "incoming", "merged"),
+    [
+        pytest.param("AIKA", "Aika", False, id="纯拉丁字母不按键认成同一人"),
+        pytest.param("Yua Mikami", "yua-mikami", False, id="纯拉丁字母带标点也不认"),
+        pytest.param("三上悠亜 Yua", "三上悠亜Yua", True, id="含汉字照旧按键认"),
+    ],
+)
+async def test_actor_key_resolution_skips_latin_only_names(
+    repo: Repository, existing: str, incoming: str, merged: bool
+) -> None:
+    actor_id = await _actor(repo, existing)
+    async with repo._write_session() as session:
+        actor = await resolve_actor_by_name(session, incoming, by_key=True)
+        assert actor is not None and (actor.id == actor_id) is merged
+        await session.commit()
+
+
+async def test_actor_key_resolution_is_off_by_default(repo: Repository) -> None:
+    actor_id = await _actor(repo, "三上悠亜")
+    async with repo._write_session() as session:
+        actor = await resolve_actor_by_name(session, "三上 悠亜")
+        assert actor is not None and actor.id != actor_id
+        await session.commit()
+
+
+async def test_manual_writes_keep_what_the_user_typed(repo: Repository) -> None:
+    """按键归一只在自动写入 (刮削) 做; 手动 PATCH 保留用户写的值."""
+    from amane.db.repo_types import WriteMode
+
+    await _seed(repo, FacetKind.STUDIO, {"Foo Bar": 3})
+    await _actor(repo, "三上悠亜")
+    scraped = await repo.upsert_metadata(number="KEY-9", studio="foo-bar", actors=["三上 悠亜"])
+    assert scraped.studio == "Foo Bar" and scraped.actors == ["三上悠亜"]
+    assert scraped.id is not None
+
+    manual = await repo.update_metadata(scraped.id, mode=WriteMode.MANUAL, studio="foo-bar", actors=["三上 悠亜"])
+
+    assert manual is not None and manual.studio == "foo-bar" and manual.actors == ["三上 悠亜"]

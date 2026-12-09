@@ -342,7 +342,9 @@ async def test_undo_restores_rewired_inbound_rules(repo: Repository) -> None:
     """合并时 ``X→B`` 被压成 ``X→A``; 撤销要还原成 ``X→B``."""
     await _films(repo, FacetKind.STUDIO, {"Foo Bar": ["M-1", "M-2"], "FooBar": ["M-3"]})
     async with repo._write_session() as session:
-        session.add(FacetRule(kind=FacetKind.STUDIO, source_name="X", action=FacetRuleAction.ALIAS, target_name="FooBar"))
+        session.add(
+            FacetRule(kind=FacetKind.STUDIO, source_name="X", action=FacetRuleAction.ALIAS, target_name="FooBar")
+        )
         await session.commit()
     draft = _draft(FacetKind.STUDIO, ["Foo Bar", "FooBar"])
     merged = await repo.merge_facet_group(
