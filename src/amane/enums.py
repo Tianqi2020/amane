@@ -1,6 +1,23 @@
 from enum import StrEnum
 
 
+class NfoRetryItemKind(StrEnum):
+    """审核页「重试」的条目类别."""
+
+    FIELD = "field"
+    IDENTITY = "identity"
+
+
+class NfoRetryOutcome(StrEnum):
+    """审核页「重试」一条的结果."""
+
+    DECIDED = "decided"
+    PENDING = "pending"
+    RESCRAPE = "rescrape"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
 class SiteName(StrEnum):
     """爬虫站点名称 (影片与演员源共用)."""
 

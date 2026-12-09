@@ -5309,6 +5309,148 @@ export type NfoReadjudicateResponse = {
 };
 
 /**
+ * NfoRetryItem
+ */
+export type NfoRetryItem = {
+    kind: NfoRetryItemKind;
+    /**
+     * Id
+     */
+    id: number;
+    outcome: NfoRetryOutcome;
+};
+
+/**
+ * NfoRetryItemKind
+ *
+ * 审核页「重试」的条目类别.
+ */
+export type NfoRetryItemKind = 'field' | 'identity';
+
+/**
+ * NfoRetryOutcome
+ *
+ * 审核页「重试」一条的结果.
+ */
+export type NfoRetryOutcome = 'decided' | 'pending' | 'rescrape' | 'skipped' | 'failed';
+
+/**
+ * NfoRetryRequest
+ */
+export type NfoRetryRequest = {
+    /**
+     * Field Review Ids
+     *
+     * 要重试的字段冲突判定记录 id
+     */
+    field_review_ids?: Array<number>;
+    /**
+     * Identity Review Ids
+     *
+     * 要重试的身份审核 id
+     */
+    identity_review_ids?: Array<number>;
+    /**
+     * All Pending
+     *
+     * 为真时重试全部待审条目, 忽略上面两个列表
+     */
+    all_pending?: boolean;
+    /**
+     * 配合 all_pending: 只重试这一类; 缺省为两类都重试
+     */
+    kind?: NfoRetryItemKind | null;
+};
+
+/**
+ * NfoRetryResponse
+ */
+export type NfoRetryResponse = {
+    /**
+     * Accepted Fields
+     */
+    accepted_fields: number;
+    /**
+     * Accepted Identities
+     */
+    accepted_identities: number;
+    /**
+     * Skipped Not Pending
+     */
+    skipped_not_pending: number;
+    /**
+     * Skipped In Flight
+     */
+    skipped_in_flight: number;
+    /**
+     * Background
+     */
+    background: boolean;
+    /**
+     * Items
+     */
+    items: Array<NfoRetryItem>;
+    /**
+     * Rescrape Task Ids
+     */
+    rescrape_task_ids: Array<number>;
+    /**
+     * Organize Task Ids
+     */
+    organize_task_ids: Array<number>;
+};
+
+/**
+ * NfoRetryStatus
+ */
+export type NfoRetryStatus = {
+    /**
+     * Running
+     */
+    running: boolean;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Done
+     */
+    done: number;
+    /**
+     * Decided
+     */
+    decided: number;
+    /**
+     * Pending
+     */
+    pending: number;
+    /**
+     * Rescrape
+     */
+    rescrape: number;
+    /**
+     * Skipped
+     */
+    skipped: number;
+    /**
+     * Failed
+     */
+    failed: number;
+    /**
+     * Organize Queued
+     */
+    organize_queued: number;
+    /**
+     * Busy Field Review Ids
+     */
+    busy_field_review_ids: Array<number>;
+    /**
+     * Busy Identity Review Ids
+     */
+    busy_identity_review_ids: Array<number>;
+};
+
+/**
  * NfoReviewChoice
  */
 export type NfoReviewChoice = 'nfo' | 'online' | 'union' | 'custom';
@@ -10757,6 +10899,63 @@ export type ReadjudicateNfoReviewsResponses = {
 };
 
 export type ReadjudicateNfoReviewsResponse = ReadjudicateNfoReviewsResponses[keyof ReadjudicateNfoReviewsResponses];
+
+export type RetryNfoReviewsData = {
+    body: NfoRetryRequest;
+    path?: never;
+    query?: never;
+    url: '/api/nfo-reviews/retry';
+};
+
+export type RetryNfoReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RetryNfoReviewsError = RetryNfoReviewsErrors[keyof RetryNfoReviewsErrors];
+
+export type RetryNfoReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoRetryResponse;
+};
+
+export type RetryNfoReviewsResponse = RetryNfoReviewsResponses[keyof RetryNfoReviewsResponses];
+
+export type NfoRetryStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/nfo-reviews/retry/status';
+};
+
+export type NfoRetryStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoRetryStatus;
+};
+
+export type NfoRetryStatusResponse = NfoRetryStatusResponses[keyof NfoRetryStatusResponses];
+
+export type CancelNfoRetryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/nfo-reviews/retry/cancel';
+};
+
+export type CancelNfoRetryResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoRetryStatus;
+};
+
+export type CancelNfoRetryResponse = CancelNfoRetryResponses[keyof CancelNfoRetryResponses];
 
 export type ListSeriesFolderReviewsData = {
     body?: never;

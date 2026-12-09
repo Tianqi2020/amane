@@ -95,6 +95,10 @@ class AsyncWorker:
     def active_count(self) -> int:
         return len(self._active_tasks)
 
+    def handler(self, task_type: TaskType) -> TaskHandler[Any, Any] | None:
+        """该类型任务当前的处理器; 供需要与处理器共用同一依赖 (如裁决器) 的调用方读取."""
+        return self._handlers.get(task_type)
+
     @property
     def is_paused(self) -> bool:
         """暂停时循环仍在, 不再 claim 新任务; 已认领的继续执行."""
