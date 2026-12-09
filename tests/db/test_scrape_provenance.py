@@ -70,6 +70,24 @@ async def test_record_merges_stages_independently(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_record_drop_removes_stage_entries(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("ABC-003")
+    assert meta.id is not None
+    stages = {"aggregate": _entry("a1"), "translate": _entry("t1", k=1), "images": _entry("i1")}
+    await repo.record_provenance(meta.id, code_version="v1", task_id=1, stages=stages)
+    # 写入与删除同时给: 删的是旧记录, 没提到的步骤原样保留; 只给 drop 也会执行; 删不存在的步骤无事发生.
+    await repo.record_provenance(
+        meta.id, code_version="v2", task_id=2, stages={"aggregate": _entry("a2")}, drop=["translate", "legacy_nfo"]
+    )
+    row = await repo.get_provenance(meta.id)
+    assert row is not None and set(row.stages) == {"aggregate", "images"} and set(row.values) == {"aggregate", "images"}
+    await repo.record_provenance(meta.id, code_version="v3", task_id=3, stages={}, drop=["images"])
+    row = await repo.get_provenance(meta.id)
+    assert row is not None and set(row.stages) == {"aggregate"}
+    assert row.stages["aggregate"]["fingerprint"] == "a2"
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_record_ignores_missing_metadata_and_empty_stages(repo: Repository) -> None:
     await repo.record_provenance(9999, code_version="v1", task_id=None, stages={"aggregate": _entry("a")})
     assert await repo.get_provenance(9999) is None
