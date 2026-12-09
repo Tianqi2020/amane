@@ -1,0 +1,77 @@
+from sqlalchemy import delete as sqla_delete
+from sqlmodel import col, select
+
+from ..models import MediaFile, OrganizeIntent
+from .base import RepositoryMixinBase, acquire_write_lock
+
+
+class OrganizeIntentsRepoMixin(RepositoryMixinBase):
+    """整理挪动前的意图记录, 见 ``OrganizeIntent``."""
+
+    async def begin_organize_intent(
+        self,
+        media_file_id: int,
+        *,
+        source_path: str,
+        dest_path: str,
+        library_root: str,
+        dest_library_id: int | None,
+        move_mode: str | None = None,
+    ) -> None:
+        """写入 (或覆盖) 一个文件的意图; 必须在移动文件之前提交."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(select(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_file_id))
+            ).first()
+            if row is None:
+                row = OrganizeIntent(
+                    media_file_id=media_file_id,
+                    source_path=source_path,
+                    dest_path=dest_path,
+                    library_root=library_root,
+                    dest_library_id=dest_library_id,
+                    move_mode=move_mode,
+                )
+            else:
+                row.source_path = source_path
+                row.dest_path = dest_path
+                row.library_root = library_root
+                row.dest_library_id = dest_library_id
+                row.move_mode = move_mode
+            session.add(row)
+            await session.commit()
+
+    async def clear_organize_intent(self, media_file_id: int) -> None:
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_file_id))
+            await session.commit()
+
+    async def get_organize_intent(self, media_file_id: int) -> OrganizeIntent | None:
+        async with self._session() as session:
+            stmt = select(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_file_id)
+            return (await session.exec(stmt)).first()
+
+    async def list_organize_intents(self) -> list[OrganizeIntent]:
+        async with self._session() as session:
+            return list((await session.exec(select(OrganizeIntent).order_by(col(OrganizeIntent.id)))).all())
+
+    async def delete_missing_media_file(self, media_id: int, path: str) -> bool:
+        """按「文件已不在磁盘」删一行, 统一给监控 / 刷新 / 整理清理 / 全局清理用.
+
+        同一个写事务里带两个条件: 行的路径仍是调用方看到的那条 (整理已提交新路径则不删),
+        且这行没有未收尾的整理意图 (文件可能正在被整理挪走). 返回是否真的删了.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            intents = select(col(OrganizeIntent.media_file_id))
+            result = await session.exec(
+                sqla_delete(MediaFile).where(
+                    col(MediaFile.id) == media_id,
+                    col(MediaFile.path) == path,
+                    col(MediaFile.id).not_in(intents),
+                )
+            )
+            await session.commit()
+            return bool(result.rowcount)

@@ -10,6 +10,7 @@ from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin
+from .organize_intents import OrganizeIntentsRepoMixin
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
     SeriesCatalogDetail,
@@ -35,6 +36,7 @@ __all__ = [
     "MetadataRepoMixin",
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
+    "OrganizeIntentsRepoMixin",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
     "SeriesCatalogDetail",

@@ -47,8 +47,10 @@ async def update_config(req: dict[str, Any], config: ConfigDep, runtime: Runtime
         logger.warning("config update rejected", error=str(e), sections=changed_sections)
         raise HTTPException(status_code=422, detail=str(e)) from e
 
-    await runtime.apply_rebuild()
-    logger.info("runtime rebuilt after config update", sections=changed_sections)
+    rebuilt = await runtime.apply_rebuild(skip_if_unchanged=True)
+    logger.info(
+        "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
+    )
 
     await runtime.event_bus.broadcast(Event(type=EventType.LOG, data={"type": "config.updated"}))
 
