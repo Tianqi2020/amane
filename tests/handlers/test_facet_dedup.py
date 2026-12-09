@@ -709,7 +709,7 @@ async def test_variant_group_without_llm_carries_evidence_in_reason(repo: Reposi
     [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert sorted(row.names) == ["Pati", "ぱーてぃー", "パーティー"]
     assert "平假名/片假名写法不同" in row.reason and "罗马字与假名对应" in row.reason
-    assert row.source is FacetDedupSource.RULE and row.confidence == 0.9
+    assert row.source is FacetDedupSource.RULE and row.confidence == 0.8  # 取最弱的一环
 
 
 @pytest.mark.asyncio
@@ -794,3 +794,35 @@ async def test_oversized_variant_family_never_auto_merges_through_the_llm(repo: 
     assert len(await _entity_names(repo, FacetKind.STUDIO)) == len(family)
     rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert any({"Satou", "Sato"} <= set(r.names) for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_actor_reading_pairs_are_pairs_not_supersets_and_rejecting_one_keeps_the_kana_group(
+    repo: Repository,
+) -> None:
+    await _actors(repo, ["Ai", "あい", "アイ", "愛", "藍", "真奈", "Mana"])
+    table = {"愛": ["あい"], "藍": ["あい"], "真奈": ["まな", "あい"]}
+
+    class Source:
+        async def readings(self, names, *, kind=None):  # type: ignore[no-untyped-def]
+            from amane.utils.name_variants import Reading
+
+            return {n: [Reading(n, "r18dev", kana=k) for k in ks] for n, ks in table.items() if n in names}
+
+    handler = FacetDedupHandler(repo, _hot(), reading_source=Source())
+    await handler.handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    groups = sorted(tuple(sorted(r.names)) for r in rows)
+    kana = tuple(sorted(["Ai", "あい", "アイ"]))
+    # 同一组假名只出现一次; 汉字名字各自与一个代表名成对; 真奈 的两个读法不把无关的 Mana 捆进来
+    assert groups.count(kana) == 1
+    assert sorted(set(groups)) == sorted({kana, ("あい", "愛"), ("あい", "藍"), ("あい", "真奈")})
+
+    pair = next(r for r in rows if sorted(r.names) == ["あい", "愛"])
+    assert pair.id is not None
+    await repo.reject_facet_dedup(pair.id)
+    await handler.handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    again = sorted(tuple(sorted(r.names)) for r in rows)
+    assert kana in again and ("あい", "愛") not in again
+    assert again.count(kana) == 1

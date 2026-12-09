@@ -5,6 +5,7 @@
 它能区分「ワンズファクトリー」与「ワンズファクトリ」.
 """
 
+import re
 import unicodedata
 from collections.abc import Iterable
 
@@ -80,6 +81,10 @@ _PLACEHOLDER_WORDS = frozenset(
 )
 
 
+_ROLE_PLACEHOLDER = re.compile("(?:監督|监督|導演|导演)?(?:不明|不詳|未詳|なし|無し|名無し)?")
+"""去掉空白和符号后只剩「监督 / 导演」字样与「不明 / 不詳 / なし」之类的占位词 (「監督 不明」「----監督」), 不含人名."""
+
+
 def is_placeholder_name(name: str, *, same_as: Iterable[str | None] = ()) -> bool:
     """站点用来占位的「人名」: 空、纯符号 (``----``)、占位词 (N/A / 不明 / なし),
     或与同片的片商 / 发行商 / 系列同名 (``same_as``, 按比对键比较; 站点把别的字段错填进来). 按模式判断, 不依赖名单里的具体名字."""
@@ -87,6 +92,8 @@ def is_placeholder_name(name: str, *, same_as: Iterable[str | None] = ()) -> boo
     if not text or text.casefold() in _PLACEHOLDER_WORDS:
         return True
     if not any(ch.isalnum() for ch in text):
+        return True
+    if _ROLE_PLACEHOLDER.fullmatch("".join(ch for ch in text if ch.isalnum())):
         return True
     key = match_key(text)
     return any(other and match_key(other) == key for other in same_as)

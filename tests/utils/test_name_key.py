@@ -88,3 +88,15 @@ def test_real_looking_names_are_kept(name: str) -> None:
 @pytest.mark.parametrize("name", ["監督不明", "名無し", "不詳", "未詳", "None", "---"])
 def test_more_placeholder_words(name: str) -> None:
     assert is_placeholder_name(name) is True
+
+
+@pytest.mark.parametrize(
+    "name", ["監督 不明", "----監督", "导演：不详".replace("不详", "不詳"), "監督・未詳", "【監督なし】", "監督"]
+)
+def test_role_label_placeholders(name: str) -> None:
+    assert is_placeholder_name(name) is True
+
+
+@pytest.mark.parametrize("name", ["監督太郎", "不明智", "なし崩"])
+def test_names_containing_role_words_are_kept(name: str) -> None:
+    assert is_placeholder_name(name) is False

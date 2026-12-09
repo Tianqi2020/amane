@@ -398,12 +398,16 @@ def find_variant_groups(
     *,
     max_group: int = MAX_GROUP,
     max_bucket: int = MAX_BUCKET,
+    weights: Mapping[str, int] | None = None,
 ) -> list[VariantGroup]:
     """在一批名字里找出写法变体候选组 (每组至少 2 个名字, 附依据). 纯函数, 不碰数据库.
 
     先按假名键与罗马字键 (含读音换来的键) 分桶, 桶内两两用 :func:`variant_matches` 确认.
-    假名 / 罗马字依据把名字连成组; 读音依据只把一个汉字名字挂到已有的组上 (每个汉字名字单独成一个组, 不把两个汉字名字连起来).
-    组超过 ``max_group`` 时按桶 (KANA / ROMAJI 子组) 拆开提交, 拆不开的丢弃并记日志; 超过 ``max_bucket`` 的桶跳过并记日志.
+    假名 / 罗马字依据把名字连成组. 读音依据只产出「汉字名字 + 一个代表名」的两人组: 代表名取读音对得上的非汉字名字里,
+    优先含假名的, 再按 ``weights`` (如影片数, 大的优先) 与字典序确定; 不做超集、不把多个散名并成一组、不把两个汉字名字连起来
+    (用户对这对点「不是同一个」, 也不会压掉对应的假名组).
+    组超过 ``max_group`` 时按桶 (KANA / ROMAJI 子组) 拆开提交, 拆不开的丢弃并记日志.
+    桶的 ``max_bucket`` 上限只数非汉字名字 (汉字对汉字本不配对, 同音汉字再多也不算含糊).
     """
     unique = list(dict.fromkeys(names))
     buckets: dict[str, set[str]] = {}
@@ -439,50 +443,42 @@ def find_variant_groups(
     for members in buckets.values():
         if len(members) < 2:
             continue
-        if len(members) > max_bucket:
+        hans = sorted(name for name in members if _keys(name) is None)
+        others = sorted(members.difference(hans))
+        if len(others) > max_bucket:
             skipped_buckets += 1
             continue
-        ordered = sorted(members)
-        for index, first in enumerate(ordered):
-            for second in ordered[index + 1 :]:
-                found = evidence_of(first, second)
-                plain = [e for e in found if not e.kind.startswith(READING_PREFIX)]
-                if plain:
-                    parent[find(first)] = find(second)
-                elif found:
-                    han, other = (first, second) if _keys(first) is None else (second, first)
-                    reading_links.setdefault(han, set()).add(other)
+        pairs = [(first, second) for index, first in enumerate(others) for second in others[index + 1 :]]
+        pairs += [(han, other) for han in hans for other in others]
+        for first, second in pairs:
+            found = evidence_of(first, second)
+            if any(not e.kind.startswith(READING_PREFIX) for e in found):
+                parent[find(first)] = find(second)
+            elif found:
+                han, other = (first, second) if _keys(first) is None else (second, first)
+                reading_links.setdefault(han, set()).add(other)
     if skipped_buckets:
         logger.info("name variants: oversized buckets skipped", buckets=skipped_buckets, max_bucket=max_bucket)
 
     components: dict[str, set[str]] = {}
     for name in list(parent):
         components.setdefault(find(name), set()).add(name)
-    candidates: list[frozenset[str]] = []
+    groups: set[frozenset[str]] = set()
     dropped = 0
     for component in components.values():
         if len(component) < 2:
             continue
         if len(component) <= max_group:
-            candidates.append(frozenset(component))
+            groups.add(frozenset(component))
             continue
         subs = {frozenset(m & component) for m in buckets.values() if 2 <= len(m & component) <= max_group}
         subs = {s for s in subs if not any(s < other for other in subs)}
         if not subs:
             dropped += 1
-        candidates.extend(subs)
-    in_group = {name for group in candidates for name in group}
-    groups = set(candidates)
+        groups.update(subs)
     for han, others in reading_links.items():
-        attached = [g for g in candidates if g & others]
-        loose = others - in_group
-        for group in attached:
-            if len(group) + 1 <= max_group:
-                groups.add(group | {han})
-            else:
-                dropped += 1
-        if loose and len(loose) + 1 <= max_group:
-            groups.add(frozenset(loose | {han}))
+        representative = min(others, key=lambda name: (not has_kana(name), -(weights or {}).get(name, 0), name))
+        groups.add(frozenset((han, representative)))
     if dropped:
         logger.info("name variants: oversized groups dropped", groups=dropped, max_group=max_group)
 

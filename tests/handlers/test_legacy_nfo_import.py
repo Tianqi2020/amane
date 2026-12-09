@@ -796,3 +796,14 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
     [review] = outcome.reviews
     assert review.field is F.ACTORS and review.status is NfoReviewStatus.PENDING
     assert review.reason == "" and not review.reason.startswith("兜底规则:")
+
+
+def test_imported_directors_drop_placeholders_like_the_aggregate_path() -> None:
+    from amane.enums import MetadataField
+    from amane.handlers.legacy_nfo import set_field
+
+    meta = AggregatedMetadata(number="X-1")
+    meta.studio = "Moodyz"
+    set_field(meta, MetadataField.DIRECTORS, ["監督 不明", "----", "moodyz", "X", "前田文豪"])
+
+    assert meta.directors == ["X", "前田文豪"]

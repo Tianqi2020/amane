@@ -241,3 +241,39 @@ def test_oversized_family_is_split_into_kana_subgroup_instead_of_dropped() -> No
     assert [sorted(g.names) for g in groups if KANA in {e.kind for e in g.evidence}] == [
         sorted(["さとう", "サトウ", "さとお"])
     ]
+
+
+def _kanji_readings(kana: str, *names: str) -> dict[str, list[Reading]]:
+    return {name: [Reading(name, "r18dev", kana=kana)] for name in names}
+
+
+def test_reading_links_produce_only_pairs_with_one_representative() -> None:
+    names = ["Ai", "あい", "アイ", "愛", "藍", "亜衣", "真奈"]
+    readings = {
+        **_kanji_readings("あい", "愛", "藍", "亜衣"),
+        "真奈": [Reading("真奈", "r18dev", kana="まな"), Reading("真奈", "r18dev", kana="あい")],
+    }
+    groups = {tuple(sorted(g.names)) for g in find_variant_groups(names, readings)}
+    kana_group = tuple(sorted(["Ai", "あい", "アイ"]))
+    assert kana_group in groups
+    pairs = [g for g in groups if len(g) == 2 and any(n in {"愛", "藍", "亜衣", "真奈"} for n in g)]
+    assert sorted(pairs) == sorted(tuple(sorted((han, "あい"))) for han in ("愛", "藍", "亜衣", "真奈"))
+    assert all(set(g) == {"Ai", "あい", "アイ"} or len(g) == 2 for g in groups)
+
+
+def test_representative_prefers_kana_then_weight_then_name() -> None:
+    names = ["Mana", "Maná", "愛"]
+    readings = _kanji_readings("まな", "愛")
+    [group] = find_variant_groups(["Mana", "Mana-x", "愛"], readings, weights={"Mana": 1})
+    assert group.names == {"愛", "Mana"}
+    heavy = find_variant_groups(["Aaa Mana", "Mana", "愛"], readings, weights={"Aaa Mana": 0, "Mana": 5})
+    assert {frozenset(g.names) for g in heavy} == {frozenset({"愛", "Mana"})}
+    del names
+
+
+def test_many_same_reading_han_names_do_not_swamp_the_bucket() -> None:
+    han = [f"愛{chr(0x4E00 + i)}" for i in range(45)]
+    readings = _kanji_readings("あい", *han)
+    groups = {tuple(sorted(g.names)) for g in find_variant_groups(["Ai", "あい", "アイ", *han], readings)}
+    assert tuple(sorted(["Ai", "あい", "アイ"])) in groups
+    assert not any(sum(n in han for n in g) >= 2 for g in groups)

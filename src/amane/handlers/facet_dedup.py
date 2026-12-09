@@ -192,7 +192,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """算出写法变体候选 (记进 ``run.variants``), 返回没被用户判过「不是同一个」的组."""
         run.readings = await self._readings(run.kind, entities)
         groups = []
-        for found in find_variant_groups([e.name for e in entities], run.readings):
+        for found in find_variant_groups(
+            [e.name for e in entities], run.readings, weights={e.name: e.count for e in entities}
+        ):
             names = sorted(found.names)
             if self._declined(names, declined) or self._distinct_genres(names):
                 continue
@@ -207,7 +209,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         entities = [e for e in await self._repo.list_facet_dedup_entities(run.kind) if e.name not in held]
         by_name = {entity.name: entity for entity in entities}
         for group in await self._variant_groups(run, entities, declined):
-            run.pending.append(self._variant_draft(run, group, by_name))
+            if not any(group <= set(draft.names) for draft, _counts in run.pending):
+                run.pending.append(self._variant_draft(run, group, by_name))
         await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
         run.result.pending = len(run.pending)
 
@@ -225,7 +228,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             kind=run.kind,
             names=[e.name for e in members],
             suggested_canonical=self._canonical(run.kind, members),
-            confidence=max(item.confidence for item in found),
+            confidence=min(item.confidence for item in found),
             reason=f"{reasons}, 需要人工确认",
             source=FacetDedupSource.RULE,
         )
