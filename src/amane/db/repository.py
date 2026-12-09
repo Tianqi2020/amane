@@ -34,6 +34,7 @@ class Repository(
     repos.NfoReviewsRepoMixin,
     repos.OrganizeIntentsRepoMixin,
     repos.OrphansRepoMixin,
+    repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
     repos.SeriesCatalogsRepoMixin,

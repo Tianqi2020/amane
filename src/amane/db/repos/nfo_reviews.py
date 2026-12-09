@@ -104,13 +104,18 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         out: dict[str, int] = {}
         if not wanted:
             return out
+        by_name: dict[str, set[int]] = {}
         async with self._session() as session:
             for batch in chunks(wanted):
                 found = (
                     await session.exec(select(col(Actor.id), col(Actor.name)).where(col(Actor.name).in_(batch)))
                 ).all()
-                out.update({name: actor_id for actor_id, name in found if actor_id is not None})
-            rest = [n for n in wanted if n not in out]
+                for actor_id, name in found:
+                    if actor_id is not None:
+                        by_name.setdefault(name, set()).add(actor_id)
+            out.update({n: next(iter(ids)) for n, ids in by_name.items() if len(ids) == 1})
+            # 展示名重名 (歧义) 的名字不再按别名去猜.
+            rest = [n for n in wanted if n not in by_name]
             for batch in chunks(rest):
                 hits: dict[str, set[int]] = {}
                 for alias, actor_id in (

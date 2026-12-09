@@ -590,6 +590,9 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
     assert set(meta.raw) >= {"dmm", "javdb", "javbus", "local_nfo"}
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.identity_held is False
+    # 字段审核理由里写明改用与丢弃的站点.
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=20)
+    assert rows and all("已改用 javbus、javdb 的数据, 丢弃 dmm" in r.review.reason for r in rows)
 
 
 @pytest.mark.asyncio
