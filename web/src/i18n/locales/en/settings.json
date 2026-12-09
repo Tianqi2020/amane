@@ -412,6 +412,14 @@
             "label": "API Token",
             "description": "Access token for this site"
           },
+          "route_by_number": {
+            "label": "Route by number",
+            "description": "Query this site only when the number prefix is in the built-in table or the extra prefixes below; off = query every title"
+          },
+          "extra_number_prefixes": {
+            "label": "Extra prefixes",
+            "description": "Added to the built-in table: label letter prefixes (e.g. ABW, case-insensitive, leading digits ignored); entries starting with re: are regexes matched against the whole number"
+          },
           "official_routes": {
             "label": "Maker routes",
             "description": "Map title prefixes to studios",
