@@ -147,6 +147,7 @@ from .tasks import (
     TaskListResponse,
     TaskResponse,
     TaskSubmission,
+    TaskWorkerHoldRequest,
     TaskWorkerResponse,
     UpscaleSubmission,
 )
@@ -295,6 +296,7 @@ __all__ = [
     "TaskListResponse",
     "TaskResponse",
     "TaskSubmission",
+    "TaskWorkerHoldRequest",
     "TaskWorkerResponse",
     "TestModeClearResiduesResponse",
     "TestModeCommitResponse",

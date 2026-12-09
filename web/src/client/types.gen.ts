@@ -8640,6 +8640,18 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync';
 
 /**
+ * TaskWorkerHoldRequest
+ */
+export type TaskWorkerHoldRequest = {
+    /**
+     * Types
+     *
+     * 要挡住 / 放行的任务类型
+     */
+    types: Array<TaskType>;
+};
+
+/**
  * TaskWorkerResponse
  */
 export type TaskWorkerResponse = {
@@ -8647,6 +8659,12 @@ export type TaskWorkerResponse = {
      * Paused
      */
     paused: boolean;
+    /**
+     * Held Types
+     *
+     * 被挡住 (不认领) 的任务类型
+     */
+    held_types?: Array<TaskType>;
 };
 
 /**
@@ -9394,6 +9412,10 @@ export type WorkerConfig = {
      * Shutdown Timeout
      */
     shutdown_timeout?: number;
+    /**
+     * Held Types
+     */
+    held_types?: Array<TaskType>;
 };
 
 export type HealthCheckData = {
@@ -13341,6 +13363,56 @@ export type GetTaskWorkerResponses = {
 };
 
 export type GetTaskWorkerResponse = GetTaskWorkerResponses[keyof GetTaskWorkerResponses];
+
+export type HoldTaskTypesData = {
+    body: TaskWorkerHoldRequest;
+    path?: never;
+    query?: never;
+    url: '/api/tasks/worker/hold';
+};
+
+export type HoldTaskTypesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type HoldTaskTypesError = HoldTaskTypesErrors[keyof HoldTaskTypesErrors];
+
+export type HoldTaskTypesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskWorkerResponse;
+};
+
+export type HoldTaskTypesResponse = HoldTaskTypesResponses[keyof HoldTaskTypesResponses];
+
+export type ReleaseTaskTypesData = {
+    body: TaskWorkerHoldRequest;
+    path?: never;
+    query?: never;
+    url: '/api/tasks/worker/release';
+};
+
+export type ReleaseTaskTypesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReleaseTaskTypesError = ReleaseTaskTypesErrors[keyof ReleaseTaskTypesErrors];
+
+export type ReleaseTaskTypesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskWorkerResponse;
+};
+
+export type ReleaseTaskTypesResponse = ReleaseTaskTypesResponses[keyof ReleaseTaskTypesResponses];
 
 export type PauseTaskWorkerData = {
     body?: never;
