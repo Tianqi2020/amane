@@ -15162,6 +15162,13 @@ export const TagTranslationRepairResultSchema = {
             title: 'Alias Rules Deleted',
             default: 0
         },
+        deleted_alias_rules: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Deleted Alias Rules'
+        },
         tags_changed: {
             type: 'integer',
             title: 'Tags Changed',
