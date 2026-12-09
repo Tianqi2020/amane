@@ -1435,6 +1435,20 @@ export type DesktopResponse = {
 };
 
 /**
+ * DisagreementMajority
+ */
+export type DisagreementMajority = {
+    /**
+     * Value
+     */
+    value: string | number | Array<string>;
+    /**
+     * Sites
+     */
+    sites: Array<string>;
+};
+
+/**
  * DiscardArchiveStatus
  */
 export type DiscardArchiveStatus = {
@@ -1833,6 +1847,30 @@ export type ErrorRow = {
      * Message
      */
     message: string;
+};
+
+/**
+ * ExcludedSource
+ *
+ * 站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.
+ */
+export type ExcludedSource = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Conflicts With
+     */
+    conflicts_with?: Array<string>;
+    /**
+     * Dimensions
+     */
+    dimensions?: Array<string>;
+    /**
+     * Needs Review
+     */
+    needs_review?: boolean;
 };
 
 /**
@@ -2577,6 +2615,33 @@ export type FeedUpdateRequest = {
 };
 
 /**
+ * FieldDisagreement
+ *
+ * 取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.
+ */
+export type FieldDisagreement = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Chosen Site
+     */
+    chosen_site: string;
+    /**
+     * Chosen
+     */
+    chosen: string | number | Array<string>;
+    majority: DisagreementMajority;
+    /**
+     * Values
+     */
+    values: {
+        [key: string]: string | number | Array<string>;
+    };
+};
+
+/**
  * FileItem
  */
 export type FileItem = {
@@ -2878,7 +2943,7 @@ export type IdentityAction = 'same';
 /**
  * IdentityDifference
  *
- * 旧 NFO 与网上不一致的一项 (标题仅供参考).
+ * 旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.
  */
 export type IdentityDifference = {
     field: MetadataField;
@@ -2890,6 +2955,10 @@ export type IdentityDifference = {
      * Online
      */
     online: string | number | Array<string> | null;
+    /**
+     * Site
+     */
+    site?: string | null;
 };
 
 /**
@@ -6233,6 +6302,74 @@ export type PosterUpscaleSubmission = {
 };
 
 /**
+ * ProvenanceStage
+ */
+export type ProvenanceStage = 'aggregate' | 'translate' | 'images' | 'legacy_nfo' | 'nfo_write';
+
+/**
+ * ProvenanceStageSummary
+ */
+export type ProvenanceStageSummary = {
+    stage: ProvenanceStage;
+    /**
+     * Fingerprint
+     *
+     * 当前设置下该步骤的指纹
+     */
+    fingerprint: string;
+    /**
+     * Recorded
+     *
+     * 该步骤有记录的影片数
+     */
+    recorded: number;
+    /**
+     * Unrecorded
+     *
+     * 该步骤没有记录的影片数; 可选步骤未执行过的影片同样计入
+     */
+    unrecorded: number;
+    /**
+     * Stale Settings
+     *
+     * 记录的指纹与当前不同的影片数
+     */
+    stale_settings: number;
+    /**
+     * Stale Code
+     *
+     * 记录的代码版本与当前不同的影片数
+     */
+    stale_code: number;
+};
+
+/**
+ * ProvenanceSummaryResponse
+ */
+export type ProvenanceSummaryResponse = {
+    /**
+     * Code Version
+     */
+    code_version: string;
+    /**
+     * Total
+     *
+     * 影片总数
+     */
+    total: number;
+    /**
+     * Without Record
+     *
+     * 没有任何来历记录的影片数
+     */
+    without_record: number;
+    /**
+     * Stages
+     */
+    stages: Array<ProvenanceStageSummary>;
+};
+
+/**
  * R18Config
  *
  * 放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
@@ -7153,6 +7290,18 @@ export type ScrapeResult = {
      * Translation Failed
      */
     translation_failed?: Array<string>;
+    /**
+     * Excluded Sources
+     */
+    excluded_sources?: Array<ExcludedSource>;
+    /**
+     * Disputed Sources
+     */
+    disputed_sources?: Array<ExcludedSource>;
+    /**
+     * Field Disagreements
+     */
+    field_disagreements?: Array<FieldDisagreement>;
 };
 
 /**
@@ -8434,6 +8583,63 @@ export type SrPendingResponse = {
  * SrPreset
  */
 export type SrPreset = 'realesr-photo-4x' | 'waifu-photo-2x';
+
+/**
+ * StaleProvenanceItem
+ */
+export type StaleProvenanceItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Recorded Fingerprint
+     */
+    recorded_fingerprint: string;
+    /**
+     * Recorded At
+     */
+    recorded_at: string | null;
+    /**
+     * Task Id
+     */
+    task_id: number | null;
+    /**
+     * Code Version
+     */
+    code_version: string | null;
+    /**
+     * Changed Keys
+     *
+     * 记录时与当前取值不同的设置路径, 升序
+     */
+    changed_keys: Array<string>;
+};
+
+/**
+ * StaleProvenanceResponse
+ */
+export type StaleProvenanceResponse = {
+    stage: ProvenanceStage;
+    /**
+     * Fingerprint
+     *
+     * 当前设置下该步骤的指纹
+     */
+    fingerprint: string;
+    /**
+     * Items
+     */
+    items: Array<StaleProvenanceItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
 
 /**
  * StereoFormat
@@ -11718,6 +11924,57 @@ export type CancelNfoRetryResponses = {
 };
 
 export type CancelNfoRetryResponse = CancelNfoRetryResponses[keyof CancelNfoRetryResponses];
+
+export type ProvenanceSummaryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/provenance/summary';
+};
+
+export type ProvenanceSummaryResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProvenanceSummaryResponse;
+};
+
+export type ProvenanceSummaryResponse2 = ProvenanceSummaryResponses[keyof ProvenanceSummaryResponses];
+
+export type StaleProvenanceData = {
+    body?: never;
+    path?: never;
+    query: {
+        stage: ProvenanceStage;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/provenance/stale';
+};
+
+export type StaleProvenanceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StaleProvenanceError = StaleProvenanceErrors[keyof StaleProvenanceErrors];
+
+export type StaleProvenanceResponses = {
+    /**
+     * Successful Response
+     */
+    200: StaleProvenanceResponse;
+};
+
+export type StaleProvenanceResponse2 = StaleProvenanceResponses[keyof StaleProvenanceResponses];
 
 export type ListSeriesFolderReviewsData = {
     body?: never;

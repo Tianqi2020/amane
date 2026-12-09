@@ -142,6 +142,15 @@
       "ok": "Succeeded",
       "cache_hit": "Cached"
     },
+    "excludedSeparator": ", ",
+    "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",
+    "excluded": "Excluded: {{site}} (not the same film as {{main}} etc.: {{dimensions}})",
+    "excludedDimension": {
+      "date": "date",
+      "runtime": "runtime",
+      "actors": "actors",
+      "title": "title"
+    },
     "detail": {
       "unknown": "Unknown reason"
     },
