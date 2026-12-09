@@ -163,15 +163,46 @@ class TestDisputedSources:
         assert set(result.metadata.source_urls) == {"javdb", BUS}
 
     @pytest.mark.asyncio
-    async def test_authoritative_site_survives_two_aggregators_on_the_wrong_film(self) -> None:
+    async def test_two_authorities_exclude_aggregators_on_the_wrong_film(self) -> None:
+        data = _midv()
+        crawlers = _crawlers({"javdb": data[BUS], BUS: data[BUS], DMM: data[DMM], R18: data[R18]})
+        result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS, DMM, R18]))
+        assert {item["site"] for item in result.excluded_sources} == {"javdb", BUS}
+        assert result.identity_disputes == []
+        assert set(result.raw) == {DMM, R18}
+        assert result.metadata.field_sources["title"] == DMM
+        assert result.metadata.series is None
+
+    @pytest.mark.asyncio
+    async def test_single_authority_with_two_aggregators_on_another_film_only_disputes(self) -> None:
         data = _midv()
         crawlers = _crawlers({"javdb": data[BUS], BUS: data[BUS], DMM: data[DMM]})
         result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS, DMM]))
-        assert {item["site"] for item in result.excluded_sources} == {"javdb", BUS}
-        assert result.identity_disputes == []
-        assert set(result.raw) == {DMM}
-        assert result.metadata.field_sources["title"] == DMM
-        assert result.metadata.series is None
+        assert result.excluded_sources == []
+        assert {item["site"] for item in result.identity_disputes} == {"javdb", BUS}
+        assert set(result.raw) == {"javdb", BUS, DMM}
+
+    @pytest.mark.asyncio
+    async def test_second_phase_authority_conflicting_with_anchor_reopens_phase_one_exclusions(self) -> None:
+        """第一段 dmm 错、javdb 对 (javdb 被排除); 第二段 official 对、与 dmm 不同: 排除全部转为存疑, 标量重新取值."""
+        data = _midv()
+        # dmm 认错片 (数据取 javbus 那部), javdb / official 是对的.
+        wrong_dmm = data[BUS].model_copy(update={"source_url": "http://dmm/x"})
+        order = [DMM, "javdb", OFF]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({DMM: wrong_dmm, "javdb": data[DMM], OFF: data[OFF]})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert state.excluded == {}
+        assert set(state.disputed) == {"javdb", OFF}
+        assert state.identity_frozen
+        # 标量按全部结果重新取值 (链首 dmm), 拼接字段含全部来源.
+        assert state.result.field_sources["title"] == DMM
+        assert set(state.result.source_urls) == {DMM, "javdb", OFF}
+
+        result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(order), deferred_sites=frozenset({OFF}))
+        assert result.excluded_sources == []
+        assert set(result.raw) == {DMM, "javdb", OFF}
+        assert {item["site"] for item in result.identity_disputes} == {"javdb", OFF}
 
     @pytest.mark.asyncio
     async def test_dispute_in_phase_one_freezes_phase_two(self) -> None:
