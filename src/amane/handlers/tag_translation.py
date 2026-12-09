@@ -9,7 +9,7 @@ from ..db.repository import Repository
 from ..enums import Language, MetadataField
 from ..llm.protocol import Translator
 from ..parsing import VR_TAGS
-from ..utils.language import needs_llm_translation
+from ..utils.language import tag_needs_translation
 from ..utils.name_key import match_key
 
 logger = structlog.get_logger()
@@ -49,10 +49,22 @@ class TagTranslator:
         self._translator = translator
 
     async def translate(self, tags: list[str], target: Language, *, use_cache: bool) -> TagTranslationOutcome:
+        # 已是译名表里某行的译名 (按比对键) 说明它就是我们的定名, 原样保留, 不再翻.
+        defined = await self._repo.tag_translated_keys(target)
+
+        def wanted(tag: str) -> bool:
+            value = tag.strip()
+            return (
+                bool(value)
+                and not _is_vr(tag)
+                and tag_needs_translation(value, target)
+                and match_key(value) not in defined
+            )
+
         # 按比对键先去重再翻译: 写法只差全半角、中点的标签只问一次.
         pending: dict[str, str] = {}
         for tag in tags:
-            if tag.strip() and not _is_vr(tag) and needs_llm_translation(tag.strip(), target):
+            if wanted(tag):
                 pending.setdefault(match_key(tag), tag.strip())
 
         resolved = await self._resolve(pending, target, use_cache=use_cache)
@@ -60,29 +72,16 @@ class TagTranslator:
         failed = False
         out: list[str] = []
         for tag in tags:
-            value = tag.strip()
-            if not value or _is_vr(tag):
+            if not wanted(tag):
                 out.append(tag)
                 continue
-            if needs_llm_translation(value, target):
-                translated = resolved.get(match_key(tag))
-                if translated is None:
-                    failed = True
-                    out.append(tag)
-                else:
-                    out.append(translated)
-                continue
-            out.append(await self._convert_script(tag, target))
+            translated = resolved.get(match_key(tag))
+            if translated is None:
+                failed = True
+                out.append(tag)
+            else:
+                out.append(translated)
         return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=failed)
-
-    async def _convert_script(self, tag: str, target: Language) -> str:
-        """已是目标语言的标签只做简繁转换 (翻译器内部走 zhconv, 不经 LLM); 失败保留原文."""
-        try:
-            converted = await self._translator.translate(tag.strip(), target, MetadataField.TAGS, use_cache=True)
-        except Exception as e:
-            logger.warning("tag script conversion failed, keeping original", error=str(e))
-            return tag
-        return converted or tag
 
     async def _resolve(self, pending: dict[str, str], target: Language, *, use_cache: bool) -> dict[str, str | None]:
         """比对键 → 译名; 查不到且翻译失败的为 ``None``."""
