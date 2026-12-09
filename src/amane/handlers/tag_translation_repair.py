@@ -13,7 +13,7 @@ from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetDedupEntity, FacetRename, MechanicalTagTranslation, MetadataFacetChange
 from ..db.repository import Repository
 from ..enums import Language
-from ..parsing import is_vr_tag
+from ..parsing import is_protected_vr_spelling
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.language import has_kana
 from ..utils.name_key import match_key
@@ -180,7 +180,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
 
     @staticmethod
     def _desired(name: str, target: Language, table: dict[str, str]) -> str:
-        if is_vr_tag(name):
+        if is_protected_vr_spelling(name):
             return name
         if has_kana(name):
             translated = table.get(match_key(name))
@@ -215,7 +215,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         ranked = sorted(
             group,
             key=lambda e: (
-                not is_vr_tag(e.name),
+                not is_protected_vr_spelling(e.name),
                 to_target_glyphs(e.name, target) != e.name,
                 -e.count,
                 e.id,
