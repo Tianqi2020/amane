@@ -109,6 +109,8 @@ async def test_rename_actor_with_review_rewrites_films_and_can_be_undone(repo: R
     assert undone is not None and undone.skipped == 0
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.name == "河北彩伽"
+    # 新名挂回别名: 回到改名前 (新名是别名行) 的状态.
+    assert await repo.get_actor_aliases(actor_id) == ["河北彩花"]
     meta = await repo.get_metadata_by_number("ACT-1")
     assert meta is not None and meta.actors == ["河北彩伽", "共演者"]
 
@@ -128,6 +130,27 @@ async def test_rename_actor_with_review_refuses(repo: Repository, case: str, tar
     assert (await repo.list_facet_dedup_reviews())[1] == 0
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.name == "甲"
+
+
+async def test_manual_actor_rename_leaves_a_pin_marker(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    actor_id = await _actor_id(repo, "甲")
+
+    assert not await repo.facet_name_pinned(FacetKind.ACTOR, "甲")
+    change = await repo.rename_facet_change(FacetKind.ACTOR, actor_id, "甲新")
+
+    assert [(r.old, r.new) for r in change.renames] == [("甲", "甲新")]
+    assert await repo.facet_name_pinned(FacetKind.ACTOR, "甲新")
+    assert not await repo.facet_name_pinned(FacetKind.ACTOR, "甲")
+    assert not await repo.facet_name_pinned(FacetKind.ACTOR, "乙")
+    [row] = (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.RENAMED]))[0]
+    assert (row.source, row.names, row.decided_canonical) == (FacetDedupSource.MANUAL, ["甲", "甲新"], "甲新")
+    # 名字没变不留标记.
+    await repo.rename_facet_change(FacetKind.ACTOR, actor_id, "甲新")
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.RENAMED]))[1] == 1
+    # 自动改名 (sougouwiki) 不算用户定的.
+    await repo.rename_actor_with_review(actor_id, "甲新2", _draft(["甲新", "甲新2"]))
+    assert not await repo.facet_name_pinned(FacetKind.ACTOR, "甲新2")
 
 
 async def test_add_pending_dedupes_and_respects_decisions(repo: Repository) -> None:
