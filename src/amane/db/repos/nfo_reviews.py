@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -17,7 +17,7 @@ from ..models import (
     NfoReviewStatus,
 )
 from ..repo_types import _utcnow
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
 @dataclass(frozen=True)
@@ -94,6 +94,40 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 review.metadata_id = metadata_id
                 session.add(review)
             await session.commit()
+
+    async def clear_stale_reviews(
+        self, *, metadata_ids: Collection[int], media_file_ids: Collection[int]
+    ) -> tuple[int, int]:
+        """重新刮削前清掉范围内上一轮的待审: 返回 (字段审核条数, 身份审核条数).
+
+        - 字段审核只删 ``PENDING`` / ``LLM`` (大模型的判定也可能是错的); ``MANUAL`` 保留.
+        - 身份审核只删 ``PENDING``: 是否暂扣只看这一行 (``identity_gate``), 删掉即解除; 重刮若仍有差别会重新 ``hold_identity``.
+          ``RESOLVED`` (含人工确认) 保留, 它是「同一份旧 NFO 不反复确认」的记忆.
+        同一事务提交; 不动条目字段、旧 NFO 快照、评分 / 标签 / 译文缓存.
+        """
+        meta_ids = sorted(set(metadata_ids))
+        file_ids = sorted(set(media_file_ids))
+        fields = identities = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for chunk in chunks(meta_ids):
+                result = await session.exec(
+                    delete(NfoFieldReview).where(
+                        col(NfoFieldReview.metadata_id).in_(chunk),
+                        col(NfoFieldReview.status).in_([NfoReviewStatus.PENDING, NfoReviewStatus.LLM]),
+                    )
+                )
+                fields += result.rowcount
+            for chunk in chunks(file_ids):
+                result = await session.exec(
+                    delete(IdentityReview).where(
+                        col(IdentityReview.media_file_id).in_(chunk),
+                        col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+                    )
+                )
+                identities += result.rowcount
+            await session.commit()
+        return fields, identities
 
     async def list_nfo_reviews(
         self,
