@@ -3,8 +3,8 @@
 import { type DefaultError, type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { batchActorGender, batchActors, batchActorUserTags, batchDeleteFacetRules, batchDeleteMedia, batchFacets, batchFeedItems, batchMetadata, batchMetadataUserTags, batchRestoreNfo, batchSavedQueries, batchScrapeMetadata, batchSetStereoFormat, batchSubmitTasks, batchTasks, batchUpdateFileMarks, batchUpdateNfoRating, browserBackends, callTool, cancelAguiTurn, checkConnectivity, clearActorPerson, clearDataUsageItems, clearTestModeResidues, clouddriveNotify, commitTestMode, createAgentSession, createComment, createFeed, createLibrary, createSavedQuery, createSchedule, createUserTags, cropActorAvatar, cropPosterFromThumb, decideTaskResume, deleteAgentSession, deleteComment, deleteFeed, deleteLibrary, deleteMedia, deleteMetadata, deleteSchedule, desktopInfo, discardMetadata, expandCleanupSelection, generateAgentSessionTitle, getActor, getAgentGuide, getAgentTrace, getCleanupInventory, getCleanupInventoryNodes, getCleanupTrash, getConfig, getConfigSchema, getDataUsage, getDbSchema, getDiscardArchives, getFacet, getFeed, getImageTrash, getLibrary, getMedia, getMetadata, getMetadataSchema, getPathTemplateSchema, getPlugin, getRelease, getSavedQuery, getSavedQueryResult, getSchedule, getScheduleSchema, getSeriesCatalogBySeries, getTask, getTaskChildren, getTaskLog, getTaskRecord, getTaskResume, getTaskSchema, getTaskWorker, getTestMode, getToolCatalog, getToolDetail, healthCheck, installPlugin, listActors, listAgentSessions, listAllFeedItems, listDuplicateReviews, listFacetRules, listFacets, listFeedItems, listFeeds, listFiles, listIdentityReviews, listLibraries, listMedia, listMetadata, listNfoReviews, listPlaybackSources, listPlaybackStreams, listPlugins, listSavedQueries, listSchedules, listSeriesCatalogs, listSeriesFolderReviews, listTasks, markSeriesWorksSeen, mergeFacets, mergeMetadata, mergeMetadataEntries, type Options, pauseTaskWorker, playMetadata, playMetadataHlsPart, playMetadataPlaylist, playMetadataSubtitle, playStream, playStreamHlsPart, playStreamPlaylist, playStreamSubtitle, pollFeed, proxyImage, readjudicateNfoReviews, releaseSemantic, reloadPlugins, renameFacet, resolveDuplicateReview, resolveIdentityReview, resolveNfoReview, resolveSeriesFolderReview, restartServer, restoreDiscard, restoreImageTrash, resumeTaskWorker, retranslateUntranslated, scrapeActor, semanticDiagnostics, semanticStatus, serveResource, setActorLocks, setMetadataLocks, submitTask, triggerSchedule, undoTestMode, uninstallPlugin, updateActor, updateAgentSession, updateComment, updateConfig, updateFeed, updateLibrary, updateMedia, updateMetadata, updatePlugin, updateSavedQuery, updateSchedule } from '../sdk.gen';
-import type { BatchActorGenderData, BatchActorGenderError, BatchActorGenderResponse, BatchActorsData, BatchActorsError, BatchActorsResponse, BatchActorUserTagsData, BatchActorUserTagsError, BatchActorUserTagsResponse, BatchDeleteFacetRulesData, BatchDeleteFacetRulesError, BatchDeleteFacetRulesResponse, BatchDeleteMediaData, BatchDeleteMediaError, BatchDeleteMediaResponse, BatchFacetsData, BatchFacetsError, BatchFacetsResponse, BatchFeedItemsData, BatchFeedItemsError, BatchFeedItemsResponse, BatchMetadataData, BatchMetadataError, BatchMetadataResponse, BatchMetadataUserTagsData, BatchMetadataUserTagsError, BatchMetadataUserTagsResponse, BatchRestoreNfoData, BatchRestoreNfoError, BatchRestoreNfoResponse, BatchSavedQueriesData, BatchSavedQueriesError, BatchSavedQueriesResponse, BatchScrapeMetadataData, BatchScrapeMetadataError, BatchScrapeMetadataResponse, BatchSetStereoFormatData, BatchSetStereoFormatError, BatchSetStereoFormatResponse, BatchSubmitTasksData, BatchSubmitTasksError, BatchSubmitTasksResponse, BatchTasksData, BatchTasksError, BatchTasksResponse, BatchUpdateFileMarksData, BatchUpdateFileMarksError, BatchUpdateFileMarksResponse, BatchUpdateNfoRatingData, BatchUpdateNfoRatingError, BatchUpdateNfoRatingResponse, BrowserBackendsData, BrowserBackendsResponse, CallToolData, CallToolError, CancelAguiTurnData, CancelAguiTurnError, CancelAguiTurnResponse, CheckConnectivityData, CheckConnectivityError, CheckConnectivityResponse, ClearActorPersonData, ClearActorPersonError, ClearActorPersonResponse, ClearDataUsageItemsData, ClearDataUsageItemsError, ClearDataUsageItemsResponse, ClearTestModeResiduesData, ClearTestModeResiduesResponse, ClouddriveNotifyData, ClouddriveNotifyError, ClouddriveNotifyResponse, CommitTestModeData, CommitTestModeResponse, CreateAgentSessionData, CreateAgentSessionError, CreateAgentSessionResponse, CreateCommentData, CreateCommentError, CreateCommentResponse, CreateFeedData, CreateFeedError, CreateFeedResponse, CreateLibraryData, CreateLibraryError, CreateLibraryResponse, CreateSavedQueryData, CreateSavedQueryError, CreateSavedQueryResponse, CreateScheduleData, CreateScheduleError, CreateScheduleResponse, CreateUserTagsData, CreateUserTagsError, CreateUserTagsResponse, CropActorAvatarData, CropActorAvatarError, CropActorAvatarResponse, CropPosterFromThumbData, CropPosterFromThumbError, CropPosterFromThumbResponse, DecideTaskResumeData, DecideTaskResumeError, DecideTaskResumeResponse, DeleteAgentSessionData, DeleteAgentSessionError, DeleteAgentSessionResponse, DeleteCommentData, DeleteCommentError, DeleteCommentResponse, DeleteFeedData, DeleteFeedError, DeleteFeedResponse, DeleteLibraryData, DeleteLibraryError, DeleteLibraryResponse, DeleteMediaData, DeleteMediaError, DeleteMediaResponse, DeleteMetadataData, DeleteMetadataError, DeleteMetadataResponse, DeleteScheduleData, DeleteScheduleError, DeleteScheduleResponse, DesktopInfoData, DesktopInfoResponse, DiscardMetadataData, DiscardMetadataError, DiscardMetadataResponse, ExpandCleanupSelectionData, ExpandCleanupSelectionError, ExpandCleanupSelectionResponse, GenerateAgentSessionTitleData, GenerateAgentSessionTitleError, GenerateAgentSessionTitleResponse, GetActorData, GetActorError, GetActorResponse, GetAgentGuideData, GetAgentGuideResponse, GetAgentTraceData, GetAgentTraceError, GetAgentTraceResponse, GetCleanupInventoryData, GetCleanupInventoryError, GetCleanupInventoryNodesData, GetCleanupInventoryNodesError, GetCleanupInventoryNodesResponse, GetCleanupInventoryResponse, GetCleanupTrashData, GetCleanupTrashError, GetCleanupTrashResponse, GetConfigData, GetConfigResponse, GetConfigSchemaData, GetConfigSchemaResponse, GetDataUsageData, GetDataUsageError, GetDataUsageResponse, GetDbSchemaData, GetDbSchemaResponse, GetDiscardArchivesData, GetDiscardArchivesError, GetDiscardArchivesResponse, GetFacetData, GetFacetError, GetFacetResponse, GetFeedData, GetFeedError, GetFeedResponse, GetImageTrashData, GetImageTrashError, GetImageTrashResponse, GetLibraryData, GetLibraryError, GetLibraryResponse, GetMediaData, GetMediaError, GetMediaResponse, GetMetadataData, GetMetadataError, GetMetadataResponse, GetMetadataSchemaData, GetMetadataSchemaResponse, GetPathTemplateSchemaData, GetPathTemplateSchemaResponse, GetPluginData, GetPluginError, GetPluginResponse, GetReleaseData, GetReleaseResponse, GetSavedQueryData, GetSavedQueryError, GetSavedQueryResponse, GetSavedQueryResultData, GetSavedQueryResultError, GetSavedQueryResultResponse, GetScheduleData, GetScheduleError, GetScheduleResponse, GetScheduleSchemaData, GetScheduleSchemaResponse, GetSeriesCatalogBySeriesData, GetSeriesCatalogBySeriesError, GetSeriesCatalogBySeriesResponse, GetTaskChildrenData, GetTaskChildrenError, GetTaskChildrenResponse, GetTaskData, GetTaskError, GetTaskLogData, GetTaskLogError, GetTaskLogResponse, GetTaskRecordData, GetTaskRecordError, GetTaskResponse, GetTaskResumeData, GetTaskResumeResponse, GetTaskSchemaData, GetTaskSchemaResponse, GetTaskWorkerData, GetTaskWorkerResponse, GetTestModeData, GetTestModeResponse, GetToolCatalogData, GetToolCatalogResponse, GetToolDetailData, GetToolDetailError, GetToolDetailResponse, HealthCheckData, HealthCheckResponse, InstallPluginData, InstallPluginError, InstallPluginResponse, ListActorsData, ListActorsError, ListActorsResponse, ListAgentSessionsData, ListAgentSessionsResponse, ListAllFeedItemsData, ListAllFeedItemsError, ListAllFeedItemsResponse, ListDuplicateReviewsData, ListDuplicateReviewsError, ListDuplicateReviewsResponse, ListFacetRulesData, ListFacetRulesError, ListFacetRulesResponse, ListFacetsData, ListFacetsError, ListFacetsResponse, ListFeedItemsData, ListFeedItemsError, ListFeedItemsResponse, ListFeedsData, ListFeedsResponse, ListFilesData, ListFilesError, ListFilesResponse, ListIdentityReviewsData, ListIdentityReviewsError, ListIdentityReviewsResponse, ListLibrariesData, ListLibrariesResponse, ListMediaData, ListMediaError, ListMediaResponse, ListMetadataData, ListMetadataError, ListMetadataResponse, ListNfoReviewsData, ListNfoReviewsError, ListNfoReviewsResponse, ListPlaybackSourcesData, ListPlaybackSourcesResponse, ListPlaybackStreamsData, ListPlaybackStreamsError, ListPlaybackStreamsResponse, ListPluginsData, ListPluginsResponse, ListSavedQueriesData, ListSavedQueriesError, ListSavedQueriesResponse, ListSchedulesData, ListSchedulesResponse, ListSeriesCatalogsData, ListSeriesCatalogsResponse, ListSeriesFolderReviewsData, ListSeriesFolderReviewsError, ListSeriesFolderReviewsResponse, ListTasksData, ListTasksError, ListTasksResponse, MarkSeriesWorksSeenData, MarkSeriesWorksSeenError, MarkSeriesWorksSeenResponse, MergeFacetsData, MergeFacetsError, MergeFacetsResponse, MergeMetadataData, MergeMetadataEntriesData, MergeMetadataEntriesError, MergeMetadataEntriesResponse, MergeMetadataError, MergeMetadataResponse, PauseTaskWorkerData, PauseTaskWorkerResponse, PlayMetadataData, PlayMetadataError, PlayMetadataHlsPartData, PlayMetadataHlsPartError, PlayMetadataPlaylistData, PlayMetadataPlaylistError, PlayMetadataSubtitleData, PlayMetadataSubtitleError, PlayStreamData, PlayStreamError, PlayStreamHlsPartData, PlayStreamHlsPartError, PlayStreamPlaylistData, PlayStreamPlaylistError, PlayStreamSubtitleData, PlayStreamSubtitleError, PollFeedData, PollFeedError, PollFeedResponse, ProxyImageData, ProxyImageError, ReadjudicateNfoReviewsData, ReadjudicateNfoReviewsError, ReadjudicateNfoReviewsResponse, ReleaseSemanticData, ReleaseSemanticResponse, ReloadPluginsData, ReloadPluginsResponse, RenameFacetData, RenameFacetError, RenameFacetResponse, ResolveDuplicateReviewData, ResolveDuplicateReviewError, ResolveDuplicateReviewResponse, ResolveIdentityReviewData, ResolveIdentityReviewError, ResolveIdentityReviewResponse, ResolveNfoReviewData, ResolveNfoReviewError, ResolveNfoReviewResponse, ResolveSeriesFolderReviewData, ResolveSeriesFolderReviewError, ResolveSeriesFolderReviewResponse, RestartServerData, RestoreDiscardData, RestoreDiscardError, RestoreDiscardResponse, RestoreImageTrashData, RestoreImageTrashError, RestoreImageTrashResponse, ResumeTaskWorkerData, ResumeTaskWorkerResponse, RetranslateUntranslatedData, RetranslateUntranslatedError, RetranslateUntranslatedResponse, ScrapeActorData, ScrapeActorError, ScrapeActorResponse, SemanticDiagnosticsData, SemanticDiagnosticsResponse2, SemanticStatusData, SemanticStatusResponse2, ServeResourceData, ServeResourceError, SetActorLocksData, SetActorLocksError, SetActorLocksResponse, SetMetadataLocksData, SetMetadataLocksError, SetMetadataLocksResponse, SubmitTaskData, SubmitTaskError, SubmitTaskResponse, TriggerScheduleData, TriggerScheduleError, TriggerScheduleResponse, UndoTestModeData, UndoTestModeResponse, UninstallPluginData, UninstallPluginError, UninstallPluginResponse, UpdateActorData, UpdateActorError, UpdateActorResponse, UpdateAgentSessionData, UpdateAgentSessionError, UpdateAgentSessionResponse, UpdateCommentData, UpdateCommentError, UpdateCommentResponse, UpdateConfigData, UpdateConfigError, UpdateConfigResponse, UpdateFeedData, UpdateFeedError, UpdateFeedResponse, UpdateLibraryData, UpdateLibraryError, UpdateLibraryResponse, UpdateMediaData, UpdateMediaError, UpdateMediaResponse, UpdateMetadataData, UpdateMetadataError, UpdateMetadataResponse, UpdatePluginData, UpdatePluginError, UpdatePluginResponse, UpdateSavedQueryData, UpdateSavedQueryError, UpdateSavedQueryResponse, UpdateScheduleData, UpdateScheduleError, UpdateScheduleResponse } from '../types.gen';
+import { batchActorGender, batchActors, batchActorUserTags, batchDeleteFacetRules, batchDeleteMedia, batchFacets, batchFeedItems, batchMetadata, batchMetadataUserTags, batchRestoreNfo, batchSavedQueries, batchScrapeMetadata, batchSetStereoFormat, batchSubmitTasks, batchTasks, batchUpdateFileMarks, browserBackends, callTool, cancelAguiTurn, checkConnectivity, clearActorPerson, clearTestModeResidues, clouddriveNotify, commitTestMode, createAgentSession, createComment, createFeed, createLibrary, createSavedQuery, createSchedule, createUserTags, cropActorAvatar, cropPosterFromThumb, decideTaskResume, deleteAgentSession, deleteComment, deleteFeed, deleteLibrary, deleteMedia, deleteMetadata, deleteSchedule, desktopInfo, discardMetadata, expandCleanupSelection, generateAgentSessionTitle, getActor, getAgentGuide, getAgentTrace, getCleanupInventory, getCleanupInventoryNodes, getCleanupTrash, getConfig, getConfigSchema, getDbSchema, getDiscardArchives, getFacet, getFeed, getImageTrash, getLibrary, getMedia, getMetadata, getMetadataSchema, getPathTemplateSchema, getPlugin, getRelease, getSavedQuery, getSavedQueryResult, getSchedule, getScheduleSchema, getSeriesCatalogBySeries, getTask, getTaskChildren, getTaskLog, getTaskRecord, getTaskResume, getTaskSchema, getTaskWorker, getTestMode, getToolCatalog, getToolDetail, healthCheck, installPlugin, listActors, listAgentSessions, listAllFeedItems, listDuplicateReviews, listFacetDedupReviews, listFacetRules, listFacets, listFeedItems, listFeeds, listFiles, listIdentityReviews, listLibraries, listMedia, listMetadata, listNfoReviews, listPlaybackSources, listPlaybackStreams, listPlugins, listSavedQueries, listSchedules, listSeriesCatalogs, listSeriesFolderReviews, listTasks, markSeriesWorksSeen, mergeFacetDedupReview, mergeFacets, mergeMetadata, mergeMetadataEntries, type Options, pauseTaskWorker, playMetadata, playMetadataHlsPart, playMetadataPlaylist, playMetadataSubtitle, playStream, playStreamHlsPart, playStreamPlaylist, playStreamSubtitle, pollFeed, proxyImage, rejectFacetDedupReview, releaseSemantic, reloadPlugins, renameFacet, resolveDuplicateReview, resolveIdentityReview, resolveNfoReview, resolveSeriesFolderReview, restartServer, restoreDiscard, restoreImageTrash, resumeTaskWorker, scrapeActor, semanticDiagnostics, semanticStatus, serveResource, setActorLocks, setMetadataLocks, submitTask, triggerSchedule, undoFacetDedupReview, undoTestMode, uninstallPlugin, updateActor, updateAgentSession, updateComment, updateConfig, updateFeed, updateLibrary, updateMedia, updateMetadata, updatePlugin, updateSavedQuery, updateSchedule } from '../sdk.gen';
+import type { BatchActorGenderData, BatchActorGenderError, BatchActorGenderResponse, BatchActorsData, BatchActorsError, BatchActorsResponse, BatchActorUserTagsData, BatchActorUserTagsError, BatchActorUserTagsResponse, BatchDeleteFacetRulesData, BatchDeleteFacetRulesError, BatchDeleteFacetRulesResponse, BatchDeleteMediaData, BatchDeleteMediaError, BatchDeleteMediaResponse, BatchFacetsData, BatchFacetsError, BatchFacetsResponse, BatchFeedItemsData, BatchFeedItemsError, BatchFeedItemsResponse, BatchMetadataData, BatchMetadataError, BatchMetadataResponse, BatchMetadataUserTagsData, BatchMetadataUserTagsError, BatchMetadataUserTagsResponse, BatchRestoreNfoData, BatchRestoreNfoError, BatchRestoreNfoResponse, BatchSavedQueriesData, BatchSavedQueriesError, BatchSavedQueriesResponse, BatchScrapeMetadataData, BatchScrapeMetadataError, BatchScrapeMetadataResponse, BatchSetStereoFormatData, BatchSetStereoFormatError, BatchSetStereoFormatResponse, BatchSubmitTasksData, BatchSubmitTasksError, BatchSubmitTasksResponse, BatchTasksData, BatchTasksError, BatchTasksResponse, BatchUpdateFileMarksData, BatchUpdateFileMarksError, BatchUpdateFileMarksResponse, BrowserBackendsData, BrowserBackendsResponse, CallToolData, CallToolError, CancelAguiTurnData, CancelAguiTurnError, CancelAguiTurnResponse, CheckConnectivityData, CheckConnectivityError, CheckConnectivityResponse, ClearActorPersonData, ClearActorPersonError, ClearActorPersonResponse, ClearTestModeResiduesData, ClearTestModeResiduesResponse, ClouddriveNotifyData, ClouddriveNotifyError, ClouddriveNotifyResponse, CommitTestModeData, CommitTestModeResponse, CreateAgentSessionData, CreateAgentSessionError, CreateAgentSessionResponse, CreateCommentData, CreateCommentError, CreateCommentResponse, CreateFeedData, CreateFeedError, CreateFeedResponse, CreateLibraryData, CreateLibraryError, CreateLibraryResponse, CreateSavedQueryData, CreateSavedQueryError, CreateSavedQueryResponse, CreateScheduleData, CreateScheduleError, CreateScheduleResponse, CreateUserTagsData, CreateUserTagsError, CreateUserTagsResponse, CropActorAvatarData, CropActorAvatarError, CropActorAvatarResponse, CropPosterFromThumbData, CropPosterFromThumbError, CropPosterFromThumbResponse, DecideTaskResumeData, DecideTaskResumeError, DecideTaskResumeResponse, DeleteAgentSessionData, DeleteAgentSessionError, DeleteAgentSessionResponse, DeleteCommentData, DeleteCommentError, DeleteCommentResponse, DeleteFeedData, DeleteFeedError, DeleteFeedResponse, DeleteLibraryData, DeleteLibraryError, DeleteLibraryResponse, DeleteMediaData, DeleteMediaError, DeleteMediaResponse, DeleteMetadataData, DeleteMetadataError, DeleteMetadataResponse, DeleteScheduleData, DeleteScheduleError, DeleteScheduleResponse, DesktopInfoData, DesktopInfoResponse, DiscardMetadataData, DiscardMetadataError, DiscardMetadataResponse, ExpandCleanupSelectionData, ExpandCleanupSelectionError, ExpandCleanupSelectionResponse, GenerateAgentSessionTitleData, GenerateAgentSessionTitleError, GenerateAgentSessionTitleResponse, GetActorData, GetActorError, GetActorResponse, GetAgentGuideData, GetAgentGuideResponse, GetAgentTraceData, GetAgentTraceError, GetAgentTraceResponse, GetCleanupInventoryData, GetCleanupInventoryError, GetCleanupInventoryNodesData, GetCleanupInventoryNodesError, GetCleanupInventoryNodesResponse, GetCleanupInventoryResponse, GetCleanupTrashData, GetCleanupTrashError, GetCleanupTrashResponse, GetConfigData, GetConfigResponse, GetConfigSchemaData, GetConfigSchemaResponse, GetDbSchemaData, GetDbSchemaResponse, GetDiscardArchivesData, GetDiscardArchivesError, GetDiscardArchivesResponse, GetFacetData, GetFacetError, GetFacetResponse, GetFeedData, GetFeedError, GetFeedResponse, GetImageTrashData, GetImageTrashError, GetImageTrashResponse, GetLibraryData, GetLibraryError, GetLibraryResponse, GetMediaData, GetMediaError, GetMediaResponse, GetMetadataData, GetMetadataError, GetMetadataResponse, GetMetadataSchemaData, GetMetadataSchemaResponse, GetPathTemplateSchemaData, GetPathTemplateSchemaResponse, GetPluginData, GetPluginError, GetPluginResponse, GetReleaseData, GetReleaseResponse, GetSavedQueryData, GetSavedQueryError, GetSavedQueryResponse, GetSavedQueryResultData, GetSavedQueryResultError, GetSavedQueryResultResponse, GetScheduleData, GetScheduleError, GetScheduleResponse, GetScheduleSchemaData, GetScheduleSchemaResponse, GetSeriesCatalogBySeriesData, GetSeriesCatalogBySeriesError, GetSeriesCatalogBySeriesResponse, GetTaskChildrenData, GetTaskChildrenError, GetTaskChildrenResponse, GetTaskData, GetTaskError, GetTaskLogData, GetTaskLogError, GetTaskLogResponse, GetTaskRecordData, GetTaskRecordError, GetTaskResponse, GetTaskResumeData, GetTaskResumeResponse, GetTaskSchemaData, GetTaskSchemaResponse, GetTaskWorkerData, GetTaskWorkerResponse, GetTestModeData, GetTestModeResponse, GetToolCatalogData, GetToolCatalogResponse, GetToolDetailData, GetToolDetailError, GetToolDetailResponse, HealthCheckData, HealthCheckResponse, InstallPluginData, InstallPluginError, InstallPluginResponse, ListActorsData, ListActorsError, ListActorsResponse, ListAgentSessionsData, ListAgentSessionsResponse, ListAllFeedItemsData, ListAllFeedItemsError, ListAllFeedItemsResponse, ListDuplicateReviewsData, ListDuplicateReviewsError, ListDuplicateReviewsResponse, ListFacetDedupReviewsData, ListFacetDedupReviewsError, ListFacetDedupReviewsResponse, ListFacetRulesData, ListFacetRulesError, ListFacetRulesResponse, ListFacetsData, ListFacetsError, ListFacetsResponse, ListFeedItemsData, ListFeedItemsError, ListFeedItemsResponse, ListFeedsData, ListFeedsResponse, ListFilesData, ListFilesError, ListFilesResponse, ListIdentityReviewsData, ListIdentityReviewsError, ListIdentityReviewsResponse, ListLibrariesData, ListLibrariesResponse, ListMediaData, ListMediaError, ListMediaResponse, ListMetadataData, ListMetadataError, ListMetadataResponse, ListNfoReviewsData, ListNfoReviewsError, ListNfoReviewsResponse, ListPlaybackSourcesData, ListPlaybackSourcesResponse, ListPlaybackStreamsData, ListPlaybackStreamsError, ListPlaybackStreamsResponse, ListPluginsData, ListPluginsResponse, ListSavedQueriesData, ListSavedQueriesError, ListSavedQueriesResponse, ListSchedulesData, ListSchedulesResponse, ListSeriesCatalogsData, ListSeriesCatalogsResponse, ListSeriesFolderReviewsData, ListSeriesFolderReviewsError, ListSeriesFolderReviewsResponse, ListTasksData, ListTasksError, ListTasksResponse, MarkSeriesWorksSeenData, MarkSeriesWorksSeenError, MarkSeriesWorksSeenResponse, MergeFacetDedupReviewData, MergeFacetDedupReviewError, MergeFacetDedupReviewResponse, MergeFacetsData, MergeFacetsError, MergeFacetsResponse, MergeMetadataData, MergeMetadataEntriesData, MergeMetadataEntriesError, MergeMetadataEntriesResponse, MergeMetadataError, MergeMetadataResponse, PauseTaskWorkerData, PauseTaskWorkerResponse, PlayMetadataData, PlayMetadataError, PlayMetadataHlsPartData, PlayMetadataHlsPartError, PlayMetadataPlaylistData, PlayMetadataPlaylistError, PlayMetadataSubtitleData, PlayMetadataSubtitleError, PlayStreamData, PlayStreamError, PlayStreamHlsPartData, PlayStreamHlsPartError, PlayStreamPlaylistData, PlayStreamPlaylistError, PlayStreamSubtitleData, PlayStreamSubtitleError, PollFeedData, PollFeedError, PollFeedResponse, ProxyImageData, ProxyImageError, RejectFacetDedupReviewData, RejectFacetDedupReviewError, RejectFacetDedupReviewResponse, ReleaseSemanticData, ReleaseSemanticResponse, ReloadPluginsData, ReloadPluginsResponse, RenameFacetData, RenameFacetError, RenameFacetResponse, ResolveDuplicateReviewData, ResolveDuplicateReviewError, ResolveDuplicateReviewResponse, ResolveIdentityReviewData, ResolveIdentityReviewError, ResolveIdentityReviewResponse, ResolveNfoReviewData, ResolveNfoReviewError, ResolveNfoReviewResponse, ResolveSeriesFolderReviewData, ResolveSeriesFolderReviewError, ResolveSeriesFolderReviewResponse, RestartServerData, RestoreDiscardData, RestoreDiscardError, RestoreDiscardResponse, RestoreImageTrashData, RestoreImageTrashError, RestoreImageTrashResponse, ResumeTaskWorkerData, ResumeTaskWorkerResponse, ScrapeActorData, ScrapeActorError, ScrapeActorResponse, SemanticDiagnosticsData, SemanticDiagnosticsResponse2, SemanticStatusData, SemanticStatusResponse2, ServeResourceData, ServeResourceError, SetActorLocksData, SetActorLocksError, SetActorLocksResponse, SetMetadataLocksData, SetMetadataLocksError, SetMetadataLocksResponse, SubmitTaskData, SubmitTaskError, SubmitTaskResponse, TriggerScheduleData, TriggerScheduleError, TriggerScheduleResponse, UndoFacetDedupReviewData, UndoFacetDedupReviewError, UndoFacetDedupReviewResponse, UndoTestModeData, UndoTestModeResponse, UninstallPluginData, UninstallPluginError, UninstallPluginResponse, UpdateActorData, UpdateActorError, UpdateActorResponse, UpdateAgentSessionData, UpdateAgentSessionError, UpdateAgentSessionResponse, UpdateCommentData, UpdateCommentError, UpdateCommentResponse, UpdateConfigData, UpdateConfigError, UpdateConfigResponse, UpdateFeedData, UpdateFeedError, UpdateFeedResponse, UpdateLibraryData, UpdateLibraryError, UpdateLibraryResponse, UpdateMediaData, UpdateMediaError, UpdateMediaResponse, UpdateMetadataData, UpdateMetadataError, UpdateMetadataResponse, UpdatePluginData, UpdatePluginError, UpdatePluginResponse, UpdateSavedQueryData, UpdateSavedQueryError, UpdateSavedQueryResponse, UpdateScheduleData, UpdateScheduleError, UpdateScheduleResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -317,45 +317,6 @@ export const restoreImageTrashMutation = (options?: Partial<Options<RestoreImage
     return mutationOptions;
 };
 
-export const getDataUsageQueryKey = (options?: Options<GetDataUsageData>) => createQueryKey('getDataUsage', options);
-
-/**
- * Get Data Usage
- *
- * 数据目录与日志目录总是统计; 媒体库按需统计.
- */
-export const getDataUsageOptions = (options?: Options<GetDataUsageData>) => queryOptions<GetDataUsageResponse, GetDataUsageError, GetDataUsageResponse, ReturnType<typeof getDataUsageQueryKey>>({
-    queryFn: async ({ queryKey, signal }) => {
-        const { data } = await getDataUsage({
-            ...options,
-            ...queryKey[0],
-            signal,
-            throwOnError: true
-        });
-        return data;
-    },
-    queryKey: getDataUsageQueryKey(options)
-});
-
-/**
- * Clear Data Usage Items
- *
- * 按条目 key 清除. 含不可清或未知条目整批 422; 有任务在执行且含需要空闲 worker 的条目整批 409.
- */
-export const clearDataUsageItemsMutation = (options?: Partial<Options<ClearDataUsageItemsData>>): UseMutationOptions<ClearDataUsageItemsResponse, ClearDataUsageItemsError, Options<ClearDataUsageItemsData>> => {
-    const mutationOptions: UseMutationOptions<ClearDataUsageItemsResponse, ClearDataUsageItemsError, Options<ClearDataUsageItemsData>> = {
-        mutationFn: async (fnOptions) => {
-            const { data } = await clearDataUsageItems({
-                ...options,
-                ...fnOptions,
-                throwOnError: true
-            });
-            return data;
-        }
-    };
-    return mutationOptions;
-};
-
 export const listFilesQueryKey = (options: Options<ListFilesData>) => createQueryKey('listFiles', options);
 
 /**
@@ -473,27 +434,6 @@ export const batchUpdateFileMarksMutation = (options?: Partial<Options<BatchUpda
     const mutationOptions: UseMutationOptions<BatchUpdateFileMarksResponse, BatchUpdateFileMarksError, Options<BatchUpdateFileMarksData>> = {
         mutationFn: async (fnOptions) => {
             const { data } = await batchUpdateFileMarks({
-                ...options,
-                ...fnOptions,
-                throwOnError: true
-            });
-            return data;
-        }
-    };
-    return mutationOptions;
-};
-
-/**
- * Batch Update Nfo Rating
- *
- * 就地把 NFO 的 ``<rating>`` 校正为所属条目的生效分; 只改该元素, 不改数据库与图片.
- *
- * 与涉及的库的整理 / 删除任务互斥, 并发规则同更新文件标记.
- */
-export const batchUpdateNfoRatingMutation = (options?: Partial<Options<BatchUpdateNfoRatingData>>): UseMutationOptions<BatchUpdateNfoRatingResponse, BatchUpdateNfoRatingError, Options<BatchUpdateNfoRatingData>> => {
-    const mutationOptions: UseMutationOptions<BatchUpdateNfoRatingResponse, BatchUpdateNfoRatingError, Options<BatchUpdateNfoRatingData>> = {
-        mutationFn: async (fnOptions) => {
-            const { data } = await batchUpdateNfoRating({
                 ...options,
                 ...fnOptions,
                 throwOnError: true
@@ -963,29 +903,6 @@ export const resolveNfoReviewMutation = (options?: Partial<Options<ResolveNfoRev
     return mutationOptions;
 };
 
-/**
- * Readjudicate Nfo Reviews
- *
- * 把没经过大模型就转了人工的待审条目重新交给大模型裁决.
- *
- * 挑出字段审核 / 身份审核里「未启用大模型或请求失败」的待审记录 (判定依据见 ``list_unadjudicated_files``),
- * 对其关联文件提交带旧 NFO 的刮削 (复用各站快照与译文缓存). 重刮时重新裁决, 字段审核整体替换、身份审核刷新或清除.
- * 大模型已给出结论 (含把握低) 的与人工处理过的不会被选中.
- */
-export const readjudicateNfoReviewsMutation = (options?: Partial<Options<ReadjudicateNfoReviewsData>>): UseMutationOptions<ReadjudicateNfoReviewsResponse, ReadjudicateNfoReviewsError, Options<ReadjudicateNfoReviewsData>> => {
-    const mutationOptions: UseMutationOptions<ReadjudicateNfoReviewsResponse, ReadjudicateNfoReviewsError, Options<ReadjudicateNfoReviewsData>> = {
-        mutationFn: async (fnOptions) => {
-            const { data } = await readjudicateNfoReviews({
-                ...options,
-                ...fnOptions,
-                throwOnError: true
-            });
-            return data;
-        }
-    };
-    return mutationOptions;
-};
-
 export const listSeriesFolderReviewsQueryKey = (options?: Options<ListSeriesFolderReviewsData>) => createQueryKey('listSeriesFolderReviews', options);
 
 /**
@@ -1122,6 +1039,120 @@ export const resolveDuplicateReviewMutation = (options?: Partial<Options<Resolve
     const mutationOptions: UseMutationOptions<ResolveDuplicateReviewResponse, ResolveDuplicateReviewError, Options<ResolveDuplicateReviewData>> = {
         mutationFn: async (fnOptions) => {
             const { data } = await resolveDuplicateReview({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const listFacetDedupReviewsQueryKey = (options?: Options<ListFacetDedupReviewsData>) => createQueryKey('listFacetDedupReviews', options);
+
+/**
+ * List Facet Dedup Reviews
+ *
+ * 按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
+ */
+export const listFacetDedupReviewsOptions = (options?: Options<ListFacetDedupReviewsData>) => queryOptions<ListFacetDedupReviewsResponse, ListFacetDedupReviewsError, ListFacetDedupReviewsResponse, ReturnType<typeof listFacetDedupReviewsQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await listFacetDedupReviews({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: listFacetDedupReviewsQueryKey(options)
+});
+
+export const listFacetDedupReviewsInfiniteQueryKey = (options?: Options<ListFacetDedupReviewsData>): QueryKey<Options<ListFacetDedupReviewsData>> => createQueryKey('listFacetDedupReviews', options, true);
+
+/**
+ * List Facet Dedup Reviews
+ *
+ * 按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
+ */
+export const listFacetDedupReviewsInfiniteOptions = (options?: Options<ListFacetDedupReviewsData>) => {
+    const opts = infiniteQueryOptions<ListFacetDedupReviewsResponse, ListFacetDedupReviewsError, InfiniteData<ListFacetDedupReviewsResponse>, QueryKey<Options<ListFacetDedupReviewsData>>, number | Pick<QueryKey<Options<ListFacetDedupReviewsData>>[0], 'body' | 'headers' | 'path' | 'query'>>(
+    // @ts-ignore
+    {
+        queryFn: async ({ pageParam, queryKey, signal }) => {
+            // @ts-ignore
+            const page: Pick<QueryKey<Options<ListFacetDedupReviewsData>>[0], 'body' | 'headers' | 'path' | 'query'> = typeof pageParam === 'object' ? pageParam : {
+                query: {
+                    offset: pageParam
+                }
+            };
+            const params = createInfiniteParams(queryKey, page);
+            const { data } = await listFacetDedupReviews({
+                ...options,
+                ...params,
+                signal,
+                throwOnError: true
+            });
+            return data;
+        },
+        queryKey: listFacetDedupReviewsInfiniteQueryKey(options)
+    });
+    return opts as Omit<typeof opts, 'initialData'>;
+};
+
+/**
+ * Merge Facet Dedup Review
+ *
+ * 把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.
+ *
+ * ``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.
+ * 已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
+ */
+export const mergeFacetDedupReviewMutation = (options?: Partial<Options<MergeFacetDedupReviewData>>): UseMutationOptions<MergeFacetDedupReviewResponse, MergeFacetDedupReviewError, Options<MergeFacetDedupReviewData>> => {
+    const mutationOptions: UseMutationOptions<MergeFacetDedupReviewResponse, MergeFacetDedupReviewError, Options<MergeFacetDedupReviewData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await mergeFacetDedupReview({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+/**
+ * Reject Facet Dedup Review
+ *
+ * 记为「不是同一个」: 以后查重不再提出这一组 (及其子集). 已处理的项返回 409.
+ */
+export const rejectFacetDedupReviewMutation = (options?: Partial<Options<RejectFacetDedupReviewData>>): UseMutationOptions<RejectFacetDedupReviewResponse, RejectFacetDedupReviewError, Options<RejectFacetDedupReviewData>> => {
+    const mutationOptions: UseMutationOptions<RejectFacetDedupReviewResponse, RejectFacetDedupReviewError, Options<RejectFacetDedupReviewData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await rejectFacetDedupReview({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+/**
+ * Undo Facet Dedup Review
+ *
+ * 撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名一并删除, 并同步改回 NFO.
+ *
+ * 收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销, 否则 409.
+ */
+export const undoFacetDedupReviewMutation = (options?: Partial<Options<UndoFacetDedupReviewData>>): UseMutationOptions<UndoFacetDedupReviewResponse, UndoFacetDedupReviewError, Options<UndoFacetDedupReviewData>> => {
+    const mutationOptions: UseMutationOptions<UndoFacetDedupReviewResponse, UndoFacetDedupReviewError, Options<UndoFacetDedupReviewData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await undoFacetDedupReview({
                 ...options,
                 ...fnOptions,
                 throwOnError: true
@@ -1914,7 +1945,7 @@ export const getFacetOptions = (options: Options<GetFacetData>) => queryOptions<
 /**
  * Rename Facet
  *
- * 新名称与另一实体冲突时返回 409 (应使用合并).
+ * 新名称与另一实体冲突时返回 409 (应使用合并). 片商 / 发行商 / 系列 / 演员改名后同样同步 NFO.
  */
 export const renameFacetMutation = (options?: Partial<Options<RenameFacetData>>): UseMutationOptions<RenameFacetResponse, RenameFacetError, Options<RenameFacetData>> => {
     const mutationOptions: UseMutationOptions<RenameFacetResponse, RenameFacetError, Options<RenameFacetData>> = {
@@ -1934,6 +1965,8 @@ export const renameFacetMutation = (options?: Partial<Options<RenameFacetData>>)
  * Merge Facets
  *
  * 将 source_ids 合并入 target_id: 关联迁移到 target, source 实体被删除.
+ *
+ * 片商 / 发行商 / 系列 / 演员合并后, 开了 NFO 同步时提交同步任务, 把受影响影片 NFO 里的旧名改成新名.
  */
 export const mergeFacetsMutation = (options?: Partial<Options<MergeFacetsData>>): UseMutationOptions<MergeFacetsResponse, MergeFacetsError, Options<MergeFacetsData>> => {
     const mutationOptions: UseMutationOptions<MergeFacetsResponse, MergeFacetsError, Options<MergeFacetsData>> = {
@@ -2569,27 +2602,6 @@ export const getTaskChildrenInfiniteOptions = (options: Options<GetTaskChildrenD
     return opts as Omit<typeof opts, 'initialData'>;
 };
 
-/**
- * Retranslate Untranslated
- *
- * 简介仍含假名 (译文失败留日文) 的影片重新刮削: 复用各站快照, 只对没缓存的重新翻译.
- *
- * 失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.
- */
-export const retranslateUntranslatedMutation = (options?: Partial<Options<RetranslateUntranslatedData>>): UseMutationOptions<RetranslateUntranslatedResponse, RetranslateUntranslatedError, Options<RetranslateUntranslatedData>> => {
-    const mutationOptions: UseMutationOptions<RetranslateUntranslatedResponse, RetranslateUntranslatedError, Options<RetranslateUntranslatedData>> = {
-        mutationFn: async (fnOptions) => {
-            const { data } = await retranslateUntranslated({
-                ...options,
-                ...fnOptions,
-                throwOnError: true
-            });
-            return data;
-        }
-    };
-    return mutationOptions;
-};
-
 export const getTaskSchemaQueryKey = (options?: Options<GetTaskSchemaData>) => createQueryKey('getTaskSchema', options);
 
 /**
@@ -3014,9 +3026,6 @@ export const createLibraryMutation = (options?: Partial<Options<CreateLibraryDat
  * Delete Library
  *
  * 级联删除该库 MediaFile (library_id 非空 FK). 仅删除数据库索引, 不动磁盘文件.
- *
- * 把它当整理 / 纠错去向的源库会失去去向: 自动整理随之关闭、系列检查回到「不检查」, 响应里列出这些库名.
- * 这些源库有整理任务在排队或运行时拒绝 (409): 否则正在跑的整理会在去向被删的半途改成在源库原地整理.
  */
 export const deleteLibraryMutation = (options?: Partial<Options<DeleteLibraryData>>): UseMutationOptions<DeleteLibraryResponse, DeleteLibraryError, Options<DeleteLibraryData>> => {
     const mutationOptions: UseMutationOptions<DeleteLibraryResponse, DeleteLibraryError, Options<DeleteLibraryData>> = {

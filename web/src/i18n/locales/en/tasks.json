@@ -87,7 +87,9 @@
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
     "test_mode_undo": "Undo test mode",
-    "series_refresh": "Series works"
+    "series_refresh": "Series works",
+    "facet_dedup": "Find duplicates",
+    "nfo_field_sync": "Sync NFO names"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -236,7 +238,9 @@
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",
       "test_mode_undo": "Undo test mode",
-      "series_refresh": "Series works"
+      "series_refresh": "Series works",
+      "facet_dedup": "Find duplicates",
+      "nfo_field_sync": "Sync NFO names"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -504,6 +508,18 @@
       "catalog_id": {
         "label": "Catalog",
         "description": "Series catalog ID; use either this or the series ID, leave both empty for all series"
+      }
+    },
+    "facet_dedup": {
+      "kind": {
+        "label": "Category",
+        "description": "The category to search for duplicates",
+        "options": {
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "series": "Series",
+          "actor": "Actor"
+        }
       }
     }
   },
