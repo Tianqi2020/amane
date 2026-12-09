@@ -96,7 +96,7 @@ def find_field_disagreements(
 
     同站多个语言节点取第一个有值的. 取值站由 ``result.field_sources`` 给出 (cache_key 折回站名).
     """
-    site_of = dict((key, site) for site, key in nodes)
+    site_of = {key: site for site, key in nodes}
     out: list[dict[str, Any]] = []
     for field in COMPARED_FIELDS:
         source_key = result.field_sources.get(field)
