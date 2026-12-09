@@ -10,8 +10,10 @@ from enum import StrEnum
 
 from sqlalchemy import Select, case, exists, func, not_, update
 from sqlalchemy import delete as sqla_delete
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import Mapped, aliased
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.functions import count
+from sqlalchemy.sql.selectable import Exists
 from sqlmodel import col, select
 
 from ..models import Task, TaskGroup, TaskGroupKind, TaskGroupStatus, TaskLink, TaskStatus, TaskType
@@ -124,8 +126,8 @@ def _eta(samples: list[datetime], remaining: int, now: datetime) -> int | None:
     return round(remaining * interval)
 
 
-def _has_task(group_id_col: object, *conditions: object) -> object:
-    return exists().where(col(Task.group_id) == group_id_col, *conditions)  # type: ignore[arg-type]
+def _has_task(group_id_col: Mapped[int | None], *conditions: ColumnElement[bool]) -> Exists:
+    return exists().where(col(Task.group_id) == group_id_col, *conditions)
 
 
 class TaskGroupsRepoMixin(RepositoryMixinBase):
@@ -315,7 +317,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             parent = exists().where(
                 col(TaskLink.child_task_id) == col(Task.id),
                 col(TaskLink.parent_task_id) == scrape_parent.id,
-                scrape_parent.type == TaskType.SCRAPE,
+                col(scrape_parent.type) == TaskType.SCRAPE,
             )
             conditions.append(not_(parent))
         rank = case(

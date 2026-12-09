@@ -45,6 +45,21 @@ ORGANIZE 只读取范围内的 `MediaFile` 行: 缺省为该库全部索引, 显
 - **树视图 API**: `GET /tasks/{id}/children` 返回直接子任务 (含出边 `link_key`); `GET /tasks?root_task_id=` 取整链. 批量操作须同时失效列表与 children (见 [frontend.md](frontend.md)).
 - 静态 continuation / on_failure / 多父 join 尚未实现, 见 `docs/roadmap.md`.
 
+## 请求分组 (task_groups)
+
+任务页的列表单位是**一次请求**, 不是单个任务. `task_groups` 一行一次请求, `tasks.group_id` (可空, 索引, 无外键: 与 `root_task_id` 同理免去 SQLite 重建大表) 记归属. **归属只认 `group_id`, 绝不按任务号推断** (任务号会被复用).
+
+- **建组入口** (`TaskGroupKind`): 扫描 (`POST /tasks` 的 `refresh`、新建库时的首次扫描, `scan`, 标题为库名); 批量提交 (`/tasks/batch/submit`、`/metadata/batch/scrape`、订阅源条目批量刮削, `batch_submit`, `params.source` 区分); 重新开始 (`restart_unfinished`, 含启动时与 `/tasks/resume`, `resume`); 重试失败 (`/tasks/batch` 的 `retry`, `retry`); 重新裁决 (`/nfo-reviews/readjudicate`, `readjudicate`); 重新翻译 (`/tasks/retranslate`, `retranslate`); 定时任务 (`CronScheduler` 每次运行一组, 标题为计划名, `schedule`). 预览 (`dry_run`) 与没有可入队项时不建空组.
+- **零散任务**: 其余入口 (手动单部刮削、审核页提交的整理、测试模式撤回等) 没有显式组, 归一个**常驻**的 `loose` 组 (迁移预置, 缺失时入队当场补建; 按「常驻一行」而非按天, 最简单). 它的清除只删任务, 组行保留.
+- **继承**: 完成事务里的后继 (`complete_task_with_followups`) 取父任务的 `group_id` (父无归属的存量行落 `loose`); worker 执行任务时把其组写进 `ContextVar` (`db/task_group_context.py`), handler 内直接 `create_task` / `submit_scrape_tasks` 的任务因此沿用同组. 缺省顺序: 显式 `group_id` > 上下文 > `loose`.
+- **共享与合并**: 互斥键去重的任务 (`ACTOR_SCRAPE` 按 `actor_id`, `DISCARD` 等) 被后来的请求复用时**保留首个组** (只在原归属为空时补上), 计数按 `group_id` 记, 因此后来的请求组里看不到它. 刮削覆盖排队中的任务 (`submit_scrape_tasks`) 时, **仅当显式给了组** (批量重刮 / 重新翻译 / 重新裁决) 才把该任务改归新组, 单部手动提交的覆盖不动归属.
+- **迁移回填**: `06c77c47af29` 把存量任务全部归入一个 `history` 组 (旧任务没有请求归属信息, 单一历史组最简单可靠), 按 id 区间每 5000 行一条 `UPDATE`; 空库不建历史组; 同时预置 `loose` 组. 三万行表回填为秒级 (见 `tests/db/test_task_groups_migration.py`).
+- **计数口径**: 阶段 = 刮削 (`SCRAPE` / `RESCRAPE`)、整理 (`ORGANIZE`)、演员 (`ACTOR_SCRAPE` / `ACTOR_PUSH`)、其他. 百分比 = (完成 + 失败) / 总数向下取整, 后继陆续派生使总数增长, 因此可能回落. 预计剩余按该组最近 10 分钟内最近 50 条结束的任务速率估算, 样本少于 3 条或最近一条已过去 max(120 秒, 3 个平均间隔) 时不给 (暂停 / 卡住). 缓存列 `status` (进行中 / 已结束) 由入队、worker 通知落地与读列表时校正; 列表筛选与排序不读它, 直接按组内有无排队 / 运行中任务判定.
+- **整理等待放行**: 没有独立的整理闸门状态, 只按「组内有排队的整理任务且 worker 暂停」判定.
+- **组内任务**: `GET /task-groups/{id}/tasks` 默认 `view=films` (每部片一行): 隐藏刮削派生的后继 (整理等), 它们折进刮削行的后继计数; `view=all` 列出全部. 进行中 / 失败的排前.
+- **按组清除**: `POST /task-groups/clear` 只清整组完成 (无排队 / 运行中, 默认也无失败) 的组, 连同组内任务与记录目录; 返回 `cleared` / `skipped` / `deleted_tasks`. 组内有后继落在组外的任务 (被别的组共享的演员任务) 删不掉时, 该组整体算跳过并保留剩余. 单任务的清除规则不变 (`/tasks/batch`).
+- **推送节流**: worker 在任务起止时只 `mark(group_id)`, `TaskGroupUpdateThrottle` 每 1.5 秒把期间变化的组合成一条 `task_group.updated` (`group_ids`) 广播, 同时校正这些组的缓存状态. 前端只在该事件 (与断线轮询) 时失效分组查询, 不随逐条 `task.*` 事件失效.
+
 ## REFRESH 组合开关
 
 `RefreshPayload` 的 `scan` / `scrape` / `use_cache` 取值语义见 `handlers/models.py`; 落盘另交 ORGANIZE.
