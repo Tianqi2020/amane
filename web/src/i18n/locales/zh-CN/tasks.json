@@ -7,7 +7,9 @@
   "batch": {
     "cancel": "已取消 {{count}} 个",
     "retry": "已重试 {{count}} 个",
-    "delete": "已删除 {{count}} 个"
+    "delete": "已删除 {{count}} 个",
+    "deleteSkippedFailed": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务有失败，先处理或一起清除失败的任务）",
+    "deleteSkipped": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务还没做完）"
   },
   "batchScrape": {
     "toggle": "批量刮削",
@@ -199,7 +201,9 @@
     "queued": "排队中",
     "running": "运行中",
     "done": "已完成",
-    "failed": "失败"
+    "failed": "失败",
+    "doneFailed": "已完成，后续失败 {{count}}",
+    "donePending": "已完成，后续排队 {{count}}"
   },
   "submit": {
     "typeLabel": "任务类型",
