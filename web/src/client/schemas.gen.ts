@@ -11027,6 +11027,146 @@ export const OrganizeSubmissionSchema = {
     title: 'OrganizeSubmission'
 } as const;
 
+export const OrphanCleanupRequestSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '为真只统计不删除 (默认); 为假才删除',
+            default: true
+        },
+        kinds: {
+            anyOf: [
+                {
+                    items: {
+                        $ref: '#/components/schemas/FacetKind'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kinds',
+            description: '要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部'
+        }
+    },
+    type: 'object',
+    title: 'OrphanCleanupRequest'
+} as const;
+
+export const OrphanCleanupResponseSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run'
+        },
+        kinds: {
+            items: {
+                $ref: '#/components/schemas/OrphanKindReport'
+            },
+            type: 'array',
+            title: 'Kinds'
+        },
+        deleted_total: {
+            type: 'integer',
+            title: 'Deleted Total',
+            default: 0
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup',
+            description: '删除前生成的数据库备份路径; dry_run 时为空'
+        }
+    },
+    type: 'object',
+    required: [
+        'dry_run',
+        'kinds'
+    ],
+    title: 'OrphanCleanupResponse'
+} as const;
+
+export const OrphanItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'name'
+    ],
+    title: 'OrphanItem'
+} as const;
+
+export const OrphanKindReportSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/FacetKind'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '可删的孤儿总数 (没有影片引用且用户没动过)'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/OrphanItem'
+            },
+            type: 'array',
+            title: 'Items',
+            description: '清单, 最多前 200 条; 完整数量见 total'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        },
+        unreferenced: {
+            type: 'integer',
+            title: 'Unreferenced',
+            description: '没有影片引用的总数, 含因用户动过而保留的'
+        },
+        protected: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Protected',
+            description: '没有影片引用但保留的数量, 按原因 (一个实体可能计入多个原因)'
+        },
+        deleted: {
+            type: 'integer',
+            title: 'Deleted',
+            description: '实际删除数; dry_run 时为 0',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'total',
+        'items',
+        'truncated',
+        'unreferenced',
+        'protected'
+    ],
+    title: 'OrphanKindReport'
+} as const;
+
 export const PathTemplatePlaceholderSchema = {
     properties: {
         name: {
@@ -12793,6 +12933,11 @@ export const ScrapeResultSchema = {
                     type: 'null'
                 }
             ]
+        },
+        cleared_field_reviews: {
+            type: 'integer',
+            title: 'Cleared Field Reviews',
+            default: 0
         },
         translation_failed: {
             items: {
