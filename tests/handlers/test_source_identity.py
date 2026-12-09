@@ -391,8 +391,8 @@ def test_unverified_sites_distinguishes_not_found_from_network_errors() -> None:
         ["javbus", "javdb", "airav", "r18dev:zh_cn", "jav321"],
         outcomes,
     )
-    # not_found / no_usable_metadata 算核对过; 一个节点成功的站 (r18dev:jp) 算核对过; 查不出原因的失败 (jav321) 按没核对成算.
-    assert unverified == {"javdb", "jav321"}
+    # 只有 not_found 算核对过 (no_usable_metadata 可能是解析问题); 一个节点成功的站 (r18dev:jp) 算核对过; 查不出原因的失败 (jav321) 按没核对成算.
+    assert unverified == {"javdb", "jav321", "airav"}
 
 
 def test_nfo_part_of_strips_the_site_line_from_merged_reason() -> None:

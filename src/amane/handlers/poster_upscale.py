@@ -53,6 +53,7 @@ from ..sr.gpu_guard import GpuGate, HttpOllamaApi, OllamaApi
 from ..utils.threads import in_thread
 from ._common import LibraryTaskLocks, sync_effective_definition
 from .file import LibraryImagePlacer, PlaceResult
+from .hot_source import HotSource, log_hot_change
 from .models import PosterUpscalePayload, PosterUpscaleResult
 from .protocol import TaskHandler, TaskResult
 
@@ -70,6 +71,9 @@ logger = structlog.get_logger()
 __all__ = ["PosterCandidate", "PosterUpscaleHandler", "find_pending_posters"]
 
 _NOTES_LIMIT = 20
+
+# 批量超分每张海报开始前比对的设置段.
+_POSTER_SCOPES = ("sr", "watermark", "scraping.jpeg_quality", "scraping.keep_existing_images", "scraping.crop_poster")
 _REPAIR_BREAKER = 10
 """修复阶段连续这么多次下载失败就中止本次运行."""
 SR_DISABLED_MESSAGE = "超分未启用: 到设置的「图像超分」打开后再运行"
@@ -245,8 +249,11 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         gpu_poll_seconds: float = 60.0,
         tz: tzinfo | None = None,
+        hot_source: HotSource | None = None,
     ) -> None:
         super().__init__(payload_t=PosterUpscalePayload, result_t=PosterUpscaleResult)
+        self._hot_source = hot_source
+        """注入后, 每张海报开始前经它重取热配置与网络栈; 没注入时用下面构造时的那份."""
         self._repo = repo
         self._store = resource_store
         self._config = config
@@ -261,8 +268,19 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             config, repo, ollama_factory=ollama_factory, clock=clock, sleep=sleep, poll_seconds=gpu_poll_seconds
         )
 
-    async def _sr_producer(self, src: Path, out: Path) -> bool:
-        return (await run_SR(src, out, self._config.sr, self._store.data_dir)).success
+    def _hot(self) -> HotSettings:
+        return self._hot_source.hot() if self._hot_source is not None else self._config
+
+    def _current_client(self) -> WebClient | None:
+        return self._hot_source.web_client() if self._hot_source is not None else self._client
+
+    def _sr_producer_for(self, cfg: HotSettings) -> Callable[[Path, Path], Awaitable[bool]]:
+        """超分产出函数绑定这一张开始时取到的 ``sr`` 设置, 与同一张用来比对的参数一致."""
+
+        async def produce(src: Path, out: Path) -> bool:
+            return (await run_SR(src, out, cfg.sr, self._store.data_dir)).success
+
+        return produce
 
     # --- 时间窗口 (本机时间) ---
 
@@ -311,7 +329,8 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
     # --- 入口 ---
 
     async def handle(self, payload: PosterUpscalePayload) -> TaskResult[PosterUpscaleResult]:
-        if not self._config.sr.enabled:
+        start_hot = self._hot()
+        if not start_hot.sr.enabled:
             logger.warning("poster upscale not run: sr disabled")
             return TaskResult(success=False, result=PosterUpscaleResult(enabled=False), error=SR_DISABLED_MESSAGE)
 
@@ -331,7 +350,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         found = await find_pending_posters(
             self._repo,
             self._store,
-            self._config.sr,
+            start_hot.sr,
             library_id=payload.library_id,
             media_file_ids=payload.media_file_ids,
             force=payload.force,
@@ -344,13 +363,18 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         total = len(candidates)
         done = 0
         await self.report_progress(0, total, "upscale")
+        baseline = start_hot
         for i, cand in enumerate(candidates, start=1):
             if payload.limit is not None and attempted >= payload.limit:
                 break
+            # 每张海报开始前重取热配置 (sr 判定与参数、JPEG 质量、水印、保留已有图片); 超分开关与候选清单仍是开跑时的.
+            cfg = self._hot()
+            if log_hot_change("poster", baseline, cfg, _POSTER_SCOPES, url=cand.resource.url):
+                baseline = cfg
             reason = self._stop_reason(payload, deadline)
             if reason is None and not cand.place_only:
                 # 先判断是否确实要做 (判定到现在可能已变), 要做才过显存守卫.
-                if not await self._still_needed(cand, payload.force):
+                if not await self._still_needed(cand, payload.force, cfg):
                     result.skipped += 1
                     done = i
                     continue
@@ -360,9 +384,9 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 break
             try:
                 if cand.place_only:
-                    await self._place_and_track(cand, libraries, batch, result)
+                    await self._place_and_track(cand, libraries, batch, result, cfg)
                 else:
-                    attempted += await self._upscale_one(cand, payload, libraries, batch, result)
+                    attempted += await self._upscale_one(cand, payload, libraries, batch, result, cfg)
             except Exception as exc:  # 一张出错不能中断整批
                 result.failed += 1
                 self._note(result, f"{cand.resource.url}: 处理失败 ({exc})")
@@ -374,11 +398,11 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             result.remaining = max(total - done, 0)
         return self._finish(result)
 
-    async def _still_needed(self, cand: PosterCandidate, force: bool) -> bool:
+    async def _still_needed(self, cand: PosterCandidate, force: bool, cfg: HotSettings) -> bool:
         record = await self._store.get_by_url(cand.resource.url)
         if record is None:
             return False
-        verdict = await _assess(self._store, record, self._store.full_path(record), self._config.sr, force)
+        verdict = await _assess(self._store, record, self._store.full_path(record), cfg.sr, force)
         return verdict in (_Verdict.FRESH, _Verdict.REDO)
 
     def _finish(self, result: PosterUpscaleResult) -> TaskResult[PosterUpscaleResult]:
@@ -458,9 +482,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 # 先给以它为源的裁切海报打上「待重建」, 原图写回后清不掉的标记也能在下次接着重建.
                 for dep in dependents.get(res.url, []):
                     await store.patch_meta(dep.url, set_={META_RECROP: True})
+                client = self._current_client()
                 failure = (
-                    await store.restore_original(res, self._client)
-                    if self._client is not None
+                    await store.restore_original(res, client)
+                    if client is not None
                     else RestoreFailure("没有可用的下载通道")
                 )
             except Exception as exc:
@@ -520,7 +545,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         if src is None or self._store.has_legacy_marker(src):
             return "源图还没取回原图", False
         src_path = self._store.full_path(src)
-        quality = self._config.scraping.jpeg_quality
+        quality = self._hot().scraping.jpeg_quality
 
         async def producer(dest: Path) -> bool:
             return await asyncio.to_thread(crop_poster, src_path, dest, poster_ratio=ratio, jpeg_quality=quality)
@@ -537,14 +562,15 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         libraries: Mapping[int, Library],
         batch: TrashBatch,
         result: PosterUpscaleResult,
+        cfg: HotSettings,
     ) -> int:
         """返回计入「尝试」的数 (成功与失败 1, 跳过 0)."""
         outcome = await self._store.upscale_in_place(
-            cand.resource, sr_args_dict(self._config.sr), self._sr_producer, force=payload.force
+            cand.resource, sr_args_dict(cfg.sr), self._sr_producer_for(cfg), force=payload.force
         )
         if outcome is UpscaleOutcome.UPSCALED:
             result.upscaled += 1
-            await self._place_and_track(cand, libraries, batch, result)
+            await self._place_and_track(cand, libraries, batch, result, cfg)
             return 1
         if outcome is UpscaleOutcome.FAILED:
             result.failed += 1
@@ -562,9 +588,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         libraries: Mapping[int, Library],
         batch: TrashBatch,
         result: PosterUpscaleResult,
+        cfg: HotSettings,
     ) -> None:
         """放进库内; 有放图失败就记「待放图」(下次只重试放图), 全部成功就清掉."""
-        ok = await self._update_library_posters(cand, libraries, batch, result)
+        ok = await self._update_library_posters(cand, libraries, batch, result, cfg)
         url = cand.resource.url
         if ok:
             await self._store.patch_meta(url, remove=[META_PLACE_PENDING])  # 放图成功一律清掉「待放图」
@@ -578,6 +605,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         libraries: Mapping[int, Library],
         batch: TrashBatch,
         result: PosterUpscaleResult,
+        cfg: HotSettings,
     ) -> bool:
         """已整理 (库内海报路径上已有文件) 的影片: 用超分后的海报替换库内那份. 返回是否没有放图失败."""
         record = await self._store.get_by_url(cand.resource.url)
@@ -594,7 +622,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 continue
             try:
                 async with await self._locks.get(media.library_id):
-                    placed = await self._place_one(cand, media, library, source, batch, result)
+                    placed = await self._place_one(cand, media, library, source, batch, result, cfg)
             except Exception as exc:  # 一个文件出错不能中断整批
                 logger.warning("library poster update failed", path=media.path, error=str(exc))
                 result.place_failed += 1
@@ -614,6 +642,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         source: Path,
         batch: TrashBatch,
         result: PosterUpscaleResult,
+        cfg: HotSettings,
     ) -> PlaceResult | None:
         """库锁内重新读影片与条目 (判定到现在可能已变), 确认第一张本地海报仍是这个资源再渲染路径、放图."""
         if media.id is None:
@@ -649,11 +678,11 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         return await _place_poster(
             source,
             target,
-            config=self._config,
+            config=cfg,
             file_info=file_info,
             content_type=metadata.content_type,
             watermark_dir=self._watermark_dir,
             library_root=Path(library.path),
             batch=batch,
-            keep=self._config.scraping.keep_existing_images,
+            keep=cfg.scraping.keep_existing_images,
         )
