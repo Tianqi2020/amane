@@ -158,6 +158,7 @@
     "fileDuration": "File duration: {{minutes}} min",
     "sourceNote": "Left: majority sources. Right: this source",
     "sourceConflict": "Sources disagree on which film this is",
+    "sourceConflictTag": "Sources disagree",
     "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "Pending",

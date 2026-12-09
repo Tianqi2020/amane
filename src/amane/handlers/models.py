@@ -133,7 +133,7 @@ def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
 
 
 class ExcludedSource(BaseModel):
-    """站级身份核对排除的站: 它和主群多数站认成了不同的片, 取值与拼接字段都不含它."""
+    """站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它."""
 
     site: str
     conflicts_with: list[str] = Field(default_factory=list)
@@ -141,7 +141,7 @@ class ExcludedSource(BaseModel):
     dimensions: list[str] = Field(default_factory=list)
     """冲突的维度: ``date`` / ``runtime`` / ``actors`` / ``title``."""
     needs_review: bool = False
-    """结论只靠路由顺序定、或路由第一的站被排除: 同时记了身份待审."""
+    """为真表示只是存疑 (没有排除, 取值照旧), 同时记了身份待审."""
 
 
 class DisagreementMajority(BaseModel):
@@ -176,6 +176,8 @@ class ScrapeResult(BaseModel):
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
     excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """站级身份核对排除的站; 没有时不出现在载荷里."""
+    disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """站级身份核对存疑的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 没有排除, 只记了身份待审; 没有时不出现在载荷里."""
     field_disagreements: list[FieldDisagreement] = Field(default_factory=list, exclude_if=lambda v: not v)
     """字段级比对记录 (只记录, 不改值); 没有时不出现在载荷里."""
 

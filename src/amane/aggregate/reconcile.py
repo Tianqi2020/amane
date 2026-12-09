@@ -234,7 +234,7 @@ class DifferenceReason(StrEnum):
     FILE_RUNTIME = "file_runtime"
     """视频文件的实际时长与 NFO 相符、与网上不符."""
     SOURCE_CONFLICT = "source_conflict"
-    """网上来源之间认成了不同的片 (站级身份核对排除了某站, 且结论只靠路由顺序定或路由第一的站被排除)."""
+    """网上来源之间认成了不同的片, 站级身份核对没有足够把握排除 (平票 / 权威来源之间冲突 / 会排掉路由第一站)."""
 
 
 @dataclass(frozen=True)

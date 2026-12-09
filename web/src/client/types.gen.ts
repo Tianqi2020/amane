@@ -1852,7 +1852,7 @@ export type ErrorRow = {
 /**
  * ExcludedSource
  *
- * 站级身份核对排除的站: 它和主群多数站认成了不同的片, 取值与拼接字段都不含它.
+ * 站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.
  */
 export type ExcludedSource = {
     /**
@@ -7226,6 +7226,10 @@ export type ScrapeResult = {
      * Excluded Sources
      */
     excluded_sources?: Array<ExcludedSource>;
+    /**
+     * Disputed Sources
+     */
+    disputed_sources?: Array<ExcludedSource>;
     /**
      * Field Disagreements
      */

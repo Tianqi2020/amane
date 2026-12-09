@@ -48,6 +48,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           <MetadataLink metadataId={metadataId} />
           <OutcomeGroups outcomes={outcomes} />
           <ExcludedSources items={result.excluded_sources ?? []} />
+          <ExcludedSources items={result.disputed_sources ?? []} disputed />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -673,14 +674,20 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
 }
 
 /** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
-function ExcludedSources({ items }: { items: ExcludedSource[] }) {
+function ExcludedSources({
+  items,
+  disputed = false,
+}: {
+  items: ExcludedSource[];
+  disputed?: boolean;
+}) {
   const { t } = useTranslation("tasks");
   if (items.length === 0) return null;
   return (
     <Stack gap={4}>
       {items.map((item) => (
         <Text key={item.site} size="sm" c="orange">
-          {t("result.excluded", {
+          {t(disputed ? "result.disputed" : "result.excluded", {
             site: item.site,
             main: (item.conflicts_with ?? []).join(", "),
             dimensions: (item.dimensions ?? [])

@@ -1,6 +1,6 @@
 """身份待审: 旧 NFO 导入没能确认视频就是刮到的这部片时, 整理前搁置该文件, 直到人工确认."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..aggregate.reconcile import DifferenceReason
@@ -48,18 +48,17 @@ _DIMENSION_LABEL = {"date": "日期", "runtime": "时长", "actors": "演员", "
 
 
 def source_identity_finding(
-    excluded_sources: Sequence[Mapping[str, Any]], file_duration: float | None
+    disputes: Sequence[Mapping[str, Any]], file_duration: float | None
 ) -> IdentityFinding | None:
-    """站级身份核对里「要人看」的排除 (``needs_review``) 汇成一份待审结论; 没有则 None.
+    """站级身份核对里存疑的站 (没有足够把握排除, 取值照旧) 汇成一份待审结论; 没有则 None.
 
-    差异行沿用 ``{field, nfo, online}`` 并带 ``site``: ``nfo`` 是主群取值, ``online`` 是被排除站的取值.
+    差异行沿用 ``{field, nfo, online}`` 并带 ``site``: ``nfo`` 是主群 (或权威来源) 的取值, ``online`` 是存疑站的取值.
     """
-    flagged = [item for item in excluded_sources if item.get("needs_review")]
-    if not flagged:
+    if not disputes:
         return None
     parts: list[str] = []
     differences: list[dict[str, Any]] = []
-    for item in flagged:
+    for item in disputes:
         dimensions: list[str] = list(item.get("dimensions", []))
         labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
         main = "、".join(item.get("conflicts_with", []))
@@ -68,7 +67,7 @@ def source_identity_finding(
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
         confidence=None,
-        reason="网上来源之间认成了不同的片: " + "; ".join(parts),
+        reason="网上来源之间认成了不同的片, 没有足够把握判断哪边对: " + "; ".join(parts),
         file_duration=file_duration,
         difference_reasons=[str(DifferenceReason.SOURCE_CONFLICT)],
         differences=differences,
@@ -94,12 +93,75 @@ def merge_identity_findings(*findings: IdentityFinding | None) -> IdentityFindin
     )
 
 
-async def clear_source_conflict(repo: Repository, media_file_id: int) -> None:
-    """没有旧 NFO 的刮削没有新结论时, 只清掉站级核对留下的待审; 旧 NFO 留下的待审不属于这次判断, 保持不动."""
+_SOURCE_CONFLICT = str(DifferenceReason.SOURCE_CONFLICT)
+
+
+def _site_rows(review: IdentityReview) -> list[dict[str, Any]]:
+    return [dict(row) for row in review.differences if "site" in row]
+
+
+def nfo_part_of(review: IdentityReview) -> IdentityFinding | None:
+    """待审里旧 NFO 的那部分 (去掉站级的原因与带 site 的差异行), 判定与把握保留旧值; 没有旧 NFO 的原因时 None."""
+    reasons = [r for r in review.difference_reasons if r != _SOURCE_CONFLICT]
+    if not reasons:
+        return None
+    return IdentityFinding(
+        verdict=review.verdict,
+        confidence=review.confidence,
+        reason=review.reason,
+        file_duration=review.file_duration,
+        difference_reasons=reasons,
+        differences=[dict(row) for row in review.differences if "site" not in row],
+    )
+
+
+def site_part_of(review: IdentityReview, only_sites: Collection[str] | None = None) -> IdentityFinding | None:
+    """待审里站级的那部分 (带 site 的差异行, 可只取指定站); 没有时 None."""
+    rows = [row for row in _site_rows(review) if only_sites is None or row["site"] in only_sites]
+    if not rows:
+        return None
+    return IdentityFinding(
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="网上来源之间认成了不同的片, 没有足够把握判断哪边对",
+        file_duration=review.file_duration,
+        difference_reasons=[_SOURCE_CONFLICT],
+        differences=rows,
+    )
+
+
+async def update_identity(
+    repo: Repository,
+    media_file_id: int,
+    metadata_id: int,
+    *,
+    has_legacy: bool,
+    nfo_finding: IdentityFinding | None,
+    site_finding: IdentityFinding | None,
+    fetched_sites: Collection[str],
+) -> None:
+    """按本次刮削更新身份待审: 旧 NFO 的结论与站级存疑的结论合并, 任一有就搁置, 都没有才清掉.
+
+    - 有旧 NFO 的刮削: 旧 NFO 部分整体按本次结论替换.
+    - 没有旧 NFO 的刮削: 不重新判断旧 NFO, 已有待审里旧 NFO 的原因与差异行、判定与把握保留, 只替换站级部分.
+    - 站级部分本次没有结论时, 上次标出的站只有这次确实抓到了才算清掉; 没抓到的沿用上次的差异.
+    """
     review = await repo.get_identity_review_by_media(media_file_id)
-    if (
-        review is not None
-        and review.status is IdentityReviewStatus.PENDING
-        and list(review.difference_reasons) == [str(DifferenceReason.SOURCE_CONFLICT)]
-    ):
-        await repo.clear_pending_identity(media_file_id, IdentityResolution.RECHECKED)
+    pending = review if review is not None and review.status is IdentityReviewStatus.PENDING else None
+    old_rows = _site_rows(pending) if pending is not None else []
+    site_part = site_finding
+    if site_part is None and pending is not None and old_rows:
+        unfetched = {row["site"] for row in old_rows} - set(fetched_sites)
+        if unfetched:
+            site_part = site_part_of(pending, unfetched)
+    nfo_part = nfo_finding if has_legacy else (nfo_part_of(pending) if pending is not None else None)
+    final = merge_identity_findings(nfo_part, site_part)
+    if has_legacy:
+        await record_identity(repo, media_file_id, metadata_id, final)
+        return
+    if final is None:
+        if pending is not None and old_rows:
+            await repo.clear_pending_identity(media_file_id, IdentityResolution.RECHECKED)
+        return
+    if site_part is not None or old_rows:
+        await record_identity(repo, media_file_id, metadata_id, final)

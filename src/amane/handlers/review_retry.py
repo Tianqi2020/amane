@@ -38,6 +38,7 @@ from ..llm.adjudicator import (
     Ruling,
 )
 from ..parsing import ContentType
+from .identity import merge_identity_findings, site_part_of
 from .legacy_nfo import (
     IDENTITY_QUESTION_FIELDS,
     NFO_SOURCE,
@@ -145,11 +146,9 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
 
     完整 = 身份问题涉及的六个字段都在里面: 新记录把没进差异摘要的字段带 ``context`` 标记一并存下.
     """
-    if any("site" in item for item in review.differences):
-        # 带站点的差异行来自站级身份核对 (没有旧 NFO 的两边取值), 不是大模型能重判的问题.
-        return None
     try:
-        reasons = tuple(DifferenceReason(r) for r in review.difference_reasons)
+        # 站级存疑的部分 (带 site 的行与 source_conflict 原因) 不是大模型能重判的问题: 滤掉, 按旧 NFO 部分重建.
+        reasons = tuple(DifferenceReason(r) for r in review.difference_reasons if r != DifferenceReason.SOURCE_CONFLICT)
         comparisons = [
             FieldComparison(
                 field=MetadataField(item["field"]),
@@ -158,6 +157,7 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
                 online=item.get("online"),
             )
             for item in review.differences
+            if "site" not in item
         ]
     except ValueError, KeyError, TypeError:
         return None
@@ -515,12 +515,16 @@ class ReviewRetryService:
             answer = await adjudicator.adjudicate_identity(meta.number, [], question)
         if answer is None:
             return result(NfoRetryOutcome.FAILED)
-        finding = judge_identity(
-            assessment,
-            comparisons,
-            answer.identity,
-            file_duration=review.file_duration,
-            min_confidence=self._get_min_confidence(),
+        # 站级存疑的部分原样保留: 大模型只重判旧 NFO 那部分, 结算时与它合并.
+        finding = merge_identity_findings(
+            judge_identity(
+                assessment,
+                comparisons,
+                answer.identity,
+                file_duration=review.file_duration,
+                min_confidence=self._get_min_confidence(),
+            ),
+            site_part_of(review),
         )
         settled = await self._repo.settle_identity_review(
             review_id,

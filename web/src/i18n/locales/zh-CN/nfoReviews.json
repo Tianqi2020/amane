@@ -158,6 +158,7 @@
     "fileDuration": "文件时长 {{minutes}} 分钟",
     "sourceNote": "左: 多数来源, 右: 该来源",
     "sourceConflict": "来源之间不是同一部片",
+    "sourceConflictTag": "来源之间不一致",
     "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "待确认",
