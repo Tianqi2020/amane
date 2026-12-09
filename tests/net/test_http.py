@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import structlog.testing
 from curl_cffi.const import CurlECode
 from curl_cffi.requests.exceptions import IncompleteRead
 
@@ -1032,3 +1033,54 @@ class TestBoundedDownload:
 
         # 判别边界落在「有没有切断」: 内核收发缓冲会吃掉几 MiB, 不能按 MB 级余量断言
         assert sent < total // 2
+
+
+class TestCloudflareChallengeNotRetried:
+    """质询 403 换指纹与重试都没用: 一次请求即失败 (reason=cloudflare_challenge), 日志不记 error."""
+
+    _CHALLENGE_BODY = b"<script>window._cf_chl_opt={cvId:'3'}</script>"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "headers", "body"),
+        [
+            (403, {}, _CHALLENGE_BODY),
+            (403, {"cf-mitigated": "challenge"}, b""),
+            (503, {"cf-mitigated": "Challenge"}, b"x"),
+            (503, {}, b"<title>Just a moment...</title> cloudflare"),
+        ],
+    )
+    async def test_challenge_fails_after_single_request(
+        self, monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], body: bytes
+    ):
+        session = _StubSession(_StubResponse(status=status, headers=headers, content=body))
+        client = _blocked_client(monkeypatch, session, max_retries=3)
+
+        with pytest.raises(RequestError) as exc_info:
+            await client.request("GET", "https://www.javlibrary.com/cn/")
+
+        assert len(session.calls) == 1
+        assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
+
+    @pytest.mark.asyncio
+    async def test_challenge_does_not_log_error(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=403, content=self._CHALLENGE_BODY))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
+            await client.request("GET", "https://www.javlibrary.com/cn/")
+
+        assert [entry["log_level"] for entry in logs if entry["event"] == "request failed"] == ["info"]
+        assert not any(entry["event"] == "impersonate rotated" for entry in logs)
+
+    @pytest.mark.asyncio
+    async def test_plain_403_still_rotates_and_logs_error(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=403, content=b"forbidden"))
+        client = _blocked_client(monkeypatch, session)
+
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError) as exc_info:
+            await client.request("GET", "https://blocked.example/x")
+
+        assert len(session.calls) == _MAX_IMPERSONATE_ROTATIONS + 1
+        assert exc_info.value.reason is FailureReason.HTTP_ERROR
+        assert [entry["log_level"] for entry in logs if entry["event"] == "request failed"] == ["error"]

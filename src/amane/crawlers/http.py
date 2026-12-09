@@ -139,13 +139,19 @@ class HttpClient:
         config: SiteConfig | None,
         urls: Iterable[str] = (),
         login_probe: LoginProbe | None = None,
+        *,
+        needs_browser: bool = False,
     ) -> HttpClient:
         """派生绑定来源的视图; 无来源配置时返回原对象.
 
         ``urls`` 是来源自身的入口地址 (profile), 与配置的 ``base_url`` 一起决定站点域名, 见 ``_merge_cookies``.
+        ``needs_browser`` 是 profile 声明的「已知必须过盾」: ``auto`` 下直接记入已切换集合, 省掉每次先直连被拦的往返;
+        来源配了 cookie 时不预切换 (导入的 cf_clearance 可能让直连放行), 仍按首次命中挑战再切换.
         """
         if config is None:
             return self
+        if needs_browser and config.use_browser is BrowserMode.AUTO and not config.cookie and self._policy.available():
+            self._policy.switched.add(source)
         return HttpClient(
             self._web,
             self._browser,
