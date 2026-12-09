@@ -865,6 +865,8 @@ class GenreCanonicalizeResult(BaseModel):
     """这次灌入的内置种子行数."""
     translation_failed: int = 0
     """翻译器没有拿到译名的标签数."""
+    blocked: int = 0
+    """被治理规则屏蔽而没写的标签数 (关联数); 不算属性丢弃."""
     split: int = 0
     """拼坏的 ``X·4P`` 拆开的标签数 (关联数): 不算丢弃, 拆出的 ``X`` 与 ``3P・4P`` 照常判定."""
 

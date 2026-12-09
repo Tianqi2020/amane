@@ -77,6 +77,7 @@ class GenreCounts:
     attr_dropped: int = 0
     kept: int = 0
     split: int = 0
+    blocked: int = 0
 
 
 @dataclass
@@ -279,8 +280,10 @@ class GenreCanonService:
             resolved = self._resolved[tag]
             final = resolved.final
             if counts is not None:
-                if final is None:
+                if final is None and resolved.decision.outcome is Outcome.ATTR:
                     counts.attr_dropped += 1
+                elif final is None:
+                    counts.blocked += 1  # 被治理规则屏蔽
                 elif final != tag and resolved.decision.outcome is Outcome.MAPPED:
                     counts.mapped += 1
                 elif final != tag and resolved.decision.outcome is Outcome.KEPT:
@@ -403,6 +406,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         result.tags_after = len(after)
         result.mapped, result.attr_dropped, result.kept = counts.mapped, counts.attr_dropped, counts.kept
         result.split = counts.split
+        result.blocked = counts.blocked
         result.pending_review = len(service.review_names(counts_by_name))
         result.translation_failed = len(service.failed)
         logger.info("genre canonicalize done", **result.model_dump(exclude={"type"}))
