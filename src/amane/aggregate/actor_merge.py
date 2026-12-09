@@ -33,11 +33,13 @@ class ActorEntity:
 
 
 def site_group(key: str) -> str:
+    """来源键 (``site`` 或 ``site:lang``) 所在的站点组: dmm 与 r18dev 数据同源合成一组, 其余按站点名, 各语言节点同组."""
     base = key.split(":", 1)[0]
     return _SITE_GROUPS.get(base, base)
 
 
 def is_capped_javlibrary(key: str, actors: Sequence[object]) -> bool:
+    """来源是 javlibrary 且名单恰为它每部的展示上限 (10 人): 名单可能被站点截断, 不能单独定名单."""
     return key.split(":", 1)[0] == "javlibrary" and len(actors) == JAVLIBRARY_ACTOR_DISPLAY_CAP
 
 
@@ -116,108 +118,148 @@ class ActorMerge:
     """补入的人 (展示名) → 给出他的来源 (排序后的来源键)."""
 
 
+@dataclass
+class _Context:
+    """合成过程里共用的只读材料: 各来源名单、同一人判断、性别表与主选名单 (资格判定一律以主选名单为准)."""
+
+    sources: Sequence[tuple[str, Sequence[FilmActor]]]
+    matcher: _Matcher
+    genders: _Genders
+    primary: Sequence[FilmActor]
+
+    def eligible(self, actors: Sequence[FilmActor]) -> bool:
+        """名单与主选名单至少一人相同. 不用扩张后的当前名单: 资格不能靠已补入的人一路传递."""
+        return _shares_person(self.matcher, self.primary, actors)
+
+    def keys_containing(self, names: Sequence[str], *, excluding: str) -> set[str]:
+        """除 ``excluding`` 组外, 名单有资格且包含全部 ``names`` 的来源键 (佐证站)."""
+        found: set[str] = set()
+        for key, actors in self.sources:
+            if site_group(key) == excluding or not self.eligible(actors):
+                continue
+            if all(_find(self.matcher, FilmActor(name=n), actors) is not None for n in names):
+                found.add(key)
+        return found
+
+    def is_male(self, actor: FilmActor) -> bool:
+        return self.genders.of(actor.name) == ActorGender.MALE
+
+
+def _extend_to_superset(
+    ctx: _Context, current: list[FilmActor], source: str, support: dict[str, set[str]]
+) -> tuple[str, dict[str, set[str]]]:
+    """超集步骤 (规则 3): 返回最后补人的来源, 并把补入者的来源写进 ``support``."""
+    matcher = ctx.matcher
+    while True:
+        for key, actors in ctx.sources:
+            group = site_group(key)
+            if group == site_group(source) or not ctx.eligible(actors):
+                continue
+            # 当前名单里已知男优不要求在候选里找到.
+            if any(_find(matcher, item, actors) is None for item in current if not ctx.is_male(item)):
+                continue
+            matched = {_find(matcher, item, actors) for item in current}
+            extras = [item for i, item in enumerate(actors) if i not in matched and item.name and not ctx.is_male(item)]
+            if not extras:
+                continue
+            large = len(extras) > ACTOR_LARGE_EXTRA_COUNT or len(extras) > ACTOR_LARGE_EXTRA_RATIO * len(current)
+            unknown = any(ctx.genders.of(item.name) == ActorGender.UNKNOWN for item in extras)
+            backing: set[str] = set()
+            if large or unknown:
+                backing = ctx.keys_containing([item.name for item in extras], excluding=group)
+                if not backing:
+                    continue
+            current.extend(item.model_copy() for item in extras)
+            source = key
+            for item in extras:
+                support.setdefault(item.name, set()).update({key, *backing})
+            break
+        else:
+            return source, support
+
+
+def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]]) -> None:
+    """交叉验证步骤 (规则 4): 把被至少两个有资格的站点组独立给出的、当前名单之外的人补进 ``current``."""
+    matcher = ctx.matcher
+    per_group: dict[str, list[tuple[str, FilmActor]]] = {}
+    for key, actors in ctx.sources:
+        if ctx.eligible(actors):
+            per_group.setdefault(site_group(key), []).extend((key, item) for item in actors)
+    # 各组名单里不在当前名单的人 (按同一人去重, ``C`` 与 ``C（D）`` 算一个), 保持该组名单里的顺序.
+    group_extras: dict[str, list[tuple[FilmActor, set[str]]]] = {}
+    for group, entries in per_group.items():
+        extras: list[tuple[FilmActor, set[str]]] = []
+        for key, item in entries:
+            if not item.name or ctx.is_male(item) or _find(matcher, item, current) is not None:
+                continue
+            for known, keys in extras:
+                if matcher.same(known.name, item.name):
+                    keys.add(key)
+                    break
+            else:
+                extras.append((item, {key}))
+        group_extras[group] = extras
+
+    def backing(item: FilmActor) -> int:
+        return sum(
+            1 for extras in group_extras.values() if any(matcher.same(item.name, other.name) for other, _ in extras)
+        )
+
+    pending: list[tuple[FilmActor, set[str], set[str]]] = []  # 人, 站点组, 来源键
+    for group, entries in per_group.items():
+        group_actors = [item for _, item in entries]
+        missing = sum(1 for item in current if not ctx.is_male(item) and _find(matcher, item, group_actors) is None)
+        # 与没对上的当前名单人数一一对应的部分视为改名 / 别名差异: 取被别的组佐证最少的 (同样多取该组名单里靠前的),
+        # 只让多出的部分投票.
+        ranked = sorted(range(len(group_extras[group])), key=lambda i: (backing(group_extras[group][i][0]), i))
+        renamed = set(ranked[:missing])
+        for i, (item, keys) in enumerate(group_extras[group]):
+            if i in renamed:
+                continue
+            for known, groups, known_keys in pending:
+                if matcher.same(known.name, item.name):
+                    groups.add(group)
+                    known_keys.update(keys)
+                    break
+            else:
+                pending.append((item, {group}, set(keys)))
+    for item, groups, keys in pending:
+        if len(groups) >= ACTOR_MIN_INDEPENDENT_SOURCES:
+            current.append(item.model_copy())
+            support.setdefault(item.name, set()).update(keys)
+
+
 def merge_actor_lists(
     sources: Sequence[tuple[str, Sequence[FilmActor]]], identity: Mapping[str, ActorEntity] | None = None
 ) -> ActorMerge:
     """按链序给出的各来源演员名单 (非空) 合成最终名单. 规则按顺序:
 
     1. 主选: 链上第一个非空来源. javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单, 链上有别的来源给出演员就以别的为准.
-    2. 有资格的来源: 名单与当前名单至少一人相同; 零交集的当误配, 既不投票也不能当超集.
-    3. 超集: 别的站点组 (不同于当前名单来源所在的组) 的名单把当前名单 (已知男优不计) 整个包含且多出非男优时, 改用它,
-       取链上优先级最高的, 迭代到不能再扩. 多出的人里有性别未知的, 或多出的人超过 3 个 / 超过原名单 2 倍时,
-       要另一个站点组也包含这些人才换. 来源记为最后补人的那个.
-    4. 交叉验证: 在当前名单之外的人, 被至少两个有资格的站点组给出才补入 (只在一个组出现的不采用). 某个组多出的人数不超过
-       它没对上的当前名单人数时, 视为改名 / 别名差异 (一一对应的换人), 该组不投票.
+    2. 有资格的来源: 名单与主选名单至少一人相同; 零交集的当误配, 既不投票也不能当超集 (资格只看主选名单, 不随补入传递).
+    3. 超集 (``_extend_to_superset``): 别的站点组 (不同于当前名单来源所在的组) 的名单把当前名单 (已知男优不计)
+       整个包含且多出非男优时, 改用它, 取链上优先级最高的, 迭代到不能再扩. 多出的人里有性别未知的,
+       或多出的人超过 3 个 / 超过原名单 2 倍时, 要另一个站点组也包含这些人才换. 来源记为最后补人的那个.
+    4. 交叉验证 (``_cross_validate``): 在当前名单之外的人, 被至少两个有资格的站点组给出才补入 (只在一个组出现的不采用).
+       每个组里先排除与「没对上的当前名单人数」一一对应的改名 / 别名差异 (取被别的组佐证最少的, 同样多取该组名单靠前的),
+       只让多出的部分投票;
+       ``C`` 与 ``C（D）`` 算同一人.
     5. 男优 (任一来源或演员库标男) 不因 3、4 补入; 性别未知的人补入前同样要两个站点组.
     6. 顺序: 主选来源的顺序在前, 补进的人按来源链序接在后面.
 
-    名字是否同一人按名字写法加演员库别名表判断 (``_Matcher``).
+    名字是否同一人按名字写法加演员库别名表判断 (``_Matcher``). ``added_by`` 记补入者的来源键 (超集来源、
+    投票的各组来源), 佐证站一并在内.
     """
     if not sources:
         raise ValueError("no actor sources")
     matcher = _Matcher(identity or {})
-    genders = _Genders(sources, matcher)
     primary_key, primary_list = next(
         ((key, actors) for key, actors in sources if not is_capped_javlibrary(key, actors)), sources[0]
     )
+    ctx = _Context(sources, matcher, _Genders(sources, matcher), primary_list)
     current = [item.model_copy() for item in primary_list]
-    source = primary_key
     support: dict[str, set[str]] = {}
-
-    def groups_containing(names: Sequence[str], *, excluding: str) -> set[str]:
-        """除 ``excluding`` 外, 名单有资格 (与当前名单有交集) 且包含全部 ``names`` 的站点组."""
-        found: set[str] = set()
-        for key, actors in sources:
-            group = site_group(key)
-            if group == excluding or not _shares_person(matcher, current, actors):
-                continue
-            if all(_find(matcher, FilmActor(name=n), actors) is not None for n in names):
-                found.add(group)
-        return found
-
-    while True:
-        for key, actors in sources:
-            group = site_group(key)
-            if group == site_group(source) or not _shares_person(matcher, current, actors):
-                continue
-            # 当前名单里已知男优不要求在候选里找到.
-            if any(
-                _find(matcher, item, actors) is None for item in current if genders.of(item.name) != ActorGender.MALE
-            ):
-                continue
-            matched = {_find(matcher, item, actors) for item in current}
-            extras = [
-                item
-                for i, item in enumerate(actors)
-                if i not in matched and item.name and genders.of(item.name) != ActorGender.MALE
-            ]
-            if not extras:
-                continue
-            large = len(extras) > ACTOR_LARGE_EXTRA_COUNT or len(extras) > ACTOR_LARGE_EXTRA_RATIO * len(current)
-            unknown = any(genders.of(item.name) == ActorGender.UNKNOWN for item in extras)
-            if (large or unknown) and not groups_containing([item.name for item in extras], excluding=group):
-                continue
-            current.extend(item.model_copy() for item in extras)
-            source = key
-            for item in extras:
-                support.setdefault(item.name, set()).add(key)
-            break
-        else:
-            break
-
-    # 交叉验证: 按站点组合并各组的名单 (同组各节点取并集), 统计当前名单之外的人.
-    per_group: dict[str, list[tuple[str, FilmActor]]] = {}
-    for key, actors in sources:
-        if _shares_person(matcher, current, actors):
-            per_group.setdefault(site_group(key), []).extend((key, item) for item in actors)
-    pending: list[tuple[FilmActor, set[str], set[str]]] = []  # 人, 站点组, 来源键
-    for group, entries in per_group.items():
-        group_actors = [item for _, item in entries]
-        missing = sum(
-            1
-            for item in current
-            if genders.of(item.name) != ActorGender.MALE and _find(matcher, item, group_actors) is None
-        )
-        extras = [
-            (key, item)
-            for key, item in entries
-            if item.name and _find(matcher, item, current) is None and genders.of(item.name) != ActorGender.MALE
-        ]
-        distinct = {matcher.keys(item.name) for _, item in extras}
-        if len(distinct) <= missing:
-            continue  # 一一对应的换人: 改名 / 别名差异
-        for key, item in extras:
-            for known, groups, keys in pending:
-                if matcher.same(known.name, item.name):
-                    groups.add(group)
-                    keys.add(key)
-                    break
-            else:
-                pending.append((item, {group}, {key}))
-    for item, groups, keys in pending:
-        if len(groups) >= ACTOR_MIN_INDEPENDENT_SOURCES:
-            current.append(item.model_copy())
-            support.setdefault(item.name, set()).update(keys)
+    source, _ = _extend_to_superset(ctx, current, primary_key, support)
+    _cross_validate(ctx, current, support)
     return ActorMerge(
         source=source,
         actors=current,

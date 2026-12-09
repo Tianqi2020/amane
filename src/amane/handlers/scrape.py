@@ -423,6 +423,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
                 warnings=list(result.warnings),
+                actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
                 disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],

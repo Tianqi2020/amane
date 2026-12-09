@@ -143,6 +143,8 @@
       "ok": "Succeeded",
       "cache_hit": "Cached"
     },
+    "warningsTitle": "Notes",
+    "actorAdded": "Actor added from multiple sources: {{name}} (from {{sources}})",
     "excludedSeparator": ", ",
     "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",
     "excluded": "Excluded: {{site}} (not the same film as {{main}} etc.: {{dimensions}})",
