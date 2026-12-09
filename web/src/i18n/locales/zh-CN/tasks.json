@@ -694,7 +694,8 @@
           "publisher": "发行商",
           "series": "系列",
           "actor": "演员",
-          "tag": "标签"
+          "tag": "标签",
+          "director": "导演"
         }
       }
     },

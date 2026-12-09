@@ -1,6 +1,6 @@
 import pytest
 
-from amane.utils.name_key import match_key
+from amane.utils.name_key import is_placeholder_name, match_key
 
 SAME = [
     ("SWITCH（SWITCH）", "SWITCH(SWITCH)"),
@@ -70,3 +70,16 @@ def test_empty_and_blank() -> None:
 
 def test_long_vowel_kept() -> None:
     assert "ー" in match_key("ワンズファクトリー")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "  ", "----", "－－", "?", "…", "N/A", "unknown", "不明", "なし", "Q", "7", "ＳＯＤ"],
+)
+def test_placeholder_names_are_recognised_by_pattern(name: str) -> None:
+    assert is_placeholder_name(name, same_as=["SOD"]) is True
+
+
+@pytest.mark.parametrize("name", ["TODO", "XXL", "X2", "Eight", "前田文豪", "タナカ・ベーコン"])
+def test_real_looking_names_are_kept(name: str) -> None:
+    assert is_placeholder_name(name, same_as=["SOD", None]) is False

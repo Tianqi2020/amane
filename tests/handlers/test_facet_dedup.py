@@ -578,3 +578,76 @@ async def test_tags_mapped_to_different_genres_are_not_proposed_as_duplicates(re
     groups = [r.names for r in rows]
     assert ["美少女", "美少女电影"] not in groups  # 类别表里是两个类别
     assert any("绿帽x" in names for names in groups)  # 与类别表无关的相近写法照旧提出
+
+
+async def _directors(repo: Repository, spec: dict[str, int]) -> None:
+    """直接造导演实体与影片 (绕过写库期归一); 影片数 = 关联行数."""
+    from amane.db.models import Director, MetadataDirector
+
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in spec.items():
+            director = Director(name=name)
+            session.add(director)
+            await session.flush()
+            assert director.id is not None
+            for _ in range(films):
+                serial += 1
+                meta = Metadata(number=f"D-{serial}", directors=[name])
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                session.add(MetadataDirector(metadata_id=meta.id, director_id=director.id, position=0))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_director_same_key_groups_merge_films_follow_and_no_nfo_sync(repo: Repository) -> None:
+    await _directors(repo, {"タナカ·ベーコン": 3, "タナカ・ベーコン": 1, "TODO": 2})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.DIRECTOR))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (1, 0)
+    assert await _entity_names(repo, FacetKind.DIRECTOR) == ["TODO", "タナカ·ベーコン"]
+    films = [await repo.get_metadata_by_number(f"D-{i}") for i in range(1, 7)]
+    assert sorted(tuple(m.directors) for m in films if m is not None) == [
+        ("TODO",),
+        ("TODO",),
+        ("タナカ·ベーコン",),
+        ("タナカ·ベーコン",),
+        ("タナカ·ベーコン",),
+        ("タナカ·ベーコン",),
+    ]
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert (row.kind, row.status, row.source) == (
+        FacetKind.DIRECTOR,
+        FacetDedupStatus.AUTO_MERGED,
+        FacetDedupSource.KEY,
+    )
+    # NFO 里没有导演名的同步写法: 合并不提交 NFO 同步.
+    assert await _sync_payloads(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_director_llm_groups_go_pending_even_when_confident(repo: Repository) -> None:
+    await _directors(repo, {"宝瀬博教": 19, "宮瀬博教": 1, "TODO": 2})
+    grouper = FakeGrouper([[_group(["宝瀬博教", "宮瀬博教"], confidence=0.99)]])
+
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.DIRECTOR))
+
+    # 导演不在默认的大模型自动合并分类里: 再高的把握也进审核页.
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert row.source is FacetDedupSource.LLM and row.suggested_canonical == "宝瀬博教"
+    assert len(await _entity_names(repo, FacetKind.DIRECTOR)) == 3
+
+
+@pytest.mark.asyncio
+async def test_director_rule_candidates_go_pending_without_llm(repo: Repository) -> None:
+    await _directors(repo, {"カンナナ・ダイナナ": 4, "ダイナナ": 1, "TODO": 2})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.DIRECTOR))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert row.source is FacetDedupSource.RULE and sorted(row.names) == ["カンナナ・ダイナナ", "ダイナナ"]

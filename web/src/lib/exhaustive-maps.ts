@@ -234,6 +234,7 @@ export const FACET_DEDUP_KINDS = exhaustiveTuple<FacetDedupKind>()(
   "series",
   "actor",
   "tag",
+  "director",
 );
 
 export const CATALOG_FACET_KINDS = exhaustiveTuple<Exclude<FacetKind, "actor">>()(
