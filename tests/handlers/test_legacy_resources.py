@@ -5,6 +5,7 @@ from typing import cast
 
 import pytest
 from PIL import Image
+from structlog.testing import capture_logs
 
 from amane.config import HotSettings, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
@@ -708,3 +709,118 @@ async def test_legacy_non_jpeg_images_converted_to_jpeg(resource_store: Resource
             assert img.format == "JPEG"
     assert (src.parent / f"STARS-160-thumb.{fmt.lower()}").exists()
     assert set(result.legacy_resources) == {"thumb", "poster"}
+
+
+# ---- 第 3 轮 ----
+
+
+def _truncated_png(path: Path) -> None:
+    good = path.with_name("good.png")
+    Image.new("RGB", (800, 538), "red").save(good)
+    data = good.read_bytes()
+    good.unlink()
+    path.write_bytes(data[: len(data) // 2])
+
+
+@pytest.mark.asyncio
+async def test_truncated_legacy_png_skipped_not_fatal(
+    resource_store: ResourceStore, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """截断的旧 png 不让整理失败: 该类资源没写、不计入 legacy_resources, 记警告, 其余照常."""
+    src = _source(tmp_path)
+    _truncated_png(src.parent / "STARS-160-poster.png")
+    _img(src.parent / "extrafanart" / "fanart1.jpg")
+    with capture_logs() as logs:
+        result, paths = await _run(resource_store, src, tmp_path / "out", Metadata(number="STARS-160"), None)
+
+    assert result.outcome is PlaceOutcome.PLACED
+    assert not paths.poster.exists()
+    assert "poster" not in result.legacy_resources
+    assert result.legacy_resources == ["extrafanart"]
+    assert any(e.get("log_level") == "warning" and "unreadable" in e.get("event", "") for e in logs)
+    assert paths.video.exists()
+
+
+@pytest.mark.asyncio
+async def test_truncated_legacy_thumb_skips_thumb_and_poster_crop(resource_store: ResourceStore, tmp_path: Path):
+    src = _source(tmp_path)
+    _truncated_png(src.parent / "STARS-160-thumb.png")
+    result, paths = await _run(
+        resource_store, src, tmp_path / "out", Metadata(number="STARS-160", content_type=ContentType.CENSORED), None
+    )
+    assert result.outcome is PlaceOutcome.PLACED
+    assert not paths.thumb.exists()
+    assert result.legacy_resources == []
+
+
+@pytest.mark.asyncio
+async def test_unreadable_legacy_file_skipped(resource_store: ResourceStore, tmp_path: Path, monkeypatch):
+    """复制旧资源时读不了 (权限等) 同样按资源跳过."""
+    src = _source(tmp_path)
+    (src.parent / "STARS-160-trailer.mp4").write_bytes(b"old")
+    real_open = Path.open
+
+    def fake_open(self: Path, *a, **kw):
+        if self.name.endswith("-trailer.mp4") and self.parent == src.parent:
+            raise PermissionError("denied")
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", fake_open)
+    result, paths = await _run(resource_store, src, tmp_path / "out", Metadata(number="STARS-160"), None)
+    assert result.outcome is PlaceOutcome.PLACED
+    assert not paths.trailer.exists()
+    assert result.legacy_resources == []
+
+
+def test_stars_160_real_layout_is_single_title(tmp_path: Path):
+    """Q93 主场景: 视频 + .chs.srt + 带前缀图片 + extrafanart\ + .bif + mediainfo.xml 判为单片."""
+    d = tmp_path / "src" / "STARS-160"
+    d.mkdir(parents=True)
+    (d / "STARS-160.mp4").write_bytes(b"v")
+    (d / "STARS-160.chs.srt").write_text("x")
+    (d / "STARS-160.zh.forced.srt").write_text("x")
+    (d / "STARS-160-320-10.bif").write_bytes(b"b")
+    (d / "STARS-160-mediainfo.xml").write_text("<x/>")
+    (d / "movie.nfo").write_text("<movie/>")
+    (d / "folder.nfo").write_text("<movie/>")
+    _img(d / "STARS-160-poster.jpg", "green", (379, 538))
+    _img(d / "STARS-160-thumb.jpg")
+    _img(d / "STARS-160-fanart.jpg")
+    for i in range(1, 4):
+        _img(d / "extrafanart" / f"fanart{i}.jpg")
+    assert sole_title(d, d / "STARS-160.mp4")
+    assert title_keys(d) == {"stars-160"}
+    found = find_legacy_assets(d / "STARS-160.mp4", Metadata(number="STARS-160"), None)
+    assert len(found.extrafanart) == 3
+
+
+@pytest.mark.asyncio
+async def test_stars_160_layout_extrafanart_fallback(resource_store: ResourceStore, tmp_path: Path):
+    d = tmp_path / "src" / "STARS-160"
+    d.mkdir(parents=True)
+    (d / "STARS-160.mp4").write_bytes(b"v")
+    (d / "STARS-160.chs.srt").write_text("x")
+    _img(d / "STARS-160-poster.jpg", "green", (379, 538))
+    _img(d / "extrafanart" / "fanart1.jpg")
+    result, paths = await _run(
+        resource_store, d / "STARS-160.mp4", tmp_path / "out", Metadata(number="STARS-160"), None
+    )
+    assert (paths.extrafanart_dir / "fanart1.jpg").exists()
+    assert "extrafanart" in result.legacy_resources
+
+
+def test_subtitle_of_another_title_still_counts(tmp_path: Path):
+    d = tmp_path / "x"
+    d.mkdir()
+    (d / "AAA-001.mp4").write_bytes(b"v")
+    (d / "BBB-002.chs.srt").write_text("x")
+    assert not sole_title(d, d / "AAA-001.mp4")
+
+
+def test_library_subtitle_extensions_count(tmp_path: Path):
+    d = tmp_path / "x"
+    d.mkdir()
+    (d / "AAA-001.mp4").write_bytes(b"v")
+    (d / "BBB-002.xsub").write_text("x")
+    assert sole_title(d, d / "AAA-001.mp4")
+    assert not sole_title(d, d / "AAA-001.mp4", subtitle_extensions=["xsub"])

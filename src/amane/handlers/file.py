@@ -1021,6 +1021,8 @@ class PlaceResult(StrEnum):
     """开启「保留已有图片」且目标已存在, 原样保留."""
     CROP_FAILED = "crop_failed"
     """从封面裁切海报失败, 库内现有海报原样保留."""
+    SKIPPED = "skipped"
+    """旧资源读不了或已损坏 (截断的 png 等): 没写, 记了警告, 整理照常继续."""
     NOT_CROPPABLE = "not_croppable"
     """按配置与内容类型不允许从封面裁切海报."""
 
@@ -1098,24 +1100,48 @@ class LibraryImagePlacer:
             raise
         return PlaceResult.WRITTEN
 
-    def _as_jpeg(self, source: Path) -> Path:
-        """非 JPEG 的图 (旧资源里的 png / webp) 在库外临时目录转成 JPEG, 质量取 ``scraping.jpeg_quality``."""
-        with Image.open(source) as img:
-            if img.format == "JPEG":
-                return source
-            quality = self._config.scraping.jpeg_quality if self._config is not None else 95
-            out = self._staging(".jpg")
-            img.convert("RGB").save(out, "JPEG", quality=quality)
-            return out
+    def _as_jpeg(self, source: Path) -> Path | None:
+        """非 JPEG 的图 (旧资源里的 png / webp) 在库外临时目录转成 JPEG, 质量取 ``scraping.jpeg_quality``.
 
-    def place(self, source: Path, target: Path, *, cover: bool = False, ensure_jpeg: bool = False) -> PlaceResult:
+        读不了或已损坏 (截断、解压炸弹保护等) 返回 None, 由调用方跳过这张."""
+        try:
+            with Image.open(source) as img:
+                if img.format == "JPEG":
+                    return source
+                quality = self._config.scraping.jpeg_quality if self._config is not None else 95
+                out = self._staging(".jpg")
+                img.convert("RGB").save(out, "JPEG", quality=quality)
+                return out
+        except Exception as exc:  # 各图片插件对损坏文件抛的异常类型不一 (OSError / ValueError / SyntaxError / DecompressionBombError ...)
+            logger.warning("legacy image unreadable, skipped", source=str(source), error=str(exc))
+            return None
+
+    @staticmethod
+    def _legacy_readable(source: Path) -> bool:
+        try:
+            with source.open("rb") as f:
+                f.read(1)
+        except OSError as exc:
+            logger.warning("legacy file unreadable, skipped", source=str(source), error=str(exc))
+            return False
+        return True
+
+    def place(
+        self, source: Path, target: Path, *, cover: bool = False, ensure_jpeg: bool = False, legacy: bool = False
+    ) -> PlaceResult:
         """``cover`` 为真时在库外副本上打水印; ``source`` 本身不会被改动.
 
+        ``legacy`` 为真表示源是源目录里的旧资源: 读不了 (权限、已损坏) 时返回 ``SKIPPED``, 不让一张坏文件拖垮整理.
         ``ensure_jpeg`` 为真且目标是 .jpg / .jpeg 时, 内容不是 JPEG 的源先转成 JPEG 再落盘 (模板名不变)."""
         if self._keep and target.exists():
             return PlaceResult.KEPT
+        if legacy and not self._legacy_readable(source):
+            return PlaceResult.SKIPPED
         if ensure_jpeg and target.suffix.lower() in (".jpg", ".jpeg"):
-            source = self._as_jpeg(source)
+            converted = self._as_jpeg(source)
+            if converted is None:
+                return PlaceResult.SKIPPED
+            source = converted
         final = source
         if cover and self._stamps:
             final = self._staging(target.suffix)
@@ -1207,7 +1233,7 @@ def _place_library_images(
             and DownloadableResource.thumb in kinds
             and not _is_nonempty_file_sync(paths.fanart)
         ):
-            wrote("fanart", placer.place(fanart_local, paths.fanart, ensure_jpeg=True))
+            wrote("fanart", placer.place(fanart_local, paths.fanart, **_jpeg(True)))
 
         if thumb_local is not None and DownloadableResource.thumb in kinds:
             if not (thumb_legacy and paths.thumb.exists()):
@@ -1222,13 +1248,20 @@ def _place_library_images(
                     placer.place(poster_local, paths.poster, cover=not poster_legacy, **_jpeg(poster_legacy)),
                 )
             elif thumb_local is not None and not (thumb_legacy and _is_nonempty_file_sync(paths.poster)):
-                placer.place_cropped_poster(thumb_local, paths.poster, watermark=not thumb_legacy)
+                try:
+                    placer.place_cropped_poster(thumb_local, paths.poster, watermark=not thumb_legacy)
+                except Exception as exc:
+                    if not thumb_legacy:
+                        raise
+                    logger.warning(
+                        "legacy cover unreadable, poster not cropped", source=str(thumb_local), error=str(exc)
+                    )
 
         if trailer_local is not None and DownloadableResource.trailer in kinds:
             target = trailer_target or paths.trailer
             if "trailer" in wanted:
                 existed = _is_nonempty_file_sync(target)
-                trailer_verified = _place_trailer(placer, trailer_local, target)
+                trailer_verified = _place_trailer(placer, trailer_local, target, legacy=True)
                 if not existed and _is_nonempty_file_sync(target):
                     written.add("trailer")
             else:
@@ -1238,7 +1271,12 @@ def _place_library_images(
         extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
         if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
             for name, p in extrafanart_targets:
-                wrote("extrafanart", placer.place(p, paths.extrafanart_dir / name))
+                wrote(
+                    "extrafanart",
+                    placer.place(
+                        p, paths.extrafanart_dir / name, **({"legacy": True} if "extrafanart" in wanted else {})
+                    ),
+                )
 
     return trailer_verified, written
 
@@ -1259,8 +1297,8 @@ async def _cached_first_local(urls: list[str], store: ResourceStore) -> Path | N
 
 
 def _jpeg(legacy: bool) -> dict[str, bool]:
-    """旧资源落盘前确保是 JPEG (见 ``LibraryImagePlacer.place``); 线上资源不带这个参数."""
-    return {"ensure_jpeg": True} if legacy else {}
+    """旧资源: 读不了就跳过, 落盘前确保是 JPEG (见 ``LibraryImagePlacer.place``); 线上资源不带这些参数."""
+    return {"legacy": True, "ensure_jpeg": True} if legacy else {}
 
 
 def _file_sha256(path: Path) -> str:
@@ -1271,20 +1309,20 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path) -> bool:
+def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path, *, legacy: bool = False) -> bool:
     """放置预告片; 仅当库内文件已确认与缓存一致时返回真, 调用方据此才可清缓存.
 
     源文件在放置前消失 (并发任务已清掉缓存) 只跳过预告片, 不使整理失败.
     WRITTEN 比大小与 SHA-256; UNCHANGED 时 ``_install`` 已逐字节比较过, 只比大小.
     """
     try:
-        result = placer.place(source, target)
+        result = placer.place(source, target, legacy=True) if legacy else placer.place(source, target)
     except FileNotFoundError:
         if source.exists():
             raise
         logger.warning("trailer cache file vanished, trailer skipped", source=str(source), target=str(target))
         return False
-    if result is PlaceResult.KEPT:
+    if result in (PlaceResult.KEPT, PlaceResult.SKIPPED):
         return False
     try:
         if target.stat().st_size != source.stat().st_size:
@@ -1483,8 +1521,10 @@ def _present_targets(paths: ResolvedPaths) -> set[str]:
 
 
 @in_thread
-def _snapshot_source_titles(directories: set[Path], media_extensions: Iterable[str]) -> dict[str, frozenset[str]]:
-    return snapshot_titles(directories, media_extensions)
+def _snapshot_source_titles(
+    directories: set[Path], media_extensions: Iterable[str], subtitle_extensions: Iterable[str]
+) -> dict[str, frozenset[str]]:
+    return snapshot_titles(directories, media_extensions, subtitle_extensions)
 
 
 @in_thread
@@ -1708,7 +1748,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         # 旧资源回退要判断目录里是不是只有一部片: 先于任何视频被挪走, 按源目录记一份片数快照 (之后目录会被腾空).
         legacy_ctx = LegacyContext(
             frozenset(media_extensions),
-            await _snapshot_source_titles({Path(mf.path).parent for mf in live}, media_extensions),
+            await _snapshot_source_titles(
+                {Path(mf.path).parent for mf in live}, media_extensions, library.subtitle_extensions
+            ),
         )
         # 本次任务共用一个回收批次: 关闭保留已有图片时, 被替换的旧图都归入同一个批次目录.
         trash_batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
