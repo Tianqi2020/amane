@@ -3242,7 +3242,7 @@ export type LlmConfig = {
     /**
      * Translate Fields
      */
-    translate_fields?: Array<MetadataField>;
+    translate_fields?: Array<TranslatableField>;
     /**
      * System Prompt
      */
@@ -7929,6 +7929,78 @@ export type SrPreset = 'realesr-photo-4x' | 'waifu-photo-2x';
 export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
 
 /**
+ * TagTranslationItem
+ */
+export type TagTranslationItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Translated
+     */
+    translated: string;
+    target_lang: Language;
+    /**
+     * Manual
+     */
+    manual: boolean;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * TagTranslationListResponse
+ */
+export type TagTranslationListResponse = {
+    /**
+     * Items
+     */
+    items: Array<TagTranslationItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * TagTranslationUpdateRequest
+ */
+export type TagTranslationUpdateRequest = {
+    /**
+     * Translated
+     *
+     * 新译名; 库里用旧译名的影片会一并改成它
+     */
+    translated: string;
+};
+
+/**
+ * TagTranslationUpdateResponse
+ */
+export type TagTranslationUpdateResponse = {
+    item: TagTranslationItem;
+    /**
+     * Changed Metadata
+     */
+    changed_metadata: number;
+    /**
+     * Sync Task Ids
+     */
+    sync_task_ids: Array<number>;
+};
+
+/**
  * TaskBatchAction
  */
 export type TaskBatchAction = 'cancel' | 'delete' | 'retry';
@@ -8729,6 +8801,8 @@ export type ToolSummary = {
      */
     signature: string;
 };
+
+export type TranslatableField = 'title' | 'plot' | 'tags';
 
 /**
  * TrashBatchKind
@@ -12796,6 +12870,76 @@ export type GetReleaseResponses = {
 };
 
 export type GetReleaseResponse = GetReleaseResponses[keyof GetReleaseResponses];
+
+export type ListTagTranslationsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Search
+         *
+         * 按原文或译名搜索
+         */
+        search?: string | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/tag-translations';
+};
+
+export type ListTagTranslationsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTagTranslationsError = ListTagTranslationsErrors[keyof ListTagTranslationsErrors];
+
+export type ListTagTranslationsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TagTranslationListResponse;
+};
+
+export type ListTagTranslationsResponse = ListTagTranslationsResponses[keyof ListTagTranslationsResponses];
+
+export type UpdateTagTranslationData = {
+    body: TagTranslationUpdateRequest;
+    path: {
+        /**
+         * Translation Id
+         */
+        translation_id: number;
+    };
+    query?: never;
+    url: '/api/tag-translations/{translation_id}';
+};
+
+export type UpdateTagTranslationErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateTagTranslationError = UpdateTagTranslationErrors[keyof UpdateTagTranslationErrors];
+
+export type UpdateTagTranslationResponses = {
+    /**
+     * Successful Response
+     */
+    200: TagTranslationUpdateResponse;
+};
+
+export type UpdateTagTranslationResponse = UpdateTagTranslationResponses[keyof UpdateTagTranslationResponses];
 
 export type ListTasksData = {
     body?: never;

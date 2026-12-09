@@ -24,7 +24,17 @@
 - **按条件跳过**: translator 为 `None` (未配置) 或单字段翻译抛异常时保留原值、不阻断刮削 — 与资源物化同款策略.
 - **缓存语义不变**: `Metadata.raw` 仍存**源语言**站点快照; 译文是派生值, 写入 `Metadata` 标量字段.
 - **独立限速**: LLM 端点用自己的 `AsyncLimiter`, 与站点 host 限速器隔离.
-- **覆盖字段**: 由 `llm.translate_fields` 控制, 当前仅文本标量. 扩展到 tags / series 等须在 `_translate_metadata` 显式列出 (项目禁反射).
+- **覆盖字段**: 由 `llm.translate_fields` 控制, 取值只有标题、简介、标签 (配置校验丢弃其它值); 新增字段须在 `_translate_metadata` 显式列出 (项目禁反射). 系列不翻译, 文件夹名与 NFO 合集用原文.
+- **标签走译名表**, 不逐字段直译 (见下节).
+
+## 标签译名表
+
+`handlers/tag_translation.py::TagTranslator` 在 `_translate_metadata` 里处理 `Metadata.tags` (此时已套过取值期治理规则), 译名存 `tag_translations` (`db/repos/tag_translations.py`), 键为 `(match_key(原文), 目标语言)`:
+
+- **顺序**: VR 词表内的写法不翻; 含汉字、假名或字母的都要翻 (`utils/language.py::tag_needs_translation`, 不沿用句子级「纯汉字即中文」, 也不做简繁转换); 已是译名表里某行译名 (按比对键) 的原样保留; 其余先按比对键去重, 查表命中直接取译名, 未命中才调翻译器 (字段 `TAGS`, 走译文缓存与并发合并) 并写表.
+- **同一原文固定同一译名**: 表命中不看 `use_cache`; 并发写同键只落一行, 后到者读回已有行的译名. 翻译失败或译名不合规 (空、多行、过长) 保留原文、不写表, 结果的 `translation_failed` 含 `tags`.
+- **所有权**: `Metadata.tags` 存译文, `raw` 仍是原文; 译名表是译名的唯一来源. 用户在译名表或分类页改译名后, 库里的标签经标签改名 / 合并路径跟着改 (写别名规则, 之后刮削也得新名), 对应行置 `manual`.
+- **存量不自动重译**: 重新翻译走现有「重刮并保留译文缓存」, 不新建任务.
 
 ## 自定义提示词
 
