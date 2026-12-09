@@ -4869,7 +4869,7 @@ export type NfoConfig = {
  *
  * 旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
  *
- * 未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
+ * 未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
  */
 export type NfoImportConfig = {
     /**
@@ -4882,6 +4882,10 @@ export type NfoImportConfig = {
      * Llm Enabled
      */
     llm_enabled?: boolean;
+    /**
+     * 裁决请求方式: api 为 HTTP 接口 (需密钥); claude_cli 为本机 Claude Code
+     */
+    provider?: NfoLlmProvider;
     /**
      * Api Key
      */
@@ -4903,7 +4907,38 @@ export type NfoImportConfig = {
      * Min Confidence
      */
     min_confidence?: number;
+    /**
+     * Cli Path
+     *
+     * claude 可执行文件路径; 留空则在 PATH 中查找
+     */
+    cli_path?: string | null;
+    /**
+     * Cli Max Concurrency
+     *
+     * 同时运行的 claude 进程数
+     */
+    cli_max_concurrency?: number;
+    /**
+     * Cli Timeout
+     *
+     * 单次 claude 调用的超时 (秒)
+     */
+    cli_timeout?: number;
+    /**
+     * Cli Workdir
+     *
+     * claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli
+     */
+    cli_workdir?: string | null;
 };
+
+/**
+ * NfoLlmProvider
+ *
+ * 旧 NFO 裁决器的请求方式.
+ */
+export type NfoLlmProvider = 'api' | 'claude_cli';
 
 /**
  * NfoRatingCounts
@@ -4984,6 +5019,52 @@ export type NfoRatingItem = {
  * NfoRatingOutcome
  */
 export type NfoRatingOutcome = 'changed' | 'unchanged' | 'no_nfo' | 'ambiguous' | 'skipped_link' | 'skipped_unbound' | 'skipped_no_rating' | 'failed';
+
+/**
+ * NfoReadjudicateRequest
+ */
+export type NfoReadjudicateRequest = {
+    /**
+     * Library Id
+     *
+     * 只处理该库; 缺省为全部库
+     */
+    library_id?: number | null;
+    /**
+     * Dry Run
+     *
+     * 只统计并列出番号, 不建任务
+     */
+    dry_run?: boolean;
+};
+
+/**
+ * NfoReadjudicateResponse
+ *
+ * 没有经过大模型 (未启用、请求失败或答复无法解析) 而转了人工的待审条目, 以及重新刮削的提交结果.
+ */
+export type NfoReadjudicateResponse = {
+    /**
+     * Matched
+     */
+    matched: number;
+    /**
+     * Numbers
+     */
+    numbers: Array<string>;
+    /**
+     * Submitted
+     */
+    submitted?: number;
+    /**
+     * Overwritten
+     */
+    overwritten?: number;
+    /**
+     * Task Ids
+     */
+    task_ids?: Array<number>;
+};
 
 /**
  * NfoReviewChoice
@@ -10050,6 +10131,31 @@ export type ResolveNfoReviewResponses = {
 };
 
 export type ResolveNfoReviewResponse = ResolveNfoReviewResponses[keyof ResolveNfoReviewResponses];
+
+export type ReadjudicateNfoReviewsData = {
+    body: NfoReadjudicateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/nfo-reviews/readjudicate';
+};
+
+export type ReadjudicateNfoReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReadjudicateNfoReviewsError = ReadjudicateNfoReviewsErrors[keyof ReadjudicateNfoReviewsErrors];
+
+export type ReadjudicateNfoReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoReadjudicateResponse;
+};
+
+export type ReadjudicateNfoReviewsResponse = ReadjudicateNfoReviewsResponses[keyof ReadjudicateNfoReviewsResponses];
 
 export type ListSeriesFolderReviewsData = {
     body?: never;

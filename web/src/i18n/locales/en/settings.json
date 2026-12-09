@@ -651,6 +651,14 @@
         "label": "Read legacy NFO when scraping",
         "description": "When scraping a file in a library, also read the legacy NFO next to the video and compare it with online data (same as the bulk \"import legacy NFO\"); without an NFO the scrape proceeds as usual"
       },
+      "provider": {
+        "label": "Adjudication method",
+        "description": "api: use the API key and endpoint below; claude_cli: call the locally signed-in Claude Code (claude -p) on your subscription, no key needed",
+        "options": {
+          "api": "API",
+          "claude_cli": "Local Claude Code"
+        }
+      },
       "llm_enabled": {
         "label": "Resolve conflicts with an LLM",
         "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"
@@ -679,6 +687,21 @@
       "min_confidence": {
         "label": "Confidence threshold",
         "description": "Rulings below this confidence (0–1) go to manual review"
+      },
+      "cli_path": {
+        "label": "claude path",
+        "description": "Leave empty to find claude on PATH"
+      },
+      "cli_max_concurrency": {
+        "label": "claude concurrency",
+        "description": "Number of claude processes running at once (1–16)"
+      },
+      "cli_timeout": {
+        "label": "claude timeout (s)"
+      },
+      "cli_workdir": {
+        "label": "claude working directory",
+        "description": "Must be an empty, dedicated directory; empty means amane-claude-cli under the system temp directory"
       }
     },
     "network": {

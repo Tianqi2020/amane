@@ -3,15 +3,17 @@
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskType
 from ...db.repo_types import WriteMode
 from ...db.repos import NfoReviewRow
 from ...handlers.legacy_nfo import chosen_value, metadata_update
-from ...handlers.models import OrganizePayload
+from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ..deps import RepoDep
 from ..models.nfo_reviews import (
+    NfoReadjudicateRequest,
+    NfoReadjudicateResponse,
     NfoReviewItem,
     NfoReviewListResponse,
     NfoReviewResolveRequest,
@@ -108,4 +110,37 @@ async def resolve_nfo_review(review_id: int, req: NfoReviewResolveRequest, repo:
     )
     return NfoReviewResolveResponse(
         review=_item(resolved, metadata.number, metadata.title), organize_task_ids=organize_ids
+    )
+
+
+@router.post("/readjudicate")
+async def readjudicate_nfo_reviews(
+    req: Annotated[NfoReadjudicateRequest, Body(...)], repo: RepoDep
+) -> NfoReadjudicateResponse:
+    """把没经过大模型就转了人工的待审条目重新交给大模型裁决.
+
+    挑出字段审核 / 身份审核里「未启用大模型或请求失败」的待审记录 (判定依据见 ``list_unadjudicated_files``),
+    对其关联文件提交带旧 NFO 的刮削 (复用各站快照与译文缓存). 重刮时重新裁决, 字段审核整体替换、身份审核刷新或清除.
+    大模型已给出结论 (含把握低) 的与人工处理过的不会被选中.
+    """
+    files = await repo.list_unadjudicated_files(library_id=req.library_id)
+    numbers = list(dict.fromkeys(f.number for f in files))
+    if req.dry_run or not files:
+        return NfoReadjudicateResponse(matched=len(files), numbers=numbers)
+    payloads = [
+        ScrapePayload(
+            number=f.number,
+            content_type=f.content_type,
+            media_file_id=f.media_id,
+            use_cache={CacheKind.metadata, CacheKind.trans},
+            legacy_nfo=True,
+        )
+        for f in files
+    ]
+    created = await repo.submit_scrape_tasks(payloads)
+    task_ids = [task.id for task, _ in created if task.id is not None]
+    overwritten = sum(1 for _, was in created if was)
+    logger.info("nfo readjudicate submitted", matched=len(files), submitted=len(task_ids), overwritten=overwritten)
+    return NfoReadjudicateResponse(
+        matched=len(files), numbers=numbers, submitted=len(task_ids), overwritten=overwritten, task_ids=task_ids
     )

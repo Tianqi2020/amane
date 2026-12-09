@@ -9,7 +9,7 @@ from .identity_reviews import IdentityReviewRow, IdentityReviewsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
-from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin
+from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile
 from .organize_intents import OrganizeIntentsRepoMixin
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
@@ -37,6 +37,7 @@ __all__ = [
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
     "OrganizeIntentsRepoMixin",
+    "ReadjudicateFile",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
     "SeriesCatalogDetail",

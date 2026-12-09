@@ -1081,10 +1081,19 @@ class NfoConfig(BaseModel):
         return value.strip()
 
 
+class NfoLlmProvider(StrEnum):
+    """旧 NFO 裁决器的请求方式."""
+
+    API = "api"
+    """按 api_type 调用 HTTP 接口, 需要 api_key."""
+    CLAUDE_CLI = "claude_cli"
+    """调用本机已登录订阅的 Claude Code 无界面模式 (``claude -p``), 不需要 api_key."""
+
+
 class NfoImportConfig(BaseModel):
     """旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
 
-    未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核.
+    未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
     """
 
     auto_on_scrape: bool = Field(
@@ -1092,6 +1101,9 @@ class NfoImportConfig(BaseModel):
         description="刮削媒体库里的文件时自动读取旁边的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削",
     )
     llm_enabled: bool = False
+    provider: NfoLlmProvider = Field(
+        default=NfoLlmProvider.API, description="裁决请求方式: api 为 HTTP 接口 (需密钥); claude_cli 为本机 Claude Code"
+    )
     api_key: str | None = None
     api_type: ApiType = ApiType.ANTHROPIC
     base_url: str = "https://api.anthropic.com"
@@ -1100,6 +1112,19 @@ class NfoImportConfig(BaseModel):
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
     """大模型给出的把握程度低于此值时转人工审核."""
+    cli_path: str | None = Field(default=None, description="claude 可执行文件路径; 留空则在 PATH 中查找")
+    cli_max_concurrency: int = Field(default=5, ge=1, le=16, description="同时运行的 claude 进程数")
+    cli_timeout: float = Field(default=180.0, ge=10, le=1800, description="单次 claude 调用的超时 (秒)")
+    cli_workdir: str | None = Field(
+        default=None, description="claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli"
+    )
+
+    @field_validator("cli_path", "cli_workdir")
+    @classmethod
+    def _blank_to_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
 
 
 class MediaServerConfig(BaseModel):
