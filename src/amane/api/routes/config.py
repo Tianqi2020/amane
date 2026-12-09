@@ -6,7 +6,8 @@ import structlog
 from fastapi import APIRouter, HTTPException
 from pydantic import ValidationError
 
-from ...config import HotSettings
+from ...app.runtime import AppRuntime
+from ...config import ConfigManager, HotSettings
 from ...db import Repository
 from ...events import Event, EventType
 from ...library.discard import DiscardError, ensure_outside_libraries
@@ -30,9 +31,8 @@ async def get_config(config: ConfigDep) -> HotSettings:
     return config.hot
 
 
-@router.patch("")
-async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> HotSettings:
-    """先用当前会话的插件目录校验新路由和插件配置, 再持久化."""
+async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime: AppRuntime, repo: Repository) -> None:
+    """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``."""
     changed_sections = list(req.keys())
     logger.info("config update requested", sections=changed_sections)
 
@@ -65,8 +65,16 @@ async def update_config(req: dict[str, Any], config: ConfigDep, runtime: Runtime
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
 
+    # 片长核对容差变了: 后台按新值重判已有数据 (只用已存的时长与标称片长; 与评分重算同一做法, 保存时自动触发).
+    if runtime.schedule_duration_recheck():
+        logger.info("duration recheck scheduled after config update")
+
     await runtime.event_bus.broadcast(Event(type=EventType.LOG, data={"type": "config.updated"}))
 
+
+@router.patch("")
+async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> HotSettings:
+    await save_config_patch(req, config, runtime, repo)
     return config.hot
 
 

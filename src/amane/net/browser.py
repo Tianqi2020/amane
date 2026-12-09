@@ -91,10 +91,22 @@ def split_proxy_credentials(proxy: str) -> tuple[str, str | None, str | None]:
     return bare, unquote(parts.username or "") or None, unquote(parts.password or "") or None
 
 
-def playwright_proxy(proxy: str) -> dict[str, str]:
+class PlaywrightProxy(TypedDict, total=False):
+    """Playwright 系 (playwright / patchright) 的 ``ProxySettings`` 结构.
+
+    字段与必选性须与库里的定义逐项一致 (TypedDict 可写, 不一致就不兼容): ``server`` 实际总会给出.
+    """
+
+    server: str
+    bypass: str | None
+    username: str | None
+    password: str | None
+
+
+def playwright_proxy(proxy: str) -> PlaywrightProxy:
     """Playwright 的 ``proxy`` 选项: ``server`` 不含凭据, 用户名与密码单独成键."""
     server, username, password = split_proxy_credentials(proxy)
-    options = {"server": server}
+    options: PlaywrightProxy = {"server": server}
     if username is not None:
         options["username"] = username
     if password is not None:
@@ -463,7 +475,7 @@ class _ContextLike(Protocol):
 class _BrowserLike(Protocol):
     """``_LocalBackend`` 使用的浏览器能力: 按来源创建独立 context."""
 
-    async def new_context(self, *, proxy: dict[str, str] | None = None) -> _ContextLike: ...
+    async def new_context(self, *, proxy: PlaywrightProxy | None = None) -> _ContextLike: ...
 
 
 class _LocalBackend(ABC):
@@ -728,7 +740,7 @@ class _CamoufoxOptions(TypedDict):
     headless: bool
     humanize: bool
     locale: str
-    proxy: NotRequired[dict[str, str]]
+    proxy: NotRequired[PlaywrightProxy]
 
 
 class CamoufoxBackend(_LocalBackend):

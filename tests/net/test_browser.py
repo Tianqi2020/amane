@@ -1018,8 +1018,11 @@ async def test_solver_with_session_stays_serial_even_with_high_concurrency():
 async def test_solver_concurrency_respects_configured_limit(limit: int):
     web = _SolverWeb(_sessionless_handler, delay=0.02)
     solver = SolverBackend(
-        web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000, concurrency=limit
-    )  # type: ignore[arg-type]
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        concurrency=limit,
+    )
     await solver.get_page("https://a.example/probe", scope="site-a")
 
     await asyncio.gather(*(solver.get_page(f"https://a.example/{i}", scope="site-a") for i in range(8)))
@@ -1046,7 +1049,7 @@ def _clearance_ok(url_body: str = "ok") -> dict[str, Any]:
 
 
 class _FakeFetcher:
-    def __init__(self, results: list[object]) -> None:
+    def __init__(self, results: Sequence[object]) -> None:
         self.results = list(results)
         self.calls: list[tuple[str, str, dict[str, str], str, str | None]] = []
         self.timeouts: list[float] = []
