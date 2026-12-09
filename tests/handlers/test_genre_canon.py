@@ -25,7 +25,7 @@ pytestmark = pytest.mark.asyncio
 
 FILMS = {
     "AAA-001": ["中文字幕", "高清", "寝取·被寝取·NTR", "3P・4P", "潮吹き", "单体作品", "50％OFFセール第7弾"],
-    "AAA-002": ["4K", "多P", "潮吹", "强迫口交", "チアガール", "帧率:60FPS", "独占配信", "DMM独家"],
+    "AAA-002": ["4K", "多P", "潮吹", "强迫口交", "チアガール", "ハーレム", "帧率:60FPS", "独占配信", "DMM独家"],
     "AAA-003": ["羞辱", "辱め", "拉拉队", "寝取", "美臀", "爱美臀", "尻フェチ"],
     "AAA-004": ["完全没见过的写法", "VR専用", "巨乳"],
 }
@@ -103,7 +103,7 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
 
     assert first.success and first.result is not None
     assert await _tags_of(repo, "AAA-001") == ["NTR", "多P", "潮吹"]
-    assert await _tags_of(repo, "AAA-002") == ["多P", "潮吹", "强迫口交", "拉拉队"]
+    assert await _tags_of(repo, "AAA-002") == ["多P", "潮吹", "强迫口交", "拉拉队", "后宫"]
     # 待判的 (羞辱、辱め) 与未知的按原名保留; 手动译名优先: 三种写法都是「臀控」.
     assert await _tags_of(repo, "AAA-003") == ["羞辱", "辱め", "拉拉队", "NTR", "臀控"]
     assert await _tags_of(repo, "AAA-004") == ["完全没见过的写法", "VR専用", "巨乳"]
@@ -114,7 +114,7 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert result.attr_dropped == 8
     assert result.mapped > 0 and result.kept > 0
     assert result.pending_review == 3  # 羞辱、辱め、完全没见过的写法
-    assert result.seeded == 337
+    assert result.seeded == 342
     assert result.tags_after < result.tags_before
     mapping = (await repo.get_genre_mappings([genre_key("完全没见过的写法")]))[genre_key("完全没见过的写法")]
     assert mapping.action is GenreMappingAction.REVIEW and mapping.origin is GenreMappingOrigin.RULE
@@ -250,7 +250,7 @@ async def test_seed_does_not_overwrite_existing_rows(repo: Repository) -> None:
 
     await repo.set_genre_mapping("羞辱", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="羞辱")
     added = await repo.seed_genre_mappings(load_seed())
-    assert added == 336
+    assert added == 341
     row: GenreMapping = (await repo.get_genre_mappings([genre_key("羞辱")]))[genre_key("羞辱")]
     assert row.origin is GenreMappingOrigin.MANUAL and row.action is GenreMappingAction.KEEP
 
