@@ -22,6 +22,7 @@ from ..parsing import ContentType, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorSortField,
+    FacetKind,
     FacetSortField,
     MediaFile,
     MediaFileStatus,
@@ -214,6 +215,38 @@ class FacetItem(BaseModel):
     count: int
     #: 不支持收藏的分类恒为假.
     is_favorite: bool = False
+
+
+class FacetRename(BaseModel):
+    """一次改名或合并里某个实体名字的变化."""
+
+    kind: FacetKind
+    old: str
+    new: str
+
+
+class MetadataFacetChange(BaseModel):
+    """一部影片在某个分类上的真值变化; 标量分类各取至多一个元素的列表."""
+
+    metadata_id: int
+    before: list[str]
+    after: list[str]
+
+
+class FacetChange(BaseModel):
+    """改名 / 合并的结果: 实体项, 以及受影响影片与名字变化 (撤销与同步 NFO 要用)."""
+
+    item: FacetItem | None = None
+    renames: list[FacetRename] = Field(default_factory=list)
+    changes: list[MetadataFacetChange] = Field(default_factory=list)
+    aliased: list[str] = Field(default_factory=list)
+    """爬取侧分类: 写成指向目标的别名规则的来源名."""
+    added_aliases: list[str] = Field(default_factory=list)
+    """演员: 并入目标的别名行."""
+
+    @property
+    def metadata_ids(self) -> list[int]:
+        return [change.metadata_id for change in self.changes]
 
 
 class MetadataMatchGroup(StrEnum):

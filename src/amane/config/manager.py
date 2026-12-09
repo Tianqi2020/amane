@@ -1127,6 +1127,18 @@ class NfoImportConfig(BaseModel):
         return value.strip() or None
 
 
+class FacetDedupConfig(BaseModel):
+    """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
+
+    min_confidence: float = Field(
+        default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
+    )
+    auto_merge: bool = Field(default=True, description="把握程度够高的重名组自动合并; 关闭后全部进审核页")
+    sync_nfo: bool = Field(
+        default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
+    )
+
+
 class MediaServerConfig(BaseModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
@@ -1314,6 +1326,7 @@ class HotSettings(BaseModel):
     media_server: MediaServerConfig = MediaServerConfig()
     nfo: NfoConfig = NfoConfig()
     nfo_import: NfoImportConfig = NfoImportConfig()
+    facet_dedup: FacetDedupConfig = FacetDedupConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()
     network: NetworkConfig = NetworkConfig()
