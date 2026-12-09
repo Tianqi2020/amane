@@ -11101,7 +11101,7 @@ export const OrganizeSubmissionSchema = {
                 }
             ],
             title: 'Write Nfo',
-            description: '覆盖 Library.write_nfo; None 沿用库设置'
+            description: '覆盖去向库的 write_nfo; None 表示执行时取去向库设置'
         },
         copy_resources: {
             anyOf: [
@@ -11116,7 +11116,7 @@ export const OrganizeSubmissionSchema = {
                 }
             ],
             title: 'Copy Resources',
-            description: '覆盖 Library.copy_resources; None 沿用库设置'
+            description: '覆盖去向库的 copy_resources; None 表示执行时取去向库设置'
         },
         media_file_ids: {
             anyOf: [
