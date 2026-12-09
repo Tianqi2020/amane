@@ -575,6 +575,35 @@ class TestSingleLibrarySeriesTemplate:
         # 其它字段的修改不受影响 (库已不是单集库).
         assert (await client.patch(f"libraries/{plain['id']}", json={"name": "改名"})).status_code == 200
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_legacy_violating_library_can_change_unrelated_fields(
+        self, client: AsyncClient, safe_path: Path, tmp_path: Path
+    ) -> None:
+        """旧状态已违规的单集库: 只动无关字段 (改名、黑名单) 照常保存; 动到模板或 series_kind 才复核 (Q61)."""
+        pending = (await self._make(client, safe_path / "pending")).json()
+        legacy = (await self._make(client, safe_path / "old", video_template="{series}/{number}.{ext}")).json()
+        # 当前写入侧造不出这种组合 (升级前留下的库): 直接改库行.
+        with sqlite3.connect(tmp_path / "data" / "amane.db") as conn:
+            conn.execute("UPDATE libraries SET series_kind = 'SINGLE' WHERE id = ?", (legacy["id"],))
+        url = f"libraries/{legacy['id']}"
+        assert (await client.get(url)).json()["series_kind"] == "single"
+
+        renamed = await client.patch(url, json={"name": "改名"})
+        assert renamed.status_code == 200, renamed.text
+        black = await client.patch(url, json={"blacklist_patterns": ["sample"]})
+        assert black.status_code == 200, black.text
+        stored = (await client.get(url)).json()
+        assert stored["name"] == "改名" and stored["blacklist_patterns"] == ["sample"]
+
+        # 动到模板但仍含 {series}、或重新提交 series_kind 都要复核.
+        resubmit = {"series_kind": "single", "misfit_target_id": pending["id"]}
+        for body in ({"video_template": "{series}/{number}/{number}.{ext}"}, resubmit):
+            resp = await client.patch(url, json=body)
+            assert resp.status_code == 422 and self.DETAIL in resp.text, body
+        # 改成不含 {series} 的模板后合法.
+        fixed = await client.patch(url, json={"video_template": "{number}/{number}.{ext}"})
+        assert fixed.status_code == 200, fixed.text
+
 
 class TestOrganizeTargetPaths:
     """整理去向填文件夹: 复用根目录相同的库, 否则自动建库."""

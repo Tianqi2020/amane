@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -58,10 +58,19 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
     """刮削来历 (``ScrapeProvenance``): 步骤与指纹口径见 ``observability/provenance.py``."""
 
     async def record_provenance(
-        self, metadata_id: int, *, code_version: str, task_id: int | None, stages: Mapping[str, StageEntry]
+        self,
+        metadata_id: int,
+        *,
+        code_version: str,
+        task_id: int | None,
+        stages: Mapping[str, StageEntry],
+        drop: Collection[str] = (),
     ) -> None:
-        """合并写入若干步骤的记录, 其余步骤保持原样. 影片已被删除时不写."""
-        if not stages:
+        """合并写入若干步骤的记录, 其余步骤保持原样; ``drop`` 里的步骤删掉旧记录 (本次没执行、旧记录已不对应库里的结果).
+
+        影片已被删除时不写.
+        """
+        if not stages and not drop:
             return
         now = datetime.now(UTC)
         async with self._write_session() as session:
@@ -71,8 +80,8 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
             row = await session.get(ScrapeProvenance, metadata_id)
             if row is None:
                 row = ScrapeProvenance(metadata_id=metadata_id, code_version=code_version)
-            merged_stages = dict(row.stages)
-            merged_values = dict(row.values)
+            merged_stages = {k: v for k, v in row.stages.items() if k not in drop}
+            merged_values = {k: v for k, v in row.values.items() if k not in drop}
             for stage, entry in stages.items():
                 merged_stages[stage] = {
                     "fingerprint": entry.fingerprint,

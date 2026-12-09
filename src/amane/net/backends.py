@@ -19,7 +19,7 @@ logger = structlog.get_logger()
 # solver 只做协议握手, 不渲染页面: 起浏览器要几十秒, 且真实抓取已有来源连通性检查.
 _SOLVER_PROBE_TIMEOUT_S = 1.5
 # 本地引擎的模块名; 缺失即当前分发不含该引擎, 与 ``config.manager._require_browser_engine`` 同源.
-_MODULE_BACKENDS: dict[BrowserBackendName, str] = {
+MODULE_BACKENDS: dict[BrowserBackendName, str] = {
     BrowserBackendName.PATCHRIGHT: "patchright",
     BrowserBackendName.CAMOUFOX: "camoufox",
 }
@@ -116,7 +116,7 @@ def _is_envelope(payload: object) -> bool:
 
 async def probe_backends(*, solver_url: str, bsk_path: str | None = None) -> tuple[BackendProbe, ...]:
     """按固定顺序探测全部后端; ``off`` 不是可缺的后端, 不出现在结果里."""
-    probes = [_module_probe(backend, module) for backend, module in _MODULE_BACKENDS.items()]
+    probes = [_module_probe(backend, module) for backend, module in MODULE_BACKENDS.items()]
     status = await probe_bsk(bsk_path)
     probes.append(
         BackendProbe(

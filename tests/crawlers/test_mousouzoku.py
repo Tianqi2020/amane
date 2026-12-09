@@ -12,11 +12,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.mousouzoku import MousouzokuCrawler, page_slug
 from amane.enums import ActorGender
+from amane.net.errors import FailureKind, RequestError, RequestFailure
 
 FIXTURES = Path(__file__).parent / "fixtures" / "mousouzoku"
 URL = "https://www.mousouzoku-av.com/works/detail/dpmx001/"
@@ -24,7 +26,7 @@ URL = "https://www.mousouzoku-av.com/works/detail/dpmx001/"
 
 def _crawler(status: int, text: str = "") -> tuple[MousouzokuCrawler, AsyncMock]:
     web = AsyncMock()
-    web.request.return_value = SimpleNamespace(status_code=status, text=text)
+    web.request.return_value = SimpleNamespace(status_code=status, text=text, headers={"Location": "/404.html"})
     return MousouzokuCrawler(HttpClient(web=web)), web
 
 
@@ -61,13 +63,31 @@ async def test_hit_parses_all_fields() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [301, 302, 404])
-async def test_redirect_or_error_is_a_miss(status: int) -> None:
-    """不存在的品番 302 到 ``/404.html``: 当作未命中, 不取重定向目标."""
+@pytest.mark.parametrize("status", [301, 302])
+async def test_redirect_is_a_miss_and_logs_location(status: int) -> None:
+    """不存在的品番 302 到 ``/404.html`` (真实通道对带 Location 的 3xx 直接返回响应): 当作未命中, 目标记进日志."""
     crawler, web = _crawler(status)
 
-    assert await crawler.fetch(SearchQuery(number="USBA-9999")) is None
+    with capture_logs() as logs:
+        assert await crawler.fetch(SearchQuery(number="USBA-9999")) is None
     web.request.assert_awaited_once()
+    assert any(e.get("location") == "/404.html" and e.get("status") == status for e in logs)
+
+
+@pytest.mark.asyncio
+async def test_http_404_error_is_a_miss_but_other_errors_propagate() -> None:
+    """真实通道对 4xx / 5xx 抛 ``RequestError`` 而不是返回响应: 404 未命中, 5xx 照旧上报."""
+    crawler, web = _crawler(200)
+    web.request.side_effect = RequestError(
+        URL, RequestFailure(kind=FailureKind.HTTP_STATUS, status=404, message="HTTP 404")
+    )
+    assert await crawler.fetch(SearchQuery(number="DPMX-001")) is None
+
+    web.request.side_effect = RequestError(
+        URL, RequestFailure(kind=FailureKind.HTTP_STATUS, status=503, message="HTTP 503")
+    )
+    with pytest.raises(RequestError):
+        await crawler.fetch(SearchQuery(number="DPMX-001"))
 
 
 @pytest.mark.asyncio
