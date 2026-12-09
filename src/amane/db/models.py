@@ -454,6 +454,11 @@ class TaskLink(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+def default_copy_resources() -> list[DownloadableResource]:
+    """新建库的 ``copy_resources`` 默认值: 全部资源, 不含预告片. 库创建的各条路径共用."""
+    return [r for r in DownloadableResource if r != DownloadableResource.trailer]
+
+
 class Library(SQLModel, table=True):
     """每个 MediaFile 必须持久关联到唯一 Library (library_id 非空 FK)."""
 
@@ -498,7 +503,7 @@ class Library(SQLModel, table=True):
     """ORGANIZE 时在视频同目录发现字幕的扩展名列表; 空列表关闭."""
     write_nfo: bool = Field(default=True)
     copy_resources: list[DownloadableResource] = Field(
-        default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
+        default_factory=default_copy_resources,
         sa_column=Column(JSON, nullable=False),
     )
     trailer_pattern: TrailerPattern = Field(default=DEFAULT_TRAILER_PATTERN, sa_column=Column(String, nullable=False))

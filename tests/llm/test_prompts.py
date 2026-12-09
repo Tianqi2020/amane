@@ -7,7 +7,7 @@
 import pytest
 from pydantic import ValidationError
 
-from amane.config import LLMConfig
+from amane.config import HotSettings, LLMConfig
 from amane.config.manager import PROMPT_MAX_LENGTH
 from amane.enums import Language, MetadataField
 from amane.llm import TARGET_LANG_PLACEHOLDER, build_system_prompt
@@ -141,17 +141,30 @@ def test_llm_config_accepts_max_length_prompt() -> None:
     [
         pytest.param({}, [MetadataField.TITLE, MetadataField.PLOT], id="默认只翻标题与简介"),
         pytest.param({"translate_fields": ["title", "tags"]}, [MetadataField.TITLE, MetadataField.TAGS], id="可选标签"),
+        pytest.param({"translate_fields": ["tags", "tags"]}, [MetadataField.TAGS], id="重复去掉"),
+    ],
+)
+def test_llm_config_translate_fields(payload: dict, expected: list[MetadataField]) -> None:
+    assert LLMConfig.model_validate(payload).translate_fields == expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
         pytest.param(
             {"translate_fields": ["title", "series", "tags", "series"]},
             [MetadataField.TITLE, MetadataField.TAGS],
             id="系列不翻译, 已勾的在加载时去掉",
         ),
         pytest.param({"translate_fields": ["series", "actors", "score"]}, [], id="全是不支持的字段得到空"),
-        pytest.param({"translate_fields": ["tags", "tags"]}, [MetadataField.TAGS], id="重复去掉"),
     ],
 )
-def test_llm_config_translate_fields_drop_unsupported(payload: dict, expected: list[MetadataField]) -> None:
-    assert LLMConfig.model_validate(payload).translate_fields == expected
+def test_unsupported_translate_fields_rejected_but_dropped_on_load(
+    payload: dict, expected: list[MetadataField]
+) -> None:
+    with pytest.raises(ValidationError):
+        LLMConfig.model_validate(payload)
+    assert HotSettings.load_lenient({"llm": payload}).llm.translate_fields == expected
 
 
 def test_llm_config_translate_fields_schema_lists_only_supported() -> None:
