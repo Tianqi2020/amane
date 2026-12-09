@@ -28,6 +28,7 @@ _EMBEDDING_NAMES = frozenset({"embeddings.db", "embeddings.db-wal", "embeddings.
 _GFRIENDS_NAMES = frozenset({"gfriends.json", "gfriends.etag"})
 _DIR_TYPES: dict[str, DataUsageType] = {
     "tools": DataUsageType.SR_TOOLS,
+    "resources-sr": DataUsageType.SR_POSTERS,
     "models": DataUsageType.SEMANTIC_MODELS,
     "agent": DataUsageType.AGENT_SESSIONS,
     "plugins": DataUsageType.PLUGINS,
@@ -48,6 +49,7 @@ DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.SEMANTIC_INDEX: "embeddings.db",
     DataUsageType.SEMANTIC_MODELS: "models",
     DataUsageType.SR_TOOLS: "tools",
+    DataUsageType.SR_POSTERS: "resources-sr",
     DataUsageType.GFRIENDS_INDEX: "gfriends.json, gfriends.etag",
     DataUsageType.AGENT_SESSIONS: "agent",
     DataUsageType.PLUGINS: "plugins",

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db import RoutineType, TaskType
-from amane.handlers import SemanticIndexPayload, SeriesRefreshPayload
+from amane.handlers import PosterUpscalePayload, SemanticIndexPayload, SeriesRefreshPayload
 from amane.scheduler.cron import CronScheduler
 
 if TYPE_CHECKING:
@@ -78,3 +78,27 @@ async def test_due_series_refresh_schedule_enqueues_task(repo: Repository, paylo
     tasks = await repo.list_tasks(task_types=[TaskType.SERIES_REFRESH])
     assert len(tasks) == 1
     assert SeriesRefreshPayload.model_validate(tasks[0].payload).model_dump() == expected
+
+
+@pytest.mark.asyncio
+async def test_due_poster_upscale_schedule_enqueues_task(repo: Repository) -> None:
+    await repo.create_schedule(
+        cron="0 5 * * *",
+        task_type=RoutineType.POSTER_UPSCALE,
+        payload={"type": "poster_upscale", "library_id": 2, "limit": 9, "force": True},
+        next_run=datetime.now(UTC) - timedelta(minutes=1),
+    )
+
+    await CronScheduler(repo)._tick()
+
+    tasks = await repo.list_tasks(task_types=[TaskType.POSTER_UPSCALE])
+    assert len(tasks) == 1
+    assert PosterUpscalePayload.model_validate(tasks[0].payload).model_dump() == {
+        "library_id": 2,
+        "media_file_ids": None,
+        "limit": 9,
+        "window_start": None,
+        "window_end": None,
+        "deadline": None,
+        "force": True,
+    }

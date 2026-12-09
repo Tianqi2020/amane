@@ -96,6 +96,7 @@
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
+    "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations"
   },
   "loadMoreChildren": "Load more ({{count}})",
@@ -213,6 +214,20 @@
       "failed_one": "result.testModeUndo.failed",
       "failed_other": "result.testModeUndo.failed"
     },
+    "posterUpscale": {
+      "stopped": "Stopped, {{value}} left",
+      "repaired": "Originals restored {{value}}",
+      "recropped": "Re-cropped {{value}}",
+      "placePending": "Placement pending {{value}}",
+      "outsideWindow": "Outside the run window, not run",
+      "repairAborted": "Repeated download failures, legacy repair aborted",
+      "gpuBusy": "GPU busy with translation, stopped",
+      "disabled": "Upscaling is off; not run",
+      "upscaled": "Upscaled {{value}}",
+      "placed": "Library posters updated {{value}}",
+      "skipped": "Skipped {{value}}",
+      "failed": "Failed {{value}}"
+    },
     "seriesRefreshed": "Refreshed {{value}}",
     "seriesNewWorks": "New works {{value}}",
     "seriesResolved": "Series linked {{value}}",
@@ -281,6 +296,7 @@
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
+      "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations"
     },
     "cleanup": {
@@ -543,6 +559,36 @@
       "force": {
         "label": "Force overwrite",
         "description": "Overwrite existing images and person fields on the media server"
+      }
+    },
+    "poster_upscale": {
+      "library_id": {
+        "label": "Library",
+        "description": "Only films in this library; leave empty for all libraries"
+      },
+      "media_file_ids": {
+        "label": "Media files",
+        "description": "Only the posters of these media files; leave empty for no limit"
+      },
+      "limit": {
+        "label": "Limit",
+        "description": "Most posters to attempt in one run; leave empty for no limit"
+      },
+      "window_start": {
+        "label": "Window start",
+        "description": "Local time HH:MM (e.g. 02:00); give it together with the window end. Stops when not inside [start, end) at launch or before each poster; may cross midnight. Leave empty for no limit"
+      },
+      "window_end": {
+        "label": "Window end",
+        "description": "Local time HH:MM (e.g. 08:00); stops after the current poster and continues next run. Leave empty for no limit"
+      },
+      "deadline": {
+        "label": "Absolute deadline",
+        "description": "Absolute deadline (ISO 8601); the earlier of this and the window end applies"
+      },
+      "force": {
+        "label": "Ignore upscaled mark",
+        "description": "Redo already upscaled posters whose settings (preset, scale, format, quality) differ from the current ones, always from the original; identical ones are left alone"
       }
     },
     "series_refresh": {

@@ -78,6 +78,7 @@ class RoutineType(StrEnum):
     RESCRAPE = "rescrape"
     SEMANTIC_INDEX = "semantic_index"
     SERIES_REFRESH = "series_refresh"
+    POSTER_UPSCALE = "poster_upscale"
 
 
 class TaskStatus(StrEnum):

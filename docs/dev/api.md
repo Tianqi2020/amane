@@ -53,7 +53,7 @@ OpenAPI 列出参数, 不表达组合语义:
 
 - 片库的关联分类组默认 AND, 仅指定任一匹配的组改用 OR; 标量分类与媒体库的组内语义固定为 OR. 演员的用户标签组同样默认 AND, 可选 OR. 空组不限制结果, 各组与其它条件始终求交. `saved_query_id` 不支持 `data` 实体 (400). 关联文件布尔条件: True = 至少一份具备, False = 没有任何一份具备. 片库 id 组上限在去重后计算; 关联分类每组只生成一条子查询.
 - GET `/media` 的相位 query 作用在单行列上; `uncensored` 与 `content_type` 是例外: 两者都按所属条目判定 (`uncensored` = 条目无码或这一份带无码标记, `content_type` = 条目类型), 未绑定条目的文件只看自身标记、不命中任何类型; 布尔侧按空值安全比较. 未知 `definition` → 422; `SD` / `HD` 是 `480p` / `720p` 的别名 (大小写不敏感, web 侧同名映射在 `web/src/lib/exhaustive-maps.ts`, 改一处须同步另一处), 归一后照常筛选; 相位列不纳入 PATCH.
-- 手动裁切基准是源图**当前本地文件**像素 (含就地超分后尺寸): 海报以 `thumb_urls[0]` 为源并替换 `poster_urls`, 演员头像以 `image_urls[0]` 为源并前插保留原图; 库路径海报不受影响. locator 见 [data-model.md](data-model.md).
+- 手动裁切基准是源图**当前本地文件**像素 (原图尺寸; 超分成品另存, 不影响): 海报以 `thumb_urls[0]` 为源并替换 `poster_urls`, 演员头像以 `image_urls[0]` 为源并前插保留原图; 库路径海报不受影响. locator 见 [data-model.md](data-model.md).
 - `GET /metadata` 的 `sort_by=random` 必须与 `seed` 同时出现 (缺种子 422); `seed` 是 32 位无符号整数, 越界 422. 排序键只依赖行 id 与种子, 同一 URL 翻页稳定, 换种子即换一批. 该排序忽略 `order`, 升序与降序返回相同顺序; 提供 `semantic_query` 时排序被接管, 种子不再必需. 其余排序字段忽略 `seed`. 排序键没有索引, 每页都要算出全表再排序; offset 越大跳过越多, 深页明显变慢, 档位由调用方控制.
 - `POST /metadata/{id}/discard` (202) 提交 `DISCARD`, `GET /metadata/{id}/discard/archives` 查压缩包是否仍在原位置, `POST /metadata/{id}/discard/restore` (202) 提交 `DISCARD_RESTORE`; 设置不全 (没设等待上传文件夹、找不到 rar)、已弃置 / 未弃置、同条目有在途任务、压缩包缺失而没带 `clear_only` 都是 409. 请求里不在预设里的原因由接口并入 `discard.preset_reasons`. `GET /metadata` 的 `discarded` 筛选弃置状态. `GET /config` 与其它密钥字段一样明文返回 `discard.password`, 只在任务记录导出里脱敏.
 - `POST /metadata/batch` 与 `POST /actors/batch` 是只带 `ids` 的动作信封: 请求体为 `{ids, action}`, 响应 `{changed, unchanged, deleted|cleared, missing, skipped}`, 字段按 `action` 解释, 未定义的结果恒为空. 影片的动作是 `favorite` / `unfavorite` / `delete`, 演员是 `favorite` / `unfavorite` / `clear_person`. 收藏由服务端按 `feature_tags.favorite` 现解析标签名并挂载 / 卸载同名用户标签, 调用方不读配置; 配置语义见 [config.md](config.md). 需要额外参数的动作不进这个信封, 仍是独立端点: `/metadata/batch/scrape` (缓存开关与内容类型)、`/metadata/batch/user-tags` 与 `/actors/batch/user-tags` (标签 id)、`/actors/batch/gender` (目标取值).
@@ -90,7 +90,7 @@ OpenAPI 列出参数, 不表达组合语义:
 
 **状态码**: 创建 201、任务入队 202、无返回体 204; 空 PATCH / 非法 cron → 422; 任务状态不允许的 record → 409.
 
-**资源缓存**: `/resources/{hash}` 与 `/proxy` 因就地超分 URL 不变, 不可 immutable — `Cache-Control: public, no-cache` + `content_hash` ETag. proxy 上游失败 502, 进程内负缓存 15 分钟 (不纳入配置), 同 URL singleflight; 刮削下载不经由该缓存. 图片 token 的 proxy 请求只从缓存读取: 未命中返回 404, 不经过负缓存与 singleflight, 也不发起请求.
+**资源缓存**: `/resources/{hash}` 与 `/proxy` 因超分后同一 URL 对外内容会换成成品, 不可 immutable — `Cache-Control: public, no-cache` + `content_hash` ETag. proxy 上游失败 502, 进程内负缓存 15 分钟 (不纳入配置), 同 URL singleflight; 刮削下载不经由该缓存. 图片 token 的 proxy 请求只从缓存读取: 未命中返回 404, 不经过负缓存与 singleflight, 也不发起请求.
 
 **资源出站**: 第三方 URL 进入下载通道前经过 `net/egress` — 协议白名单对每次请求生效, 地址判定由调用点选择 (`/proxy` 只在缓存未命中时判定; 刮削下载允许内网以支持 LAN 镜像), 重定向逐跳复查. 地址判定只拒绝指向本机与内网的段, fake-IP 与 DNS 封堵应答照常放行, 连接失败按上游失败处理. 判定依据本机解析, 不防御 DNS rebinding, 也无法约束由代理解析目标的路径 (HTTP 代理、`socks5h`、TUN); 因此 `/proxy` 另按内容兜底: 不论是否命中缓存, 只回放按内容判定为图片的文件, 下载到非图片时不写入资源记录. 浏览器渲染通道不经该客户端, 不受这条判定约束.
 

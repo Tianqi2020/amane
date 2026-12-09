@@ -32,7 +32,7 @@
 | `comment-ops` | 评论增删改 |
 | `library-ops` | 库 CRUD、REFRESH 入队 |
 | `feed-ops` | 源 CRUD、立即拉取、FeedItem 历史批量操作 |
-| `schedule-ops` | CLEANUP / UPSCALE / R18_IMPORT / RESCRAPE 定时 CRUD 与触发 |
+| `schedule-ops` | CLEANUP / UPSCALE / POSTER_UPSCALE / R18_IMPORT / RESCRAPE 定时 CRUD 与触发 |
 | `task-ops` | 统一提交 / 取消 / 重试 (入队, 不代为运行) |
 | `saved-query-ops` | 预设改名 / 删除 |
 
