@@ -68,3 +68,29 @@ def tag_needs_translation(s: str, target: Language) -> bool:
     if has_letter(s):
         return target != Language.EN
     return False
+
+
+REPLACEMENT_CHAR = "�"
+
+
+def is_garbled(s: str) -> bool:
+    """文本含解码失败的替换字符 U+FFFD: 来自被截断或错解码的字节, 不是有效取值."""
+    return REPLACEMENT_CHAR in s
+
+
+def _is_cp932_encodable(ch: str) -> bool:
+    try:
+        ch.encode("cp932")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def looks_chinese_not_japanese(s: str) -> bool:
+    """句子级标题是否只可能是中文: 无假名, 且含日文字符集 (JIS X 0208 / cp932) 编不出的汉字.
+
+    简体专有字形在日文字符集里没有, 日文新旧字体都有; 纯汉字日文标题只含日文字符集内的汉字, 不会命中.
+    """
+    if has_kana(s):
+        return False
+    return any(HAN.match(ch) and not _is_cp932_encodable(ch) for ch in s)
