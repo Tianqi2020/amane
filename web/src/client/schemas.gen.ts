@@ -10266,7 +10266,8 @@ export const NfoRetryItemKindSchema = {
         'field',
         'identity'
     ],
-    title: 'NfoRetryItemKind'
+    title: 'NfoRetryItemKind',
+    description: '审核页「重试」的条目类别.'
 } as const;
 
 export const NfoRetryOutcomeSchema = {
@@ -10278,7 +10279,8 @@ export const NfoRetryOutcomeSchema = {
         'skipped',
         'failed'
     ],
-    title: 'NfoRetryOutcome'
+    title: 'NfoRetryOutcome',
+    description: '审核页「重试」一条的结果.'
 } as const;
 
 export const NfoRetryRequestSchema = {

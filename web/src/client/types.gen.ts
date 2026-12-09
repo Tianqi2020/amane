@@ -5322,11 +5322,15 @@ export type NfoRetryItem = {
 
 /**
  * NfoRetryItemKind
+ *
+ * 审核页「重试」的条目类别.
  */
 export type NfoRetryItemKind = 'field' | 'identity';
 
 /**
  * NfoRetryOutcome
+ *
+ * 审核页「重试」一条的结果.
  */
 export type NfoRetryOutcome = 'decided' | 'pending' | 'rescrape' | 'skipped' | 'failed';
 

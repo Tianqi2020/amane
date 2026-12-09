@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
+from ..aggregate.reconcile import FieldValue
 from ..config import R18Config, RatingConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
@@ -17,7 +18,7 @@ from ..crawlers.factory import CrawlerFactory
 from ..crawlers.http import HttpClient
 from ..crawlers.r18dev import R18Database
 from ..db.models import TaskType
-from ..enums import SiteName
+from ..enums import MetadataField, SiteName
 from ..handlers import (
     ActorPushHandler,
     ActorScrapeHandler,
@@ -310,6 +311,13 @@ class AppRuntime:
         """当前 worker 的刮削处理器所用的裁决器 (随热配置重建而更新); 未启用或缺密钥时为 None."""
         handler = self.worker.handler(TaskType.SCRAPE)
         return handler.adjudicator if isinstance(handler, ScrapeHandler) else None
+
+    async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
+        """审核页重试选定的取值按当前翻译配置翻译 (与刮削同一条路径); 第二项为 True 表示该翻译却没成."""
+        handler = self.worker.handler(TaskType.SCRAPE)
+        if not isinstance(handler, ScrapeHandler):
+            return value, True
+        return await handler.translate_value(field, value)
 
     def _apply_instant_settings(self) -> None:
         hot = self.config.hot

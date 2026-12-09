@@ -152,7 +152,10 @@ async def readjudicate_nfo_reviews(
 def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
     if runtime.review_retry is None:
         runtime.review_retry = ReviewRetryService(
-            runtime.repo, lambda: runtime.current_adjudicator(), lambda: runtime.config.hot.nfo_import.min_confidence
+            runtime.repo,
+            lambda: runtime.current_adjudicator(),
+            lambda: runtime.config.hot.nfo_import.min_confidence,
+            lambda field, value: runtime.translate_value(field, value),
         )
     return runtime.review_retry
 
