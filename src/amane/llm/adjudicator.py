@@ -351,13 +351,13 @@ class ClaudeCliAdjudicator(_BaseAdjudicator):
 
 
 def build_adjudicator(
-    config: NfoImportConfig, *, proxy: str | None = None
+    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
 ) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
     """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把冲突全部转人工."""
     if not config.llm_enabled:
         return None
     if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return ClaudeCliAdjudicator(build_cli_client(config))
+        return ClaudeCliAdjudicator(cli_client or build_cli_client(config))
     if not config.api_key:
         return None
     http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)

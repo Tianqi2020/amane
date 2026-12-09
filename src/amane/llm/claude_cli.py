@@ -199,7 +199,7 @@ class ClaudeCliClient:
     def cooling_down(self) -> bool:
         return self._cooldown_until is not None and datetime.now().astimezone() < self._cooldown_until
 
-    async def ask(self, number: str, system: str, user: str) -> str | None:
+    async def ask(self, label: str, system: str, user: str) -> str | None:
         """取正文; 失败 (含冷却中、找不到 claude) 返回 None."""
         if self.cooling_down():
             return None
@@ -223,12 +223,12 @@ class ClaudeCliClient:
                     return None
                 logger.info(
                     "claude cli attempt failed",
-                    number=number,
+                    label=label,
                     attempt=attempt,
                     elapsed=round(time.monotonic() - started, 1),
                     error=outcome.error,
                 )
-            logger.warning("adjudicator request failed", number=number, error=outcome.error)
+            logger.warning("claude cli request failed", label=label, error=outcome.error)
             return None
 
 
