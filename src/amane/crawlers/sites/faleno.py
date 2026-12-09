@@ -3,6 +3,7 @@ from typing import ClassVar
 
 from ...enums import SiteName
 from ..base import CrawlerProfile
+from ..number_prefix_data import FALENO_PREFIXES
 from .wp_works import WordPressWorksCrawler
 
 
@@ -16,4 +17,4 @@ class FalenoCrawler(WordPressWorksCrawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.FALENO, base_url="https://faleno.jp")
+        return CrawlerProfile(name=SiteName.FALENO, base_url="https://faleno.jp", number_prefixes=FALENO_PREFIXES)

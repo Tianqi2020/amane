@@ -101,7 +101,19 @@ _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
-_SITES_WITH_NUMBER_ROUTING: list[Any] = [SiteName.GIGA, SiteName.PRESTIGE, SiteName.MGSTAGE]
+_SITES_WITH_NUMBER_ROUTING: list[Any] = [
+    SiteName.GIGA,
+    SiteName.PRESTIGE,
+    SiteName.MGSTAGE,
+    SiteName.FALENO,
+    SiteName.DAHLIA,
+    SiteName.DEEPS,
+    SiteName.GLORYQUEST,
+    SiteName.NAGAE,
+    SiteName.WAAP,
+    SiteName.MOUSOUZOKU,
+    SiteName.AURORA,
+]
 
 
 def _languages_schema(schema: dict[str, Any]) -> None:
@@ -118,6 +130,14 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVDB,
         SiteName.JAVBUS,
         SiteName.OFFICIAL,
+        SiteName.FALENO,
+        SiteName.DAHLIA,
+        SiteName.DEEPS,
+        SiteName.GLORYQUEST,
+        SiteName.NAGAE,
+        SiteName.WAAP,
+        SiteName.MOUSOUZOKU,
+        SiteName.AURORA,
     ],
     ContentType.UNCENSORED: [
         SiteName.JAVDB,
@@ -444,7 +464,7 @@ class SiteConfig(SettingsModel):
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
         description="按番号前缀路由: 只有番号前缀落在内置前缀表或下方补充前缀内才查该专属站; 关闭则每部片都查",
     )
-    """片商专属站 (giga / prestige / mgstage) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
+    """片商专属站 (``_SITES_WITH_NUMBER_ROUTING``) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
 
     extra_number_prefixes: list[str] = Field(
         default_factory=list,
