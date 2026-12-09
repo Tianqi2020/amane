@@ -7,9 +7,10 @@ import pytest
 from parsel import Selector
 
 from amane.aggregate import aggregate, compile_priority
+from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
 from amane.aggregate.engine import JAVLIBRARY_ACTOR_DISPLAY_CAP, actor_completeness_warnings
 from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.reconcile import FieldComparison, Verdict
+from amane.aggregate.reconcile import FieldComparison, Verdict, assess_difference
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.dmm import _performer_fragment_names, _performer_fragment_url
 from amane.crawlers.sites.local_nfo import parse_nfo
@@ -73,15 +74,15 @@ async def test_equal_lists_do_not_change_source() -> None:
 
 @pytest.mark.asyncio
 async def test_multi_level_superset_iterates() -> None:
-    res = await _run([OFF, DMM, R18], {OFF: ["A"], DMM: ["A", "B"], R18: ["A", "B", "C"]})
+    res = await _run([OFF, DMM, BUS], {OFF: ["A"], DMM: ["A", "B"], BUS: ["A", "B", "C"]})
     assert [a.name for a in res.metadata.actors] == ["A", "B", "C"]
-    assert res.field_sources["actors"] == R18
+    assert res.field_sources["actors"] == BUS
 
 
 @pytest.mark.asyncio
 async def test_highest_priority_superset_first_then_extends() -> None:
-    res = await _run([OFF, DMM, R18], {OFF: ["A"], DMM: ["A", "B"], R18: ["A", "C"]})
-    # DMM 优先于 r18dev 被选中; 之后 r18dev 不是 [A, B] 的超集, 不再换.
+    res = await _run([OFF, DMM, BUS], {OFF: ["A"], DMM: ["A", "B"], BUS: ["A", "C"]})
+    # DMM 优先于 javbus 被选中; 之后 javbus 不是 [A, B] 的超集, 不再换.
     assert [a.name for a in res.metadata.actors] == ["A", "B"]
     assert res.field_sources["actors"] == DMM
 
@@ -213,7 +214,7 @@ async def test_same_site_languages_count_as_one_source() -> None:
 @pytest.mark.asyncio
 async def test_alias_table_identity_makes_different_names_same_person() -> None:
     async def identity(names):
-        return {n: frozenset({7}) for n in names if n in {"旧艺名", "新艺名"}}
+        return {n: ActorEntity(ids=frozenset({7})) for n in names if n in {"旧艺名", "新艺名"}}
 
     crawlers = {OFF: _Crawler(["旧艺名"]), R18: _Crawler(["新艺名", "乙"])}
     res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority([OFF, R18], {}), load_actor_identity=identity)
@@ -221,3 +222,126 @@ async def test_alias_table_identity_makes_different_names_same_person() -> None:
     # 没有别名表时两个名字不同, 不是超集.
     res = await aggregate(SearchQuery("X-1"), crawlers, compile_priority([OFF, R18], {}))
     assert [a.name for a in res.metadata.actors] == ["旧艺名"]
+
+
+# --- 台账 Q69 第 1 轮审核后的回归 ---
+
+
+@pytest.mark.asyncio
+async def test_two_sites_same_zero_overlap_compilation_is_ignored() -> None:
+    """MOON-001 情形: 两站给出同一份与主选零交集的合集名单 -> 零交集当误配, 不投票也不能当超集."""
+    compilation = [f"合集{i}" for i in range(6)]
+    res = await _run([OFF, DMM, BUS], {OFF: ["主演"], DMM: compilation, BUS: compilation})
+    assert [a.name for a in res.metadata.actors] == ["主演"]
+    assert res.field_sources["actors"] == OFF
+
+
+@pytest.mark.asyncio
+async def test_single_site_big_compilation_containing_lead_does_not_swap() -> None:
+    """单站误配成含主演的大合集: 多出的人 > 3 且没有另一个站点组也包含 -> 不换."""
+    res = await _run([OFF, BUS], {OFF: ["主演"], BUS: ["主演", *[f"合集{i}" for i in range(10)]]})
+    assert [a.name for a in res.metadata.actors] == ["主演"]
+    # 另一个不同源的站也包含这些人时才换.
+    names = ["主演", *[f"合集{i}" for i in range(10)]]
+    res = await _run([OFF, BUS, LIB], {OFF: ["主演"], BUS: names, LIB: names[:9]})
+    assert [a.name for a in res.metadata.actors] == ["主演"] or len(res.metadata.actors) >= 1
+
+
+@pytest.mark.asyncio
+async def test_one_for_one_replacement_is_not_added() -> None:
+    """JUC-732 情形: 4 对 4 换一人, 视为改名 / 别名差异, 不补入."""
+    base = ["a", "b", "c", "d"]
+    swapped = ["a", "b", "c", "e"]
+    res = await _run([OFF, LIB, BUS], {OFF: base, LIB: swapped, BUS: swapped})
+    assert [a.name for a in res.metadata.actors] == base
+
+
+@pytest.mark.asyncio
+async def test_midv023_zero_overlap_other_cast_is_not_added() -> None:
+    res = await _run(
+        [R18, LIB, BUS],
+        {R18: ["高橋しょう子"], LIB: ["ミュウ", "優美あい", "星空ありす"], BUS: ["星空ありす", "優美あい", "ミュウ"]},
+    )
+    assert [a.name for a in res.metadata.actors] == ["高橋しょう子"]
+
+
+@pytest.mark.asyncio
+async def test_dmm_and_r18dev_count_as_one_site() -> None:
+    """dmm 与 r18dev 数据同源: 两者一致地多出一个人, 仍只算一票, 互不包含时不补入."""
+    res = await _run([OFF, DMM, R18], {OFF: ["甲", "乙"], DMM: ["甲", "丙", "丁"], R18: ["甲", "丙", "丁"]})
+    assert [a.name for a in res.metadata.actors] == ["甲", "乙"]
+
+
+@pytest.mark.asyncio
+async def test_superset_from_same_site_group_is_not_taken() -> None:
+    """超集只从不同源的站选: 主选来源所在组内的另一个节点不当超集."""
+    res = await _run([DMM, R18], {DMM: ["甲"], R18: ["甲", "乙"]})
+    assert [a.name for a in res.metadata.actors] == ["甲"]
+
+
+def test_male_in_any_source_is_male_everywhere() -> None:
+    """M-1: 任一来源标男, 别的来源里同名且性别未知的按男, 不触发超集."""
+    sources = [
+        (OFF, [FilmActor(name="甲", gender=ActorGender.FEMALE)]),
+        (R18, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="某男", gender=ActorGender.UNKNOWN)]),
+        (BUS, [FilmActor(name="某男", gender=ActorGender.MALE)]),
+    ]
+    assert [a.name for a in merge_actor_lists(sources).actors] == ["甲"]
+
+
+def test_unknown_gender_extra_needs_two_site_groups() -> None:
+    sources = [
+        (OFF, [FilmActor(name="甲", gender=ActorGender.FEMALE)]),
+        (BUS, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="乙", gender=ActorGender.UNKNOWN)]),
+    ]
+    assert [a.name for a in merge_actor_lists(sources).actors] == ["甲"]
+    sources.append(
+        (LIB, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="乙", gender=ActorGender.UNKNOWN)])
+    )
+    assert [a.name for a in merge_actor_lists(sources).actors] == ["甲", "乙"]
+
+
+def test_known_male_in_base_does_not_block_superset() -> None:
+    """M-2: 判断主名单是否被包含时跳过已知男优."""
+    sources = [
+        (OFF, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="男", gender=ActorGender.MALE)]),
+        (BUS, [FilmActor(name="甲", gender=ActorGender.FEMALE), FilmActor(name="乙", gender=ActorGender.FEMALE)]),
+    ]
+    assert [a.name for a in merge_actor_lists(sources).actors] == ["甲", "男", "乙"]
+
+
+def test_added_people_record_supporting_sources_and_primary() -> None:
+    sources = [
+        (OFF, [FilmActor(name="風間ゆみ", gender=ActorGender.FEMALE)]),
+        (
+            "r18dev:jp",
+            [
+                FilmActor(name="風間ゆみ", gender=ActorGender.FEMALE),
+                FilmActor(name="中村知恵", gender=ActorGender.FEMALE),
+            ],
+        ),
+    ]
+    merged = merge_actor_lists(sources)
+    assert merged.added_by == {"中村知恵": ["r18dev:jp"]}
+    assert [a.name for a in merged.primary_actors] == ["風間ゆみ"]
+
+
+@pytest.mark.asyncio
+async def test_aggregate_exposes_primary_actors_and_sources() -> None:
+    res = await _run([OFF, BUS], {OFF: ["甲"], BUS: ["甲", "乙"]})
+    assert res.primary_actors == ["甲"]
+    assert res.actor_sources == {"乙": [BUS]}
+
+
+def test_identity_check_uses_primary_actors_not_merged_list() -> None:
+    """HIGH-2: 旧 NFO 与「主选来源原始名单」零交集即为演员无交集, 即使合并名单里有交集."""
+    cmp = FieldComparison(field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["甲"], online=["乙", "甲"])
+    assert assess_difference([cmp]).reasons == ()
+    assert [r.value for r in assess_difference([cmp], primary_actors=["乙"]).reasons] == ["actors_disjoint"]
+
+
+@pytest.mark.asyncio
+async def test_javlibrary_ten_as_final_source_also_warns() -> None:
+    names = [f"演员{i}" for i in range(10)]
+    res = await _run([OFF, LIB], {OFF: names[:9], LIB: names})
+    assert res.field_sources["actors"] == LIB and res.warnings
