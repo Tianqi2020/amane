@@ -10,7 +10,7 @@ from .identity_reviews import IdentityReviewRow, IdentityReviewsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
-from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile
+from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
@@ -66,6 +66,7 @@ __all__ = [
     "StageCounts",
     "StageEntry",
     "StaleRow",
+    "TagReviewCandidates",
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",
     "TasksRepoMixin",
