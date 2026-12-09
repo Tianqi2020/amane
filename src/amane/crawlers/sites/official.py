@@ -349,15 +349,21 @@ class OfficialCrawler(Crawler):
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url)
+        result = self.parse_detail_page(text, url)
+        if result is None:
+            self.logger.warning("extract number failed")
+        return result
 
+    @classmethod
+    def parse_detail_page(cls, text: str, url: str) -> MediaMetadata | None:
+        """官网详情页 HTML → 元数据; 解析不出品番返回 ``None``. 网页存档里的同构旧页 (``wayback_official``) 共用."""
         html = Selector(text=text)
 
-        number = self._extract_number(html)
+        number = cls._extract_number(html)
         if not number:
-            self.logger.warning("extract number failed")
             return None
 
-        title = self._extract_title(html)
+        title = cls._extract_title(html)
 
         # 仅取作品信息表「女優」栏; 推荐作品区也有 /actress/detail/ 链接, 不允许用整页 XPath.
         actors = extract_all_texts(
@@ -375,7 +381,7 @@ class OfficialCrawler(Crawler):
         runtime_text = extract_text(
             html, '//div[@class="th"][contains(text(),"収録時間")]/following-sibling::div[@class="td"]//p/text()'
         )
-        runtime = self._parse_minutes(runtime_text) if runtime_text else None
+        runtime = cls._parse_minutes(runtime_text) if runtime_text else None
 
         tags = extract_all_texts(
             html,
@@ -407,7 +413,7 @@ class OfficialCrawler(Crawler):
             html, '//div[@class="th"][contains(text(),"シリーズ")]/following-sibling::div[@class="item"]//a/text()'
         )
 
-        studio = self._extract_studio(html)
+        studio = cls._extract_studio(html)
 
         return MediaMetadata(
             number=number,
