@@ -390,7 +390,7 @@ class TestResolveSource:
         assert src is not None
         assert src.locator == _REQUEST
         assert src.path.read_bytes() == b"jpeg-bytes"
-        assert session.methods[0] == "HEAD"
+        assert session.methods == ["GET"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("url", ["data:image/png;base64,AAAA", "ftp://host/img.jpg", "img.jpg", ""])
@@ -449,13 +449,11 @@ async def test_acquire_forwards_egress_policy(
     """策略与上限必须原样到下载通道: 漏传等于端点上的限制静默失效."""
     policy = EgressPolicy()
     client = AsyncMock()
-    client.resolve_final_url = AsyncMock(return_value=_REQUEST)
     client.download = AsyncMock(return_value=False)
     monkeypatch.setattr(resource_store, "_compute_path", lambda url: tmp_path / "a.jpg")
 
     assert await resource_store.acquire(_REQUEST, client, egress=policy, max_bytes=1024) is None
 
-    client.resolve_final_url.assert_awaited_once_with(_REQUEST, egress=policy)
     kwargs = client.download.await_args.kwargs
     assert kwargs["egress"] is policy
     assert kwargs["max_bytes"] == 1024
@@ -468,7 +466,6 @@ async def test_acquire_records_content_type(
     """入库按内容写 MIME: 无后缀 URL 的图片不再记成通用二进制."""
     url = "https://img.example.com/actor/12345"
     client = AsyncMock()
-    client.resolve_final_url = AsyncMock(return_value=url)
 
     async def download(_url: str, dest: Path, **_kwargs: object) -> bool:
         dest.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8)
@@ -562,7 +559,7 @@ class TestPlaceholderRedirect:
         client, session = _stub_client(monkeypatch, final_url=_PLACEHOLDER, content=b"placeholder-bytes")
 
         assert await resource_store.acquire(_REQUEST, client) is None
-        assert session.methods == ["HEAD"]  # 只探测, 不下载
+        assert session.methods == ["GET"]  # 终址在这次 GET 的应答头里判定, 不读正文, 不另发 HEAD
         assert await resource_store.get_by_url(_REQUEST) is None
 
     @pytest.mark.asyncio
@@ -575,7 +572,7 @@ class TestPlaceholderRedirect:
         path = await resource_store.acquire(_REQUEST, client)
 
         assert path is not None and path.read_bytes() == b"jpeg-bytes"
-        assert session.methods[0] == "HEAD" and "GET" in session.methods
+        assert session.methods == ["GET"]
         record = await resource_store.get_by_url(_REQUEST)
         assert record is not None
         assert record.size == resource_store.full_path(record).stat().st_size
@@ -630,7 +627,6 @@ class TestExtrafanartConcurrency:
         self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         client = AsyncMock()
-        client.resolve_final_url = AsyncMock(side_effect=lambda url, **_: url)
         inflight = 0
         peak = 0
 
@@ -657,7 +653,6 @@ class TestExtrafanartConcurrency:
     async def test_failed_site_falls_through_to_next(self, resource_store: ResourceStore) -> None:
         """本站全失败才换下一个站点; 并发上限不改变站点顺序与「有结果即停」."""
         client = AsyncMock()
-        client.resolve_final_url = AsyncMock(side_effect=lambda url, **_: url)
 
         async def download(url: str, dest: Path, **_kwargs: object) -> bool:
             if "bad" in url:
@@ -700,7 +695,7 @@ class TestAcquireFailure:
         assert not dest.exists()
         assert _siblings(dest) == []  # 下载用的临时文件也已清理
         assert await resource_store.get_by_url(_REQUEST) is None
-        assert session.methods[0] == "HEAD" and "GET" in session.methods
+        assert session.methods == ["GET"]
 
     @pytest.mark.asyncio
     async def test_partial_download_is_removed(self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch):

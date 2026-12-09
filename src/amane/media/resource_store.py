@@ -257,12 +257,6 @@ class ResourceStore:
         if cached:
             return cached
 
-        # 上游改派占位图时跳过, 不占用 dest 也不写记录.
-        final_url = await client.resolve_final_url(url, egress=egress)
-        if _is_placeholder_url(final_url):
-            logger.warning("resource is upstream placeholder", url=url, final_url=final_url)
-            return None
-
         dest = self._compute_path(url)
         dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -272,9 +266,23 @@ class ResourceStore:
         # 下载只写临时文件, 取得写入资格后才替换正式路径.
         # 临时文件保留原扩展名: download 的实现可能按扩展名决定写出的格式.
         tmp = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
+        # 上游改派占位图时下载通道在应答头到达后即放弃, 不读正文: 终址取自这次 GET, 不另发 HEAD 探测.
+        placeholder: list[str] = []
+
+        def reject_placeholder(final_url: str) -> bool:
+            if _is_placeholder_url(final_url):
+                placeholder.append(final_url)
+                return True
+            return False
+
         try:
-            if not await client.download(url, tmp, egress=egress, max_bytes=max_bytes):
-                logger.warning("resource download failed", url=url, host=urlsplit(url).hostname)
+            if not await client.download(
+                url, tmp, egress=egress, max_bytes=max_bytes, reject_final_url=reject_placeholder
+            ):
+                if placeholder:
+                    logger.warning("resource is upstream placeholder", url=url, final_url=placeholder[0])
+                else:
+                    logger.warning("resource download failed", url=url, host=urlsplit(url).hostname)
                 return None
             mime = detect_media_type(tmp)
             if image_only and not is_image_mime(mime):
