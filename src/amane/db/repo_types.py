@@ -26,6 +26,7 @@ from .models import (
     FacetDedupReview,
     FacetDedupSource,
     FacetKind,
+    FacetRuleAction,
     FacetSortField,
     MediaFile,
     MediaFileStatus,
@@ -236,6 +237,16 @@ class MetadataFacetChange(BaseModel):
     after: list[str]
 
 
+class RuleChange(BaseModel):
+    """一条治理规则 (按 kind + 来源名) 的一次变化; ``None`` 表示没有这条规则."""
+
+    source_name: str
+    before_action: FacetRuleAction | None = None
+    before_target: str | None = None
+    after_action: FacetRuleAction | None = None
+    after_target: str | None = None
+
+
 class FacetChange(BaseModel):
     """改名 / 合并的结果: 实体项, 以及受影响影片与名字变化 (撤销与同步 NFO 要用)."""
 
@@ -246,6 +257,10 @@ class FacetChange(BaseModel):
     """爬取侧分类: 写成指向目标的别名规则的来源名."""
     added_aliases: list[str] = Field(default_factory=list)
     """演员: 并入目标的别名行."""
+    source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    """演员: 被并掉的演员展示名 → 它原来的别名 (撤销时挂回去)."""
+    rule_changes: list[RuleChange] = Field(default_factory=list)
+    """爬取侧分类: 本次写下或改写的规则, 按发生顺序 (撤销时倒着还原)."""
 
     @property
     def metadata_ids(self) -> list[int]:
@@ -282,8 +297,13 @@ class MergeRecord(BaseModel):
     renamed_from: str | None = None
     """标准名是新名字时, 被改名的实体原来的名字."""
     changes: list[MetadataFacetChange] = Field(default_factory=list)
-    aliased: list[str] = Field(default_factory=list)
+    rule_changes: list[RuleChange] = Field(default_factory=list)
     added_aliases: list[str] = Field(default_factory=list)
+    source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class UndoConflictError(ValueError):
+    """合并之后相关规则又被改过, 无法自动撤销; 消息直接给用户看."""
 
 
 @dataclass(frozen=True)

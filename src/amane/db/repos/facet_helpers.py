@@ -63,6 +63,8 @@ from ..repo_types import (
     FacetItem,
     FacetRename,
     MetadataFacetChange,
+    RuleChange,
+    UndoConflictError,
     UserTagLinkAction,
     UserTagLinkResult,
     UserTagScope,
@@ -778,12 +780,23 @@ async def _set_facet_rule(
     source_name: str,
     action: FacetRuleAction,
     target_name: str | None,
+    journal: list[RuleChange] | None = None,
 ) -> FacetRule:
-    """规则行唯一写入点. actor 不允许 alias 规则, 由 ActorAlias 承担."""
+    """规则行唯一写入点. actor 不允许 alias 规则, 由 ActorAlias 承担. ``journal`` 非空时记下这次变化."""
     if kind == FacetKind.ACTOR and action == FacetRuleAction.ALIAS:
         raise ValueError("演员别名规则已由 actor_aliases 表取代")
     existing = await _get_facet_rule(session, kind, source_name)
     now = _utcnow()
+    if journal is not None:
+        journal.append(
+            RuleChange(
+                source_name=source_name,
+                before_action=existing.action if existing else None,
+                before_target=existing.target_name if existing else None,
+                after_action=action,
+                after_target=target_name,
+            )
+        )
     if existing is None:
         rule = FacetRule(
             kind=kind,
@@ -804,8 +817,13 @@ async def _set_facet_rule(
     return existing
 
 
-async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, target: str) -> None:
-    """写入单跳 alias 并压缩入边; 目标已被 block 时改为 block source. 禁止 actor kind."""
+async def _upsert_alias(
+    session: AsyncSession, kind: FacetKind, source: str, target: str, journal: list[RuleChange] | None = None
+) -> None:
+    """写入单跳 alias 并压缩入边; 目标已被 block 时改为 block source. 禁止 actor kind.
+
+    ``journal`` 非空时按顺序记下所有被写、被改写 (入边压缩) 或被删的规则, 撤销合并时倒着还原.
+    """
     if kind == FacetKind.ACTOR:
         raise ValueError("演员别名规则已由 actor_aliases 表取代")
     if kind not in SCRAPE_FACET_KINDS:
@@ -815,24 +833,30 @@ async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, tar
 
     target_rule = await _get_facet_rule(session, kind, target)
     if target_rule is not None and target_rule.action == FacetRuleAction.BLOCK:
-        await _upsert_block(session, kind, source)
+        await _upsert_block(session, kind, source, journal)
         return
 
     final_target = target
     if target_rule is not None and target_rule.action == FacetRuleAction.ALIAS:
         if target_rule.target_name is None:
-            await _upsert_block(session, kind, source)
+            await _upsert_block(session, kind, source, journal)
             return
         final_target = target_rule.target_name
 
     if source == final_target:
         existing = await _get_facet_rule(session, kind, source)
         if existing is not None:
+            if journal is not None:
+                journal.append(
+                    RuleChange(
+                        source_name=source, before_action=existing.action, before_target=existing.target_name
+                    )
+                )
             await session.delete(existing)
             await session.flush()
         return
 
-    await _set_facet_rule(session, kind, source, FacetRuleAction.ALIAS, final_target)
+    await _set_facet_rule(session, kind, source, FacetRuleAction.ALIAS, final_target, journal)
 
     inbound = list(
         (
@@ -846,6 +870,16 @@ async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, tar
         ).all()
     )
     for rule in inbound:
+        if journal is not None:
+            journal.append(
+                RuleChange(
+                    source_name=rule.source_name,
+                    before_action=rule.action,
+                    before_target=rule.target_name,
+                    after_action=None if rule.source_name == final_target else FacetRuleAction.ALIAS,
+                    after_target=None if rule.source_name == final_target else final_target,
+                )
+            )
         if rule.source_name == final_target:
             await session.delete(rule)
         else:
@@ -855,7 +889,9 @@ async def _upsert_alias(session: AsyncSession, kind: FacetKind, source: str, tar
     await session.flush()
 
 
-async def _upsert_block(session: AsyncSession, kind: FacetKind, name: str) -> set[str]:
+async def _upsert_block(
+    session: AsyncSession, kind: FacetKind, name: str, journal: list[RuleChange] | None = None
+) -> set[str]:
     """写 block 并将指向 name 的 alias 压成 block; 返回全部变为 block 的名字.
 
     入边别名随之失效, 调用方必须把这些名字一并从真值剔除, 否则规则与真值不一致.
@@ -863,7 +899,7 @@ async def _upsert_block(session: AsyncSession, kind: FacetKind, name: str) -> se
     if kind not in SCRAPE_FACET_KINDS:
         raise ValueError(f"facet kind {kind} 不支持剔除规则")
     blocked: set[str] = {name}
-    await _set_facet_rule(session, kind, name, FacetRuleAction.BLOCK, None)
+    await _set_facet_rule(session, kind, name, FacetRuleAction.BLOCK, None, journal)
 
     inbound = list(
         (
@@ -878,6 +914,15 @@ async def _upsert_block(session: AsyncSession, kind: FacetKind, name: str) -> se
     )
     for rule in inbound:
         blocked.add(rule.source_name)
+        if journal is not None:
+            journal.append(
+                RuleChange(
+                    source_name=rule.source_name,
+                    before_action=rule.action,
+                    before_target=rule.target_name,
+                    after_action=FacetRuleAction.BLOCK,
+                )
+            )
         rule.action = FacetRuleAction.BLOCK
         rule.target_name = None
         rule.updated_at = _utcnow()
@@ -1421,6 +1466,46 @@ async def _load_facet_values_by_ids(session: AsyncSession, metadata_ids: Sequenc
     return loaded
 
 
+async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: Sequence[RuleChange]) -> None:
+    """按记录倒着还原治理规则; 任何一条现状与记录里「改后」的不符 (合并后又被改过) 就抛 ``UndoConflictError``, 什么都不改.
+
+    须在写事务内调用.
+    """
+    if not changes:
+        return
+    names = sorted({change.source_name for change in changes})
+    state: dict[str, tuple[FacetRuleAction, str | None] | None] = dict.fromkeys(names)
+    rows: dict[str, FacetRule] = {}
+    for chunk in chunks(names):
+        for rule in (
+            await session.exec(
+                select(FacetRule).where(col(FacetRule.kind) == kind, col(FacetRule.source_name).in_(chunk))
+            )
+        ).all():
+            rows[rule.source_name] = rule
+            state[rule.source_name] = (rule.action, rule.target_name)
+    for change in reversed(changes):
+        expected = (
+            None if change.after_action is None else (change.after_action, change.after_target)
+        )
+        if state[change.source_name] != expected:
+            raise UndoConflictError("合并后相关的别名规则又被改过, 无法自动撤销")
+        state[change.source_name] = (
+            None if change.before_action is None else (change.before_action, change.before_target)
+        )
+    for name, final in state.items():
+        row = rows.get(name)
+        if final is None:
+            if row is not None:
+                await session.delete(row)
+        elif row is None:
+            session.add(FacetRule(kind=kind, source_name=name, action=final[0], target_name=final[1]))
+        elif (row.action, row.target_name) != final:
+            row.action, row.target_name, row.updated_at = final[0], final[1], _utcnow()
+            session.add(row)
+    await session.flush()
+
+
 async def restore_facet_values(
     session: AsyncSession, kind: FacetKind, changes: Sequence[MetadataFacetChange]
 ) -> list[MetadataFacetChange]:
@@ -1490,7 +1575,7 @@ async def rename_link_facet(
             assert isinstance(entity, Actor)
             await swap_actor_display_name(session, entity, old_name, new_name)
         elif spec.kind in SCRAPE_FACET_KINDS:
-            await _upsert_alias(session, spec.kind, old_name, new_name)
+            await _upsert_alias(session, spec.kind, old_name, new_name, change.rule_changes)
         entity.name = new_name
         entity.updated_at = _utcnow()
         session.add(entity)
@@ -1521,7 +1606,7 @@ async def rename_scalar_facet(
         if conflict is not None:
             raise ValueError("名称已存在, 请使用合并")
         old_name = entity.name
-        await _upsert_alias(session, spec.kind, old_name, new_name)
+        await _upsert_alias(session, spec.kind, old_name, new_name, change.rule_changes)
         change.changes = await _scalar_changes(session, spec, [old_name], new_name)
         await _bulk_set_scalar_field(session, spec.kind, [old_name], new_name)
         entity.name = new_name
@@ -1571,13 +1656,15 @@ async def merge_link_facets(
     if spec.kind == FacetKind.ACTOR:
         assert isinstance(target, Actor)
         aliases_before = set(await list_actor_aliases(session, target_id))
+        for source in actor_sources:
+            change.source_aliases[source.name] = list(await list_actor_aliases(session, source.id or 0))
         await move_actor_alias_rows(session, target, actor_sources)
         change.added_aliases = [
             name for name in await list_actor_aliases(session, target_id) if name not in aliases_before
         ]
     elif spec.kind in SCRAPE_FACET_KINDS:
         for source_name in sorted(source_names):
-            await _upsert_alias(session, spec.kind, source_name, target.name)
+            await _upsert_alias(session, spec.kind, source_name, target.name, change.rule_changes)
         change.aliased = sorted(source_names)
     rules_by_kind = await load_all_rules(session)
     loaded = await _load_linked_facet_values(session, spec, sorted(source_id_set))
@@ -1638,13 +1725,13 @@ async def merge_scalar_facets(
         return FacetChange()
     sources = await _load_named_sources(session, spec.entity, source_id_set, spec.label)
     source_names = [s.name for s in sources]
-    for src_name in source_names:
-        await _upsert_alias(session, spec.kind, src_name, target.name)
     change = FacetChange(
         renames=[FacetRename(kind=spec.kind, old=name, new=target.name) for name in sorted(source_names)],
-        changes=await _scalar_changes(session, spec, source_names, target.name),
         aliased=sorted(source_names),
     )
+    for src_name in source_names:
+        await _upsert_alias(session, spec.kind, src_name, target.name, change.rule_changes)
+    change.changes = await _scalar_changes(session, spec, source_names, target.name)
     await _bulk_set_scalar_field(session, spec.kind, source_names, target.name)
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for src in sources:

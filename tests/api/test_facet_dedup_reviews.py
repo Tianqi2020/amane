@@ -215,3 +215,23 @@ async def _film(repo: Repository, number: str, kind: FacetKind, value: str) -> M
             return await repo.upsert_metadata(number, tags=[value])
         case _:
             raise AssertionError(kind)
+
+
+async def test_undo_conflict_returns_409_with_reason(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    from sqlmodel import col, select
+
+    from amane.db.models import FacetRule
+
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})).status_code == 200
+    async with repo._write_session() as session:
+        rule = (await session.exec(select(FacetRule).where(col(FacetRule.source_name) == "FooBar"))).one()
+        rule.target_name = "Elsewhere"
+        session.add(rule)
+        await session.commit()
+
+    undone = await client.post(f"facet-dedup-reviews/{review_id}/undo")
+
+    assert undone.status_code == 409 and "无法自动撤销" in undone.json()["detail"]
+    row = await repo.get_facet_dedup_review(review_id)
+    assert row is not None and row.status is FacetDedupStatus.MERGED
