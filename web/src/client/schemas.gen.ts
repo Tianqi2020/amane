@@ -5281,6 +5281,7 @@ export const HotSettingsSchema = {
                     aurora: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5376,6 +5377,7 @@ export const HotSettingsSchema = {
                     deeps: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5535,6 +5537,7 @@ export const HotSettingsSchema = {
                     gloryquest: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5742,6 +5745,7 @@ export const HotSettingsSchema = {
                     mousouzoku: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5773,6 +5777,7 @@ export const HotSettingsSchema = {
                     nagae: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -5868,6 +5873,7 @@ export const HotSettingsSchema = {
                     waap: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
