@@ -31,6 +31,7 @@ class DataUsageType(StrEnum):
     SEMANTIC_INDEX = "semantic_index"
     SEMANTIC_MODELS = "semantic_models"
     SR_TOOLS = "sr_tools"
+    SR_POSTERS = "sr_posters"
     GFRIENDS_INDEX = "gfriends_index"
     AGENT_SESSIONS = "agent_sessions"
     PLUGINS = "plugins"
@@ -69,6 +70,7 @@ POLICIES: dict[DataUsageType, TypePolicy] = {
     DataUsageType.SEMANTIC_INDEX: TypePolicy(DataUsageLevel.REDOWNLOAD),
     DataUsageType.SEMANTIC_MODELS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
     DataUsageType.SR_TOOLS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
+    DataUsageType.SR_POSTERS: TypePolicy(DataUsageLevel.REDOWNLOAD, needs_idle_worker=True),
     DataUsageType.GFRIENDS_INDEX: TypePolicy(DataUsageLevel.REDOWNLOAD),
     DataUsageType.AGENT_SESSIONS: TypePolicy(DataUsageLevel.LOSSY),
     DataUsageType.LIBRARY_TRASH: TypePolicy(DataUsageLevel.LOSSY),
@@ -91,6 +93,7 @@ DATA_TYPES = frozenset(
         DataUsageType.SEMANTIC_INDEX,
         DataUsageType.SEMANTIC_MODELS,
         DataUsageType.SR_TOOLS,
+        DataUsageType.SR_POSTERS,
         DataUsageType.GFRIENDS_INDEX,
         DataUsageType.AGENT_SESSIONS,
         DataUsageType.PLUGINS,

@@ -376,9 +376,9 @@ async def test_organize_enqueued_per_metadata_not_after_whole_batch(
         events.append(f"sync{metadata_id}")
         return await sync(metadata_id, **kw)
 
-    async def spy_task(task_type: TaskType, payload, priority: int = 0):
+    async def spy_task(task_type: TaskType, payload, priority: int = 0, **kw: int | None):
         events.append("organize")
-        return await enqueue(task_type, payload, priority)
+        return await enqueue(task_type, payload, priority, **kw)
 
     monkeypatch.setattr(repo, "sync_duration_review", spy_sync)
     monkeypatch.setattr(repo, "create_task", spy_task)

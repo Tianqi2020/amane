@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Self
 
@@ -166,20 +167,27 @@ class LegacyNfoSummary(BaseModel):
 
 
 class OrganizePayload(LibraryBase):
-    """write_nfo / copy_resources 为 None 时沿用 Library 设置.
+    """write_nfo / copy_resources 为 None 时在执行时取去向库的设置.
+
+    去向库依次为纠错库、整理去向库、本库. 载荷不快照源库的这两项, 手动与自动整理 (载荷为空值) 因而一致;
+    显式给出时对本次全部文件生效.
 
     范围三选一: 缺省 (resolve 后 path 为库根) 处理该库全部索引; 显式 path 按前缀过滤;
     `media_file_ids` 为勾选快照 (空列表空跑). 显式 path 与 `media_file_ids` 不能同时给出.
     不含 `recursive` / `patterns`.
     """
 
-    write_nfo: bool | None = Field(default=None, description="覆盖 Library.write_nfo; None 沿用库设置")
+    write_nfo: bool | None = Field(default=None, description="覆盖去向库的 write_nfo; None 表示执行时取去向库设置")
     copy_resources: list[DownloadableResource] | None = Field(
-        default=None, description="覆盖 Library.copy_resources; None 沿用库设置"
+        default=None, description="覆盖去向库的 copy_resources; None 表示执行时取去向库设置"
     )
     media_file_ids: list[int] | None = Field(
         default=None,
         description="勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引",
+    )
+    skip_organized: bool = Field(
+        default=False,
+        description="自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized",
     )
     prune_empty_dirs: bool = Field(
         default=True,
@@ -196,11 +204,8 @@ class OrganizePayload(LibraryBase):
         await super().resolve(repo)
 
     def _apply_library(self, lib: Library) -> None:
-        if self.write_nfo is None:
-            self.write_nfo = lib.write_nfo
-        if self.copy_resources is None:
-            # JSON 列读回是 str; Pydantic dump 要 enum, 否则 UnexpectedValue 警告.
-            self.copy_resources = [DownloadableResource(r) for r in lib.copy_resources]
+        # write_nfo / copy_resources 保持 None: 去向库在任务执行时才确定, 提交时取本库的值会与自动整理不一致.
+        return
 
 
 ORGANIZE_CONFLICT_LIMIT = 200
@@ -213,6 +218,8 @@ class OrganizeResult(BaseModel):
     misfit: int = 0
     """放错库而整理到纠错库的影片数, 不计入 ``organized``."""
     skipped: int
+    already_organized: int = 0
+    """``skip_organized`` 时因「已按当前结果整理过」而跳过的文件数, 不计入 ``skipped``."""
     conflicted: int
     failed: int
     pruned_dirs: int
@@ -390,6 +397,99 @@ class UpscaleResult(BaseModel):
     upscaled: int
     skipped: int
     failed: int
+    enabled: bool = True
+    """``sr.enabled`` 关闭时任务不运行, 为假."""
+    stop_reason: str | None = None
+    """``gpu_busy``: 显存被翻译占着, 提前停下."""
+
+
+# --- POSTER_UPSCALE ---
+
+
+class PosterUpscalePayload(BaseModel):
+    """批量补做海报超分. 范围不给 = 全部库; 判定见 ``handlers/poster_upscale.py``."""
+
+    library_id: int | None = Field(
+        default=None,
+        description="只处理该库的影片; 缺省为全部库",
+        json_schema_extra={"x-widget": "LibraryPicker"},
+    )
+    media_file_ids: list[int] | None = Field(default=None, description="只处理这些影片文件的海报; 缺省不限")
+    limit: int | None = Field(default=None, ge=1, description="单次最多尝试超分的海报数 (成功与失败都计); 空表示不限")
+    window_start: str | None = Field(
+        default=None,
+        pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description=(
+            "开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 "
+            "(定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00"
+        ),
+    )
+    window_end: str | None = Field(
+        default=None,
+        pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description=(
+            "截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; "
+            "例: 定时 02:00 开跑, 填 08:00. 缺省不限"
+        ),
+    )
+    deadline: datetime | None = Field(
+        default=None, description="截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的"
+    )
+    force: bool = Field(
+        default=False,
+        description=(
+            "已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; "
+            "参数相同的不重做. 默认只处理还没超分的"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _window_is_a_pair(self) -> PosterUpscalePayload:
+        if (self.window_start is None) != (self.window_end is None):
+            raise ValueError("window_start 与 window_end 须成对给出 (要么都给, 要么都不给)")
+        return self
+
+
+class PosterUpscaleResult(BaseModel):
+    type: Literal[TaskType.POSTER_UPSCALE] = TaskType.POSTER_UPSCALE
+    enabled: bool = True
+    """``sr.enabled`` 关闭时任务不运行, 为假."""
+    candidates: int = 0
+    """待超分的海报资源数 (去重后)."""
+    upscaled: int = 0
+    failed: int = 0
+    skipped: int = 0
+    """尝试时发现已超分或文件缺失等而跳过的数."""
+    placed: int = 0
+    """已整理影片的库内海报被更新的文件数."""
+    place_failed: int = 0
+    """库内海报更新失败的文件数."""
+    place_kept: int = 0
+    """库内已有海报且开着「保留已有图片」而没替换的文件数."""
+    notes: list[str] = Field(default_factory=list)
+    """跳过项的原因 (最多 20 条)."""
+    stop_reason: str | None = None
+    """提前停下的原因: ``deadline`` 到截止时刻; ``outside_window`` 不在 [window_start, window_end) 内;
+    ``gpu_busy`` 显存被翻译 / LLM 任务占着 (没给截止时刻, 或 worker 并发只有 1 不能空占);
+    ``repair_aborted`` 旧资源修复阶段连续多次下载失败 (多半是网络 / 代理问题), 本次中止."""
+    legacy_total: int = 0
+    """开跑时带旧标记 (早先就地覆盖了原图) 的资源数."""
+    repaired: int = 0
+    """旧资源修复: 原图已从来源取回写回原位、清掉标记的数 (含海报、封面等)."""
+    repair_failed: int = 0
+    """旧资源修复失败的数 (下载失败、占位图、尺寸不符、写回失败); 记失败时间, 之后按退避再试."""
+    repair_backoff: int = 0
+    """仍在失败退避期、本次没有重试的旧资源数."""
+    recropped: int = 0
+    """随原图修复而重新裁切的派生海报数."""
+    recrop_failed: int = 0
+    """无法自动重新裁切的派生资源数 (手动裁切框、源图取不回等); 手动裁切框记「无法重建」标记, 之后不再重试."""
+    place_pending: int = 0
+    """超分已完成但库内放图失败、留待下次重试放图的海报数."""
+    remaining: int = 0
+    """提前停下时还没处理的海报数 (下次运行接着做)."""
+    unloaded: list[str] = Field(default_factory=list)
+    """为让出显存而卸载的 Ollama 模型."""
 
 
 # --- SEMANTIC_INDEX ---

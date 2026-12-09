@@ -156,3 +156,85 @@ async def test_shutdown_cancels_running_duration_recheck(app: FastAPI, monkeypat
         task = runtime._duration_task
         assert task is not None and not task.done()
     assert task.done() and task.cancelled()
+
+
+async def _three_parts(repo: Repository, root: Path, number: str) -> list[int]:
+    """标称 120 分、三段各 30 分: 片长不符, 审核挂在 cd1 上."""
+    from amane.db.models import MediaFileStatus
+
+    lib = await repo.create_library(name=f"lib-{number}", path=str(root))
+    meta = await repo.upsert_metadata(number=number, runtime=120)
+    assert lib.id is not None and meta.id is not None
+    ids = []
+    for index in (1, 2, 3):
+        media = await repo.create_media_file(
+            lib.id,
+            path=str(root / f"{number}-cd{index}.mp4"),
+            metadata_id=meta.id,
+            duration=30 * 60.0,
+            status=MediaFileStatus.SCRAPED,
+        )
+        assert media.id is not None
+        ids.append(media.id)
+    await check_durations(repo, VideoInfoConfig())
+    assert await repo.get_identity_review_by_media(ids[0], IdentityReviewKind.DURATION) is not None
+    return ids
+
+
+async def _assert_rest_held(repo: Repository, removed: int, rest: list[int]) -> None:
+    from amane.handlers.identity import identity_gate
+
+    assert await repo.get_identity_review_by_media(removed, IdentityReviewKind.DURATION) is None  # 外键级联删了
+    for media_id in rest:
+        media = await repo.get_media_file(media_id)
+        assert media is not None and await identity_gate(repo, media) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_api_delete_rechecks_remaining_parts(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    """API 的仓储与生产同一个引擎 (外键开着): 单个删除与批量删除挂审核的 cd1 后, cd2 / cd3 仍被拦."""
+    async with repo._session() as session:  # 夹具与生产同一套引擎设置
+        assert (await (await session.connection()).exec_driver_sql("PRAGMA foreign_keys")).scalar() == 1
+    single = await _three_parts(repo, tmp_path / "a", "DEL-001")
+    assert (await client.delete(f"media/{single[0]}")).status_code == 204
+    await _assert_rest_held(repo, single[0], single[1:])
+
+    batch = await _three_parts(repo, tmp_path / "b", "DEL-002")
+    response = await client.post("media/batch/delete", json={"ids": [batch[0], 99999]})
+    assert response.status_code == 200 and response.json() == {"deleted": 1, "missing": 1}
+    await _assert_rest_held(repo, batch[0], batch[1:])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirm_returns_organize_to_holding_group(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    """确认片长不符后补排的整理回到拦下它的任务分组, 是自动整理 (已整理过的执行时跳过)."""
+    from amane.db.models import MediaFileStatus, TaskGroupKind
+    from amane.db.task_group_context import current_group_id
+
+    lib = await repo.create_library(name="t", path=str(tmp_path), auto_organize=True)
+    meta = await repo.upsert_metadata(number="GRP-001", runtime=120)
+    assert lib.id is not None and meta.id is not None
+    media = await repo.create_media_file(
+        lib.id,
+        path=str(tmp_path / "GRP-001.mp4"),
+        metadata_id=meta.id,
+        duration=30 * 60.0,
+        status=MediaFileStatus.SCRAPED,
+    )
+    assert media.id is not None
+    group = await repo.create_task_group(TaskGroupKind.SUBMIT)
+    token = current_group_id.set(group.id)
+    try:
+        await check_durations(repo, VideoInfoConfig())
+    finally:
+        current_group_id.reset(token)
+    review = await repo.get_identity_review_by_media(media.id, IdentityReviewKind.DURATION)
+    assert review is not None and review.group_id == group.id
+    response = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "same"})
+    assert response.status_code == 200
+    (task_id,) = response.json()["organize_task_ids"]
+    task = await repo.get_task(task_id)
+    assert task is not None and task.group_id == group.id
+    assert task.payload["media_file_ids"] == [media.id] and task.payload["skip_organized"] is True

@@ -24,7 +24,7 @@
     "video_info": "片长核对"
   },
   "sections": {
-    "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值",
+    "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值; 已写出的 NFO 不会随之改写",
     "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变"
@@ -574,13 +574,6 @@
     },
     "media_server": {
       "label": "媒体服务器",
-      "kind": {
-        "label": "类型",
-        "options": {
-          "emby": "Emby",
-          "jellyfin": "Jellyfin"
-        }
-      },
       "url": {
         "label": "地址",
         "description": "服务器地址, 含协议、端口与可选子路径"
@@ -676,7 +669,7 @@
       },
       "api_key": {
         "label": "API 密钥",
-        "description": "上游服务的密钥; 只保存在本机配置"
+        "description": "上游服务的密钥; 只保存在本地配置. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "api_type": {
         "label": "API 类型",
@@ -684,16 +677,19 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "接口类型. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "base_url": {
-        "label": "API 端点"
+        "label": "API 端点",
+        "description": "API 端点. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "model": {
         "label": "模型"
       },
       "rate_limit": {
-        "label": "每秒请求上限"
+        "label": "每秒请求上限",
+        "description": "每秒请求数. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "min_confidence": {
         "label": "转人工的把握阈值",
@@ -778,25 +774,13 @@
           "description": "直连复用所用代理; 留空不走代理(与 solver 同出口)"
         }
       },
-      "chunked_threshold": {
-        "label": "分块阈值",
-        "description": "超过该大小(字节)时分块下载"
-      },
-      "chunk_size": {
-        "label": "分块大小",
-        "description": "每个分块的大小(字节)"
-      },
-      "concurrency": {
-        "label": "下载并发数",
-        "description": "最大并行分块下载数"
-      },
       "rate_limits": {
         "label": "速率限制",
-        "description": "按 Host (如 javdb.com) 限制请求速率, 优先级高于站点配置"
+        "description": "按主机名 (如 javdb.com) 限制每秒请求数, 须大于 0. 优先级高于站点设置; 填入带协议或端口的地址时会自动规整为主机名"
       },
       "default_rate_limit": {
-        "label": "默认速率限制",
-        "description": "未设置网站默认请求速率"
+        "label": "默认请求速率",
+        "description": "只对没有在「请求速率」和站点设置里单独配置过的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受此项影响"
       }
     },
     "worker": {
@@ -844,6 +828,7 @@
           "discard_restore": "弃置恢复",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
           "video_info_backfill": "补读视频信息"
         },
@@ -868,6 +853,7 @@
             "discard_restore": "弃置恢复",
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
+            "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
             "video_info_backfill": "补读视频信息"
           }
@@ -894,12 +880,33 @@
     },
     "sr": {
       "enabled": {
-        "label": "刮削时超分",
-        "description": "若关闭可用定时任务在空闲时超分"
+        "label": "允许批量超分",
+        "description": "刮削时不再超分; 开启后才能运行「补做海报超分」任务 (手动提交或定时), 它会集中处理库里还没超分的低分辨率海报. 关闭时该任务不运行"
       },
       "max_dim_threshold": {
-        "label": "超分尺寸阈值",
-        "description": "仅当图像长边小于此值时超分"
+        "label": "超分尺寸阈值 (长边)",
+        "description": "仅当图像长边小于此值时超分. 与「短边阈值」「文件大小阈值」须同时满足; 已超分的按原图判"
+      },
+      "min_short_side": {
+        "label": "超分短边阈值",
+        "description": "仅当图像短边小于此值时超分 (与长边阈值并存, 须同时满足)"
+      },
+      "outscale": {
+        "label": "放大倍数",
+        "description": "超分成品是原图的几倍大. 模型原生 4 倍, 取 2 / 3 倍时先放大再用 Lanczos 缩小到目标",
+        "options": {
+          "2": "2 倍",
+          "3": "3 倍",
+          "4": "4 倍"
+        }
+      },
+      "jpeg_quality": {
+        "label": "JPEG / WebP 质量",
+        "description": "成品由 Pillow 编码 (工具只出无损中间图); 仅 JPEG 与 WebP 使用"
+      },
+      "tile": {
+        "label": "分块大小",
+        "description": "0 为自动. 显存吃紧时可填 200 / 400 / 512; 分块大小不影响画质"
       },
       "max_bytes_threshold": {
         "label": "超分文件大小阈值 (字节)",
@@ -915,7 +922,7 @@
       },
       "output_format": {
         "label": "输出格式",
-        "description": "超分后输出的图片格式",
+        "description": "超分成品的图片格式; 原图另存, 不会被覆盖",
         "options": {
           "jpg": "JPEG",
           "png": "PNG",
@@ -924,7 +931,7 @@
       },
       "concurrency": {
         "label": "超分并发数",
-        "description": "同时运行的超分进程数上限, 过高会与本机其他 GPU 程序争抢显存"
+        "description": "同时运行的超分进程数上限 (全局, 跨任务), 过高会与本机其他 GPU 程序争抢显存"
       },
       "tta": {
         "label": "启用 TTA (测试时增强)",
@@ -958,7 +965,7 @@
     "llm": {
       "enabled": {
         "label": "启用 LLM 翻译",
-        "description": "刮削时翻译文本字段"
+        "description": "刮削时翻译文本字段. 须同时填写 API 密钥才会翻译, 未填密钥与关闭等效"
       },
       "api_key": {
         "label": "API 密钥",
@@ -1023,20 +1030,8 @@
         },
         "options": {
           "title": "标题",
-          "actors": "演员",
           "tags": "标签",
-          "release": "发行日期",
-          "runtime": "时长",
-          "directors": "导演",
-          "series": "系列",
-          "studio": "制作商",
-          "publisher": "发行商",
-          "plot": "剧情",
-          "poster_urls": "海报",
-          "thumb_urls": "封面",
-          "trailer_urls": "预告片",
-          "extrafanart": "剧照",
-          "score": "评分"
+          "plot": "剧情"
         }
       }
     },
@@ -1083,10 +1078,6 @@
         "label": "最大输出 token",
         "description": "单次回复的输出上限. 超过模型上限时上游拒绝请求"
       },
-      "rate_limit": {
-        "label": "每秒请求上限",
-        "description": "参考供应商说明, 过高可能触发限流"
-      },
       "sql_timeout_ms": {
         "label": "查询默认超时 (毫秒)",
         "description": "无需批准即可执行的查询默认超时; 超时查询需用户批准后执行"
@@ -1119,18 +1110,19 @@
       },
       "read_user": {
         "label": "只读角色",
-        "description": "用于查询的只读账号, 由导入器自动创建并授权"
+        "description": "查询用的只读账号, 由导入器自动创建并授权. 只在导入时写入数据库, 更名后须再导入一次"
       },
       "read_password": {
-        "label": "只读角色密码"
+        "label": "只读角色密码",
+        "description": "只读账号的密码. 导入不会修改已存在账号的密码: 只修改这里会让查询连接失败, 直到数据库里的账号同步更新"
       },
       "read_timeout": {
         "label": "查询超时 (秒)",
-        "description": "单条查询的超时秒数"
+        "description": "只读账号的单条查询超时 (秒). 只在下一次导入时写入数据库账号, 修改后不会立即生效"
       },
       "download_url": {
         "label": "数据包地址",
-        "description": "r18.dev 数据包下载地址"
+        "description": "r18.dev 数据包下载地址. 留空表示不自动导入: 导入任务直接成功并跳过"
       },
       "psql_path": {
         "label": "psql 路径"
@@ -1251,7 +1243,7 @@
     "semantic": {
       "auto_maintain": {
         "label": "自动维护",
-        "description": "图片变化后立即重算该条目的向量; 打开时模型常驻内存"
+        "description": "图片变化后立即增量重算该条目的向量; 打开时模型常驻内存. 须先下载好模型并建好索引才会生效"
       }
     },
     "library_defaults": {
@@ -1359,7 +1351,7 @@
       },
       "llm_auto_merge_kinds": {
         "label": "大模型自动合并的分类",
-        "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限",
+        "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
         "$": {
           "options": {
             "studio": "制作商",
@@ -1399,5 +1391,11 @@
     "residuesCleared": "已清除残留",
     "residuesConfirmTitle": "清除残留?",
     "residuesConfirmBody": "会永久删除 {{value}} 个残留存放目录 (共 {{size}}), 之后无法恢复."
-  }
+  },
+  "apply": {
+    "restart": "修改后须重启 Amane 才生效",
+    "next_import": "只在下一次导入时生效",
+    "new_items": "只影响之后新处理的影片, 已处理的不会重做"
+  },
+  "saveNote": "保存后, 之后开始的任务使用新设置; 已经在运行的任务继续用旧设置运行完."
 }

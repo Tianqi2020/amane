@@ -14,6 +14,7 @@
 | `Metadata` | 番号级聚合元数据 | `number` UNIQUE (**大小写不敏感**; 存库保留首次写入的原始大小写) |
 | `Resource` | URL 级下载缓存 | `url` UNIQUE |
 | `Task` | 持久化任务队列 | `id` |
+| `TaskGroup` | 一次请求一行的任务分组 (`tasks.group_id` 归属, 无外键; 常驻 `loose` 组收零散任务, `history` 组收迁移前的存量; `sqlite_autoincrement` 不复用 id; 三张审核表 `identity_reviews` / `duplicate_reviews` / `series_folder_reviews` 的 `group_id` 记下拦下整理的组, 供「等审核」聚合与放行后回组), 见 [task-system.md](task-system.md) | `id` |
 | `Library` | 媒体库: 根目录 + 路径模板 + 整理方式 + 自动化级别 | `id` |
 | `Feed` | 远程 RSS / Atom 发现源 (间隔与刮削属性按源绑定; 分组是字符串伪路径, 不建目录表) | `url` UNIQUE |
 | `FeedItem` | 某源曾见过的条目 (去重 + 历史 + 阅读器正文快照) | `(feed_id, item_key)` UNIQUE |
@@ -109,9 +110,9 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## Library 整理布局
 
-每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时沿用库设置, 非空则只覆盖该次任务.
+每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时在执行时取去向库设置 (提交时不快照), 非空则对该次任务全部文件生效.
 
-整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
+整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 单集库的任一模板不得引用 `{series}` (无系列时渲染为 Unknown), 保存时按合并后的最终状态拒绝, 判定见 `organize/path_templates.py::single_library_series_template_error`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
 
 `trailer_pattern` 只在库上: 对**文件名 (含扩展名)** 做正则搜索, 命中则 REFRESH 扫描与 watcher 都不把该文件当正片入库; 空串关闭. `min_file_size` (字节, 默认 0 关闭) 只过滤**扫描视频**: 只比较白名单内视频的磁盘大小, 与登记共用 `library/rules.py::media_file_size`, 不读库内快照. 低于阈值与文件黑名单同语义: REFRESH / watcher 不入库, 整库扫描列为清理候选.
 
@@ -144,9 +145,9 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.
 
-`meta` (JSON, 默认 `{}`) 记可逆来源与处理标记: 裁剪记 `{'op':'crop','src':底层locator,'args':str}` (不记内部 URL); `args` 为像素框, 顺时针旋转非 0 时追加 `:r90` — 键必须覆盖角度, 否则换角度命中旧结果. 超分追加 `sr` 标记, **就地覆盖**文件 (URL 不变); 判裁切按它记的倍率从盘上尺寸除回超分前 (键见 `src/amane/db/models.py::Resource.meta`), 存量行与新增行同一口径.
+`meta` (JSON, 默认 `{}`) 记可逆来源与处理标记: 裁剪记 `{'op':'crop','src':底层locator,'args':str}` (不记内部 URL); `args` 为像素框, 顺时针旋转非 0 时追加 `:r90` — 键必须覆盖角度, 否则换角度命中旧结果. 超分追加 `sr` 标记: 原图 (Resource 文件) 不变, 成品另存 `{data_dir}/resources-sr/`, `sr.file` 记成品的路径 / 尺寸 / sha256 / 媒体类型, `sr.src_sha256` 记所用原图, 另有 `preset` / `outscale` / `output_format` / `jpeg_quality` (细节见 [task-system.md](task-system.md) 「图像超分」). 判裁切直接按原图尺寸. 无 `sr.file` 的旧标记 = 早先就地覆盖了原图 (封面、海报、剧照、裁切都可能有): 批量超分任务**默认**先从 `Resource.url` 重新下载原图写回原位并清标记 (不需要 `force`), 以它为源的自动裁切海报按原图就地重建 (locator 与文件路径不变); 取回失败的在 `meta` 记 `sr_restore_fail` (次数与时间) 按 7 天退避; 其它处理标记: `sr_recrop_failed` (手动裁切框等无法自动重建, 记原因, 不再重试), `sr_recrop` (待按原图重建的派生资源)、`sr_place_pending` (成品已有但库内放图失败, 下次只重试放图). 对外 (URL 不变) 有有效成品用成品, 否则用原图.
 
-**按引用回收**: 不是 LRU 缓存. 刮削换 URL / 改裁剪参数后旧条目留到 CLEANUP 回收未引用项 (含派生). 原始像素须 invalidate 重下 (就地超分后不可恢复). 见 [task-system.md](task-system.md) CLEANUP. `content_hash` 兼作 ETag, 见 [api.md](api.md); 同一 locator 的写入按 locator 串行 (`ResourceStore._serialized`), 先写文件再写记录, 二者恒对应盘上那份字节.
+**按引用回收**: 不是 LRU 缓存. 刮削换 URL / 改裁剪参数后旧条目留到 CLEANUP 回收未引用项 (含派生). 原图始终保留, 删资源 (`ResourceStore.invalidate`) 先删成品再删原图, 成品只要落在 `resources-sr/` 内就删 (哪怕已失效); CLEANUP 的「移除未引用资源」另外清掉 `resources-sr/` 里没有任何记录登记的文件 (记录已删、输出格式换了遗留的). 防误删三道: 修改时间不到 30 分钟的文件一律跳过 (不论文件名, 可能是正在跑的超分刚写出、还没登记的成品); 删除前对该路径再查一次库确认仍未登记; 用 `os.walk` 遍历且不跟随联接点 / 符号链接目录 (剪枝), 每个文件先解析真实路径, 不在 `resources-sr/` 根内的跳过. `sr_path` 同样要求记录里的相对路径解析后仍在根内, 计入 `resources_removed`. 见 [task-system.md](task-system.md) CLEANUP. `content_hash` 兼作 ETag, 见 [api.md](api.md); 同一 locator 的写入按 locator 串行 (`ResourceStore._serialized`), 先写文件再写记录, 二者恒对应盘上那份字节.
 
 ## 图片向量 (`media_embeddings`, sidecar)
 

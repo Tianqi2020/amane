@@ -292,9 +292,12 @@ async def test_check_clears_when_fixed_and_reflags(repo: Repository, tmp_path: P
     assert (await check_durations(repo, DEFAULT, [meta_id])).refreshed == 1
     assert (await repo.list_identity_reviews())[1] == 1
 
-    # 标称被清掉 (缺失不判): 撤掉待审.
+    # 标称被清掉 (缺失不判): 不判就保持现状, 待审不撤 (不当成「相符」放行), 也不补排整理.
     await repo.upsert_metadata(number="DDD-001", runtime=None)
-    assert (await check_durations(repo, DEFAULT, [meta_id])).cleared == 1
+    summary = await check_durations(repo, DEFAULT, [meta_id])
+    assert (summary.cleared, summary.organize_tasks) == (0, [])
+    kept = await _dur(repo, media_id)
+    assert kept is not None and (kept.status, kept.resolution) == (IdentityReviewStatus.PENDING, None)
 
 
 @pytest.mark.asyncio
@@ -793,13 +796,14 @@ async def test_scan_clears_duration_on_size_change_and_rechecks(
     review = await _dur(repo, media.id)  # 新时长与标称不符: 扫描结束就核对出来
     assert review is not None and review.status is IdentityReviewStatus.PENDING
 
-    # 内容又换了而新文件读不出: 旧片长先作废, 不留着旧值; 待审随之撤掉 (时长缺失不判).
+    # 内容又换了而新文件读不出: 旧片长先作废, 不留着旧值; 时长缺失不判, 待审保持 (不当成「相符」放行).
     await repo.update_media_file(media.id, size=7)
     probe.sizes.clear()
     await handler.handle(RefreshPayload(library_id=lib.id, path=str(tmp_path), scrape=set()))
     cleared = await repo.get_media_file(media.id)
     assert cleared is not None and cleared.duration is None
-    assert (await _dur(repo, media.id)).resolution is IdentityResolution.RECHECKED  # type: ignore[union-attr]
+    kept = await _dur(repo, media.id)
+    assert kept is not None and (kept.status, kept.resolution) == (IdentityReviewStatus.PENDING, None)
 
 
 @pytest.mark.asyncio
