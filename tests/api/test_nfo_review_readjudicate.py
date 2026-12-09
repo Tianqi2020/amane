@@ -1,0 +1,173 @@
+"""审核重试的减少人工规则: 演员固定规则不问大模型、多数站的值落库、判「不是这部」且有站点与 NFO 一致时改走重刮."""
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.models import IdentityReviewStatus, IdentityVerdict, NfoReviewChoice, NfoReviewStatus, TaskType
+from amane.enums import MetadataField
+from amane.llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
+
+from .test_nfo_review_retry import FakeAdjudicator, complete_differences, install, review
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+
+F = MetadataField
+P = NfoReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_actor_conflict_with_single_source_is_ruled_without_asking(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    meta = await repo.upsert_metadata("AP-670", actors=["甲", "乙"])
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [review(F.ACTORS, P, ["甲", "乙"], ["甲", "丙"], evidence={"javlibrary": ["甲", "丙"]})],
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    review_id = rows[0].review.id
+    assert review_id is not None
+    fake = FakeAdjudicator()
+    install(app, fake)
+
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})).json()
+
+    assert body["items"] == [{"id": review_id, "kind": "field", "outcome": "decided"}]
+    assert fake.calls == []  # 规则定的不占用大模型
+    row = await repo.get_nfo_review(review_id)
+    assert row is not None
+    assert (row.status, row.choice, row.confidence) == (NfoReviewStatus.LLM, NfoReviewChoice.NFO, None)
+    assert "javlibrary" in row.reason
+    got = await repo.get_metadata(meta.id)
+    assert got is not None and got.actors == ["甲", "乙"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_actor_alias_is_ruled_and_other_fields_still_asked(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    meta = await repo.upsert_metadata("AP-659", actors=["みひな", "甲"], studio="MBM")
+    assert meta.id is not None
+    actor = (await repo.lookup_actors_by_name("みひな"))[0]
+    await repo.save_actor(actor, aliases=["永井みひな", "あずみひな"])
+    evidence = {
+        "dmm": "バミューダ",
+        "r18dev:jp": "プレステージ",
+        "javlibrary": "プレステージ",
+        "javbus": "プレステージ",
+    }
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            review(
+                F.ACTORS,
+                P,
+                ["永井みひな", "甲"],
+                ["あずみひな", "甲"],
+                evidence={"javlibrary": ["あずみひな", "甲"], "javbus": ["あずみひな", "甲"]},
+            ),
+            review(F.STUDIO, P, "MBM", "バミューダ", evidence=evidence),
+        ],
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    ids = {r.review.field: r.review.id for r in rows if r.review.id is not None}
+    fake = FakeAdjudicator({F.STUDIO: Ruling(choice=Choice.MAJORITY, confidence=0.9, reason="多数站一致")})
+    install(app, fake)
+
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": list(ids.values())})).json()
+
+    assert {i["outcome"] for i in body["items"]} == {"decided"}
+    # 只有片商冲突交给了大模型, 且带着多数站的值.
+    [(_, asked)] = fake.calls
+    assert [c.field for c in asked] == [F.STUDIO] and asked[0].majority == "プレステージ"
+    actors_row = await repo.get_nfo_review(ids[F.ACTORS])
+    assert actors_row is not None and actors_row.choice is NfoReviewChoice.NFO and "同一批人" in actors_row.reason
+    studio_row = await repo.get_nfo_review(ids[F.STUDIO])
+    assert studio_row is not None
+    assert (studio_row.status, studio_row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.CUSTOM)
+    got = await repo.get_metadata(meta.id)
+    assert got is not None and got.studio == "プレステージ"
+    assert got.field_sources["studio"] == "r18dev"
+    assert "studio" in got.locked_fields
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_identity_no_with_nfo_consistent_sites_rescrapes(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    title = "見つめられると恥ずかしいのでバックでハメてくれませんか？ 倉多まお"
+    nfo = {"title": title, "actors": [{"name": "倉多まお"}], "runtime": 166}
+    raw = {
+        "dmm": {
+            "title": "【福袋】LUNATICS新春スペシャルボーナス福袋",
+            "actors": [{"name": "森日向子"}],
+            "runtime": 2389,
+        },
+        "mgstage": {**nfo, "runtime": 170},
+        "javbus": {**nfo, "runtime": 170},
+        "local_nfo": nfo,
+    }
+    meta = await repo.upsert_metadata("MOON-004", title=title, raw=raw)
+    library = await repo.create_library(name="lib-moon", path="/lib-moon", auto_organize=False)
+    assert meta.id is not None and library.id is not None
+    media = await repo.create_media_file(library_id=library.id, path="/lib/MOON-004.mp4", metadata_id=meta.id)
+    assert media.id is not None
+    held = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.NO,
+        confidence=0.85,
+        reason="演员不同",
+        file_duration=None,
+        difference_reasons=["actors_disjoint", "multiple_fields"],
+        differences=complete_differences(),
+    )
+    assert held.id is not None
+    fake = FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="合集"))
+    install(app, fake)
+
+    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
+
+    assert body["items"] == [{"kind": "identity", "id": held.id, "outcome": "rescrape"}]
+    [task_id] = body["rescrape_task_ids"]
+    task = await repo.get_task(task_id)
+    assert task is not None and task.type is TaskType.SCRAPE and task.payload["legacy_nfo"] is True
+    # 重刮之前待审记录原样保留.
+    still = await repo.get_identity_review(held.id)
+    assert still is not None and still.status is IdentityReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_identity_no_without_consistent_sites_stays_pending(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """只有一个站点与 NFO 一致不足为凭: 照旧判 NO 待审, 不重刮."""
+    nfo = {"title": "A" * 20, "actors": [{"name": "甲"}], "runtime": 100}
+    raw = {"dmm": {"title": "别的", "actors": [{"name": "乙"}], "runtime": 900}, "javbus": nfo, "local_nfo": nfo}
+    meta = await repo.upsert_metadata("MOON-009", raw=raw)
+    library = await repo.create_library(name="lib-m9", path="/lib-m9", auto_organize=False)
+    assert meta.id is not None and library.id is not None
+    media = await repo.create_media_file(library_id=library.id, path="/lib/MOON-009.mp4", metadata_id=meta.id)
+    assert media.id is not None
+    held = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.NO,
+        confidence=0.85,
+        reason="",
+        file_duration=None,
+        difference_reasons=["actors_disjoint"],
+        differences=complete_differences(),
+    )
+    assert held.id is not None
+    install(app, FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="x")))
+
+    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
+
+    assert body["items"][0]["outcome"] == "pending" and body["rescrape_task_ids"] == []

@@ -8,6 +8,8 @@ from sqlmodel import col, delete, func, select
 from ...parsing import ContentType
 from ..models import (
     RULE_REASON_PREFIX,
+    Actor,
+    ActorAlias,
     IdentityReview,
     IdentityReviewStatus,
     IdentityVerdict,
@@ -92,6 +94,33 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     if media.id is not None:
                         found[media.id] = ReadjudicateFile(media.id, media.library_id, meta.number, meta.content_type)
         return [found[key] for key in sorted(found)]
+
+    async def actor_ids_by_name(self, names: Collection[str]) -> dict[str, int]:
+        """名字 → 演员 id: 展示名精确命中优先, 否则别名精确命中且只指向一个演员; 歧义与无命中的名字不在结果里.
+
+        供旧 NFO 冲突裁决判断「两边写法不同的演员是不是同一人」, 只读, 不创建实体.
+        """
+        wanted = sorted({n for n in names if n})
+        out: dict[str, int] = {}
+        if not wanted:
+            return out
+        async with self._session() as session:
+            for batch in chunks(wanted):
+                found = (
+                    await session.exec(select(col(Actor.id), col(Actor.name)).where(col(Actor.name).in_(batch)))
+                ).all()
+                out.update({name: actor_id for actor_id, name in found if actor_id is not None})
+            rest = [n for n in wanted if n not in out]
+            for batch in chunks(rest):
+                hits: dict[str, set[int]] = {}
+                for alias, actor_id in (
+                    await session.exec(
+                        select(col(ActorAlias.name), col(ActorAlias.actor_id)).where(col(ActorAlias.name).in_(batch))
+                    )
+                ).all():
+                    hits.setdefault(alias, set()).add(actor_id)
+                out.update({alias: next(iter(ids)) for alias, ids in hits.items() if len(ids) == 1})
+        return out
 
     async def replace_nfo_reviews(self, metadata_id: int, reviews: Sequence[NfoFieldReview]) -> None:
         """替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行.

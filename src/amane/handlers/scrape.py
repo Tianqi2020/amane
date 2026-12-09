@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -13,12 +13,21 @@ from ..aggregate import (
     aggregate,
     compile_priority,
 )
-from ..aggregate.reconcile import FieldValue, Verdict, assess_difference, reconcile
+from ..aggregate.reconcile import (
+    CONSISTENT_MIN_SITES,
+    FieldComparison,
+    FieldValue,
+    Verdict,
+    assess_difference,
+    base_site,
+    reconcile,
+    split_sites_by_nfo,
+)
 from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
-from ..db.models import NfoReviewStatus, TaskStatus, TaskType
+from ..db.models import IdentityVerdict, NfoReviewStatus, TaskStatus, TaskType
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..llm.protocol import TranslationOutputs
@@ -29,6 +38,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
+from .conflict_rules import apply_conflict_rules
 from .identity import record_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
@@ -174,7 +184,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
         legacy_failure: str | None = None
         if read_legacy_nfo and file is not None:
-            imported = await self._import_legacy_nfo(payload.number, file.path, result, file.duration)
+
+            async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+                """只用 ``sites`` 里的站点重新聚合 (快照都在缓存里, 不再联网)."""
+                kept = {name: crawler for name, crawler in crawlers.items() if name in sites}
+                return await aggregate(
+                    q,
+                    kept,
+                    field_priority,
+                    field_language,
+                    {key: value for key, value in raw.items() if base_site(key) in sites},
+                    multi_lang_sites=self._multi_language_sources,
+                    deferred_sites=frozenset(name for name in kept if name in self._partial_sources),
+                    load_rules=self._load_rules,
+                )
+
+            imported = await self._import_legacy_nfo(payload.number, file.path, result, file.duration, narrow=narrow)
             if isinstance(imported, str):
                 # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                 legacy_failure = imported if payload.legacy_nfo else None
@@ -366,12 +391,56 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             title, MetadataField.TITLE
         )
 
+    async def _judge_against_nfo(
+        self,
+        number: str,
+        nfo: MediaMetadata,
+        metadata: AggregatedMetadata,
+        site_raw: dict[str, dict],
+        file_duration: float | None,
+    ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
+        """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果)."""
+        online_found = bool(site_raw)
+        site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results)
+        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
+        min_confidence = self._config.nfo_import.min_confidence
+        # 先按固定规则定演员等冲突 (别名一致 / 单一来源), 余下的才交给大模型.
+        rulings, asked = await apply_conflict_rules(conflicts, self._repo.actor_ids_by_name)
+        # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
+        assessment = assess_difference(comparisons, file_duration)
+        identity: IdentityRuling | None = None
+        adjudicator = self._adjudicator
+        if assessment.large and isinstance(adjudicator, IdentityAdjudicator):
+            question = IdentityQuestion(
+                file_duration_minutes=file_duration / 60 if file_duration is not None else None,
+                comparisons=comparisons,
+            )
+            answer = await adjudicator.adjudicate_identity(number, asked, question)
+            rulings, identity = {**rulings, **answer.rulings}, answer.identity
+        elif asked and adjudicator is not None:
+            rulings = {**rulings, **await adjudicator.adjudicate(number, asked)}
+        outcome = apply_import(metadata, comparisons, rulings, min_confidence=min_confidence)
+        outcome.identity = judge_identity(
+            assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
+        )
+        return comparisons, conflicts, outcome
+
     async def _import_legacy_nfo(
-        self, number: str, video_path: str, result: AggregateResult, file_duration: float | None = None
+        self,
+        number: str,
+        video_path: str,
+        result: AggregateResult,
+        file_duration: float | None = None,
+        *,
+        narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]] | None = None,
     ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
         """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
 
         找不到或解析失败时返回原因, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
+        大模型判定「视频不是聚合出的这部片」且把握够高, 而 ``result.raw`` 里至少 ``CONSISTENT_MIN_SITES`` 个站点仍与 NFO 一致时
+        (例如 dmm 与 r18dev 把同番号的合集当成了这部片, 其余站点与 NFO 吻合), 由 ``narrow`` 只用与 NFO 一致的站点重新聚合,
+        再比对一次 (``result.raw`` 仍保留全部站点快照); 只重做一次.
         """
         rec = current()
         found = await find_legacy_nfo(Path(video_path), number)
@@ -385,28 +454,30 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return f"旧 NFO 无法解析: {nfo_path}"
 
         online_found = bool(result.raw)
-        site_results = {key: MediaMetadata.model_validate(value) for key, value in result.raw.items()}
-        comparisons = reconcile(nfo, result.metadata if online_found else None, site_results)
-        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
-        min_confidence = self._config.nfo_import.min_confidence
-        # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
-        assessment = assess_difference(comparisons, file_duration)
-        rulings = {}
-        identity: IdentityRuling | None = None
-        adjudicator = self._adjudicator
-        if assessment.large and isinstance(adjudicator, IdentityAdjudicator):
-            question = IdentityQuestion(
-                file_duration_minutes=file_duration / 60 if file_duration is not None else None,
-                comparisons=comparisons,
-            )
-            answer = await adjudicator.adjudicate_identity(number, conflicts, question)
-            rulings, identity = answer.rulings, answer.identity
-        elif conflicts and adjudicator is not None:
-            rulings = await adjudicator.adjudicate(number, conflicts)
-        outcome = apply_import(result.metadata, comparisons, rulings, min_confidence=min_confidence)
-        outcome.identity = judge_identity(
-            assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
+        comparisons, conflicts, outcome = await self._judge_against_nfo(
+            number, nfo, result.metadata, result.raw, file_duration
         )
+        finding = outcome.identity
+        if (
+            narrow is not None
+            and finding is not None
+            and finding.verdict is IdentityVerdict.NO
+            and (finding.confidence or 0) >= self._config.nfo_import.min_confidence
+        ):
+            consistent, others = split_sites_by_nfo(nfo.model_dump(), result.raw)
+            if len(consistent) >= CONSISTENT_MIN_SITES and others:
+                rec.info(
+                    "identity no: re-aggregate with nfo-consistent sites",
+                    kept=sorted(consistent),
+                    dropped=sorted(others),
+                )
+                narrowed = await narrow(consistent, result.raw)
+                if narrowed.raw:
+                    kept_raw = {k: v for k, v in result.raw.items() if base_site(k) in consistent}
+                    result.metadata, result.field_sources = narrowed.metadata, narrowed.field_sources
+                    comparisons, conflicts, outcome = await self._judge_against_nfo(
+                        number, nfo, result.metadata, kept_raw, file_duration
+                    )
         result.raw[NFO_SOURCE] = nfo.model_dump()
         result.field_sources.update(result.metadata.field_sources)
 
