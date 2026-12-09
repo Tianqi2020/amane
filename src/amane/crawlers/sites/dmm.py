@@ -311,34 +311,44 @@ class DmmCrawler(Crawler):
     ) -> MediaMetadata | None:
         """同号的配信版与实体版可能是两部片 (MOON-003: 配信是总集编, 实体版才是单体片).
 
-        文件片长已知、配信页标称片长与之不符 (超出片长核对容差) 时改用实体版: 通販页 (没有就按 cid 推导一个) 片长与文件
-        吻合则只用它、不与配信页合并; 实体版缺席 / 抓不到 / 片长也对不上时返回 ``None``, 交回原合并流程. 拿不到文件片长
-        或配信页没有片长时不判.
+        文件片长已知、配信页标称片长与之相差很远 (``FileDuration.far_from``, 比片长核对容差严得多, 只差一点的同一部片
+        不换) 时改用实体版: 通販页 (没有就按 cid 推导一个) 片长与文件吻合, 才不再用配信页片长. 实体版与配信页核对
+        还是同一部片 (只是片长标得不同) 时照旧合并、仅片长取实体版; 不是同一部片才只用实体版. 实体版缺席 / 抓不到 /
+        片长也对不上时返回 ``None``, 交回原合并流程. 拿不到文件片长或配信页没有片长时不判.
         """
         file_duration = query.file_duration
         if file_duration is None or not isinstance(primary, MediaMetadata):
             return None
-        if file_duration.matches(primary.runtime) is not False:
+        if file_duration.far_from(primary.runtime) is not True:
             return None
+        derived = partner_url is None
         if partner_url is None:
             partner_url = self._physical_url(query.number)
             if partner_url is None:
                 return None
             try:
                 partner = await self._scrape(partner_url, options)
-            except RequestError, SourceError:
-                self.logger.info("derived mono page unavailable", url=partner_url)
+            except Exception as exc:
+                self.logger.warning("derived mono page failed", url=partner_url, error=str(exc))
                 return None
         if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
             return None
-        self.logger.info(
-            "digital runtime differs from file, using mono page",
-            digital=primary_url,
-            digital_runtime=primary.runtime,
-            mono=partner_url,
-            mono_runtime=partner.runtime,
-        )
-        current().info("dmm: digital page is a different film by runtime, using mono page", url=partner_url)
+        same = _same_film(primary, partner)
+        fields = {
+            "number": query.number,
+            "digital": primary_url,
+            "digital_runtime": primary.runtime,
+            "mono": partner_url,
+            "mono_runtime": partner.runtime,
+            "same_film": same,
+        }
+        self.logger.info("digital runtime far from file, mono page matches", **fields)
+        if derived:
+            # 推导出的 cid 是猜的, 留一条 warning 方便事后核对.
+            self.logger.warning("mono page found by derived cid", **fields)
+            current().warning("dmm: mono page found by derived cid", **fields)
+        if same:
+            return merge_digital_mono(primary, partner).model_copy(update={"runtime": partner.runtime})
         return partner
 
     @staticmethod

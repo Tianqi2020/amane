@@ -785,3 +785,45 @@ async def test_fetch_keeps_digital_when_mono_also_mismatches_or_fails() -> None:
         SearchQuery("MOON-003", file_duration=_file(147))
     )
     assert failed is not None and failed.runtime == 2317
+
+
+@pytest.mark.asyncio
+async def test_fetch_same_film_with_different_runtime_still_merges() -> None:
+    """配信与通販是同一部片、只是片长标得不同: 照旧合并 (配信日 / 预告片 / 评分保留), 片长取实体版."""
+    base = _DIGITAL_RESPONSE["data"]["ppvContent"]
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html())
+    plain = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert plain is not None
+    # 配信标 120 分, 文件 300 分 (差很远); 通販页的片长要与文件吻合才会触发, 这里让文件片长取通販页自己的片长.
+    mono_only = await DmmCrawler(_dmm_client((_MONO_URL,), mono_html=_mono_html())).fetch(SearchQuery("START-331"))
+    assert mono_only is not None
+    mono_runtime = mono_only.runtime
+    assert mono_runtime and mono_runtime != 120
+    response: dict[str, object] = {"data": {"ppvContent": {**base, "duration": 20 * 3600}}}
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital=response)
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(mono_runtime)))
+    assert meta is not None
+    assert meta.runtime == mono_runtime
+    assert meta.release_digital == "2025-06-17" and meta.release_physical == "2025-07-24"
+    assert meta.trailer_urls == ["https://cc3001.dmm.co.jp/start00331.mp4"]
+    assert meta.title == plain.title
+
+
+@pytest.mark.asyncio
+async def test_fetch_does_not_switch_when_gap_is_outside_tolerance_but_not_far() -> None:
+    # 配信 2317 分, 文件 2000 分: 超出容差但差距没到「差很远」(30% 或 30 分里更大者), 不换.
+    client = _moon_client((_MOON_DIGITAL_URL, _MOON_MONO_URL))
+    meta = await DmmCrawler(client).fetch(SearchQuery("MOON-003", file_duration=_file(2000)))
+    assert meta is not None and meta.runtime == 2317
+    # 差距要大于 2317 的 30% (695 分) 才算很远.
+    assert _file(2000).matches(2317) is False
+    assert _file(2000).far_from(2317) is False
+    assert _file(1600).far_from(2317) is True
+    assert _file(147).far_from(2317) is True
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_digital_when_derived_page_raises_unexpected_error() -> None:
+    client = _moon_client((_MOON_DIGITAL_URL,), mono_error=ValueError("boom"))
+    meta = await DmmCrawler(client).fetch(SearchQuery("MOON-003", file_duration=_file(147)))
+    assert meta is not None and meta.runtime == 2317
