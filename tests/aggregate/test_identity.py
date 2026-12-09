@@ -3,6 +3,7 @@
 import pytest
 
 from amane.aggregate.identity import (
+    AUTHORITATIVE_SITES,
     Dimension,
     Relation,
     build_views,
@@ -263,22 +264,60 @@ class TestJudgeSites:
         assert judgement.excluded == {}
         assert judgement.main == ("javbus",)
 
-    def test_authoritative_site_anchors_against_two_aggregators_on_the_wrong_film(self) -> None:
-        """情形 A: dmm 正确, javdb + javbus 同是另一部片: 排除的是聚合站, 不是 dmm."""
+    def test_single_authority_with_two_aggregators_agreeing_on_another_film_only_disputes(self) -> None:
+        """情形 A: 一个权威站作锚、两个聚合站彼此同一片却与它不同: 更可能是锚认错, 不排除, 只记存疑."""
         results = midv023()
         wrong = results["javbus"]
         judgement = judge_sites(_views({"javdb": wrong, "javbus": wrong, "dmm": results["dmm"]}))
-        assert judgement.main == ("dmm",)
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"javdb", "javbus"}
+        assert not judgement.settled
+
+    def test_two_confirming_authorities_exclude_the_aggregators_on_the_wrong_film(self) -> None:
+        results = midv023()
+        wrong = results["javbus"]
+        judgement = judge_sites(
+            _views({"javdb": wrong, "javbus": wrong, "dmm": results["dmm"], "r18dev": results["r18dev:jp"]})
+        )
+        assert judgement.main == ("dmm", "r18dev")
         assert set(judgement.excluded) == {"javdb", "javbus"}
         assert judgement.disputed == {}
 
-    def test_authoritative_site_not_first_survives_when_first_results_are_aggregators(self) -> None:
-        """情形 B: dmm 无结果, javbus + javlibrary 同是另一部片, r18dev 正确且不是第一个有结果的站."""
+    def test_authoritative_site_not_first_survives_when_first_result_is_an_aggregator(self) -> None:
+        """情形 B: dmm 无结果, javbus 认成另一部片, r18dev 正确且不是第一个有结果的站: 排除的是 javbus."""
+        results = midv023()
+        judgement = judge_sites(_views({"javbus": results["javbus"], "r18dev": results["r18dev:jp"]}))
+        assert judgement.main == ("r18dev",)
+        assert set(judgement.excluded) == {"javbus"}
+
+    def test_single_authority_and_two_same_aggregators_on_the_wrong_film_only_disputes(self) -> None:
         results = midv023()
         wrong = results["javbus"]
         judgement = judge_sites(_views({"javbus": wrong, "javlibrary": wrong, "r18dev": results["r18dev:jp"]}))
-        assert judgement.main == ("r18dev",)
-        assert set(judgement.excluded) == {"javbus", "javlibrary"}
+        assert judgement.excluded == {}
+        assert set(judgement.disputed) == {"javbus", "javlibrary"}
+
+    def test_d2pass_family_sites_vote_like_aggregators(self) -> None:
+        """1pondo / pacopacomama 同号常是不同的片, 不算权威: 1pondo + javdb 同一片 => 排除 pacopacomama, 不记权威争议."""
+        results = midv023()
+        judgement = judge_sites(
+            _views({"1pondo": results["dmm"], "pacopacomama": results["javbus"], "javdb": results["dmm"]})
+        )
+        assert judgement.main == ("1pondo", "javdb")
+        assert set(judgement.excluded) == {"pacopacomama"}
+        assert judgement.disputed == {}
+        assert not {"1pondo", "pacopacomama", "muramura"} & AUTHORITATIVE_SITES
+
+    def test_unconfirmed_authorities_do_not_anchor_aggregators(self) -> None:
+        """dmm 只有日期、mgstage 与 javbus 同一部错片、javdb 正确: 权威站之间比不出结论, javdb 不被排除."""
+        results = midv023()
+        wrong = results["javbus"]
+        dmm_date_only = _meta("MIDV-023", release="2022-01-04")
+        judgement = judge_sites(
+            _views({"dmm": dmm_date_only, "mgstage": wrong, "javbus": wrong, "javdb": results["dmm"]})
+        )
+        assert judgement.excluded == {}
+        assert "javdb" not in judgement.disputed
 
     def test_authorities_disagreeing_exclude_nothing_and_flag_review(self) -> None:
         results = midv023()

@@ -12,6 +12,7 @@ from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.scrape import _unverified_sites
 from amane.parsing import ContentType
 
 if TYPE_CHECKING:
@@ -318,19 +319,115 @@ async def test_plain_rescrape_merges_site_dispute_into_nfo_pending_review(
     assert all("site" not in d for d in cleared.differences)
 
 
+class FailingCrawler:
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        raise RuntimeError("network down")
+
+
+class MixedFactory:
+    def __init__(self, crawlers: dict[str, object]) -> None:
+        self._crawlers = crawlers
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return dict(self._crawlers)
+
+
+def _mixed_handler(repo: Repository, resource_store: ResourceStore, crawlers: dict[str, object]) -> ScrapeHandler:
+    return ScrapeHandler(
+        repo=repo,
+        factory=MixedFactory(crawlers),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False)),
+        adjudicator=None,
+    )
+
+
 @pytest.mark.asyncio
-async def test_site_review_kept_when_flagged_site_was_not_fetched_this_time(
+async def test_site_review_kept_when_flagged_site_failed_to_fetch_this_time(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _media(repo, tmp_path)
     await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
 
-    # javbus 这次没抓到: 无从判断是否已解决, 待审保持不动.
-    await _handler(repo, resource_store, {"javdb": right()}).handle(_payload(media_id))
+    # javbus 这次因网络错误没抓到: 无从判断是否已解决, 待审保持不动.
+    await _mixed_handler(repo, resource_store, {"javdb": Crawler(right()), "javbus": FailingCrawler()}).handle(
+        _payload(media_id)
+    )
 
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.PENDING
     assert {d["site"] for d in review.differences} == {"javbus"}
+
+
+@pytest.mark.asyncio
+async def test_site_review_cleared_when_flagged_site_is_no_longer_queried(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path)
+    await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
+
+    # javbus 这次不在可用来源里 (不在路由 / 已禁用): 没有什么可核对的, 站级待审清掉.
+    await _handler(repo, resource_store, {"javdb": right()}).handle(_payload(media_id))
+
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.RESOLVED
+
+
+def test_unverified_sites_distinguishes_not_found_from_network_errors() -> None:
+    from amane.net.errors import FailureReason
+    from amane.observability.models import SiteOutcomeKind, SiteOutcomeRecord
+
+    def failed(site: str, reason: FailureReason | None) -> SiteOutcomeRecord:
+        return SiteOutcomeRecord(site=site, outcome=SiteOutcomeKind.FAILED, reason=reason)
+
+    outcomes = [
+        failed("javbus", FailureReason.NOT_FOUND),
+        failed("javdb", FailureReason.CLOUDFLARE_CHALLENGE),
+        failed("airav", FailureReason.NO_USABLE_METADATA),
+        failed("r18dev:zh_cn", FailureReason.NETWORK),
+    ]
+    unverified = _unverified_sites(
+        ["dmm", "javbus", "javdb", "airav", "r18dev:zh_cn", "r18dev:jp", "jav321"],
+        ["javbus", "javdb", "airav", "r18dev:zh_cn", "jav321"],
+        outcomes,
+    )
+    # not_found / no_usable_metadata 算核对过; 一个节点成功的站 (r18dev:jp) 算核对过; 查不出原因的失败 (jav321) 按没核对成算.
+    assert unverified == {"javdb", "jav321"}
+
+
+def test_nfo_part_of_strips_the_site_line_from_merged_reason() -> None:
+    from amane.db.models import IdentityReview
+    from amane.handlers.identity import merge_identity_findings, nfo_part_of, site_part_of, source_identity_finding
+    from amane.handlers.legacy_nfo import IdentityFinding
+
+    nfo = IdentityFinding(
+        verdict=IdentityVerdict.NO,
+        confidence=0.9,
+        reason="演员完全不同",
+        file_duration=None,
+        difference_reasons=["actors_disjoint"],
+        differences=[{"field": "actors", "nfo": ["甲"], "online": ["乙"]}],
+    )
+    site = source_identity_finding(
+        [{"site": "javbus", "dimensions": ["date"], "conflicts_with": ["javdb"], "differences": []}], None
+    )
+    merged = merge_identity_findings(nfo, site)
+    assert merged is not None
+    review = IdentityReview(
+        media_file_id=1,
+        metadata_id=1,
+        verdict=merged.verdict,
+        confidence=merged.confidence,
+        reason=merged.reason,
+        difference_reasons=merged.difference_reasons,
+        differences=[*merged.differences, {"field": "runtime", "nfo": 1, "online": 2, "site": "javbus"}],
+    )
+    part = nfo_part_of(review)
+    assert part is not None and part.reason == "演员完全不同"
+    assert (part.verdict, part.confidence) == (IdentityVerdict.NO, 0.9)
+    site_only = site_part_of(review)
+    assert site_only is not None and site_only.reason.startswith("网上来源之间认成了不同的片")
+    assert "演员完全不同" not in site_only.reason
 
 
 def test_identity_inputs_rebuilds_nfo_part_and_site_part_is_preserved() -> None:

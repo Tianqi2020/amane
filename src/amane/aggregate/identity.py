@@ -8,7 +8,7 @@
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
@@ -49,11 +49,11 @@ AUTHORITATIVE_SITES: frozenset[str] = frozenset(
         SiteName.FALENO,  # FALENO 官网.
         SiteName.DAHLIA,  # DAHLIA 官网.
         # 无码 / 素人: 站点本身就是出品方.
+        # 番号格式在家族内不撞号的才算: caribbeancom 是「六位-三位」(连字符), 与 d2pass 系的下划线格式不同;
+        # 10musume 序号恒两位, 与三位序号的站不相交. 1pondo / pacopacomama / muramura 同是「六位_三位」(muramura 还有
+        # 四位), 同一个番号在它们之间常是不同的片, 不算权威, 与聚合站一起按多数投票.
         SiteName.CARIBBEANCOM,
-        SiteName.ONEPONDO,
         SiteName.TENMUSUME,
-        SiteName.PACOPACOMAMA,
-        SiteName.MURAMURA,
         SiteName.HEYZO,
         SiteName.FC2,
         SiteName.KIN8,
@@ -364,15 +364,17 @@ def _build(
     )
 
 
-def _candidate(view: SiteView, main_views: Sequence[SiteView], anchored: bool) -> SiteExclusion | None:
+def _candidate(
+    view: SiteView, main_views: Sequence[SiteView], anchors: Collection[str] | None = None
+) -> SiteExclusion | None:
     """该站是否该被排除: 判为「不同片」的主群成员数 >= max(1, 能与它比出数据的主群成员数的一半);
-    有权威锚时至少要与一个权威成员判为不同片."""
+    有权威锚 (``anchors`` 非 None) 时至少要与一个锚判为不同片."""
     pairs = [(m, compare_views(m, view)) for m in main_views]
     different = [(m, p) for m, p in pairs if p.relation is Relation.DIFFERENT]
     with_data = [1 for _, p in pairs if p.agree or p.conflict]
     if not different or len(different) * 2 < len(with_data):
         return None
-    if anchored and not any(m.site in AUTHORITATIVE_SITES for m, _ in different):
+    if anchors is not None and not any(m.site in anchors for m, _ in different):
         return None
     return _build(view, main_views, pairs, different, needs_review=False)
 
@@ -405,22 +407,42 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
                 disputed[v.site] = _build(v, auth[:i], pairs, different, needs_review=True)
         if disputed:
             return Judgement(main=(), excluded={}, disputed=disputed, settled=False)
+        # 权威站之间能互相印证 (至少与另一个权威站同一片) 的才算「已确认」; 只有一个权威站时它自己就是锚.
+        # 权威站之间比不出结论时, 谁也不能当锚: 聚合站只与已确认的权威站同一片才并入主群, 也只有与已确认的锚
+        # 判为不同片才会被排除, 否则宁可一个都不排.
+        confirmed = (
+            list(auth)
+            if len(auth) == 1
+            else [a for a in auth if any(compare_views(a, b).relation is Relation.SAME for b in auth if b is not a)]
+        )
+        if not confirmed:
+            return Judgement(main=tuple(a.site for a in auth), excluded={}, settled=False)
+        anchors = {a.site for a in confirmed}
         main_views = list(auth)
         main_views.extend(
             v
             for v in views
-            if v.site not in AUTHORITATIVE_SITES and any(compare_views(a, v).relation is Relation.SAME for a in auth)
+            if v.site not in AUTHORITATIVE_SITES
+            and any(compare_views(a, v).relation is Relation.SAME for a in confirmed)
         )
         main_views.sort(key=lambda m: order[m.site])
         main_sites = {m.site for m in main_views}
-        excluded = {}
+        by_site = {v.site: v for v in views}
+        excluded: dict[str, SiteExclusion] = {}
         for v in views:
             if v.site in main_sites:
                 continue
-            cand = _candidate(v, main_views, anchored=True)
+            cand = _candidate(v, main_views, anchors)
             if cand is not None:
                 excluded[v.site] = cand
-        return Judgement(main=tuple(m.site for m in main_views), excluded=excluded)
+        disputed = {}
+        if len(auth) == 1:
+            # 只有一个权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
+            for site in _same_film_clusters(excluded, by_site):
+                disputed[site] = _as_dispute(excluded.pop(site))
+        return Judgement(
+            main=tuple(m.site for m in main_views), excluded=excluded, disputed=disputed, settled=not disputed
+        )
 
     parent = {v.site: v.site for v in views}
 
@@ -446,7 +468,7 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
     for v in views:
         if v.site in main_sites_list:
             continue
-        cand = _candidate(v, main_views, anchored=False)
+        cand = _candidate(v, main_views)
         if cand is not None:
             candidates[v.site] = cand
     if strict and first not in candidates:
@@ -470,22 +492,36 @@ def judge_new_sites(
     if not main_views:
         j = judge_sites(new_views, first_site)
         return j.excluded, j.disputed
-    anchored = any(m.site in AUTHORITATIVE_SITES for m in main_views)
-    excluded: dict[str, SiteExclusion] = {}
-    disputed: dict[str, SiteExclusion] = {}
+    anchors = {m.site for m in main_views if m.site in AUTHORITATIVE_SITES}
+    cands: dict[str, SiteExclusion] = {}
     for v in new_views:
         if any(v.site == m.site for m in main_views):
             continue
-        cand = _candidate(v, main_views, anchored=anchored and v.site not in AUTHORITATIVE_SITES)
-        if cand is None:
-            continue
-        if v.site in AUTHORITATIVE_SITES:
-            disputed[v.site] = _as_dispute(cand)
-        elif anchored or (len(main_views) > 1 and v.site != first_site):
-            excluded[v.site] = cand
+        cand = _candidate(v, main_views, None if v.site in AUTHORITATIVE_SITES or not anchors else anchors)
+        if cand is not None:
+            cands[v.site] = cand
+    excluded: dict[str, SiteExclusion] = {}
+    disputed: dict[str, SiteExclusion] = {}
+    clustered = _same_film_clusters(cands, {v.site: v for v in new_views}) if len(anchors) == 1 else set()
+    for site, cand in cands.items():
+        if site in AUTHORITATIVE_SITES or site in clustered:
+            disputed[site] = _as_dispute(cand)
+        elif anchors or (len(main_views) > 1 and site != first_site):
+            excluded[site] = cand
         else:
-            disputed[v.site] = _as_dispute(cand)
+            disputed[site] = _as_dispute(cand)
     return excluded, disputed
+
+
+def _same_film_clusters(cands: Mapping[str, SiteExclusion], views: Mapping[str, SiteView]) -> set[str]:
+    """待排除的站里, 与另一个待排除的站判为「同一片」的那些."""
+    out: set[str] = set()
+    sites = list(cands)
+    for i, a in enumerate(sites):
+        for b in sites[i + 1 :]:
+            if compare_views(views[a], views[b]).relation is Relation.SAME:
+                out.update((a, b))
+    return out
 
 
 def exclusions_by_key(
