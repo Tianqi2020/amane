@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import functools
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 if TYPE_CHECKING:
-    import asyncio
-    from collections.abc import AsyncGenerator, Callable, Iterator
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+
+    from sqlalchemy.ext.asyncio import AsyncConnection
 
     from ...config.manager import RatingConfig
     from ..embeddings import EmbeddingStore
@@ -24,6 +27,98 @@ def chunks[T](items: list[T]) -> Iterator[list[T]]:
     """
     for start in range(0, len(items), SQL_IN_CHUNK_SIZE):
         yield items[start : start + SQL_IN_CHUNK_SIZE]
+
+
+CANCEL_GRACE_S = 3.0
+"""取消到来后最多再等这么久让数据库操作自己跑完; 正常语句毫秒级, 只有操作卡死才会走到超时, 之后放弃等待并取消它."""
+
+
+async def run_uncancellable[T](awaitable: Awaitable[T]) -> T:
+    """让一次数据库操作跑完再把取消送达: 取消到来时等操作结束 (至多 ``CANCEL_GRACE_S``), 再重新抛出 ``CancelledError``.
+
+    取消落在语句执行中途时, SQLAlchemy 把连接判为失效, aiosqlite 层的写事务与写锁遗留, 其它连接写库一直
+    ``database is locked`` (台账 Q85). 取消只在事务边界 (两次操作之间) 生效.
+    """
+    task = asyncio.ensure_future(awaitable)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if task.cancelled():
+            raise
+        if not task.done():
+            deadline = asyncio.get_running_loop().time() + CANCEL_GRACE_S
+            while not task.done():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    task.cancel()
+                    break
+                try:
+                    await asyncio.wait({task}, timeout=remaining)
+                except asyncio.CancelledError:
+                    continue  # 再次被取消: 仍等到期限
+        if task.done() and not task.cancelled():
+            task.exception()  # 取走结果, 免得 "never retrieved" 警告; 取消优先送达
+        raise
+
+
+# 会触达连接的会话方法; ``close`` / ``__aexit__`` 本身已由 SQLAlchemy 屏蔽取消.
+_SHIELDED_SESSION_METHODS = (
+    "exec",
+    "execute",
+    "scalar",
+    "scalars",
+    "get",
+    "get_one",
+    "merge",
+    "refresh",
+    "delete",
+    "flush",
+    "commit",
+    "rollback",
+    "run_sync",
+)
+
+_SHIELDED_CONNECTION_METHODS = ("execute", "exec_driver_sql", "scalar", "scalars", "stream", "run_sync")
+
+
+class _ShieldedConnection:
+    """``session.connection()`` 返回的连接外壳: 经它执行的语句同样不被取消打断."""
+
+    def __init__(self, inner: AsyncConnection) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._inner, name)
+        if name in _SHIELDED_CONNECTION_METHODS:
+
+            @functools.wraps(attr)
+            async def call(*args: Any, **kwargs: Any) -> Any:
+                return await run_uncancellable(attr(*args, **kwargs))
+
+            return call
+        return attr
+
+
+class ShieldedSession(AsyncSession):
+    """语句与事务操作不被取消打断的会话, 取消改在操作之间生效 (见 ``run_uncancellable``)."""
+
+    async def connection(self, *args: Any, **kwargs: Any) -> AsyncConnection:  # pyright: ignore[reportIncompatibleMethodOverride]
+        inner = await run_uncancellable(super().connection(*args, **kwargs))
+        return cast("AsyncConnection", _ShieldedConnection(inner))
+
+
+def _shield_method(name: str) -> Callable[..., Any]:
+    @functools.wraps(getattr(AsyncSession, name))
+    async def method(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        # 调用时才取基类方法, 测试里对 AsyncSession 的打桩照常生效.
+        return await run_uncancellable(getattr(AsyncSession, name)(self, *args, **kwargs))
+
+    return method
+
+
+for _name in _SHIELDED_SESSION_METHODS:
+    if hasattr(AsyncSession, _name):
+        setattr(ShieldedSession, _name, _shield_method(_name))
 
 
 async def acquire_write_lock(session: AsyncSession) -> None:
