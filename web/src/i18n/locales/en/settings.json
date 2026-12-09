@@ -844,7 +844,8 @@
           "discard_restore": "Discard restore",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
-          "tag_translation_repair": "Tag translation repair"
+          "tag_translation_repair": "Tag translation repair",
+          "video_info_backfill": "Video info backfill"
         },
         "$": {
           "options": {
@@ -867,7 +868,8 @@
             "discard_restore": "Discard restore",
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
-            "tag_translation_repair": "Tag translation repair"
+            "tag_translation_repair": "Tag translation repair",
+            "video_info_backfill": "Video info backfill"
           }
         }
       },
