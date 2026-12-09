@@ -598,7 +598,8 @@ export const ActorScrapingConfigSchema = {
                     'javdb',
                     'wikipedia',
                     'theporndb',
-                    'avbase'
+                    'avbase',
+                    'sougouwiki'
                 ]
             },
             type: 'array',
@@ -3214,6 +3215,12 @@ export const FacetDedupConfigSchema = {
             title: 'Sync Nfo',
             description: '合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)',
             default: true
+        },
+        actor_name_check: {
+            type: 'boolean',
+            title: 'Actor Name Check',
+            description: '演员查重时逐个到 sougouwiki 核对艺名 (改成最新艺名、并入重复的演员); 每个演员约需几秒, 演员多时较久',
+            default: true
         }
     },
     type: 'object',
@@ -3308,6 +3315,46 @@ export const FacetDedupResultSchema = {
         llm_failed: {
             type: 'boolean',
             title: 'Llm Failed',
+            default: false
+        },
+        name_checked: {
+            type: 'integer',
+            title: 'Name Checked',
+            default: 0
+        },
+        name_renamed: {
+            type: 'integer',
+            title: 'Name Renamed',
+            default: 0
+        },
+        name_merged: {
+            type: 'integer',
+            title: 'Name Merged',
+            default: 0
+        },
+        name_pending: {
+            type: 'integer',
+            title: 'Name Pending',
+            default: 0
+        },
+        name_not_found: {
+            type: 'integer',
+            title: 'Name Not Found',
+            default: 0
+        },
+        name_failed: {
+            type: 'integer',
+            title: 'Name Failed',
+            default: 0
+        },
+        name_check_stopped: {
+            type: 'boolean',
+            title: 'Name Check Stopped',
+            default: false
+        },
+        name_check_unavailable: {
+            type: 'boolean',
+            title: 'Name Check Unavailable',
             default: false
         }
     },
@@ -3455,7 +3502,8 @@ export const FacetDedupSourceSchema = {
     enum: [
         'key',
         'rule',
-        'llm'
+        'llm',
+        'sougouwiki'
     ],
     title: 'FacetDedupSource'
 } as const;
@@ -5277,6 +5325,19 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    sougouwiki: {
+                        browser_backend: [],
+                        cookie: {},
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.33,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     theporndb: {
                         browser_backend: [],
                         cookie: {},
@@ -5398,7 +5459,8 @@ export const HotSettingsSchema = {
             default: {
                 min_confidence: 0.8,
                 auto_merge: true,
-                sync_nfo: true
+                sync_nfo: true,
+                actor_name_check: true
             }
         },
         actor_scraping: {
@@ -5409,7 +5471,8 @@ export const HotSettingsSchema = {
                     'javdb',
                     'wikipedia',
                     'theporndb',
-                    'avbase'
+                    'avbase',
+                    'sougouwiki'
                 ],
                 image_sites: [
                     'gfriends'
@@ -14245,6 +14308,7 @@ export const SiteNameSchema = {
         'pacopacomama',
         'prestige',
         'r18dev',
+        'sougouwiki',
         'theporndb',
         'wikipedia',
         'xcity'
