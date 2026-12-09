@@ -239,7 +239,7 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 
 - **键分组**: 同一分类里 `match_key` 相同的实体直接合并, 标准名取影片最多, 打平取 id 最小. 纯拉丁字母的演员名 (无汉字假名) 的组转待审, 不自动合并. 标签组里有 `VR_TAGS` 的写法时标准名必须取它 (规则候选、大模型组同样), 手动合并也要求如此.
 - **规则候选** (不含演员; 标签同样适用): 键里 `A(B)` 拆开后与别的实体键相等的; 短键 (不少于 3 个字符) 是长键前缀或后缀的 (一组超过 8 个名字的不作候选, 留给大模型从整份名单里判断).
-- **大模型分组**: 名单按键排序, 每批最多 300 个, 附影片数与常见番号前缀, 规则候选作为「请特别判断」一并发送; 只允许使用名单里的名字, 组内名字必须都在输入里且不少于 2 个, `canonical` 不在组内则置空, 格式不对整批作废并记日志 (`llm/facet_dedup.py`). 请求方式沿用 `nfo_import.provider`: `claude_cli` 走本机 CLI (`build_facet_grouper`; 并发上限为 `nfo_import.cli_max_concurrency`, 冷却期间返回 `None` 即整批失败), 否则走 API. 大模型已判过而没有成组的候选不再提出; 整批失败或候选跨批的, 规则候选交人工. 没有配置大模型时规则候选全部待审, 结果里用 `llm_unconfigured` / `llm_failed` 标明, 文案由前端按多语言显示.
+- **大模型分组**: 名单按键排序, 每批最多 300 个, 附影片数与常见番号前缀, 规则候选作为「请特别判断」一并发送; 只允许使用名单里的名字, 组内名字必须都在输入里且不少于 2 个, `canonical` 不在组内则置空, 格式不对整批作废并记日志 (`llm/facet_dedup.py`). 请求方式沿用 `nfo_import.provider`: `claude_cli` 走本机 CLI (`build_facet_grouper`; 与旧 NFO 裁决共用 `build_handlers` 里建的同一个 `ClaudeCliClient`, 并发上限 `nfo_import.cli_max_concurrency` 与限额冷却一并共用; 冷却期间返回 `None` 即整批失败), 否则走 API. 大模型已判过而没有成组的候选不再提出; 整批失败或候选跨批的, 规则候选交人工. 没有配置大模型时规则候选全部待审, 结果里用 `llm_unconfigured` / `llm_failed` 标明, 文案由前端按多语言显示.
 - **自动合并范围**: 大模型分出的组只有 `facet_dedup.llm_auto_merge_kinds` 里的分类才自动合并, 默认不含系列与标签; 键分组 (含演员) 只看 `auto_merge`, 关闭时同样转待审 (`source=key`).
 - **标签字形**: 开了标签翻译且目标是中文时, 标签组标准名先取已是目标字形的写法, 都不是则取 `to_target_glyphs` 后的写法 (改名并入); VR 固定写法优先. 禁止合并写下「目标字形 → 非目标字形」的别名规则; 审核页合并时服务端同样把标准名转成目标字形. 合并改了标签名时译名表跟随 (`handlers/tag_translation.py::follow_tag_translations`, 失败只记警告), 被改行的原值记进 `MergeRecord.translation_rows`, 撤销时还原.
 - **标准名**: 组内影片最多; 打平取大模型给的 `canonical`, 再取 id 最小. 一组一个事务 (`merge_facet_group`): 标准名是新名字时影片最多的实体改名后并入其余.

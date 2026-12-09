@@ -11,7 +11,7 @@ import httpx2 as httpx
 import structlog
 
 from ..aggregate.reconcile import FieldValue
-from ..config import R18Config, RatingConfig
+from ..config import NfoLlmProvider, R18Config, RatingConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -46,6 +46,7 @@ from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import build_adjudicator
+from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
@@ -672,6 +673,9 @@ def build_handlers(
     # 不在面板读取的存放里, 删除任务只会得到「清单不存在」.
     if inventory_store is None:
         inventory_store = InventoryStore()
+    # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
+    nfo = hot.nfo_import
+    cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(repo, hot.watcher.media_extensions, inventory_store),
         TaskType.SCRAPE: ScrapeHandler(
@@ -682,7 +686,7 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
-            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy),
+            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(repo, factory, resource_store, hot, web_client),
         TaskType.ACTOR_PUSH: ActorPushHandler(repo, resource_store, hot),
@@ -707,7 +711,7 @@ def build_handlers(
         TaskType.SEMANTIC_BENCHMARK: SemanticBenchmarkHandler(semantic),
         TaskType.SERIES_REFRESH: SeriesRefreshHandler(repo, factory),
         TaskType.FACET_DEDUP: FacetDedupHandler(
-            repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy)
+            repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
