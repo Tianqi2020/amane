@@ -13,6 +13,8 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.number_prefix_data import GIGA_PREFIXES, MGSTAGE_PREFIXES, PRESTIGE_PREFIXES
 from amane.crawlers.number_routing import matches, number_prefix
+from amane.crawlers.sites.dahlia import DahliaCrawler
+from amane.crawlers.sites.faleno import FalenoCrawler
 from amane.crawlers.sites.giga import GigaCrawler
 from amane.crawlers.sites.mgstage import MGStageCrawler
 from amane.crawlers.sites.prestige import PrestigeCrawler
@@ -70,6 +72,17 @@ class TestCrawlerAccepts:
         assert c.accepts(SearchQuery("ABW-125"))
         assert c.accepts(SearchQuery("TKTABW-125"))
         assert not c.accepts(SearchQuery("MIDE-824"))
+
+    def test_faleno_and_dahlia_route_by_prefix(self) -> None:
+        faleno = _crawler(FalenoCrawler)
+        assert faleno.accepts(SearchQuery("FSDSS-001"))
+        assert faleno.accepts(SearchQuery("MGOLD-12"))
+        assert not faleno.accepts(SearchQuery("DLDSS-001"))
+        assert not faleno.accepts(SearchQuery("SSIS-001"))
+        dahlia = _crawler(DahliaCrawler)
+        assert dahlia.accepts(SearchQuery("DLDSS-001"))
+        assert dahlia.accepts(SearchQuery("dcdss001"))
+        assert not dahlia.accepts(SearchQuery("FSDSS-001"))
 
     def test_route_off_means_unrestricted(self) -> None:
         c = _crawler(GigaCrawler, SiteConfig(route_by_number=False))
