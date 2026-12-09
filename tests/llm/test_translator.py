@@ -460,3 +460,105 @@ async def test_forced_translation_joins_in_flight_request(cache):
     assert users == ["Hello world"]
     assert await cache.get("Hello world", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) == "新译文"
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_max_concurrency_caps_in_flight_requests():
+    """同时在途的请求数不超过 max_concurrency, 其余排队, 最终全部完成."""
+    in_flight = 0
+    peak = 0
+    gate = asyncio.Event()
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await gate.wait()
+        in_flight -= 1
+        return ModelResponse(parts=[TextPart("译文")])
+
+    t = LLMTranslator(FunctionModel(respond), None, rate_limit=100.0, max_concurrency=2)
+    tasks = [asyncio.create_task(t.translate(f"text {i}", Language.ZH_CN, MetadataField.PLOT)) for i in range(6)]
+    await asyncio.sleep(0.2)  # 超出限速桶的间隔 (0.01s), 让并发名额都用满
+    assert peak == 2
+    gate.set()
+    assert await asyncio.gather(*tasks) == ["译文"] * 6
+    assert peak == 2
+
+
+@pytest.mark.asyncio
+async def test_queue_wait_not_counted_against_request_timeout():
+    """排队等名额的时间不计入请求超时: 超时只在 httpx 客户端的单次请求上, 信号量在其外."""
+    gate = asyncio.Event()
+    started = 0
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal started
+        started += 1
+        await gate.wait()
+        return ModelResponse(parts=[TextPart("译文")])
+
+    t = LLMTranslator(FunctionModel(respond), None, rate_limit=100.0, max_concurrency=1)
+    first = asyncio.create_task(t.translate("one", Language.ZH_CN, MetadataField.PLOT))
+    second = asyncio.create_task(t.translate("two", Language.ZH_CN, MetadataField.PLOT))
+    await asyncio.sleep(0.2)
+    assert started == 1  # 第二个仍在排队, 尚未发出请求
+    gate.set()
+    assert await asyncio.gather(first, second) == ["译文", "译文"]
+
+
+@pytest.mark.asyncio
+async def test_build_translator_uses_configured_timeout_and_concurrency(monkeypatch):
+    captured: dict[str, object] = {}
+
+    def recording_client(**kwargs):
+        captured.update(kwargs)
+        return httpx2.AsyncClient()
+
+    monkeypatch.setattr(translator_module, "AsyncClient", recording_client)
+    t = build_translator(
+        enabled=True,
+        api_type=ApiType.CHAT,
+        api_key="k",
+        base_url="http://127.0.0.1:11434/v1",
+        model="m",
+        rate_limit=2.0,
+        max_concurrency=3,
+        timeout=123.0,
+    )
+    assert t is not None
+    timeout = captured["timeout"]
+    assert isinstance(timeout, httpx2.Timeout)
+    assert timeout.read == 123.0 and timeout.connect == 123.0
+    assert t._slots._value == 3
+
+
+@pytest.mark.asyncio
+async def test_timeout_retried_once_then_succeeds():
+    """第一次失败 (如超时) 自动重试一次, 第二次成功即返回译文."""
+    attempts = 0
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise TimeoutError("Request timed out.")
+        return ModelResponse(parts=[TextPart("译文")])
+
+    t = LLMTranslator(FunctionModel(respond), None, rate_limit=100.0)
+    assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) == "译文"
+    assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_failure_after_one_retry_returns_none():
+    attempts = 0
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal attempts
+        attempts += 1
+        raise TimeoutError("Request timed out.")
+
+    t = LLMTranslator(FunctionModel(respond), None, rate_limit=100.0)
+    assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) is None
+    assert attempts == 2
