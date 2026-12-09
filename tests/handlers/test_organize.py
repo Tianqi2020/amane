@@ -18,6 +18,7 @@ from amane.handlers.models import ORGANIZE_CONFLICT_LIMIT
 from amane.library import DeleteOutcome, InventoryStore, LibraryScan, scan_inventory
 from amane.media import apply_cover_watermarks_from_info
 from amane.observability.models import OrganizeConflict, OrganizeConflictReason
+from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -1444,7 +1445,9 @@ async def test_organize_keeps_source_dir_when_prune_disabled(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("mode", [MoveMode.COPY, MoveMode.HARDLINK, MoveMode.SYMLINK])
+@pytest.mark.parametrize(
+    "mode", [MoveMode.COPY, MoveMode.HARDLINK, pytest.param(MoveMode.SYMLINK, marks=requires_symlink)]
+)
 async def test_organize_other_modes_leave_source_dir(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, mode: MoveMode
 ) -> None:
