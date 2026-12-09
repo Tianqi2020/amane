@@ -2286,6 +2286,7 @@ export const DataUsageTypeSchema = {
         'semantic_index',
         'semantic_models',
         'sr_tools',
+        'sr_posters',
         'gfriends_index',
         'agent_sessions',
         'plugins',
@@ -15158,13 +15159,19 @@ export const SrPendingResponseSchema = {
             type: 'integer',
             title: 'Pending Media Files',
             description: '用到这些海报的影片文件数'
+        },
+        legacy_inplace: {
+            type: 'integer',
+            title: 'Legacy Inplace',
+            description: '其中早先被就地覆盖了原图的旧资源数 (已计入 pending_posters): 处理时要先从来源重新下载原图'
         }
     },
     type: 'object',
     required: [
         'enabled',
         'pending_posters',
-        'pending_media_files'
+        'pending_media_files',
+        'legacy_inplace'
     ],
     title: 'SrPendingResponse'
 } as const;
