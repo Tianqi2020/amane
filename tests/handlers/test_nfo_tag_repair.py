@@ -33,7 +33,9 @@ async def _seed(repo: Repository, films: dict[str, list[str]], favorites: frozen
                     tags[name] = Tag(name=name, is_favorite=name in favorites)
                     session.add(tags[name])
                     await session.flush()
-                session.add(MetadataTag(metadata_id=meta.id, tag_id=tags[name].id, position=position))
+                tag_id = tags[name].id
+                assert tag_id is not None
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag_id, position=position))
         for name in favorites - set(tags):
             session.add(Tag(name=name, is_favorite=True))
         await session.commit()
