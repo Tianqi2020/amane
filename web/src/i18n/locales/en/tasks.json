@@ -341,6 +341,28 @@
       "reviewsCleaned": "Review records cleaned {{value}}",
       "gluedBlocked": "Split names blocked by rules {{value}}",
       "gluedUnknownSkipped": "No evidence, not split {{value}}"
+    },
+    "translationFailed": {
+      "title": "Translation failed at the time; the film kept its original text",
+      "summary": "Translation failed: {{fields}} ({{reasons}})",
+      "separator": ", ",
+      "item": "{{field}}: {{reason}}",
+      "times": ", {{count}} time",
+      "hint": "Once the translation service is back, rescrape this film to fill in the translation. The flag on this old task stays even after a successful rescrape.",
+      "field": {
+        "title": "Title",
+        "plot": "Plot",
+        "tags": "Tags"
+      },
+      "kind": {
+        "unreachable": "translation service unreachable",
+        "timeout": "translation service timed out",
+        "http_error": "translation service returned error {{status}}",
+        "invalid_output": "no usable translation returned",
+        "other": "translation error"
+      },
+      "times_one": ", {{count}} time",
+      "times_other": ", {{count}} times"
     }
   },
   "status": {
@@ -846,7 +868,10 @@
     "awaitingReview_one": "{{count}} awaiting review",
     "awaitingReview_other": "{{count}} awaiting review",
     "cancelled_one": "{{count}} cancelled",
-    "cancelled_other": "{{count}} cancelled"
+    "cancelled_other": "{{count}} cancelled",
+    "translationFailed_one": "{{count}} translation failed",
+    "translationFailed_other": "{{count}} translation failed",
+    "translationFailedFilter": "Translation failed only"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
@@ -855,5 +880,17 @@
     "confirmCounts": "Queued tasks: {{lines}}.",
     "confirmOrganize_one": "This will start organizing {{count}} queued task, which moves/renames files in your libraries.",
     "confirmOrganize_other": "This will start organizing {{count}} queued tasks, which moves/renames files in your libraries."
+  },
+  "translationFailed": {
+    "badge": "Translation failed",
+    "badgeTooltip": "Translation failed during this scrape and the film kept its original text then. Expand for fields and reasons. The flag stays on this old task even after a successful rescrape",
+    "descendants": "Translation failed {{count}}",
+    "descendantsTooltip": "{{count}} follow-up scrape failed to translate at the time; the flag stays even after a successful rescrape",
+    "filter": "Translation failed",
+    "descendantsTooltip_one": "{{count}} follow-up scrape failed to translate at the time; the flag stays even after a successful rescrape",
+    "descendantsTooltip_other": "{{count}} follow-up scrapes failed to translate at the time; the flag stays even after a successful rescrape",
+    "descendants_one": "Translation failed {{count}}",
+    "descendants_other": "Translation failed {{count}}",
+    "filterHint": "Combined with the status / type filters (all must match). The flag reflects the result at scrape time and stays on old tasks after a successful rescrape."
   }
 }

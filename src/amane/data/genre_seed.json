@@ -2012,8 +2012,8 @@
   "action": "attr",
   "code": null,
   "keep_name": null,
-  "confidence": 0.6,
-  "reason": "制作方式"
+  "confidence": 1.0,
+  "reason": "JavLibrary 类别 AI生成作品 (aila, 属性类)"
  },
  {
   "alias": "美脚",
@@ -2241,11 +2241,11 @@
  },
  {
   "alias": "女上司",
-  "action": "keep",
-  "code": null,
-  "keep_name": "女上司",
+  "action": "map",
+  "code": "ammq",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本是女上司、女主任、美人ディレクター，标准表没有上司这个角色"
+  "reason": "JavLibrary 类别 女上司 (ammq); 原为保留组「女上司」"
  },
  {
   "alias": "偶像艺人",
@@ -2257,11 +2257,11 @@
  },
  {
   "alias": "后入",
-  "action": "keep",
-  "code": null,
-  "keep_name": "后入",
+  "action": "map",
+  "code": "am6q",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "原词是バック，属于体位，标准表没有这个体位"
+  "reason": "JavLibrary 类别 背后 (am6q); 原为保留组「后入」"
  },
  {
   "alias": "修长",
@@ -2297,19 +2297,19 @@
  },
  {
   "alias": "M女",
-  "action": "keep",
-  "code": null,
-  "keep_name": "M女",
+  "action": "map",
+  "code": "ampq",
+  "keep_name": null,
   "confidence": 0.85,
-  "reason": "原词是M女，样本有ドM、マゾ；标准表只有M男"
+  "reason": "JavLibrary 类别 M女 (ampq); 原为保留组「M女」"
  },
  {
   "alias": "下属·同事",
-  "action": "keep",
-  "code": null,
-  "keep_name": "下属·同事",
+  "action": "map",
+  "code": "amyq",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本有同期、同僚、女部下，标准表没有这个职场关系角色"
+  "reason": "JavLibrary 类别 下属・同事 (amyq); 原为保留组「下属·同事」"
  },
  {
   "alias": "大保健",
@@ -2353,11 +2353,11 @@
  },
  {
   "alias": "不穿胸罩",
-  "action": "keep",
-  "code": null,
-  "keep_name": "不穿胸罩",
+  "action": "map",
+  "code": "am3q",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本标题有ノーブラ，同片常见标签有ノーブラ，标准表没有对应"
+  "reason": "JavLibrary 类别 无胸罩 (am3q); 原为保留组「不穿胸罩」"
  },
  {
   "alias": "姐·妹",
@@ -2369,19 +2369,19 @@
  },
  {
   "alias": "约会",
-  "action": "keep",
-  "code": null,
-  "keep_name": "约会",
+  "action": "map",
+  "code": "amha",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "同片常见标签有デート，样本有デート、修学旅行デート，标准表没有对应"
+  "reason": "JavLibrary 类别 约会 (amha); 原为保留组「约会」"
  },
  {
   "alias": "社团经理",
-  "action": "keep",
-  "code": null,
-  "keep_name": "社团经理",
+  "action": "map",
+  "code": "amgq",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本有女子マネ、美少女マネージャー，即社团女经理，标准表没有对应"
+  "reason": "JavLibrary 类别 社团・经理 (amgq); 原为保留组「社团经理」"
  },
  {
   "alias": "JK制服",
@@ -2393,11 +2393,11 @@
  },
  {
   "alias": "养女",
-  "action": "keep",
-  "code": null,
-  "keep_name": "养女",
+  "action": "map",
+  "code": "amnq",
+  "keep_name": null,
   "confidence": 0.75,
-  "reason": "样本有義理娘、嫁の連れ子，标准表只有女儿（令嬢，意思是千金），没有继女"
+  "reason": "JavLibrary 类别 养女 (amnq); 原为保留组「养女」"
  },
  {
   "alias": "Reluctant",
@@ -2417,19 +2417,19 @@
  },
  {
   "alias": "男优潮吹",
-  "action": "keep",
-  "code": null,
-  "keep_name": "男优潮吹",
+  "action": "map",
+  "code": "amma",
+  "keep_name": null,
   "confidence": 0.75,
-  "reason": "样本有 M男嬲り、焦らし，指男性潮吹；标准表的潮吹指女性"
+  "reason": "JavLibrary 类别 男潮吹 (amma); 原为保留组「男优潮吹」"
  },
  {
   "alias": "ノーブラ",
-  "action": "keep",
-  "code": null,
-  "keep_name": "不穿胸罩",
+  "action": "map",
+  "code": "am3q",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本标题有ノーブラ，同片常见标签有「不穿胸罩」，两者同义"
+  "reason": "JavLibrary 类别 无胸罩 (am3q); 原为保留组「不穿胸罩」"
  },
  {
   "alias": "韵律服",
@@ -2441,11 +2441,11 @@
  },
  {
   "alias": "御宅族",
-  "action": "keep",
-  "code": null,
-  "keep_name": "御宅族",
+  "action": "map",
+  "code": "anmq",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本有オタク男、オタク友達，标准表没有对应"
+  "reason": "JavLibrary 类别 御宅族 (anmq); 原为保留组「御宅族」"
  },
  {
   "alias": "辅助自慰",
@@ -2457,67 +2457,67 @@
  },
  {
   "alias": "运动员",
-  "action": "keep",
-  "code": null,
-  "keep_name": "运动员",
+  "action": "map",
+  "code": "am4a",
+  "keep_name": null,
   "confidence": 0.7,
-  "reason": "原词是アスリート，样本有メダリスト、競泳アスリート，标准表只有格斗家，没有泛指的运动员"
+  "reason": "JavLibrary 类别 运动员 (am4a); 原为保留组「运动员」"
  },
  {
   "alias": "商务套装",
-  "action": "review",
-  "code": "a4",
+  "action": "map",
+  "code": "amya",
   "keep_name": null,
-  "confidence": 0.55,
-  "reason": "建议 OL；原词是ビジネススーツ，同片常见标签有 OL、职业装，样本是新入社員、上司；也可以保留为独立服装类"
+  "confidence": 0.95,
+  "reason": "JavLibrary 类别 洽公服装 (ビジネススーツ)"
  },
  {
   "alias": "デート",
-  "action": "keep",
-  "code": null,
-  "keep_name": "约会",
+  "action": "map",
+  "code": "amha",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本有SEXデート、ちくぽっちデート，同片常见标签有「约会」，两者同义"
+  "reason": "JavLibrary 类别 约会 (amha); 原为保留组「约会」"
  },
  {
   "alias": "チアガール",
-  "action": "keep",
-  "code": null,
-  "keep_name": "拉拉队",
+  "action": "map",
+  "code": "amrq",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本是チアガール、チアリーディング部，标准表没有对应"
+  "reason": "JavLibrary 类别 拉拉队长 (amrq); 原为保留组「拉拉队」"
  },
  {
   "alias": "ファンタジー",
-  "action": "keep",
-  "code": null,
-  "keep_name": "奇幻",
+  "action": "map",
+  "code": "aaka",
+  "keep_name": null,
   "confidence": 0.7,
-  "reason": "样本有女体セリ市場、ネコぱこ，是架空设定；不同于妄想（aqkq）和 SF（a4ma）"
+  "reason": "JavLibrary 类别 幻想 (aaka); 原为保留组「奇幻」"
  },
  {
   "alias": "酒会",
-  "action": "keep",
-  "code": null,
-  "keep_name": "酒会",
+  "action": "map",
+  "code": "am2q",
+  "keep_name": null,
   "confidence": 0.7,
-  "reason": "样本有同窓会、もう飲めない，讲的是饮酒聚会场景；泥酔是状态，不是这个场景"
+  "reason": "JavLibrary 类别 饮酒派对 (am2q); 原为保留组「酒会」"
  },
  {
   "alias": "早泄",
-  "action": "keep",
-  "code": null,
-  "keep_name": "早泄",
+  "action": "map",
+  "code": "aa6q",
+  "keep_name": null,
   "confidence": 0.7,
-  "reason": "样本有早漏中毒、早漏体質（女方容易高潮的设定），标准表没有对应"
+  "reason": "JavLibrary 类别 早洩 (aa6q); 原为保留组「早泄」"
  },
  {
   "alias": "Fantasy",
-  "action": "keep",
-  "code": null,
-  "keep_name": "奇幻",
+  "action": "map",
+  "code": "aaka",
+  "keep_name": null,
   "confidence": 0.65,
-  "reason": "样本有校则半裸登校、もう会えない君，是架空设定，和「ファンタジー」同义"
+  "reason": "JavLibrary 类别 幻想 (aaka); 原为保留组「奇幻」"
  },
  {
   "alias": "美臀",
@@ -2529,51 +2529,51 @@
  },
  {
   "alias": "夫妻交换",
-  "action": "keep",
-  "code": null,
-  "keep_name": "夫妻交换",
+  "action": "map",
+  "code": "amda",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本有スワッピング趣味の変態夫婦，夫妻交换不等于寝取，标准表没有对应"
+  "reason": "JavLibrary 类别 夫妻交换 (amda); 原为保留组「夫妻交换」"
  },
  {
   "alias": "受付嬢",
-  "action": "keep",
-  "code": null,
-  "keep_name": "招待小姐",
+  "action": "map",
+  "code": "ambq",
+  "keep_name": null,
   "confidence": 0.65,
-  "reason": "样本是美人ホテリエ（酒店前台），同片常见标签有「招待小姐」，两者同义"
+  "reason": "JavLibrary 类别 接待员 (ambq); 原为保留组「招待小姐」"
  },
  {
   "alias": "招待小姐",
-  "action": "keep",
-  "code": null,
-  "keep_name": "招待小姐",
+  "action": "map",
+  "code": "ambq",
+  "keep_name": null,
   "confidence": 0.65,
-  "reason": "唯一样本是酒店前台，和「受付嬢」一起出现；コンパニオン指宴会陪侍，含义不同"
+  "reason": "JavLibrary 类别 接待员 (ambq); 原为保留组「招待小姐」"
  },
  {
   "alias": "酒店",
-  "action": "keep",
-  "code": null,
-  "keep_name": "酒店",
+  "action": "map",
+  "code": "amsq",
+  "keep_name": null,
   "confidence": 0.6,
-  "reason": "样本是ホテルと、性欲と，属于场景分类，标准表没有对应"
+  "reason": "JavLibrary 类别 酒店 (amsq); 原为保留组「酒店」"
  },
  {
   "alias": "软体",
-  "action": "keep",
-  "code": null,
-  "keep_name": "软体",
+  "action": "map",
+  "code": "am5q",
+  "keep_name": null,
   "confidence": 0.75,
-  "reason": "样本有開脚軟体バレリーナ，属于身体柔软特技，标准表没有对应"
+  "reason": "JavLibrary 类别 软体 (am5q); 原为保留组「软体」"
  },
  {
   "alias": "男の潮吹き",
-  "action": "keep",
-  "code": null,
-  "keep_name": "男优潮吹",
+  "action": "map",
+  "code": "amma",
+  "keep_name": null,
   "confidence": 0.7,
-  "reason": "指男性潮吹，和「男优潮吹」同义，标准表没有对应"
+  "reason": "JavLibrary 类别 男潮吹 (amma); 原为保留组「男优潮吹」"
  },
  {
   "alias": "D***k Girl",
@@ -2593,11 +2593,11 @@
  },
  {
   "alias": "部下・同僚",
-  "action": "keep",
-  "code": null,
-  "keep_name": "下属·同事",
+  "action": "map",
+  "code": "amyq",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本有女部下，同片常见标签有「下属·同事」，两者同义"
+  "reason": "JavLibrary 类别 下属・同事 (amyq); 原为保留组「下属·同事」"
  },
  {
   "alias": "瑜伽·健身",
@@ -2609,19 +2609,19 @@
  },
  {
   "alias": "オタク",
-  "action": "keep",
-  "code": null,
-  "keep_name": "御宅族",
+  "action": "map",
+  "code": "anmq",
+  "keep_name": null,
   "confidence": 0.75,
-  "reason": "样本有ニートの姉，同片常见标签有妄想族，和「御宅族」同义"
+  "reason": "JavLibrary 类别 御宅族 (anmq); 原为保留组「御宅族」"
  },
  {
   "alias": "飲み会・合コン",
-  "action": "keep",
-  "code": null,
-  "keep_name": "酒会",
+  "action": "map",
+  "code": "am2q",
+  "keep_name": null,
   "confidence": 0.7,
-  "reason": "样本有もう飲めない、泥●，和「酒会」同义"
+  "reason": "JavLibrary 类别 饮酒派对 (am2q); 原为保留组「酒会」"
  },
  {
   "alias": "故意露胸",
@@ -2641,19 +2641,19 @@
  },
  {
   "alias": "拉拉队",
-  "action": "keep",
-  "code": null,
-  "keep_name": "拉拉队",
+  "action": "map",
+  "code": "amrq",
+  "keep_name": null,
   "confidence": 0.8,
-  "reason": "样本是チアガール，同片常见标签有チアガール，标准表没有对应"
+  "reason": "JavLibrary 类别 拉拉队长 (amrq); 原为保留组「拉拉队」"
  },
  {
   "alias": "假阳具",
-  "action": "keep",
-  "code": null,
-  "keep_name": "假阳具",
+  "action": "map",
+  "code": "amqq",
+  "keep_name": null,
   "confidence": 0.6,
-  "reason": "用户定: 保留为独立分类 (原为待审: 建议 按摩棒；假阳具（ディルド）和バイブ在 JavLibra)"
+  "reason": "JavLibrary 类别 假阳具 (amqq); 原为保留组「假阳具」"
  },
  {
   "alias": "ハイビジョン",
@@ -2694,5 +2694,45 @@
   "keep_name": null,
   "confidence": 0.95,
   "reason": "拼坏标签拆开后的左半边"
+ },
+ {
+  "alias": "Bride",
+  "action": "map",
+  "code": "ni",
+  "keep_name": null,
+  "confidence": 0.95,
+  "reason": "JavLibrary 隐藏类别 amza 与 ni 同义, 并入"
+ },
+ {
+  "alias": "花嫁",
+  "action": "map",
+  "code": "ni",
+  "keep_name": null,
+  "confidence": 0.95,
+  "reason": "JavLibrary 隐藏类别 amza 与 ni 同义, 并入"
+ },
+ {
+  "alias": "Psycho Thriller",
+  "action": "map",
+  "code": "a4vq",
+  "keep_name": null,
+  "confidence": 0.95,
+  "reason": "JavLibrary 隐藏类别 aawa 与 a4vq 同义, 并入"
+ },
+ {
+  "alias": "サイコ・スリラー",
+  "action": "map",
+  "code": "a4vq",
+  "keep_name": null,
+  "confidence": 0.95,
+  "reason": "JavLibrary 隐藏类别 aawa 与 a4vq 同义, 并入"
+ },
+ {
+  "alias": "心理惊悚",
+  "action": "map",
+  "code": "a4vq",
+  "keep_name": null,
+  "confidence": 0.95,
+  "reason": "JavLibrary 隐藏类别 aawa 与 a4vq 同义, 并入"
  }
 ]

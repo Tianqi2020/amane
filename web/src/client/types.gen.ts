@@ -7939,6 +7939,10 @@ export type ScrapeResult = {
      */
     translation_failed?: Array<string>;
     /**
+     * Translation Failures
+     */
+    translation_failures?: Array<TranslationFailure>;
+    /**
      * Actor Sources
      */
     actor_sources?: {
@@ -9708,6 +9712,14 @@ export type TaskChildItem = {
      */
     failed_descendants?: number;
     /**
+     * Translation Failed
+     */
+    translation_failed?: boolean;
+    /**
+     * Translation Failed Descendants
+     */
+    translation_failed_descendants?: number;
+    /**
      * Created At
      */
     created_at?: string | null;
@@ -9926,6 +9938,10 @@ export type TaskGroupItem = {
      */
     organize_waiting?: boolean;
     /**
+     * Translation Failed
+     */
+    translation_failed?: number;
+    /**
      * Awaiting Review
      */
     awaiting_review?: number;
@@ -10034,6 +10050,14 @@ export type TaskListItem = {
      * Failed Descendants
      */
     failed_descendants?: number;
+    /**
+     * Translation Failed
+     */
+    translation_failed?: boolean;
+    /**
+     * Translation Failed Descendants
+     */
+    translation_failed_descendants?: number;
     /**
      * Created At
      */
@@ -10188,6 +10212,14 @@ export type TaskResponse = {
      * Failed Descendants
      */
     failed_descendants?: number;
+    /**
+     * Translation Failed
+     */
+    translation_failed?: boolean;
+    /**
+     * Translation Failed Descendants
+     */
+    translation_failed_descendants?: number;
     /**
      * Created At
      */
@@ -10694,6 +10726,32 @@ export type ToolSummary = {
 };
 
 export type TranslatableField = 'title' | 'plot' | 'tags';
+
+/**
+ * TranslationFailure
+ *
+ * 一个字段上某类翻译请求失败的汇总 (同字段、同原因、同状态码合成一条).
+ */
+export type TranslationFailure = {
+    /**
+     * Field
+     */
+    field: string;
+    kind: TranslationFailureKind;
+    /**
+     * Status Code
+     */
+    status_code?: number | null;
+    /**
+     * Count
+     */
+    count?: number;
+};
+
+/**
+ * TranslationFailureKind
+ */
+export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 'invalid_output' | 'other';
 
 /**
  * TrashBatchKind
@@ -15446,6 +15504,12 @@ export type ListTaskGroupTasksData = {
          */
         view?: 'films' | 'all';
         /**
+         * Translation Failed
+         *
+         * 只列翻译失败 (影片仍是原文) 的刮削任务
+         */
+        translation_failed?: boolean;
+        /**
          * Limit
          */
         limit?: number;
@@ -15497,6 +15561,12 @@ export type ListTasksData = {
          * Filter to a task chain (all tasks sharing the root)
          */
         root_task_id?: number | null;
+        /**
+         * Translation Failed
+         *
+         * Only chains containing a scrape whose translation failed (film kept original text)
+         */
+        translation_failed?: boolean;
         /**
          * Limit
          */
