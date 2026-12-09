@@ -217,3 +217,20 @@ async def test_staging_library_is_skipped_without_touching_any_nfo(
     assert staged_nfo.read_text(encoding="utf-8") == NFO and plain_nfo.read_text(encoding="utf-8") == NFO.replace(
         OLD, NEW
     )
+
+
+@pytest.mark.asyncio
+async def test_reorganize_followups_skip_libraries_with_an_organize_target(repo: Repository, tmp_path: Path) -> None:
+    """设了整理去向的源库不对自身提交整理任务 (整理会把它的文件搬到去向库)."""
+    target = await repo.create_library(name="dst", path=str(tmp_path / "dst"))
+    staging_root = tmp_path / "staging"
+    staging = await repo.create_library(name="src", path=str(staging_root), organize_target_id=target.id)
+    assert staging.id is not None
+    meta_id, _, _ = await _film(repo, staging.id, staging_root, "NFS-040", nfo=NFO)
+
+    result = await NfoFieldSyncHandler(repo, HotSettings()).handle(
+        NfoFieldSyncPayload(renames=[_rename(FacetKind.STUDIO, "旧", "新")], metadata_ids=[meta_id], reorganize=True)
+    )
+
+    assert result.result is not None
+    assert result.result.reorganize_tasks == 0 and result.followups == []
