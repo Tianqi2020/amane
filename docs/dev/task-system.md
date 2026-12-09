@@ -229,10 +229,11 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 任务中途取设置
 
-处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份; 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
+处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份 (刮削聚合除外, 见下); 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
 
-- **任务开始时定**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛) 及旧 NFO 裁决器; 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
-- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记开始时的.
+- **取处理器构造时那一代 (不经来源)**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛), 与站点工厂、旧 NFO 裁决器同一代, 来历的 aggregate / legacy_nfo 也记这一份.
+- **任务开始时定**: 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
+- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记构造时那一代的.
 - **每项重取**: 整理每个文件、批量超分每张海报开始前取一次, 之后该项用同一份.
 - 某步 / 某项取到的设置与上一份在该步相关的段上不同, 记一条 info `settings changed during task` (任务号、步骤、变化的设置路径, 不含值; 比对用 `observability/provenance.py::changed_paths`, 先脱敏). 密钥轮换脱敏后看不出, 翻译器换新时带 `object_replaced`.
 
@@ -258,7 +259,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; `PATCH` 可修改 name / cron / enabled 与 `submission` (其 `type` 必须等于该计划的 `task_type`, 否则 422); 修改任务类型须删除后重建 (见 [api.md](api.md)).
 
-**cron 口径是持久化格式契约**: `Schedule.cron_local` 为真时 cron 字段按服务所在机器的本机时间 (含夏令时) 解释, 为假时按 UTC (迁移前的存量行). API 与智能体写入 cron 一律置真; 前端表达式不做时区换算, 仅对 `cron_local` 为假的行把 UTC 字段换算为本机墙钟用于显示与预填. 下次运行时间只经 `scheduler/cron.py::next_run_after` 计算, 路由、智能体与调度器共用, `edit_updates` 统一「改 cron 或停用改启用时重算 `next_run`」; 停用的计划不触发, 重新启用不补跑停用期间的触发, 应用停机期间错过的一次在启动后补跑一次.
+**cron 口径是持久化格式契约**: `Schedule.cron_local` 为真时 cron 字段按服务所在机器的本机时间 (含夏令时) 解释, 为假时按 UTC (迁移前的存量行). API 与智能体写入 cron 一律置真; 前端表达式不做时区换算, 仅对 `cron_local` 为假的行把 UTC 字段换算为本机墙钟用于显示与预填. 下次运行时间只经 `scheduler/cron.py::next_run_after` 计算, 路由、智能体与调度器共用 (结果恒晚于 now: 回拨重复的那一小时不重复触发, 春季跳过的时刻按跳变前偏移解析), `edit_updates` 统一「改 cron 或停用改启用时重算 `next_run`」; 停用的计划不触发, 重新启用不补跑停用期间的触发, 应用停机期间错过的一次在启动后补跑一次.
 
 ## ACTOR_SCRAPE
 
@@ -355,7 +356,7 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 2. **打包校验**: 打成随机名 `.{stem}.{8 位十六进制}.partial.rar`, `rar t` 退出码为 0, `rar lt` 按位置解析核对文件名与字节数, 源文件大小与修改时间前后一致; 全部通过才改成正式名 (从不覆盖). 多视频时任一失败整体不动原文件, 已打好的包一并撤掉.
 3. **两步移走**: 原文件先在原目录改成 `.amane-discard-*` 暂存名 (整批全成或全放回, 同时探测文件是否被占用); 再在一个事务里写 `Metadata.discarded_at` / `discard` 并删除这些 `MediaFile` 行 (`apply_metadata_discard`); 成功后才真正删暂存文件. 数据库失败则放回原名并撤掉 rar. 暂存之后整段 `asyncio.shield`, 取消不会停在中间态.
 4. **rar 位置**: 设 A 为 `archive_root` 的父目录; 视频目录在 A 之下放 `archive_root/{相对 A 的路径}/{stem}.rar`, 否则放 `archive_root/{库目录名}/{相对库根的路径}/{stem}.rar`. `archive_root` 须是已存在的绝对目录, 不在任何库之内也不包住任何库 (保存设置时与运行时都校验).
-5. **密码**: 打包用 `-hp` (同时加密文件名), 读取用 `-p`, 无密码显式 `-p-`; 日志、异常与任务记录里一律替换为 `***`. 记录里每个压缩包存打包密码的指纹 `DiscardedArchive.password_id` (`rar.py::password_fingerprint`, 持久化格式; 不存明文, 未加密与旧记录为空); 设置保存使 `discard.password` 变更时, 旧值并入隐藏字段 `discard.previous_passwords`. 撤销按指纹在「当前 + 历史」密码里找, 找不到则失败且不动压缩包与记录; 无指纹的包依次试当前、历史、空密码 (`rar t`).
+5. **密码**: 打包用 `-hp` (同时加密文件名), 读取用 `-p`, 无密码显式 `-p-`; 日志、异常与任务记录里一律替换为 `***`. 记录里每个压缩包存打包密码的指纹 `DiscardedArchive.password_id` (`rar.py::password_fingerprint`, 持久化格式; 带版本前缀的 `pbkdf2$轮数$盐$摘要`, 每条随机盐, 比对只经 `password_matches_fingerprint`, 它同时认升级前的固定密钥 HMAC 十六进制旧指纹, 旧指纹只读不写, 记录随下一次弃置写成新格式; 慢哈希在线程里算, 错误信息不带指纹; 不存明文, 未加密与更早的记录为空); 设置保存使 `discard.password` 变更时, 旧值并入隐藏字段 `discard.previous_passwords`. 撤销按指纹在「当前 + 历史」密码里找, 找不到则失败且不动压缩包与记录; 无指纹的包依次试当前、历史、空密码 (`rar t`).
 6. **NFO**: 视频旁的 NFO 加「弃置」标签 (`NfoTagCategory.DISCARDED`, 写法随 `nfo.tags`, 视频已不在盘上也按名字定位); 失败只记日志. 撤销时去掉.
 7. **残留判定**: 弃置后番号文件夹只剩 NFO 与图片, 是有意保留的 (以后放回视频即可播放). `OrphanScan.protected_dirs` 取自全部已弃置条目记录的原视频所在目录 (`list_discarded_video_dirs`), 这些目录及其上级不判为残留 (SCAN_INVALID / REFRESH 的清单与 DELETE 的复验一致), 目录里命中黑名单等的无效文件照旧列出.
 8. **撤销**: 压缩包缺失时 API 返回 409, 须带 `clear_only` 才只清状态. 解压到 rar 所在目录下的 `.amane-restore-*` 临时目录, 校验文件名与字节数后再放回; 目标已存在则整体失败不覆盖; rar 本身保留. 已弃置条目不能合并. 撤销后 rar 留在等待上传文件夹, 再次弃置会因同名 rar 已存在而被拒 (不覆盖), 错误文字指明该 rar, 请用户先移走或删除.

@@ -1501,7 +1501,7 @@
       "merge": "Merge into existing cookies"
     },
     "imported": "Imported {{total}}",
-    "skipped": "Skipped (domain mismatch or malformed): {{items}}",
+    "skipped": "Skipped (domain mismatch, malformed, or overridden by a same-name cookie): {{items}}",
     "importFailed": "Import failed",
     "testFailed": "Login test failed",
     "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
