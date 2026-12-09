@@ -1328,7 +1328,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -6095,6 +6095,144 @@ export type PluginResponse = {
 };
 
 /**
+ * PosterUpscaleResult
+ */
+export type PosterUpscaleResult = {
+    /**
+     * Type
+     */
+    type?: 'poster_upscale';
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Upscaled
+     */
+    upscaled?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Placed
+     */
+    placed?: number;
+    /**
+     * Place Failed
+     */
+    place_failed?: number;
+    /**
+     * Place Kept
+     */
+    place_kept?: number;
+    /**
+     * Notes
+     */
+    notes?: Array<string>;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
+    /**
+     * Legacy Total
+     */
+    legacy_total?: number;
+    /**
+     * Repaired
+     */
+    repaired?: number;
+    /**
+     * Repair Failed
+     */
+    repair_failed?: number;
+    /**
+     * Repair Backoff
+     */
+    repair_backoff?: number;
+    /**
+     * Recropped
+     */
+    recropped?: number;
+    /**
+     * Recrop Failed
+     */
+    recrop_failed?: number;
+    /**
+     * Place Pending
+     */
+    place_pending?: number;
+    /**
+     * Remaining
+     */
+    remaining?: number;
+    /**
+     * Unloaded
+     */
+    unloaded?: Array<string>;
+};
+
+/**
+ * PosterUpscaleSubmission
+ */
+export type PosterUpscaleSubmission = {
+    /**
+     * Library Id
+     *
+     * 只处理该库的影片; 缺省为全部库
+     */
+    library_id?: number | null;
+    /**
+     * Media File Ids
+     *
+     * 只处理这些影片文件的海报; 缺省不限
+     */
+    media_file_ids?: Array<number> | null;
+    /**
+     * Limit
+     *
+     * 单次最多尝试超分的海报数 (成功与失败都计); 空表示不限
+     */
+    limit?: number | null;
+    /**
+     * Window Start
+     *
+     * 开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00
+     */
+    window_start?: string | null;
+    /**
+     * Window End
+     *
+     * 截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限
+     */
+    window_end?: string | null;
+    /**
+     * Deadline
+     *
+     * 截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的
+     */
+    deadline?: string | null;
+    /**
+     * Force
+     *
+     * 已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的
+     */
+    force?: boolean;
+    /**
+     * Type
+     */
+    type: 'poster_upscale';
+};
+
+/**
  * R18Config
  *
  * 放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
@@ -6551,7 +6689,7 @@ export type RetriedRow = {
 /**
  * RoutineType
  */
-export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh';
+export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale';
 
 /**
  * RuntimePaths
@@ -6861,7 +6999,9 @@ export type ScheduleCreateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
 };
 
 /**
@@ -6918,7 +7058,9 @@ export type ScheduleResponse = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
     /**
      * Enabled
      */
@@ -6971,7 +7113,9 @@ export type ScheduleUpdateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission) | null;
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | null;
 };
 
 /**
@@ -8207,11 +8351,27 @@ export type SrConfig = {
      * Max Bytes Threshold
      */
     max_bytes_threshold?: number;
+    /**
+     * Min Short Side
+     */
+    min_short_side?: number;
+    /**
+     * Outscale
+     */
+    outscale?: 2 | 3 | 4;
     preset?: SrPreset;
     /**
      * Output Format
      */
     output_format?: 'jpg' | 'png' | 'webp';
+    /**
+     * Tile
+     */
+    tile?: number;
+    /**
+     * Jpeg Quality
+     */
+    jpeg_quality?: number;
     /**
      * Tta
      */
@@ -8220,6 +8380,54 @@ export type SrConfig = {
      * Concurrency
      */
     concurrency?: number;
+};
+
+/**
+ * SrPendingResponse
+ */
+export type SrPendingResponse = {
+    /**
+     * Enabled
+     *
+     * ``sr.enabled``: 关闭时批量超分任务不运行
+     */
+    enabled: boolean;
+    /**
+     * Pending Posters
+     *
+     * 待超分的海报资源数 (按资源去重)
+     */
+    pending_posters: number;
+    /**
+     * Pending Media Files
+     *
+     * 用到这些海报的影片文件数
+     */
+    pending_media_files: number;
+    /**
+     * Legacy Inplace
+     *
+     * 带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切
+     */
+    legacy_inplace: number;
+    /**
+     * Legacy Originals
+     *
+     * 其中有来源地址的 (封面、海报、剧照等) 资源数
+     */
+    legacy_originals: number;
+    /**
+     * Legacy Crops
+     *
+     * 其中裁切派生的资源数
+     */
+    legacy_crops: number;
+    /**
+     * Legacy Backoff
+     *
+     * 其中上次取回失败、还在退避期的资源数
+     */
+    legacy_backoff: number;
 };
 
 /**
@@ -8441,7 +8649,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission | TagTranslationRepairSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | TagTranslationRepairSubmission>;
 };
 
 /**
@@ -9044,6 +9252,8 @@ export type TaskResponse = {
     } & SemanticBenchmarkResult) | ({
         type: 'series_refresh';
     } & SeriesRefreshResult) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleResult) | ({
         type: 'test_mode_undo';
     } & TestModeUndoResult) | ({
         type: 'discard';
@@ -9151,7 +9361,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'tag_translation_repair';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'poster_upscale' | 'tag_translation_repair';
 
 /**
  * TaskWorkerHoldRequest
@@ -9494,7 +9704,7 @@ export type TranslatableField = 'title' | 'plot' | 'tags';
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -9683,6 +9893,14 @@ export type UpscaleResult = {
      * Failed
      */
     failed: number;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
 };
 
 /**
@@ -13544,6 +13762,38 @@ export type TriggerScheduleResponses = {
 
 export type TriggerScheduleResponse = TriggerScheduleResponses[keyof TriggerScheduleResponses];
 
+export type GetSrPendingData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Library Id
+         *
+         * 只统计该库; 缺省为全部库
+         */
+        library_id?: number | null;
+    };
+    url: '/api/sr/pending';
+};
+
+export type GetSrPendingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSrPendingError = GetSrPendingErrors[keyof GetSrPendingErrors];
+
+export type GetSrPendingResponses = {
+    /**
+     * Successful Response
+     */
+    200: SrPendingResponse;
+};
+
+export type GetSrPendingResponse = GetSrPendingResponses[keyof GetSrPendingResponses];
+
 export type DesktopInfoData = {
     body?: never;
     path?: never;
@@ -13927,6 +14177,8 @@ export type SubmitTaskData = {
     } & SemanticBenchmarkSubmission) | ({
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
         type: 'tag_translation_repair';
