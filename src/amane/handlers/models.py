@@ -146,6 +146,8 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    warnings: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """聚合期的数据质量提示 (如「演员可能不全」: javlibrary 每部最多只列 10 人); 没有时不出现在载荷里."""
 
 
 class LegacyNfoSummary(BaseModel):

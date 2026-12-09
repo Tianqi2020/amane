@@ -13,6 +13,7 @@ from ..aggregate import (
     aggregate,
     compile_priority,
 )
+from ..aggregate.actor_merge import ActorEntity
 from ..aggregate.reconcile import FieldValue, Verdict, assess_difference, reconcile
 from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
@@ -329,6 +330,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                warnings=list(result.warnings),
             ),
             followups=[*actor_followups, *organize_followups],
         )
@@ -405,7 +407,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
         min_confidence = self._config.nfo_import.min_confidence
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
-        assessment = assess_difference(comparisons, file_duration)
+        assessment = assess_difference(comparisons, file_duration, primary_actors=result.primary_actors or None)
         rulings = {}
         identity: IdentityRuling | None = None
         adjudicator = self._adjudicator
@@ -445,15 +447,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         return summary, outcome
 
-    async def _load_actor_identity(self, names: Collection[str]) -> dict[str, frozenset[int]]:
-        """名字 → 演员库里按展示名或别名命中的实体 id, 供聚合判断不同艺名是否同一人. 只读."""
-        out: dict[str, frozenset[int]] = {}
-        for name in names:
-            found = await self._repo.lookup_actors_by_name(name)
-            ids = frozenset(actor.id for actor in found if actor.id is not None)
-            if ids:
-                out[name] = ids
-        return out
+    async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
+        """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
+        found = await self._repo.actor_entities_by_names(names)
+        return {name: ActorEntity(ids=ids, gender=gender) for name, (ids, gender) in found.items()}
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.

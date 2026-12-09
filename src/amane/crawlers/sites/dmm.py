@@ -110,7 +110,10 @@ def _performer_fragment_url(html: Selector, page_url: str, cid: str) -> str | No
 
 def _performer_fragment_names(fragment: str) -> list[str]:
     """完整演员片段是一串 ``<a>``; 取全部链接文字并去掉按钮文字."""
-    names = [text.strip() for text in Selector(text=fragment).xpath("//a/text()").getall()]
+    names = [
+        text.strip()
+        for text in Selector(text=fragment).xpath("//a[contains(@href, 'article=actress')]/text()").getall()
+    ]
     return drop_ui_labels(_dedupe([name for name in names if name]))
 
 

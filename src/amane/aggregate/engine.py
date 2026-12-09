@@ -9,7 +9,6 @@
 
 import asyncio
 import copy
-import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
@@ -28,6 +27,7 @@ from ..observability import current, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
+from .actor_merge import JAVLIBRARY_ACTOR_DISPLAY_CAP, ActorEntity, gender_key, is_capped_javlibrary, merge_actor_lists
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -35,7 +35,7 @@ type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 type RuleQuery = Mapping[FacetKind, Sequence[str]]
 type LoadRules = Callable[[RuleQuery], Coroutine[Any, Any, RulesByKind | None]]
 # 按名字查演员库里的实体 id (展示名或别名命中); 用来判断不同艺名是否同一人. 查不到的名字可以不出现在结果里.
-type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, frozenset[int]]]]
+type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -177,7 +177,7 @@ async def aggregate(
     raw: dict[str, dict] = {k: v.model_dump() for k, v in state.fetched.items() if v is not None}
 
     _sanitize_aggregated_lists(state.result)
-    warnings = actor_completeness_warnings(raw)
+    warnings = actor_completeness_warnings(raw, state.result.field_sources.get(MetadataField.ACTORS))
     for text in warnings:
         current().warning("actors may be incomplete", number=query.number, detail=text)
 
@@ -189,28 +189,29 @@ async def aggregate(
         raw=raw,
         log="\n".join(warnings),
         warnings=warnings,
+        primary_actors=state.primary_actors,
+        actor_sources=state.actor_sources,
     )
 
 
-# javlibrary 每部最多只列 10 位演员 (实测 DAZD-323 实际 53 人、KWBD-446 实际 64 人, 页面没有「更多」); 恰为这个数时名单可能被站点截断.
-JAVLIBRARY_ACTOR_DISPLAY_CAP = 10
+def actor_completeness_warnings(raw: Mapping[str, Mapping[str, Any]], final_source: str | None = None) -> list[str]:
+    """演员名单可能被站点截断时返回「演员可能不全」提示, 否则空列表. javlibrary 每部最多只列 10 人, 两种情形提示:
 
+    - 各来源快照 (``raw``) 里只有 javlibrary 给出演员, 且恰为 10 人;
+    - 最终名单的来源 (``final_source``) 是 javlibrary 且它恰为 10 人 (它是超集, 但仍可能不全).
 
-def actor_completeness_warnings(raw: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    """各来源快照 (``raw``) 里只有 javlibrary 给出演员, 且恰为 10 人时, 返回「演员可能不全」提示, 否则空列表.
-
-    链上排在 javlibrary 前后的 javbus / javdb 等来源本就已参与取值, 它们没给演员才会走到这里,
-    所以这里只做标记, 不另发补查请求.
+    链上的 javbus / javdb 等来源本就参与取值, 所以这里只做标记, 不另发补查请求.
     """
+    cap = JAVLIBRARY_ACTOR_DISPLAY_CAP
     with_actors = {key: data.get("actors") or [] for key, data in raw.items() if data.get("actors")}
-    if len(with_actors) != 1:
+    if len(with_actors) == 1:
+        ((key, actors),) = with_actors.items()
+        if is_capped_javlibrary(key, actors):
+            return [f"演员可能不全: 只有 {key} 给出演员且恰为 {cap} 人, 该站每部最多只列 {cap} 位"]
         return []
-    ((key, actors),) = with_actors.items()
-    if key.split(":", 1)[0] != str(SiteName.JAVLIBRARY) or len(actors) != JAVLIBRARY_ACTOR_DISPLAY_CAP:
-        return []
-    return [
-        f"演员可能不全: 只有 {key} 给出演员且恰为 {JAVLIBRARY_ACTOR_DISPLAY_CAP} 人, 该站每部最多只列 {JAVLIBRARY_ACTOR_DISPLAY_CAP} 位"
-    ]
+    if final_source is not None and is_capped_javlibrary(final_source, with_actors.get(final_source, [])):
+        return [f"演员可能不全: 名单取自 {final_source}, 恰为 {cap} 人, 该站每部最多只列 {cap} 位"]
+    return []
 
 
 def _resolved_scalar_count(result: AggregatedMetadata) -> int:
@@ -223,8 +224,12 @@ class ExecutionState:
 
     fetched: dict[SourceKey, MediaMetadata | None] = _f(default_factory=dict)
     failed: list[SourceKey] = _f(default_factory=list)
-    actor_identity: dict[str, frozenset[int]] = _f(default_factory=dict)
-    """演员名 → 演员库里按展示名 / 别名命中的实体 id; 没有演员库的场合为空."""
+    actor_identity: dict[str, ActorEntity] = _f(default_factory=dict)
+    """演员名 → 演员库里按展示名 / 别名命中的实体 (id 与已知性别); 没有演员库的场合为空."""
+    primary_actors: list[str] = _f(default_factory=list)
+    """合并前主选来源的原始名单 (身份审核看「演员有没有交集」用它, 不用合并后的名单)."""
+    actor_sources: dict[str, list[str]] = _f(default_factory=dict)
+    """合并时补入的人 → 给出他的来源."""
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
 
@@ -334,13 +339,20 @@ async def _fetch_phase(
 
 
 async def _load_actor_identity(load: LoadActorIdentity | None, graph: FetchGraph, state: ExecutionState) -> None:
-    """把演员链上已取到的名字 (含括号别名拆出的各写法) 交给演员库查实体; 失败只记日志, 取值退回名字写法比较."""
+    """把演员链上已取到的名字 (含括号别名拆出的各写法) 交给演员库查实体. 只有 2 个以上来源有演员时才查.
+
+    失败只记日志, 取值退回名字写法比较.
+    """
     if load is None:
         return
+    sources = [
+        data.actors for node in graph.field_chains[MetadataField.ACTORS] if (data := state.fetched.get(node.cache_key))
+    ]
+    if sum(1 for actors in sources if actors) < MIN_SOURCES_FOR_ACTOR_LOOKUP:
+        return
     pieces: set[str] = set()
-    for node in graph.field_chains[MetadataField.ACTORS]:
-        data = state.fetched.get(node.cache_key)
-        for item in data.actors if data is not None else ():
+    for actors in sources:
+        for item in actors:
             canonical, aliases = split_actor_aliases(normalize_actor_name(item.name))
             pieces.update(piece for piece in (item.name, canonical, *aliases) if piece)
     pending = pieces - state.actor_identity.keys()
@@ -348,10 +360,13 @@ async def _load_actor_identity(load: LoadActorIdentity | None, graph: FetchGraph
         return
     try:
         found = await load(pending)
-    except Exception:
-        current().warning("actor identity lookup failed, comparing by name only")
-        found = {}
-    state.actor_identity.update({name: found.get(name, frozenset()) for name in pending})
+    except Exception as error:
+        current().warning("actor identity lookup failed, comparing by name only", error=str(error))
+        return
+    state.actor_identity.update({name: found.get(name, ActorEntity()) for name in pending})
+
+
+MIN_SOURCES_FOR_ACTOR_LOOKUP = 2
 
 
 async def _load_rules(
@@ -483,116 +498,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             _fill_scalar(state.result, field, fallback[1], fallback[0])
 
 
-def _actor_keys(name: str, identity: Mapping[str, frozenset[int]]) -> set[str]:
-    """一个演员名的比较键集合, 任一键相同即同一人.
-
-    键有两类: 名字写法 (规范名与括号里的别名, 全半角、空格、大小写不计); 演员库里命中的实体 id
-    (``identity``: 名字 → 库内实体, 按展示名或别名表查到的; 没有库的场合为空), 不同艺名只要库里登记为同一人就算同一人.
-    """
-    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
-    keys = {key for key in (_gender_key(item) for item in (canonical, *aliases)) if key}
-    for piece in (name, canonical, *aliases):
-        keys.update(f"#{entity}" for entity in identity.get(piece, ()))
-    return keys
-
-
-def _same_actor_matcher(
-    candidate: Sequence[FilmActor], identity: Mapping[str, frozenset[int]]
-) -> Callable[[FilmActor], int | None]:
-    """返回「在 candidate 里找同一个人」的函数, 找不到返回 None, 找到返回下标."""
-    candidate_keys = [_actor_keys(item.name, identity) for item in candidate]
-
-    def find(actor: FilmActor) -> int | None:
-        keys = _actor_keys(actor.name, identity)
-        return next((i for i, other in enumerate(candidate_keys) if keys & other), None)
-
-    return find
-
-
-def _superset_extras(
-    base: Sequence[FilmActor], candidate: Sequence[FilmActor], identity: Mapping[str, frozenset[int]]
-) -> list[FilmActor] | None:
-    """``candidate`` 是 ``base`` 的严格超集时返回多出的演员 (候选里的顺序); 否则 ``None``.
-
-    超集: ``base`` 里每个人都能在 ``candidate`` 里找到同一人, 且 ``candidate`` 还有 ``base`` 没有的非男优.
-    多出来的人里已知是男优的不算: javdb 等站把男优也列进演员栏, 只因多了男优就换名单会让库里演员表混进男优.
-    """
-    find = _same_actor_matcher(candidate, identity)
-    matched: set[int] = set()
-    for item in base:
-        hit = find(item)
-        if hit is None:
-            return None
-        matched.add(hit)
-    extras = [
-        item for i, item in enumerate(candidate) if i not in matched and item.name and item.gender != ActorGender.MALE
-    ]
-    return extras or None
-
-
-def _is_capped_javlibrary(key: SourceKey, actors: Sequence[FilmActor]) -> bool:
-    return key.split(":", 1)[0] == str(SiteName.JAVLIBRARY) and len(actors) == JAVLIBRARY_ACTOR_DISPLAY_CAP
-
-
-def _merge_actor_lists(
-    sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]], identity: Mapping[str, frozenset[int]]
-) -> tuple[SourceKey, list[FilmActor]]:
-    """按链序给出的各来源演员名单 (非空) 合成最终名单, 返回 ``(来源, 名单)``. 规则按顺序:
-
-    1. 主选: 链上第一个非空来源. 例外: javlibrary 每部最多只列 10 人, 恰为 10 人时不能单独定名单,
-       链上有别的来源给出演员就以别的为准 (只有它时照用, 由 ``actor_completeness_warnings`` 标「可能不全」).
-    2. 超集: 链上别的来源把当前名单整个包含且还有更多人 (``_superset_extras``) 时改用它, 取链上优先级最高的,
-       换完再看有没有更大的超集, 直到不能再扩; 来源记为最后补人的那个.
-    3. 交叉验证: 互不包含的名字里, 不在当前名单的人只要出现在至少两个独立来源 (同一站点的不同语言算一个) 就补进来;
-       只在单一来源出现的不直接采用. 子集 / 超集判断之外的别片名单 (合集误配) 因此不会整份混入.
-    4. 顺序: 最初主选来源的顺序在前, 补进的人按来源链序接在后面; 男优不因 2、3 补入.
-
-    名字是否同一人按 ``_actor_keys`` 比 (名字写法加演员库别名表).
-    """
-    if not sources:
-        raise ValueError("no actor sources")
-    primary = next(
-        ((key, actors) for key, actors in sources if not _is_capped_javlibrary(key, actors)),
-        sources[0],
-    )
-    source, current_list = primary[0], [item.model_copy() for item in primary[1]]
-    while True:
-        for key, actors in sources:
-            if key == source:
-                continue
-            extras = _superset_extras(current_list, actors, identity)
-            if extras is not None:
-                current_list = [*current_list, *(item.model_copy() for item in extras)]
-                source = key
-                break
-        else:
-            break
-    # 交叉验证: 统计不在当前名单里的人在多少个独立站点出现.
-    find_current = _same_actor_matcher(current_list, identity)
-    pending: list[tuple[FilmActor, set[str]]] = []
-    for key, actors in sources:
-        site = key.split(":", 1)[0]
-        for item in actors:
-            if not item.name or item.gender == ActorGender.MALE or find_current(item) is not None:
-                continue
-            item_keys = _actor_keys(item.name, identity)
-            for known, sites in pending:
-                if item_keys & _actor_keys(known.name, identity):
-                    sites.add(site)
-                    break
-            else:
-                pending.append((item, {site}))
-    for item, sites in pending:
-        if len(sites) >= ACTOR_MIN_INDEPENDENT_SOURCES:
-            current_list.append(item.model_copy())
-    return source, current_list
-
-
-ACTOR_MIN_INDEPENDENT_SOURCES = 2
-
-
 def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
-    """演员名单已定后 (第一段或第二段): 按 ``_merge_actor_lists`` 用链上已取到的来源重新合成. 幂等, 可重复调用."""
+    """演员名单已定后 (第一段或第二段): 按 ``merge_actor_lists`` 用链上已取到的来源重新合成. 幂等, 可重复调用."""
     field = MetadataField.ACTORS
     chain = graph.field_chains[field]
     if state.result.field_sources.get(field) not in {node.cache_key for node in chain}:
@@ -604,13 +511,13 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     ]
     if not sources:
         return
-    source, actors = _merge_actor_lists(sources, state.actor_identity)
-    if [item.name for item in actors] != [item.name for item in state.result.actors] or (
-        source != state.result.field_sources[field]
-    ):
-        current().debug("actors merged across sources", source=source, count=len(actors))
-    state.result.actors = actors
-    state.result.field_sources[field] = source
+    merged = merge_actor_lists(sources, state.actor_identity)
+    state.result.actors = merged.actors
+    state.result.field_sources[field] = merged.source
+    state.primary_actors = [item.name for item in merged.primary_actors]
+    state.actor_sources = merged.added_by
+    if merged.added_by:
+        current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
 
 
 def _acceptable_text(
@@ -750,22 +657,17 @@ def _dedupe_film_actors(actors: list[FilmActor]) -> list[FilmActor]:
     return [seen[name] for name in order]
 
 
-def _gender_key(name: str) -> str:
-    """性别匹配键: 全半角与空格差异 (``成瀬 心美`` / ``成瀬心美``) 不当成两个人."""
-    return "".join(unicodedata.normalize("NFKC", name).split()).casefold()
-
-
 def _fill_actor_genders(result: AggregatedMetadata, fetched: Mapping[SourceKey, MediaMetadata | None]) -> None:
     """名单已锁定后, 按展示名从各源填空性别 (名字比较忽略全半角与空格). 不改名单与顺序.
 
     DMM TV 一类来源演员全是未知, 靠这里借其它来源的男 / 女确定; 借不到的保持未知.
     """
-    by_name = {_gender_key(item.name): item for item in result.actors}
+    by_name = {gender_key(item.name): item for item in result.actors}
     for data in fetched.values():
         if data is None:
             continue
         for src in data.actors:
-            dest = by_name.get(_gender_key(src.name))
+            dest = by_name.get(gender_key(src.name))
             if dest is None:
                 continue
             if dest.gender == ActorGender.UNKNOWN and src.gender != ActorGender.UNKNOWN:

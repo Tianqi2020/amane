@@ -275,12 +275,15 @@ def _release_explainable(comparison: FieldComparison) -> bool:
 
 
 def assess_difference(
-    comparisons: Sequence[FieldComparison], file_duration_seconds: float | None = None
+    comparisons: Sequence[FieldComparison],
+    file_duration_seconds: float | None = None,
+    primary_actors: Sequence[str] | None = None,
 ) -> DifferenceAssessment:
     """旧 NFO 与网上结果差别是否大到要先确认「刮到的是不是这部片」. 标题不计入 (译文差异是常态).
 
     满足任一即为差别很大:
-    - 演员两边都非空且没有交集;
+    - 演员两边都非空且没有交集 (网上一侧给了 ``primary_actors`` 就用它: 聚合前主选来源的原始名单, 不用合并后的名单,
+      免得多源补进的人把「完全不同的一批人」掩盖成有交集);
     - 发行日期 (NFO 日期等于网上实体日或配信日任一不算; 网上只有配信日、NFO 是实体日这类可解释的差别也不算)、
       时长、片商 (片商与发行商合并为一项: 两边各取两者的并集, 没有交集才算冲突) 三项里
       至少 ``IDENTITY_MIN_CONFLICTING_ITEMS`` 项冲突;
@@ -293,7 +296,8 @@ def assess_difference(
 
     actors = cmp.get(MetadataField.ACTORS)
     if actors is not None:
-        nfo_actors, online_actors = _norm_set(actors.nfo), _norm_set(actors.online)
+        nfo_actors = _norm_set(actors.nfo)
+        online_actors = _norm_set(list(primary_actors)) if primary_actors else _norm_set(actors.online)
         if nfo_actors and online_actors and not nfo_actors & online_actors:
             reasons.append(DifferenceReason.ACTORS_DISJOINT)
 
