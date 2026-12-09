@@ -6,12 +6,14 @@
 
 import asyncio
 import unicodedata
+from collections import defaultdict
 from dataclasses import dataclass
 
 import structlog
 
-from ..db.models import FacetKind
-from ..db.repo_types import FacetChange, TagTranslationSnapshot
+from ..config import HotSettings
+from ..db.models import FacetKind, TaskType
+from ..db.repo_types import FacetChange, FacetRename, TagTranslationSnapshot
 from ..db.repository import Repository
 from ..enums import Language, MetadataField
 from ..llm.protocol import Translator
@@ -19,8 +21,11 @@ from ..parsing import is_protected_vr_spelling
 from ..utils.glyphs import is_chinese_target, to_target_glyphs
 from ..utils.language import has_kana, tag_needs_translation
 from ..utils.name_key import match_key
+from .nfo_field_sync import nfo_sync_payload
 
 logger = structlog.get_logger()
+
+_SYNC_CHUNK = 1000
 
 MAX_TRANSLATION_LENGTH = 64
 """标签译名的长度上限; 超出的多半是模型把解释写了进去, 当作失败保留原文."""
@@ -49,6 +54,19 @@ def _clean_translation(text: str | None) -> str | None:
     return cleaned
 
 
+def _wants_translation(tag: str, target: Language) -> bool:
+    """标签要经译名表 / 翻译器: 非空、不是 VR 写法、``tag_needs_translation`` 为真."""
+    return bool(tag.strip()) and not _is_vr(tag) and tag_needs_translation(tag.strip(), target)
+
+
+def _pending_by_key(tags: list[str]) -> dict[str, str]:
+    """比对键 → 去首尾空白的标签 (同键只留第一个)."""
+    pending: dict[str, str] = {}
+    for tag in tags:
+        pending.setdefault(match_key(tag), tag.strip())
+    return pending
+
+
 def _exact(text: str) -> str:
     """精确写法比较: 只统一全半角与首尾空白, 不转简体."""
     return unicodedata.normalize("NFKC", text).strip()
@@ -57,20 +75,20 @@ def _exact(text: str) -> str:
 class TagTranslator:
     """查表优先, 未命中才翻译并写表. 全程不抛: 失败的标签保留原文并在结果里标出."""
 
-    def __init__(self, repo: Repository, translator: Translator) -> None:
+    def __init__(self, repo: Repository, translator: Translator, *, persist: bool = True) -> None:
         self._repo = repo
         self._translator = translator
+        self._persist = persist
+        """假则只翻译不写译名表 (维护任务的试跑; 写表由调用方在确认译名可用后自己做)."""
 
     async def translate(self, tags: list[str], target: Language, *, use_cache: bool) -> TagTranslationOutcome:
         # 比对键会把繁体转简体, 日文「時間停止」与译名「时间停止」同键: 先按标签自己的键查表 (命中就用表里的译名),
         # 没命中才看它是不是已经就是表里的某个译名 (精确写法比较, 不转简体), 是则原样保留.
         defined = {_exact(name) for name in await self._repo.tag_translated_names(target)}
 
-        wanted = [t for t in tags if t.strip() and not _is_vr(t) and tag_needs_translation(t.strip(), target)]
+        wanted = [t for t in tags if _wants_translation(t, target)]
         # 按比对键先去重再翻译: 写法只差全半角、中点的标签只问一次.
-        pending: dict[str, str] = {}
-        for tag in wanted:
-            pending.setdefault(match_key(tag), tag.strip())
+        pending = _pending_by_key(wanted)
 
         resolved = await self._resolve(pending, defined, target, use_cache=use_cache)
         glyph_only = is_chinese_target(target)
@@ -95,6 +113,15 @@ class TagTranslator:
             else:
                 out.append(translated)
         return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=failed)
+
+    async def resolve(self, tags: list[str], target: Language, *, use_cache: bool) -> dict[str, str | None]:
+        """需要翻译的标签 (规则同 ``translate``) → 译名: 键为 ``match_key(标签)``; 翻译失败的为 ``None``.
+
+        查表优先、表里没有的才问翻译器; 不需要翻译的标签不在结果里. 全程不抛.
+        """
+        defined = {_exact(name) for name in await self._repo.tag_translated_names(target)}
+        pending = _pending_by_key([t for t in tags if _wants_translation(t, target)])
+        return await self._resolve(pending, defined, target, use_cache=use_cache)
 
     @staticmethod
     def _glyphs(tag: str, target: Language, defined: set[str]) -> str:
@@ -127,18 +154,27 @@ class TagTranslator:
         if translated is None:
             logger.warning("tag translation failed, keeping original")
             return None
+        if not self._persist:
+            return translated
         # 并发刮削同一个新标签时只有一行落表, 其余读回已有的那一行, 译名以表为准.
         row = await self._repo.add_tag_translation(source, translated, target)
         return row.translated
 
 
 async def follow_tag_translations(
-    repo: Repository, kind: FacetKind, change: FacetChange, *, review_id: int | None = None, mark_manual: bool = True
+    repo: Repository,
+    kind: FacetKind,
+    change: FacetChange,
+    *,
+    review_id: int | None = None,
+    mark_manual: bool = True,
+    skip_manual: bool = False,
 ) -> None:
     """标签改名或合并后, 译名表里译名为旧名的行跟着改成新名, 之后刮削同一个原文得到的就是新名.
 
     给了 ``review_id`` (重名合并) 时, 把被改的行改动前的值记进审核行, 撤销时还原.
     ``mark_manual`` 为假 (机械的合并与补救) 时改过的行保持原来的 ``manual``, 只有用户手改才置位.
+    ``skip_manual`` 为真时用户手改过的行 (``manual``) 不动.
     译名表跟随只是顺带: 任何失败只记警告, 不挡住后面的 NFO 同步.
     """
     if kind is not FacetKind.TAG:
@@ -146,7 +182,11 @@ async def follow_tag_translations(
     changed: list[TagTranslationSnapshot] = []
     for rename in change.renames:
         try:
-            changed.extend(await repo.follow_tag_translation_rename(rename.old, rename.new, mark_manual=mark_manual))
+            changed.extend(
+                await repo.follow_tag_translation_rename(
+                    rename.old, rename.new, mark_manual=mark_manual, skip_manual=skip_manual
+                )
+            )
         except Exception as e:
             logger.warning("tag translation follow failed", old=rename.old, new=rename.new, error=str(e))
     if review_id is None or not changed:
@@ -155,3 +195,24 @@ async def follow_tag_translations(
         await repo.record_facet_dedup_translation_rows(review_id, changed)
     except Exception as e:
         logger.warning("tag translation snapshot not recorded", review_id=review_id, error=str(e))
+
+
+async def submit_rename_sync(repo: Repository, hot: HotSettings, pending: dict[int, list[tuple[str, str]]]) -> int:
+    """把攒下的改名按「改名集合 → 实际受影响影片」分组, 每组提交同步任务 (每 1000 部影片一个); 返回提交的任务数.
+
+    关了 ``facet_dedup.sync_nfo`` 时什么也不提交.
+    """
+    if not hot.facet_dedup.sync_nfo or not pending:
+        return 0
+    submitted = 0
+    groups: dict[tuple[tuple[str, str], ...], list[int]] = defaultdict(list)
+    for metadata_id, pairs in pending.items():
+        groups[tuple(pairs)].append(metadata_id)
+    for pairs, ids in groups.items():
+        renames = [FacetRename(kind=FacetKind.TAG, old=old, new=new) for old, new in pairs]
+        for start in range(0, len(ids), _SYNC_CHUNK):
+            payload = nfo_sync_payload(renames, ids[start : start + _SYNC_CHUNK])
+            if payload is not None:
+                await repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
+                submitted += 1
+    return submitted

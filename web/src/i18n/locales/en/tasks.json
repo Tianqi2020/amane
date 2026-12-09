@@ -97,7 +97,8 @@
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
     "poster_upscale": "Upscale posters",
-    "tag_translation_repair": "Repair tag translations"
+    "tag_translation_repair": "Repair tag translations",
+    "tag_translate_leftover": "Translate leftover tags"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -262,6 +263,30 @@
       "reorganize": "Reorganize queued {{value}}",
       "skippedUnorganized": "Skipped (staging library) {{value}}"
     },
+    "tagLeftover": {
+      "dryRun": "Dry run, nothing changed",
+      "candidates": "Candidates {{value}}",
+      "translated": "Usable translations {{value}}",
+      "merged": "Merged into existing {{value}}",
+      "failed": "Failed {{value}}",
+      "skipped": "Skipped {{value}}",
+      "tagsChanged": "Tags changed {{value}}",
+      "metadataAffected": "Films {{value}}",
+      "nfoSyncTasks": "NFO sync tasks {{value}}",
+      "backup": "Backup: {{value}}",
+      "nfoSyncDisabled": "NFO sync is off; these renames will not be written to NFO files",
+      "status": {
+        "planned": "planned",
+        "changed": "changed",
+        "failed": "failed",
+        "skipped": "skipped"
+      },
+      "merge": "merged",
+      "films_one": "{{count}} film",
+      "films_other": "{{count}} films",
+      "films_one": "result.tagLeftover.films",
+      "films_other": "result.tagLeftover.films"
+    },
     "tagRepair": {
       "translationsDeleted": "Translations removed {{value}}",
       "rulesDeleted": "Alias rules removed {{value}}",
@@ -311,7 +336,8 @@
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
       "poster_upscale": "Upscale posters",
-      "tag_translation_repair": "Repair tag translations"
+      "tag_translation_repair": "Repair tag translations",
+      "tag_translate_leftover": "Translate leftover tags"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -634,6 +660,12 @@
           "actor": "Actor",
           "tag": "Tag"
         }
+      }
+    },
+    "tag_translate_leftover": {
+      "dry_run": {
+        "label": "Dry run",
+        "description": "Only translate and list; do not write the table, change the library or back up"
       }
     }
   },

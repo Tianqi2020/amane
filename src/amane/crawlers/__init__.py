@@ -16,11 +16,13 @@ from .models import FetchOptions, FilmActor, MediaMetadata, film_actors
 from .registry import registry
 from .sites import (
     AiravCrawler,
+    AuroraCrawler,
     AvbaseCrawler,
     AvsoxCrawler,
     C0930Crawler,
     CaribbeanComCrawler,
     DahliaCrawler,
+    DeepsCrawler,
     DmmCrawler,
     FalenoCrawler,
     FC2ClubCrawler,
@@ -29,6 +31,7 @@ from .sites import (
     FreejavbtCrawler,
     GetchuCrawler,
     GigaCrawler,
+    GloryQuestCrawler,
     H0930Crawler,
     H4610Crawler,
     HeyzoCrawler,
@@ -40,7 +43,9 @@ from .sites import (
     Kin8Crawler,
     LocalNfoCrawler,
     MGStageCrawler,
+    MousouzokuCrawler,
     MuramuraCrawler,
+    NagaeCrawler,
     OfficialCrawler,
     OnePondoCrawler,
     PacoPacoMamaCrawler,
@@ -48,6 +53,7 @@ from .sites import (
     R18DevCrawler,
     TenMusumeCrawler,
     ThePornDBCrawler,
+    WaapCrawler,
     WaybackDmmCrawler,
     WaybackOfficialCrawler,
     XCityCrawler,
@@ -72,6 +78,12 @@ registry.register(AvbaseCrawler)
 registry.register(XCityCrawler)
 registry.register(DahliaCrawler)
 registry.register(FalenoCrawler)
+registry.register(DeepsCrawler)
+registry.register(GloryQuestCrawler)
+registry.register(NagaeCrawler)
+registry.register(WaapCrawler)
+registry.register(MousouzokuCrawler)
+registry.register(AuroraCrawler)
 registry.register(GigaCrawler)
 registry.register(Kin8Crawler)
 registry.register(FC2ClubCrawler)
@@ -96,6 +108,7 @@ __all__ = [
     "ActorCrawler",
     "ActorMetadata",
     "AiravCrawler",
+    "AuroraCrawler",
     "AvbaseActorCrawler",
     "AvbaseCrawler",
     "AvsoxCrawler",
@@ -103,6 +116,7 @@ __all__ = [
     "CaribbeanComCrawler",
     "Crawler",
     "DahliaCrawler",
+    "DeepsCrawler",
     "DmmCrawler",
     "FC2ClubCrawler",
     "FC2Crawler",
@@ -114,6 +128,7 @@ __all__ = [
     "GFriendsActorCrawler",
     "GetchuCrawler",
     "GigaCrawler",
+    "GloryQuestCrawler",
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
@@ -130,7 +145,9 @@ __all__ = [
     "MediaMetadata",
     "MetadataField",
     "MinnanoActorCrawler",
+    "MousouzokuCrawler",
     "MuramuraCrawler",
+    "NagaeCrawler",
     "OfficialCrawler",
     "OnePondoCrawler",
     "PacoPacoMamaCrawler",
@@ -140,6 +157,7 @@ __all__ = [
     "TenMusumeCrawler",
     "ThePornDBActorCrawler",
     "ThePornDBCrawler",
+    "WaapCrawler",
     "WaybackDmmCrawler",
     "WaybackOfficialCrawler",
     "WikipediaActorCrawler",

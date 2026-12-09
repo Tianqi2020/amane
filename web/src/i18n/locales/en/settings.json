@@ -111,10 +111,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -124,6 +126,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -135,10 +138,12 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wayback_dmm": "Archive: DMM",
             "wayback_official": "Archive: Official",
             "wikipedia": "wikipedia",
@@ -148,15 +153,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -166,6 +174,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -177,10 +186,12 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wayback_dmm": "Archive: DMM",
               "wayback_official": "Archive: Official",
               "wikipedia": "wikipedia",
@@ -190,6 +201,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -218,10 +230,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -231,6 +245,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -242,10 +257,12 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wayback_dmm": "Archive: DMM",
             "wayback_official": "Archive: Official",
             "wikipedia": "wikipedia",
@@ -255,15 +272,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -273,6 +293,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -284,10 +305,12 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wayback_dmm": "Archive: DMM",
               "wayback_official": "Archive: Official",
               "wikipedia": "wikipedia",
@@ -297,6 +320,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -335,10 +359,12 @@
         "description": "Per-site settings",
         "options": {
           "airav": "airav",
+          "aurora": "aurora",
           "avbase": "avbase",
           "avsox": "avsox",
           "c0930": "c0930",
           "dahlia": "dahlia",
+          "deeps": "deeps",
           "dmm": "dmm",
           "faleno": "faleno",
           "fc2": "fc2",
@@ -348,6 +374,7 @@
           "getchu": "getchu",
           "gfriends": "gfriends",
           "giga": "giga",
+          "gloryquest": "gloryquest",
           "h0930": "h0930",
           "h4610": "h4610",
           "iqqtv": "iqqtv",
@@ -359,10 +386,12 @@
           "local_nfo": "Legacy NFO",
           "mgstage": "mgstage",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "official": "official",
           "prestige": "prestige",
           "r18dev": "r18dev",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wayback_dmm": "Archive: DMM",
           "wayback_official": "Archive: Official",
           "wikipedia": "wikipedia",
@@ -372,6 +401,7 @@
           "10musume": "10musume",
           "pacopacomama": "pacopacomama",
           "muramura": "muramura",
+          "nagae": "nagae",
           "heyzo": "heyzo"
         },
         "$": {
@@ -499,10 +529,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -512,6 +544,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -523,10 +556,12 @@
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wayback_dmm": "Archive: DMM",
             "wayback_official": "Archive: Official",
             "wikipedia": "wikipedia",
@@ -536,15 +571,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -554,6 +592,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -565,10 +604,12 @@
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wayback_dmm": "Archive: DMM",
               "wayback_official": "Archive: Official",
               "wikipedia": "wikipedia",
@@ -578,6 +619,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -841,7 +883,8 @@
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
-          "tag_translation_repair": "Tag translation repair"
+          "tag_translation_repair": "Tag translation repair",
+          "tag_translate_leftover": "Translate leftover tags"
         },
         "$": {
           "options": {
@@ -865,7 +908,8 @@
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
-            "tag_translation_repair": "Tag translation repair"
+            "tag_translation_repair": "Tag translation repair",
+            "tag_translate_leftover": "Translate leftover tags"
           }
         }
       },
@@ -1174,7 +1218,9 @@
           "avbase": "avbase",
           "javdb": "javdb",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia"
         },
         "$": {
@@ -1182,7 +1228,9 @@
             "avbase": "avbase",
             "javdb": "javdb",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia"
           }
         }
