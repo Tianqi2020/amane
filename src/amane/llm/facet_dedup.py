@@ -174,13 +174,13 @@ class ClaudeCliFacetGrouper:
 
 
 def build_facet_grouper(
-    config: NfoImportConfig, *, proxy: str | None = None
+    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
 ) -> LLMFacetGrouper | ClaudeCliFacetGrouper | None:
     """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方只做确定性合并. 请求方式沿用 ``nfo_import.provider``."""
     if not config.llm_enabled:
         return None
     if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return ClaudeCliFacetGrouper(build_cli_client(config))
+        return ClaudeCliFacetGrouper(cli_client or build_cli_client(config))
     if not config.api_key:
         return None
     http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
