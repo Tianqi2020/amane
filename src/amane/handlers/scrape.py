@@ -28,7 +28,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..config import NfoConfig
-from ..crawlers.models import MediaMetadata, SearchQuery
+from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
@@ -175,11 +175,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if file is not None and file_hash is None and any(name in self._file_hash_sources for name in crawlers):
             file_hash = await ensure_oshash(self._repo, file)
 
+        # 文件实际总时长 (多段 CD 取合计; 没读过或缺一段为 None): 旧 NFO 的文件时长判据与来源按片长挑同号异片都用它.
+        copy_seconds = await self._repo.copy_duration(file.id) if file is not None and file.id is not None else None
         q = SearchQuery(
             payload.number,
             file.path if file else None,
             file_hash,
             payload.content_type,
+            file_duration=FileDuration(
+                copy_seconds,
+                start_hot.video_info.duration_tolerance_percent,
+                start_hot.video_info.duration_tolerance_minutes,
+            )
+            if copy_seconds
+            else None,
         )
 
         field_priority = compile_priority(route, start_hot.scraping.field_priority, start_hot.scraping.field_blacklist)
@@ -232,7 +241,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 payload.number,
                 file.path,
                 result,
-                await self._repo.copy_duration(file.id),
+                copy_seconds,
                 min_confidence=start_hot.nfo_import.min_confidence,
                 narrow=narrow,
             )
