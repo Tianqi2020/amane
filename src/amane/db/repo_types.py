@@ -297,6 +297,14 @@ class FacetGroupDraft(BaseModel):
     source: FacetDedupSource
 
 
+class TagTranslationSnapshot(BaseModel):
+    """一行标签译名在被改动之前的值 (撤销重名合并时按它还原)."""
+
+    id: int
+    translated: str
+    manual: bool
+
+
 class MergeRecord(BaseModel):
     """一次重名合并留下的撤销依据 (存进 ``FacetDedupReview.affected``)."""
 
@@ -309,6 +317,8 @@ class MergeRecord(BaseModel):
     rule_changes: list[RuleChange] = Field(default_factory=list)
     added_aliases: list[str] = Field(default_factory=list)
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    translation_rows: list[TagTranslationSnapshot] = Field(default_factory=list)
+    """标签: 合并后译名表里跟着改名的行改动前的值; 合并时的译名表跟随结束后才写入."""
 
 
 class UndoConflictError(ValueError):
