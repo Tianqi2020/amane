@@ -59,7 +59,10 @@ from ..models import (
 )
 from ..repo_types import (
     FacetBatchResult,
+    FacetChange,
     FacetItem,
+    FacetRename,
+    MetadataFacetChange,
     UserTagLinkAction,
     UserTagLinkResult,
     UserTagScope,
@@ -1327,8 +1330,8 @@ async def _rewrite_renamed_metadata(
     old_name: str,
     new_name: str,
     rules_by_kind: RulesByKind,
-) -> None:
-    """改写真值, 按最终实体与顺序重建投影.
+) -> list[tuple[int, FacetFieldValues, FacetFieldValues]]:
+    """改写真值, 按最终实体与顺序重建投影; 返回真值有变化的影片 (改写前, 改写后).
 
     实体已经改名, 即使规则执行后的真值未变, 关联行也可能指向错误的名字;
     本分类仅在原位改名仍满足最终真值时保留投影, 其它分类按真值变化重建.
@@ -1350,6 +1353,33 @@ async def _rewrite_renamed_metadata(
     for kind, rows in rebuild.items():
         await _rebuild_link_projections(session, LINK_FACETS[kind], rows)
     await _ensure_scalar_entities(session, rewrites)
+    return rewrites
+
+
+def _kind_changes(
+    kind: FacetKind, rewrites: Iterable[tuple[int, FacetFieldValues, FacetFieldValues]]
+) -> list[MetadataFacetChange]:
+    """本 kind 真值确有变化的影片."""
+    return [
+        MetadataFacetChange(metadata_id=metadata_id, before=before.names(kind), after=after.names(kind))
+        for metadata_id, before, after in rewrites
+        if before.names(kind) != after.names(kind)
+    ]
+
+
+async def _scalar_changes(
+    session: AsyncSession, spec: _ScalarFacetSpec, old_names: Sequence[str], new_name: str
+) -> list[MetadataFacetChange]:
+    """标量分类批量改写前, 取下命中旧名的影片."""
+    changes: list[MetadataFacetChange] = []
+    for chunk in chunks(sorted(set(old_names))):
+        rows = (await session.exec(select(col(Metadata.id), spec.meta_col).where(spec.meta_col.in_(chunk)))).all()
+        changes.extend(
+            MetadataFacetChange(metadata_id=int(metadata_id), before=[str(old)], after=[new_name])
+            for metadata_id, old in rows
+            if metadata_id is not None
+        )
+    return sorted(changes, key=lambda change: change.metadata_id)
 
 
 async def _move_links_to_target(
@@ -1375,7 +1405,7 @@ async def rename_link_facet(
     spec: _LinkFacetSpec,
     facet_id: int,
     new_name: str,
-) -> FacetItem | None:
+) -> FacetChange:
     """实体原位改名: 真值里的旧名换成新名.
 
     本分类的投影只在原位改名时保留 (只有旧名换成新名, 实体与 position 都不变); 新名经规则
@@ -1384,7 +1414,8 @@ async def rename_link_facet(
     """
     entity = await session.get(spec.entity, facet_id)
     if entity is None:
-        return None
+        return FacetChange()
+    change = FacetChange()
     if entity.name != new_name:
         conflict = (await session.exec(select(spec.entity).where(spec.entity.name == new_name))).first()
         if conflict is not None:
@@ -1400,11 +1431,14 @@ async def rename_link_facet(
         entity.updated_at = _utcnow()
         session.add(entity)
         await session.flush()
+        change.renames = [FacetRename(kind=spec.kind, old=old_name, new=new_name)]
         if spec.get_names is not None:
             rules_by_kind = await load_all_rules(session)
             loaded = await _load_linked_facet_values(session, spec, [facet_id])
-            await _rewrite_renamed_metadata(session, spec, loaded, old_name, new_name, rules_by_kind)
-    return await get_facet(session, spec.kind, facet_id)
+            rewrites = await _rewrite_renamed_metadata(session, spec, loaded, old_name, new_name, rules_by_kind)
+            change.changes = _kind_changes(spec.kind, rewrites)
+    change.item = await get_facet(session, spec.kind, facet_id)
+    return change
 
 
 async def rename_scalar_facet(
@@ -1412,23 +1446,27 @@ async def rename_scalar_facet(
     spec: _ScalarFacetSpec,
     facet_id: int,
     new_name: str,
-) -> FacetItem | None:
+) -> FacetChange:
     """标量分类改名: 写别名规则后批量改写真值列. 调用方须先取得写锁并负责提交."""
     entity = await session.get(spec.entity, facet_id)
     if entity is None:
-        return None
+        return FacetChange()
+    change = FacetChange()
     if entity.name != new_name:
         conflict = (await session.exec(select(spec.entity).where(spec.entity.name == new_name))).first()
         if conflict is not None:
             raise ValueError("名称已存在, 请使用合并")
         old_name = entity.name
         await _upsert_alias(session, spec.kind, old_name, new_name)
+        change.changes = await _scalar_changes(session, spec, [old_name], new_name)
         await _bulk_set_scalar_field(session, spec.kind, [old_name], new_name)
         entity.name = new_name
         entity.updated_at = _utcnow()
         session.add(entity)
         await session.flush()
-    return await get_facet(session, spec.kind, facet_id)
+        change.renames = [FacetRename(kind=spec.kind, old=old_name, new=new_name)]
+    change.item = await get_facet(session, spec.kind, facet_id)
+    return change
 
 
 async def _merge_user_tag_facets(session: AsyncSession, target_id: int, source_id_set: set[int]) -> FacetItem | None:
@@ -1447,28 +1485,36 @@ async def merge_link_facets(
     spec: _LinkFacetSpec,
     target_id: int,
     source_id_set: set[int],
-) -> FacetItem | None:
+) -> FacetChange:
     """关联迁到 target 并删除 source.
 
     真值里的源名替换为 target 名后仍按规则收敛; 关联行用批量 ``UPDATE OR IGNORE`` 去重,
     再按最终真值的顺序校正 position. 调用方须先取得写锁并负责提交.
     """
     if spec.kind == FacetKind.USER_TAG:
-        return await _merge_user_tag_facets(session, target_id, source_id_set)
+        return FacetChange(item=await _merge_user_tag_facets(session, target_id, source_id_set))
 
     assert spec.get_names is not None
     target = await session.get(spec.entity, target_id)
     if target is None:
-        return None
+        return FacetChange()
     sources = await _load_named_sources(session, spec.entity, source_id_set, spec.label)
     source_names = {source.name for source in sources}
     actor_sources = [source for source in sources if isinstance(source, Actor)]
+    change = FacetChange(
+        renames=[FacetRename(kind=spec.kind, old=name, new=target.name) for name in sorted(source_names)]
+    )
     if spec.kind == FacetKind.ACTOR:
         assert isinstance(target, Actor)
+        aliases_before = set(await list_actor_aliases(session, target_id))
         await move_actor_alias_rows(session, target, actor_sources)
+        change.added_aliases = [
+            name for name in await list_actor_aliases(session, target_id) if name not in aliases_before
+        ]
     elif spec.kind in SCRAPE_FACET_KINDS:
         for source_name in sorted(source_names):
             await _upsert_alias(session, spec.kind, source_name, target.name)
+        change.aliased = sorted(source_names)
     rules_by_kind = await load_all_rules(session)
     loaded = await _load_linked_facet_values(session, spec, sorted(source_id_set))
     rewrites: list[tuple[int, FacetFieldValues, FacetFieldValues]] = []
@@ -1481,6 +1527,12 @@ async def merge_link_facets(
         final_names.append((metadata_id, after.names(spec.kind)))
         if after != before:
             rewrites.append((metadata_id, before, after))
+        if before.names(spec.kind) != after.names(spec.kind):
+            change.changes.append(
+                MetadataFacetChange(
+                    metadata_id=metadata_id, before=before.names(spec.kind), after=after.names(spec.kind)
+                )
+            )
         for kind in LINK_KINDS:
             if kind == spec.kind:
                 continue  # 本 kind 由批量 UPDATE OR IGNORE 去重后再校正 position
@@ -1506,7 +1558,8 @@ async def merge_link_facets(
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for source in sources:
         await session.delete(source)
-    return await get_facet(session, spec.kind, target_id)
+    change.item = await get_facet(session, spec.kind, target_id)
+    return change
 
 
 async def merge_scalar_facets(
@@ -1514,20 +1567,26 @@ async def merge_scalar_facets(
     spec: _ScalarFacetSpec,
     target_id: int,
     source_id_set: set[int],
-) -> FacetItem | None:
+) -> FacetChange:
     """标量分类合并: 源名写成指向 target 的别名规则, 真值列一次批量改写."""
     target = await session.get(spec.entity, target_id)
     if target is None:
-        return None
+        return FacetChange()
     sources = await _load_named_sources(session, spec.entity, source_id_set, spec.label)
     source_names = [s.name for s in sources]
     for src_name in source_names:
         await _upsert_alias(session, spec.kind, src_name, target.name)
+    change = FacetChange(
+        renames=[FacetRename(kind=spec.kind, old=name, new=target.name) for name in sorted(source_names)],
+        changes=await _scalar_changes(session, spec, source_names, target.name),
+        aliased=sorted(source_names),
+    )
     await _bulk_set_scalar_field(session, spec.kind, source_names, target.name)
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for src in sources:
         await session.delete(src)
-    return await get_facet(session, spec.kind, target_id)
+    change.item = await get_facet(session, spec.kind, target_id)
+    return change
 
 
 def _favorite_entity(
