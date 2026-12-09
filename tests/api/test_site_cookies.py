@@ -94,6 +94,14 @@ async def test_login_test_reports_state_marker_and_sent_cookie_names(
         json={"text": _export(_c("dm", expirationDate=FUTURE), _c("old", expirationDate=PAST))},
     )
 
+    # javlibrary 声明已知被挡 (needs_browser), auto 下登录探测会直接走浏览器; 本机没有后端, 这里只验证直连的 cookie 与标记.
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    patched = await client.patch(
+        "config",
+        json={"scraping": {"site_config": {"javlibrary": {**site.model_dump(mode="json"), "use_browser": "off"}}}},
+    )
+    assert patched.status_code == 200
+
     seen = _stub(app, monkeypatch, '<a href="logout.php">x</a><a href="login.php">y</a>')
     resp = await client.post("config/sites/javlibrary/cookies/test")
     assert resp.status_code == 200
@@ -110,13 +118,7 @@ async def test_login_test_reports_state_marker_and_sent_cookie_names(
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
     assert (body["state"], body["reason"], body["marker"]) == ("unknown", "no_marker", None)
 
-    # 不走浏览器 (本机没有浏览器后端): 挑战页直接报被拦住.
-    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
-    patched = await client.patch(
-        "config",
-        json={"scraping": {"site_config": {"javlibrary": {**site.model_dump(mode="json"), "use_browser": "off"}}}},
-    )
-    assert patched.status_code == 200
+    # 不走浏览器 (use_browser=off): 挑战页直接报被拦住.
     _stub(app, monkeypatch, "<html>Just a moment...<script>window._cf_chl_opt={}</script></html>")
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
     assert (body["state"], body["reason"]) == ("unknown", "blocked")
