@@ -3,6 +3,7 @@
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from sqlalchemy import and_, bindparam, distinct, literal, or_, tuple_, update
@@ -13,9 +14,10 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...enums import ActorField, ActorGender
+from ...enums import ActorField, ActorGender, Language
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
+from ...utils.glyphs import to_target_glyphs
 from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
@@ -726,11 +728,13 @@ async def _existing_entity_name(
     *,
     keep: Callable[[str], bool] | None = None,
     prefer: Callable[[str], bool] | None = None,
+    only: Callable[[str], bool] | None = None,
 ) -> str:
     """库里没有同名实体、但有比对键相同的实体时, 改用那个实体的名字 (再套一次规则).
 
     同键有多个实体时取关联影片最多的, 打平取 id 最小; 解析后被剔除时保留原值.
     ``keep`` 判为真的写法不归并 (VR 标签只认固定写法); 同键候选里有 ``prefer`` 的写法时只在它们里挑.
+    ``only`` 非空时候选只认它判为真的写法 (挑完 ``prefer`` 之后再筛), 一个都没有就保留原值.
     """
     if keep is not None and keep(value):
         return value
@@ -741,6 +745,8 @@ async def _existing_entity_name(
     ).all()
     if prefer is not None and any(prefer(name) for _id, name in rows):
         rows = [row for row in rows if prefer(row[1])]
+    if only is not None:
+        rows = [row for row in rows if only(row[1])]
     if not rows:
         return value
     if len(rows) == 1:
@@ -756,10 +762,22 @@ async def _existing_entity_name(
     return value if resolved is None else resolved
 
 
-async def align_facets_to_existing(session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind) -> None:
+def _is_target_glyph(name: str, *, target: Language) -> bool:
+    return to_target_glyphs(name, target) == name
+
+
+async def align_facets_to_existing(
+    session: AsyncSession,
+    meta: Metadata,
+    rules_by_kind: RulesByKind,
+    *,
+    tag_glyph_target: Language | None = None,
+) -> None:
     """片商 / 发行商 / 系列 / 标签按比对键归到库里已有的实体名, 避免写出只差全半角、空白、标点的重名实体.
 
     只在自动写入 (刮削) 时调用. 标签逐个归并后去重保序; 属于 ``VR_TAGS`` 的写法保持原样, 同键候选里有 VR 写法时只归到它.
+    ``tag_glyph_target`` 非空 (开了标签翻译且目标是中文) 时, 标签只归到已是该目标字形的同键实体: 比对键会把繁体转简体,
+    日文字形的旧实体不能把新写入的中文标签改回日文字形; 没有这样的实体就保留新值.
     """
     for kind, spec in SCALAR_FACETS.items():
         value = facet_field_values(meta).names(kind)
@@ -788,6 +806,7 @@ async def align_facets_to_existing(session: AsyncSession, meta: Metadata, rules_
             rules_by_kind.get(FacetKind.TAG, {}),
             keep=is_vr_tag,
             prefer=is_vr_tag,
+            only=None if tag_glyph_target is None else partial(_is_target_glyph, target=tag_glyph_target),
         )
         for tag in tags
     ]
@@ -797,16 +816,21 @@ async def align_facets_to_existing(session: AsyncSession, meta: Metadata, rules_
 
 
 async def apply_facet_rules_to_metadata(
-    session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind, *, align_keys: bool = False
+    session: AsyncSession,
+    meta: Metadata,
+    rules_by_kind: RulesByKind,
+    *,
+    align_keys: bool = False,
+    tag_glyph_target: Language | None = None,
 ) -> None:
     """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用.
 
     ``align_keys`` 只在自动写入 (刮削) 打开: 规则之后, 标量分类与标签再按比对键归到库里已有的同键实体;
-    须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值.
+    须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值. ``tag_glyph_target`` 见 ``align_facets_to_existing``.
     """
     apply_metadata_facet_fields(meta, rules_by_kind)
     if align_keys:
-        await align_facets_to_existing(session, meta, rules_by_kind)
+        await align_facets_to_existing(session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target)
     session.add(meta)
     await session.flush()
 
