@@ -169,11 +169,11 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ### 比对键与重名查重
 
-`Actor` / `ActorAlias` / `Studio` / `Publisher` / `Series` 各有 `match_key` 列 (索引, 非唯一), 值为 `utils/name_key.py::match_key(name)`: NFKC、大小写折叠, 删除空白、中点、引号撇号、句点、连字符与波浪线, 括号统一为圆括号, 片假名长音保留; 幂等. 列由 ORM 的写前事件 (`db/models.py` 末尾) 维护, 创建与改名路径都覆盖; 迁移回填存量.
+`Actor` / `ActorAlias` / `Tag` / `Studio` / `Publisher` / `Series` 各有 `match_key` 列 (索引, 非唯一), 值为 `utils/name_key.py::match_key(name)`: NFKC、大小写折叠, 删除空白、中点、引号撇号、句点、顿号逗号斜线、连字符与波浪线、不可见字符 (类别 Cf 与变体选择符), 汉字转简体字形, 括号统一为圆括号, 片假名长音保留; 幂等. 简体字形只用于比较, 不改存库的名字. 列由 ORM 的写前事件 (`db/models.py` 末尾) 维护, 创建与改名路径都覆盖; 迁移回填存量.
 
-比对键只用于判断「是不是同一个」. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建.
+比对键只用于判断「是不是同一个」, 且只在自动写入 (`WriteMode.AUTO`, 刮削) 时用于归一; 手动写入 (PATCH、合并等) 保留用户写的值. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 标签逐个同样归并后去重保序, 属于 `parsing/file_info.py::VR_TAGS` 的写法不归并, 同键候选里有 VR 写法时只归到它 (VR 判定要求标签整体等于该词表). 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建; 名字不含汉字或假名 (纯拉丁字母, 如大小写不同的两个英文名) 时不按键解析.
 
-`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、写下的别名规则或别名行、被改名实体的原名), 撤销依据于此. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出. 流程见 [task-system.md](task-system.md).
+`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
 
 ### 演员身份与人物元数据
 
