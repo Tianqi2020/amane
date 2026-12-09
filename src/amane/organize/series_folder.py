@@ -8,6 +8,7 @@ import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 
+from ..utils.name_key import match_key
 from ..utils.path import path_is_under, path_key
 from .template import PATH_FIELD_ELLIPSIS
 
@@ -41,7 +42,7 @@ def folder_key(value: str) -> str:
 
 
 def folder_matches(folder: str, candidates: Sequence[str | None]) -> bool:
-    """文件夹名与任一非空候选一致. 文件夹名以 ``…`` 结尾时 (整理会截断超长字段) 按前缀比对."""
+    """文件夹名与任一非空候选一致 (``folder_key`` 或 ``match_key`` 相等). 文件夹名以 ``…`` 结尾时 (整理会截断超长字段) 按前缀比对."""
     truncated = folder.endswith(PATH_FIELD_ELLIPSIS)
     key = folder_key(folder.removesuffix(PATH_FIELD_ELLIPSIS) if truncated else folder)
     if not key:
@@ -53,6 +54,9 @@ def folder_matches(folder: str, candidates: Sequence[str | None]) -> bool:
         if not other:
             continue
         if other.startswith(key) if truncated else other == key:
+            return True
+        # 比对键更宽: 连字符、点、引号、各式括号的差异也算一致.
+        if not truncated and match_key(candidate) == match_key(folder) != "":
             return True
     return False
 
