@@ -1,7 +1,7 @@
 """孤儿分类实体: 判定 (被引用 / 用户动过) 与删除."""
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlmodel import col, select
 
 from amane.db.models import (
@@ -15,12 +15,21 @@ from amane.db.models import (
     MetadataTag,
     Publisher,
     Series,
+    SeriesCatalog,
     SeriesCatalogLink,
     Studio,
     Tag,
+    Task,
+    TaskStatus,
     TaskType,
 )
+from amane.db.repos import OrphanCleanupBusy
 from amane.db.repository import Repository
+
+
+def _must(value: int | None) -> int:
+    assert value is not None
+    return value
 
 
 async def _add(repo: Repository, *rows: object) -> None:
@@ -93,13 +102,13 @@ async def test_actor_touch_markers(repo: Repository) -> None:
         Actor(name="推送演员"),
     )
     actors = {a.name: a for a in await repo.get_actors_by_names(["别名演员", "挂标签演员", "推送演员"])}
-    assert all(a.id is not None for a in actors.values())
+    ids = {name: _must(actor.id) for name, actor in actors.items()}
     await _add(
         repo,
-        ActorAlias(actor_id=actors["别名演员"].id, name="另一个名字"),
-        ActorUserTag(actor_id=actors["挂标签演员"].id, user_tag_id=ut[0].id),
+        ActorAlias(actor_id=ids["别名演员"], name="另一个名字"),
+        ActorUserTag(actor_id=ids["挂标签演员"], user_tag_id=ut[0].id),
     )
-    await repo.create_task(TaskType.ACTOR_PUSH, {"actor_ids": [actors["推送演员"].id], "force": False})
+    await repo.create_task(TaskType.ACTOR_PUSH, {"actor_ids": [ids["推送演员"]], "force": False})
     got = await _names(repo, FacetKind.ACTOR)
     assert got["items"] == ["空白演员"]
     assert got["protected"] == ["actor_push", "aliases", "locked_fields", "user_tag"]
@@ -117,6 +126,48 @@ async def test_actor_referenced_through_alias_is_kept(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_person_data_and_catalog_link_protect(repo: Repository) -> None:
+    await _add(
+        repo,
+        Actor(name="有资料", raw={"javdb": {"name": "x"}}),
+        Actor(name="有头像", image_urls=["http://x/a.jpg"]),
+        Actor(name="有来源", field_sources={"birthday": "javdb"}),
+        Actor(name="有外部ID", provider_ids={"javdb": "1"}),
+        Actor(name="空档案"),
+        Series(name="已关联清单"),
+        Series(name="解析失败"),
+        Series(name="无关联"),
+    )
+    catalog = SeriesCatalog(dmm_series_id="123", name="清单")
+    await _add(repo, catalog)
+    series = {s_.name: s_.id for s_ in (await repo.find_orphan_facets([FacetKind.SERIES]))[0].items}
+    # 找不到 id 时 (已被保护) 直接查表.
+    async with repo._session() as session:
+        by_name = {s_.name: _must(s_.id) for s_ in (await session.exec(select(Series))).all()}
+    assert catalog.id is not None and series
+    await _add(
+        repo,
+        SeriesCatalogLink(series_id=by_name["已关联清单"], catalog_id=catalog.id),
+        SeriesCatalogLink(series_id=by_name["解析失败"], catalog_id=None, error="x"),
+    )
+    actors = await _names(repo, FacetKind.ACTOR)
+    assert actors["items"] == ["空档案"]
+    assert actors["protected"] == ["person_data"]
+    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
+    assert scan.protected["person_data"] == 4
+    got = await _names(repo, FacetKind.SERIES)
+    assert got["items"] == ["无关联", "解析失败"]
+    assert got["protected"] == ["series_catalog"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_requested_kinds_are_scanned(repo: Repository) -> None:
+    await _add(repo, Tag(name="孤标签"), Studio(name="孤商"))
+    scans = await repo.find_orphan_facets([FacetKind.STUDIO])
+    assert [scan.kind for scan in scans] == [FacetKind.STUDIO]
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_find_does_not_modify_and_delete_removes_dependents(repo: Repository) -> None:
     await repo.upsert_metadata("AAA-004", tags=["在用"])
     await _add(repo, Tag(name="孤标签"), Series(name="孤系列"), Actor(name="孤演员"))
@@ -127,13 +178,26 @@ async def test_find_does_not_modify_and_delete_removes_dependents(repo: Reposito
     async with repo._session() as session:
         assert len((await session.exec(select(Tag))).all()) >= 2  # 查找不删
 
-    deleted = await repo.delete_orphan_facets()
-    assert deleted[FacetKind.TAG] == 1
-    assert deleted[FacetKind.SERIES] == 1
-    assert deleted[FacetKind.ACTOR] == 1
+    scans = {scan.kind: scan for scan in await repo.delete_orphan_facets()}
+    assert [i.name for i in scans[FacetKind.TAG].items] == ["孤标签"]
+    assert [i.name for i in scans[FacetKind.SERIES].items] == ["孤系列"]
+    assert [i.name for i in scans[FacetKind.ACTOR].items] == ["孤演员"]
     async with repo._session() as session:
         assert [t.name for t in (await session.exec(select(Tag))).all()] == ["在用"]
         assert (await session.exec(select(SeriesCatalogLink))).all() == []
         assert (await session.exec(select(Actor).where(col(Actor.name) == "孤演员"))).all() == []
     # 再跑一遍没有可删的.
-    assert all(count == 0 for count in (await repo.delete_orphan_facets()).values())
+    assert all(not scan.items for scan in await repo.delete_orphan_facets())
+
+
+@pytest.mark.parametrize("status", [TaskStatus.QUEUED, TaskStatus.RUNNING])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_refused_inside_transaction_when_any_task_active(repo: Repository, status: TaskStatus) -> None:
+    await _add(repo, Tag(name="孤标签"))
+    task = await repo.create_task(TaskType.CLEANUP, {"x": 1})  # 不是刮削 / 整理也算
+    async with repo._session() as session:
+        await session.exec(update(Task).where(col(Task.id) == task.id).values(status=status))
+        await session.commit()
+    with pytest.raises(OrphanCleanupBusy):
+        await repo.delete_orphan_facets()
+    assert (await _names(repo, FacetKind.TAG))["items"] == ["孤标签"]

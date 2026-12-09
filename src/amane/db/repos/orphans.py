@@ -4,12 +4,13 @@
 用户标签 (``UserTag``) 是用户自建的, 不在范围内.
 """
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Any, Final
 
+from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, text
 from sqlalchemy import delete as sqla_delete
-from sqlmodel import col, select
+from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import (
@@ -30,6 +31,7 @@ from ..models import (
     Studio,
     Tag,
     Task,
+    TaskStatus,
     TaskType,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -54,10 +56,22 @@ _ENTITY: Final[dict[FacetKind, type[_Entity]]] = {
     FacetKind.SERIES: Series,
 }
 
-_LINK_FK = {
-    FacetKind.ACTOR: MetadataActor.actor_id,
-    FacetKind.DIRECTOR: MetadataDirector.director_id,
-    FacetKind.TAG: MetadataTag.tag_id,
+# 关联表: 有行即被引用.
+_LINK: Final[dict[FacetKind, tuple[Any, Any]]] = {
+    FacetKind.ACTOR: (MetadataActor, MetadataActor.actor_id),
+    FacetKind.DIRECTOR: (MetadataDirector, MetadataDirector.director_id),
+    FacetKind.TAG: (MetadataTag, MetadataTag.tag_id),
+}
+# 影片真值列里的名字: 列表列 (JSON) 与标量列.
+_LIST_COLUMN: Final[dict[FacetKind, str]] = {
+    FacetKind.ACTOR: "actors",
+    FacetKind.DIRECTOR: "directors",
+    FacetKind.TAG: "tags",
+}
+_SCALAR_COLUMN: Final[dict[FacetKind, Any]] = {
+    FacetKind.STUDIO: Metadata.studio,
+    FacetKind.PUBLISHER: Metadata.publisher,
+    FacetKind.SERIES: Metadata.series,
 }
 
 PROTECT_FAVORITE: Final = "favorite"
@@ -67,6 +81,12 @@ PROTECT_USER_TAG: Final = "user_tag"
 PROTECT_LOCKED: Final = "locked_fields"
 PROTECT_ALIASES: Final = "aliases"
 PROTECT_PUSHED: Final = "actor_push"
+PROTECT_PERSON: Final = "person_data"
+PROTECT_CATALOG: Final = "series_catalog"
+
+
+class OrphanCleanupBusy(Exception):
+    """删除时队列里有排队或运行中的任务."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,63 +105,66 @@ class OrphanKindScan:
     protected: dict[str, int] = field(default_factory=dict)
 
 
-async def _referenced_names(session: AsyncSession) -> dict[FacetKind, set[str]]:
-    """影片上真值列里出现的名字 (演员 / 导演 / 标签是 JSON 列表, 制作商 / 发行商 / 系列是标量)."""
-    names: dict[FacetKind, set[str]] = {kind: set() for kind in ORPHAN_KINDS}
-    for kind, column in (
-        (FacetKind.ACTOR, Metadata.actors),
-        (FacetKind.DIRECTOR, Metadata.directors),
-        (FacetKind.TAG, Metadata.tags),
-    ):
-        for values in (await session.exec(select(col(column)))).all():
-            names[kind].update(n for n in values or [] if isinstance(n, str))
-    for kind, column in (
-        (FacetKind.STUDIO, Metadata.studio),
-        (FacetKind.PUBLISHER, Metadata.publisher),
-        (FacetKind.SERIES, Metadata.series),
-    ):
-        names[kind].update(
-            n
-            for n in ((await session.exec(select(col(column)).where(col(column).is_not(None)))).all())
-            if isinstance(n, str)
-        )
-    names[FacetKind.STUDIO].discard("")
-    names[FacetKind.PUBLISHER].discard("")
-    names[FacetKind.SERIES].discard("")
+def _json_nonempty(column: Any) -> ColumnElement[bool]:
+    """JSON 列是非空对象 / 数组 (在 SQL 里判, 不把整列读回来)."""
+    items = func.json_each(column).table_valued("value")
+    return and_(func.json_type(column).in_(("object", "array")), exists(select(literal(1)).select_from(items)))
+
+
+async def _referenced_names(session: AsyncSession, kinds: Iterable[FacetKind]) -> dict[FacetKind, set[str]]:
+    """影片真值列里出现的名字, 每种一次 ``DISTINCT`` 查询 (列表列用 ``json_each``, 列名取自固定表)."""
+    conn = await session.connection()
+    names: dict[FacetKind, set[str]] = {}
+    for kind in kinds:
+        if kind in _LIST_COLUMN:
+            sql = f"SELECT DISTINCT j.value FROM metadata AS m, json_each(m.{_LIST_COLUMN[kind]}) AS j"
+            rows = (await conn.execute(text(sql))).scalars().all()
+        else:
+            column = _SCALAR_COLUMN[kind]
+            rows = (await conn.execute(select(column).where(column.is_not(None)).distinct())).scalars().all()
+        names[kind] = {name for name in rows if isinstance(name, str) and name}
     return names
 
 
-async def _rule_and_review_names(session: AsyncSession) -> tuple[dict[FacetKind, set[str]], dict[FacetKind, set[str]]]:
+async def _rule_and_review_names(
+    session: AsyncSession, kinds: Collection[FacetKind]
+) -> tuple[dict[FacetKind, set[str]], dict[FacetKind, set[str]]]:
     """分类规则 (别名 / 屏蔽) 与重名查重记录里出现过的名字, 按种类."""
+    conn = await session.connection()
     rule_names: dict[FacetKind, set[str]] = {}
     for kind, source, target in (
-        await session.exec(select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)))
+        await conn.execute(select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)))
     ).all():
-        bucket = rule_names.setdefault(kind, set())
-        bucket.add(source)
-        if target:
-            bucket.add(target)
+        if kind in kinds:
+            bucket = rule_names.setdefault(kind, set())
+            bucket.add(source)
+            if target:
+                bucket.add(target)
     review_names: dict[FacetKind, set[str]] = {}
-    review_rows = await session.exec(
-        select(
-            col(FacetDedupReview.kind),
-            col(FacetDedupReview.names),
-            col(FacetDedupReview.suggested_canonical),
-            col(FacetDedupReview.decided_canonical),
+    for kind, names, suggested, decided in (
+        await conn.execute(
+            select(
+                col(FacetDedupReview.kind),
+                col(FacetDedupReview.names),
+                col(FacetDedupReview.suggested_canonical),
+                col(FacetDedupReview.decided_canonical),
+            )
         )
-    )
-    for kind, names, suggested, decided in review_rows.all():
-        bucket = review_names.setdefault(kind, set())
-        bucket.update(n for n in names or [] if isinstance(n, str))
-        bucket.update(n for n in (suggested, decided) if n)
+    ).all():
+        if kind in kinds:
+            bucket = review_names.setdefault(kind, set())
+            bucket.update(n for n in names or [] if isinstance(n, str))
+            bucket.update(n for n in (suggested, decided) if n)
     return rule_names, review_names
 
 
 async def _pushed_actor_ids(session: AsyncSession) -> set[int]:
     """演员推送任务载荷里明确列出的演员 id (推送全部演员的不算单个演员被动过)."""
     ids: set[int] = set()
-    rows = await session.exec(select(col(Task.payload)).where(col(Task.type) == TaskType.ACTOR_PUSH))
-    for payload in rows.all():
+    conn = await session.connection()
+    for payload in (
+        await conn.execute(select(col(Task.payload)).where(col(Task.type) == TaskType.ACTOR_PUSH))
+    ).scalars():
         raw = (payload or {}).get("actor_ids")
         if isinstance(raw, list):
             ids.update(i for i in raw if isinstance(i, int))
@@ -152,64 +175,110 @@ def _bump(scan: OrphanKindScan, reason: str) -> None:
     scan.protected[reason] = scan.protected.get(reason, 0) + 1
 
 
-async def scan_orphans(session: AsyncSession, kinds: Iterable[FacetKind]) -> list[OrphanKindScan]:
-    """按 ``kinds`` 顺序返回各类扫描结果.
+def _candidate_query(kind: FacetKind) -> Any:
+    """没有关联表行的实体, 只取需要的列; 用户动过的标记在 SQL 里算成布尔列."""
+    model: Any = _ENTITY[kind]
+    columns: list[Any] = [model.id.label("id"), model.name.label("name")]
+    if kind is not FacetKind.ACTOR:
+        columns.append(model.is_favorite.label("favorite"))
+    else:
+        columns += [
+            _json_nonempty(Actor.locked_fields).label("locked"),
+            or_(
+                _json_nonempty(Actor.raw),
+                _json_nonempty(Actor.field_sources),
+                _json_nonempty(Actor.provider_ids),
+                _json_nonempty(Actor.image_urls),
+            ).label("person"),
+            exists(select(literal(1)).where(col(ActorUserTag.actor_id) == col(Actor.id))).label("user_tagged"),
+            exists(select(literal(1)).where(col(ActorAlias.actor_id) == col(Actor.id))).label("has_alias"),
+        ]
+    if kind is FacetKind.SERIES:
+        columns.append(
+            exists(
+                select(literal(1)).where(
+                    col(SeriesCatalogLink.series_id) == col(Series.id), col(SeriesCatalogLink.catalog_id).is_not(None)
+                )
+            ).label("cataloged")
+        )
+    stmt = select(*columns)
+    if kind in _LINK:
+        link, fk = _LINK[kind]
+        stmt = stmt.where(~exists(select(literal(1)).select_from(link).where(fk == model.id)))
+    return stmt.order_by(model.id)
 
-    「被影片引用」= 关联表有行, 或名字出现在任一影片的真值列里 (演员的别名也算); 二者有一即保留.
+
+async def scan_orphans(session: AsyncSession, kinds: Iterable[FacetKind]) -> list[OrphanKindScan]:
+    """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果.
+
+    「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算); 二者有一即保留.
     「用户动过」(任一成立即保留, 拿不准一律算动过):
     - 收藏 (``is_favorite``): 导演 / 标签 / 制作商 / 发行商 / 系列;
     - 出现在分类规则 (``FacetRule`` 的源名或目标名) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
     - 演员: 挂过用户标签 (``ActorUserTag``)、有锁定字段 (手动改过人物字段 / 头像都会加锁)、有别名行
-      (别名行不区分来源, 手动与刮削写入无从分辨)、被明确列入某个演员推送任务.
+      (别名行不区分来源, 手动与刮削写入无从分辨)、被明确列入某个演员推送任务、
+      有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列);
+    - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
+    导演只有名字与收藏位, 没有别的资料列.
     """
-    wanted = [kind for kind in ORPHAN_KINDS if kind in set(kinds)]
-    referenced = await _referenced_names(session)
-    rule_names, review_names = await _rule_and_review_names(session)
-    pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted else set()
+    wanted_set = set(kinds)
+    wanted = [kind for kind in ORPHAN_KINDS if kind in wanted_set]
+    referenced = await _referenced_names(session, wanted)
+    rule_names, review_names = await _rule_and_review_names(session, wanted_set)
+    pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted_set else set()
+    conn = await session.connection()
     results: list[OrphanKindScan] = []
     for kind in wanted:
         scan = OrphanKindScan(kind=kind)
         results.append(scan)
-        model = _ENTITY[kind]
-        linked: set[int] = set()
-        if kind in _LINK_FK:
-            linked = set((await session.exec(select(_LINK_FK[kind]).distinct())).all())
-        alias_of: dict[int, list[str]] = {}
-        user_tagged: set[int] = set()
+        rows = [row for row in (await conn.execute(_candidate_query(kind))).all() if row.name not in referenced[kind]]
+        alias_names: dict[int, list[str]] = {}
         if kind is FacetKind.ACTOR:
-            for actor_id, alias in (await session.exec(select(col(ActorAlias.actor_id), col(ActorAlias.name)))).all():
-                alias_of.setdefault(actor_id, []).append(alias)
-            user_tagged = set((await session.exec(select(ActorUserTag.actor_id).distinct())).all())
-        for entity in (await session.exec(select(model).order_by(col(model.id)))).all():
-            if entity.id is None:
-                continue
-            if entity.id in linked or entity.name in referenced[kind]:
-                continue
-            if kind is FacetKind.ACTOR and any(a in referenced[kind] for a in alias_of.get(entity.id, [])):
+            for chunk in chunks([row.id for row in rows if row.has_alias]):
+                for actor_id, alias in (
+                    await conn.execute(
+                        select(col(ActorAlias.actor_id), col(ActorAlias.name)).where(
+                            col(ActorAlias.actor_id).in_(chunk)
+                        )
+                    )
+                ).all():
+                    alias_names.setdefault(actor_id, []).append(alias)
+        for row in rows:
+            if kind is FacetKind.ACTOR and any(a in referenced[kind] for a in alias_names.get(row.id, [])):
                 continue
             scan.unreferenced += 1
             reasons: list[str] = []
-            if getattr(entity, "is_favorite", False):
+            if kind is not FacetKind.ACTOR and row.favorite:
                 reasons.append(PROTECT_FAVORITE)
-            if entity.name in rule_names.get(kind, ()):
+            if row.name in rule_names.get(kind, ()):
                 reasons.append(PROTECT_FACET_RULE)
-            if entity.name in review_names.get(kind, ()):
+            if row.name in review_names.get(kind, ()):
                 reasons.append(PROTECT_DEDUP_REVIEW)
-            if isinstance(entity, Actor):
-                if entity.id in user_tagged:
+            if kind is FacetKind.ACTOR:
+                if row.user_tagged:
                     reasons.append(PROTECT_USER_TAG)
-                if entity.locked_fields:
+                if row.locked:
                     reasons.append(PROTECT_LOCKED)
-                if entity.id in alias_of:
+                if row.has_alias:
                     reasons.append(PROTECT_ALIASES)
-                if entity.id in pushed:
+                if row.id in pushed:
                     reasons.append(PROTECT_PUSHED)
+                if row.person:
+                    reasons.append(PROTECT_PERSON)
+            if kind is FacetKind.SERIES and row.cataloged:
+                reasons.append(PROTECT_CATALOG)
             if reasons:
                 for reason in reasons:
                     _bump(scan, reason)
                 continue
-            scan.items.append(OrphanEntity(id=entity.id, name=entity.name))
+            scan.items.append(OrphanEntity(id=row.id, name=row.name))
     return results
+
+
+async def _active_task_exists(session: AsyncSession) -> bool:
+    conn = await session.connection()
+    stmt = select(literal(1)).where(col(Task.status).in_([TaskStatus.QUEUED, TaskStatus.RUNNING])).limit(1)
+    return (await conn.execute(stmt)).first() is not None
 
 
 class OrphansRepoMixin(RepositoryMixinBase):
@@ -218,15 +287,23 @@ class OrphansRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await scan_orphans(session, kinds)
 
-    async def delete_orphan_facets(self, kinds: Iterable[FacetKind] = ORPHAN_KINDS) -> dict[FacetKind, int]:
-        """单个写事务内重新扫描并删除孤儿 (含别名行 / 系列清单关联等附属行); 返回每类删除数.
+    async def has_active_tasks(self) -> bool:
+        """有任何排队或运行中的任务."""
+        async with self._session() as session:
+            return await _active_task_exists(session)
+
+    async def delete_orphan_facets(self, kinds: Iterable[FacetKind] = ORPHAN_KINDS) -> list[OrphanKindScan]:
+        """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``), 再重新扫描并删除孤儿
+        (含别名行 / 系列清单关联等附属行); 返回这次事务内扫描到并已删除的结果 (``items`` 即被删的).
 
         图片: 演员头像只存 URL (``image_urls``), 本地缓存在 ``Resource`` 按 URL 共享, 现有的删除分类路径也不回收它, 这里同样不动.
         """
-        deleted: dict[FacetKind, int] = {}
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            for scan in await scan_orphans(session, kinds):
+            if await _active_task_exists(session):
+                raise OrphanCleanupBusy
+            scans = await scan_orphans(session, kinds)
+            for scan in scans:
                 ids = [item.id for item in scan.items]
                 model = _ENTITY[scan.kind]
                 for chunk in chunks(ids):
@@ -238,6 +315,5 @@ class OrphansRepoMixin(RepositoryMixinBase):
                             sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(chunk))
                         )
                     await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
-                deleted[scan.kind] = len(ids)
             await session.commit()
-        return deleted
+        return scans

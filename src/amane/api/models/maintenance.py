@@ -29,3 +29,4 @@ class OrphanCleanupResponse(BaseModel):
     dry_run: bool
     kinds: list[OrphanKindReport]
     deleted_total: int = 0
+    backup: str | None = Field(default=None, description="删除前生成的数据库备份路径; dry_run 时为空")

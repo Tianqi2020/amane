@@ -12,7 +12,7 @@ from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile
 from .organize_intents import OrganizeIntentsRepoMixin
-from .orphans import ORPHAN_KINDS, OrphanEntity, OrphanKindScan, OrphansRepoMixin
+from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
     SeriesCatalogDetail,
@@ -42,6 +42,7 @@ __all__ = [
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
     "OrganizeIntentsRepoMixin",
+    "OrphanCleanupBusy",
     "OrphanEntity",
     "OrphanKindScan",
     "OrphansRepoMixin",

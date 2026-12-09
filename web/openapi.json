@@ -649,7 +649,7 @@
           "maintenance"
         ],
         "summary": "Cleanup Orphans",
-        "description": "找出没有任何影片引用、且用户没动过的分类实体; ``dry_run=false`` 才删除.\n\n判定依据见 ``db/repos/orphans.py::scan_orphans``. 删除时队列里有排队或运行中的刮削 / 整理 / 刷新 / 演员刮削则 409, 等队列空了再执行.",
+        "description": "找出没有任何影片引用、且用户没动过的分类实体; ``dry_run=false`` 才删除.\n\n判定依据见 ``db/repos/orphans.py::scan_orphans``. 删除不可撤回: 删除前先用 SQLite 在线备份把数据库复制到数据目录下的\n``backups/`` (文件名 ``amane.db.pre-migrate-orphans-<时间戳>.bak``, 保留最近 5 份), 备份失败就不删.\n队列里有任何排队或运行中的任务时 409, 等队列空了再执行 (dry_run 不受限).",
         "operationId": "cleanup_orphans",
         "requestBody": {
           "content": {
@@ -19107,6 +19107,18 @@
             "type": "integer",
             "title": "Deleted Total",
             "default": 0
+          },
+          "backup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backup",
+            "description": "删除前生成的数据库备份路径; dry_run 时为空"
           }
         },
         "type": "object",
@@ -23705,13 +23717,7 @@
           "cleared_field_reviews": {
             "type": "integer",
             "title": "Cleared Field Reviews",
-            "description": "重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留)",
-            "default": 0
-          },
-          "cleared_identity_reviews": {
-            "type": "integer",
-            "title": "Cleared Identity Reviews",
-            "description": "重刮范围内清掉的身份待审数 (清掉即解除暂扣)",
+            "description": "一定会重新读旧 NFO 的重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留); 身份待审不清, 由重刮重新判定",
             "default": 0
           }
         },

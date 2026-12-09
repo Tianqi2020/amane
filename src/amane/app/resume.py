@@ -51,9 +51,7 @@ class ResumeOutcome(BaseModel):
     kept_organized: int = 0
     """已整理落盘而没有重刮的影片数."""
     cleared_field_reviews: int = 0
-    """重刮范围内清掉的字段审核 (待审与大模型判定的; 人工的保留)."""
-    cleared_identity_reviews: int = 0
-    """重刮范围内清掉的身份待审 (清掉即解除暂扣; 已处理的保留)."""
+    """一定会重新读旧 NFO 的重刮范围内清掉的字段审核 (待审与大模型判定的; 人工的保留)."""
 
 
 async def snapshot_unfinished(repo: Repository) -> frozenset[int]:
@@ -102,39 +100,31 @@ def _refresh_covers(refresh: RefreshPayload, media: MediaFile) -> bool:
 async def _clear_stale_reviews(
     repo: Repository,
     new_scrapes: Sequence[tuple[ScrapePayload, int]],
-    refreshes: Sequence[tuple[RefreshPayload, int]],
     files: dict[int, MediaFile],
-) -> tuple[int, int]:
-    """清掉本次重刮范围内的旧审核 (上一轮的结论可能是错的); 范围 = 重提的刮削与被刷新覆盖的文件所涉影片."""
-    file_ids: set[int] = set()
+    *,
+    auto_on_scrape: bool,
+) -> int:
+    """清掉本次重刮一定会重新判定的影片的旧字段审核, 返回清掉的条数.
+
+    范围: 重提的、有文件的刮削, 且载荷 ``legacy_nfo`` 为真, 或 ``nfo_import.auto_on_scrape`` 开着 (此时有文件的刮削都读旧 NFO).
+    只按番号的刮削与刷新派生的刮削不在范围内: 它们不一定读旧 NFO, 清了就没人重新判定.
+    身份待审不在这里删: 暂扣保持到重刮经 ``record_identity`` 重新判定完成.
+    """
     metadata_ids: set[int] = set()
     for scrape, _ in new_scrapes:
-        if scrape.media_file_id is not None:
-            media = files.get(scrape.media_file_id)
-            if media is not None:
-                file_ids.add(scrape.media_file_id)
-                if media.metadata_id is not None:
-                    metadata_ids.add(media.metadata_id)
-        elif (meta := await repo.get_metadata_by_number(scrape.number)) is not None and meta.id is not None:
-            metadata_ids.add(meta.id)
-    for refresh, _ in refreshes:
-        for media in await repo.list_media_files(status=refresh.scrape, library_id=refresh.library_id, limit=None):
-            if media.id is not None:
-                file_ids.add(media.id)
-            if media.metadata_id is not None:
-                metadata_ids.add(media.metadata_id)
-    fields, identities = await repo.clear_stale_reviews(metadata_ids=metadata_ids, media_file_ids=file_ids)
-    logger.info(
-        "resume restart cleared stale reviews",
-        field_reviews=fields,
-        identity_reviews=identities,
-        files=len(file_ids),
-        metadata=len(metadata_ids),
-    )
-    return fields, identities
+        if scrape.media_file_id is None or not (scrape.legacy_nfo or auto_on_scrape):
+            continue
+        media = files.get(scrape.media_file_id)
+        if media is not None and media.metadata_id is not None:
+            metadata_ids.add(media.metadata_id)
+    cleared = await repo.clear_stale_field_reviews(metadata_ids)
+    logger.info("resume restart cleared stale reviews", field_reviews=cleared, metadata=len(metadata_ids))
+    return cleared
 
 
-async def restart_unfinished(repo: Repository, scope: Collection[int]) -> ResumeOutcome:
+async def restart_unfinished(
+    repo: Repository, scope: Collection[int], *, auto_on_scrape: bool = False
+) -> ResumeOutcome:
     """取消未完成的链上任务, 把还没整理落盘的影片重新刮削 (``use_cache`` 只含译文缓存).
 
     - 排队的刮削: 同一文件多条只留 id 最大的那条的载荷 (优先级取最大); 按番号刮削 (无文件) 同理按番号去重.
@@ -227,12 +217,17 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
                 by_priority.setdefault(priority, []).append(payload)
             for priority, payloads in by_priority.items():
                 created.extend(await repo.create_tasks(task_type, payloads, priority=priority))
-        cleared_fields, cleared_identities = await _clear_stale_reviews(repo, new_scrapes, refreshes, files)
         cancelled = await _cancel(repo, queued)
     except BaseException:
         # 不留半批: 把本次已建的新任务取消, 旧任务仍在队列里 (取消旧任务是最后一步, 失败时多半一个也没取消).
         await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=[task.id for task in created if task.id is not None])
         raise
+    try:
+        # 新任务都建好、旧任务都取消之后才清: 失败只留着旧审核 (无害, 暂扣也还在), 不回滚任务.
+        cleared_fields = await _clear_stale_reviews(repo, new_scrapes, files, auto_on_scrape=auto_on_scrape)
+    except Exception:
+        logger.warning("resume restart: clearing stale reviews failed", exc_info=True)
+        cleared_fields = 0
     outcome = ResumeOutcome(
         action="restart",
         cancelled=cancelled,
@@ -241,7 +236,6 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
         resubmitted_organizes=len(organize_resubmits),
         kept_organized=len(kept_organized),
         cleared_field_reviews=cleared_fields,
-        cleared_identity_reviews=cleared_identities,
     )
     logger.info("resume restart", **outcome.model_dump(exclude={"action"}))
     return outcome

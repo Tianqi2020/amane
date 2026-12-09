@@ -286,7 +286,9 @@ async def decide_task_resume(
         if not runtime.resume_pending:
             raise HTTPException(status_code=409, detail="没有待决定的恢复")
         if req.action == "restart":
-            outcome = await restart_unfinished(repo, runtime.resume_scope)
+            outcome = await restart_unfinished(
+                repo, runtime.resume_scope, auto_on_scrape=runtime.config.hot.nfo_import.auto_on_scrape
+            )
         elif req.action == "discard":
             outcome = await discard_all(repo, runtime.resume_scope)
         else:

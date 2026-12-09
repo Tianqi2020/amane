@@ -198,9 +198,9 @@ class TaskResumeResponse(BaseModel):
     )
     kept_organized: int = Field(default=0, description="已整理落盘而没有重刮的影片数")
     cleared_field_reviews: int = Field(
-        default=0, description="重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留)"
+        default=0,
+        description="一定会重新读旧 NFO 的重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留); 身份待审不清, 由重刮重新判定",
     )
-    cleared_identity_reviews: int = Field(default=0, description="重刮范围内清掉的身份待审数 (清掉即解除暂扣)")
 
 
 class ScrapeRequest(BaseModel):

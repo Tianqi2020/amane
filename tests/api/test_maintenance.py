@@ -1,9 +1,15 @@
 """POST /maintenance/orphans: dry_run 默认只读, 删除时队列忙则 409."""
 
+import sqlite3
+from pathlib import Path
+
 import pytest
 from httpx2 import AsyncClient
+from sqlalchemy import update
+from sqlmodel import col
 
-from amane.db.models import Tag, TaskType
+from amane.api.routes import maintenance
+from amane.db.models import Tag, Task, TaskStatus, TaskType
 from amane.db.repository import Repository
 
 
@@ -32,21 +38,61 @@ async def test_dry_run_is_default_and_does_not_delete(client: AsyncClient, repo:
     assert again.json()["kinds"][0]["total"] == 2
 
 
+@pytest.mark.parametrize("task_type", [TaskType.SCRAPE, TaskType.CLEANUP])
+@pytest.mark.parametrize("running", [False, True])
 @pytest.mark.asyncio(loop_scope="function")
-async def test_delete_and_busy_conflict(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+async def test_busy_conflict_any_active_task(
+    client: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType, running: bool
+) -> None:
     await _add_tags(repo, "孤一")
-    busy = await repo.create_task(TaskType.SCRAPE, {"number": "AAA-001"})
+    payload: dict[str, object] = {"number": "AAA-001"} if task_type is TaskType.SCRAPE else {"x": 1}
+    task = await repo.create_task(task_type, payload)
+    if running:
+        async with repo._session() as session:
+            await session.exec(update(Task).where(col(Task.id) == task.id).values(status=TaskStatus.RUNNING))
+            await session.commit()
     refused = await client.post("maintenance/orphans", json={"dry_run": False})
     assert refused.status_code == 409
-    assert (await client.post("maintenance/orphans")).json()["kinds"][0]["total"] >= 0  # dry_run 不受限
-    assert busy.id is not None
-    await repo.fail_queued_tasks(error="x", task_ids=[busy.id])
+    assert (await client.post("maintenance/orphans")).status_code == 200  # dry_run 不受限
+    assert _by_kind((await client.post("maintenance/orphans")).json())["tag"]["total"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_backs_up_first_and_reports_scan(
+    client: AsyncClient, repo: Repository, stop_worker: None, app
+) -> None:
+    await _add_tags(repo, "孤一")
     done = await client.post("maintenance/orphans", json={"dry_run": False, "kinds": ["tag"]})
     assert done.status_code == 200
-    assert done.json()["deleted_total"] == 1
-    assert _by_kind(done.json())["tag"]["deleted"] == 1
+    body = done.json()
+    assert body["deleted_total"] == 1
+    assert [i["name"] for i in _by_kind(body)["tag"]["items"]] == ["孤一"]
+    assert _by_kind(body)["tag"]["deleted"] == 1
+    backup = Path(body["backup"])
+    assert backup.is_file() and backup.parent.name == "backups" and "orphans" in backup.name
+    # 备份是删除前的快照: 里面还有那个标签.
+    conn = sqlite3.connect(backup)
+    try:
+        assert conn.execute("select count(*) from tags where name = '孤一'").fetchone() == (1,)
+    finally:
+        conn.close()
     after = await client.post("maintenance/orphans", json={"kinds": ["tag"]})
     assert after.json()["kinds"][0]["total"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backup_failure_prevents_delete(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _add_tags(repo, "孤一")
+
+    def boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(maintenance, "backup_sqlite_database", boom)
+    resp = await client.post("maintenance/orphans", json={"dry_run": False})
+    assert resp.status_code == 500
+    assert _by_kind((await client.post("maintenance/orphans")).json())["tag"]["total"] == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")
