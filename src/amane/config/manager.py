@@ -874,6 +874,15 @@ class LLMConfig(BaseModel):
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
 
+    max_concurrency: int = Field(default=2, ge=1, le=64)
+    """同时在途的翻译请求数上限. 本地模型 (如 Ollama) 一次只能处理很少的并发, 超出的请求排队等候, 不会因排队超时."""
+
+    timeout: float = Field(default=60.0, gt=0, le=3600)
+    """单次请求超时秒数, 约为正常用时的数倍余量; 排队等并发名额的时间不计入; 超时自动重试一次.
+
+    本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
+    """
+
     @field_validator("system_prompt")
     @classmethod
     def _blank_system_prompt_is_unset(cls, value: str | None) -> str | None:

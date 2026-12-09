@@ -296,6 +296,28 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return [slot for slot in slots if slot is not None]
 
+    async def queued_scrape_legacy_nfo(self, media_ids: Sequence[int]) -> dict[int, bool]:
+        """这些文件各自最早一条 QUEUED 刮削任务载荷里的 ``legacy_nfo``; 没有排队任务的文件不在结果里."""
+        out: dict[int, bool] = {}
+        if not media_ids:
+            return out
+        extracted = func.json_extract(col(Task.payload), "$.media_file_id")
+        legacy = func.json_extract(col(Task.payload), "$.legacy_nfo")
+        async with self._session() as session:
+            for chunk in chunks(list(media_ids)):
+                rows = await session.exec(
+                    select(extracted, legacy)
+                    .where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status) == TaskStatus.QUEUED,
+                        extracted.in_(chunk),
+                    )
+                    .order_by(col(Task.id).asc())
+                )
+                for media_id, flag in rows.all():
+                    out.setdefault(int(media_id), bool(flag))
+        return out
+
     async def get_task(self, task_id: int) -> Task | None:
         async with self._session() as session:
             return await session.get(Task, task_id)

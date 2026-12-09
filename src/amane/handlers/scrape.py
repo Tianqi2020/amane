@@ -25,6 +25,7 @@ from ..media import materialize_images
 from ..observability import current
 from ..observability.models import SiteOutcomeKind
 from ..plugins.models import SourceDescriptor, SourceTrait
+from ..utils.language import needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
 from .identity import record_identity
@@ -192,8 +193,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
 
         # 翻译文本字段; 失败不阻断刮削.
+        translation_failed: list[str] = []
         if self._translator is not None:
-            await self._translate_metadata(result.metadata, field_language, CacheKind.trans in payload.use_cache)
+            translation_failed = await self._translate_metadata(
+                result.metadata, field_language, CacheKind.trans in payload.use_cache
+            )
 
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
@@ -289,6 +293,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 failed_sites=result.failed_sites,
                 outcomes=current().site_outcomes(),
                 legacy_nfo=legacy[0] if legacy is not None else None,
+                translation_failed=translation_failed,
             ),
             followups=[*actor_followups, *organize_followups],
         )
@@ -448,22 +453,38 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     async def _translate_metadata(
         self, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
-    ) -> None:
+    ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
+        返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名.
         """
         assert self._translator is not None
+        failed: list[str] = []
         fields = self._config.llm.translate_fields
         if MetadataField.TITLE in fields and metadata.title:
             translated = await self._translate_field(metadata.title, field_language, MetadataField.TITLE, use_cache)
             if translated:
                 metadata.title = translated
+            elif self._translation_missed(metadata.title, field_language, MetadataField.TITLE):
+                failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot:
             translated = await self._translate_field(metadata.plot, field_language, MetadataField.PLOT, use_cache)
             # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
             translated = strip_promo_boilerplate(translated)
             if translated:
                 metadata.plot = translated
+            elif self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
+                failed.append(str(MetadataField.PLOT))
+        return failed
+
+    @staticmethod
+    def _translation_missed(value: str, field_language: FieldLanguage, field: MetadataField) -> bool:
+        """译文为空且原文确实需要经 LLM 翻译 (非目标语言): 记 warning 并返回 True, 供结果标记以便重刮."""
+        target = field_language.get(field)
+        if target is None or not needs_llm_translation(value.strip(), target):
+            return False
+        current().warning("plot translation failed, kept original", field=str(field))
+        return True
 
     async def _translate_field(
         self, value: str, field_language: FieldLanguage, field: MetadataField, use_cache: bool

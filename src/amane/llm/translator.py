@@ -3,6 +3,7 @@
 已是目标语言返回 ``None``. ``build_translator`` 在 enabled=False 或缺 api_key 时返回 ``None``.
 """
 
+import asyncio
 import re
 from collections.abc import Mapping
 
@@ -22,8 +23,11 @@ from .model import build_model
 
 logger = structlog.get_logger()
 
-_TIMEOUT = 60.0
-"""LLM 请求超时 (秒). 重试由 SDK 按其默认策略承担, 翻译器不配置次数."""
+DEFAULT_TIMEOUT = 60.0
+"""LLM 单次请求超时 (秒) 的默认值. 重试由 SDK 按其默认策略承担, 翻译器不配置次数."""
+
+DEFAULT_MAX_CONCURRENCY = 2
+"""同时在途翻译请求数的默认上限."""
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 """去除提供商写进正文的思维链, 仅保留最终答案. ``ModelResponse.text`` 已排除 ``ThinkingPart``."""
@@ -90,6 +94,7 @@ class LLMTranslator:
         *,
         coalescer: TranslationCoalescer | None = None,
         rate_limit: float = 2.0,
+        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
         system_prompt: str | None = None,
         field_prompts: Mapping[MetadataField, str] | None = None,
     ) -> None:
@@ -100,6 +105,10 @@ class LLMTranslator:
         # LLM 端点独立限速, 与站点 host 限速隔离: 桶容量 1, 严格平滑.
         # 包住一次翻译调用; 该调用内部的重试由 SDK 客户端承担.
         self._limiter = AsyncLimiter(1, 1 / rate_limit)
+        # 并发上限: 限速只管发起频率, 不管在途数; 本地模型吃不下大量并发时请求会在服务端排队并撞上超时.
+        # 信号量在请求超时之外, 排队等名额的时间不计入超时 (超时只存在于 httpx 客户端的单次请求).
+        # 热重载重建 translator 时随之重建, 新上限生效; 过渡期内旧、新实例各自计数.
+        self._slots = asyncio.Semaphore(max(1, max_concurrency))
         self._system_prompt = system_prompt
         self._field_prompts: Mapping[MetadataField, str] = field_prompts or {}
 
@@ -157,12 +166,20 @@ class LLMTranslator:
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system_prompt), UserPromptPart(content=user_prompt)])
         ]
-        async with self._limiter:
-            try:
-                response = await model_request(self._model, messages)
-            except Exception as e:
-                logger.warning("LLM request failed, retries exhausted", error=str(e))
-                return None
+        # 请求失败 (含超时) 自动重试一次; 重试同样先拿并发名额, 不在占着名额时等待.
+        response = None
+        for attempt in (1, 2):
+            async with self._slots, self._limiter:
+                try:
+                    response = await model_request(self._model, messages)
+                    break
+                except Exception as e:
+                    if attempt == 1:
+                        logger.info("LLM request failed, retrying once", error=str(e))
+                        continue
+                    logger.warning("LLM request failed, retries exhausted", error=str(e))
+                    return None
+        assert response is not None
         text = response.text
         return _THINK.sub("", text).strip() if text else None
 
@@ -175,6 +192,8 @@ def build_translator(
     base_url: str,
     model: str,
     rate_limit: float,
+    max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+    timeout: float = DEFAULT_TIMEOUT,
     proxy: str | None = None,
     system_prompt: str | None = None,
     field_prompts: Mapping[MetadataField, str] | None = None,
@@ -185,12 +204,13 @@ def build_translator(
     if not enabled or not api_key:
         return None
     # 翻译路径自建传输客户端 (proxy + 超时) 并交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
-    http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
+    http_client = AsyncClient(proxy=proxy, timeout=Timeout(timeout), follow_redirects=True)
     return LLMTranslator(
         build_model(api_type, base_url=base_url, api_key=api_key, model=model, http_client=http_client),
         cache,
         coalescer=coalescer,
         rate_limit=rate_limit,
+        max_concurrency=max_concurrency,
         system_prompt=system_prompt,
         field_prompts=field_prompts,
     )
