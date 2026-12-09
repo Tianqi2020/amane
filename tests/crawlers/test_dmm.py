@@ -662,3 +662,43 @@ async def test_search_url_follows_base_url(base_url: str | None, expected_prefix
     urls = [call.args[0] for call in client.get_html.call_args_list]
     assert urls
     assert all(url.startswith(expected_prefix) for url in urls)
+
+
+_MONO_CID_URL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=dazd323/"
+_PERFORMER_URL = "https://www.dmm.co.jp/mono/dvd/-/detail/performer/=/cid=dazd323/"
+
+
+def _mono_with_button(names: list[str]) -> str:
+    links = "".join(f'<a href="/mono/dvd/-/list/=/article=actress/id={i}/">{n}</a>' for i, n in enumerate(names))
+    return (
+        "<html><body><h1>T</h1><table><tr><td>出演者：</td><td>"
+        f'<span id="performer">{links}<a href="#" id="a_performer">▼すべて表示する</a></span>'
+        "<script>$.ajax({type: 'GET', url: '/mono/dvd/-/detail/performer/=/cid=dazd323/'});</script>"
+        "</td></tr></table></body></html>"
+    )
+
+
+@pytest.mark.asyncio
+async def test_mono_button_fetches_full_performer_list() -> None:
+    fragment = (Path(__file__).parent / "fixtures" / "dmm_performer_dazd323.html").read_text(encoding="utf-8")
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.side_effect = [_mono_with_button(["甲", "乙"]), fragment]
+    meta = await DmmCrawler(client)._scrape_mono(_MONO_CID_URL, {})
+    assert meta is not None
+    assert len(meta.actors) == 53
+    assert client.get_html.await_args_list[1].args[0] == _PERFORMER_URL
+    assert not any("表示" in a.name for a in meta.actors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [RequestError(_PERFORMER_URL, "boom"), "<html></html>", "<a href='/x/'>他社</a>"],
+    ids=["error", "empty", "no_actress_links"],
+)
+async def test_mono_performer_fetch_failure_or_shorter_keeps_page_list(failure: object) -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.side_effect = [_mono_with_button(["甲", "乙"]), failure]
+    meta = await DmmCrawler(client)._scrape_mono(_MONO_CID_URL, {})
+    assert meta is not None
+    assert [a.name for a in meta.actors] == ["甲", "乙"]

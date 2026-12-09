@@ -16,7 +16,7 @@ from enum import StrEnum
 
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField
-from ..parsing.actor_name import split_actor_aliases
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.name_key import match_key
 from .models import AggregatedMetadata
 
@@ -326,6 +326,24 @@ def _norm_set(value: FieldValue | None) -> set[str]:
     return set()
 
 
+def _actor_key_sets(value: FieldValue | None) -> list[set[str]]:
+    """演员名单 → 每人一组比较键 (规范名与括号别名各一个): ``木下ひまり（花沢ひまり）`` 与 ``木下ひまり`` 是同一人."""
+    if not isinstance(value, list):
+        return []
+    out: list[set[str]] = []
+    for item in value:
+        canonical, aliases = split_actor_aliases(normalize_actor_name(item))
+        keys = {key for piece in (item, canonical, *aliases) if (key := norm_text(piece))}
+        if keys:
+            out.append(keys)
+    return out
+
+
+def _actors_share_person(a: FieldValue | None, b: FieldValue | None) -> bool:
+    right = _actor_key_sets(b)
+    return any(keys & other for keys in _actor_key_sets(a) for other in right)
+
+
 EXPLAINABLE_RELEASE_GAP_DAYS = 180
 """网上只有配信日时, NFO 的 (实体) 日期与它相差不超过这么多天才算可解释; 差好几年多半不是同一部片."""
 
@@ -342,12 +360,15 @@ def _release_explainable(comparison: FieldComparison) -> bool:
 
 
 def assess_difference(
-    comparisons: Sequence[FieldComparison], file_duration_seconds: float | None = None
+    comparisons: Sequence[FieldComparison],
+    file_duration_seconds: float | None = None,
+    primary_actors: Sequence[str] | None = None,
 ) -> DifferenceAssessment:
     """旧 NFO 与网上结果差别是否大到要先确认「刮到的是不是这部片」. 标题不计入 (译文差异是常态).
 
     满足任一即为差别很大:
-    - 演员两边都非空且没有交集;
+    - 演员两边都非空且没有交集 (网上一侧给了 ``primary_actors`` 就用它: 聚合前主选来源的原始名单, 不用合并后的名单,
+      免得多源补进的人把「完全不同的一批人」掩盖成有交集);
     - 发行日期 (NFO 日期等于网上实体日或配信日任一不算; 网上只有配信日、NFO 是实体日这类可解释的差别也不算)、
       时长、片商 (片商与发行商合并为一项: 两边各取两者的并集, 没有交集才算冲突) 三项里
       至少 ``IDENTITY_MIN_CONFLICTING_ITEMS`` 项冲突;
@@ -360,8 +381,8 @@ def assess_difference(
 
     actors = cmp.get(MetadataField.ACTORS)
     if actors is not None:
-        nfo_actors, online_actors = _norm_set(actors.nfo), _norm_set(actors.online)
-        if nfo_actors and online_actors and not nfo_actors & online_actors:
+        online_actors: FieldValue | None = list(primary_actors) if primary_actors else actors.online
+        if _norm_set(actors.nfo) and _norm_set(online_actors) and not _actors_share_person(actors.nfo, online_actors):
             reasons.append(DifferenceReason.ACTORS_DISJOINT)
 
     for name in (MetadataField.RELEASE, MetadataField.RUNTIME):

@@ -1,5 +1,5 @@
 import dataclasses
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -14,6 +14,7 @@ from ..aggregate import (
     aggregate,
     compile_priority,
 )
+from ..aggregate.actor_merge import ActorEntity
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     DifferenceReason,
@@ -201,6 +202,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             multi_lang_sites=self._multi_language_sources,
             deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
             load_rules=self._load_rules,
+            load_actor_identity=self._load_actor_identity,
         )
 
         # 站点结果已由引擎 _fetch_one 逐条上报到 summary.outcomes; 这里只记录调度顺序.
@@ -455,6 +457,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                warnings=list(result.warnings),
+                actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
                 disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
@@ -524,6 +528,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         site_raw: dict[str, dict],
         file_duration: float | None,
         min_confidence: float,
+        *,
+        primary_actors: Sequence[str] | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果)."""
         online_found = bool(site_raw)
@@ -534,7 +540,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(site_raw))
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
-        assessment = assess_difference(comparisons, file_duration)
+        assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
         identity: IdentityRuling | None = None
         asked_rulings: dict[MetadataField, Ruling]
         adjudicator = self._adjudicator
@@ -587,7 +593,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         online_found = bool(result.raw)
         comparisons, conflicts, outcome = await self._judge_against_nfo(
-            number, nfo, result.metadata, result.raw, file_duration, min_confidence
+            number,
+            nfo,
+            result.metadata,
+            result.raw,
+            file_duration,
+            min_confidence,
+            primary_actors=result.primary_actors or None,
         )
         finding = outcome.identity
         if (
@@ -633,7 +645,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.identity_disputes = narrowed.identity_disputes
                     result.field_disagreements = narrowed.field_disagreements
                     comparisons, conflicts, outcome = await self._judge_against_nfo(
-                        number, nfo, result.metadata, result.raw, file_duration, min_confidence
+                        number,
+                        nfo,
+                        result.metadata,
+                        result.raw,
+                        file_duration,
+                        min_confidence,
+                        primary_actors=narrowed.primary_actors or None,
                     )
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
@@ -667,6 +685,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             online_found=online_found,
         )
         return summary, outcome
+
+    async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
+        """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
+        found = await self._repo.actor_entities_by_names(names)
+        return {name: ActorEntity(ids=ids, gender=gender) for name, (ids, gender) in found.items()}
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.

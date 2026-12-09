@@ -474,6 +474,41 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await list_actor_aliases(session, actor_id)
 
+    async def actor_entities_by_names(self, names: Collection[str]) -> dict[str, tuple[frozenset[int], ActorGender]]:
+        """批量只读: 名字 → (演员实体 id, 已知性别), 供聚合判断不同艺名是否同一人.
+
+        每批两条查询 (展示名 ``Actor.name IN`` 与别名 ``ActorAlias.name IN``); 展示名命中优先于别名命中.
+        命中多个实体时不给 id (歧义不猜), 性别只在这些实体全是男时给男. 没命中的名字不出现.
+        """
+        unique = list(dict.fromkeys(n for n in names if n))
+        if not unique:
+            return {}
+        by_name: dict[str, list[Actor]] = {}
+        by_alias: dict[str, list[Actor]] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
+                    by_name.setdefault(actor.name, []).append(actor)
+                alias_stmt = (
+                    select(ActorAlias.name, Actor)
+                    .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
+                    .where(col(ActorAlias.name).in_(batch))
+                )
+                for alias, actor in (await session.exec(alias_stmt)).all():
+                    by_alias.setdefault(alias, []).append(actor)
+        out: dict[str, tuple[frozenset[int], ActorGender]] = {}
+        for name in unique:
+            found = {a.id: a for a in (by_name.get(name) or by_alias.get(name) or []) if a.id is not None}
+            if not found:
+                continue
+            if len(found) == 1:
+                ((actor_id, actor),) = found.items()
+                out[name] = (frozenset({actor_id}), actor.gender)
+            else:
+                male = all(a.gender == ActorGender.MALE for a in found.values())
+                out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN)
+        return out
+
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
         """只读候选, 不创建实体."""
         async with self._session() as session:
