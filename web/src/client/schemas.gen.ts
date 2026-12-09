@@ -3175,7 +3175,7 @@ export const ExcludedSourceSchema = {
         'site'
     ],
     title: 'ExcludedSource',
-    description: '站级身份核对排除的站: 它和主群多数站认成了不同的片, 取值与拼接字段都不含它.'
+    description: '站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.'
 } as const;
 
 export const FacetBatchActionSchema = {
@@ -13526,6 +13526,13 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Excluded Sources'
+        },
+        disputed_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Disputed Sources'
         },
         field_disagreements: {
             items: {

@@ -149,3 +149,36 @@ def test_site_name_values_match_literals() -> None:
         str(SiteName.OFFICIAL),
         str(SiteName.MGSTAGE),
     }
+
+
+class TestDisputedSources:
+    @pytest.mark.asyncio
+    async def test_tie_without_authority_keeps_everything_and_records_dispute(self) -> None:
+        data = _midv()
+        crawlers = _crawlers({"javdb": data[DMM], "javbus": data[BUS]})
+        result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS]))
+        assert result.excluded_sources == []
+        assert [item["site"] for item in result.identity_disputes] == [BUS]
+        assert set(result.raw) == {"javdb", BUS}
+        assert set(result.metadata.source_urls) == {"javdb", BUS}
+
+    @pytest.mark.asyncio
+    async def test_authoritative_site_survives_two_aggregators_on_the_wrong_film(self) -> None:
+        data = _midv()
+        crawlers = _crawlers({"javdb": data[BUS], BUS: data[BUS], DMM: data[DMM]})
+        result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS, DMM]))
+        assert {item["site"] for item in result.excluded_sources} == {"javdb", BUS}
+        assert result.identity_disputes == []
+        assert set(result.raw) == {DMM}
+        assert result.metadata.field_sources["title"] == DMM
+        assert result.metadata.series is None
+
+    @pytest.mark.asyncio
+    async def test_dispute_in_phase_one_freezes_phase_two(self) -> None:
+        data = _midv()
+        order = ["javdb", BUS, LIB]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({"javdb": data[DMM], BUS: data[BUS], LIB: data[LIB]})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({LIB}))
+        assert state.excluded == {}
+        assert set(state.disputed) == {BUS}

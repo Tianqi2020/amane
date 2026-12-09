@@ -188,6 +188,7 @@ async def aggregate(
         log="",
         excluded_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.excluded)],
         field_disagreements=state.disagreements,
+        identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
     )
 
 
@@ -215,6 +216,12 @@ class ExecutionState:
     """站级身份核对排除的节点. ``fetched`` 仍保留它们的结果 (``raw`` 快照要复用), 取值一律走 ``usable``."""
     main_sites: tuple[str, ...] = ()
     """第一段核对定下的主群, 第二段新站拿它做比对."""
+    first_site: str | None = None
+    """第一段里路由顺序第一个有结果的站."""
+    identity_frozen: bool = False
+    """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
+    disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
+    """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
 
     @property
@@ -294,9 +301,10 @@ async def execute_graph(
 
 def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> None:
     """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
-    items = [(node.site, state.fetched.get(node.cache_key)) for node in phase_nodes]
-    views = build_views(items)
+    views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
     if not views:
+        return
+    if state.identity_frozen:
         return
     if state.main_sites:
         by_site = {
@@ -306,13 +314,16 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
             )
         }
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
-        found = judge_new_sites(views, main_views)
+        found, disputed = judge_new_sites(views, main_views, state.first_site)
     else:
         judgement = judge_sites(views)
         state.main_sites = judgement.main
-        found = judgement.excluded
+        state.identity_frozen = not judgement.settled
+        state.first_site = views[0].site
+        found, disputed = judgement.excluded, judgement.disputed
     keys = [(node.site, node.cache_key) for node in phase_nodes]
     state.excluded.update(exclusions_by_key(found, keys))
+    state.disputed.update(disputed)
     for exclusion in found.values():
         current().warning(
             "source excluded by identity check",
@@ -320,7 +331,14 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
             number=state.number,
             dimensions=exclusion.dimensions,
             conflicts_with=exclusion.conflicts_with,
-            needs_review=exclusion.needs_review,
+        )
+    for exclusion in disputed.values():
+        current().warning(
+            "source identity disputed, nothing excluded",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
         )
 
 

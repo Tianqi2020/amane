@@ -302,10 +302,17 @@ function ReviewRow({
       <Table.Td>
         <Stack gap={2}>
           <Badge size="sm" variant="light" color="orange">
-            {item.verdict === "undecided" && item.difference_reasons.includes("source_conflict")
+            {item.difference_reasons.length === 1 &&
+            item.difference_reasons[0] === "source_conflict"
               ? t("identity.sourceConflict")
               : t(VERDICT_I18N_KEY[item.verdict])}
           </Badge>
+          {item.difference_reasons.length > 1 &&
+            item.difference_reasons.includes("source_conflict") && (
+              <Badge size="sm" variant="outline" color="orange">
+                {t("identity.sourceConflictTag")}
+              </Badge>
+            )}
           {item.confidence != null && (
             <Text size="xs" c="dimmed">
               {t("confidence", { value: item.confidence.toFixed(2) })}
