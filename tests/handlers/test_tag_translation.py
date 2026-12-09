@@ -9,7 +9,7 @@ import pytest
 
 from amane.enums import Language, MetadataField
 from amane.handlers.tag_translation import MAX_TRANSLATION_LENGTH, TagTranslator
-from amane.utils.language import needs_llm_translation
+from amane.utils.language import tag_needs_translation
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -30,7 +30,7 @@ class FakeTranslator:
         self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
     ) -> str | None:
         assert field is MetadataField.TAGS
-        if not needs_llm_translation(text, target):
+        if not tag_needs_translation(text, target):
             return None
         self.calls.append(text)
         if self.delay:
@@ -45,10 +45,10 @@ async def _rows(repo: Repository) -> dict[str, str]:
     return {r.source: r.translated for r in rows}
 
 
-async def test_vr_and_chinese_are_not_translated(repo: Repository) -> None:
+async def test_vr_and_symbol_only_tags_are_not_translated(repo: Repository) -> None:
     fake = FakeTranslator()
-    out = await TagTranslator(repo, fake).translate(["VR", "8KVR", "单体作品", "  "], Language.ZH_CN, use_cache=True)
-    assert out.tags == ["VR", "8KVR", "单体作品", "  "] and out.failed is False
+    out = await TagTranslator(repo, fake).translate(["VR", "8KVR", "3", "  "], Language.ZH_CN, use_cache=True)
+    assert out.tags == ["VR", "8KVR", "3", "  "] and out.failed is False
     assert fake.calls == [] and await _rows(repo) == {}
 
 
@@ -149,3 +149,39 @@ async def test_target_language_is_part_of_the_key(repo: Repository) -> None:
     # 目标语言是英文: 英文标签不动, 日文标签按英文的键问翻译器.
     assert out.tags == ["Drama", "译:中出し"]
     assert fake.calls == ["中出し"]
+
+
+@pytest.mark.parametrize(
+    ("tags", "seed", "expected", "asked"),
+    [
+        pytest.param(["4時間以上作品"], {}, ["译:4時間以上作品"], ["4時間以上作品"], id="纯汉字日文标签也翻译"),
+        pytest.param(
+            ["４時間以上作品"],
+            {"4時間以上作品": "4小时以上作品"},
+            ["4小时以上作品"],
+            [],
+            id="只差全半角的原文命中同一行",
+        ),
+        pytest.param(
+            ["4小时以上作品"], {"4時間以上作品": "4小时以上作品"}, ["4小时以上作品"], [], id="已是表内译名原样保留"
+        ),
+        pytest.param(
+            ["４小时以上作品"],
+            {"4時間以上作品": "4小时以上作品"},
+            ["４小时以上作品"],
+            [],
+            id="译名只差全半角也算已是定名",
+        ),
+        pytest.param(["业余", "素人"], {"素人": "业余"}, ["业余"], [], id="定名与原文映射到同一译名时去重"),
+        pytest.param(["3", "２０"], {}, ["3", "２０"], [], id="无汉字假名字母不翻"),
+    ],
+)
+async def test_tags_with_han_are_translated_unless_already_defined(
+    repo: Repository, tags: list[str], seed: dict[str, str], expected: list[str], asked: list[str]
+) -> None:
+    for source, translated in seed.items():
+        await repo.add_tag_translation(source, translated, Language.ZH_CN)
+    fake = FakeTranslator()
+    out = await TagTranslator(repo, fake).translate(tags, Language.ZH_CN, use_cache=True)
+    assert out.tags == expected
+    assert fake.calls == asked
