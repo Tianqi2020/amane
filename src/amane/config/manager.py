@@ -851,7 +851,7 @@ class WorkerConfig(SettingsModel):
     start_interval: float = Field(default=0, ge=0, le=60)
     """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值."""
 
-    shutdown_timeout: float = Field(default=0, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
+    shutdown_timeout: float = Field(default=3, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
 
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.

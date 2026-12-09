@@ -218,5 +218,12 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         # 整理到别的库时所属库一并改回.
         write = await self._repo.update_media_file_path(entry.media_file_id, entry.path, entry.library_id)
         if write.updated is not None:
+            # 整理已撤回: 这部片的整理意图 (含「附属文件待补」) 作废, 否则启动对账会为它再排一个整理, 把撤回又做回去.
+            try:
+                await self._repo.clear_organize_intent(entry.media_file_id)
+            except Exception as exc:
+                logger.warning(
+                    "test mode undo: clearing organize intent failed", media_file_id=entry.media_file_id, error=str(exc)
+                )
             return UndoOutcome(UndoStatus.UNDONE)
         return UndoOutcome(UndoStatus.SKIPPED, f"原路径已被另一条记录占用, 未改回: {entry.path}")

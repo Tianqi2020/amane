@@ -5,6 +5,7 @@ from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from . import repos
+from .shielded import new_session
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -81,4 +82,4 @@ class Repository(
             await conn.run_sync(SQLModel.metadata.create_all)
 
     def _session(self) -> AsyncSession:
-        return AsyncSession(self._engine, expire_on_commit=False)
+        return new_session(self._engine)
