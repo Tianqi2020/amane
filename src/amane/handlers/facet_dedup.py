@@ -14,6 +14,7 @@ from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
 from ..db.repository import Repository
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
+from ..utils.name_key import has_han_or_kana
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
@@ -130,7 +131,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 reason="写法只差空格、全半角、大小写或标点",
                 source=FacetDedupSource.KEY,
             )
-            if self._overlaps_declined(names, declined):
+            # 纯拉丁字母的演员名 (AIKA / Aika) 写法差异可能是不同的人, 不自动合并.
+            latin_actors = run.kind == FacetKind.ACTOR and not any(has_han_or_kana(name) for name in names)
+            if latin_actors or self._overlaps_declined(names, declined):
+                if latin_actors:
+                    draft.reason = "名字只含拉丁字母, 可能是不同的人, 需要人工确认"
                 run.pending.append((draft, {e.name: e.count for e in group}))
                 continue
             await self._auto_merge(run, draft, names[0])

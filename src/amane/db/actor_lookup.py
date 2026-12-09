@@ -1,6 +1,6 @@
 """名字→演员的唯一解析入口 (``resolve_actor_by_name``).
 
-展示名精确命中优先; 否则别名唯命中; 再否则展示名或别名的比对键唯命中; 歧义或无命中时以该名字本身 get-or-create
+展示名精确命中优先; 否则别名唯命中; 再否则 (仅刮削路径、名字含汉字或假名) 展示名或别名的比对键唯命中; 歧义或无命中时以该名字本身 get-or-create
 展示名实体, 禁止归给任一共享候选. block 判定不在此层, 由调用方在解析前后各查一次.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
 from .models import Actor, ActorAlias
 
@@ -28,8 +29,11 @@ async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[
     return [actor.name, *await list_actor_aliases(session, actor.id or 0)]
 
 
-async def resolve_actor_by_name(session: AsyncSession, name: str) -> Actor | None:
-    """空名返回 None. 歧义或无命中时以该名字新建展示名实体."""
+async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: bool = False) -> Actor | None:
+    """空名返回 None. 歧义或无命中时以该名字新建展示名实体.
+
+    ``by_key`` 只在刮削 (自动写入) 路径打开; 名字没有汉字或假名时也不按比对键解析 (``AIKA`` 与 ``Aika`` 不自动认成同一人).
+    """
     if not name:
         return None
     # 展示名精确命中
@@ -44,7 +48,7 @@ async def resolve_actor_by_name(session: AsyncSession, name: str) -> Actor | Non
         if actor is not None:
             return actor
     # 比对键唯命中 (展示名或别名只差全半角、空白、标点): 歧义同样不猜
-    key = compute_match_key(name)
+    key = compute_match_key(name) if by_key and has_han_or_kana(name) else ""
     if key:
         by_name = (await session.exec(select(Actor.id).where(Actor.match_key == key))).all()
         by_alias = (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.match_key == key))).all()

@@ -35,3 +35,8 @@ def match_key(name: str) -> str:
     while (again := _once(key)) != key:
         key = again
     return key
+
+
+def has_han_or_kana(name: str) -> bool:
+    """名字里有汉字或假名 (含半角片假名). 只含拉丁字母的名字 (如 ``AIKA``/``Aika``) 写法差异可能是不同的人."""
+    return any("぀" <= ch <= "ヿ" or "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿" or "ｦ" <= ch <= "ﾟ" for ch in name)
