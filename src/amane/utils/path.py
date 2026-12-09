@@ -136,3 +136,28 @@ def is_name_surrogate_dir(path: str | Path) -> bool:
     except OSError:
         return False
     return stat.S_ISDIR(st.st_mode) and is_name_surrogate(st)
+
+
+_EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
+_EXTENDED_PREFIX = "\\\\?\\"
+
+
+def strip_extended_prefix(text: str) -> str:
+    """去掉 Windows 的扩展长度前缀 (反斜杠反斜杠问号反斜杠): 盘符路径去掉前缀, UNC 形式还原成两个反斜杠开头的共享路径.
+
+    其它写法 (含卷 GUID 形式) 原样返回.
+    """
+    if text.startswith(_EXTENDED_UNC_PREFIX):
+        return r"\\" + text[len(_EXTENDED_UNC_PREFIX) :]
+    if text.startswith(_EXTENDED_PREFIX) and len(text) > 6 and text[5] == ":":
+        return text[len(_EXTENDED_PREFIX) :]
+    return text
+
+
+def link_target(path: str | Path) -> Path:
+    """符号链接 (或 junction) 的目标.
+
+    Windows 上 ``os.readlink`` 对绝对目标总带扩展长度前缀, 这里去掉, 使读回的目标与创建链接时给的写法一致,
+    也让据此重建的链接不带前缀.
+    """
+    return Path(strip_extended_prefix(str(Path(path).readlink())))
