@@ -249,6 +249,33 @@ async def test_import_edge_cases(repo: Repository, resource_store: ResourceStore
     assert result.error == f"未找到 ABC-123 的元数据; 旧 NFO 无法解析: {broken}"
 
 
+_TAG_NFO = """<movie>
+  <num>ABC-123</num>
+  <title>ABC-123 中文标题</title>
+  <genre>ABC</genre><genre>ハイビジョン</genre><genre>OL·4P</genre><genre>单体作品</genre>
+  <tag>中文字幕</tag><tag>帧率:60FPS</tag><tag>分辨率:1080P</tag><tag>4K</tag><tag>50％OFFセール第7弾</tag>
+</movie>
+"""
+
+
+@pytest.mark.asyncio
+async def test_import_drops_generated_tags_and_splits_glued(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """生成型标签不从旧 NFO 导回 (也不锁定), 拼坏的 OL·4P 拆开; 4K 是 DMM 的分类, 保留."""
+    media_id = await _media(repo, tmp_path)
+    (tmp_path / "ABC-123" / "ABC-123.nfo").write_text(_TAG_NFO, encoding="utf-8")
+    handler = _handler(repo, resource_store, EmptyCrawler(), None)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.tags == ["4K", "ハイビジョン", "OL", "3P・4P", "单体作品"]
+    assert meta.raw["local_nfo"]["tags"] == meta.tags
+
+
 def _plain_payload(media_id: int | None) -> ScrapePayload:
     """库扫描生成的刮削任务: 载荷里没有 legacy_nfo 标记."""
     return ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED, media_file_id=media_id)

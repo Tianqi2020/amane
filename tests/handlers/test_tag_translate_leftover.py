@@ -309,6 +309,20 @@ async def test_promo_attribute_and_filmless_tags_are_not_translated(repo: Reposi
     assert (await _names(repo))["50％OFFセール第7弾"] == 1
 
 
+async def test_generated_tags_from_q49_are_not_translated(repo: Repository, backups: list[Path]) -> None:
+    """旧 NFO 导入留下的生成型标签 (「名: 值」伪标签, 拼坏的, 按设置写法的文件属性) 由 NFO_TAG_REPAIR 丢弃, 不送翻译."""
+    generated = ["片商: ソフト", "ハーレム·4P", "分辨率:フルHD"]
+    await _seed(repo, {**dict.fromkeys(generated, 1), "お姉さん": 1})
+    fake = FakeTranslator({"お姉さん": "姐姐"})
+
+    result = await _run(repo, fake)
+
+    assert fake.calls == ["お姉さん"]
+    reasons = {i.source: i.reason for i in result.items if i.status is Status.SKIPPED}
+    assert all(name in reasons for name in generated)
+    assert (await _names(repo))["片商: ソフト"] == 1
+
+
 async def test_same_key_spellings_move_together_and_follow_the_existing_spelling(
     repo: Repository, backups: list[Path]
 ) -> None:
