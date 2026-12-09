@@ -1,13 +1,13 @@
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
 from sqlalchemy import and_, or_
 from sqlmodel import col, delete, func, select
 
-from ...enums import MetadataField, SiteName
 from ...parsing import ContentType
 from ..models import (
+    RULE_REASON_PREFIX,
     IdentityReview,
     IdentityReviewStatus,
     IdentityVerdict,
@@ -19,29 +19,15 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .metadata import _LOCK_FIELD_COLUMN
 
 
-def _untouched_since_import(meta: Metadata, review: NfoFieldReview) -> bool:
-    """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过): 此时该字段的锁来自导入, 可以解开.
-
-    人工写入不记 ``field_sources``, 无法直接认出; 改用「值仍等于导入写入的值」判定. 沿用旧 NFO (待审 / 选 NFO) 要求来源仍是旧 NFO 且值等于
-    ``nfo_value``; 选网上的值要求值等于 ``online_value``; 取并集的值不留快照, 只认来源仍是旧 NFO. 其余 (含未知字段) 一律算动过.
-    """
-    column = _LOCK_FIELD_COLUMN.get(MetadataField(review.field))
-    if column is None:
-        return False
-    current = getattr(meta, column, None)
-    from_nfo = (meta.field_sources or {}).get(str(review.field)) == str(SiteName.LOCAL_NFO)
-    match review.choice:
-        case NfoReviewChoice.ONLINE:
-            return current == review.online_value
-        case NfoReviewChoice.UNION:
-            return from_nfo
-        case NfoReviewChoice.NFO | None:
-            return from_nfo and current == review.nfo_value
-        case _:
-            return False
+def _is_rule_decided(review: NfoFieldReview) -> bool:
+    """规则定值的行 (``legacy_nfo.apply_import`` 的 ``RULED`` 分支): 导入时没有加锁, 清行时也不解锁."""
+    return (
+        review.status is NfoReviewStatus.LLM
+        and review.confidence is None
+        and review.reason.startswith(RULE_REASON_PREFIX)
+    )
 
 
 @dataclass(frozen=True)
@@ -119,12 +105,15 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 session.add(review)
             await session.commit()
 
-    async def clear_stale_field_reviews(self, metadata_ids: Collection[int]) -> int:
-        """重新读旧 NFO 的重刮前清掉上一轮的字段审核, 返回清掉的条数; 同一事务提交.
+    async def clear_stale_field_reviews(
+        self, metadata_ids: Collection[int], *, may_unlock: Callable[[Metadata, NfoFieldReview], bool]
+    ) -> int:
+        """旧 NFO 导入成功、写库之前清掉上一轮的字段审核, 返回清掉的条数; 同一事务提交 (``ScrapeHandler`` 在 ``reimport_reset`` 时调用).
 
         - 只删 ``PENDING`` / ``LLM`` (大模型的判定也可能是错的); ``MANUAL`` 行保留.
         - 解锁: 旧 NFO 导入会给冲突字段加锁, 不解锁新一轮判定就写不进去. 被清行的字段, 在该片同字段没有 ``MANUAL`` 行、
-          且字段值与来源都还是导入写下的样子时从 ``locked_fields`` 去掉 (见 ``_untouched_since_import``); 拿不准的保持锁定.
+          且 ``may_unlock`` (``legacy_nfo.import_untouched``: 值与来源仍是导入写下的样子) 为真时从 ``locked_fields`` 去掉; 拿不准的保持锁定.
+          规则定值的行 (``_is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
         - 身份审核不动: 暂扣保持到重刮经 ``record_identity`` 重新判定.
         不动条目字段值、``raw`` 旧 NFO 快照、评分 / 标签 / 译文缓存.
         """
@@ -166,7 +155,8 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         meta is not None
                         and (row.metadata_id, row.field) not in manual
                         and str(row.field) in (meta.locked_fields or [])
-                        and _untouched_since_import(meta, row)
+                        and not _is_rule_decided(row)
+                        and may_unlock(meta, row)
                     ):
                         meta.locked_fields = [f for f in meta.locked_fields if f != str(row.field)]
                         session.add(meta)
