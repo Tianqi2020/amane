@@ -6195,7 +6195,7 @@ export type PosterUpscaleSubmission = {
     /**
      * Window Start
      *
-     * 开始时刻, 本机时间 HH:MM; 须与 window_end 一起给出. 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00
+     * 开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00
      */
     window_start?: string | null;
     /**
@@ -7103,7 +7103,9 @@ export type ScheduleUpdateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission) | null;
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | null;
 };
 
 /**

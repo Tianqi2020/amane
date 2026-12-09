@@ -1,6 +1,7 @@
 """CLEANUP handler - 悬空 MediaFile 索引 / 未引用 Resource 回收; 不删 Metadata."""
 
 import asyncio
+import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -224,6 +225,8 @@ async def test_cleanup_removes_unreferenced_products_and_orphan_sr_files(cleanup
     stray = store.sr_dir / "zz" / "stray.jpg"
     stray.parent.mkdir(parents=True, exist_ok=True)
     stray.write_bytes(b"left-over")
+    old = time.time() - 3 * 3600  # 修改时间不到 30 分钟的文件不会被当孤儿
+    os.utime(stray, (old, old))
     await repo.upsert_metadata(
         number="KEEP-1",
         thumb_urls=[keep.url],
