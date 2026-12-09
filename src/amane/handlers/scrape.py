@@ -116,8 +116,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
 
-        # 聚合 (站点、网络、字段语言、旧 NFO 门槛) 用任务开始时这一份, 同一部片不混用; 翻译与图片两步各自再取.
-        start_hot = self._hot()
+        # 聚合 (站点路由、字段语言、旧 NFO 门槛) 与旧 NFO 裁决器同站点工厂一样是处理器构造时那一代, 用 ``_config`` 而不经
+        # HotSource (工厂不会随之换代, 混用会让路由与站点实例对不上); 只有翻译与图片两步各自再取最新的.
+        start_hot = self._config
         start_translator = self._current_translator()
         content_type = payload.content_type
         progress_total = len(SCALAR_FIELDS) + _PROGRESS_POST_STEPS
@@ -380,7 +381,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     "organize for completed copy failed", media_file_id=payload.media_file_id, exc_info=True
                 )
 
-        # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为任务开始时的, 翻译 / 图片为各自开始时的).
+        # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为构造时那一代, 翻译 / 图片为各自开始时的).
         step_runs = (
             (translator is not None, ProvenanceStage.TRANSLATE, translate_hot),
             (images_materialized, ProvenanceStage.IMAGES, images_hot),
