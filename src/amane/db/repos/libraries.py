@@ -126,6 +126,25 @@ _ORGANIZE_TARGET_FIELDS = frozenset(
 )
 
 
+# 单集库 ``{series}`` 校验的触发项: ``series_kind`` 与所有路径模板.
+_SERIES_TEMPLATE_FIELDS = frozenset(
+    {
+        "series_kind",
+        "video_template",
+        "link_template",
+        "strm_content_template",
+        "thumb_template",
+        "poster_template",
+        "fanart_template",
+        "extrafanart_template",
+        "extrafanart_name_template",
+        "nfo_template",
+        "trailer_template",
+        "subtitle_template",
+    }
+)
+
+
 def _reject_id_and_path(label: str, target_id: int | None, target_path: str | None) -> None:
     if target_id is not None and target_path is not None:
         raise ValueError(f"「{label}」不能同时指定媒体库 id 与文件夹路径")
@@ -520,7 +539,11 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     organize_target_id=lib.organize_target_id,
                     misfit_target_id=lib.misfit_target_id,
                 )
-            if (series_error := single_library_series_template_error(lib)) is not None:
+            # 同上: 升级前已违规的库, 改名、改黑名单等与模板无关的更新不被它卡住.
+            if (
+                updates.keys() & _SERIES_TEMPLATE_FIELDS
+                and (series_error := single_library_series_template_error(lib)) is not None
+            ):
                 raise ValueError(series_error)
             await _make_target_dirs(to_make)
             session.add(lib)

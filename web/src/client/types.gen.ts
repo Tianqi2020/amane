@@ -1221,7 +1221,7 @@ export type CookieListResponse = {
 /**
  * CookieSkipReason
  */
-export type CookieSkipReason = 'domain_mismatch' | 'invalid';
+export type CookieSkipReason = 'domain_mismatch' | 'invalid' | 'overridden';
 
 /**
  * CookieSkippedResponse
