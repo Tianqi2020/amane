@@ -641,6 +641,7 @@ export const ActorScrapingConfigSchema = {
             default: 'https://github.com/gfriends/gfriends'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'ActorScrapingConfig',
     description: '资料来源顺序填空, 头像来源优先.'
@@ -945,13 +946,6 @@ export const AgentConfigSchema = {
             title: 'Max Tokens',
             default: 128000
         },
-        rate_limit: {
-            type: 'number',
-            maximum: 100,
-            minimum: 0.1,
-            title: 'Rate Limit',
-            default: 2
-        },
         retry_initial_s: {
             type: 'number',
             maximum: 60,
@@ -1007,6 +1001,7 @@ export const AgentConfigSchema = {
             'x-hidden': true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'AgentConfig',
     description: '与 llm 翻译 section 分离: 凭据/模型/限速各自独立.'
@@ -1483,6 +1478,7 @@ export const BrowserConfigSchema = {
             default: ''
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'BrowserConfig'
 } as const;
@@ -2506,6 +2502,7 @@ export const DiscardConfigSchema = {
             description: '弃置对话框里可选的原因; 填写新原因时会自动加入这里'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'DiscardConfig',
     description: '弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走.'
@@ -3255,6 +3252,7 @@ export const FacetDedupConfigSchema = {
             description: '大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'FacetDedupConfig',
     description: '分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设.'
@@ -3817,6 +3815,7 @@ export const FeatureTagsConfigSchema = {
             default: '收藏'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'FeatureTagsConfig',
     description: '功能标签: 某项功能按名称占用的用户标签, 键是功能标识, 值是标签名.\n\n名称只是锚点: 改名不重命名既有标签, 也不迁移已有标记, 之后的操作落在新名上.'
@@ -5445,7 +5444,6 @@ export const HotSettingsSchema = {
         media_server: {
             $ref: '#/components/schemas/MediaServerConfig',
             default: {
-                kind: 'jellyfin',
                 verify_tls: true
             }
         },
@@ -5545,7 +5543,6 @@ export const HotSettingsSchema = {
                 base_url: 'https://api.openai.com/v1',
                 model: 'gpt-4o-mini',
                 max_tokens: 128000,
-                rate_limit: 2,
                 retry_initial_s: 1,
                 retry_max_s: 60,
                 sql_timeout_ms: 5000,
@@ -5569,9 +5566,6 @@ export const HotSettingsSchema = {
                     solver_url: 'http://127.0.0.1:8191',
                     timeout: 60000
                 },
-                chunked_threshold: 2097152,
-                chunk_size: 1048576,
-                concurrency: 10,
                 rate_limits: {},
                 default_rate_limit: 5
             }
@@ -5701,7 +5695,7 @@ export const HotSettingsSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'HotSettings',
-    description: '运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败.'
+    description: '运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败.'
 } as const;
 
 export const IdentityActionSchema = {
@@ -6418,7 +6412,7 @@ export const LLMConfigSchema = {
                 'x-long': true
             },
             propertyNames: {
-                $ref: '#/components/schemas/MetadataField'
+                $ref: '#/components/schemas/TranslatableField'
             },
             type: 'object',
             title: 'Field Prompts'
@@ -6470,6 +6464,7 @@ export const LLMConfigSchema = {
             default: 60
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'LLMConfig',
     description: '凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离.'
@@ -6932,6 +6927,7 @@ export const LibraryDefaultsConfigSchema = {
             description: '字幕路径模板'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'LibraryDefaultsConfig',
     description: '新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库.'
@@ -7684,6 +7680,7 @@ export const LoggingConfigSchema = {
             default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'LoggingConfig'
 } as const;
@@ -8311,16 +8308,6 @@ export const MediaListResponseSchema = {
 
 export const MediaServerConfigSchema = {
     properties: {
-        kind: {
-            type: 'string',
-            enum: [
-                'emby',
-                'jellyfin'
-            ],
-            title: 'Kind',
-            description: '媒体服务器类型',
-            default: 'jellyfin'
-        },
         url: {
             anyOf: [
                 {
@@ -8352,6 +8339,7 @@ export const MediaServerConfigSchema = {
             default: true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'MediaServerConfig',
     description: 'Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用.'
@@ -9912,33 +9900,11 @@ export const NetworkConfigSchema = {
         browser: {
             $ref: '#/components/schemas/BrowserConfig'
         },
-        chunked_threshold: {
-            type: 'integer',
-            maximum: 104857600,
-            minimum: 524288,
-            title: 'Chunked Threshold',
-            default: 2097152,
-            'x-hidden': true
-        },
-        chunk_size: {
-            type: 'integer',
-            maximum: 52428800,
-            minimum: 262144,
-            title: 'Chunk Size',
-            default: 1048576,
-            'x-hidden': true
-        },
-        concurrency: {
-            type: 'integer',
-            maximum: 50,
-            minimum: 1,
-            title: 'Concurrency',
-            default: 10,
-            'x-hidden': true
-        },
         rate_limits: {
             additionalProperties: {
-                type: 'number'
+                type: 'number',
+                maximum: 100,
+                exclusiveMinimum: 0
             },
             type: 'object',
             title: 'Rate Limits'
@@ -9951,6 +9917,7 @@ export const NetworkConfigSchema = {
             default: 5
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'NetworkConfig'
 } as const;
@@ -9967,19 +9934,22 @@ export const NfoConfigSchema = {
             type: 'object',
             title: 'Tags',
             description: '各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; 写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写',
+            'x-apply': 'new_items',
             'x-frozen-keys': true
         },
         write_set: {
             type: 'boolean',
             title: 'Write Set',
             description: '系列同时写为 <set>; Emby 会据此自动创建合集',
-            default: true
+            default: true,
+            'x-apply': 'new_items'
         },
         male_actors: {
             type: 'boolean',
             title: 'Male Actors',
             description: 'NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)',
-            default: false
+            default: false,
+            'x-apply': 'new_items'
         },
         series_folder_check: {
             type: 'boolean',
@@ -9997,13 +9967,15 @@ export const NfoConfigSchema = {
             type: 'boolean',
             title: 'Lockdata',
             description: '写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖',
-            default: false
+            default: false,
+            'x-apply': 'new_items'
         },
         mpaa: {
             type: 'string',
             title: 'Mpaa',
             description: '分级 <mpaa> 的取值; 留空不写',
-            default: 'JP-18+'
+            default: 'JP-18+',
+            'x-apply': 'new_items'
         },
         backup_existing: {
             type: 'boolean',
@@ -10012,6 +9984,7 @@ export const NfoConfigSchema = {
             default: true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'NfoConfig',
     description: '整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整.'
@@ -10127,7 +10100,13 @@ export const NfoImportConfigSchema = {
                 }
             ],
             title: 'Cli Path',
-            description: 'claude 可执行文件路径; 留空则在 PATH 中查找'
+            description: 'claude 可执行文件路径; 留空则在 PATH 中查找',
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         },
         cli_max_concurrency: {
             type: 'integer',
@@ -10135,7 +10114,13 @@ export const NfoImportConfigSchema = {
             minimum: 1,
             title: 'Cli Max Concurrency',
             description: '同时运行的 claude 进程数',
-            default: 5
+            default: 5,
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         },
         cli_timeout: {
             type: 'number',
@@ -10143,7 +10128,13 @@ export const NfoImportConfigSchema = {
             minimum: 10,
             title: 'Cli Timeout',
             description: '单次 claude 调用的超时 (秒)',
-            default: 180
+            default: 180,
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         },
         cli_workdir: {
             anyOf: [
@@ -10155,9 +10146,16 @@ export const NfoImportConfigSchema = {
                 }
             ],
             title: 'Cli Workdir',
-            description: 'claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli'
+            description: 'claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli',
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'NfoImportConfig',
     description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.'
@@ -10928,6 +10926,7 @@ export const NfoTagRuleSchema = {
             default: ''
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'element'
@@ -11102,7 +11101,7 @@ export const OrganizeSubmissionSchema = {
                 }
             ],
             title: 'Write Nfo',
-            description: '覆盖 Library.write_nfo; None 沿用库设置'
+            description: '覆盖去向库的 write_nfo; None 表示执行时取去向库设置'
         },
         copy_resources: {
             anyOf: [
@@ -11117,7 +11116,7 @@ export const OrganizeSubmissionSchema = {
                 }
             ],
             title: 'Copy Resources',
-            description: '覆盖 Library.copy_resources; None 沿用库设置'
+            description: '覆盖去向库的 copy_resources; None 表示执行时取去向库设置'
         },
         media_file_ids: {
             anyOf: [
@@ -11654,19 +11653,22 @@ export const R18ConfigSchema = {
         read_user: {
             type: 'string',
             title: 'Read User',
-            default: 'r18dev_readonly'
+            default: 'r18dev_readonly',
+            'x-apply': 'next_import'
         },
         read_password: {
             type: 'string',
             title: 'Read Password',
-            default: 'r18dev_readonly'
+            default: 'r18dev_readonly',
+            'x-apply': 'next_import'
         },
         read_timeout: {
             type: 'integer',
             maximum: 600,
             minimum: 1,
             title: 'Read Timeout',
-            default: 30
+            default: 30,
+            'x-apply': 'next_import'
         },
         download_url: {
             anyOf: [
@@ -11685,6 +11687,7 @@ export const R18ConfigSchema = {
             default: 'psql'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'R18Config',
     description: '放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.\n定时导入不在此节, 须经 Schedule API 创建 r18_import.'
@@ -11778,6 +11781,7 @@ export const RatingConfigSchema = {
             default: 100
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'RatingConfig',
     description: '影片综合评分. 派生值只在写入元数据与本 section 变化时重算, 契约见 docs/dev/data-model.md.'
@@ -13244,6 +13248,7 @@ export const ScrapingConfigSchema = {
             minimum: 50,
             title: 'Jpeg Quality',
             default: 95,
+            'x-apply': 'new_items',
             'x-hidden': true
         },
         content_routes: {
@@ -13418,6 +13423,7 @@ export const ScrapingConfigSchema = {
             'x-frozen-keys': true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'ScrapingConfig'
 } as const;
@@ -13614,6 +13620,7 @@ export const SemanticConfigSchema = {
             default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'SemanticConfig',
     description: '封面与剧照语义检索. 模型身份由 ``semantic/models.py`` 的清单决定, 不随配置变化.'
@@ -15009,6 +15016,7 @@ export const SiteConfigSchema = {
             ]
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'SiteConfig'
 } as const;
@@ -15365,6 +15373,7 @@ export const SrConfigSchema = {
             default: 2
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'SrConfig'
 } as const;
@@ -16685,6 +16694,7 @@ export const TestModeConfigSchema = {
             description: '对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键全部撤回或确认后清空记录. 数据库不退回'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'TestModeConfig'
 } as const;
@@ -17637,23 +17647,27 @@ export const WatcherConfigSchema = {
         use_polling: {
             type: 'boolean',
             title: 'Use Polling',
-            default: false
+            default: false,
+            'x-apply': 'restart'
         },
         debounce_seconds: {
             type: 'number',
             maximum: 30,
             minimum: 0.5,
             title: 'Debounce Seconds',
-            default: 3
+            default: 3,
+            'x-apply': 'restart'
         },
         media_extensions: {
             items: {
                 type: 'string'
             },
             type: 'array',
-            title: 'Media Extensions'
+            title: 'Media Extensions',
+            'x-apply': 'restart'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'WatcherConfig'
 } as const;
@@ -17684,6 +17698,7 @@ export const WatermarkConfigSchema = {
             'x-frozen-keys': true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'WatermarkConfig'
 } as const;
@@ -17764,6 +17779,7 @@ export const WorkerConfigSchema = {
             title: 'Held Types'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'WorkerConfig'
 } as const;
