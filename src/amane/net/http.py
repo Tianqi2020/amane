@@ -737,6 +737,7 @@ class WebClient:
             # 编码流 (Content-Encoding) 的续传位置与已写的解码字节对不上, 只能重来.
             resuming = written > 0 and not encoded
             if written > 0 and encoded:
+                logger.warning("encoded stream, restarting download", url=url, had=written)
                 written = 0
             headers: dict[str, str] | None = None
             if resuming:
@@ -774,6 +775,9 @@ class WebClient:
                             got_total=total,
                         )
                         return None
+                    if expected is None:
+                        # 首次应答没给长度: 用续传应答的总长补上, 让末尾的长度校验生效.
+                        expected = total
                 else:
                     if resuming:
                         logger.warning("range ignored, restarting download", url=url, status=resp.status_code)
