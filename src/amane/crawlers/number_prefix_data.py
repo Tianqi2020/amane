@@ -11,6 +11,9 @@
   nagae 另含 BNSR (品番 (レンタル) 的前缀, 只在该站出现).
 - waap / mousouzoku / aurora: 同一份 r18dev 库, 口径同上. waap = ワープエンタテインメント / ドリームチケット / NON / 光夜蝶 / WAAPサロン 五个片商; mousouzoku = 片商名含「/妄想族」「/エマニエル」及 AVS collector’s、素人ホイホイ 系的片商; aurora = オーロラプロジェクト・アネックス.
   3 字母及以下且占比 <95% 的前缀已移出 (gloryquest 14 个, waap 26 个, mousouzoku 8 个), 用户可经 ``extra_number_prefixes`` 补.
+  r18dev 只收 DMM, 看不到 mgstage 独卖的素人系; 与这些系列同名的前缀即使在 r18dev 里 100% 属于该集团也不收:
+  mousouzoku 去掉 GANA (r18dev 里只有 AVS collector's 8 部, 实为 mgstage ナンパTV 的 200GANA 大系列, 省略数字段的
+  ``GANA-xxxx`` 会被识别成有码片, 收进表会去妄想族取同号的另一部).
 - 回放核对: 用开发库的影片 (含任务结果) 核对「片商归属该站的影片, 其前缀都在该站表内」(漏掉数 0).
 """
 
@@ -3236,7 +3239,6 @@ MOUSOUZOKU_PREFIXES: frozenset[str] = frozenset(
         "FRGD",
         "FUNK",
         "FWTR",
-        "GANA",
         "GAT",
         "GBCR",
         "GBG",
