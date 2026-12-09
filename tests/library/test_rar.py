@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from amane.library.rar import RarCancelled, RarEntry, RarError, RarTool, locate_rar, parse_listing
+from amane.library.rar import RarCancelled, RarEntry, RarError, RarTool, locate_rar, parse_listing, password_fingerprint
 
 _EN_LISTING = """
 Archive: out\\x.rar
@@ -259,3 +259,12 @@ def test_real_rar_round_trip(tmp_path: Path, password: str) -> None:
     if password:
         with pytest.raises(RarError):
             RarTool(exe, password="wrong").test(archive, cancel=cancel, timeout=120)
+
+
+def test_password_fingerprint() -> None:
+    first = password_fingerprint("s3cret-pw")
+    assert first is not None and len(first) == 16 and int(first, 16) >= 0
+    assert password_fingerprint("s3cret-pw") == first  # 稳定
+    assert password_fingerprint("s3cret-pW") != first
+    assert "s3cret" not in first
+    assert password_fingerprint("") is None
