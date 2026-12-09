@@ -18,6 +18,7 @@ from ..enums import ActorGender, SiteName
 from ..net.errors import FailureReason, SourceError
 from ..observability import current, invoke_source
 from ..observability.models import SiteOutcomeKind
+from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
@@ -58,6 +59,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         self._config = pipeline_config
         self._resource_store = resource_store
         self._web_client = web_client
+        self._stage_names = StageNameUpdater(repo, pipeline_config)
 
     def failure_result(self, payload: ActorScrapePayload) -> ActorScrapeResult | None:
         """抓取之后崩掉时, 站点明细仍要能看到."""
@@ -158,6 +160,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rec.update_summary(eligible_sites=[*sites, *second], sites_queried=[*sites, *second])
             await _fetch_phase(second)
 
+        await self._drop_foreign_results(payload.actor_id, results)
+
         queried = {*sites, *second}
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
@@ -189,6 +193,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     outcomes=current().site_outcomes(),
                 ),
             )
+        pushed_actor_id = await self._apply_stage_name(payload.actor_id, results.get(SiteName.SOUGOUWIKI))
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -207,18 +212,40 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
             ),
-            followups=self._media_server_followups(payload),
+            followups=self._media_server_followups(pushed_actor_id),
         )
 
-    def _media_server_followups(self, payload: ActorScrapePayload) -> list[FollowupTask]:
+    async def _drop_foreign_results(self, actor_id: int, results: dict[SiteName, ActorMetadata | None]) -> None:
+        """来源页面列出的作品与库里该演员的影片没有任何交集, 说明查到的是同名的另一个人: 丢弃该站结果."""
+        rec = current()
+        for site, meta in results.items():
+            if meta is None or not meta.film_numbers:
+                continue
+            if not await self._stage_names.films_match(actor_id, meta):
+                rec.warning("actor site result dropped: no film in common", site=site, actor_id=actor_id)
+                results[site] = None
+
+    async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> int:
+        """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回之后要推送到媒体服务器的演员 id."""
+        if meta is None or not (meta.current_name or meta.aliases):
+            return actor_id
+        try:
+            outcome = await self._stage_names.apply(actor_id, meta)
+        except ValueError as exc:
+            # 档案已经写好; 改名与合并遇到并发的名字冲突时不让整个刮削失败, 留给下一次.
+            current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
+            return actor_id
+        return outcome.actor_id or actor_id
+
+    def _media_server_followups(self, actor_id: int) -> list[FollowupTask]:
         """刮削成功后把该演员推送到媒体服务器; 未配置或开关关闭时不入队."""
         if not self._config.media_server.enabled or not self._config.actor_scraping.auto_push:
             return []
         return [
             FollowupTask(
-                key=f"actor-push:{payload.actor_id}",
+                key=f"actor-push:{actor_id}",
                 task_type=TaskType.ACTOR_PUSH,
-                payload=ActorPushPayload(actor_ids=[payload.actor_id]).model_dump(mode="json"),
+                payload=ActorPushPayload(actor_ids=[actor_id]).model_dump(mode="json"),
                 priority=-1,
             )
         ]

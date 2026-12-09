@@ -148,13 +148,13 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.
 
-- **步骤**: `aggregate` (查站与字段汇总)、`translate`、`images`、`legacy_nfo`、`nfo_write`. 各步骤独立更新, 只有实际执行的步骤才有条目; `images` 只在图片物化成功时记录, `legacy_nfo` 只在走过旧 NFO 导入时记录.
+- **步骤**: `aggregate` (查站与字段汇总)、`translate`、`images`、`legacy_nfo`、`nfo_write`. 各步骤独立更新, 只有最近一次实际执行的步骤才有条目: 刮削对本次没跑的 `translate` / `legacy_nfo` / `images` (含图片物化失败) 删掉旧条目 (`record_provenance` 的 `drop`), 因为旧记录对应的结果已不在库里; `nfo_write` 归整理, 刮削不动它.
 - **指纹**: 先对整份热配置脱敏 (`redact_hot`), 再按步骤读取设置值并展平为「叶子路径 -> 值」, 对键排序的规范 JSON 截取 sha256 的前 12 位. 指纹与保存的值同口径, 轮换凭据不改变指纹, 凭据从无到有会改变.
 - **持久化**: `stages` 为 `步骤 -> {fingerprint, at, task_id, code_version}`, `values` 为 `步骤 -> 展平的设置值 (脱敏)`; 行级的 `code_version` / `task_id` / `updated_at` 采用最近一次写入的值. 查询过期影片时用 `values` 与当前值逐键比较得到改动的设置路径 (`changed_keys`).
-- **写入点**: 只经 `handlers/_common.py::record_provenance` / `record_provenance_by_stage`, 采用**任务实际用的那份配置**: 刮削每步各记自己取到的那份 (聚合与旧 NFO 是任务开始时的, 翻译与图片是各自开始时的), 整理按文件取的那份; 没注入 `HotSource` 的处理器记构造时那份. 取的时机见 [task-system.md](task-system.md) 「任务中途取设置」. 刮削成功写库后记录 `aggregate` / `translate` / `images` / `legacy_nfo`; 整理写出 NFO 后 (`apply_file_operations`) 记录 `nfo_write`. 写入失败只记警告, 不影响所在任务.
+- **写入点**: 只经 `handlers/_common.py::record_provenance` / `record_provenance_by_stage`, 采用**任务实际用的那份配置**: 刮削每步各记自己取到的那份 (聚合与旧 NFO 是处理器构造时那一代的, 翻译与图片是各自开始时的), 整理按文件取的那份; 没注入 `HotSource` 的处理器记构造时那份. 取的时机见 [task-system.md](task-system.md) 「任务中途取设置」. 刮削成功写库后记录 `aggregate` / `translate` / `images` / `legacy_nfo`; 整理写出 NFO 后 (`apply_file_operations`) 记录 `nfo_write`. 写入失败只记警告, 不影响所在任务.
 - **未覆盖**: `rating.*` 由仓库读取进程内当前值, 不属于处理器持有的配置, 不进指纹; 水印在整理落盘时叠加, 列入 `images` 是因为刮削时不记录整理, 改水印会使 `images` 记录过期而实际效果要待整理才体现; 刮削不再超分, `sr.*` 不进指纹: 批量超分 (`handlers/poster_upscale.py`) 把所用参数记在资源的 `sr` 标记里, 参数变了由该任务的 force 重做.
 - **代码版本**: `build_info.py::code_version`, 取得顺序见该模块文档. 打包版依赖 `scripts/write_build_info.py` 在 PyInstaller 之前写出 `amane/_build_commit.py`, 两个打包脚本已调用; 容器镜像经构建参数 `AMANE_BUILD_COMMIT` 传入. 新增打包路径必须同样调用, 否则回退为包版本号, 无法区分同一版本号下的不同提交.
-- **重做**: `POST /api/provenance/redo` 按步骤为选中的影片 (或该步骤设置已过期的全部影片) 派发任务, 对应在 `api/support/provenance_redo.py`: `aggregate` 为不带缓存的刮削, `translate` 为只带 `metadata` 缓存的刮削, `images` 为带两种缓存的刮削, `legacy_nfo` 为带旧 NFO 导入的刮削 (取最早挂载的文件, 没有文件的影片跳过), `nfo_write` 为对库内文件的整理 (只含没有设整理去向的库的文件; 整理按库的当前路径模板落盘, 模板改过则文件移动). 刮削每次都重新记录聚合步骤, 因此 `translate` / `images` 的重做在复用来源缓存时, 聚合记录随之更新为当前设置. 去重: 同番号已有 QUEUED / RUNNING 的刮削且其缓存组合不弱于所需 (整步重做包含重译与图片) 才不重复派发, 不覆盖排队任务的载荷 (`submit_redo_scrapes`); 整理按文件判重 (`active_organize_file_ids`). 步骤没有真正执行时不更新记录 (例如翻译已关闭), 该片仍显示受影响.
+- **重做**: `POST /api/provenance/redo` 按步骤为选中的影片 (或该步骤设置已过期的全部影片) 派发任务, 对应在 `api/support/provenance_redo.py`: `aggregate` 为不带缓存的刮削, `translate` 为只带 `metadata` 缓存的刮削, `images` 为带两种缓存的刮削, `legacy_nfo` 为带旧 NFO 导入的刮削 (取最早挂载的文件, 没有文件的影片跳过), `nfo_write` 为对库内文件的整理 (只含没有设整理去向的库的文件; 整理按库的当前路径模板落盘, 模板改过则文件移动). 刮削每次都重新记录聚合步骤, 因此 `translate` / `images` 的重做在复用来源缓存时, 聚合记录随之更新为当前设置. 去重: 同番号已有 QUEUED / RUNNING 的刮削且其缓存组合不弱于所需 (整步重做包含重译与图片) 才不重复派发, 不覆盖排队任务的载荷 (`submit_redo_scrapes`); 整理按文件判重 (`active_organize_file_ids`). 步骤没有真正执行 (例如翻译已关闭) 时, 重做刮削会删掉该步骤的旧记录, 该片不再算受影响, 也不会一直重做不掉.
 - **接口**: `GET /api/provenance/summary`、`GET /api/provenance/stale` 与 `POST /api/provenance/redo`, 见 [api.md](api.md).
 
 ## Resource (一等存储, 非缓存)
@@ -194,7 +194,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 比对键只用于判断「是不是同一个」, 且只在自动写入 (`WriteMode.AUTO`, 刮削) 时用于归一; 手动写入 (PATCH、合并等) 保留用户写的值. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 标签逐个同样归并后去重保序, 属于 `parsing/file_info.py::VR_TAGS` 的写法不归并, 同键候选里有 VR 写法时只归到它 (VR 判定要求标签整体等于该词表). 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建; 名字不含汉字或假名 (纯拉丁字母, 如大小写不同的两个英文名) 时不按键解析.
 
-`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
+`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm` / `sougouwiki` / `manual`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone` / `renamed`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `renamed` 是用户手动改演员展示名时留下的标记 (`source=manual`), 不进审核页, 只让 sougouwiki 之后不再改这个展示名. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
 
 ### 演员身份与人物元数据
 
@@ -211,7 +211,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Actor` 另存人物元数据 (`gender` / 生日 / 身材 / 简介 / `image_urls` / `provider_ids` / `source_urls` / `raw`). `gender` 的 `unknown` 视为标量空位, 可被刮削填空或手动修改覆盖; `birthday` 与 `Metadata.release` 同为 `YYYY-MM-DD`; `image_urls[0]` 是主图 (详情 / 头像墙), 用户可编辑次序; 头像裁切以其为源, 结果前插并保留原图.
 
-档案刮削**不修改** `Actor.name`: 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
+档案刮削**不修改** `Actor.name` (唯一例外是 sougouwiki 的最新艺名, 见 [task-system.md](task-system.md) ACTOR_SCRAPE): 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
 
 ## 用户注解 (与爬取隔离)
 
