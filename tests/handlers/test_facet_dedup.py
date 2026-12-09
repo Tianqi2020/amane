@@ -10,6 +10,7 @@ import pytest
 from amane.config import FacetDedupConfig, HotSettings
 from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, TaskType
 from amane.db.repo_types import FacetDedupEntity
+from amane.enums import Language
 from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload, rule_candidates
 from amane.llm.facet_dedup import DedupItem, FacetGroup
 
@@ -384,9 +385,136 @@ async def test_tag_vr_spelling_is_always_the_canonical_name(repo: Repository) ->
     await _tags(repo, {"ＶＲ": 5, "VR": 1, "高清VR": 9, "VR専用": 0})
     grouper = FakeGrouper([[_group(["高清VR", "VR専用"], canonical="高清VR", confidence=0.95)]])
 
-    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    result = await FacetDedupHandler(
+        repo, _hot(FacetDedupConfig(llm_auto_merge_kinds=["tag"])), grouper=grouper
+    ).handle(FacetDedupPayload(kind=FacetKind.TAG))
 
     assert result.result is not None and result.result.auto_merged == 2
     assert await _entity_names(repo, FacetKind.TAG) == ["VR", "VR専用"]
     rows, _ = await repo.list_facet_dedup_reviews()
     assert sorted((r.source.value, r.decided_canonical) for r in rows) == [("key", "VR"), ("llm", "VR専用")]
+
+
+async def _series(repo: Repository, spec: dict[str, int]) -> None:
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in spec.items():
+            session.add(Series(name=name))
+            for _ in range(films):
+                serial += 1
+                session.add(Metadata(number=f"S-{serial}", series=name))
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("kind", "kinds", "status"),
+    [
+        pytest.param(FacetKind.STUDIO, None, FacetDedupStatus.AUTO_MERGED, id="片商默认自动"),
+        pytest.param(FacetKind.SERIES, None, FacetDedupStatus.PENDING, id="系列默认进审核"),
+        pytest.param(FacetKind.TAG, None, FacetDedupStatus.PENDING, id="标签默认进审核"),
+        pytest.param(FacetKind.SERIES, ["series"], FacetDedupStatus.AUTO_MERGED, id="配置里加上系列才自动"),
+        pytest.param(FacetKind.STUDIO, [], FacetDedupStatus.PENDING, id="清空后全部进审核"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_llm_auto_merge_only_for_configured_kinds(
+    repo: Repository, kind: FacetKind, kinds: list[str] | None, status: FacetDedupStatus
+) -> None:
+    if kind == FacetKind.STUDIO:
+        await _studios(repo, {"エスワン": 4, "S1 NO.1 STYLE": 9})
+    elif kind == FacetKind.SERIES:
+        await _series(repo, {"エスワン": 4, "S1 NO.1 STYLE": 9})
+    else:
+        await _tags(repo, {"エスワン": 4, "S1 NO.1 STYLE": 9})
+    config = FacetDedupConfig() if kinds is None else FacetDedupConfig(llm_auto_merge_kinds=kinds)  # type: ignore[arg-type]
+    grouper = FakeGrouper([[_group(["エスワン", "S1 NO.1 STYLE"], confidence=0.99)]])
+
+    await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(FacetDedupPayload(kind=kind))
+
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is status
+
+
+def _zh_hot(target: Language = Language.ZH_CN, **dedup: object) -> HotSettings:
+    hot = HotSettings.model_validate(
+        {
+            "llm": {"enabled": True, "api_key": "k", "translate_fields": ["tags"]},
+            "scraping": {"field_language": {"tags": target}},
+            "facet_dedup": dedup,
+        }
+    )
+    assert hot.tag_glyph_target() is target
+    return hot
+
+
+async def _tag_rules(repo: Repository) -> list[tuple[str, str, str | None]]:
+    return sorted((r.source_name, str(r.action), r.target_name) for r in await repo.list_facet_rules(FacetKind.TAG))
+
+
+@pytest.mark.parametrize(
+    ("tags", "canonical", "left", "film_tags"),
+    [
+        pytest.param({"不倫": 5, "不伦": 1}, "不伦", ["不伦"], ["不伦"], id="影片多的是日文字形也取中文字形"),
+        pytest.param(
+            {"時間停止": 3, "時间停止": 1},
+            "时间停止",
+            ["时间停止"],
+            ["时间停止"],
+            id="都不是目标字形: 改名成转换后的写法",
+        ),
+        pytest.param({"時間停止": 3, "时间停止": 3}, "时间停止", ["时间停止"], ["时间停止"], id="打平取目标字形"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_chinese_target_picks_target_glyph_as_canonical_and_never_aliases_to_japanese(
+    repo: Repository, tags: dict[str, int], canonical: str, left: list[str], film_tags: list[str]
+) -> None:
+    await _tags(repo, tags)
+
+    result = await FacetDedupHandler(repo, _zh_hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    assert result.result is not None and result.result.auto_merged == 1
+    assert await _entity_names(repo, FacetKind.TAG) == left
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.decided_canonical == canonical and row.suggested_canonical == canonical
+    for _source, action, target in await _tag_rules(repo):
+        # 合并写下的别名只能是「日文字形 → 中文字形」, 不能反过来.
+        assert action == "alias" and target == canonical
+    assert {t for p in await _sync_payloads(repo) for r in p.renames for t in [r.new]} == {canonical}
+    films = [f for f in (await repo.list_metadata())[0] if f.tags]
+    assert all(f.tags == film_tags for f in films)
+
+
+@pytest.mark.asyncio
+async def test_without_tag_translation_the_most_used_spelling_stays_canonical(repo: Repository) -> None:
+    await _tags(repo, {"不倫": 5, "不伦": 1})
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    assert await _entity_names(repo, FacetKind.TAG) == ["不倫"]
+
+
+@pytest.mark.asyncio
+async def test_chinese_target_keeps_vr_spelling_first(repo: Repository) -> None:
+    await _tags(repo, {"ＶＲ": 1, "VR": 1, "ｖｒ": 9})
+    await FacetDedupHandler(repo, _zh_hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    assert await _entity_names(repo, FacetKind.TAG) == ["VR"]
+
+
+@pytest.mark.asyncio
+async def test_merge_makes_the_translation_table_follow_and_undo_restores_it(repo: Repository) -> None:
+    await _tags(repo, {"不倫": 5, "不伦": 1})
+    await repo.add_tag_translation("浮気", "不倫", Language.ZH_CN)
+
+    await FacetDedupHandler(repo, _zh_hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
+    assert [(r.source, r.translated, r.manual) for r in rows] == [("浮気", "不伦", False)]
+    [review], _ = await repo.list_facet_dedup_reviews()
+    assert review.id is not None
+    assert [r["translated"] for r in review.affected["translation_rows"]] == ["不倫"]
+
+    await repo.undo_facet_group(review.id)
+
+    rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
+    assert [(r.translated, r.manual) for r in rows] == [("不倫", False)]
