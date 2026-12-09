@@ -205,6 +205,48 @@ class TestDisputedSources:
         assert {item["site"] for item in result.identity_disputes} == {"javdb", OFF}
 
     @pytest.mark.asyncio
+    async def test_reopen_when_chain_head_is_the_excluded_site(self) -> None:
+        """路由 [javdb 对, dmm 错], 第二段 official 对: 撤销后标量来自链首 javdb (title / series)."""
+        data = _midv()
+        wrong_dmm = data[BUS]
+        order = ["javdb", DMM, OFF]
+        graph = build_graph(_priority(order), {})
+        right = data[DMM].model_copy(update={"series": "正确系列"})
+        crawlers = _crawlers({"javdb": right, DMM: wrong_dmm, OFF: data[OFF]})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert state.excluded == {}
+        assert state.result.field_sources["title"] == "javdb"
+        assert state.result.field_sources["series"] == "javdb"
+        assert state.result.title == right.title
+        assert state.result.series == "正确系列"
+
+    @pytest.mark.asyncio
+    async def test_second_phase_authority_confirms_anchor_and_excludes_clustered_aggregators(self) -> None:
+        """单权威锚 dmm, javdb / javbus 扎堆说另一片 (存疑); 第二段 official 与 dmm 同一片 => 改为确定排除并重取值."""
+        data = _midv()
+        wrong = data[BUS]
+        order = ["javdb", BUS, DMM, OFF]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({"javdb": wrong, BUS: wrong, DMM: data[DMM], OFF: data[OFF]})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert {k.split(":")[0] for k in state.excluded} == {"javdb", BUS}
+        assert state.disputed == {}
+        assert state.result.field_sources["title"] == DMM
+        assert state.result.series is None
+
+    @pytest.mark.asyncio
+    async def test_second_phase_authority_disagreeing_with_anchor_keeps_clustered_aggregators_disputed(self) -> None:
+        """第二段 official 与锚 dmm 不同片 (而与聚合站同片): 不排除, 全部存疑."""
+        data = _midv()
+        wrong = data[BUS]
+        order = ["javdb", BUS, DMM, OFF]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({"javdb": wrong, BUS: wrong, DMM: data[DMM], OFF: wrong})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({OFF}))
+        assert state.excluded == {}
+        assert set(state.disputed) == {"javdb", BUS, OFF}
+
+    @pytest.mark.asyncio
     async def test_dispute_in_phase_one_freezes_phase_two(self) -> None:
         data = _midv()
         order = ["javdb", BUS, LIB]
