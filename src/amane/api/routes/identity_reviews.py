@@ -5,7 +5,7 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import IdentityResolution, IdentityReview, IdentityReviewKind, IdentityReviewStatus, TaskType
+from ...db.models import IdentityResolution, IdentityReview, IdentityReviewKind, IdentityReviewStatus
 from ...db.repos import IdentityReviewRow
 from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload
@@ -96,13 +96,12 @@ async def resolve_identity_review(
             repo, await repo.duration_group_files(media.id), group_id=review.group_id
         )  # 放行后的整理回到拦下它的那一组
     elif library is not None and library.auto_organize:
-        task = await repo.create_task(
-            TaskType.ORGANIZE,
+        for task, _reused in await repo.enqueue_organize(
             OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]),
             group_id=review.group_id,  # 放行后的整理回到拦下它的那一组
-        )
-        assert task.id is not None
-        task_ids.append(task.id)
+        ):
+            assert task.id is not None
+            task_ids.append(task.id)
     logger.info("identity review resolved", review_id=review_id, action=str(req.action), organize_tasks=task_ids)
     return IdentityResolveResponse(
         review=_item(resolved, number=metadata.number, title=metadata.title, path=media.path),

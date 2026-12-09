@@ -1,13 +1,15 @@
 """身份待审: 旧 NFO 导入没能确认视频就是刮到的这部片时, 整理前搁置该文件, 直到人工确认."""
 
-from typing import TYPE_CHECKING
+from collections.abc import Collection, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
-from ..db.models import IdentityResolution, IdentityReview, IdentityReviewStatus
+from ..aggregate.reconcile import DifferenceReason
+from ..db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, IdentityVerdict
+from .legacy_nfo import IdentityFinding
 
 if TYPE_CHECKING:
     from ..db.models import MediaFile
     from ..db.repository import Repository
-    from .legacy_nfo import IdentityFinding
 
 
 async def identity_gate(repo: Repository, media_file: MediaFile) -> IdentityReview | None:
@@ -41,3 +43,134 @@ async def record_identity(
         difference_reasons=finding.difference_reasons,
         differences=finding.differences,
     )
+
+
+SOURCE_REASON_PREFIX = "网上来源之间认成了不同的片"
+"""站级存疑理由的固定开头. 合并待审时各部分的理由按行分开存 (不加迁移), 据此把站级那一行摘出来."""
+
+_DIMENSION_LABEL = {"date": "日期", "runtime": "时长", "actors": "演员", "title": "标题"}
+
+
+def source_identity_finding(
+    disputes: Sequence[Mapping[str, Any]], file_duration: float | None
+) -> IdentityFinding | None:
+    """站级身份核对里存疑的站 (没有足够把握排除, 取值照旧) 汇成一份待审结论; 没有则 None.
+
+    差异行沿用 ``{field, nfo, online}`` 并带 ``site``: ``nfo`` 是主群 (或权威来源) 的取值, ``online`` 是存疑站的取值.
+    """
+    if not disputes:
+        return None
+    parts: list[str] = []
+    differences: list[dict[str, Any]] = []
+    for item in disputes:
+        dimensions: list[str] = list(item.get("dimensions", []))
+        labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
+        main = "、".join(item.get("conflicts_with", []))
+        parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
+        differences.extend(dict(row) for row in item.get("differences", []))
+    return IdentityFinding(
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason=f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对: " + "; ".join(parts),
+        file_duration=file_duration,
+        difference_reasons=[str(DifferenceReason.SOURCE_CONFLICT)],
+        differences=differences,
+    )
+
+
+def merge_identity_findings(*findings: IdentityFinding | None) -> IdentityFinding | None:
+    """旧 NFO 的结论与站级核对的结论合并: 任一有就保留, 都没有才是 None. 先给出的结论决定判定与把握."""
+    present = [f for f in findings if f is not None]
+    if not present:
+        return None
+    first = present[0]
+    if len(present) == 1:
+        return first
+    reasons = list(dict.fromkeys(r for f in present for r in f.difference_reasons))
+    return IdentityFinding(
+        verdict=first.verdict,
+        confidence=first.confidence,
+        reason="\n".join(f.reason for f in present if f.reason),
+        file_duration=first.file_duration,
+        difference_reasons=reasons,
+        differences=[row for f in present for row in f.differences],
+    )
+
+
+_SOURCE_CONFLICT = str(DifferenceReason.SOURCE_CONFLICT)
+
+
+def _site_rows(review: IdentityReview) -> list[dict[str, Any]]:
+    return [dict(row) for row in review.differences if "site" in row]
+
+
+def nfo_part_of(review: IdentityReview) -> IdentityFinding | None:
+    """待审里旧 NFO 的那部分 (去掉站级的原因与带 site 的差异行), 判定与把握保留旧值; 没有旧 NFO 的原因时 None."""
+    reasons = [r for r in review.difference_reasons if r != _SOURCE_CONFLICT]
+    if not reasons:
+        return None
+    # 合并待审的理由是按行分开存的: 站级那一行不属于旧 NFO 部分.
+    nfo_reason = "\n".join(
+        line for line in review.reason.split("\n") if line and not line.startswith(SOURCE_REASON_PREFIX)
+    )
+    return IdentityFinding(
+        verdict=review.verdict,
+        confidence=review.confidence,
+        reason=nfo_reason,
+        file_duration=review.file_duration,
+        difference_reasons=reasons,
+        differences=[dict(row) for row in review.differences if "site" not in row],
+    )
+
+
+def site_part_of(review: IdentityReview, only_sites: Collection[str] | None = None) -> IdentityFinding | None:
+    """待审里站级的那部分 (带 site 的差异行, 可只取指定站); 没有时 None."""
+    rows = [row for row in _site_rows(review) if only_sites is None or row["site"] in only_sites]
+    if not rows:
+        return None
+    return IdentityFinding(
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason=f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对",
+        file_duration=review.file_duration,
+        difference_reasons=[_SOURCE_CONFLICT],
+        differences=rows,
+    )
+
+
+async def update_identity(
+    repo: Repository,
+    media_file_id: int,
+    metadata_id: int,
+    *,
+    has_legacy: bool,
+    nfo_finding: IdentityFinding | None,
+    site_finding: IdentityFinding | None,
+    unverified_sites: Collection[str],
+) -> None:
+    """按本次刮削更新身份待审: 旧 NFO 的结论与站级存疑的结论合并, 任一有就搁置, 都没有才清掉.
+
+    - 有旧 NFO 的刮削: 旧 NFO 部分整体按本次结论替换.
+    - 没有旧 NFO 的刮削: 不重新判断旧 NFO, 已有待审里旧 NFO 的原因与差异行、判定与把握保留, 只替换站级部分.
+    - 站级部分本次没有结论时, 上次标出的站只有这次核对成了才算清掉: 抓到了、或站点明确回答没有这部片 (not_found)
+      都算核对过, 本次不在路由里 / 没被查询的站也可以清; 因网络错误 / 过盾失败等没抓到的站 (``unverified_sites``) 沿用上次的差异行.
+    """
+    review = await repo.get_identity_review_by_media(media_file_id)
+    pending = review if review is not None and review.status is IdentityReviewStatus.PENDING else None
+    old_rows = _site_rows(pending) if pending is not None else []
+    site_part = site_finding
+    if site_part is None and pending is not None and old_rows:
+        unfetched = {row["site"] for row in old_rows} & set(unverified_sites)
+        if unfetched:
+            site_part = site_part_of(pending, unfetched)
+    nfo_part = nfo_finding if has_legacy else (nfo_part_of(pending) if pending is not None else None)
+    final = merge_identity_findings(nfo_part, site_part)
+    if has_legacy:
+        await record_identity(repo, media_file_id, metadata_id, final)
+        return
+    if final is None:
+        if pending is not None and old_rows:
+            await repo.clear_pending_identity(media_file_id, IdentityResolution.RECHECKED)
+        return
+    if site_part is not None or old_rows:
+        await record_identity(repo, media_file_id, metadata_id, final)

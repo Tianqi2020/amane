@@ -370,18 +370,18 @@ async def test_organize_enqueued_per_metadata_not_after_whole_batch(
         await repo.update_media_file((await repo.get_media_by_metadata_id(meta_id))[0].id or 0, duration=100 * MIN)
     events: list[str] = []
     sync = repo.sync_duration_review
-    enqueue = repo.create_task
+    enqueue = repo.enqueue_organize
 
     async def spy_sync(metadata_id: int, **kw: float):
         events.append(f"sync{metadata_id}")
         return await sync(metadata_id, **kw)
 
-    async def spy_task(task_type: TaskType, payload, priority: int = 0, **kw: int | None):
+    async def spy_task(payload, priority: int = 0, **kw: int | None):
         events.append("organize")
-        return await enqueue(task_type, payload, priority, **kw)
+        return await enqueue(payload, priority, **kw)
 
     monkeypatch.setattr(repo, "sync_duration_review", spy_sync)
-    monkeypatch.setattr(repo, "create_task", spy_task)
+    monkeypatch.setattr(repo, "enqueue_organize", spy_task)
     await check_durations(repo, DEFAULT)
     assert events == [f"sync{metas[0]}", "organize", f"sync{metas[1]}", "organize"]
 
@@ -401,10 +401,43 @@ async def test_organize_not_requeued_for_files_with_queued_task_and_exclusion(re
     assert len(first) == 1
     assert (await repo.list_tasks(task_types=[TaskType.ORGANIZE]))[0].payload["media_file_ids"] == ids[1:]
     again = await enqueue_organize_for_files(repo, ids)
-    assert len(again) == 1  # 只补 ids[0]
+    assert len(again) == 2  # 既有任务 (复用) + 为 ids[0] 新建的
     payloads = sorted(t.payload["media_file_ids"] for t in await repo.list_tasks(task_types=[TaskType.ORGANIZE]))
     assert payloads == [[ids[0]], ids[1:]]
-    assert await enqueue_organize_for_files(repo, ids) == []  # 全都已排队
+    await enqueue_organize_for_files(repo, ids)  # 全都已排队: 不再新建
+    assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 2
+
+
+@pytest.mark.asyncio
+async def test_organize_not_enqueued_while_test_mode_undo_pending(repo: Repository, tmp_path: Path) -> None:
+    from amane.handlers.duration_review import enqueue_organize_for_files, release_completed_copy
+
+    lib = await _lib(repo, tmp_path, auto_organize=True)
+    meta = await repo.upsert_metadata(number="NNN-004", runtime=100)
+    assert meta.id is not None
+    ids = [
+        await _add(repo, lib, tmp_path / f"NNN-004-cd{i}.mp4", 50, meta.id, status=MediaFileStatus.SCRAPED)
+        for i in (1, 2)
+    ]
+    undo = await repo.create_task(TaskType.TEST_MODE_UNDO, {})
+    assert undo.id is not None
+    assert await enqueue_organize_for_files(repo, ids) == []
+    assert await release_completed_copy(repo, ids[0]) == []
+    assert await repo.list_tasks(task_types=[TaskType.ORGANIZE]) == []
+    await repo.delete_task(undo.id)  # 撤回不在排队 / 运行了: 照常补排
+    assert len(await enqueue_organize_for_files(repo, ids)) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_unbound_sibling_does_not_defer_group(repo: Repository, tmp_path: Path) -> None:
+    lib = await _lib(repo, tmp_path)
+    meta = await repo.upsert_metadata(number="JJJ-005", runtime=120)
+    assert meta.id is not None
+    first = await _add(repo, lib, tmp_path / "JJJ-005-cd1.mp4", 60, meta.id)
+    second = await _add(repo, lib, tmp_path / "JJJ-005-cd2.mp4", 60, None, status=MediaFileStatus.PENDING)
+    assert await repo.duration_segments_pending(first)  # 还没刮完: 暂缓
+    await repo.update_media_file(second, status=MediaFileStatus.FAILED)
+    assert not await repo.duration_segments_pending(first)  # 刮失败了: 不再等它
 
 
 # --- 删文件路径接入重判 ---

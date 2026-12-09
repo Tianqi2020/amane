@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
-from ..db.models import Library, MediaFile, OrganizeIntent, TaskType
+from ..db.models import Library, MediaFile, OrganizeIntent
 from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import (
@@ -359,9 +359,7 @@ async def reconcile_organize_intent(
     refreshed = await repo.get_media_file(media_id)
     if refreshed is not None:
         try:
-            await repo.create_task(
-                TaskType.ORGANIZE, OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id])
-            )
+            await repo.enqueue_organize(OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id]))
         except Exception as exc:
             logger.warning("organize follow-up enqueue failed", media_file_id=media_id, error=str(exc))
     return IntentOutcome.COMMITTED

@@ -158,6 +158,10 @@
     "fileDuration": "文件时长 {{minutes}} 分钟",
     "durationMismatch": "标称 {{expected}} 分 / 实际 {{actual}} 分",
     "durationHint": "文件实际时长 (多段相加) 与影片标称片长相差超出容差 (设置 → 片长核对). 视频确实是这部片时点「是同一部片」放行; 不是则修改番号后重新刮削.",
+    "sourceNote": "左: 主群来源, 右: 该来源",
+    "sourceConflict": "来源之间不是同一部片",
+    "sourceConflictTag": "来源之间不一致",
+    "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "待确认",
       "resolved": "已处理"
