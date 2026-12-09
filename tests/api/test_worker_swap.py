@@ -14,13 +14,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 import amane.app.bootstrap as bootstrap_module
 import amane.app.runtime as runtime_module
+import amane.db.shielded as shielded
 from amane.api.routes import API_PREFIX
 from amane.config import HotSettings
+from amane.config.manager import WorkerConfig
 from amane.db.models import Task, TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.models import RefreshPayload, RefreshResult
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.scheduler.worker import CANCEL_ERROR
+from tests.api.conftest import make_app
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -64,6 +67,13 @@ class BlockingRefresh:
         monkeypatch.setattr(bootstrap_module, "build_handlers", wrapped)
 
 
+@pytest.fixture
+def app(tmp_path: Path) -> FastAPI:
+    """本文件的 handler 永不自行结束, 用例要的是关停立即取消 (默认会先等 ``worker.shutdown_timeout`` 秒)."""
+    hot = HotSettings(worker=WorkerConfig(shutdown_timeout=0))
+    return make_app(hot, tmp_path / "data", tmp_path / "logs", tmp_path / "files")
+
+
 @pytest_asyncio.fixture
 async def swap_client(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
@@ -72,8 +82,6 @@ async def swap_client(
     blocker.install(monkeypatch)
     ctx = app.router.lifespan_context(app)
     await ctx.__aenter__()
-    # 本文件的 handler 永不自行结束, 用例要的是立即取消 (默认会先等 10 秒).
-    app.state.runtime.worker._shutdown_timeout = 0
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as client:
         yield client, blocker, app.state.runtime
@@ -333,6 +341,9 @@ async def test_stop_workers_bounds_stuck_claim(
         await real_commit(self)
 
     monkeypatch.setattr(runtime_module, "MAIN_LOOP_STOP_TIMEOUT", 0.1)
+    # 被替换的提交永不结束 (真实语句总会结束): 取消屏蔽的等待上限压到很短, 才轮得到取消
+    monkeypatch.setattr(shielded, "CANCEL_GRACE_S", 0.05)
+    monkeypatch.setattr(shielded, "CANCEL_WAIT_LIMIT_S", 0.1)
     monkeypatch.setattr(Repository, "claim_next_task", marked_claim)
     monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
     # 阻塞须在提交任务前生效: 提交返回时主循环可能已经认领, 被阻塞的就不是该提交.
