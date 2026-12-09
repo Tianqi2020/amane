@@ -116,8 +116,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
 
-        # 聚合 (站点、网络、字段语言、旧 NFO 门槛) 用任务开始时这一份, 同一部片不混用; 翻译与图片两步各自再取.
-        start_hot = self._hot()
+        # 聚合 (站点路由、字段语言、旧 NFO 门槛) 与旧 NFO 裁决器同站点工厂一样是处理器构造时那一代, 用 ``_config`` 而不经
+        # HotSource (工厂不会随之换代, 混用会让路由与站点实例对不上); 只有翻译与图片两步各自再取最新的.
+        start_hot = self._config
         start_translator = self._current_translator()
         content_type = payload.content_type
         progress_total = len(SCALAR_FIELDS) + _PROGRESS_POST_STEPS
@@ -385,7 +386,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     "organize for completed copy failed", media_file_id=payload.media_file_id, exc_info=True
                 )
 
-        # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为任务开始时的, 翻译 / 图片为各自开始时的).
+        # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为构造时那一代, 翻译 / 图片为各自开始时的).
         step_runs = (
             (translator is not None, ProvenanceStage.TRANSLATE, translate_hot),
             (images_materialized, ProvenanceStage.IMAGES, images_hot),
@@ -395,7 +396,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ProvenanceStage.AGGREGATE: start_hot,
             **{stage: step_hot for ran, stage, step_hot in step_runs if ran},
         }
-        await record_provenance_by_stage(self._repo, meta.id, used)
+        # 本次没跑的可选步骤: 旧记录对应的结果已不在库里 (图片物化失败时库里已换回原始地址), 删掉, 否则一直算作受影响
+        # 且重做也消不掉. aggregate 每次都记; nfo_write 归整理, 不动.
+        skipped = [stage for ran, stage, _ in step_runs if not ran]
+        await record_provenance_by_stage(self._repo, meta.id, used, drop=skipped)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)

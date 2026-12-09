@@ -84,8 +84,9 @@ def test_exempt_reasons_are_concrete() -> None:
     assert not short, f"EXEMPT 须写出具体理由: {short}"
 
 
-def test_pending_does_not_grow() -> None:
-    assert len(cov.PENDING) <= cov.PENDING_LIMIT, (
-        f"PENDING 有 {len(cov.PENDING)} 条, 超过上限 {cov.PENDING_LIMIT}. "
-        "PENDING 只许减少: 新字段不得登记为 PENDING; 补上行为测试的字段移到 BEHAVIOR 后, 同步调低 PENDING_LIMIT."
+def test_pending_matches_limit() -> None:
+    assert len(cov.PENDING) == cov.PENDING_LIMIT, (
+        f"PENDING 有 {len(cov.PENDING)} 条, 与上限 {cov.PENDING_LIMIT} 不等. "
+        "PENDING 只许减少: 新字段不得登记为 PENDING; 补上行为测试的字段移到 BEHAVIOR 后, "
+        "PENDING 减少了就同步调低 PENDING_LIMIT."
     )

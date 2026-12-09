@@ -1755,6 +1755,31 @@ def _remember_replaced_password(current: dict[str, Any], merged: dict[str, Any])
     section["previous_passwords"] = list(dict.fromkeys([*previous, old]))
 
 
+def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) -> None:
+    """站点 ``cookie`` 里某项的值被改成别的值, 而补丁没有同时给它新的过期时间时, 删掉它旧的 ``cookie_expires`` 记录.
+
+    过期时间属于旧值; 留着会让新值被当成已过期而不发送, 或继承旧的到期时间. 「导入 Cookie」自己写了新过期时间
+    (记录与现有的不同) 或已清掉该项时不受影响.
+    """
+    old_sites = (current.get("scraping") or {}).get("site_config")
+    new_sites = (merged.get("scraping") or {}).get("site_config")
+    if not isinstance(old_sites, dict) or not isinstance(new_sites, dict):
+        return
+    for site, new in new_sites.items():
+        old = old_sites.get(site)
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            continue
+        old_cookie, new_cookie = old.get("cookie") or {}, new.get("cookie") or {}
+        old_expires, new_expires = old.get("cookie_expires") or {}, new.get("cookie_expires")
+        if not isinstance(new_expires, dict) or not isinstance(new_cookie, dict):
+            continue
+        kept = dict(new_expires)  # 不改动调用方传入的补丁
+        for name, value in new_cookie.items():
+            if name in old_cookie and old_cookie[name] != value and kept.get(name) == old_expires.get(name):
+                kept.pop(name, None)
+        new["cookie_expires"] = kept
+
+
 @dataclass(frozen=True)
 class ConfigSnapshot:
     hot: HotSettings
@@ -1835,6 +1860,7 @@ class ConfigManager:
         current = self._hot.model_dump()
         merged = _deep_merge(current, patch, HotSettings)
         _remember_replaced_password(current, merged)
+        _drop_stale_cookie_expires(current, merged)
         return HotSettings(**merged)
 
     def _persist(self, hot: HotSettings) -> None:
