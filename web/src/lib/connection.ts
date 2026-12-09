@@ -1,9 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import {
+  getTaskOverviewQueryKey,
   getTaskResumeQueryKey,
   listMediaQueryKey,
   listSeriesCatalogsQueryKey,
+  listTaskGroupsQueryKey,
   listTasksQueryKey,
 } from "@/client/@tanstack/react-query.gen";
 import { assertNever, exhaustiveTuple, isOneOf } from "@/lib/exhaustive";
@@ -22,6 +24,7 @@ export type EventType =
   | "task.progress"
   | "task.completed"
   | "task.failed"
+  | "task_group.updated"
   | "file.discovered"
   | "file.removed"
   | "log";
@@ -31,6 +34,7 @@ const EVENT_TYPES = exhaustiveTuple<EventType>()(
   "task.progress",
   "task.completed",
   "task.failed",
+  "task_group.updated",
   "file.discovered",
   "file.removed",
   "log",
@@ -173,6 +177,17 @@ export function invalidateTaskQueries(queryClient: QueryClient): void {
   queryClient.invalidateQueries({ queryKey: [{ _id: "getTaskLog" }] });
 }
 
+/**
+ * 失效任务分组相关 query (分组列表 / 总览 / 组内任务).
+ * 分组计数由服务端合并节流后以 `task_group.updated` 推送, 这里不随单条任务事件触发.
+ */
+export function invalidateTaskGroupQueries(queryClient: QueryClient): void {
+  queryClient.invalidateQueries({ queryKey: listTaskGroupsQueryKey() });
+  queryClient.invalidateQueries({ queryKey: getTaskOverviewQueryKey() });
+  queryClient.invalidateQueries({ queryKey: [{ _id: "getTaskGroup" }] });
+  queryClient.invalidateQueries({ queryKey: [{ _id: "listTaskGroupTasks" }] });
+}
+
 // 按 event.type 更新 store 并失效对应 query
 function handleEvent(queryClient: QueryClient, event: WSEvent) {
   switch (event.type) {
@@ -206,6 +221,9 @@ function handleEvent(queryClient: QueryClient, event: WSEvent) {
       useProgressStore.getState().clearProgress(numField(event.data, "task_id", -1));
       invalidateTaskQueries(queryClient);
       break;
+    case "task_group.updated":
+      invalidateTaskGroupQueries(queryClient);
+      break;
     case "file.discovered":
       queryClient.invalidateQueries({ queryKey: listMediaQueryKey() });
       break;
@@ -231,6 +249,7 @@ function setupFallbackPolling(queryClient: QueryClient): () => void {
     if (!taskInterval) {
       taskInterval = setInterval(() => {
         invalidateTaskQueries(queryClient);
+        invalidateTaskGroupQueries(queryClient);
       }, POLL_TASKS_INTERVAL);
     }
   };

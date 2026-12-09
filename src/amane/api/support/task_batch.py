@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
-from ...db.models import Task, TaskStatus, TaskType
+from ...db.models import Task, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
@@ -134,7 +134,8 @@ async def _apply_found(
         # 有集合外后裔的行被跳过, 计入 skipped (与 status 不合格的 skipped 相加).
         return TaskBatchResponse(affected=deleted, skipped=skipped + (len(eligible) - deleted), missing=missing)
 
-    created = await repo.retry_tasks(eligible)
+    group = await repo.create_task_group(TaskGroupKind.RETRY, "", {"retried": len(eligible)}) if eligible else None
+    created = await repo.retry_tasks(eligible, group_id=group.id if group else None)
     new_ids = [task.id for task in created if task.id is not None]
     return TaskBatchResponse(
         affected=len(new_ids),

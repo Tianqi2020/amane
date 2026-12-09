@@ -10,7 +10,8 @@ from pydantic import BaseModel
 
 from ..config import HotSettings
 from ..db.models import TaskType
-from ..events import EventType
+from ..db.task_group_context import current_group_id
+from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 
@@ -77,6 +78,10 @@ class AsyncWorker:
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
+        # 分组计数变化合并成每窗口一条推送, 不随任务逐条广播.
+        self._group_updates = (
+            TaskGroupUpdateThrottle(event_bus, before_emit=repo.refresh_task_group_status) if event_bus else None
+        )
         self._log_dir = log_dir
         self._get_hot = get_hot
         # 其它 (已退役、仍在排空的) worker 正在跑的任务数; 认领时计入并发上限, 重建期间总数不超限.
@@ -172,6 +177,7 @@ class AsyncWorker:
         if self._active_tasks:
             await asyncio.gather(*list(self._active_tasks.values()), return_exceptions=True)
         self._close_recorders()
+        await self._close_group_updates()
 
     async def shutdown_active(self) -> None:
         """关闭专用: 限时等待活跃任务, 超时取消; 不取消主循环, 不清扫数据库.
@@ -193,6 +199,11 @@ class AsyncWorker:
                     task.cancel()
                 await asyncio.gather(*active, return_exceptions=True)
         self._close_recorders()
+        await self._close_group_updates()
+
+    async def _close_group_updates(self) -> None:
+        if self._group_updates is not None:
+            await self._group_updates.aclose()
 
     def _close_recorders(self) -> None:
         for rec in list(self._active_recorders.values()):
@@ -257,6 +268,10 @@ class AsyncWorker:
 
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(task_id=task_id, task_type=task_type_str)
+        # 任务内再入队的任务 (整理 / 审核重试等) 默认落在同一请求分组.
+        current_group_id.set(task.group_id)
+        if self._group_updates is not None:
+            self._group_updates.mark(task.group_id)
 
         try:
             await self._execute_claimed(task)
@@ -269,6 +284,10 @@ class AsyncWorker:
                 with suppress(Exception):
                     await asyncio.shield(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
             raise
+        finally:
+            # 终态与后继都已落库: 该组的计数要再推一次 (与起点那次一起被窗口合并).
+            if self._group_updates is not None:
+                self._group_updates.mark(task.group_id)
 
     async def _execute_claimed(self, task: Task) -> None:
         assert task.id is not None

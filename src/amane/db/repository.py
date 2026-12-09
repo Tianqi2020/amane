@@ -38,6 +38,7 @@ class Repository(
     repos.SchedulesRepoMixin,
     repos.SeriesCatalogsRepoMixin,
     repos.TagTranslationsRepoMixin,
+    repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
 ):
     def __init__(

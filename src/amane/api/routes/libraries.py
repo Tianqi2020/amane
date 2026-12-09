@@ -5,7 +5,7 @@ import structlog
 from fastapi import APIRouter, HTTPException
 
 from ...app.runtime import AppRuntime
-from ...db.models import Library, TaskStatus, TaskType
+from ...db.models import Library, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
 from ...utils.model import to_resp
@@ -126,6 +126,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
 
     # 提交初始 Refresh 任务
     if req.scan:
+        group = await repo.create_task_group(TaskGroupKind.SCAN, lib.name, {"library_id": lib.id, "path": lib.path})
         await repo.create_task(
             TaskType.REFRESH,
             RefreshPayload(
@@ -137,6 +138,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
                 scan={ScanMode.add},
                 scrape=set(),
             ),
+            group_id=group.id,
         )
 
     return (await _library_responses(repo, [lib]))[0]

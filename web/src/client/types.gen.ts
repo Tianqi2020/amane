@@ -8287,6 +8287,168 @@ export type TaskChildStatusCounts = {
 };
 
 /**
+ * TaskGroupClearRequest
+ */
+export type TaskGroupClearRequest = {
+    /**
+     * Group Ids
+     *
+     * None = 全部分组
+     */
+    group_ids?: Array<number> | null;
+    /**
+     * Include Failed
+     *
+     * 含失败任务的组也算「完成」
+     */
+    include_failed?: boolean;
+};
+
+/**
+ * TaskGroupClearResponse
+ */
+export type TaskGroupClearResponse = {
+    /**
+     * Cleared
+     */
+    cleared?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Deleted Tasks
+     */
+    deleted_tasks?: number;
+};
+
+/**
+ * TaskGroupCounts
+ *
+ * 按状态的任务数.
+ */
+export type TaskGroupCounts = {
+    /**
+     * Queued
+     */
+    queued?: number;
+    /**
+     * Running
+     */
+    running?: number;
+    /**
+     * Done
+     */
+    done?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+};
+
+/**
+ * TaskGroupItem
+ */
+export type TaskGroupItem = {
+    /**
+     * Id
+     */
+    id: number;
+    kind: TaskGroupKind;
+    /**
+     * Title
+     */
+    title?: string;
+    /**
+     * Params
+     */
+    params?: {
+        [key: string]: unknown;
+    };
+    status: TaskGroupStatus;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Total
+     */
+    total: number;
+    counts: TaskGroupCounts;
+    /**
+     * Percent
+     */
+    percent: number;
+    phases: TaskGroupPhases;
+    /**
+     * Eta Seconds
+     */
+    eta_seconds?: number | null;
+    /**
+     * Organize Waiting
+     */
+    organize_waiting?: boolean;
+};
+
+/**
+ * TaskGroupKind
+ *
+ * 请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组.
+ */
+export type TaskGroupKind = 'scan' | 'batch_submit' | 'resume' | 'retry' | 'readjudicate' | 'retranslate' | 'schedule' | 'loose' | 'history';
+
+/**
+ * TaskGroupListResponse
+ */
+export type TaskGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<TaskGroupItem>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Worker Paused
+     */
+    worker_paused?: boolean;
+};
+
+/**
+ * TaskGroupPhases
+ *
+ * 分阶段计数: 刮削 / 整理 / 演员资料 / 其余 (扫描、清理等).
+ */
+export type TaskGroupPhases = {
+    scrape?: TaskGroupCounts;
+    organize?: TaskGroupCounts;
+    actor?: TaskGroupCounts;
+    other?: TaskGroupCounts;
+};
+
+/**
+ * TaskGroupStatus
+ *
+ * 组内仍有排队 / 运行中的任务为 ACTIVE, 否则 FINISHED. 缓存值, 以组内任务实际状态为准.
+ */
+export type TaskGroupStatus = 'active' | 'finished';
+
+/**
+ * TaskGroupTaskListResponse
+ */
+export type TaskGroupTaskListResponse = {
+    /**
+     * Items
+     */
+    items: Array<TaskListItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * TaskListItem
  *
  * 列表与树: 不含 payload 与 result 等重字段, 展开时再取详情.
@@ -8396,6 +8558,41 @@ export type TaskLogPage = {
      */
     truncated?: boolean;
 };
+
+/**
+ * TaskOverviewResponse
+ *
+ * 全局还剩多少 (排队 + 运行中).
+ */
+export type TaskOverviewResponse = {
+    /**
+     * Scrape
+     */
+    scrape?: number;
+    /**
+     * Organize
+     */
+    organize?: number;
+    /**
+     * Actor
+     */
+    actor?: number;
+    /**
+     * Active Groups
+     */
+    active_groups?: number;
+    /**
+     * Worker Paused
+     */
+    worker_paused?: boolean;
+};
+
+/**
+ * TaskPhase
+ *
+ * 分阶段计数的阶段; 同一影片的刮削 → 整理 → 演员资料各算一个阶段.
+ */
+export type TaskPhase = 'scrape' | 'organize' | 'actor' | 'other';
 
 /**
  * TaskResponse
@@ -13075,6 +13272,180 @@ export type UpdateTagTranslationResponses = {
 };
 
 export type UpdateTagTranslationResponse = UpdateTagTranslationResponses[keyof UpdateTagTranslationResponses];
+
+export type ListTaskGroupsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         *
+         * 按组状态筛选 (可多选)
+         */
+        status?: Array<TaskGroupStatus> | null;
+        /**
+         * Kind
+         *
+         * 按来源筛选 (可多选)
+         */
+        kind?: Array<TaskGroupKind> | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/task-groups';
+};
+
+export type ListTaskGroupsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTaskGroupsError = ListTaskGroupsErrors[keyof ListTaskGroupsErrors];
+
+export type ListTaskGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupListResponse;
+};
+
+export type ListTaskGroupsResponse = ListTaskGroupsResponses[keyof ListTaskGroupsResponses];
+
+export type GetTaskOverviewData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/task-groups/overview';
+};
+
+export type GetTaskOverviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskOverviewResponse;
+};
+
+export type GetTaskOverviewResponse = GetTaskOverviewResponses[keyof GetTaskOverviewResponses];
+
+export type ClearTaskGroupsData = {
+    body: TaskGroupClearRequest;
+    path?: never;
+    query?: never;
+    url: '/api/task-groups/clear';
+};
+
+export type ClearTaskGroupsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ClearTaskGroupsError = ClearTaskGroupsErrors[keyof ClearTaskGroupsErrors];
+
+export type ClearTaskGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupClearResponse;
+};
+
+export type ClearTaskGroupsResponse = ClearTaskGroupsResponses[keyof ClearTaskGroupsResponses];
+
+export type GetTaskGroupData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: never;
+    url: '/api/task-groups/{group_id}';
+};
+
+export type GetTaskGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetTaskGroupError = GetTaskGroupErrors[keyof GetTaskGroupErrors];
+
+export type GetTaskGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupItem;
+};
+
+export type GetTaskGroupResponse = GetTaskGroupResponses[keyof GetTaskGroupResponses];
+
+export type ListTaskGroupTasksData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: {
+        /**
+         * Status
+         *
+         * 按任务状态筛选 (可多选)
+         */
+        status?: Array<TaskStatus> | null;
+        /**
+         * Phase
+         *
+         * 按阶段筛选
+         */
+        phase?: TaskPhase | null;
+        /**
+         * View
+         *
+         * films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务
+         */
+        view?: 'films' | 'all';
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/task-groups/{group_id}/tasks';
+};
+
+export type ListTaskGroupTasksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTaskGroupTasksError = ListTaskGroupTasksErrors[keyof ListTaskGroupTasksErrors];
+
+export type ListTaskGroupTasksResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupTaskListResponse;
+};
+
+export type ListTaskGroupTasksResponse = ListTaskGroupTasksResponses[keyof ListTaskGroupTasksResponses];
 
 export type ListTasksData = {
     body?: never;

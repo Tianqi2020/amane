@@ -577,5 +577,71 @@
   "worker": {
     "pause": "Pause",
     "resume": "Resume"
+  },
+  "groups": {
+    "kind": {
+      "scan": "Scan",
+      "batch_submit": "Batch submit",
+      "resume": "Restart",
+      "retry": "Retry failed",
+      "readjudicate": "Re-adjudicate",
+      "retranslate": "Re-translate",
+      "schedule": "Schedule",
+      "loose": "Single tasks",
+      "history": "Earlier tasks"
+    },
+    "source": {
+      "tasks_batch_submit": "Batch submit",
+      "metadata_batch_scrape": "Batch re-scrape",
+      "feed_batch_scrape": "Feed scrape"
+    },
+    "status": {
+      "active": "In progress",
+      "finished": "Finished"
+    },
+    "phase": {
+      "scrape": "Scrape",
+      "organize": "Organize",
+      "actor": "Actors",
+      "other": "Other"
+    },
+    "view": {
+      "films": "One row per title",
+      "all": "All tasks"
+    },
+    "overview": {
+      "scrape": "Scrape left {{count}}",
+      "organize": "Organize left {{count}}",
+      "actor": "Actors left {{count}}",
+      "groups": "{{count}} requests in progress",
+      "scrape_one": "Scrape left {{count}}",
+      "scrape_other": "Scrape left {{count}}",
+      "organize_one": "Organize left {{count}}",
+      "organize_other": "Organize left {{count}}",
+      "actor_one": "Actors left {{count}}",
+      "actor_other": "Actors left {{count}}",
+      "groups_one": "{{count}} request in progress",
+      "groups_other": "{{count}} requests in progress"
+    },
+    "counts": "Done {{done}} · failed {{failed}} · running {{running}} · queued {{queued}} of {{total}}",
+    "eta": {
+      "label": "About {{value}} left",
+      "seconds": "{{count}} s",
+      "minutes": "{{count}} min",
+      "hours": "{{hours}} h {{minutes}} min",
+      "seconds_one": "{{count}} s",
+      "seconds_other": "{{count}} s",
+      "minutes_one": "{{count}} min",
+      "minutes_other": "{{count}} min"
+    },
+    "organizeWaiting": "Organize waiting to be released",
+    "taskTotal": "{{count}} items",
+    "clearTitle": "Clear finished",
+    "clearMessage": "Clear every request whose tasks are all complete (including their task records)? Requests that still have unfinished or failed tasks are skipped.",
+    "clearDone": "Cleared {{cleared}} groups, skipped {{skipped}}",
+    "viewGroups": "By request",
+    "viewTasks": "All tasks",
+    "taskTotal_one": "{{count}} item",
+    "taskTotal_other": "{{count}} items"
   }
 }
