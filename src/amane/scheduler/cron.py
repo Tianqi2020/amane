@@ -2,14 +2,15 @@
 
 import asyncio
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import TYPE_CHECKING
 
 import structlog
 from croniter import croniter
 from structlog.contextvars import bound_contextvars
 
-from ..db import RoutineType, TaskType
+from ..db import RoutineType, Schedule, TaskType
+from ..db.repo_types import ScheduleUpdates
 from ..handlers import (
     CleanupPayload,
     PosterUpscalePayload,
@@ -26,6 +27,37 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 _CHECK_INTERVAL = 60.0
+
+
+def next_run_after(cron: str, cron_local: bool, now: datetime, tz: tzinfo | None = None) -> datetime:
+    """``now`` 之后的下一次触发时间 (带时区的 UTC).
+
+    ``cron_local`` 为假时 cron 的各字段是 UTC. 为真时各字段是本机墙钟: 用 ``now`` 的本地墙钟喂 croniter,
+    再按本地时区规则 (含夏令时) 把结果换算为 UTC, 因此本地触发时刻不随夏令时切换而漂移.
+    ``tz`` 为 None 时取系统本地时区; 仅测试注入固定时区.
+    """
+    if not cron_local:
+        return croniter(cron, now.astimezone(UTC)).get_next(datetime)
+    local_now = now.astimezone(tz).replace(tzinfo=None)
+    local_next = croniter(cron, local_now).get_next(datetime)
+    aware = local_next.astimezone() if tz is None else local_next.replace(tzinfo=tz)
+    return aware.astimezone(UTC)
+
+
+def edit_updates(current: Schedule, updates: ScheduleUpdates, now: datetime | None = None) -> ScheduleUpdates:
+    """补全 API / 智能体编辑所需的口径与下次运行时间.
+
+    修改 cron 一律按本机时间理解 (``cron_local`` 置真) 并重算 ``next_run``; 停用改为启用同样重算, 避免过期的
+    ``next_run`` 使其一启用就补跑. 仅修改名称或参数时不动 ``next_run``.
+    """
+    now = now or datetime.now(UTC)
+    result = ScheduleUpdates(**updates)
+    if "cron" in updates:
+        result["cron_local"] = True
+        result["next_run"] = next_run_after(updates["cron"], True, now)
+    elif updates.get("enabled") and not current.enabled:
+        result["next_run"] = next_run_after(current.cron, current.cron_local, now)
+    return result
 
 
 class CronScheduler:
@@ -69,7 +101,7 @@ class CronScheduler:
 
             if schedule.next_run is None:
                 # 尚无 next_run: 只写入下次触发时间
-                next_run = croniter(schedule.cron, now).get_next(datetime)
+                next_run = next_run_after(schedule.cron, schedule.cron_local, now)
                 await self._repo.update_schedule(schedule.id, next_run=next_run)
             else:
                 # 无时区则按 UTC
@@ -82,7 +114,7 @@ class CronScheduler:
                 logger.info("schedule triggered", payload=schedule.payload)
                 await self._execute_task(schedule.id, schedule.task_type, schedule.payload)
 
-            new_next_run = croniter(schedule.cron, now).get_next(datetime)
+            new_next_run = next_run_after(schedule.cron, schedule.cron_local, now)
             await self._repo.update_schedule(schedule.id, last_run=now, next_run=new_next_run)
 
     async def _execute_task(self, schedule_id: int, task_type: RoutineType, payload: dict) -> None:

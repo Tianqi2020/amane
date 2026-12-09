@@ -8,6 +8,15 @@
 /** Widget types supported by the schema form system */
 export type AmaneWidget = "PathPicker" | "LibraryPicker" | string;
 
+/** 设置改动的生效时机; 取值与后端 `config/manager.py::ApplyTiming` 一致. */
+export type AmaneApplyTiming = "restart" | "next_import" | "new_items";
+
+/** 同一对象内兄弟字段 `field` 的取值属于 `in` 时才显示本字段. */
+export interface AmaneVisibleWhen {
+  field: string;
+  in: string[];
+}
+
 export interface AmaneBaseExtensions {
   "x-widget"?: AmaneWidget;
   "x-hidden"?: boolean;
@@ -19,6 +28,10 @@ export interface AmaneBaseExtensions {
   "x-visible-keys"?: string[];
   /** 在指定 key 下隐藏此子字段 */
   "x-hidden-keys"?: string[];
+  /** 在字段说明旁标注改动何时生效 (需重启 / 下次导入 / 只影响之后新处理的影片). */
+  "x-apply"?: AmaneApplyTiming;
+  /** 按兄弟字段的取值显示或隐藏本字段, 隐藏时值保持不变. */
+  "x-visible-when"?: AmaneVisibleWhen;
 }
 
 /** 仅用于 type: "string" (非 enum, 非 path) */

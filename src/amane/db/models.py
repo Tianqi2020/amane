@@ -408,6 +408,11 @@ class TaskLink(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+def default_copy_resources() -> list[DownloadableResource]:
+    """新建库的 ``copy_resources`` 默认值: 全部资源, 不含预告片. 库创建的各条路径共用."""
+    return [r for r in DownloadableResource if r != DownloadableResource.trailer]
+
+
 class Library(SQLModel, table=True):
     """每个 MediaFile 必须持久关联到唯一 Library (library_id 非空 FK)."""
 
@@ -452,7 +457,7 @@ class Library(SQLModel, table=True):
     """ORGANIZE 时在视频同目录发现字幕的扩展名列表; 空列表关闭."""
     write_nfo: bool = Field(default=True)
     copy_resources: list[DownloadableResource] = Field(
-        default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
+        default_factory=default_copy_resources,
         sa_column=Column(JSON, nullable=False),
     )
     trailer_pattern: TrailerPattern = Field(default=DEFAULT_TRAILER_PATTERN, sa_column=Column(String, nullable=False))
@@ -479,6 +484,8 @@ class Schedule(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str | None = None
     cron: str = Field(nullable=False)
+    cron_local: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    """cron 的时区口径: 真按本机时间 (含夏令时) 解释, 假按 UTC. 迁移前的行为假, 新建行为真; 持久化格式契约."""
     task_type: RoutineType = Field()
     payload: dict = Field(default_factory=dict, sa_column=Column(JSON))
     enabled: bool = Field(default=True)
@@ -1124,6 +1131,8 @@ class SeriesCatalog(SQLModel, table=True):
     """最近一次刷新的错误; 成功则清空."""
     initialized: bool = Field(default=False, nullable=False)
     """首次刷新已完成. 之后新出现的作品才标 ``is_new``."""
+    subscribed_at: datetime | None = None
+    """订阅时间; 有值表示已订阅, 订阅的清单随每周刷新检查新片."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 

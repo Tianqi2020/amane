@@ -165,16 +165,19 @@ class LegacyNfoSummary(BaseModel):
 
 
 class OrganizePayload(LibraryBase):
-    """write_nfo / copy_resources 为 None 时沿用 Library 设置.
+    """write_nfo / copy_resources 为 None 时在执行时取去向库的设置.
+
+    去向库依次为纠错库、整理去向库、本库. 载荷不快照源库的这两项, 手动与自动整理 (载荷为空值) 因而一致;
+    显式给出时对本次全部文件生效.
 
     范围三选一: 缺省 (resolve 后 path 为库根) 处理该库全部索引; 显式 path 按前缀过滤;
     `media_file_ids` 为勾选快照 (空列表空跑). 显式 path 与 `media_file_ids` 不能同时给出.
     不含 `recursive` / `patterns`.
     """
 
-    write_nfo: bool | None = Field(default=None, description="覆盖 Library.write_nfo; None 沿用库设置")
+    write_nfo: bool | None = Field(default=None, description="覆盖去向库的 write_nfo; None 表示执行时取去向库设置")
     copy_resources: list[DownloadableResource] | None = Field(
-        default=None, description="覆盖 Library.copy_resources; None 沿用库设置"
+        default=None, description="覆盖去向库的 copy_resources; None 表示执行时取去向库设置"
     )
     media_file_ids: list[int] | None = Field(
         default=None,
@@ -195,11 +198,8 @@ class OrganizePayload(LibraryBase):
         await super().resolve(repo)
 
     def _apply_library(self, lib: Library) -> None:
-        if self.write_nfo is None:
-            self.write_nfo = lib.write_nfo
-        if self.copy_resources is None:
-            # JSON 列读回是 str; Pydantic dump 要 enum, 否则 UnexpectedValue 警告.
-            self.copy_resources = [DownloadableResource(r) for r in lib.copy_resources]
+        # write_nfo / copy_resources 保持 None: 去向库在任务执行时才确定, 提交时取本库的值会与自动整理不一致.
+        return
 
 
 ORGANIZE_CONFLICT_LIMIT = 200
@@ -640,11 +640,19 @@ class SeriesRefreshPayload(BaseModel):
         default=None, description="本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
     )
     catalog_id: int | None = Field(default=None, description="只刷新这个清单")
+    subscribed_only: bool = Field(
+        default=False, description="只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用"
+    )
+    subscribe: bool = Field(default=False, description="刷新后把该系列的清单设为已订阅; 只能与 series_id 同用")
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
         if self.series_id is not None and self.catalog_id is not None:
             raise ValueError("series_id 与 catalog_id 不能同时指定")
+        if self.subscribed_only and (self.series_id is not None or self.catalog_id is not None):
+            raise ValueError("subscribed_only 不能与 series_id / catalog_id 同时指定")
+        if self.subscribe and self.series_id is None:
+            raise ValueError("subscribe 只能与 series_id 一起使用")
         return self
 
 

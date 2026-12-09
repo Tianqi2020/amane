@@ -51,6 +51,9 @@ function seriesRefreshScope(
   if (payload.catalog_id != null) {
     return t("schedules:payload.series_refresh.catalog", { id: payload.catalog_id });
   }
+  if (payload.subscribed_only) {
+    return t("schedules:payload.series_refresh.subscribed");
+  }
   return t("schedules:payload.series_refresh.all");
 }
 
@@ -254,6 +257,10 @@ function factRows(payload: SchedulePayload, t: Translate): { label: string; valu
           label: t("tasks:submit.series_refresh.catalog_id.label"),
           value:
             payload.catalog_id == null ? t("schedules:payload.unset") : String(payload.catalog_id),
+        },
+        {
+          label: t("tasks:submit.series_refresh.subscribed_only.label"),
+          value: yesNo(t, payload.subscribed_only ?? false),
         },
       ];
     case "poster_upscale":
