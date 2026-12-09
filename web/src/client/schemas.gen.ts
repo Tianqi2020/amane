@@ -2830,6 +2830,30 @@ export const DiscardArchiveStatusSchema = {
     title: 'DiscardArchiveStatus'
 } as const;
 
+export const DiscardBatchSkippedSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        reason: {
+            $ref: '#/components/schemas/DiscardSkipReason'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail',
+            description: '人读的说明 (与单部端点的错误文字一致)',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'reason'
+    ],
+    title: 'DiscardBatchSkipped'
+} as const;
+
 export const DiscardConfigSchema = {
     properties: {
         rar_path: {
@@ -2999,6 +3023,22 @@ export const DiscardResultSchema = {
         'metadata_id'
     ],
     title: 'DiscardResult'
+} as const;
+
+export const DiscardSkipReasonSchema = {
+    type: 'string',
+    enum: [
+        'duplicate',
+        'not_found',
+        'already_discarded',
+        'not_discarded',
+        'no_media',
+        'task_active',
+        'archive_missing',
+        'record_corrupt'
+    ],
+    title: 'DiscardSkipReason',
+    description: '批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应.'
 } as const;
 
 export const DiscardedArchiveSchema = {
@@ -9815,6 +9855,102 @@ export const MetadataDiscardArchivesResponseSchema = {
     description: '弃置记录里每个压缩包现在是否还在原位置, 撤销前用来决定能否解压放回.'
 } as const;
 
+export const MetadataDiscardBatchItemSchema = {
+    properties: {
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            maxItems: 20,
+            title: 'Reasons',
+            description: '弃置原因; 去首尾空白、去空、去重'
+        },
+        comment: {
+            type: 'string',
+            maxLength: 2000,
+            title: 'Comment',
+            description: '文字评价, 可空',
+            default: ''
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id'
+    ],
+    title: 'MetadataDiscardBatchItem'
+} as const;
+
+export const MetadataDiscardBatchRequestSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/MetadataDiscardBatchItem'
+            },
+            type: 'array',
+            maxItems: 500,
+            minItems: 1,
+            title: 'Items',
+            description: '待弃置的影片; 重复 id 只取第一条'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'MetadataDiscardBatchRequest',
+    description: '批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409).'
+} as const;
+
+export const MetadataDiscardBatchResponseSchema = {
+    properties: {
+        submitted: {
+            type: 'integer',
+            title: 'Submitted',
+            description: '成功入队的任务数'
+        },
+        skipped: {
+            items: {
+                $ref: '#/components/schemas/DiscardBatchSkipped'
+            },
+            type: 'array',
+            title: 'Skipped',
+            description: '被跳过的影片及原因'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids',
+            description: '入队的任务 id 列表'
+        },
+        group_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Group Id',
+            description: '这一批任务所在的任务组; 没有入队时为空'
+        }
+    },
+    type: 'object',
+    required: [
+        'submitted',
+        'skipped',
+        'task_ids'
+    ],
+    title: 'MetadataDiscardBatchResponse'
+} as const;
+
 export const MetadataDiscardRequestSchema = {
     properties: {
         reasons: {
@@ -9837,6 +9973,32 @@ export const MetadataDiscardRequestSchema = {
     type: 'object',
     title: 'MetadataDiscardRequest',
     description: '弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.'
+} as const;
+
+export const MetadataDiscardRestoreBatchRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 500,
+            minItems: 1,
+            title: 'Ids',
+            description: 'Metadata ID 列表'
+        },
+        clear_only: {
+            type: 'boolean',
+            title: 'Clear Only',
+            description: '同单部撤销的 clear_only, 对整批生效',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'ids'
+    ],
+    title: 'MetadataDiscardRestoreBatchRequest'
 } as const;
 
 export const MetadataDiscardRestoreRequestSchema = {

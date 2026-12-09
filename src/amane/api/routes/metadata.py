@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
@@ -42,6 +42,8 @@ from ..models import (
     CompletenessStatsResponse,
     CropPosterRequest,
     DiscardArchiveStatus,
+    DiscardBatchSkipped,
+    DiscardSkipReason,
     FilePhaseSummary,
     MergeRequest,
     MetadataBatchAction,
@@ -51,7 +53,11 @@ from ..models import (
     MetadataBatchScrapeResponse,
     MetadataDetailResponse,
     MetadataDiscardArchivesResponse,
+    MetadataDiscardBatchItem,
+    MetadataDiscardBatchRequest,
+    MetadataDiscardBatchResponse,
     MetadataDiscardRequest,
+    MetadataDiscardRestoreBatchRequest,
     MetadataDiscardRestoreRequest,
     MetadataDiscardTaskResponse,
     MetadataListItem,
@@ -581,11 +587,19 @@ _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _DISCARD_TASK_TYPES = (TaskType.DISCARD, TaskType.DISCARD_RESTORE)
 
 
+async def _active_discard_ids(repo: RepoDep) -> set[int]:
+    """正在排队或运行弃置 / 撤销任务的影片 id."""
+    active = await repo.list_tasks(statuses=_ACTIVE, task_types=_DISCARD_TASK_TYPES, limit=1000)
+    return {mid for task in active if isinstance(mid := (task.payload or {}).get("metadata_id"), int)}
+
+
+_TASK_ACTIVE_DETAIL = "这部影片已有弃置 / 撤销任务在排队或运行"
+
+
 async def _require_no_discard_task(repo: RepoDep, metadata_id: int) -> None:
     """同一部影片同时只允许一个弃置 / 撤销任务在排队或运行."""
-    active = await repo.list_tasks(statuses=_ACTIVE, task_types=_DISCARD_TASK_TYPES, limit=1000)
-    if any((task.payload or {}).get("metadata_id") == metadata_id for task in active):
-        raise HTTPException(status_code=409, detail="这部影片已有弃置 / 撤销任务在排队或运行")
+    if metadata_id in await _active_discard_ids(repo):
+        raise HTTPException(status_code=409, detail=_TASK_ACTIVE_DETAIL)
 
 
 def _load_discard_record(metadata: Metadata) -> DiscardRecord:
@@ -593,6 +607,57 @@ def _load_discard_record(metadata: Metadata) -> DiscardRecord:
         return DiscardRecord.model_validate(metadata.discard or {})
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
+
+
+async def _require_discardable(repo: RepoDep, metadata: Metadata, metadata_id: int) -> None:
+    """单部与批量弃置共用的逐部校验: 未弃置且挂着视频文件."""
+    if metadata.discarded_at is not None:
+        raise HTTPException(status_code=409, detail="这部影片已是弃置状态")
+    if not await repo.get_media_by_metadata_id(metadata_id):
+        raise HTTPException(status_code=409, detail="这部影片没有挂载的视频文件, 没有可弃置的内容")
+
+
+async def _require_discard_settings(repo: RepoDep, config: ConfigDep) -> list[str]:
+    """校验弃置设置 (等待上传文件夹、rar), 返回现有预设原因; 不全时 409."""
+    discard_config = config.hot.discard
+    libraries = await repo.list_libraries()
+    try:
+        await asyncio.to_thread(check_archive_root, discard_config.archive_root, [Path(lib.path) for lib in libraries])
+        await asyncio.to_thread(locate_rar, discard_config.rar_path)
+    except (DiscardError, RarError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return list(discard_config.preset_reasons)
+
+
+async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, presets: list[str], reasons: list[str]) -> int:
+    """把不在预设里的原因并入预设, 返回新增条数."""
+    new_reasons = list(dict.fromkeys(reason for reason in reasons if reason not in presets))
+    if new_reasons:
+        config.update({"discard": {"preset_reasons": [*presets, *new_reasons]}})
+        await runtime.apply_rebuild()
+    return len(new_reasons)
+
+
+async def _require_restorable(metadata: Metadata, *, clear_only: bool) -> None:
+    """单部与批量撤销共用的逐部校验: 已弃置, 且压缩包都在原位置 (clear_only 时免)."""
+    if metadata.discarded_at is None:
+        raise HTTPException(status_code=409, detail="这部影片不是弃置状态")
+    if not clear_only:
+        record = _load_discard_record(metadata)
+        for archive in record.archives:
+            if not await asyncio.to_thread(Path(archive.archive_path).is_file):
+                raise HTTPException(status_code=409, detail=f"压缩包不在原位置: {archive.archive_path}")
+
+
+def _skip_reason_of_discard(detail: str) -> DiscardSkipReason:
+    mapping = {
+        "这部影片已是弃置状态": DiscardSkipReason.ALREADY_DISCARDED,
+        "这部影片不是弃置状态": DiscardSkipReason.NOT_DISCARDED,
+        "这部影片没有挂载的视频文件, 没有可弃置的内容": DiscardSkipReason.NO_MEDIA,
+        _TASK_ACTIVE_DETAIL: DiscardSkipReason.TASK_ACTIVE,
+        "弃置记录已损坏, 只能清除弃置状态": DiscardSkipReason.RECORD_CORRUPT,
+    }
+    return mapping.get(detail, DiscardSkipReason.ARCHIVE_MISSING)
 
 
 @router.post("/{metadata_id}/discard", status_code=202)
@@ -606,29 +671,80 @@ async def discard_metadata(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
-    if metadata.discarded_at is not None:
-        raise HTTPException(status_code=409, detail="这部影片已是弃置状态")
-    if not await repo.get_media_by_metadata_id(metadata_id):
-        raise HTTPException(status_code=409, detail="这部影片没有挂载的视频文件, 没有可弃置的内容")
-    discard_config = config.hot.discard
-    libraries = await repo.list_libraries()
-    try:
-        await asyncio.to_thread(check_archive_root, discard_config.archive_root, [Path(lib.path) for lib in libraries])
-        await asyncio.to_thread(locate_rar, discard_config.rar_path)
-    except (DiscardError, RarError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await _require_discardable(repo, metadata, metadata_id)
+    presets = await _require_discard_settings(repo, config)
     await _require_no_discard_task(repo, metadata_id)
-    new_reasons = [reason for reason in req.reasons if reason not in discard_config.preset_reasons]
-    if new_reasons:
-        config.update({"discard": {"preset_reasons": [*discard_config.preset_reasons, *new_reasons]}})
-        await runtime.apply_rebuild()
+    new_count = await _merge_preset_reasons(config, runtime, presets, req.reasons)
     task = await repo.create_task(
         task_type=TaskType.DISCARD,
         payload=DiscardPayload(metadata_id=metadata_id, reasons=req.reasons, comment=req.comment),
     )
     assert task.id is not None
-    logger.info("discard submitted", task_id=task.id, metadata_id=metadata_id, new_reasons=len(new_reasons))
+    logger.info("discard submitted", task_id=task.id, metadata_id=metadata_id, new_reasons=new_count)
     return MetadataDiscardTaskResponse(task_id=task.id)
+
+
+@router.post("/discard/batch", status_code=202)
+async def discard_metadata_batch(
+    req: MetadataDiscardBatchRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> MetadataDiscardBatchResponse:
+    """批量弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.
+
+    设置不全时整批 409 (与单部一致); 请求里不在预设里的原因 (只算真正入队的影片) 一次并入预设.
+    """
+    presets = await _require_discard_settings(repo, config)
+    active = await _active_discard_ids(repo)
+    skipped: list[DiscardBatchSkipped] = []
+    accepted: list[MetadataDiscardBatchItem] = []
+    seen: set[int] = set()
+    metadata_by_id = {m.id: m for m in await repo.get_metadata_by_ids([i.metadata_id for i in req.items])}
+    for item in req.items:
+        mid = item.metadata_id
+        if mid in seen:
+            skipped.append(DiscardBatchSkipped(metadata_id=mid, reason=DiscardSkipReason.DUPLICATE, detail="重复条目"))
+            continue
+        seen.add(mid)
+        metadata = metadata_by_id.get(mid)
+        try:
+            if metadata is None:
+                raise HTTPException(status_code=404, detail="影片不存在")
+            await _require_discardable(repo, metadata, mid)
+            if mid in active:
+                raise HTTPException(status_code=409, detail=_TASK_ACTIVE_DETAIL)
+        except HTTPException as exc:
+            reason = DiscardSkipReason.NOT_FOUND if exc.status_code == 404 else _skip_reason_of_discard(str(exc.detail))
+            skipped.append(DiscardBatchSkipped(metadata_id=mid, reason=reason, detail=str(exc.detail)))
+            continue
+        accepted.append(item)
+    task_ids, group_id = await _submit_batch(
+        repo,
+        TaskType.DISCARD,
+        [DiscardPayload(metadata_id=i.metadata_id, reasons=i.reasons, comment=i.comment) for i in accepted],
+        "metadata_batch_discard",
+        before=lambda: _merge_preset_reasons(config, runtime, presets, [r for i in accepted for r in i.reasons]),
+    )
+    logger.info("discard batch submitted", submitted=len(task_ids), skipped=len(skipped), group_id=group_id)
+    return MetadataDiscardBatchResponse(submitted=len(task_ids), skipped=skipped, task_ids=task_ids, group_id=group_id)
+
+
+async def _submit_batch(
+    repo: RepoDep,
+    task_type: TaskType,
+    payloads: Sequence[DiscardPayload | DiscardRestorePayload],
+    source: str,
+    *,
+    before: Callable[[], Awaitable[object]] | None = None,
+) -> tuple[list[int], int | None]:
+    """把一批弃置 / 撤销任务归进一个任务组入队; 没有可入队的不建组."""
+    if not payloads:
+        return [], None
+    if before is not None:
+        await before()
+    group = await repo.create_task_group(
+        TaskGroupKind.BATCH_SUBMIT, "", {"source": source, "submissions": len(payloads)}
+    )
+    tasks = await repo.create_tasks(task_type, payloads, group_id=group.id)
+    return [task.id for task in tasks if task.id is not None], group.id
 
 
 @router.get("/{metadata_id}/discard/archives")
@@ -660,13 +776,7 @@ async def restore_discard(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
-    if metadata.discarded_at is None:
-        raise HTTPException(status_code=409, detail="这部影片不是弃置状态")
-    if not req.clear_only:
-        record = _load_discard_record(metadata)
-        for archive in record.archives:
-            if not await asyncio.to_thread(Path(archive.archive_path).is_file):
-                raise HTTPException(status_code=409, detail=f"压缩包不在原位置: {archive.archive_path}")
+    await _require_restorable(metadata, clear_only=req.clear_only)
     await _require_no_discard_task(repo, metadata_id)
     task = await repo.create_task(
         task_type=TaskType.DISCARD_RESTORE,
@@ -675,3 +785,38 @@ async def restore_discard(
     assert task.id is not None
     logger.info("discard restore submitted", task_id=task.id, metadata_id=metadata_id, clear_only=req.clear_only)
     return MetadataDiscardTaskResponse(task_id=task.id)
+
+
+@router.post("/discard/restore/batch", status_code=202)
+async def restore_discard_batch(req: MetadataDiscardRestoreBatchRequest, repo: RepoDep) -> MetadataDiscardBatchResponse:
+    """批量撤销弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队."""
+    active = await _active_discard_ids(repo)
+    metadata_by_id = {m.id: m for m in await repo.get_metadata_by_ids(req.ids)}
+    skipped: list[DiscardBatchSkipped] = []
+    accepted: list[int] = []
+    seen: set[int] = set()
+    for mid in req.ids:
+        if mid in seen:
+            skipped.append(DiscardBatchSkipped(metadata_id=mid, reason=DiscardSkipReason.DUPLICATE, detail="重复条目"))
+            continue
+        seen.add(mid)
+        metadata = metadata_by_id.get(mid)
+        try:
+            if metadata is None:
+                raise HTTPException(status_code=404, detail="影片不存在")
+            await _require_restorable(metadata, clear_only=req.clear_only)
+            if mid in active:
+                raise HTTPException(status_code=409, detail=_TASK_ACTIVE_DETAIL)
+        except HTTPException as exc:
+            reason = DiscardSkipReason.NOT_FOUND if exc.status_code == 404 else _skip_reason_of_discard(str(exc.detail))
+            skipped.append(DiscardBatchSkipped(metadata_id=mid, reason=reason, detail=str(exc.detail)))
+            continue
+        accepted.append(mid)
+    task_ids, group_id = await _submit_batch(
+        repo,
+        TaskType.DISCARD_RESTORE,
+        [DiscardRestorePayload(metadata_id=mid, clear_only=req.clear_only) for mid in accepted],
+        "metadata_batch_discard_restore",
+    )
+    logger.info("discard restore batch submitted", submitted=len(task_ids), skipped=len(skipped), group_id=group_id)
+    return MetadataDiscardBatchResponse(submitted=len(task_ids), skipped=skipped, task_ids=task_ids, group_id=group_id)

@@ -323,6 +323,52 @@ class MetadataDiscardTaskResponse(BaseModel):
     task_id: int
 
 
+DISCARD_BATCH_MAX_ITEMS = 500
+
+
+class DiscardSkipReason(StrEnum):
+    """批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应."""
+
+    DUPLICATE = "duplicate"
+    NOT_FOUND = "not_found"
+    ALREADY_DISCARDED = "already_discarded"
+    NOT_DISCARDED = "not_discarded"
+    NO_MEDIA = "no_media"
+    TASK_ACTIVE = "task_active"
+    ARCHIVE_MISSING = "archive_missing"
+    RECORD_CORRUPT = "record_corrupt"
+
+
+class MetadataDiscardBatchItem(MetadataDiscardRequest):
+    metadata_id: int
+
+
+class MetadataDiscardBatchRequest(BaseModel):
+    """批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409)."""
+
+    items: list[MetadataDiscardBatchItem] = Field(
+        min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="待弃置的影片; 重复 id 只取第一条"
+    )
+
+
+class MetadataDiscardRestoreBatchRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="Metadata ID 列表")
+    clear_only: bool = Field(default=False, description="同单部撤销的 clear_only, 对整批生效")
+
+
+class DiscardBatchSkipped(BaseModel):
+    metadata_id: int
+    reason: DiscardSkipReason
+    detail: str = Field(default="", description="人读的说明 (与单部端点的错误文字一致)")
+
+
+class MetadataDiscardBatchResponse(BaseModel):
+    submitted: int = Field(description="成功入队的任务数")
+    skipped: list[DiscardBatchSkipped] = Field(description="被跳过的影片及原因")
+    task_ids: list[int] = Field(description="入队的任务 id 列表")
+    group_id: int | None = Field(default=None, description="这一批任务所在的任务组; 没有入队时为空")
+
+
 class DiscardArchiveStatus(BaseModel):
     archive_path: str
     video_path: str
