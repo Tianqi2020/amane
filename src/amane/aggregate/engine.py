@@ -339,12 +339,7 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
     reopened = bool(state.excluded) and any(site in AUTHORITATIVE_SITES for site in disputed)
     if reopened:
-        for exclusion in state.excluded.values():
-            exclusion.needs_review = True
-            state.disputed[exclusion.site] = exclusion
-        state.excluded.clear()
-        state.deferred = {}
-        state.identity_frozen = True
+        _reopen_exclusions(state)
         found = {}
     keys = [(node.site, node.cache_key) for node in phase_nodes]
     state.excluded.update(exclusions_by_key(found, keys))
@@ -368,11 +363,21 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
     return reopened
 
 
+def _reopen_exclusions(state: ExecutionState) -> None:
+    """撤销已确定的排除: 全部转为存疑 (取值与 raw 照旧, 记身份待审), 推迟的也不再裁定, 冻结后续核对."""
+    for exclusion in state.excluded.values():
+        exclusion.needs_review = True
+        state.disputed[exclusion.site] = exclusion
+    state.excluded.clear()
+    state.deferred = {}
+    state.identity_frozen = True
+
+
 def _resolve_deferred(
     graph: FetchGraph, state: ExecutionState, views: Sequence[SiteView], phase_nodes: Sequence[FetchNode]
 ) -> bool:
     """第一段冻结时, 第二段的权威站仍与锚比对: 判同一片 => 推迟的那群聚合站改为确定排除 (返回 True, 调用方重取标量);
-    判不同片 => 维持存疑, 并把该权威站记成与锚的争议."""
+    判不同片 => 维持存疑, 并把该权威站记成与锚的争议; 第一段已确定的排除一并撤销为存疑 (有撤销时同样返回 True)."""
     if not state.deferred or not state.main_sites:
         return False
     new_auth = [v for v in views if v.site in AUTHORITATIVE_SITES and v.site not in state.main_sites]
@@ -397,7 +402,10 @@ def _resolve_deferred(
                 dimensions=exclusion.dimensions,
                 conflicts_with=exclusion.conflicts_with,
             )
-        return False
+        # 锚与第二段权威站冲突: 锚本身不可信, 第一段已确定的排除 (扎堆之外的站) 同样转为存疑, 调用方重取标量.
+        reopened = bool(state.excluded)
+        _reopen_exclusions(state)
+        return reopened
     if Relation.SAME not in relations:
         return False
     nodes = [(node.site, node.cache_key) for node in graph.nodes]
