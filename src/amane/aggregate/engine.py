@@ -19,11 +19,14 @@ from structlog.contextvars import bind_contextvars
 
 from ..config.manager import LANG_METADATA_FIELD_SET
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
+from ..crawlers.number_routing import number_prefixes
+from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
 from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_field_value
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
-from ..observability import current, invoke_source
+from ..net.errors import FailureReason
+from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
@@ -38,6 +41,7 @@ from .actor_merge import (
 from .disagreement import find_field_disagreements
 from .identity import (
     AUTHORITATIVE_SITES,
+    FALLBACK_DIMENSION,
     Relation,
     SiteExclusion,
     SiteView,
@@ -195,6 +199,7 @@ async def aggregate(
             log="",
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
+            fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         )
 
     # 被排除站的快照不进 raw: 下游按 raw 现算的路径 (旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名)
@@ -226,6 +231,7 @@ async def aggregate(
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
+        fallback_hits=_site_names_of_keys(state, state.fallback_hits),
     )
 
 
@@ -315,6 +321,8 @@ class ExecutionState:
     """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
     fallback_sites: list[SourceKey] = _f(default_factory=list)
     """兜底放行的节点 (缓存键): 其它来源全无可用结果时对 ``skipped_by_prefix`` 补查的那一轮."""
+    fallback_hits: list[SourceKey] = _f(default_factory=list)
+    """兜底放行后取到结果 (且番号核对通过) 的节点."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -380,11 +388,22 @@ async def execute_graph(
         _resolve_scalars(graph, state, rules)
         await _report_progress(on_progress, state, second, field_total)
 
-    if state.skipped_by_prefix and not any(state.usable.values()):
+    fallback_nodes = _fallback_candidates(state, query, crawlers)
+    if fallback_nodes:
         rules = await _fallback_round(
-            state, graph, query, crawlers, snapshots, deferred, load_rules, load_actor_identity, queried, rules
+            state,
+            fallback_nodes,
+            graph,
+            query,
+            crawlers,
+            snapshots,
+            deferred,
+            load_rules,
+            load_actor_identity,
+            queried,
+            rules,
         )
-        await _report_progress(on_progress, state, state.skipped_by_prefix, field_total)
+        await _report_progress(on_progress, state, fallback_nodes, field_total)
 
     _assemble_aggregate_fields(graph, state)
     _fill_actor_genders(state.result, state.usable)
@@ -402,8 +421,57 @@ async def execute_graph(
     return state
 
 
+#: 通用站的这两种失败是「站点确实没有这部」的确定答复; 网络 / 过盾 / 年龄验证 / 限流等是「没问成」, 不能据此断定前缀表漏了.
+_DEFINITE_MISS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+
+
+def _has_definite_miss(state: ExecutionState) -> bool:
+    """通用站里是否至少有一个给出了确定的「没有」. 当前没有任务记录器 (拿不到失败原因) 时按有处理."""
+    if get_recorder() is None:
+        return True
+    return any(
+        row.outcome is SiteOutcomeKind.FAILED and row.reason in _DEFINITE_MISS and not row.fallback_route
+        for row in current().site_outcomes(include_unqueried=True)
+    )
+
+
+def _fallback_candidates(
+    state: ExecutionState, query: SearchQuery, crawlers: Mapping[str, CrawlerLike]
+) -> list[FetchNode]:
+    """要兜底放行的节点; 不满足条件返回空列表 (并记一条日志说明为什么没放行).
+
+    条件: 有按前缀被跳过的专属站; 所有来源都没有可用结果; 番号取得出前缀 (取不出多半不是厂牌番号, 放出去只会乱搜);
+    通用站至少有一个给出确定的「没有」 (全是网络 / 过盾类错误时不是前缀表的问题); 站点设置没关兜底.
+    """
+    if not state.skipped_by_prefix or any(state.usable.values()):
+        return []
+    if not number_prefixes(query.number):
+        current().info("fallback route skipped: number has no prefix", number=query.number)
+        return []
+    if not _has_definite_miss(state):
+        current().info("fallback route skipped: no definite miss from generic sources", number=query.number)
+        return []
+    nodes: list[FetchNode] = []
+    for node in state.skipped_by_prefix:
+        enabled = getattr(crawlers.get(node.site), "fallback_enabled", None)
+        if enabled is None or enabled():
+            nodes.append(node)
+    return nodes
+
+
+def _same_film_number(found: str | None, query: str) -> bool:
+    """兜底站返回的番号与检索番号是否同一部: ``number_match`` 非 NONE, 或字母前缀与数值都相同 (站点补零写法)."""
+    if not found:
+        return False
+    if number_match(found, query) is not NumberMatch.NONE:
+        return True
+    left, right = prefix_digits(found), prefix_digits(query)
+    return left is not None and left == right
+
+
 async def _fallback_round(
     state: ExecutionState,
+    nodes: list[FetchNode],
     graph: FetchGraph,
     query: SearchQuery,
     crawlers: Mapping[str, CrawlerLike],
@@ -416,9 +484,10 @@ async def _fallback_round(
 ) -> RulesByKind | None:
     """兜底放行: 其它来源都失败 / 无结果时, 对按番号前缀被跳过的专属站再试一次 (只一轮, 不再递归).
 
-    前缀表是离线导出的, 新厂牌 / 新前缀不在表里时只靠前缀路由会静默漏刮. 放行的站仍走各自的限流, 身份核对照旧.
+    前缀表是离线导出的, 新厂牌 / 新前缀不在表里时只靠前缀路由会静默漏刮. 放行的站仍走各自的限流.
+    前缀路由本来就是为了防止专属站对不属于它的番号乱匹配, 所以放行结果必须核对番号: 与检索番号不是同一部的
+    当作空结果丢弃. 最终结果只来自兜底站时没有别的来源印证, 一律记成身份待审.
     """
-    nodes = list(state.skipped_by_prefix)
     state.fallback_sites = [node.cache_key for node in nodes]
     current().warning(
         "no usable result, retrying sources skipped by number prefix",
@@ -436,13 +505,60 @@ async def _fallback_round(
             continue
         partial = copy.deepcopy(state.result) if index else None
         await _fetch_phase(state, group, query, crawlers, snapshots, partial, routed=False)
+        _discard_mismatched(state, group, query)
         _check_identity(graph, state, group)
     for node in nodes:
         current().note_fallback_route(node.cache_key)
+    state.fallback_hits = [node.cache_key for node in nodes if state.fetched.get(node.cache_key) is not None]
+    _mark_fallback_disputes(state, nodes)
     rules = await _load_rules(load_rules, graph, state, queried, base=rules)
     await _load_actor_identity(load_actor_identity, graph, state)
     _resolve_scalars(graph, state, rules)
     return rules
+
+
+def _discard_mismatched(state: ExecutionState, nodes: Sequence[FetchNode], query: SearchQuery) -> None:
+    for node in nodes:
+        data = state.fetched.get(node.cache_key)
+        if data is None or _same_film_number(data.number, query.number):
+            continue
+        current().warning(
+            "fallback result number mismatch",
+            site=node.site,
+            found=data.number,
+            number=query.number,
+        )
+        state.fetched[node.cache_key] = None
+        if node.cache_key not in state.failed:
+            state.failed.append(node.cache_key)
+        current().record_site_outcome(
+            site=node.cache_key,
+            outcome=SiteOutcomeKind.FAILED,
+            reason=FailureReason.NO_USABLE_METADATA,
+            detail="fallback result number mismatch",
+        )
+
+
+def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode]) -> None:
+    """兜底站取到了结果: 它是唯一来源, 没有别的站印证 (含前缀表没收这个厂牌), 记成存疑待审, 不走自动整理."""
+    keys_by_site: dict[str, list[str]] = {}
+    for node in nodes:
+        if state.fetched.get(node.cache_key) is not None and node.cache_key not in state.excluded:
+            keys_by_site.setdefault(node.site, []).append(node.cache_key)
+    for site, keys in keys_by_site.items():
+        if site in state.disputed:
+            state.disputed[site].dimensions.append(FALLBACK_DIMENSION)
+            continue
+        state.disputed[site] = SiteExclusion(
+            site=site,
+            main_sites=[],
+            conflicts_with=[],
+            dimensions=[FALLBACK_DIMENSION],
+            comparisons={},
+            differences=[],
+            needs_review=True,
+            cache_keys=keys,
+        )
 
 
 def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:

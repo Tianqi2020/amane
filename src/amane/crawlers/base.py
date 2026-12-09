@@ -130,6 +130,11 @@ class Crawler(ABC):
         config = self.config
         return config is None or config.route_by_number
 
+    def fallback_enabled(self) -> bool:
+        """站点设置 ``fallback_route`` (默认开): 其它来源全无结果时允许被兜底放行."""
+        config = self.config
+        return config is None or config.fallback_route
+
     def accepts(self, query: SearchQuery) -> bool:
         """该来源是否值得为这个番号发请求; 聚合引擎对返回 ``False`` 的来源跳过 (不记失败, 不发任何请求).
 

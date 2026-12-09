@@ -1,6 +1,9 @@
 """scripts/refresh_number_prefixes.py: 前缀表生成逻辑 (小样本, 不连库不联网)."""
 
 import gzip
+from contextlib import asynccontextmanager
+
+import pytest
 
 from amane.crawlers import number_prefix_data as data
 from amane.crawlers.sites.prestige import strip_sku_prefix
@@ -64,6 +67,17 @@ class TestSources:
         assert numbers == ["200GANA-1", "MIDE-824"] * 2
         assert r.prefixes_from_numbers(numbers) == {"GANA", "MIDE"}
 
+    def test_mgstage_short_prefixes_need_enough_titles(self) -> None:
+        numbers = ["T-1"] * 3 + ["SP-1"] * 25 + ["MIDE-1"] + ["SSIS-1"] * 2
+        assert r.prefixes_with_floor(numbers) == {"SP", "MIDE", "SSIS"}  # T 只有 3 部被去掉; 3 字母及以上不看部数
+        assert r.build_tables({n: set() for n in r.TABLE_ORDER}, mgstage=numbers)["MGSTAGE"] == {"SP", "MIDE", "SSIS"}
+
+    def test_prefix_extraction_is_shared_with_routing(self) -> None:
+        from amane.crawlers.number_routing import number_prefix
+
+        for number in ("200GANA-1", "MIDE-824", "T28-1", "123"):
+            assert r.letters_prefix(number) == number_prefix(number)
+
     def test_prestige_strips_bundle_prefix(self) -> None:
         payload = (
             b'[{"deliveryItemId": "TKTABW-125", "productUuid": "u"}, {"deliveryItemId": "ABW-125", "productUuid": "v"}]'
@@ -107,3 +121,38 @@ class TestBuildAndRender:
         assert lines[0] == "GIGA: 1 -> 1 (+1 / -1)"
         assert "  + B" in lines
         assert "  - A" in lines
+
+
+@pytest.mark.asyncio
+async def test_r18dev_scan_starts_with_read_only_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    statements: list[str] = []
+
+    class _Rows:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield ("ABC-001", None, "ディープス")
+
+    class _Session:
+        async def execute(self, stmt):
+            statements.append(str(stmt))
+
+        async def stream(self, stmt):
+            statements.append(str(stmt))
+            return _Rows()
+
+    class _Db:
+        def __init__(self, *_a, **_k): ...
+
+        @asynccontextmanager
+        async def session(self):
+            yield _Session()
+
+        async def close(self) -> None: ...
+
+    monkeypatch.setattr("amane.crawlers.r18dev.database.R18Database", _Db)
+    stats = await r.load_r18dev_stats("postgresql+asyncpg://x")
+    assert statements[0] == "SET TRANSACTION READ ONLY"
+    assert statements[1].lstrip().startswith("SELECT")
+    assert stats.total["ABC"] == 1

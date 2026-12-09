@@ -121,6 +121,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.route_by_number": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_route_off_means_unrestricted",
     ),
+    "scraping.site_config.*.fallback_route": ("tests/aggregate/test_prefix_fallback.py::test_fallback_switch_off",),
     "scraping.site_config.*.extra_number_prefixes": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_extra_prefix_extends_table",
     ),

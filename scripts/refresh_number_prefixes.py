@@ -37,6 +37,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from amane.crawlers.number_routing import number_prefix
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = ROOT / "src" / "amane" / "crawlers" / "number_prefix_data.py"
 ENV_DSN = "AMANE_R18DEV_URL"
@@ -56,8 +58,6 @@ TABLE_ORDER: tuple[str, ...] = (
     "AURORA",
 )
 
-#: 开头数字段 + 字母部分 (与 ``number_routing`` 同一口径).
-_LETTERS = re.compile(r"^\d*([A-Z]+)")
 _MGSTAGE_LOC = re.compile(rb"<loc>\s*https?://[^<]*?/product/product_detail/([^/\s<]+)/\s*</loc>")
 
 
@@ -71,9 +71,8 @@ def content_id_prefix(content_id: str) -> str:
 
 
 def letters_prefix(number: str) -> str:
-    """番号的字母前缀 (大写, 去掉开头数字段); 取不出时为空串."""
-    match = _LETTERS.match(number.strip().upper())
-    return match.group(1) if match else ""
+    """番号的字母前缀 (大写, 去掉开头数字段); 与路由判定同一实现 (``number_routing.number_prefix``)."""
+    return number_prefix(number)
 
 
 @dataclass(frozen=True)
@@ -163,6 +162,20 @@ def prefixes_from_numbers(numbers: Iterable[str]) -> frozenset[str]:
     return frozenset(prefix for number in numbers if (prefix := letters_prefix(number)))
 
 
+#: mgstage 前缀的长度下限与短前缀最少部数: 站点目录里 1~2 字母的前缀 (T / R / M / SP 等) 多是杂项条目,
+#: 一旦收进表, 每个带这些前缀的番号都会去查 mgstage. 短于 ``MGSTAGE_MIN_LETTERS`` 的前缀须有至少
+#: ``MGSTAGE_SHORT_MIN_TITLES`` 部才收. 只作用于脚本重新生成, 不改现有表.
+MGSTAGE_MIN_LETTERS = 3
+MGSTAGE_SHORT_MIN_TITLES = 20
+
+
+def prefixes_with_floor(
+    numbers: Iterable[str], *, min_letters: int = MGSTAGE_MIN_LETTERS, short_min_titles: int = MGSTAGE_SHORT_MIN_TITLES
+) -> frozenset[str]:
+    counts = Counter(prefix for number in numbers if (prefix := letters_prefix(number)))
+    return frozenset(p for p, n in counts.items() if len(p) >= min_letters or n >= short_min_titles)
+
+
 def mgstage_numbers(payloads: Iterable[bytes]) -> list[str]:
     """商品目录分片 (gzip 或已解压) → 站点上的番号."""
     out: list[str] = []
@@ -227,7 +240,7 @@ def build_tables(
         for name in MAKER_RULES:
             tables[name] = stats.select(name)
     if mgstage is not None:
-        tables["MGSTAGE"] = prefixes_from_numbers(mgstage)
+        tables["MGSTAGE"] = prefixes_with_floor(mgstage)
     if prestige is not None:
         tables["PRESTIGE"] = prefixes_from_numbers(prestige)
     f_prefixes = [letters_prefix(s) for s in faleno] if faleno is not None else None
@@ -248,6 +261,8 @@ async def load_r18dev_stats(dsn: str) -> MakerStats:
     db = R18Database(dsn, pool_size=1, max_overflow=0)
     try:
         async with db.session() as session:
+            # 本脚本只读: 事务级只读, 即使连的不是只读角色也写不了库.
+            await session.execute(text("SET TRANSACTION READ ONLY"))
             result = await session.stream(
                 text(
                     "SELECT v.dvd_id, v.content_id, m.name_ja "

@@ -3,6 +3,7 @@
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ..aggregate.identity import FALLBACK_DIMENSION
 from ..aggregate.reconcile import DifferenceReason
 from ..db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, IdentityVerdict
 from .legacy_nfo import IdentityFinding
@@ -48,7 +49,13 @@ async def record_identity(
 SOURCE_REASON_PREFIX = "网上来源之间认成了不同的片"
 """站级存疑理由的固定开头. 合并待审时各部分的理由按行分开存 (不加迁移), 据此把站级那一行摘出来."""
 
-_DIMENSION_LABEL = {"date": "日期", "runtime": "时长", "actors": "演员", "title": "标题"}
+_DIMENSION_LABEL = {
+    "date": "日期",
+    "runtime": "时长",
+    "actors": "演员",
+    "title": "标题",
+    FALLBACK_DIMENSION: "兜底放行",
+}
 
 
 def source_identity_finding(
@@ -66,7 +73,10 @@ def source_identity_finding(
         dimensions: list[str] = list(item.get("dimensions", []))
         labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
         main = "、".join(item.get("conflicts_with", []))
-        parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
+        if FALLBACK_DIMENSION in dimensions and not main:
+            parts.append(f"{item['site']} 是兜底放行取得的 (番号前缀不在该站前缀表内), 没有别的来源印证")
+        else:
+            parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
         differences.extend(dict(row) for row in item.get("differences", []))
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
