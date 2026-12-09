@@ -172,6 +172,39 @@ class GenresRepoMixin(RepositoryMixinBase):
                 ).all()
             )
 
+    async def set_learned_genre_mapping(self, source_name: str, code: str) -> bool:
+        """作品页给出的写法落成映射行 (来源规则, map 到 ``code``). 只写没有行、或只有待审 / 种子占位的键:
+        人工与大模型已判定生效的行不动. 返回是否写入."""
+        key = genre_key(source_name)
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (await session.exec(select(GenreMapping).where(GenreMapping.match_key == key))).first()
+            if row is not None and row.origin is GenreMappingOrigin.MANUAL:
+                return False
+            if (
+                row is not None
+                and row.action is not GenreMappingAction.REVIEW
+                and row.origin is not GenreMappingOrigin.SEED
+            ):
+                return False
+            if row is None:
+                row = GenreMapping(
+                    match_key=key,
+                    source_name=source_name,
+                    action=GenreMappingAction.MAP,
+                    origin=GenreMappingOrigin.RULE,
+                )
+            row.action = GenreMappingAction.MAP
+            row.code = code
+            row.keep_name = None
+            row.origin = GenreMappingOrigin.RULE
+            row.confidence = 1.0
+            row.reason = "JavLibrary 作品页代码"
+            row.updated_at = _utcnow()
+            session.add(row)
+            await session.commit()
+            return True
+
     async def add_learned_genres(self, rows: Sequence[tuple[str, str, str]], number: str) -> int:
         """登记学到的类别 ``(代码, 名字, kind)``: 代码已登记的不动 (幂等). 返回新登记的个数."""
         added = 0

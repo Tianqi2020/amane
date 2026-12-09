@@ -3740,9 +3740,15 @@ export const FacetDedupResultSchema = {
             default: 0
         },
         pending: {
-            type: 'integer',
-            title: 'Pending',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Pending'
         },
         skipped: {
             type: 'integer',
@@ -5356,44 +5362,103 @@ export const GenreCanonicalizeResultSchema = {
             default: 0
         },
         hit_table: {
-            type: 'integer',
-            title: 'Hit Table',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Table'
         },
         hit_seed: {
-            type: 'integer',
-            title: 'Hit Seed',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Seed'
         },
         hit_manual: {
-            type: 'integer',
-            title: 'Hit Manual',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Manual'
         },
         hit_llm: {
-            type: 'integer',
-            title: 'Hit Llm',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Llm'
         },
         hit_learned: {
-            type: 'integer',
-            title: 'Hit Learned',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hit Learned'
         },
         new_llm: {
-            type: 'integer',
-            title: 'New Llm',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'New Llm'
         },
         pending: {
-            type: 'integer',
-            title: 'Pending',
-            default: 0
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Pending'
+        },
+        plain: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Plain'
         },
         miss_rate: {
-            type: 'number',
-            title: 'Miss Rate',
-            default: 0
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Miss Rate'
         }
     },
     type: 'object',
