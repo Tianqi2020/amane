@@ -202,7 +202,7 @@ class ReviewRetryService:
         repo: Repository,
         get_adjudicator: Callable[[], ConflictAdjudicator | None],
         get_min_confidence: Callable[[], float],
-        translate: Callable[[MetadataField, FieldValue], Awaitable[tuple[FieldValue, bool]]] | None = None,
+        translate: Callable[[MetadataField, FieldValue, str], Awaitable[tuple[FieldValue, bool]]] | None = None,
         *,
         get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
         concurrency: int = DEFAULT_CONCURRENCY,
@@ -455,7 +455,7 @@ class ReviewRetryService:
                 value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
-                    value, translation_failed = await self._translate(review.field, value)
+                    value, translation_failed = await self._translate(review.field, value, meta.number)
                     if translation_failed:
                         results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.FAILED))
                         continue

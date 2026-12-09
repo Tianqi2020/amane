@@ -295,6 +295,18 @@ class TagFilmRaw:
     tags: list[str]
     raw_tags: list[str]
     number: str = ""
+    tags_locked: bool = False
+    """标签字段已上锁 (``locked_fields`` 含 tags): 批量补救不改它."""
+
+
+@dataclass(frozen=True)
+class GenreReviewDraft:
+    """一个待记成待判映射的名字: 落库后的名字, 它的原文 (名字经翻译才不同), 建议的类别."""
+
+    name: str
+    raw: str | None = None
+    code: str | None = None
+    reason: str = ""
 
 
 @dataclass(frozen=True)
