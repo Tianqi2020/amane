@@ -103,14 +103,26 @@ _DETACHED: dict[int, asyncio.Task[Any]] = {}
 """
 
 
-async def wait_detached_organize(media_file_id: int | None = None) -> None:
-    """等被丢下的收尾任务结束: 指定文件只等它自己的, 缺省等全部."""
+DETACHED_WAIT_LIMIT = ORGANIZE_SHUTDOWN_GRACE * 5
+"""等被丢下的收尾最多这么久 (秒): 一次挂死的网络盘复制不能让之后所有整理与撤回静默挂住."""
+
+
+class DetachedOrganizeBusyError(RuntimeError):
+    """上次被取消的整理仍在收尾, 等待超时."""
+
+
+async def wait_detached_organize(media_file_id: int | None = None, *, timeout: float = DETACHED_WAIT_LIMIT) -> None:
+    """等被丢下的收尾任务结束: 指定文件只等它自己的, 缺省等全部. 超时抛 ``DetachedOrganizeBusyError``, 本任务失败."""
     if media_file_id is not None:
         tasks = [t for mid, t in _DETACHED.items() if mid == media_file_id]
     else:
         tasks = list(_DETACHED.values())
-    if tasks:
-        await asyncio.wait(tasks)
+    if not tasks:
+        return
+    _, pending = await asyncio.wait(tasks, timeout=timeout)
+    if pending:
+        logger.warning("detached organize still finishing, giving up waiting", pending=len(pending), timeout=timeout)
+        raise DetachedOrganizeBusyError(f"上次被取消的整理仍在收尾 ({len(pending)} 个文件), 稍后再试")
 
 
 class _MoveGate:
@@ -166,14 +178,20 @@ def _same_payload(source: Path, dest: Path, *, check_mtime: bool) -> bool:
 
 
 @in_thread
-def _is_same_file(source: Path, dest: Path) -> bool:
-    """两个路径指向磁盘上的同一个文件 (大小写不敏感的盘上只差大小写、硬链接等): 绝不能当成两份去删一份."""
+def _is_same_file(source: Path, dest: Path) -> bool | None:
+    """两个路径是否指向磁盘上的同一个文件 (大小写不敏感的盘上只差大小写、硬链接等): 绝不能当成两份去删一份.
+
+    判不出 (``samefile`` 出错) 返回 None, 调用方必须当成「可能是同一个」而不删. 路径只差大小写一律算同一个:
+    Linux 上挂载的 SMB 盘大小写不敏感, ``normcase`` 挡不住, 宁可保留意图等人核对也不冒删唯一一份的险.
+    """
     if os.path.normcase(source.absolute()) == os.path.normcase(dest.absolute()):
+        return True
+    if str(source.absolute()).casefold() == str(dest.absolute()).casefold():
         return True
     try:
         return source.samefile(dest)
     except OSError:
-        return False
+        return None
 
 
 @in_thread
@@ -193,13 +211,16 @@ async def _note_intent_problem(
     note: str,
     *,
     source_library: Library | None,
+    always: bool = False,
 ) -> None:
     """对账出的问题写进去向库根的工作文件 (写失败只记警告).
 
-    与整理一致, 只在源库设了整理去向 (工作文件才存在) 时写; 同一条 (源 / 目标 / 说明) 已写过就不再写.
+    与整理一致, 只在源库设了整理去向 (工作文件才存在) 时写; ``always`` 时不看这一条 (库内行已不存在、查不到源库,
+    恰恰最需要人核对). 同一条 (源 / 目标 / 说明) 已写过就不再写.
     """
-    if source_library is None or (
-        source_library.organize_target_id is None and source_library.misfit_target_id is None
+    if not always and (
+        source_library is None
+        or (source_library.organize_target_id is None and source_library.misfit_target_id is None)
     ):
         return
     root = Path(intent.library_root)
@@ -245,7 +266,12 @@ async def reconcile_organize_intent(
     if media is None:
         logger.error("organize intent has no database row", media_file_id=media_id, source=str(source), dest=str(dest))
         await _note_intent_problem(
-            intent, safe_dirs, None, "整理意图对应的库内记录已不存在, 文件位置请人工核对", source_library=source_library
+            intent,
+            safe_dirs,
+            None,
+            "整理意图对应的库内记录已不存在, 文件位置请人工核对",
+            source_library=source_library,
+            always=True,
         )
         await repo.clear_organize_intent(media_id)
         return IntentOutcome.CLEARED
@@ -264,7 +290,16 @@ async def reconcile_organize_intent(
         await repo.clear_organize_intent(media_id)
         return IntentOutcome.CLEARED
     # 同一个文件 (大小写不敏感的盘上只差大小写、硬链接): 不是两份, 当成「目标在、源不在」, 只提交, 绝不删.
-    if source_there and not await _is_same_file(source, dest):
+    same_file = await _is_same_file(source, dest) if source_there else True
+    if same_file is None:
+        logger.error(
+            "organize intent: cannot tell whether source and dest are the same file, kept",
+            media_file_id=media_id,
+            source=str(source),
+            dest=str(dest),
+        )
+        return IntentOutcome.KEPT
+    if source_there and not same_file:
         is_move = intent.move_mode == MoveMode.MOVE
         if not await _same_payload(source, dest, check_mtime=is_move):
             logger.error(
