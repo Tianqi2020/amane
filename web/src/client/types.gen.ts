@@ -1013,6 +1013,79 @@ export type CommentUpdateRequest = {
 };
 
 /**
+ * CompletenessConfig
+ *
+ * 影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算.
+ */
+export type CompletenessConfig = {
+    /**
+     * Required
+     *
+     * 必需的信息项; 缺其中任何一项的影片算信息不完整
+     */
+    required?: Array<CompletenessItem>;
+};
+
+/**
+ * CompletenessEntry
+ */
+export type CompletenessEntry = {
+    item: CompletenessItem;
+    state: CompletenessState;
+    /**
+     * Required
+     */
+    required: boolean;
+};
+
+/**
+ * CompletenessItem
+ *
+ * 影片信息完整度的检查项; 判定 (SQL 与 Python 两份) 在 ``db/completeness.py``.
+ */
+export type CompletenessItem = 'title' | 'plot' | 'release' | 'runtime' | 'studio' | 'publisher' | 'series' | 'directors' | 'actors' | 'tags' | 'rating' | 'thumb' | 'poster' | 'extrafanart' | 'trailer';
+
+/**
+ * CompletenessState
+ */
+export type CompletenessState = 'present' | 'missing' | 'source_none';
+
+/**
+ * CompletenessStatsItem
+ */
+export type CompletenessStatsItem = {
+    item: CompletenessItem;
+    /**
+     * Required
+     */
+    required: boolean;
+    /**
+     * Missing
+     */
+    missing: number;
+    /**
+     * Source None
+     */
+    source_none: number;
+};
+
+/**
+ * CompletenessStatsResponse
+ *
+ * 口径: 全库, 不含已弃置的影片; 不随列表筛选、搜索变化.
+ */
+export type CompletenessStatsResponse = {
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Items
+     */
+    items: Array<CompletenessStatsItem>;
+};
+
+/**
  * ConnectivityCheckRequest
  *
  * 缺省或空 ``source_ids`` = 探测当前配置真正会请求的全部来源.
@@ -3017,6 +3090,7 @@ export type HotSettings = {
     sr?: SrConfig;
     semantic?: SemanticConfig;
     feature_tags?: FeatureTagsConfig;
+    completeness?: CompletenessConfig;
     library_defaults?: LibraryDefaultsConfig;
     watermark?: WatermarkConfig;
     llm?: LlmConfig;
@@ -4500,6 +4574,10 @@ export type MetadataBatchScrapeResponse = {
 export type MetadataDetailResponse = {
     metadata: MetadataResponse;
     /**
+     * Completeness
+     */
+    completeness?: Array<CompletenessEntry>;
+    /**
      * Files
      */
     files: Array<MediaFileResponse>;
@@ -4756,6 +4834,14 @@ export type MetadataListItem = {
      * Discarded At
      */
     discarded_at?: string | null;
+    /**
+     * Missing
+     */
+    missing?: Array<CompletenessItem>;
+    /**
+     * Missing Source None
+     */
+    missing_source_none?: Array<CompletenessItem>;
     /**
      * Created At
      */
@@ -5061,6 +5147,14 @@ export type MetadataResponse = {
      * Discarded At
      */
     discarded_at?: string | null;
+    /**
+     * Missing
+     */
+    missing?: Array<CompletenessItem>;
+    /**
+     * Missing Source None
+     */
+    missing_source_none?: Array<CompletenessItem>;
     /**
      * Created At
      */
@@ -11434,6 +11528,22 @@ export type GetMetadataSchemaResponses = {
 
 export type GetMetadataSchemaResponse = GetMetadataSchemaResponses[keyof GetMetadataSchemaResponses];
 
+export type GetCompletenessStatsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/completeness';
+};
+
+export type GetCompletenessStatsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CompletenessStatsResponse;
+};
+
+export type GetCompletenessStatsResponse = GetCompletenessStatsResponses[keyof GetCompletenessStatsResponses];
+
 export type ListMetadataData = {
     body?: never;
     path?: never;
@@ -11584,6 +11694,24 @@ export type ListMetadataData = {
          * Saved query preset id; AND with other filters via SQL subquery
          */
         saved_query_id?: number | null;
+        /**
+         * Missing
+         *
+         * Filter entries missing any of these information items
+         */
+        missing?: Array<CompletenessItem> | null;
+        /**
+         * Missing Required
+         *
+         * Filter entries missing any required information item (see completeness.required)
+         */
+        missing_required?: boolean;
+        /**
+         * Missing Unscraped
+         *
+         * With missing / missing_required: ignore items no source provides
+         */
+        missing_unscraped?: boolean;
     };
     url: '/api/metadata';
 };

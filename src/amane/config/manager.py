@@ -33,6 +33,7 @@ from ..enums import (
     ApiType,
     BrowserBackendName,
     BrowserMode,
+    CompletenessItem,
     DownloadableResource,
     Language,
     MetadataField,
@@ -1473,6 +1474,30 @@ class FeatureTagsConfig(SettingsModel):
         return name
 
 
+class CompletenessConfig(SettingsModel):
+    """影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算."""
+
+    required: list[CompletenessItem] = Field(
+        default_factory=lambda: [
+            CompletenessItem.TITLE,
+            CompletenessItem.PLOT,
+            CompletenessItem.RELEASE,
+            CompletenessItem.RUNTIME,
+            CompletenessItem.STUDIO,
+            CompletenessItem.ACTORS,
+            CompletenessItem.TAGS,
+            CompletenessItem.THUMB,
+            CompletenessItem.POSTER,
+        ],
+        description="必需的信息项; 缺其中任何一项的影片算信息不完整",
+    )
+
+    @field_validator("required")
+    @classmethod
+    def _dedupe(cls, value: list[CompletenessItem]) -> list[CompletenessItem]:
+        return list(dict.fromkeys(value))
+
+
 class LibraryDefaultsConfig(SettingsModel):
     """新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库."""
 
@@ -1556,6 +1581,7 @@ class HotSettings(SettingsModel):
     sr: SrConfig = SrConfig()
     semantic: SemanticConfig = SemanticConfig()
     feature_tags: FeatureTagsConfig = FeatureTagsConfig()
+    completeness: CompletenessConfig = Field(default_factory=CompletenessConfig)
     library_defaults: LibraryDefaultsConfig = LibraryDefaultsConfig()
     watermark: WatermarkConfig = WatermarkConfig()
     llm: LLMConfig = LLMConfig()

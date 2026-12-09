@@ -209,6 +209,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "feature_tags.favorite": (
         "tests/api/test_metadata_batch.py::TestMetadataBatchHttp::test_favorite_follows_configured_name",
     ),
+    "completeness.required": (
+        "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
+    ),
     "watermark.enabled": (f"{_FILE_OPS}::test_watermark_respects_enabled",),
     # --- 大模型翻译 ---
     "llm.enabled": (f"{_TRANSLATOR}::test_build_translator_gating",),
