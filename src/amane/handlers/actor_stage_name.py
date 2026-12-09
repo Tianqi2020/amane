@@ -1,10 +1,13 @@
 """演员最新艺名: 来源 (sougouwiki) 页面标题里同一人的全部艺名与作品番号, 用来确认同一人、切换展示名、并掉重复的演员.
 
 演员刮削与 ``FACET_DEDUP`` 的存量核对共用. 不调大模型; 一切改动都在 ``facet_dedup_reviews`` 留一条记录:
-展示名切换与有共同作品的合并记 ``auto_merged`` (可在审核页撤销), 没有共同作品的记 ``pending`` 交人工.
+展示名切换与有足够独立作品佐证的合并记 ``auto_merged`` (可在审核页撤销), 佐证不足的记 ``pending`` 交人工.
+
+佐证只数「独立作品」: 页面列出的作品里, 该演员出演、且页面那位 (本演员, 或展示名 / 别名命中页面标题艺名的其它实体) 没有出演的影片.
+多人共演的作品不算, 否则只共演过一部的另一个人也会被认成同一人.
 """
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
 import structlog
@@ -22,12 +25,15 @@ from .nfo_field_sync import nfo_sync_payload
 
 logger = structlog.get_logger()
 
-__all__ = ["StageNameOutcome", "StageNameUpdater", "films_overlap"]
+__all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_film_count"]
+
+MIN_MERGE_FILMS = 2
+"""自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
 
 
-def films_overlap(library: Iterable[str], listed: Iterable[str]) -> bool:
-    """两份番号 (按番号规范化后) 是否有交集."""
-    return not {fold_number(n) for n in library}.isdisjoint(fold_number(n) for n in listed)
+def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
+    """两份番号 (按番号规范化后) 的交集大小."""
+    return len({fold_number(n) for n in library} & {fold_number(n) for n in listed})
 
 
 @dataclass
@@ -45,14 +51,15 @@ class StageNameUpdater:
         self._config = hot.facet_dedup
 
     async def films_match(self, actor_id: int, meta: ActorMetadata) -> bool:
-        """来源页面的作品与库里该演员的影片是否有交集; 来源没给番号或库里该演员没有影片时无从判断, 视为一致."""
+        """来源页面的作品与库里该演员的独立作品是否至少有一部相同; 来源没给番号或库里该演员没有影片时无从判断, 视为一致."""
         if not meta.film_numbers:
             return True
-        library = await self._repo.get_actor_film_numbers(actor_id)
-        return not library or films_overlap(library, meta.film_numbers)
+        if not await self._repo.get_actor_film_numbers(actor_id):
+            return True
+        return await self._evidence(actor_id, await self._page_entity_ids(meta), meta.film_numbers) >= 1
 
     async def apply(self, actor_id: int, meta: ActorMetadata) -> StageNameOutcome:
-        """切换展示名为最新艺名, 并处理标题里其它艺名对应的别的演员 (有共同作品并入, 否则待审).
+        """切换展示名为最新艺名, 并处理标题里其它艺名对应的别的演员 (独立作品够多并入, 否则待审).
 
         演员的别名被锁时一概不动 (切换展示名会改别名行).
         """
@@ -63,15 +70,14 @@ class StageNameUpdater:
         if ActorField.ALIASES in locked_fields_of(actor):
             return outcome
         listed = meta.film_numbers
+        page_ids = await self._page_entity_ids(meta)
         final = actor.name
         handled: set[int] = set()
 
         current = (meta.current_name or "").strip()
         if current and current != actor.name and match_key(current) != match_key(actor.name):
-            holder = next(
-                (a for a in await self._repo.find_actors_like_name(current, exclude_id=actor_id) if a.name == current),
-                None,
-            )
+            holders = await self._repo.find_actors_like_name(current, exclude_id=actor_id)
+            holder = next((a for a in holders if a.name == current), holders[0] if holders else None)
             if holder is None:
                 renamed = await self._repo.rename_actor_with_review(
                     actor_id, current, self._draft([actor.name, current], "sougouwiki 记载的最新艺名", current)
@@ -83,7 +89,7 @@ class StageNameUpdater:
             else:
                 assert holder.id is not None
                 handled.add(holder.id)
-                if await self._shares_films(holder.id, listed):
+                if await self._evidence(holder.id, page_ids, listed) >= MIN_MERGE_FILMS:
                     merged = await self._repo.merge_facet_group(
                         FacetKind.ACTOR,
                         [actor.name, holder.name],
@@ -104,20 +110,22 @@ class StageNameUpdater:
                     await self._add_pending(outcome, [actor.name, holder.name])
 
         for name in dict.fromkeys([meta.name or "", *meta.aliases]):
-            if not name or match_key(name) == match_key(final):
+            if not name:
                 continue
             for other in await self._repo.find_actors_like_name(name, exclude_id=outcome.actor_id):
                 assert other.id is not None
                 if other.id in handled or other.id == actor_id:
                     continue
                 handled.add(other.id)
-                if await self._shares_films(other.id, listed):
+                if await self._evidence(other.id, page_ids, listed) >= MIN_MERGE_FILMS:
                     merged = await self._repo.merge_facet_group(
                         FacetKind.ACTOR,
                         [final, other.name],
                         final,
                         review=(
-                            self._draft([final, other.name], "sougouwiki 标题里的另一个艺名, 两边有共同作品", final),
+                            self._draft(
+                                [final, other.name], "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同", final
+                            ),
                             FacetDedupStatus.AUTO_MERGED,
                         ),
                     )
@@ -137,6 +145,22 @@ class StageNameUpdater:
         return outcome
 
     @staticmethod
+    def _title_names(meta: ActorMetadata) -> list[str]:
+        return list(dict.fromkeys(n.strip() for n in (meta.name, *meta.aliases, meta.current_name) if n and n.strip()))
+
+    async def _page_entity_ids(self, meta: ActorMetadata) -> set[int]:
+        """库里与页面那位对应的演员实体: 展示名或别名命中标题里任一艺名的."""
+        ids: set[int] = set()
+        for name in self._title_names(meta):
+            ids.update(a.id for a in await self._repo.find_actors_like_name(name) if a.id is not None)
+        return ids
+
+    async def _evidence(self, actor_id: int, page_ids: Collection[int], listed: Iterable[str]) -> int:
+        """页面列出的作品里, 该演员出演而页面那位 (``page_ids`` 里别的实体) 没出演的影片数."""
+        solo = await self._repo.get_actor_solo_film_numbers(actor_id, [*page_ids])
+        return common_film_count(solo, listed)
+
+    @staticmethod
     def _draft(names: list[str], reason: str, canonical: str) -> FacetGroupDraft:
         return FacetGroupDraft(
             kind=FacetKind.ACTOR,
@@ -146,11 +170,10 @@ class StageNameUpdater:
             source=FacetDedupSource.SOUGOUWIKI,
         )
 
-    async def _shares_films(self, actor_id: int, listed: Iterable[str]) -> bool:
-        return films_overlap(await self._repo.get_actor_film_numbers(actor_id), listed)
-
     async def _add_pending(self, outcome: StageNameOutcome, names: list[str]) -> None:
-        draft = self._draft(names, "sougouwiki 标题里的另一个艺名, 但两边没有共同作品, 需要人工确认", names[0])
+        draft = self._draft(
+            names, "sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认", names[0]
+        )
         if await self._repo.add_pending_facet_dedup(draft) is not None:
             outcome.pending += 1
 

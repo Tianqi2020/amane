@@ -366,6 +366,24 @@ class FacetsRepoMixin(RepositoryMixinBase):
             )
             return [str(number) for number in (await session.exec(stmt)).all()]
 
+    async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
+        """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
+        excluded = [other for other in dict.fromkeys(others) if other != actor_id]
+        async with self._session() as session:
+            stmt = (
+                select(Metadata.number)
+                .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                .where(col(MetadataActor.actor_id) == actor_id)
+                .order_by(col(Metadata.number))
+            )
+            if excluded:
+                stmt = stmt.where(
+                    col(Metadata.id).not_in(
+                        select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(excluded))
+                    )
+                )
+            return [str(number) for number in (await session.exec(stmt)).all()]
+
     async def list_actors_for_name_check(self, *, stale_before: datetime, site: str) -> list[int]:
         """要向 ``site`` 核对艺名的演员 id (升序): 有影片、性别为女或未知, 且 raw 里没有该站快照或快照早于 ``stale_before``.
 

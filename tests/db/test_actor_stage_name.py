@@ -35,6 +35,21 @@ async def test_film_numbers_of_actor(repo: Repository) -> None:
     assert await repo.get_actor_film_numbers(9999) == []
 
 
+async def test_solo_film_numbers_skip_films_shared_with_given_actors(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    await repo.upsert_metadata("ACT-2", actors=["乙"])
+    await repo.upsert_metadata("ACT-3", actors=["乙", "丙"])
+    a = await _actor_id(repo, "甲")
+    b = await _actor_id(repo, "乙")
+    c = await _actor_id(repo, "丙")
+
+    assert await repo.get_actor_solo_film_numbers(b, []) == ["ACT-1", "ACT-2", "ACT-3"]
+    assert await repo.get_actor_solo_film_numbers(b, [a]) == ["ACT-2", "ACT-3"]
+    assert await repo.get_actor_solo_film_numbers(b, [a, c]) == ["ACT-2"]
+    assert await repo.get_actor_solo_film_numbers(b, [b]) == ["ACT-1", "ACT-2", "ACT-3"]
+    assert await repo.get_actor_solo_film_numbers(9999, [a]) == []
+
+
 async def test_find_actors_like_name(repo: Repository) -> None:
     await repo.upsert_metadata("ACT-1", actors=["河北彩花"])
     await repo.upsert_metadata("ACT-2", actors=["三上 悠亜"])
