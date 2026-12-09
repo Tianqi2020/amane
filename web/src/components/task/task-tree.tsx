@@ -151,6 +151,7 @@ function TaskTreeNode({
   const childCount = childCountOf(task);
   const childStatus = childStatusOf(task);
   const pendingDescendants = task.pending_descendants ?? 0;
+  const failedDescendants = task.failed_descendants ?? 0;
   const progress = progressByTask[task.id];
   const duration = formatDuration(task.started_at, task.finished_at);
   const TypeIcon = TASK_ICONS[task.type];
@@ -263,9 +264,11 @@ function TaskTreeNode({
         </Text>
         <div className={classes.cell}>
           <Badge size="sm" variant="light" color={statusColor(task.status)}>
-            {pendingDescendants > 0 && task.status === "done"
+            {task.status === "done" && pendingDescendants > 0
               ? t("status.donePending", { count: pendingDescendants })
-              : t(`status.${task.status}`)}
+              : task.status === "done" && failedDescendants > 0
+                ? t("status.doneFailed", { count: failedDescendants })
+                : t(`status.${task.status}`)}
           </Badge>
         </div>
         <Text

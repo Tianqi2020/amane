@@ -14,6 +14,9 @@
     "delete": "Deleted {{count}}",
     "delete_one": "Deleted {{count}}",
     "delete_other": "Deleted {{count}}",
+    "deleteSkippedFailed": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
+    "deleteSkippedFailed_one": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
+    "deleteSkippedFailed_other": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
     "deleteSkipped": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
     "deleteSkipped_one": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
     "deleteSkipped_other": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)"
@@ -234,6 +237,9 @@
     "running": "Running",
     "done": "Done",
     "failed": "Failed",
+    "doneFailed": "Done, {{count}} follow-up failed",
+    "doneFailed_one": "Done, {{count}} follow-up failed",
+    "doneFailed_other": "Done, {{count}} follow-ups failed",
     "donePending": "Done, {{count}} follow-up queued",
     "donePending_one": "Done, {{count}} follow-up queued",
     "donePending_other": "Done, {{count}} follow-ups queued"

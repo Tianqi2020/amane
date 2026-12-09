@@ -279,6 +279,7 @@ class TestBatchTasks:
         item = next(i for i in listed.json()["items"] if i["id"] == parent.id)
         assert item["status"] == "done"
         assert item["pending_descendants"] == 1
+        assert item["failed_descendants"] == 0
 
         cleared = await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})
         body = cleared.json()
