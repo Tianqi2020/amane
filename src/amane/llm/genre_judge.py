@@ -125,7 +125,7 @@ def parse_verdicts(text: str | None, allowed: Sequence[str]) -> list[GenreVerdic
         logger.warning("genre judge answer invalid", error=str(e)[:300])
         return None
     known = set(allowed)
-    codes = {g.code for g in load_genres()}
+    codes = {g.code for g in load_genres() if g.kind is GenreKind.CONTENT}
     seen: set[str] = set()
     out: list[GenreVerdict] = []
     for verdict in answer.verdicts:
