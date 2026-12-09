@@ -9,6 +9,7 @@ from ...parsing import ContentType
 from ..models import (
     RULE_REASON_PREFIX,
     IdentityReview,
+    IdentityReviewKind,
     IdentityReviewStatus,
     IdentityVerdict,
     MediaFile,
@@ -226,7 +227,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         """待确认的身份审核, 按 id 排序; ``review_ids`` 给出时只取其中仍待确认的."""
         stmt = select(IdentityReview).where(
             col(IdentityReview.status) == IdentityReviewStatus.PENDING,
-            col(IdentityReview.verdict) != IdentityVerdict.DURATION,  # 片长不符不是大模型判的, 没有可重试的判定
+            col(IdentityReview.kind) == IdentityReviewKind.NFO,  # 片长不符不是大模型判的, 没有可重试的判定
         )
         if review_ids is not None:
             stmt = stmt.where(col(IdentityReview.id).in_(list(review_ids)))
