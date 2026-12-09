@@ -123,13 +123,16 @@
 | avbase | avbase.net | | :material-check: | 受 Cloudflare 保护, 通常需要 [浏览器渲染](network.md#browser) |
 | xcity | xcity.jp | | | 内容与 DMM 重叠 |
 | prestige | prestige-av.com | | | 单一制作商; 带特典的版本与通常版视为同一部影片; 首次刮削会先下载站点商品目录 |
-| faleno | faleno.jp | | | 单一制作商, 含 maryGOLD 与 JimmyScandal |
-| dahlia | dahlia-av.jp | | | 单一制作商 |
+| faleno | faleno.jp | | | 单一制作商, 含 maryGOLD 与 JimmyScandal; 按番号前缀路由 |
+| dahlia | dahlia-av.jp | | | 单一制作商; 按番号前缀路由 |
+| deeps | deeps.net | | | 单一制作商 (DEEP'S); 按番号前缀路由; 不写出演者 (站内出演栏是企划描述) |
+| gloryquest | gloryquest.tv | | | 单一制作商 (グローリークエスト); 按番号前缀路由; 站内只有较新的作品 |
+| nagae | nagae-style.com | | | 单一制作商 (ながえスタイル); 按番号前缀路由; 每部两次请求 (检索 + 详情) |
 | giga | giga-web.jp | | | 单一制作商; 自动完成年龄确认, 同一时刻只处理一个请求 |
 | kin8 | kin8tengoku.com | | | 单一制作商, 番号形如 `KIN8-1234`, 类型为欧美 |
 | fc2club | fc2club.top | | | 跳转镜像, 访问不稳定 |
 
-giga / prestige / mgstage 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. faleno / dahlia / kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
+giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录或离线片商库), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
 
 ### 演员站点
 
