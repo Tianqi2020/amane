@@ -7024,6 +7024,90 @@
         }
       }
     },
+    "/api/tasks/worker/hold": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Hold Task Types",
+        "description": "挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致.",
+        "operationId": "hold_task_types",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskWorkerHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskWorkerResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/worker/release": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Release Task Types",
+        "description": "放行这些类型.",
+        "operationId": "release_task_types",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskWorkerHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskWorkerResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tasks/worker/pause": {
       "post": {
         "tags": [
@@ -14190,7 +14274,8 @@
               "concurrency": 10,
               "poll_interval": 2.0,
               "start_interval": 0.0,
-              "shutdown_timeout": 0.0
+              "shutdown_timeout": 0.0,
+              "held_types": []
             }
           },
           "logging": {
@@ -24488,11 +24573,37 @@
         ],
         "title": "TaskType"
       },
+      "TaskWorkerHoldRequest": {
+        "properties": {
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/TaskType"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Types",
+            "description": "要挡住 / 放行的任务类型"
+          }
+        },
+        "type": "object",
+        "required": [
+          "types"
+        ],
+        "title": "TaskWorkerHoldRequest"
+      },
       "TaskWorkerResponse": {
         "properties": {
           "paused": {
             "type": "boolean",
             "title": "Paused"
+          },
+          "held_types": {
+            "items": {
+              "$ref": "#/components/schemas/TaskType"
+            },
+            "type": "array",
+            "title": "Held Types",
+            "description": "被挡住 (不认领) 的任务类型"
           }
         },
         "type": "object",
@@ -25585,6 +25696,13 @@
             "title": "Shutdown Timeout",
             "default": 0,
             "x-hidden": true
+          },
+          "held_types": {
+            "items": {
+              "$ref": "#/components/schemas/TaskType"
+            },
+            "type": "array",
+            "title": "Held Types"
           }
         },
         "type": "object",
