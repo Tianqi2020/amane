@@ -449,7 +449,8 @@ export const discardMetadata = <ThrowOnError extends boolean = false>(options: O
  *
  * 批量弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.
  *
- * 设置不全时整批 409 (与单部一致); 请求里不在预设里的原因 (只算真正入队的影片) 一次并入预设.
+ * 设置不全时整批 409 (与单部一致). 请求里不在预设里的新原因 (只算真正入队的影片) 一次并入预设, 一批最多
+ * ``_DISCARD_BATCH_MAX_NEW_REASONS`` 个, 超出 422.
  */
 export const discardMetadataBatch = <ThrowOnError extends boolean = false>(options: Options<DiscardMetadataBatchData, ThrowOnError>): RequestResult<DiscardMetadataBatchResponses, DiscardMetadataBatchErrors, ThrowOnError> => (options.client ?? client).post<DiscardMetadataBatchResponses, DiscardMetadataBatchErrors, ThrowOnError>({
     url: '/api/metadata/discard/batch',
@@ -472,7 +473,8 @@ export const getDiscardArchives = <ThrowOnError extends boolean = false>(options
  *
  * 撤销弃置: 压缩包校验后解压放回原位置并重新登记; 提交 ``DISCARD_RESTORE`` (只经此端点入队).
  *
- * 压缩包缺失时拒绝 (409), 须带 ``clear_only`` 才只清除状态. 压缩包本身不删.
+ * 压缩包缺失时拒绝 (409), 须带 ``clear_only`` 才只清除状态; 压缩包仍在原位置时 ``clear_only`` 同样拒绝 (清掉后
+ * 压缩包就没有记录指向了). 压缩包本身不删.
  */
 export const restoreDiscard = <ThrowOnError extends boolean = false>(options: Options<RestoreDiscardData, ThrowOnError>): RequestResult<RestoreDiscardResponses, RestoreDiscardErrors, ThrowOnError> => (options.client ?? client).post<RestoreDiscardResponses, RestoreDiscardErrors, ThrowOnError>({
     url: '/api/metadata/{metadata_id}/discard/restore',
@@ -487,6 +489,8 @@ export const restoreDiscard = <ThrowOnError extends boolean = false>(options: Op
  * Restore Discard Batch
  *
  * 批量撤销弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.
+ *
+ * ``mode`` 决定压缩包缺失时怎么办, 由后端逐部判断, 见 ``DiscardRestoreMode``; ``dry_run`` 只判断不入队.
  */
 export const restoreDiscardBatch = <ThrowOnError extends boolean = false>(options: Options<RestoreDiscardBatchData, ThrowOnError>): RequestResult<RestoreDiscardBatchResponses, RestoreDiscardBatchErrors, ThrowOnError> => (options.client ?? client).post<RestoreDiscardBatchResponses, RestoreDiscardBatchErrors, ThrowOnError>({
     url: '/api/metadata/discard/restore/batch',

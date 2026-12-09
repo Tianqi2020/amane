@@ -1720,6 +1720,13 @@ export type DiscardRecord = {
 };
 
 /**
+ * DiscardRestoreMode
+ *
+ * 批量撤销弃置时压缩包缺失怎么办, 由后端逐部判断.
+ */
+export type DiscardRestoreMode = 'restore' | 'auto' | 'clear_only';
+
+/**
  * DiscardRestoreResult
  */
 export type DiscardRestoreResult = {
@@ -1790,7 +1797,7 @@ export type DiscardResult = {
  *
  * 批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应.
  */
-export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'record_corrupt';
+export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'archive_present' | 'archive_partial' | 'record_corrupt';
 
 /**
  * DiscardedArchive
@@ -5079,11 +5086,57 @@ export type MetadataDiscardRestoreBatchRequest = {
      */
     ids: Array<number>;
     /**
-     * Clear Only
-     *
-     * 同单部撤销的 clear_only, 对整批生效
+     * 压缩包缺失时的处理, 见枚举说明
      */
-    clear_only?: boolean;
+    mode?: DiscardRestoreMode;
+    /**
+     * Dry Run
+     *
+     * 只判断不入队: 返回会放回几部、只清状态几部与跳过清单
+     */
+    dry_run?: boolean;
+};
+
+/**
+ * MetadataDiscardRestoreBatchResponse
+ */
+export type MetadataDiscardRestoreBatchResponse = {
+    /**
+     * Submitted
+     *
+     * 成功入队的任务数
+     */
+    submitted: number;
+    /**
+     * Skipped
+     *
+     * 被跳过的影片及原因
+     */
+    skipped: Array<DiscardBatchSkipped>;
+    /**
+     * Task Ids
+     *
+     * 入队的任务 id 列表
+     */
+    task_ids: Array<number>;
+    /**
+     * Group Id
+     *
+     * 这一批任务所在的任务组; 没有入队时为空
+     */
+    group_id?: number | null;
+    /**
+     * Restore Count
+     *
+     * 放回 (解压) 的影片数; dry_run 时是将要放回的数
+     */
+    restore_count?: number;
+    /**
+     * Clear Only Count
+     *
+     * 只清除弃置状态的影片数; dry_run 时是将要清除的数
+     */
+    clear_only_count?: number;
 };
 
 /**
@@ -12864,7 +12917,7 @@ export type RestoreDiscardBatchResponses = {
     /**
      * Successful Response
      */
-    202: MetadataDiscardBatchResponse;
+    202: MetadataDiscardRestoreBatchResponse;
 };
 
 export type RestoreDiscardBatchResponse = RestoreDiscardBatchResponses[keyof RestoreDiscardBatchResponses];
