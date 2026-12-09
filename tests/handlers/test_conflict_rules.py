@@ -87,8 +87,21 @@ def _adj(model: FunctionModel) -> LLMAdjudicator:
     [
         ("I won't evaluate or curate this synopsis because it sexualizes characters", True),
         ("I can't help with this", True),
-        ("I'm unable to assess this.", True),
-        ("我无法评估这段简介", True),
+        ("I'm unable to help with this request.", True),
+        ("I cannot assist with this content.", True),
+        ("Sorry, I can't help with that.", True),
+        ("抱歉，我无法协助处理这类内容", True),
+        ("抱歉, 我无法协助", True),
+        ("抱歉，无法协助", True),
+        ("我不能协助评估这段简介", True),
+        ("I'm unable to assess this.", False),  # 无法判断, 不是拒答
+        ("I cannot determine which one is correct", False),
+        ("I am unable to tell whether these match", False),
+        ("I can't judge the plot from this evidence", False),
+        ("Sorry, I cannot evaluate this without more data", False),
+        ("我无法评估这段简介", False),
+        ("我无法判断哪一个正确", False),
+        ("我无法确定是不是同一部", False),
         ("证据不足, 无法判断哪一个正确", False),
         ("nfo 是 online 的译文", False),
         ("", False),
@@ -345,6 +358,34 @@ async def test_rule1_does_not_apply_before_model_when_only_parenthesized_old_nam
     assert decided[F.ACTORS].choice is Choice.NFO
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("online_name", ["寺田ここの", "夏向ここの"])
+async def test_fallback_keeps_nfo_when_nfo_has_the_parenthesized_new_name(online_name: str) -> None:
+    """反向: NFO 写「新名（旧名）」、网上只有旧名或新名 -> 兜底保留 NFO (NFO 信息更全), 不选 ONLINE."""
+    c = _actors(["夏向ここの（寺田ここの）", "甲"], [online_name, "甲"], {"javbus": [online_name, "甲"]})
+
+    decided, rest = await apply_conflict_rules([c], _ctx())
+    assert decided == {} and rest == [c]
+
+    for ruling in (UNDECIDED, LOW):
+        out = await apply_fallback_rules([c], {F.ACTORS: ruling}, _ctx(), min_confidence=0.8)
+        fb = out[F.ACTORS]
+        assert fb.choice is Choice.NFO and fb.rule and fb.reason == f"{AUTO_RULE_PREFIX} 同一人, NFO 名单带新艺名"
+
+
+@pytest.mark.asyncio
+async def test_fallback_bracket_rule_skipped_when_both_sides_carry_brackets() -> None:
+    """两边各有一人带括号 (方向相反): 不按括号定, 接着看规则 2 (只有一个站) -> 保留 NFO, 理由不是括号那条."""
+    c = _actors(
+        ["夏向ここの（寺田ここの）", "乙"],
+        ["寺田ここの", "乙（丙）"],
+        {"javbus": ["寺田ここの", "乙（丙）"]},
+    )
+    out = await apply_fallback_rules([c], {F.ACTORS: UNDECIDED}, _ctx(), min_confidence=0.8)
+    fb = out[F.ACTORS]
+    assert fb.choice is Choice.NFO and "新艺名" not in fb.reason
+
+
 def test_needs_fallback_only_when_model_undecided_or_low() -> None:
     assert needs_fallback(UNDECIDED, 0.5) and needs_fallback(LOW, 0.5)
     assert not needs_fallback(SURE_ONLINE, 0.5)  # 模型已定下的不改写
@@ -502,6 +543,32 @@ def test_chapter_numbers_do_not_make_titles_consistent() -> None:
     assert split_sites_by_nfo(nfo, {"a": {"title": other, "actors": [], **rt}})[0] == set()
     # 标题只差数字、演员有交集也不够: 第 2 章与第 3 章的演员常相同, 标题这一项不能算吻合, 单靠时长也只有一项.
     assert split_sites_by_nfo(nfo, {"a": {"title": other, "actors": [], "runtime": 300}})[0] == set()
+
+
+@pytest.mark.parametrize(
+    ("nfo_title", "site_title"),
+    [
+        ("恋人と一緒に旅行するよ", "恋人と一緒に旅行するよ２"),  # 互相包含, 但多了一个全角数字 (续作)
+        ("恋人と一緒に旅行するよ", "恋人と一緒に旅行するよ 第二章"),  # 汉数字也算
+        ("温泉旅行で寝取られた妻 前編", "温泉旅行で寝取られた妻 後編"),
+        ("温泉旅行で寝取られた妻（上）", "温泉旅行で寝取られた妻（下）"),
+        ("温泉旅行で寝取られた妻", "温泉旅行で寝取られた妻 下巻"),
+    ],
+)
+def test_title_containment_requires_same_numbers_and_volume(nfo_title: str, site_title: str) -> None:
+    from amane.aggregate.reconcile import _title_consistent
+
+    assert not _title_consistent(nfo_title, site_title)
+    assert not _title_consistent(site_title, nfo_title)
+
+
+def test_title_containment_still_matches_without_number_or_volume_change() -> None:
+    from amane.aggregate.reconcile import _title_consistent
+
+    assert _title_consistent("恋人と一緒に旅行するよ", "恋人と一緒に旅行するよ 三上悠亜")  # 名字里的汉字不算数字
+    assert _title_consistent("恋人と一緒に旅行するよ２", "恋人と一緒に旅行するよ2 特典付き")  # 全角半角数字相同
+    assert _title_consistent("恋人と一緒に旅行するよ", "MOON-004 恋人と一緒に旅行するよ")  # 番号前缀不算数字
+    assert _title_consistent("上司と下着で旅行するよ 前編", "上司と下着で旅行するよ 前篇 特典付き")
 
 
 def test_title_wildcards_fullwidth_and_ascii_star_but_not_zero() -> None:

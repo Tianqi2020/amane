@@ -6,6 +6,7 @@ import pytest
 
 from amane.db.models import IdentityReviewStatus, IdentityVerdict, NfoReviewChoice, NfoReviewStatus, TaskType
 from amane.enums import MetadataField
+from amane.handlers.review_retry import NARROW_REQUESTED_NOTE, NARROW_UNFINISHED_HELD_NOTE, NARROWED_HELD_NOTE
 from amane.llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
 
 from .test_nfo_review_retry import FakeAdjudicator, complete_differences, install, review
@@ -171,9 +172,13 @@ async def test_retry_identity_no_with_nfo_consistent_sites_rescrapes(
     still = await repo.get_identity_review(held.id)
     assert still is not None and still.status is IdentityReviewStatus.PENDING
     # 提交重刮时就已记 NARROWED: 不管重刮成不成, 再点一次重试不会重复重刮.
-    assert "narrowed" in still.difference_reasons
+    assert "narrowed" in still.difference_reasons and NARROW_REQUESTED_NOTE in still.reason
     again = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
     assert again["items"][0]["outcome"] == "pending" and again["rescrape_task_ids"] == []
+    # 重刮还没完成 (这里根本没跑): 不能说「已重新聚合过」.
+    after = await repo.get_identity_review(held.id)
+    assert after is not None
+    assert NARROW_UNFINISHED_HELD_NOTE in after.reason and NARROWED_HELD_NOTE not in after.reason
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -232,7 +237,7 @@ async def test_retry_identity_already_narrowed_is_not_rescraped_again(
         meta.id,
         verdict=IdentityVerdict.NO,
         confidence=0.85,
-        reason="演员不同",
+        reason="演员不同\n已改用 javbus、mgstage 的数据, 丢弃 dmm",
         file_duration=None,
         difference_reasons=["actors_disjoint", "multiple_fields", "narrowed"],
         differences=complete_differences(),
@@ -245,4 +250,7 @@ async def test_retry_identity_already_narrowed_is_not_rescraped_again(
     assert body["items"][0]["outcome"] == "pending" and body["rescrape_task_ids"] == []
     still = await repo.get_identity_review(held.id)
     assert still is not None and still.status is IdentityReviewStatus.PENDING
-    assert "narrowed" in still.difference_reasons and "不再自动重刮" in still.reason
+    assert "narrowed" in still.difference_reasons and NARROWED_HELD_NOTE in still.reason
+    # 重刮时写下的改用 / 丢弃站点那一行随重判保留.
+    assert "已改用 javbus、mgstage 的数据, 丢弃 dmm" in still.reason
+    assert NARROW_UNFINISHED_HELD_NOTE not in still.reason

@@ -26,6 +26,13 @@ from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 
+NARROWED_NOTE_PREFIX = "已改用 "
+"""按与 NFO 一致的站点重新聚合后, 写进审核理由的那一行的开头 (``narrowed_note``); 重试据此认出「真的重新聚合过」."""
+
+
+def narrowed_note(kept: Iterable[str], dropped: Iterable[str]) -> str:
+    return f"{NARROWED_NOTE_PREFIX}{'、'.join(sorted(kept))} 的数据, 丢弃 {'、'.join(sorted(dropped))}"
+
 
 @dataclass
 class ImportOutcome:

@@ -48,7 +48,7 @@ from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_ru
 from .duration_review import check_durations, release_completed_copy
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import source_identity_finding, update_identity
-from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
+from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity, narrowed_note
 from .models import (
     ActorScrapePayload,
     CacheKind,
@@ -630,14 +630,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     comparisons, conflicts, outcome = await self._judge_against_nfo(
                         number, nfo, result.metadata, result.raw, file_duration, min_confidence
                     )
-                    note = f"已改用 {'、'.join(sorted(consistent))} 的数据, 丢弃 {'、'.join(sorted(others))}"
+                    note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
                         if review.reason:
                             review.reason = f"{review.reason} [{note}]"
                     if outcome.identity is not None:
                         outcome.identity = dataclasses.replace(
                             outcome.identity,
-                            reason=f"{outcome.identity.reason}\n{note}" if outcome.identity.reason else "",
+                            reason=f"{outcome.identity.reason}\n{note}".strip(),
                             difference_reasons=[*outcome.identity.difference_reasons, str(DifferenceReason.NARROWED)],
                         )
         result.raw[NFO_SOURCE] = nfo.model_dump()
