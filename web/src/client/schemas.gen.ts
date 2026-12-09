@@ -6025,6 +6025,7 @@ export const HotSettingsSchema = {
                     wayback_dmm: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
@@ -6040,6 +6041,7 @@ export const HotSettingsSchema = {
                     wayback_official: {
                         browser_backend: [],
                         cookie: {},
+                        cookie_expires: {},
                         extra_number_prefixes: [],
                         languages: [
                             'zh',
