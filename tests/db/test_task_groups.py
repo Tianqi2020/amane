@@ -11,6 +11,7 @@ from amane.db.models import Task, TaskGroupKind, TaskGroupStatus, TaskStatus, Ta
 from amane.db.repo_types import _utcnow
 from amane.db.repos.task_groups import ETA_STALE_SECONDS, TaskPhase
 from amane.db.task_group_context import current_group_id
+from amane.handlers import ScrapePayload
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -114,9 +115,7 @@ class TestAttribution:
         assert (await repo.get_task_group(group.id or 0)).status is TaskGroupStatus.FINISHED  # type: ignore[union-attr]
 
 
-def _scrape(number: str, media_file_id: int) -> object:
-    from amane.handlers import ScrapePayload
-
+def _scrape(number: str, media_file_id: int) -> ScrapePayload:
     return ScrapePayload(number=number, media_file_id=media_file_id)
 
 
