@@ -26,8 +26,25 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..aggregate.models import AggregatedMetadata
-from ..aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, FieldValue, Verdict
-from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind, TaskType
+from ..aggregate.reconcile import (
+    CONSISTENT_MIN_SITES,
+    DifferenceAssessment,
+    DifferenceReason,
+    FieldComparison,
+    FieldValue,
+    Verdict,
+    majority_site,
+    split_sites_by_nfo,
+)
+from ..db.models import (
+    IdentityReview,
+    IdentityVerdict,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
+    TaskGroupKind,
+    TaskType,
+)
 from ..enums import ActorGender, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
@@ -38,6 +55,7 @@ from ..llm.adjudicator import (
     Ruling,
 )
 from ..parsing import ContentType
+from .conflict_rules import apply_conflict_rules
 from .legacy_nfo import (
     IDENTITY_QUESTION_FIELDS,
     NFO_SOURCE,
@@ -161,6 +179,16 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
     if not reasons or not set(IDENTITY_QUESTION_FIELDS) <= {c.field for c in comparisons}:
         return None
     return DifferenceAssessment(reasons=reasons), comparisons
+
+
+def _nfo_consistent_sites(raw: Mapping[str, Any]) -> bool:
+    """条目的站点快照里, 是否有至少 ``CONSISTENT_MIN_SITES`` 个站点与旧 NFO 快照一致且另有不一致的站点."""
+    nfo = raw.get(NFO_SOURCE)
+    if not isinstance(nfo, dict):
+        return False
+    online = {key: value for key, value in raw.items() if key != NFO_SOURCE and isinstance(value, dict)}
+    consistent, others = split_sites_by_nfo(nfo, online)
+    return len(consistent) >= CONSISTENT_MIN_SITES and bool(others)
 
 
 def _online_source(review: NfoFieldReview, raw: Mapping[str, Any]) -> str | None:
@@ -420,15 +448,19 @@ class ReviewRetryService:
             return items(reviews, NfoRetryOutcome.SKIPPED)
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
         comparisons = [comparison_from_review(r) for r in usable]
-        rulings: dict[MetadataField, Ruling] | None
-        if isinstance(adjudicator, CheckedAdjudicator):
-            rulings = await adjudicator.try_adjudicate(meta.number, comparisons)
-        else:
-            rulings = await adjudicator.adjudicate(meta.number, comparisons)
-        if rulings is None:
+        # 与刮削同一套: 先按固定规则定演员冲突 (别名一致 / 单一来源), 余下的才问大模型.
+        rule_rulings, asked = await apply_conflict_rules(comparisons, self._repo.actor_ids_by_name)
+        asked_rulings: dict[MetadataField, Ruling] | None = {}
+        if asked:
+            if isinstance(adjudicator, CheckedAdjudicator):
+                asked_rulings = await adjudicator.try_adjudicate(meta.number, asked)
+            else:
+                asked_rulings = await adjudicator.adjudicate(meta.number, asked)
+        if asked_rulings is None:
             # 请求失败不是「没把握」: 不动记录.
             results.extend(items(usable, NfoRetryOutcome.FAILED))
             return results
+        rulings = {**rule_rulings, **asked_rulings}
         # 与刮削同一套规则: apply_import 按把握度门槛定状态与选择, 值再按选择取.
         outcome = apply_import(
             AggregatedMetadata(number=meta.number), comparisons, rulings, min_confidence=self._get_min_confidence()
@@ -436,7 +468,7 @@ class ReviewRetryService:
         raw: Mapping[str, Any] = meta.raw or {}
         genders = _genders_from_raw(raw)
         changed_value = False
-        for review, new in zip(usable, outcome.reviews, strict=True):
+        for review, comparison, new in zip(usable, comparisons, outcome.reviews, strict=True):
             assert review.id is not None
             updates = None
             source = None
@@ -444,7 +476,7 @@ class ReviewRetryService:
             if value_changes:
                 assert new.choice is not None
                 assert review.nfo_value is not None and review.online_value is not None
-                value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value)
+                value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value, comparison.majority)
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
                     value, translation_failed = await self._translate(review.field, value)
@@ -452,7 +484,12 @@ class ReviewRetryService:
                         results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.FAILED))
                         continue
                 updates = metadata_update(review.field, value)
-                site = NFO_SOURCE if new.choice is NfoReviewChoice.UNION else _online_source(review, raw)
+                if new.choice is NfoReviewChoice.UNION:
+                    site: str | None = NFO_SOURCE
+                elif new.choice is NfoReviewChoice.CUSTOM:
+                    site = majority_site(review.evidence, value) or _online_source(review, raw)
+                else:
+                    site = _online_source(review, raw)
                 source = (str(review.field), site)
             settled = await self._repo.settle_nfo_review(
                 review.id,
@@ -519,6 +556,18 @@ class ReviewRetryService:
             file_duration=review.file_duration,
             min_confidence=self._get_min_confidence(),
         )
+        if (
+            finding is not None
+            and finding.verdict is IdentityVerdict.NO
+            and (finding.confidence or 0) >= self._get_min_confidence()
+            and _nfo_consistent_sites(meta.raw or {})
+        ):
+            # 判「不是这部」且把握够高, 而网上有多个站点仍与 NFO 一致: 记录不动 (仍待审), 提交带旧 NFO 的重刮,
+            # 刮削会只用与 NFO 一致的站点重新聚合并再比对 (``ScrapeHandler._import_legacy_nfo``).
+            task_id = await self._submit_rescrape(meta.number, meta.content_type, media.id, sink)
+            if task_id is not None:
+                sink.rescrape.append(task_id)
+            return result(NfoRetryOutcome.RESCRAPE)
         settled = await self._repo.settle_identity_review(
             review_id,
             snapshot_updated_at=review.updated_at,

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..aggregate.models import AggregatedMetadata
-from ..aggregate.reconcile import DifferenceAssessment, FieldComparison, FieldValue, Verdict
+from ..aggregate.reconcile import DifferenceAssessment, FieldComparison, FieldValue, Verdict, majority_site
 from ..crawlers.models import FilmActor
 from ..db.models import RULE_REASON_PREFIX, IdentityVerdict, Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from ..db.repo_types import MetadataFields
@@ -72,10 +72,15 @@ _CHOICE: dict[Choice, NfoReviewChoice] = {
     Choice.NFO: NfoReviewChoice.NFO,
     Choice.ONLINE: NfoReviewChoice.ONLINE,
     Choice.UNION: NfoReviewChoice.UNION,
+    # 多数站的值既不是 NFO 值也不是聚合的网上值, 库里没有对应的候选类别: 记为 CUSTOM, 值由 ``FieldComparison.majority`` 重算.
+    Choice.MAJORITY: NfoReviewChoice.CUSTOM,
 }
 
 
-def chosen_value(choice: NfoReviewChoice, nfo: FieldValue, online: FieldValue) -> FieldValue:
+def chosen_value(
+    choice: NfoReviewChoice, nfo: FieldValue, online: FieldValue, majority: FieldValue | None = None
+) -> FieldValue:
+    """``majority`` 是多数站的值 (``FieldComparison.majority``); 有它时 ``CUSTOM`` 取它."""
     match choice:
         case NfoReviewChoice.NFO:
             return nfo
@@ -86,7 +91,9 @@ def chosen_value(choice: NfoReviewChoice, nfo: FieldValue, online: FieldValue) -
                 raise ValueError("union applies to list fields only")
             return union_values(online, nfo)
         case NfoReviewChoice.CUSTOM:
-            raise ValueError("custom value has no candidate")
+            if majority is None:
+                raise ValueError("custom value has no candidate")
+            return majority
 
 
 _FIELD_COLUMN = {"extrafanart": "extrafanart_urls", "score": "scores"}
@@ -159,12 +166,14 @@ def apply_import(
                 assert c.nfo is not None and c.online is not None
                 ruling = rulings.get(c.field)
                 decided = (
-                    ruling is not None and ruling.choice is not Choice.UNDECIDED and ruling.confidence >= min_confidence
+                    ruling is not None
+                    and ruling.choice is not Choice.UNDECIDED
+                    and (ruling.rule or ruling.confidence >= min_confidence)
                 )
                 if decided:
                     assert ruling is not None
                     choice: NfoReviewChoice | None = _CHOICE[ruling.choice]
-                    value = chosen_value(_CHOICE[ruling.choice], c.nfo, c.online)
+                    value = chosen_value(_CHOICE[ruling.choice], c.nfo, c.online, c.majority)
                     status = NfoReviewStatus.LLM
                 else:
                     # 待人工期间沿用旧 NFO: 媒体服务器里看到的与导入前一致.
@@ -172,7 +181,11 @@ def apply_import(
                     value = c.nfo
                     status = NfoReviewStatus.PENDING
                 set_field(meta, c.field, value)
-                if choice is not NfoReviewChoice.ONLINE:
+                if choice is NfoReviewChoice.CUSTOM:
+                    site = majority_site(c.evidence, value)
+                    if site is not None:
+                        meta.field_sources[str(c.field)] = site
+                elif choice is not NfoReviewChoice.ONLINE:
                     meta.field_sources[str(c.field)] = NFO_SOURCE
                 outcome.locked.add(c.field)
                 outcome.reviews.append(
@@ -185,7 +198,7 @@ def apply_import(
                         online_value=c.online,
                         evidence=dict(c.evidence),
                         confidence=ruling.confidence
-                        if ruling is not None and ruling.choice is not Choice.UNDECIDED
+                        if ruling is not None and ruling.choice is not Choice.UNDECIDED and not ruling.rule
                         else None,
                         reason=ruling.reason if ruling is not None else "",
                     )

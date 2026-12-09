@@ -7,6 +7,15 @@
 
 翻译经 pydantic-ai 接入上游: `llm/model.py::build_model` 按 `ApiType` (chat / response / anthropic) 构造 `Model`, 与助理、旧 NFO 冲突裁决 (`llm/adjudicator.py`, 配置 `nfo_import`) 共用同一套 provider 映射, 但三者的凭据与配置各自独立 (见 [agent.md](agent.md)). 裁决器的 `try_adjudicate*` 把请求失败返回为 None, 供手动重试区分「失败」与「没把握」; 刮削路径的 `adjudicate*` 仍把失败当作无法判断.
 
+**冲突审核尽量不转人工 (台账 Q68)**: 旧 NFO 字段冲突按下面的顺序定, 越靠前越不占用大模型, 刮削与审核页「重试」走同一套 (`handlers/conflict_rules.py::apply_conflict_rules` + `llm/adjudicator.py`):
+
+- **演员固定规则** (规则裁决 `Ruling.rule`, 状态记「自动裁决」、不记把握度, 理由写明依据; NFO 的演员只收女演员, 规则只会保留 NFO 的名单, 不会把网上的名字加进去): (1) 两边写法不同的演员在库里演员别名表里是同一人 (`Repository.actor_ids_by_name`: 展示名或唯一别名命中; 没有别名时按名字比对键) 且归一后名单相同 -> 保留 NFO; (2) 网上演员名单只有一个站点 (同站多语言快照算一个) 给出, 与人工整理过的 NFO 冲突 -> 保留 NFO; (3) 各站里有一个站点的名单与 NFO 一致 -> 保留 NFO. 多个站点互相矛盾且没有一个与 NFO 一致的才交给大模型.
+- **分组请求**: 一部片的冲突字段分两次请求, 简介 (`PLOT_GROUP`) 单独一次, 其余字段一次; 一组失败 (请求失败、答复不是约定的 JSON) 不连累另一组, 失败组的字段判无法判断 (仍是未判定记录, 可再重试), 全部组都失败才算请求失败 (返回 None). 身份问题随「其余字段」一组走.
+- **简介拒答规则**: 简介组被模型明确拒答 (理由或正文以 `I won't ...`、`我无法评估` 等拒绝开头, `is_refusal`) 或答复不是约定的 JSON 时, 按固定规则保留 NFO 简介 (旧 NFO 的简介是用户整理过的), 理由记 `PLOT_REFUSAL_REASON`; 简介组请求本身失败不套这条.
+- **多数站的值选项**: 片商 / 发行商 / 系列冲突时, 若各站快照里至少 2 个站点 (同站多语言只算一票, 且严格多于第二名) 给出同一个写法, 而它既不是 NFO 值也不是聚合的网上值, 提示词多一行 `majority`, 模型可选 `"majority"`. 落库记为 `NfoReviewChoice.CUSTOM` (值由证据重算: `FieldComparison.majority`), 来源记给出它的第一个站点.
+- **身份判「不是这部」**: 把握不低于门槛、且各站快照里至少 2 个站点与 NFO 吻合 (标题 / 演员 / 时长三项吻合至少两项, `reconcile.split_sites_by_nfo`) 而另有站点不吻合时, 刮削改只用吻合的站点重新聚合 (快照在缓存里, 不联网), 再比对一次, `raw` 仍保留全部站点快照; 审核页重试遇到这种情况不动记录, 改提交带旧 NFO 的重刮. 只重做一次; 只有一个站点吻合时仍照旧待审, 由人工决定.
+- 仍要人工的: 多个站点互相矛盾的演员、模型把握不足的片商 / 标签 / 标题等, 以及没有站点站在 NFO 一边的「不是这部片」.
+
 - **单轮调用不使用 Agent**: 请求经 `pydantic_ai.direct.model_request` 发出并取 `ModelResponse.text` — 该属性只拼接文本部分, 推理模型写在 `ThinkingPart` 的思维链天然排除; 写进正文的 `<think>` 块由翻译器剥离.
 - **传输客户端归属**: 翻译路径自建 `httpx.AsyncClient` (超时 60 秒, 代理取 `network.proxy`) 交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
 - **重试由 SDK 按其默认策略承担**: Amane 不配置重试次数与退避. SDK 重试结束后仍失败, 或正文为空时, 翻译器返回 `None` 且不抛出 — 调用方保留原值.

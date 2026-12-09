@@ -536,3 +536,77 @@ def test_difference_summary_includes_ruled_release() -> None:
     ]
     assert release.verdict is Verdict.RULED
     assert difference_summary([release]) == [{"field": "release", "nfo": "2020-01-01", "online": "2025-07-24"}]
+
+
+class BundleCrawler:
+    """把同番号的合集当成了这部片."""
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300, "studio": "合集社"}
+        )
+
+
+class SameFilmCrawler:
+    """与 NFO 是同一部片 (演员与时长吻合)."""
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100, "studio": "片商"}
+        )
+
+
+class MultiFactory:
+    def __init__(self, crawlers: dict[str, object]) -> None:
+        self._crawlers = crawlers
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return {name: crawler for name, crawler in self._crawlers.items() if name in set(names)}
+
+
+@pytest.mark.asyncio
+async def test_identity_no_reaggregates_with_nfo_consistent_sites(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """dmm 给的是合集, javdb / javbus 与 NFO 吻合: 判「不是」后只用后两者重新聚合, 不再待审, 全部快照仍保留."""
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler(), "javbus": SameFilmCrawler()}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+
+    result = await handler.handle(_payload(media_id))
+
+    assert result.success is True
+    assert len(adjudicator.questions) == 1  # 第一轮问了身份; 重新聚合后差别不再大, 不再问
+    assert await repo.get_identity_review_by_media(media_id) is None
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.runtime == 100 and meta.actors == ["演员甲"]
+    assert set(meta.raw) >= {"dmm", "javdb", "javbus", "local_nfo"}
+    assert result.result is not None and result.result.legacy_nfo is not None
+    assert result.result.legacy_nfo.identity_held is False
+
+
+@pytest.mark.asyncio
+async def test_identity_no_with_single_consistent_site_still_holds(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    adjudicator = IdentityFake(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler()}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+
+    await handler.handle(_payload(media_id))
+
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.verdict is IdentityVerdict.NO
