@@ -174,7 +174,37 @@ const CORNER_BAND = {
 } as const;
 
 const CORNER_TOP_BAND = { ...CORNER_BAND, top: 6, alignItems: "flex-start" } as const;
-const CORNER_BOTTOM_BAND = { ...CORNER_BAND, bottom: 6, alignItems: "flex-end" } as const;
+// 底部固定两行 (column-reverse, 第一个子元素在最底): 最底一行左分辨率、右日期, 都不换行, 窄时日期省略;
+// 其上一行放中字、年龄等其它属性, 有内容才出现, 自己内部折行向上长. 角标多少、卡片宽窄都不改变各自所在行.
+const CORNER_BOTTOM_BAND = {
+  position: "absolute",
+  left: 6,
+  right: 6,
+  bottom: 6,
+  display: "flex",
+  flexDirection: "column-reverse",
+  gap: 4,
+  zIndex: 1,
+} as const;
+const CORNER_BOTTOM_LAST_ROW = {
+  display: "flex",
+  flexWrap: "nowrap",
+  alignItems: "flex-end",
+  justifyContent: "space-between",
+  gap: 4,
+} as const;
+const CORNER_BOTTOM_LAST_LEFT = { flex: "0 0 auto" } as const;
+const CORNER_BOTTOM_LAST_RIGHT = {
+  display: "flex",
+  flex: "0 1 auto",
+  minWidth: 0,
+  marginLeft: "auto",
+  justifyContent: "flex-end",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+} as const;
+const CORNER_BOTTOM_ATTR_ROW = { display: "flex", flexWrap: "wrap", gap: 4 } as const;
 
 const CORNER_LEFT = {
   display: "flex",
@@ -212,6 +242,8 @@ export function FilePhaseOverlay({
   const { t } = useTranslation("metadata");
   const mosaic = phase != null ? mosaicChips(phase, t) : [];
   const media = phase != null ? mediaChips(phase, t) : [];
+  const subtitleChip = media.find((chip) => chip.key === "sub");
+  const definitionChip = media.find((chip) => chip.key === "def");
 
   return (
     <>
@@ -227,13 +259,20 @@ export function FilePhaseOverlay({
       )}
       {(media.length > 0 || bottomExtra != null || bottomRight != null) && (
         <Box style={CORNER_BOTTOM_BAND}>
-          <Box style={CORNER_LEFT}>
-            {media.map((chip) => (
-              <PhaseOverlayChip key={chip.key} chip={chip} />
-            ))}
-            {bottomExtra}
-          </Box>
-          <Box style={CORNER_RIGHT}>{bottomRight}</Box>
+          {(definitionChip != null || bottomRight != null) && (
+            <Box style={CORNER_BOTTOM_LAST_ROW}>
+              <Box style={CORNER_BOTTOM_LAST_LEFT}>
+                {definitionChip != null && <PhaseOverlayChip chip={definitionChip} />}
+              </Box>
+              {bottomRight != null && <Box style={CORNER_BOTTOM_LAST_RIGHT}>{bottomRight}</Box>}
+            </Box>
+          )}
+          {(subtitleChip != null || bottomExtra != null) && (
+            <Box style={CORNER_BOTTOM_ATTR_ROW}>
+              {subtitleChip != null && <PhaseOverlayChip chip={subtitleChip} />}
+              {bottomExtra}
+            </Box>
+          )}
         </Box>
       )}
     </>

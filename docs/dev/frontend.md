@@ -30,7 +30,7 @@
 | **Ops** | `/network` | `routes/network.tsx` | `components/network-check/`, `hooks/use-network-check.ts` |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
 
-弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选.
+弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选 (选项名「都显示 / 只显示弃置 / 不显示弃置」, 对应不传 / `true` / `false`, 存在 URL 搜索参数里, 默认都显示).
 
 测试模式卡片 (`components/test-mode/test-mode-card.tsx`) 由 `routes/settings.tsx` 插在 `test_mode` 一节表单之上, 顶栏标记在 `app-shell.tsx` (读配置查询, 不轮询状态接口; 状态接口会扫描存放处, 只由卡片使用 `hooks/use-test-mode.ts`); 撤回结果在任务面板里列出跳过 / 失败项.
 
