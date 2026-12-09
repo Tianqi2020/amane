@@ -1276,6 +1276,7 @@ export const listFacetDedupReviewsInfiniteOptions = (options?: Options<ListFacet
  * 把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.
  *
  * ``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.
+ * 标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).
  * 已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
  */
 export const mergeFacetDedupReviewMutation = (options?: Partial<Options<MergeFacetDedupReviewData>>): UseMutationOptions<MergeFacetDedupReviewResponse, MergeFacetDedupReviewError, Options<MergeFacetDedupReviewData>> => {
