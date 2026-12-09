@@ -734,8 +734,9 @@ async def test_director_reading_source_links_kanji_to_kana(repo: Repository) -> 
     from amane.utils.name_variants import Reading
 
     class Fake:
-        async def readings(self, names: Collection[str]) -> Mapping[str, Reading]:
-            return {"前田文豪": Reading("前田文豪", "r18dev", kana="まえだぶんごう")} if "前田文豪" in names else {}
+        async def readings(self, names: Collection[str], *, kind: str | None = None) -> Mapping[str, Sequence[Reading]]:
+            assert kind == "director"
+            return {"前田文豪": [Reading("前田文豪", "r18dev", kana="まえだぶんごう")]} if "前田文豪" in names else {}
 
     await _directors(repo, {"前田文豪": 5, "マエダ ブンゴウ": 1, "TODO": 2})
 
@@ -746,3 +747,50 @@ async def test_director_reading_source_links_kanji_to_kana(repo: Repository) -> 
     assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
     [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert sorted(row.names) == ["マエダ ブンゴウ", "前田文豪"] and "读音对应（来源 r18dev）" in row.reason
+
+
+_ALL_AUTO = FacetDedupConfig(llm_auto_merge_kinds=["studio", "publisher", "series", "actor", "tag", "director"])
+
+
+@pytest.mark.asyncio
+async def test_variant_group_survives_when_llm_saw_it_and_declined_to_group(repo: Repository) -> None:
+    await _studios(repo, {"あいか": 2, "アイカ": 1, "Other": 1})
+
+    result = await FacetDedupHandler(repo, _hot(_ALL_AUTO), grouper=FakeGrouper([[]])).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(row.names) == ["あいか", "アイカ"] and "平假名/片假名写法不同" in row.reason
+
+
+@pytest.mark.asyncio
+async def test_remaining_variant_members_stay_pending_when_llm_takes_one_member_away(repo: Repository) -> None:
+    await _studios(repo, {"あいか": 3, "アイカ": 2, "Aika": 1, "Unrelated Corp": 4})
+    # 大模型把其中一个成员与不相干的名字分成一组, 且把握度高: 那一对自动合并, 剩下的变体成员仍要进审核.
+    grouper = FakeGrouper([[_group(["Aika", "Unrelated Corp"], confidence=0.99)]])
+
+    result = await FacetDedupHandler(repo, _hot(_ALL_AUTO), grouper=grouper).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert result.result is not None and result.result.auto_merged == 1
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [sorted(r.names) for r in rows] == [["あいか", "アイカ"]]
+
+
+@pytest.mark.asyncio
+async def test_oversized_variant_family_never_auto_merges_through_the_llm(repo: Repository) -> None:
+    family = ["Satou", "Sato", "Satoh", "Satō", "Satoo", "Satô", "さとう", "サトウ", "さとお"]
+    await _studios(repo, dict.fromkeys(family, 1))
+    grouper = FakeGrouper([[_group(["Satou", "Sato"], confidence=1.0)]])
+
+    result = await FacetDedupHandler(repo, _hot(_ALL_AUTO), grouper=grouper).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert result.result is not None and result.result.auto_merged == 0
+    assert len(await _entity_names(repo, FacetKind.STUDIO)) == len(family)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert any({"Satou", "Sato"} <= set(r.names) for r in rows)
