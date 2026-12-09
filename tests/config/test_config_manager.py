@@ -977,3 +977,41 @@ def test_facet_dedup_config_defaults() -> None:
 def test_tag_glyph_target_requires_tag_translation_and_chinese_target(llm: dict, language: Language, expected) -> None:
     hot = HotSettings.model_validate({"llm": llm, "scraping": {"field_language": {"tags": language}}})
     assert hot.tag_glyph_target() == expected
+
+
+def test_discard_password_change_keeps_old_one(mgr: ConfigManager) -> None:
+    mgr.update({"discard": {"password": "A"}})
+    assert mgr.hot.discard.previous_passwords == []
+
+    mgr.update({"discard": {"password": "B"}})
+    mgr.update({"discard": {"recovery_percent": 4}})  # 不动密码: 不再追加
+    mgr.update({"discard": {"password": "A"}})
+    mgr.update({"discard": {"password": "B"}})  # 回到旧值再换走: 去重保序
+
+    assert mgr.hot.discard.password == "B"
+    assert mgr.hot.discard.previous_passwords == ["A", "B"]
+    assert mgr.hot.discard.known_passwords() == ["B", "A"]
+
+
+def test_discard_password_cleared_keeps_old_one_and_survives_reload(mgr: ConfigManager) -> None:
+    mgr.update({"discard": {"password": "A"}})
+    mgr.update({"discard": {"password": ""}})
+
+    assert mgr.hot.discard.previous_passwords == ["A"]
+    reloaded = ConfigManager.with_cold(mgr.cold)
+    assert reloaded.hot.discard.previous_passwords == ["A"]
+
+
+def test_discard_password_preview_does_not_touch_current(mgr: ConfigManager) -> None:
+    mgr.update({"discard": {"password": "A"}})
+
+    preview = mgr.preview({"discard": {"password": "B"}})
+
+    assert preview.discard.previous_passwords == ["A"]
+    assert mgr.hot.discard.previous_passwords == []
+
+
+def test_discard_previous_passwords_hidden_in_schema() -> None:
+    schema = DiscardConfig.model_json_schema()["properties"]
+    assert schema["previous_passwords"]["x-hidden"] is True
+    assert "旧密码会自动保留" in schema["password"]["description"]
