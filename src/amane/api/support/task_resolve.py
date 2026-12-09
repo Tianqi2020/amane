@@ -19,6 +19,7 @@ from ...handlers import (
     SemanticBenchmarkPayload,
     SemanticIndexPayload,
     SeriesRefreshPayload,
+    TagTranslateLeftoverPayload,
     TagTranslationRepairPayload,
     UpscalePayload,
 )
@@ -38,6 +39,7 @@ from ..models import (
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
     SeriesRefreshSubmission,
+    TagTranslateLeftoverSubmission,
     TagTranslationRepairSubmission,
     TaskSubmission,
     UpscaleSubmission,
@@ -64,6 +66,7 @@ ResolvedPayload = (
     | PosterUpscalePayload
     | FacetDedupPayload
     | TagTranslationRepairPayload
+    | TagTranslateLeftoverPayload
 )
 
 
@@ -118,5 +121,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
         case TagTranslationRepairSubmission():
             return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
+        case TagTranslateLeftoverSubmission():
+            return TaskType.TAG_TRANSLATE_LEFTOVER, TagTranslateLeftoverPayload(dry_run=req.dry_run)
         case _:
             assert_never(req)
