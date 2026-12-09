@@ -118,7 +118,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `facet_dedup` (Hot)
 
-`min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组不受限). 大模型凭据沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
+`min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
 ## `test_mode` (Hot)
 
