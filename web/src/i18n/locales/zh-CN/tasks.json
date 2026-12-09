@@ -598,5 +598,12 @@
   "worker": {
     "pause": "暂停",
     "resume": "恢复"
+  },
+  "held": {
+    "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
+    "release": "放行",
+    "confirmTitle": "放行被挡住的任务？",
+    "confirmOrganize": "将开始整理 {{count}} 个排队任务，会移动/改名库内的文件。",
+    "confirmCounts": "排队任务数：{{lines}}。"
   }
 }
