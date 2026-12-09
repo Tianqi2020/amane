@@ -7,7 +7,9 @@
   "batch": {
     "cancel": "已取消 {{count}} 个",
     "retry": "已重试 {{count}} 个",
-    "delete": "已删除 {{count}} 个"
+    "delete": "已删除 {{count}} 个",
+    "deleteSkippedFailed": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务有失败，先处理或一起清除失败的任务）",
+    "deleteSkipped": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务还没做完）"
   },
   "batchScrape": {
     "toggle": "批量刮削",
@@ -77,7 +79,8 @@
     "test_mode_undo": "撤回测试模式",
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
-    "nfo_field_sync": "同步 NFO 名称"
+    "nfo_field_sync": "同步 NFO 名称",
+    "tag_translation_repair": "修复标签译名"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -190,14 +193,29 @@
       "unchanged": "无变化 {{value}}",
       "notFound": "没找到 NFO {{value}}",
       "failed": "失败 {{value}}",
-      "reorganize": "已提交整理 {{value}} 个"
+      "reorganize": "已提交整理 {{value}} 个",
+      "skippedUnorganized": "跳过 (源库未整理) {{value}}"
+    },
+    "tagRepair": {
+      "translationsDeleted": "删除译名 {{value}}",
+      "rulesDeleted": "删除别名规则 {{value}}",
+      "tagsChanged": "改名或并入标签 {{value}}",
+      "metadataAffected": "影片 {{value}}",
+      "nfoSyncTasks": "NFO 同步任务 {{value}}",
+      "ambiguous": "无法确定改回 {{value}}",
+      "filmsReverted": "按片改回影片 {{value}}",
+      "unverifiable": "没有刮削原文、未动 {{value}}",
+      "ruleSkipped": "别名规则改走、跳过 {{value}}",
+      "moveFailed": "改名失败 {{value}}"
     }
   },
   "status": {
     "queued": "排队中",
     "running": "运行中",
     "done": "已完成",
-    "failed": "失败"
+    "failed": "失败",
+    "doneFailed": "已完成，后续失败 {{count}}",
+    "donePending": "已完成，后续排队 {{count}}"
   },
   "submit": {
     "typeLabel": "任务类型",
@@ -220,7 +238,8 @@
       "test_mode_undo": "撤回测试模式",
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
-      "nfo_field_sync": "同步 NFO 名称"
+      "nfo_field_sync": "同步 NFO 名称",
+      "tag_translation_repair": "修复标签译名"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -265,6 +284,10 @@
             "trailer": "预告片"
           }
         }
+      },
+      "skip_organized": {
+        "label": "跳过已整理的文件",
+        "description": "仅自动整理使用: 已按当前刮削结果整理过的文件直接跳过"
       },
       "prune_empty_dirs": {
         "label": "删除腾空的目录",
@@ -489,6 +512,14 @@
       "catalog_id": {
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
+      },
+      "subscribed_only": {
+        "label": "只刷新订阅的系列",
+        "description": "只刷新已订阅的系列清单, 不查找未解析的系列; 不能与系列 / 清单同用"
+      },
+      "subscribe": {
+        "label": "刷新后订阅",
+        "description": "把该系列的清单设为已订阅; 只能与系列同用"
       }
     },
     "facet_dedup": {
@@ -542,5 +573,69 @@
   "worker": {
     "pause": "暂停",
     "resume": "恢复"
+  },
+  "groups": {
+    "kind": {
+      "scan": "扫描",
+      "batch_submit": "批量提交",
+      "resume": "重新开始",
+      "retry": "重试失败",
+      "readjudicate": "重新裁决",
+      "retranslate": "重新翻译",
+      "schedule": "定时任务",
+      "loose": "零散任务",
+      "history": "历史任务",
+      "submit": "提交任务"
+    },
+    "source": {
+      "tasks_batch_submit": "批量提交",
+      "metadata_batch_scrape": "批量重刮",
+      "feed_batch_scrape": "订阅源刮削"
+    },
+    "status": {
+      "active": "进行中",
+      "finished": "已结束"
+    },
+    "phase": {
+      "scrape": "刮削",
+      "organize": "整理",
+      "actor": "演员",
+      "other": "其他"
+    },
+    "view": {
+      "films": "每部片一行",
+      "all": "全部任务"
+    },
+    "overview": {
+      "scrape": "刮削剩余 {{count}}",
+      "organize": "整理剩余 {{count}}",
+      "actor": "演员剩余 {{count}}",
+      "groups": "{{count}} 个请求进行中"
+    },
+    "counts": "完成 {{done}} · 失败 {{failed}} · 进行中 {{running}} · 排队 {{queued}} / 共 {{total}}",
+    "eta": {
+      "label": "预计剩余 {{value}}",
+      "seconds": "约 {{count}} 秒",
+      "minutes": "约 {{count}} 分钟",
+      "hours": "约 {{hours}} 小时 {{minutes}} 分"
+    },
+    "organizeWaiting": "整理等待放行",
+    "taskTotal": "共 {{count}} 项",
+    "clearTitle": "清除已完成",
+    "clearMessage": "清除各请求里已完成和已取消的任务记录？失败的、排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearDone": "已清除 {{deleted}} 个任务，{{cleared}} 个请求已清空，{{skipped}} 个请求保留",
+    "viewGroups": "按请求",
+    "viewTasks": "全部任务",
+    "cancelled": "已取消 {{count}}",
+    "awaitingReview": "等审核 {{count}}",
+    "clearIncludeFailed": "含失败",
+    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}"
+  },
+  "held": {
+    "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
+    "release": "放行",
+    "confirmTitle": "放行被挡住的任务？",
+    "confirmOrganize": "将开始整理 {{count}} 个排队任务，会移动/改名库内的文件。",
+    "confirmCounts": "排队任务数：{{lines}}。"
   }
 }

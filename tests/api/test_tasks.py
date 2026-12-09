@@ -67,8 +67,9 @@ class TestSubmitTask:
 
         org = await client.post("tasks", json={"type": "organize", "library_id": lib.id})
         assert org.status_code == 202
-        assert org.json()["payload"]["write_nfo"] is True
-        assert set(org.json()["payload"]["copy_resources"]) == {"thumb", "poster", "extrafanart", "trailer"}
+        # 不快照库设置: 去向库在任务执行时才确定.
+        assert org.json()["payload"]["write_nfo"] is None
+        assert org.json()["payload"]["copy_resources"] is None
         assert "recursive" not in org.json()["payload"]
         assert "patterns" not in org.json()["payload"]
 
@@ -89,8 +90,8 @@ class TestSubmitTask:
         )
         (safe_path / "i").mkdir()
         inherited = await client.post("tasks", json={"type": "organize", "library_id": lib3.id})
-        assert inherited.json()["payload"]["write_nfo"] is False
-        assert inherited.json()["payload"]["copy_resources"] == ["thumb"]
+        assert inherited.json()["payload"]["write_nfo"] is None
+        assert inherited.json()["payload"]["copy_resources"] is None
 
         scrape = await client.post("tasks", json={"type": "scrape", "number": "MIDV-123"})
         assert scrape.status_code == 202
@@ -265,6 +266,29 @@ class TestBatchTasks:
         assert retried.status_code == 200
         assert retried.json()["submitted"] == 1
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_list_pending_descendants_and_delete_skip_reasons(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        parent = await repo.create_task(task_type=TaskType.REFRESH, payload={"library_id": 1})
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and parent.id is not None and claimed.id == parent.id
+        await repo.complete_task_with_followups(
+            parent.id, result={}, followups=[("scrape:a", TaskType.SCRAPE, {"number": "A-1"}, 0)]
+        )
+        listed = await client.get("tasks")
+        item = next(i for i in listed.json()["items"] if i["id"] == parent.id)
+        assert item["status"] == "done"
+        assert item["pending_descendants"] == 1
+        assert item["failed_descendants"] == 0
+
+        cleared = await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})
+        body = cleared.json()
+        assert body["affected"] == 0
+        assert body["skipped"] == 1
+        assert body["skipped_pending_descendants"] == 1
+        assert body["skipped_status"] == 0
+
 
 class TestTaskWorker:
     """GET/POST /tasks/worker — 暂停领队, 不取消运行中任务."""
@@ -325,6 +349,7 @@ class TestTaskResult:
                     "skipped": 0,
                     "conflicted": 1,
                     "failed": 0,
+                    "already_organized": 0,
                     "pruned_dirs": 0,
                     "conflicts": [
                         {

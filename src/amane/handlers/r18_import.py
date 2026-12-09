@@ -43,6 +43,10 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
     async def handle(self, payload: R18ImportPayload) -> TaskResult[R18ImportResult]:
         if not self._config.enabled:
             return TaskResult(success=False, error="r18.dsn 未配置, 无法导入")
+        if not self._config.download_url:
+            # 未配置下载地址即「不自动导入」: 定时导入任务不应因此反复失败.
+            logger.info("r18 import skipped: download_url not configured")
+            return TaskResult(success=True, result=R18ImportResult(imported=False, etag=None))
 
         # 远程未变化则跳过下载; force 时忽略比对.
         current = None if payload.force else self._load_meta()
@@ -52,7 +56,7 @@ class R18ImportHandler(TaskHandler[R18ImportPayload, R18ImportResult]):
         if not success:
             return TaskResult(success=False, error=error)
 
-        # meta is None 仅当无 download_url 且默认导入; 有 meta 才更新状态.
+        # 远程 HEAD 探测失败时 meta 为 None; 有 meta 才更新状态.
         imported = not (current is not None and meta is not None and meta.same_as(current))
         if meta is not None and imported:
             self._save_meta(meta)

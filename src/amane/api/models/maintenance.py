@@ -1,0 +1,32 @@
+from pydantic import BaseModel, Field
+
+from ...db.models import FacetKind
+
+
+class OrphanCleanupRequest(BaseModel):
+    dry_run: bool = Field(default=True, description="为真只统计不删除 (默认); 为假才删除")
+    kinds: list[FacetKind] | None = Field(
+        default=None, description="要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部"
+    )
+
+
+class OrphanItem(BaseModel):
+    id: int
+    name: str
+
+
+class OrphanKindReport(BaseModel):
+    kind: FacetKind
+    total: int = Field(description="可删的孤儿总数 (没有影片引用且用户没动过)")
+    items: list[OrphanItem] = Field(description="清单, 最多前 200 条; 完整数量见 total")
+    truncated: bool
+    unreferenced: int = Field(description="没有影片引用的总数, 含因用户动过而保留的")
+    protected: dict[str, int] = Field(description="没有影片引用但保留的数量, 按原因 (一个实体可能计入多个原因)")
+    deleted: int = Field(default=0, description="实际删除数; dry_run 时为 0")
+
+
+class OrphanCleanupResponse(BaseModel):
+    dry_run: bool
+    kinds: list[OrphanKindReport]
+    deleted_total: int = 0
+    backup: str | None = Field(default=None, description="删除前生成的数据库备份路径; dry_run 时为空")

@@ -31,6 +31,11 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 
+def _profile_urls(cls: type[Crawler] | type[ActorCrawler]) -> list[str]:
+    profile = cls.profile()
+    return [profile.base_url, *profile.urls]
+
+
 class _PluginProviderAdapter(FilmSourceProvider):
     """Validate plugin fetch results as MediaMetadata; errors bubble to invoke_source."""
 
@@ -105,7 +110,7 @@ class CrawlerFactory:
         cls = registry.get(name)
         if cls is not None:
             site_config = self._site_configs.get(name)
-            client = self._http.for_source(name, site_config)
+            client = self._http.for_source(name, site_config, _profile_urls(cls))
             # R18DevCrawler 额外注入只读 DB.
             if cls is R18DevCrawler:
                 instance: Crawler = R18DevCrawler(client=client, config=site_config, db=self._r18_db)
@@ -177,7 +182,7 @@ class CrawlerFactory:
             return None
 
         site_config = self._site_configs.get(name)
-        client = self._http.for_source(name, site_config)
+        client = self._http.for_source(name, site_config, _profile_urls(cls))
         if cls is GFriendsActorCrawler:
             instance: ActorCrawler = GFriendsActorCrawler(
                 client=client,

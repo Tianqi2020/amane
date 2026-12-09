@@ -4,7 +4,7 @@
 
 ## 数据所有权
 
-**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值; 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用. 同文件的 `patch_nfo_rating` 只就地改 `<rating>` (没有则插在最后一个 `<actor>` 之后, 其次 `<runtime>` 之前), 值为生效分的两位小数, 与 NFO 定位、备份与原子写入同口径 (`handlers/nfo_rating.py::update_nfo_rating`, `POST /media/batch/update-nfo-rating`); 只由用户手动触发, 评分变化不自动重写 NFO.
+**SQLite 是唯一数据源**, NFO / 海报 / fanart 等磁盘文件是从 DB 派生的副产物 (兼容 Emby / Jellyfin / Kodi). 重建顺序为 DB → 派生文件, 不反向; 不允许从 NFO 反推 Metadata. 唯一例外是旧 NFO 导入 (`ScrapePayload.legacy_nfo`, 必须带视频): 视频旁的旧 NFO (`.nfo.bak` 优先) 不入字段链, 而是在聚合后与网上结果逐字段比对 (`aggregate/reconcile.py`), 冲突交 `llm/adjudicator.py` 裁决, 把握不足的进 `nfo_field_reviews` 待人工并暂取 NFO 值 (重刮替换该表时 `MANUAL` 行原样保留); 取自 NFO 或经裁决的字段一律加锁, 普通重刮不覆盖; 例外 (`ScrapeHandler._release_stale_locks`, 写库前解锁): 标题目标语言为日文、本次标题有假名, 而库里的标题含 U+FFFD / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文 (旧译文; 用户手改的纯汉字日文标题不满足, 保持锁定; `TranslationCache` 打开时清掉含 U+FFFD 的译文), 或旧 NFO 导入的刮削里库里的发行日期等于配信日而网上有不同的实体日. 聚合取标题时 U+FFFD 候选一律跳过, 目标语言为日文时只可能是中文的写法 (`utils/language.py::looks_chinese_not_japanese`) 也跳过, 全链无合格候选才兜底. 编排在 `handlers/scrape.py::ScrapeHandler._import_legacy_nfo`, 取值规则在 `handlers/legacy_nfo.py::apply_import`. NFO 原地补丁 (`media/nfo_marks.py`) 只增删文件相关类别 (分辨率 / 帧率 / 中文字幕) 的标签与 `format3d`, 其它字节不变, 经临时文件原子替换; 分辨率 / 帧率读不出与 3D 格式未知 (`handlers/_common.py::effective_format3d` 返回 None) 时不碰已有值, 只有手动设为 NONE 才删 `format3d`; 分辨率与帧率标签只认取值落在该类取值域内的; 标签的写入位置与写法由 `nfo.tags` 按类别配置, 整理写 NFO 与补丁共用. 同文件的 `patch_nfo_rating` 只就地改 `<rating>` (没有则插在最后一个 `<actor>` 之后, 其次 `<runtime>` 之前), 值为生效分的两位小数, 与 NFO 定位、备份与原子写入同口径 (`handlers/nfo_rating.py::update_nfo_rating`, `POST /media/batch/update-nfo-rating`); 只由用户手动触发, 评分变化不自动重写 NFO.
 
 实体边界:
 
@@ -14,6 +14,7 @@
 | `Metadata` | 番号级聚合元数据 | `number` UNIQUE (**大小写不敏感**; 存库保留首次写入的原始大小写) |
 | `Resource` | URL 级下载缓存 | `url` UNIQUE |
 | `Task` | 持久化任务队列 | `id` |
+| `TaskGroup` | 一次请求一行的任务分组 (`tasks.group_id` 归属, 无外键; 常驻 `loose` 组收零散任务, `history` 组收迁移前的存量; `sqlite_autoincrement` 不复用 id; 三张审核表 `identity_reviews` / `duplicate_reviews` / `series_folder_reviews` 的 `group_id` 记下拦下整理的组, 供「等审核」聚合与放行后回组), 见 [task-system.md](task-system.md) | `id` |
 | `Library` | 媒体库: 根目录 + 路径模板 + 整理方式 + 自动化级别 | `id` |
 | `Feed` | 远程 RSS / Atom 发现源 (间隔与刮削属性按源绑定; 分组是字符串伪路径, 不建目录表) | `url` UNIQUE |
 | `FeedItem` | 某源曾见过的条目 (去重 + 历史 + 阅读器正文快照) | `(feed_id, item_key)` UNIQUE |
@@ -107,7 +108,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## Library 整理布局
 
-每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时沿用库设置, 非空则只覆盖该次任务.
+每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时在执行时取去向库设置 (提交时不快照), 非空则对该次任务全部文件生效.
 
 整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
 
@@ -165,7 +166,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `tags` 存译文 (见 [llm.md](llm.md) 标签译名表), 原文只在 `raw` 的站点快照里; 译名表 `tag_translations` 是译名的唯一来源, 与 `Tag` 实体分开: 改译名经标签改名 / 合并路径落到影片.
 
-规则对六个分类真值字段执行 (不修改 `raw`), 两处生效: **取值期**在聚合沿字段链选值时收敛 (被剔除的取值不算命中, 继续回退) 于系列 / 制作商 / 发行商 / 标签 / 导演五个字段; **写库期**在投影重建之前再执行一次, 兜住演员、PATCH / merge 这类不经聚合的写入. 演员不走取值期: 规则登记实体展示名而源站只给原始名, 解析要查别名表, 因此演员被剔除后仍只会落库为空, 不回退. 目录 API 的 rename / merge 对非演员写 alias 并修改已有 Metadata, delete 写 block 后从真值剔除再删实体. 三条治理路径均按最终真值维护投影, 仅批量写回变化的真值列; 实体改名后须独立判断投影是否仍有效, 真值未变不代表关联可保留. `user_tag` 与刮削隔离, 硬删且不写入规则表. 名称大小写敏感, 与源站原样一致; 写法差异只经「比对键」判定 (见下), 不改写已存的名字. `Actor` / `Director` 为一等实体, 无影片关联时**不自动删除**, 用户显式删除时删除实体并写 block. 删 `Metadata` 时清理关联 / 评论 / 用户 tag 挂载, 人物与目录实体保留.
+规则对六个分类真值字段执行 (不修改 `raw`), 两处生效: **取值期**在聚合沿字段链选值时收敛 (被剔除的取值不算命中, 继续回退) 于系列 / 制作商 / 发行商 / 标签 / 导演五个字段; **写库期**在投影重建之前再执行一次, 兜住演员、PATCH / merge 这类不经聚合的写入. 演员不走取值期: 规则登记实体展示名而源站只给原始名, 解析要查别名表, 因此演员被剔除后仍只会落库为空, 不回退. 目录 API 的 rename / merge 对非演员写 alias 并修改已有 Metadata, delete 写 block 后从真值剔除再删实体. 三条治理路径均按最终真值维护投影, 仅批量写回变化的真值列; 实体改名后须独立判断投影是否仍有效, 真值未变不代表关联可保留. `user_tag` 与刮削隔离, 硬删且不写入规则表. 名称大小写敏感, 与源站原样一致; 写法差异只经「比对键」判定 (见下), 不改写已存的名字. `Actor` / `Director` 为一等实体, 无影片关联时**不自动删除**, 用户显式删除时删除实体并写 block; 清理孤儿实体只走 `POST /maintenance/orphans` (默认 dry_run, 删除前自动备份, 队列有排队 / 运行中任务时拒绝): 只删既没有影片引用、也没有用户动过或人物资料的 (收藏、分类规则 / 查重记录引用、演员的用户标签 / 锁定字段 / 别名 / 推送记录 / `raw`·`field_sources`·`provider_ids`·`image_urls` 任一非空、系列已关联 DMM 清单; 拿不准算动过), 判定见 `db/repos/orphans.py::scan_orphans`. 删 `Metadata` 时清理关联 / 评论 / 用户 tag 挂载, 人物与目录实体保留.
 
 `directors` / `tags` / `studios` / `publishers` / `series` 另有一位用户手工状态 `is_favorite` (收藏): 与投影重建正交 — 重建只按 name get-or-create, 改名与规则都不清它, 合并时源的收藏并入目标, 删除随实体消失. `actors` 与 `user_tags` 没有这一列: 演员收藏与影片收藏一样由 `feature_tags.favorite` 名的用户标签挂载表达, 不写实体列; 导演没有标签挂载点, 与其余分类实体同列. 见「用户注解」.
 

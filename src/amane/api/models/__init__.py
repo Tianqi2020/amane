@@ -113,9 +113,25 @@ from .playback import (
     PlaybackSubtitleItem,
 )
 from .plugins import PluginConfigUpdate, PluginListResponse, PluginResponse
-from .schedules import ScheduleCreateRequest, ScheduleListResponse, ScheduleResponse, ScheduleUpdateRequest
+from .schedules import (
+    ScheduleCreateRequest,
+    ScheduleListResponse,
+    ScheduleResponse,
+    ScheduleUpdateFields,
+    ScheduleUpdateRequest,
+)
 from .semantic import SemanticDiagnosticsResponse, SemanticModelCounts, SemanticStatusResponse
 from .system import DesktopResponse, ReleaseResponse
+from .task_groups import (
+    TaskGroupClearRequest,
+    TaskGroupClearResponse,
+    TaskGroupCounts,
+    TaskGroupItem,
+    TaskGroupListResponse,
+    TaskGroupPhases,
+    TaskGroupTaskListResponse,
+    TaskOverviewResponse,
+)
 from .tasks import (
     ActorPushSubmission,
     ActorScrapeSubmission,
@@ -135,6 +151,7 @@ from .tasks import (
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
     SeriesRefreshSubmission,
+    TagTranslationRepairSubmission,
     TaskBatchAction,
     TaskBatchRequest,
     TaskBatchResponse,
@@ -147,6 +164,7 @@ from .tasks import (
     TaskListResponse,
     TaskResponse,
     TaskSubmission,
+    TaskWorkerHoldRequest,
     TaskWorkerResponse,
     UpscaleSubmission,
 )
@@ -273,6 +291,7 @@ __all__ = [
     "ScheduleCreateRequest",
     "ScheduleListResponse",
     "ScheduleResponse",
+    "ScheduleUpdateFields",
     "ScheduleUpdateRequest",
     "ScrapeRequest",
     "ScrapeSubmission",
@@ -283,6 +302,7 @@ __all__ = [
     "SemanticModelCounts",
     "SemanticStatusResponse",
     "SeriesRefreshSubmission",
+    "TagTranslationRepairSubmission",
     "TaskBatchAction",
     "TaskBatchRequest",
     "TaskBatchResponse",
@@ -291,10 +311,19 @@ __all__ = [
     "TaskChildItem",
     "TaskChildListResponse",
     "TaskChildStatusCounts",
+    "TaskGroupClearRequest",
+    "TaskGroupClearResponse",
+    "TaskGroupCounts",
+    "TaskGroupItem",
+    "TaskGroupListResponse",
+    "TaskGroupPhases",
+    "TaskGroupTaskListResponse",
     "TaskListItem",
     "TaskListResponse",
+    "TaskOverviewResponse",
     "TaskResponse",
     "TaskSubmission",
+    "TaskWorkerHoldRequest",
     "TaskWorkerResponse",
     "TestModeClearResiduesResponse",
     "TestModeCommitResponse",
