@@ -48,6 +48,8 @@ from ...handlers import (
     TestModeUndoResult,
     UpscalePayload,
     UpscaleResult,
+    VideoInfoBackfillPayload,
+    VideoInfoBackfillResult,
 )
 from ...parsing import ContentType, infer_content_type, parse_file_info
 
@@ -83,6 +85,7 @@ TaskResultPayload = Annotated[
     | FacetDedupResult
     | NfoFieldSyncResult
     | NfoTagRepairResult
+    | VideoInfoBackfillResult
     | TagTranslationRepairResult
     | TagTranslateLeftoverResult,
     Field(discriminator="type"),
@@ -342,6 +345,10 @@ class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
 
+class VideoInfoBackfillSubmission(VideoInfoBackfillPayload):
+    type: Literal["video_info_backfill"]
+
+
 class TagTranslationRepairSubmission(TagTranslationRepairPayload):
     type: Literal["tag_translation_repair"]
 
@@ -399,6 +406,7 @@ TaskSubmission = Annotated[
     | PosterUpscaleSubmission
     | FacetDedupSubmission
     | NfoTagRepairSubmission
+    | VideoInfoBackfillSubmission
     | TagTranslationRepairSubmission
     | TagTranslateLeftoverSubmission,
     Field(discriminator="type"),

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -139,7 +140,7 @@ def test_mkdir_keeps_pathlib_errors(
     test_mode_journal: ChangeJournal,
     tmp_path: Path,
     relative: str,
-    kwargs: dict[str, bool],
+    kwargs: dict[str, Any],
     error: type[Exception] | None,
 ) -> None:
     target = tmp_path / relative if relative else tmp_path

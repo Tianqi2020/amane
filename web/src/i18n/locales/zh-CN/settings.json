@@ -17,15 +17,19 @@
     "watermark": "水印",
     "semantic": "语义检索",
     "feature_tags": "功能标签",
+    "completeness": "信息完整度",
     "library_defaults": "默认模板",
     "test_mode": "测试模式",
     "discard": "弃置",
-    "facet_dedup": "重名查重"
+    "facet_dedup": "重名查重",
+    "video_info": "片长核对"
   },
   "sections": {
     "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值; 已写出的 NFO 不会随之改写",
+    "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
-    "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变"
+    "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
+    "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -874,6 +878,7 @@
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
+          "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签"
         },
@@ -900,6 +905,7 @@
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
+            "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
             "nfo_tag_repair": "清理旧 NFO 标签"
           }
@@ -1340,6 +1346,31 @@
         "description": "用于标记影片与演员收藏的用户标签"
       }
     },
+    "completeness": {
+      "required": {
+        "label": "必需项",
+        "description": "缺其中任何一项的影片算信息不完整",
+        "$": {
+          "options": {
+            "title": "标题",
+            "plot": "简介",
+            "release": "发售日",
+            "runtime": "片长",
+            "studio": "片商",
+            "publisher": "发行商",
+            "series": "系列",
+            "directors": "导演",
+            "actors": "演员",
+            "tags": "分类标签",
+            "rating": "评分",
+            "thumb": "封面",
+            "poster": "海报",
+            "extrafanart": "剧照",
+            "trailer": "预告片"
+          }
+        }
+      }
+    },
     "test_mode": {
       "enabled": {
         "label": "启用",
@@ -1370,6 +1401,20 @@
       "preset_reasons": {
         "label": "预设原因",
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
+      }
+    },
+    "video_info": {
+      "probe_concurrency": {
+        "label": "补读视频信息的并发数",
+        "description": "「补读视频信息」任务同时读取的文件数, 只读容器头. NAS 网络盘不宜调高"
+      },
+      "duration_tolerance_percent": {
+        "label": "片长容差: 比例 (%)",
+        "description": "实际片长与标称片长相差不超过标称片长的这个百分比时算相符; 与下面的分钟数取较大者"
+      },
+      "duration_tolerance_minutes": {
+        "label": "片长容差: 分钟数",
+        "description": "实际片长与标称片长相差不超过这么多分钟时算相符; 与上面的比例算出的值取较大者. 标称很短的片靠它放宽"
       }
     },
     "facet_dedup": {

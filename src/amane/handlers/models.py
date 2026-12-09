@@ -174,6 +174,8 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    duration_check_failed: bool = Field(default=False, exclude_if=lambda v: not v)
+    """片长核对出错, 这次没排自动整理 (片长不符的文件不能在审核记录建出来之前被整理走); 无此情况时不出现在载荷里. 重刮或下次核对会补上."""
     excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     """站级身份核对排除的站; 没有时不出现在载荷里."""
     disputed_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -737,6 +739,33 @@ class NfoFieldSyncResult(BaseModel):
     """跳过: 影片所在库设了整理去向 (源库, 尚未整理); 不改源库的 NFO, 整理时会写新的."""
     reorganize_tasks: int = 0
     """提交的整理任务数."""
+
+
+# --- VIDEO INFO BACKFILL ---
+
+
+class VideoInfoBackfillPayload(BaseModel):
+    """给还没有实际片长的文件补读视频信息 (只读容器头); 已有片长的跳过, 中断后再提交即接着做."""
+
+    library_id: int | None = Field(default=None, description="只补这个库的文件; 空表示全部库")
+
+
+class VideoInfoBackfillResult(BaseModel):
+    type: Literal[TaskType.VIDEO_INFO_BACKFILL] = TaskType.VIDEO_INFO_BACKFILL
+    total: int = 0
+    """范围内的文件数 (含已有片长的)."""
+    skipped: int = 0
+    """已有片长, 没有再读的文件数."""
+    probed: int = 0
+    """本次读到片长并写入的文件数."""
+    unreadable: int = 0
+    """读不出片长的文件数 (文件不在盘上、容器没有时长、不是视频等); 下次提交会再试."""
+    untrusted: int = 0
+    """按扩展名预先跳过的文件数: 传输流 / 节目流 (.ts / .m2ts / .mpg / .vob 等) 没有可信的整段时长, 不读盘."""
+    duration_checked: int = 0
+    """补读后做了片长核对的影片数."""
+    duration_flagged: int = 0
+    """核对后新进身份审核的「片长不符」数."""
 
 
 # --- FACET DEDUP ---

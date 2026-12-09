@@ -32,6 +32,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
+from .duration_review import check_durations, release_completed_copy
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import source_identity_finding, update_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
@@ -193,8 +194,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
         legacy_failure: str | None = None
         if read_legacy_nfo and file is not None:
+            assert file.id is not None
+            # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
             imported = await self._import_legacy_nfo(
-                payload.number, file.path, result, file.duration, min_confidence=start_hot.nfo_import.min_confidence
+                payload.number,
+                file.path,
+                result,
+                await self._repo.copy_duration(file.id),
+                min_confidence=start_hot.nfo_import.min_confidence,
             )
             if isinstance(imported, str):
                 # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
@@ -346,7 +353,32 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 unverified_sites=unverified_sites,
             )
 
+        # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
+        before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
+        previous_metadata_id = before.metadata_id if before is not None else None
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+        duration_checked = True
+        try:
+            # 标称片长可能刚变: 按库里已存的文件时长核对一次 (只读库, 不碰磁盘). 刮到的这个文件的整理由下面的后继负责.
+            await check_durations(
+                self._repo,
+                self._hot().video_info,
+                list(dict.fromkeys(i for i in (meta.id, previous_metadata_id) if i is not None)),
+                exclude_organize=[payload.media_file_id] if payload.media_file_id is not None else (),
+            )
+        except Exception:
+            # 不 fail-open: 没核对成就不排自动整理 (否则片长不符的文件可能在审核记录建出来之前被整理走), 留待下次刮削或核对.
+            duration_checked = False
+            current().error("duration check failed; auto organize skipped", metadata_id=meta.id, exc_info=True)
+        if duration_checked and payload.media_file_id is not None:
+            try:
+                # 多段副本的最后一段刮完、核对通过: 先刮完、被自动整理暂缓的其余分段补排整理.
+                await release_completed_copy(self._repo, payload.media_file_id)
+            except Exception:
+                # 只影响其余分段 (停在原处, 手动整理或重刮可放行), 不连累本文件的整理后继.
+                current().error(
+                    "organize for completed copy failed", media_file_id=payload.media_file_id, exc_info=True
+                )
 
         # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为任务开始时的, 翻译 / 图片为各自开始时的).
         step_runs = (
@@ -363,7 +395,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
-        organize_followups = await self._auto_organize_followups(payload, file)
+        organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
 
         await self.report_progress(progress_total, progress_total, "done")
 
@@ -389,6 +421,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
                 disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
