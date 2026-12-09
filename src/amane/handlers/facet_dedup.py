@@ -118,14 +118,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         await self.report_progress(0, 3, "按比对键合并")
         await self._merge_same_key(run, entities, declined)
         if payload.kind == FacetKind.ACTOR:
+            # 艺名核对耗时长且随时可能被取消: 第一步的待审结果先落库.
+            await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
+            run.result.pending = len(run.pending)
             await self._check_names(run)
         else:
             await self.report_progress(1, 3, "查找相近的写法")
             held = {name for draft, _counts in run.pending for name in draft.names}
             remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
-        await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
-        run.result.pending = len(run.pending)
+            await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
+            run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=run.result)
 

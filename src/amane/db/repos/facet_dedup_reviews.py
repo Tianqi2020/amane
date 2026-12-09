@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
@@ -55,6 +55,24 @@ DEDUP_KINDS: tuple[FacetKind, ...] = (
     FacetKind.TAG,
 )
 _UNDOABLE = (FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.MERGED)
+
+
+async def _void_sougouwiki_pending(
+    session: AsyncSession, kind: FacetKind, gone: Collection[str], *, keep_id: int | None = None
+) -> None:
+    """改名或并掉之后, 涉及已不存在的名字 (``gone``) 的 sougouwiki 待审行作废; ``keep_id`` 那一行不动."""
+    if not gone:
+        return
+    stmt = select(FacetDedupReview).where(
+        col(FacetDedupReview.kind) == kind,
+        col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+        col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+    )
+    for row in (await session.exec(stmt)).all():
+        if row.id != keep_id and not set(row.names).isdisjoint(gone):
+            await session.delete(row)
+
+
 _PREFIX_RE = re.compile(r"[A-Za-z]+")
 _PREFIX_LIMIT = 3
 
@@ -230,7 +248,6 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         """一次查重的待审结果整体替换该分类原有的待审行 (每次查重都重新算, 旧的待审不留)."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            # sougouwiki 的待审行由演员刮削与存量核对逐条追加, 查重不重算它们.
             await session.exec(
                 sqla_delete(FacetDedupReview).where(
                     col(FacetDedupReview.kind) == kind,
@@ -238,6 +255,21 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     col(FacetDedupReview.source) != FacetDedupSource.SOUGOUWIKI,
                 )
             )
+            # sougouwiki 的待审行由演员刮削与存量核对逐条追加, 查重不重算它们; 只清掉过时的:
+            # 名字已对不上现存的展示名, 或这次查重给出了同一组名字.
+            fresh = {frozenset(draft.names) for draft, _counts in drafts}
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == kind,
+                col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+            )
+            for row in (await session.exec(stmt)).all():
+                wanted = set(row.names)
+                if frozenset(wanted) in fresh or len(await _entities_by_name(session, kind, list(wanted))) < len(
+                    wanted
+                ):
+                    await session.delete(row)
+            await session.flush()
             rows = [
                 FacetDedupReview(
                     kind=draft.kind,
@@ -339,6 +371,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 decided_at=_utcnow(),
             )
             session.add(row)
+            await _void_sougouwiki_pending(session, FacetKind.ACTOR, [old_name])
             await session.commit()
             await session.refresh(row)
             return FacetGroupMerge(review=row, change=change)
@@ -448,6 +481,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             row.affected = record.model_dump(mode="json")
             row.decided_at = now
             session.add(row)
+            await _void_sougouwiki_pending(session, kind, record.sources, keep_id=existing.id if existing else None)
             await session.commit()
             await session.refresh(row)
             return FacetGroupMerge(review=row, change=combined)
