@@ -3011,7 +3011,7 @@
           "facet-dedup-reviews"
         ],
         "summary": "Merge Facet Dedup Review",
-        "description": "把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.\n\n``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.\n已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.",
+        "description": "把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.\n\n``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.\n标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).\n已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.",
         "operationId": "merge_facet_dedup_review",
         "parameters": [
           {
@@ -6824,6 +6824,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/VideoInfoBackfillSubmission"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TagTranslationRepairSubmission"
                   }
                 ],
                 "discriminator": {
@@ -6844,7 +6847,8 @@
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
                     "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
                     "facet_dedup": "#/components/schemas/FacetDedupSubmission",
-                    "video_info_backfill": "#/components/schemas/VideoInfoBackfillSubmission"
+                    "video_info_backfill": "#/components/schemas/VideoInfoBackfillSubmission",
+                    "tag_translation_repair": "#/components/schemas/TagTranslationRepairSubmission"
                   }
                 },
                 "title": "Req"
@@ -11804,6 +11808,16 @@
         ],
         "title": "FacetDedupActionResponse"
       },
+      "FacetDedupAutoKind": {
+        "type": "string",
+        "enum": [
+          "studio",
+          "publisher",
+          "series",
+          "actor",
+          "tag"
+        ]
+      },
       "FacetDedupConfig": {
         "properties": {
           "min_confidence": {
@@ -11825,6 +11839,14 @@
             "title": "Sync Nfo",
             "description": "合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)",
             "default": true
+          },
+          "llm_auto_merge_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/FacetDedupAutoKind"
+            },
+            "type": "array",
+            "title": "Llm Auto Merge Kinds",
+            "description": "大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限"
           }
         },
         "type": "object",
@@ -14040,7 +14062,12 @@
             "default": {
               "min_confidence": 0.8,
               "auto_merge": true,
-              "sync_nfo": true
+              "sync_nfo": true,
+              "llm_auto_merge_kinds": [
+                "studio",
+                "publisher",
+                "actor"
+              ]
             }
           },
           "video_info": {
@@ -18498,6 +18525,11 @@
           "failed": {
             "type": "integer",
             "title": "Failed",
+            "default": 0
+          },
+          "skipped_unorganized": {
+            "type": "integer",
+            "title": "Skipped Unorganized",
             "default": 0
           },
           "reorganize_tasks": {
@@ -23483,6 +23515,89 @@
         ],
         "title": "TagTranslationListResponse"
       },
+      "TagTranslationRepairResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tag_translation_repair",
+            "title": "Type",
+            "default": "tag_translation_repair"
+          },
+          "translations_deleted": {
+            "type": "integer",
+            "title": "Translations Deleted",
+            "default": 0
+          },
+          "alias_rules_deleted": {
+            "type": "integer",
+            "title": "Alias Rules Deleted",
+            "default": 0
+          },
+          "deleted_alias_rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Deleted Alias Rules"
+          },
+          "tags_changed": {
+            "type": "integer",
+            "title": "Tags Changed",
+            "default": 0
+          },
+          "metadata_affected": {
+            "type": "integer",
+            "title": "Metadata Affected",
+            "default": 0
+          },
+          "nfo_sync_tasks": {
+            "type": "integer",
+            "title": "Nfo Sync Tasks",
+            "default": 0
+          },
+          "ambiguous_skipped": {
+            "type": "integer",
+            "title": "Ambiguous Skipped",
+            "default": 0
+          },
+          "films_reverted": {
+            "type": "integer",
+            "title": "Films Reverted",
+            "default": 0
+          },
+          "unverifiable_skipped": {
+            "type": "integer",
+            "title": "Unverifiable Skipped",
+            "default": 0
+          },
+          "rule_skipped": {
+            "type": "integer",
+            "title": "Rule Skipped",
+            "default": 0
+          },
+          "move_failed": {
+            "type": "integer",
+            "title": "Move Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "TagTranslationRepairResult"
+      },
+      "TagTranslationRepairSubmission": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tag_translation_repair",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "TagTranslationRepairSubmission"
+      },
       "TagTranslationUpdateRequest": {
         "properties": {
           "translated": {
@@ -23690,6 +23805,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/VideoInfoBackfillSubmission"
+                },
+                {
+                  "$ref": "#/components/schemas/TagTranslationRepairSubmission"
                 }
               ],
               "discriminator": {
@@ -23709,6 +23827,7 @@
                   "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
                   "semantic_index": "#/components/schemas/SemanticIndexSubmission",
                   "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
+                  "tag_translation_repair": "#/components/schemas/TagTranslationRepairSubmission",
                   "upscale": "#/components/schemas/UpscaleSubmission",
                   "video_info_backfill": "#/components/schemas/VideoInfoBackfillSubmission"
                 }
@@ -24312,6 +24431,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/VideoInfoBackfillResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TagTranslationRepairResult"
                   }
                 ],
                 "discriminator": {
@@ -24334,6 +24456,7 @@
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkResult",
                     "semantic_index": "#/components/schemas/SemanticIndexResult",
                     "series_refresh": "#/components/schemas/SeriesRefreshResult",
+                    "tag_translation_repair": "#/components/schemas/TagTranslationRepairResult",
                     "test_mode_undo": "#/components/schemas/TestModeUndoResult",
                     "upscale": "#/components/schemas/UpscaleResult",
                     "video_info_backfill": "#/components/schemas/VideoInfoBackfillResult"
@@ -24506,7 +24629,8 @@
           "discard_restore",
           "facet_dedup",
           "nfo_field_sync",
-          "video_info_backfill"
+          "video_info_backfill",
+          "tag_translation_repair"
         ],
         "title": "TaskType"
       },

@@ -10,6 +10,7 @@ import {
   IconDatabase,
   IconEraser,
   IconFileText,
+  IconLanguage,
   IconFolder,
   IconGauge,
   IconRefresh,
@@ -55,6 +56,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   facet_dedup: IconArrowMerge,
   nfo_field_sync: IconFileText,
   video_info_backfill: IconVideo,
+  tag_translation_repair: IconLanguage,
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {

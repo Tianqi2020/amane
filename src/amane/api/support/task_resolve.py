@@ -18,6 +18,7 @@ from ...handlers import (
     SemanticBenchmarkPayload,
     SemanticIndexPayload,
     SeriesRefreshPayload,
+    TagTranslationRepairPayload,
     UpscalePayload,
     VideoInfoBackfillPayload,
 )
@@ -36,6 +37,7 @@ from ..models import (
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
     SeriesRefreshSubmission,
+    TagTranslationRepairSubmission,
     TaskSubmission,
     UpscaleSubmission,
     VideoInfoBackfillSubmission,
@@ -61,6 +63,7 @@ ResolvedPayload = (
     | SeriesRefreshPayload
     | FacetDedupPayload
     | VideoInfoBackfillPayload
+    | TagTranslationRepairPayload
 )
 
 
@@ -108,5 +111,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
         case VideoInfoBackfillSubmission():
             return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(library_id=req.library_id)
+        case TagTranslationRepairSubmission():
+            return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
         case _:
             assert_never(req)
