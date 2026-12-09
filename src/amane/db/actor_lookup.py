@@ -1,6 +1,6 @@
 """名字→演员的唯一解析入口 (``resolve_actor_by_name``).
 
-展示名精确命中优先; 否则别名唯命中; 歧义或无命中时以该名字本身 get-or-create
+展示名精确命中优先; 否则别名唯命中; 再否则展示名或别名的比对键唯命中; 歧义或无命中时以该名字本身 get-or-create
 展示名实体, 禁止归给任一共享候选. block 判定不在此层, 由调用方在解析前后各查一次.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..utils.name_key import match_key as compute_match_key
 from .models import Actor, ActorAlias
 
 
@@ -42,6 +43,16 @@ async def resolve_actor_by_name(session: AsyncSession, name: str) -> Actor | Non
         actor = await session.get(Actor, next(iter(ids)))
         if actor is not None:
             return actor
+    # 比对键唯命中 (展示名或别名只差全半角、空白、标点): 歧义同样不猜
+    key = compute_match_key(name)
+    if key:
+        by_name = (await session.exec(select(Actor.id).where(Actor.match_key == key))).all()
+        by_alias = (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.match_key == key))).all()
+        key_ids = {int(i) for i in by_name if i is not None} | {int(i) for i in by_alias}
+        if len(key_ids) == 1:
+            actor = await session.get(Actor, next(iter(key_ids)))
+            if actor is not None:
+                return actor
     # 歧义或无命中: 以该名字本身新建展示名实体
     actor = Actor(name=name)
     session.add(actor)

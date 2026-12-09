@@ -1,0 +1,153 @@
+"""写库期按比对键归一: 片商 / 发行商 / 系列沿用库里已有的同键实体名; 演员名按展示名与别名的键唯命中解析."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlmodel import select
+
+from amane.db.actor_lookup import resolve_actor_by_name
+from amane.db.models import (
+    Actor,
+    ActorAlias,
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
+    Metadata,
+    Publisher,
+    Series,
+    Studio,
+)
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio
+
+_MODELS = {FacetKind.STUDIO: Studio, FacetKind.PUBLISHER: Publisher, FacetKind.SERIES: Series}
+
+
+async def _seed(repo: Repository, kind: FacetKind, names_with_films: dict[str, int]) -> None:
+    """直接写实体与影片 (绕过写库期归一), 造出同键多实体的存量."""
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in names_with_films.items():
+            session.add(_MODELS[kind](name=name))
+            for _ in range(films):
+                serial += 1
+                session.add(Metadata(number=f"SEED-{serial}", **{str(kind): name}))
+        await session.commit()
+
+
+async def _entity_names(repo: Repository, kind: FacetKind) -> list[str]:
+    async with repo._session() as session:
+        return sorted((await session.exec(select(_MODELS[kind].name))).all())
+
+
+@pytest.mark.parametrize("kind", [FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES])
+@pytest.mark.parametrize(
+    ("existing", "incoming", "stored"),
+    [
+        pytest.param({"SWITCH(SWITCH)": 1}, "SWITCH（SWITCH）", "SWITCH(SWITCH)", id="全角括号沿用已有"),
+        pytest.param({"AVSCollector's": 1}, "AVS collector’s", "AVSCollector's", id="空白与撇号"),
+        pytest.param({"S1 NO.1": 1}, "S1 NO.1", "S1 NO.1", id="同名原样"),
+        pytest.param({"ワンズファクトリー": 1}, "ワンズファクトリ", "ワンズファクトリ", id="长音不同不归一"),
+        pytest.param({}, "Brand New", "Brand New", id="没有同键实体"),
+        pytest.param({"Foo Bar": 1, "FooBar": 3}, "foo-bar", "FooBar", id="多个同键取影片最多"),
+        pytest.param({"Foo Bar": 2, "FooBar": 2}, "foo-bar", "Foo Bar", id="打平取 id 最小"),
+        pytest.param({"FOO": 1, "foo": 0}, "foo", "foo", id="已有同名优先于同键"),
+    ],
+)
+async def test_scalar_facet_aligns_to_existing_entity(
+    repo: Repository, kind: FacetKind, existing: dict[str, int], incoming: str, stored: str
+) -> None:
+    await _seed(repo, kind, existing)
+    meta = await repo.upsert_metadata(number="KEY-1", **{kind.value: incoming})
+    assert meta.model_dump()[kind.value] == stored
+    # 归一后不会新建只差写法的实体.
+    assert set(await _entity_names(repo, kind)) == set(existing) | {stored}
+
+
+async def test_alignment_applies_rule_to_chosen_name(repo: Repository) -> None:
+    """沿用的实体名也要再过一遍规则: 它被登记为别名时落到规则目标."""
+    await _seed(repo, FacetKind.STUDIO, {"Old Name": 1, "New Name": 1})
+    async with repo._write_session() as session:
+        session.add(
+            FacetRule(
+                kind=FacetKind.STUDIO, source_name="Old Name", action=FacetRuleAction.ALIAS, target_name="New Name"
+            )
+        )
+        await session.commit()
+    meta = await repo.upsert_metadata(number="KEY-2", studio="old-name")
+    assert meta.studio == "New Name"
+
+
+async def test_blocked_chosen_name_keeps_incoming_value(repo: Repository) -> None:
+    await _seed(repo, FacetKind.STUDIO, {"Gone Studio": 1})
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.STUDIO, source_name="Gone Studio", action=FacetRuleAction.BLOCK))
+        await session.commit()
+    meta = await repo.upsert_metadata(number="KEY-3", studio="gone-studio")
+    assert meta.studio == "gone-studio"
+
+
+async def _actor(repo: Repository, name: str) -> int:
+    async with repo._write_session() as session:
+        actor = Actor(name=name)
+        session.add(actor)
+        await session.commit()
+        assert actor.id is not None
+        return actor.id
+
+
+async def _alias(repo: Repository, actor_id: int, name: str) -> None:
+    async with repo._write_session() as session:
+        session.add(ActorAlias(actor_id=actor_id, name=name))
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("name", "expect_existing"),
+    [
+        pytest.param("三上 悠亜", True, id="展示名只差空白"),
+        pytest.param("みかみ ゆあ", True, id="别名只差空白"),
+        pytest.param("三上悠亜", True, id="展示名精确"),
+        pytest.param("三上悠亞", False, id="异体字不同键"),
+    ],
+)
+async def test_actor_resolves_by_key(repo: Repository, name: str, expect_existing: bool) -> None:
+    actor_id = await _actor(repo, "三上悠亜")
+    await _alias(repo, actor_id, "みかみゆあ")
+    async with repo._write_session() as session:
+        actor = await resolve_actor_by_name(session, name)
+        assert actor is not None
+        assert (actor.id == actor_id) is expect_existing
+        if not expect_existing:
+            assert actor.name == name
+        await session.commit()
+
+
+async def test_actor_key_ambiguity_creates_new_entity(repo: Repository) -> None:
+    """两个演员的展示名与别名同键时不猜, 以该名字本身新建."""
+    first = await _actor(repo, "Yua Mikami")
+    second = await _actor(repo, "Other")
+    await _alias(repo, second, "yua-mikami")
+    async with repo._write_session() as session:
+        actor = await resolve_actor_by_name(session, "yua mikami")
+        assert actor is not None
+        assert actor.id not in (first, second)
+        assert actor.name == "yua mikami"
+        await session.commit()
+
+
+async def test_match_key_follows_rename_and_insert(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        studio = Studio(name="Ａ B")
+        session.add(studio)
+        await session.flush()
+        assert studio.match_key == "ab"
+        studio.name = "C・D"
+        session.add(studio)
+        await session.commit()
+        assert studio.match_key == "cd"
