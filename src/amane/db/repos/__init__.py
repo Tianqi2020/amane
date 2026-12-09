@@ -15,6 +15,7 @@ from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
+    SeriesAlert,
     SeriesCatalogDetail,
     SeriesCatalogsRepoMixin,
     SeriesCatalogSummary,
@@ -50,6 +51,7 @@ __all__ = [
     "ReadjudicateFile",
     "RepositoryMixinBase",
     "SchedulesRepoMixin",
+    "SeriesAlert",
     "SeriesCatalogDetail",
     "SeriesCatalogSummary",
     "SeriesCatalogsRepoMixin",

@@ -353,10 +353,10 @@ LLM 翻译在刮削时把标题与剧情翻译为「字段语言偏好」中的�
 
 ### 定时在夜里跑
 
-定时任务的 cron 按 **UTC** 计算, 开始与截止时刻按本机时间; 不在窗口内开跑 (例如暂停后晚开跑、定时补跑) 就不会跑. 例如本机为 UTC-4 (America/Halifax), 想每天本机 02:00 开跑、08:00 截止, cron 写 `0 6 * * *`, 载荷填 `{"window_start": "02:00", "window_end": "08:00"}`. 注意夏令时: 本机进入夏令时 (UTC-3) 后同一条 cron 会变成本机 03:00 开跑, 切换时需自行改一小时; 截止时刻按本机时间, 不受影响. 默认不自动建; 建议先建成停用, 确认「允许批量超分」已开后再启用:
+定时任务的 cron 按本机时间 (含夏令时) 计算, 开始与截止时刻也按本机时间, 两者必须成对给出 (只给一个会被拒绝); 不在窗口内开跑 (例如暂停后晚开跑、定时补跑) 就不会跑. 例如想每天本机 02:00 开跑、08:00 截止, cron 写 `0 2 * * *`, 载荷填 `{"window_start": "02:00", "window_end": "08:00"}`. 默认不自动建; 建议先建成停用, 确认「允许批量超分」已开后再启用:
 
 ```powershell
-$body = @{ name = "夜间补做海报超分"; cron = "0 6 * * *"; enabled = $false
+$body = @{ name = "夜间补做海报超分"; cron = "0 2 * * *"; enabled = $false
            type = "poster_upscale"; payload = @{ window_start = "02:00"; window_end = "08:00" } } | ConvertTo-Json -Depth 4
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:<端口>/api/schedules -ContentType "application/json" -Body $body
 ```

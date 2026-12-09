@@ -108,7 +108,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 - **目标占用**: 判定分为四态: 空闲 / 已就位 / 被占用 / 无法判定. 源与目标已是同一文件 (含硬链同一 inode) 时视为就位, 只跳过视频落盘, 附属文件照常重写; 被占用时跳过该文件, 不改名、不覆盖、不移动, 视频与字幕一视同仁, 由调用方按冲突记账, 冲突条目 (源路径 + 被占用的目标路径; 字幕冲突的 `path` 记字幕源路径, 不记视频源路径) 写进任务结果供界面显示, 且 `conflicts` 恒为 `conflicted` 条数的前缀 (差额只留在任务日志里), 冲突不自动解决, 未落盘的行留在源路径, 由用户自行处理. 无法判定 (stat 失败, 或两者在两次读取之间被替换) 按失败记账并带上 stat 的错误说明, 不得计入冲突或放宽为空闲. 存在性与占用判定都经 `existing_disk_path` (跟随符号链接; 读不出状态时按不存在处理, 不抛异常): 目标位置是断链符号链接时按空闲处理, MOVE 会替换它, SYMLINK 因 EEXIST 记失败. 判定与落盘之间还有窗口, MOVE / COPY 期间目标被外部写入仍会覆盖, 这条保证是尽力而为.
 - **链接**: `link_template` 非空时视频就位后在库外写 STRM 或符号链接, 指向这次整理后的路径; `MediaFile.path` 仍是真实视频. 链接写入失败时, 目标路径仍在本库内则回写 path, 任务记失败以便重试补链接.
 - **索引写回**: 整理后路径仍在去向库 (默认本库) 内则更新 `MediaFile.path`, 去向库不是本库时同一写事务里一并改 `library_id` (`update_media_file_path`); 已不在去向库内且源路径不在磁盘上则删除该行. 只有整理到去向库才改 `library_id`. 目标路径已被另一行占用时删除本行, 占用行缺少刮削字段则补上.
-- **整理去向**: 库设了 `organize_target_id` / `misfit_target_id` 时, 已刮削文件按「查重 → 放错库判定 → 系列文件夹校验 (只对不放错的片) → 落盘」处理: 放错的去纠错库, 其余去整理库. 模板、库根、`write_nfo`、`copy_resources`、字幕设置取去向库, `move_mode` 取本库, 腾空目录按本库根剪枝. 开始时按库 id 升序取本库与两个去向库的 `LibraryTaskLocks`; 去向库目录不存在则任务失败. 删库把指向它的列置空, 此时放错库判定因缺纠错库而不执行.
+- **整理去向**: 库设了 `organize_target_id` / `misfit_target_id` 时, 已刮削文件按「查重 → 放错库判定 → 系列文件夹校验 (只对不放错的片) → 落盘」处理: 放错的去纠错库, 其余去整理库. 落盘形态 (模板、链接、库根、`write_nfo`、`copy_resources`) 取去向库, 取得与识别 (`move_mode`、字幕扩展名、预告片与黑名单规则、最小文件大小、系列判定) 取本库, 手动与自动整理口径一致; 腾空目录按本库根剪枝. 开始时按库 id 升序取本库与两个去向库的 `LibraryTaskLocks`; 去向库目录不存在则任务失败. 删库把指向它的列置空, 此时放错库判定因缺纠错库而不执行.
 - **整理工作文件**: 只在本库设了任一去向时写, 位置是整理库根 (未设则本库根): 记录 CSV 逐文件追加, 进度 TXT 在任务结束 (含失败) 时整份重写. 它们是日志: 不经 `fsops` (测试模式撤回不删), 写出过 safe_dirs 检查, 失败只记警告; 文件名登记在 `library/rules.py`, 扫描、监控与清理清单忽略它们. 格式见 `organize/worklog.py`.
 - **失效索引**: 落盘前只对本次读到的行探活 (path 不存在或不在本库内则删除), 范围外的行不读取、不探活. 占用判定只看磁盘, 索引里有另一行指向同一路径不构成冲突.
 - **腾空目录**: payload 的 `prune_empty_dirs` (默认开) 为真且整理方式为移动时, 落盘后删除本次移动腾空的祖先目录. 自底向上, 只把 `ENOTEMPTY` 当作非空, 库根与保留目录 (`.amane_trash` / `.amane_undo`) 不删; 复制 / 硬链接 / 符号链接不移走源文件, 不产生腾空目录. 删除与剪枝共用 `library/delete.py` 的执行单元 (字面路径边界, 不跟随符号链接, 不跨越挂载点).
@@ -216,7 +216,9 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **即时** (`POST /tasks`): 接收 `TaskSubmission` (含全部即时 type), 经 `resolve_submission` 得到 `(TaskType, Payload)` 后建 Task. REFRESH / ORGANIZE / SCAN_INVALID 只接受 `library_id`, resolve 时由 library 派生 `path` (submission 可显式覆盖) 与 `recursive` / `patterns`; ORGANIZE 还可带 `media_file_ids`, 与显式 `path` 互斥且不含扫描字段. SCRAPE 采用 number / media_id, 二者可同时提交; **`content_type` 可空**, 为空时仅 media_id 按文件路径解析, 有 number 时按番号推断. 覆盖只作用于这一次 `POST /tasks`. ACTOR_SCRAPE 采用 `actor_id`.
 
-**定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; 编辑只修改 name / cron / enabled, 修改任务类型或 payload 须删除后重建 (见 [api.md](api.md)).
+**定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; `PATCH` 可修改 name / cron / enabled 与 `submission` (其 `type` 必须等于该计划的 `task_type`, 否则 422); 修改任务类型须删除后重建 (见 [api.md](api.md)).
+
+**cron 口径是持久化格式契约**: `Schedule.cron_local` 为真时 cron 字段按服务所在机器的本机时间 (含夏令时) 解释, 为假时按 UTC (迁移前的存量行). API 与智能体写入 cron 一律置真; 前端表达式不做时区换算, 仅对 `cron_local` 为假的行把 UTC 字段换算为本机墙钟用于显示与预填. 下次运行时间只经 `scheduler/cron.py::next_run_after` 计算, 路由、智能体与调度器共用, `edit_updates` 统一「改 cron 或停用改启用时重算 `next_run`」; 停用的计划不触发, 重新启用不补跑停用期间的触发, 应用停机期间错过的一次在启动后补跑一次.
 
 ## ACTOR_SCRAPE
 
@@ -238,10 +240,10 @@ Metadata 是一等公民, CLEANUP **从不**因「无关联 MediaFile」删除 M
 
 **UPSCALE 例行任务**: 扫描全部 `Resource`, 超分低质图 (成品另存, 原图不动), `limit` 限单次批量.
 
-**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. `Schedule.cron` 按 **UTC** 解释 (`scheduler/cron.py`), 而 `window_end` 按本机时间, 建任务时要把本机开跑时刻换算成 UTC. 例 (本机 UTC-4, America/Halifax, 每天本机 02:00 开跑 = 06:00 UTC, 08:00 截止, 先建成 disabled; 夏令时期间本机是 UTC-3, 同一条 cron 会变成本机 03:00 开跑, 切换时要自行改一小时; `window_start` / `window_end` 是本机时间, 不受影响, 所以即使 cron 偏了一小时, 窗口外也不会跑):
+**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. 新建或修改的 `Schedule.cron` 按本机时间 (含夏令时) 解释, `window_start` / `window_end` 同为本机时间且必须成对给出 (只给一个 422). 例 (每天本机 02:00 开跑, 08:00 截止, 先建成 disabled):
 
 ```powershell
-$body = @{ name = "夜间补做海报超分"; cron = "0 6 * * *"; enabled = $false
+$body = @{ name = "夜间补做海报超分"; cron = "0 2 * * *"; enabled = $false
            type = "poster_upscale"; payload = @{ window_start = "02:00"; window_end = "08:00" } } | ConvertTo-Json -Depth 4
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:<端口>/api/schedules -ContentType "application/json" -Body $body
 ```
@@ -287,7 +289,7 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 2. **打包校验**: 打成随机名 `.{stem}.{8 位十六进制}.partial.rar`, `rar t` 退出码为 0, `rar lt` 按位置解析核对文件名与字节数, 源文件大小与修改时间前后一致; 全部通过才改成正式名 (从不覆盖). 多视频时任一失败整体不动原文件, 已打好的包一并撤掉.
 3. **两步移走**: 原文件先在原目录改成 `.amane-discard-*` 暂存名 (整批全成或全放回, 同时探测文件是否被占用); 再在一个事务里写 `Metadata.discarded_at` / `discard` 并删除这些 `MediaFile` 行 (`apply_metadata_discard`); 成功后才真正删暂存文件. 数据库失败则放回原名并撤掉 rar. 暂存之后整段 `asyncio.shield`, 取消不会停在中间态.
 4. **rar 位置**: 设 A 为 `archive_root` 的父目录; 视频目录在 A 之下放 `archive_root/{相对 A 的路径}/{stem}.rar`, 否则放 `archive_root/{库目录名}/{相对库根的路径}/{stem}.rar`. `archive_root` 须是已存在的绝对目录, 不在任何库之内也不包住任何库 (保存设置时与运行时都校验).
-5. **密码**: 打包用 `-hp` (同时加密文件名), 读取用 `-p`, 无密码显式 `-p-`; 日志、异常与任务记录里一律替换为 `***`.
+5. **密码**: 打包用 `-hp` (同时加密文件名), 读取用 `-p`, 无密码显式 `-p-`; 日志、异常与任务记录里一律替换为 `***`. 记录里每个压缩包存打包密码的指纹 `DiscardedArchive.password_id` (`rar.py::password_fingerprint`, 持久化格式; 不存明文, 未加密与旧记录为空); 设置保存使 `discard.password` 变更时, 旧值并入隐藏字段 `discard.previous_passwords`. 撤销按指纹在「当前 + 历史」密码里找, 找不到则失败且不动压缩包与记录; 无指纹的包依次试当前、历史、空密码 (`rar t`).
 6. **NFO**: 视频旁的 NFO 加「弃置」标签 (`NfoTagCategory.DISCARDED`, 写法随 `nfo.tags`, 视频已不在盘上也按名字定位); 失败只记日志. 撤销时去掉.
 7. **残留判定**: 弃置后番号文件夹只剩 NFO 与图片, 是有意保留的 (以后放回视频即可播放). `OrphanScan.protected_dirs` 取自全部已弃置条目记录的原视频所在目录 (`list_discarded_video_dirs`), 这些目录及其上级不判为残留 (SCAN_INVALID / REFRESH 的清单与 DELETE 的复验一致), 目录里命中黑名单等的无效文件照旧列出.
 8. **撤销**: 压缩包缺失时 API 返回 409, 须带 `clear_only` 才只清状态. 解压到 rar 所在目录下的 `.amane-restore-*` 临时目录, 校验文件名与字节数后再放回; 目标已存在则整体失败不覆盖; rar 本身保留. 已弃置条目不能合并. 撤销后 rar 留在等待上传文件夹, 再次弃置会因同名 rar 已存在而被拒 (不覆盖), 错误文字指明该 rar, 请用户先移走或删除.
