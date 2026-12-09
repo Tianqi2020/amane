@@ -19,7 +19,8 @@
     "feature_tags": "功能标签",
     "library_defaults": "默认模板",
     "test_mode": "测试模式",
-    "discard": "弃置"
+    "discard": "弃置",
+    "facet_dedup": "重名查重"
   },
   "sections": {
     "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值",
@@ -1261,6 +1262,20 @@
       "preset_reasons": {
         "label": "预设原因",
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
+      }
+    },
+    "facet_dedup": {
+      "min_confidence": {
+        "label": "自动合并的最低把握",
+        "description": "大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认 (0 到 1)"
+      },
+      "auto_merge": {
+        "label": "自动合并",
+        "description": "把握程度够高的重名组自动合并; 关闭后全部进审核页"
+      },
+      "sync_nfo": {
+        "label": "同步 NFO",
+        "description": "合并或改名后同步改写受影响影片 NFO 里的名字 (片商、发行商、系列、演员)"
       }
     }
   },
