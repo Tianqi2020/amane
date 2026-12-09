@@ -4895,6 +4895,7 @@ export const HotSettingsSchema = {
         worker: {
             $ref: '#/components/schemas/WorkerConfig',
             default: {
+                resume_on_start: 'ask',
                 concurrency: 10,
                 poll_interval: 2,
                 start_interval: 0,
@@ -14204,6 +14205,115 @@ export const TaskResponseSchema = {
     description: '详情: 额外带 payload 与按类型的 result.'
 } as const;
 
+export const TaskResumeRequestSchema = {
+    properties: {
+        action: {
+            type: 'string',
+            enum: [
+                'continue',
+                'restart',
+                'discard'
+            ],
+            title: 'Action',
+            description: 'continue: 接着跑; restart: 取消未完成任务, 未整理落盘的影片重新刮削; discard: 全部取消'
+        }
+    },
+    type: 'object',
+    required: [
+        'action'
+    ],
+    title: 'TaskResumeRequest'
+} as const;
+
+export const TaskResumeResponseSchema = {
+    properties: {
+        action: {
+            type: 'string',
+            enum: [
+                'continue',
+                'restart',
+                'discard'
+            ],
+            title: 'Action'
+        },
+        cancelled: {
+            type: 'integer',
+            title: 'Cancelled',
+            default: 0
+        },
+        resubmitted_scrapes: {
+            type: 'integer',
+            title: 'Resubmitted Scrapes',
+            default: 0
+        },
+        resubmitted_refreshes: {
+            type: 'integer',
+            title: 'Resubmitted Refreshes',
+            default: 0
+        },
+        resubmitted_organizes: {
+            type: 'integer',
+            title: 'Resubmitted Organizes',
+            description: '无法改成重刮的整理 (审核页 / 手动提交、按目录或整库) 原样重提的条数',
+            default: 0
+        },
+        kept_organized: {
+            type: 'integer',
+            title: 'Kept Organized',
+            description: '已整理落盘而没有重刮的影片数',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'action'
+    ],
+    title: 'TaskResumeResponse'
+} as const;
+
+export const TaskResumeStatusSchema = {
+    properties: {
+        pending: {
+            type: 'boolean',
+            title: 'Pending'
+        },
+        scrape: {
+            type: 'integer',
+            title: 'Scrape',
+            default: 0
+        },
+        organize: {
+            type: 'integer',
+            title: 'Organize',
+            default: 0
+        },
+        actor_scrape: {
+            type: 'integer',
+            title: 'Actor Scrape',
+            default: 0
+        },
+        refresh: {
+            type: 'integer',
+            title: 'Refresh',
+            default: 0
+        },
+        root_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Root Task Ids',
+            description: '涉及的根任务 id (升序)'
+        }
+    },
+    type: 'object',
+    required: [
+        'pending'
+    ],
+    title: 'TaskResumeStatus',
+    description: '启动时发现上次没做完的任务, worker 暂停等用户决定; ``pending`` 为假时其余字段为 0.'
+} as const;
+
 export const TaskSortFieldSchema = {
     type: 'string',
     enum: [
@@ -15340,6 +15450,16 @@ export const WatermarkKindSchema = {
 
 export const WorkerConfigSchema = {
     properties: {
+        resume_on_start: {
+            type: 'string',
+            enum: [
+                'ask',
+                'continue',
+                'restart'
+            ],
+            title: 'Resume On Start',
+            default: 'ask'
+        },
         concurrency: {
             type: 'integer',
             maximum: 64,
