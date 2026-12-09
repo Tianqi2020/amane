@@ -104,6 +104,7 @@ class TestSchedules:
             "library_id": 2,
             "media_file_ids": None,
             "limit": 30,
+            "window_start": None,
             "window_end": None,
             "deadline": None,
             "force": False,
