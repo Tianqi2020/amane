@@ -13,7 +13,7 @@
 | 语义 | 测试位置 | HTTP 只留 |
 |------|--------|-----------|
 | 分类 rename/merge/delete/规则 | `tests/db/test_facets.py` | `tests/api/test_facets_write.py` 状态码与 JSON |
-| 标签译名表 repo / 刮削翻译标签 / 字形转换 / 补救任务 | `tests/db/test_tag_translations.py` · `tests/handlers/test_tag_translation.py` · `tests/handlers/test_tag_translation_repair.py` · `tests/utils/test_utils.py` | `tests/api/test_tag_translations.py` 状态码与分类页改名联动 |
+| 标签译名表 repo / 刮削翻译标签 / 字形转换 / 补救任务 / 旧 NFO 生成型标签 | `tests/db/test_tag_translations.py` · `tests/handlers/test_tag_translation.py` · `tests/handlers/test_tag_translation_repair.py` · `tests/handlers/test_nfo_tag_repair.py` · `tests/parsing/test_generated_tags.py` · `tests/utils/test_utils.py` | `tests/api/test_tag_translations.py` 状态码与分类页改名联动 |
 | 比对键 / 写库期按键归一 / 查重审核 repo | `tests/utils/test_name_key.py` · `tests/db/test_facet_key_align.py` · `tests/db/test_facet_dedup_reviews.py` | `tests/api/test_facet_dedup_reviews.py` 状态码与同步任务 |
 | 演员字段筛选 / `ActorBrowseParams` 校验 | `tests/db/test_actor_browse.py` | `tests/api/test_actors.py` 列表剥字段、详情 / PATCH / 刮削 |
 | metadata/media/task 列表筛选、级联删除、任务链 | `tests/db/test_repository.py` / `test_task_links.py` | 空列表、422、响应里的 DTO 字段 (如 `file_phase` / `child_count`) |
