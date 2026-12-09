@@ -1285,6 +1285,10 @@
       "sync_nfo": {
         "label": "Rewrite NFO after merging",
         "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
+      },
+      "actor_name_check": {
+        "label": "Check actor names when finding duplicates",
+        "description": "When finding duplicate actors, check each actor's name on sougouwiki, switch to the latest stage name and handle duplicates; takes a few seconds per actor, so it can be slow with many actors"
       }
     }
   },

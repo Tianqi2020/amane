@@ -182,6 +182,13 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
   const autoMerged = result.auto_merged ?? 0;
   const pending = result.pending ?? 0;
   const skipped = result.skipped ?? 0;
+  const nameCounts = [
+    ["nameRenamed", result.name_renamed ?? 0, "teal"],
+    ["nameMerged", result.name_merged ?? 0, "teal"],
+    ["namePending", result.name_pending ?? 0, "blue"],
+    ["nameNotFound", result.name_not_found ?? 0, "gray"],
+    ["nameFailed", result.name_failed ?? 0, "red"],
+  ] as const;
   return (
     <Stack gap="xs">
       <Group gap="xs">
@@ -197,6 +204,30 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
           </Badge>
         )}
       </Group>
+      {(result.name_checked ?? 0) > 0 && (
+        <Group gap="xs">
+          <Badge variant="light" color="gray">
+            {t("result.facetDedup.nameChecked", { value: result.name_checked })}
+          </Badge>
+          {nameCounts
+            .filter(([, value]) => value > 0)
+            .map(([key, value, color]) => (
+              <Badge key={key} variant="light" color={color}>
+                {t(`result.facetDedup.${key}`, { value })}
+              </Badge>
+            ))}
+        </Group>
+      )}
+      {result.name_check_stopped === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.nameCheckStopped")}
+        </Text>
+      )}
+      {result.name_check_unavailable === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.nameCheckUnavailable")}
+        </Text>
+      )}
       {result.llm_unconfigured === true && (
         <Text size="xs" c="dimmed">
           {t("result.facetDedup.llmUnconfigured")}
