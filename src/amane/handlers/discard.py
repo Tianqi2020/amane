@@ -332,6 +332,19 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
     async def _clear_only(
         self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library]
     ) -> TaskResult[DiscardRestoreResult]:
+        # 入口判断过压缩包, 但提交到执行之间可能变了 (包回来了、盘掉线了): 清状态前用同一套判断再核对一次,
+        # 否则会清掉记录而留下没人指向的压缩包.
+        archive_root = self._hot.discard.archive_root
+        for archive in record.archives:
+            state = await asyncio.to_thread(files.archive_state, archive.archive_path, archive_root)
+            if state is files.ArchiveState.PRESENT:
+                raise files.DiscardError(
+                    f"压缩包仍在原位置, 不能只清除弃置状态, 请直接撤销弃置放回: {archive.archive_path}"
+                )
+            if state is files.ArchiveState.UNREACHABLE:
+                raise files.DiscardError(
+                    f"无法访问压缩包所在位置 (盘符或共享未连接?), 暂不清除弃置状态: {archive.archive_path}"
+                )
         outcomes = [
             await _nfo_mark(Path(archive.video.path), libraries.get(archive.library_id), self._hot, discarded=False)
             for archive in record.archives

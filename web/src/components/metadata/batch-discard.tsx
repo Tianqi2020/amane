@@ -22,23 +22,22 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getConfigOptions, listMetadataQueryKey } from "@/client/@tanstack/react-query.gen";
 import { discardMetadataBatch, getTaskGroup, restoreDiscardBatch } from "@/client/sdk.gen";
-import type {
-  MetadataDiscardBatchItem,
-  MetadataDiscardBatchResponse,
-  MetadataDiscardRestoreBatchResponse,
-} from "@/client/types.gen";
+import type { MetadataDiscardBatchItem } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import {
   buildDiscardItems,
-  chunked,
+  type ChunkFailure,
   type DiscardCandidate,
   type DiscardOverride,
   discardSkipOf,
   type MergedBatchResult,
   mergeBatchResponses,
   restorableIds,
+  runChunks,
 } from "@/lib/media/batch-discard";
+
+const CLEAR_LIST_LIMIT = 20;
 
 type BatchKind = "discard" | "restore";
 
@@ -116,45 +115,75 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
       color: "red",
     });
 
+  /** 汇报已提交的批次并监视它们; 中途有一批失败时再追加说明 (前面已提交的不会撤回, 重试时后端会自动跳过). */
+  function settle(
+    kind: BatchKind,
+    responses: Parameters<typeof mergeBatchResponses>[0],
+    failure: ChunkFailure | null,
+  ) {
+    const result = mergeBatchResponses(responses);
+    if (responses.length > 0) {
+      reportSubmitted(t, kind, result);
+      watch(kind, result.groupIds);
+    }
+    if (failure !== null) {
+      notifications.show({
+        message: t("batchDiscard.chunkFailed", {
+          batch: failure.batch,
+          batches: failure.batches,
+          reason: extractErrorMessage(failure.error, t("common:toast.operationFailed")),
+          done: result.submitted,
+        }),
+        color: "red",
+        autoClose: false,
+      });
+    }
+    return result;
+  }
+
   const discard = useMutation({
-    mutationFn: async (payload: MetadataDiscardBatchItem[]) => {
-      const responses: MetadataDiscardBatchResponse[] = [];
-      for (const part of chunked(payload)) {
+    mutationFn: (payload: MetadataDiscardBatchItem[]) =>
+      runChunks(payload, async (part) => {
         const { data } = await discardMetadataBatch({ body: { items: part }, throwOnError: true });
-        responses.push(data);
-      }
-      return mergeBatchResponses(responses);
-    },
-    onSuccess: (result) => {
-      reportSubmitted(t, "discard", result);
-      watch("discard", result.groupIds);
+        return data;
+      }),
+    onSuccess: ({ responses, failure }) => {
+      settle("discard", responses, failure);
       // 新原因已并入预设.
       void queryClient.invalidateQueries({ queryKey: getConfigOptions().queryKey });
-      setOpen(false);
-      onSubmitted?.();
+      if (failure === null) {
+        setOpen(false);
+        onSubmitted?.();
+      }
     },
     onError: failed,
   });
 
   const restore = useMutation({
-    mutationFn: async (vars: { ids: number[]; dryRun: boolean }) => {
-      const responses: MetadataDiscardRestoreBatchResponse[] = [];
-      for (const part of chunked(vars.ids)) {
+    mutationFn: async (vars: { ids: number[]; dryRun: boolean; expectedClearOnly?: number[] }) => {
+      const run = await runChunks(vars.ids, async (part) => {
         const { data } = await restoreDiscardBatch({
-          body: { ids: part, mode: "auto", dry_run: vars.dryRun },
+          body: {
+            ids: part,
+            mode: "auto",
+            dry_run: vars.dryRun,
+            expected_clear_only_ids: vars.expectedClearOnly,
+          },
           throwOnError: true,
         });
-        responses.push(data);
-      }
-      return mergeBatchResponses(responses);
+        return data;
+      });
+      return run;
     },
     onError: failed,
   });
 
   async function handleRestore() {
-    // 先试算: 后端逐部判断压缩包在不在, 才知道哪些放回、哪些只清状态.
-    const plan = await restore.mutateAsync({ ids: restorable, dryRun: true }).catch(() => null);
-    if (plan === null) return;
+    // 先试算: 后端逐部判断压缩包在不在, 才知道哪些放回、哪些只清状态; 试算失败不提交任何东西.
+    const dry = await restore.mutateAsync({ ids: restorable, dryRun: true }).catch(() => null);
+    if (dry === null) return;
+    if (dry.failure !== null) return failed(dry.failure.error);
+    const plan = mergeBatchResponses(dry.responses);
     if (plan.restoreCount + plan.clearOnlyCount === 0) {
       notifications.show({
         message: t("batchDiscard.nothingToRestore", { count: plan.skipped }),
@@ -162,22 +191,34 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
       });
       return;
     }
+    const clearNumbers = items
+      .filter((item) => plan.clearOnlyIds.includes(item.id))
+      .map((item) => item.number);
+    const shown = clearNumbers.slice(0, CLEAR_LIST_LIMIT).join(", ");
     const ok = await confirm({
       title: t("batchDiscard.restoreTitle"),
       message: t("batchDiscard.confirmRestorePlan", {
         restore: plan.restoreCount,
         clear: plan.clearOnlyCount,
         skipped: plan.skipped,
+        list:
+          clearNumbers.length === 0
+            ? ""
+            : t("batchDiscard.clearList", {
+                numbers: shown,
+                more: Math.max(0, clearNumbers.length - CLEAR_LIST_LIMIT),
+              }),
       }),
       confirmLabel: t("discard.restore"),
       danger: false,
     });
     if (!ok) return;
-    const result = await restore.mutateAsync({ ids: restorable, dryRun: false }).catch(() => null);
-    if (result === null) return;
-    reportSubmitted(t, "restore", result);
-    watch("restore", result.groupIds);
-    onSubmitted?.();
+    const real = await restore
+      .mutateAsync({ ids: restorable, dryRun: false, expectedClearOnly: plan.clearOnlyIds })
+      .catch(() => null);
+    if (real === null) return;
+    settle("restore", real.responses, real.failure);
+    if (real.failure === null) onSubmitted?.();
   }
 
   return (
