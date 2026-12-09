@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Self, Union, get_args, get_origin
 from urllib.parse import urlsplit
 
 import structlog
@@ -412,6 +412,16 @@ class SiteConfig(SettingsModel):
     """该网站的浏览器后端顺序; 仅在 ``network.browser.backend`` 为空时生效, 留空用内置默认顺序 solver → patchright → camoufox.
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
     cookie: dict[str, str] = {}
+    cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
+    """``cookie`` 各项的过期时间 (unix 秒), 由「导入 Cookie」写入; 会话 cookie 与手工填写的没有记录. 过期的 cookie 不再发送."""
+
+    @model_validator(mode="after")
+    def _prune_cookie_expires(self) -> Self:
+        """过期记录只保留仍在 ``cookie`` 里的键 (手工删改 cookie 后不留孤记录)."""
+        stale = [name for name in self.cookie_expires if name not in self.cookie]
+        for name in stale:
+            del self.cookie_expires[name]
+        return self
 
     @field_validator("proxy")
     @classmethod

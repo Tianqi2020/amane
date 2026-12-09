@@ -1093,6 +1093,105 @@ export type ContentDifference = 'actors' | 'year' | 'duration' | 'studio';
 export type ContentType = 'censored' | 'uncensored' | 'chinese' | 'western' | 'fc2' | 'amateur' | 'hentai';
 
 /**
+ * CookieImportRequest
+ */
+export type CookieImportRequest = {
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Mode
+     */
+    mode?: 'replace' | 'merge';
+};
+
+/**
+ * CookieImportResponse
+ */
+export type CookieImportResponse = {
+    /**
+     * Imported
+     */
+    imported: Array<CookieItemResponse>;
+    /**
+     * Skipped
+     */
+    skipped: Array<CookieSkippedResponse>;
+};
+
+/**
+ * CookieItemResponse
+ */
+export type CookieItemResponse = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Expires
+     */
+    expires: number | null;
+    status: CookieStatus;
+};
+
+/**
+ * CookieListResponse
+ */
+export type CookieListResponse = {
+    /**
+     * Items
+     */
+    items: Array<CookieItemResponse>;
+};
+
+/**
+ * CookieSkipReason
+ */
+export type CookieSkipReason = 'domain_mismatch' | 'invalid';
+
+/**
+ * CookieSkippedResponse
+ */
+export type CookieSkippedResponse = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Domain
+     */
+    domain: string | null;
+    reason: CookieSkipReason;
+};
+
+/**
+ * CookieStatus
+ */
+export type CookieStatus = 'valid' | 'expiring_soon' | 'expired' | 'session';
+
+/**
+ * CookieTestResponse
+ */
+export type CookieTestResponse = {
+    state: LoginState | null;
+    reason?: LoginUnknownReason | null;
+    failure?: FailureReason | null;
+    /**
+     * Url
+     */
+    url?: string | null;
+    /**
+     * Marker
+     */
+    marker?: string | null;
+    /**
+     * Sent Cookies
+     */
+    sent_cookies?: Array<string>;
+};
+
+/**
  * CropAvatarRequest
  *
  * 从当前主图按像素框裁切头像 (相对 image_urls[0] 当前本地文件像素; 含就地超分后尺寸).
@@ -3906,6 +4005,16 @@ export type LoggingConfig = {
      */
     debug_capture_videos?: boolean;
 };
+
+/**
+ * LoginState
+ */
+export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
+
+/**
+ * LoginUnknownReason
+ */
+export type LoginUnknownReason = 'network' | 'blocked' | 'no_marker' | 'no_cookie' | 'unsupported';
 
 /**
  * Manufacturer
@@ -8311,6 +8420,12 @@ export type SiteConfig = {
         [key: string]: string;
     };
     /**
+     * Cookie Expires
+     */
+    cookie_expires?: {
+        [key: string]: number;
+    };
+    /**
      * Api Token
      */
     api_token?: string | null;
@@ -10563,6 +10678,96 @@ export type GetConfigSchemaResponses = {
 };
 
 export type GetConfigSchemaResponse = GetConfigSchemaResponses[keyof GetConfigSchemaResponses];
+
+export type ListCookiesData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/cookies';
+};
+
+export type ListCookiesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListCookiesError = ListCookiesErrors[keyof ListCookiesErrors];
+
+export type ListCookiesResponses = {
+    /**
+     * Successful Response
+     */
+    200: CookieListResponse;
+};
+
+export type ListCookiesResponse = ListCookiesResponses[keyof ListCookiesResponses];
+
+export type ImportSiteCookiesData = {
+    body: CookieImportRequest;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/cookies/import';
+};
+
+export type ImportSiteCookiesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImportSiteCookiesError = ImportSiteCookiesErrors[keyof ImportSiteCookiesErrors];
+
+export type ImportSiteCookiesResponses = {
+    /**
+     * Successful Response
+     */
+    200: CookieImportResponse;
+};
+
+export type ImportSiteCookiesResponse = ImportSiteCookiesResponses[keyof ImportSiteCookiesResponses];
+
+export type TestSiteLoginData = {
+    body?: never;
+    path: {
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/config/sites/{site}/cookies/test';
+};
+
+export type TestSiteLoginErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TestSiteLoginError = TestSiteLoginErrors[keyof TestSiteLoginErrors];
+
+export type TestSiteLoginResponses = {
+    /**
+     * Successful Response
+     */
+    200: CookieTestResponse;
+};
+
+export type TestSiteLoginResponse = TestSiteLoginResponses[keyof TestSiteLoginResponses];
 
 export type GetCleanupInventoryData = {
     body?: never;
