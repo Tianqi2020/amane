@@ -194,7 +194,11 @@
       "tagsChanged": "改名或并入标签 {{value}}",
       "metadataAffected": "影片 {{value}}",
       "nfoSyncTasks": "NFO 同步任务 {{value}}",
-      "ambiguous": "无法确定改回 {{value}}"
+      "ambiguous": "无法确定改回 {{value}}",
+      "filmsReverted": "按片改回影片 {{value}}",
+      "unverifiable": "没有刮削原文、未动 {{value}}",
+      "ruleSkipped": "别名规则改走、跳过 {{value}}",
+      "moveFailed": "改名失败 {{value}}"
     }
   },
   "status": {

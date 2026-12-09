@@ -15181,6 +15181,26 @@ export const TagTranslationRepairResultSchema = {
             type: 'integer',
             title: 'Ambiguous Skipped',
             default: 0
+        },
+        films_reverted: {
+            type: 'integer',
+            title: 'Films Reverted',
+            default: 0
+        },
+        unverifiable_skipped: {
+            type: 'integer',
+            title: 'Unverifiable Skipped',
+            default: 0
+        },
+        rule_skipped: {
+            type: 'integer',
+            title: 'Rule Skipped',
+            default: 0
+        },
+        move_failed: {
+            type: 'integer',
+            title: 'Move Failed',
+            default: 0
         }
     },
     type: 'object',
