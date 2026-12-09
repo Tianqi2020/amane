@@ -281,12 +281,12 @@
       "gluedUnknownSkipped": "无依据未拆 {{value}}"
     },
     "translationFailed": {
-      "title": "翻译失败，影片仍是原文",
+      "title": "当时翻译失败，影片保留了原文",
       "summary": "翻译失败：{{fields}}（{{reasons}}）",
       "separator": "、",
       "item": "{{field}}：{{reason}}",
       "times": "，{{count}} 次",
-      "hint": "翻译服务恢复后，可重新刮削这部影片补上译文。",
+      "hint": "翻译服务恢复后，可重新刮削这部影片补上译文；重刮成功后，这条旧任务上的标记不会消失。",
       "field": {
         "title": "标题",
         "plot": "简介",
@@ -780,9 +780,10 @@
   },
   "translationFailed": {
     "badge": "翻译失败",
-    "badgeTooltip": "翻译服务出错，这部影片仍是原文；展开查看字段与原因",
+    "badgeTooltip": "这次刮削时翻译失败，影片当时保留了原文；展开查看字段与原因。重刮成功后，这条旧任务的标记不会消失",
     "descendants": "翻译失败 {{count}}",
-    "descendantsTooltip": "后续刮削里有 {{count}} 部翻译失败，影片仍是原文",
-    "filter": "有翻译失败"
+    "descendantsTooltip": "后续刮削里有 {{count}} 部当时翻译失败；重刮成功后，旧任务的标记不会消失",
+    "filter": "有翻译失败",
+    "filterHint": "已叠加状态 / 类型条件（须同时满足）。标记按刮削当时的结果，重刮成功后旧任务仍会留着。"
   }
 }
