@@ -155,3 +155,14 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
                     )
                 )
         return rows, total
+
+    async def list_stale_provenance_ids(self, stage: str, current_fingerprint: str) -> list[int]:
+        """该步骤指纹与当前不同的全部影片 id, 升序 (不分页, 供按步骤整批重做)."""
+        recorded_fp = _fingerprint_of(stage)
+        async with self._session() as session:
+            stmt = (
+                select(col(ScrapeProvenance.metadata_id))
+                .where(recorded_fp.is_not(None), recorded_fp != current_fingerprint)
+                .order_by(col(ScrapeProvenance.metadata_id))
+            )
+            return list((await session.exec(stmt)).all())

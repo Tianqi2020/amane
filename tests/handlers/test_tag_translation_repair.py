@@ -468,3 +468,46 @@ async def test_repair_never_renames_a_fullwidth_vr_spelling(repo: Repository) ->
     await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
 
     assert await _tag_names(repo) == ["ＶＲ専用"]
+
+
+async def test_repair_keeps_only_the_translation_when_a_film_has_both(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """台账 Q27: 同一部片里日文原词与译名表里它的中文译词并存时只留译词; 库里全局改名没成也一样."""
+    await repo.upsert_metadata("A-1", tags=["フェラ", "口交", "巨乳"])
+    await repo.upsert_metadata("A-2", tags=["ハーレム", "后宫"])
+    await repo.upsert_metadata("B-1", tags=["フェラ"])
+    await repo.upsert_metadata("C-1", tags=["口交", "后宫"])
+    await _add_rows(repo, [("フェラ", "口交"), ("ハーレム", "后宫")])
+    real = type(repo).move_library_tag
+
+    async def flaky(self: Repository, old: str, new: str, **kwargs: bool):
+        if old == "フェラ":
+            raise RuntimeError("boom")
+        return await real(self, old, new, **kwargs)
+
+    monkeypatch.setattr(type(repo), "move_library_tag", flaky)
+
+    first = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert first.success and first.result is not None
+    assert first.result.move_failed == 1 and first.result.films_deduped == 1
+    tags = await _film_tags(repo)
+    assert tags["A-1"] == ["口交", "巨乳"]
+    assert tags["A-2"] == ["后宫"]  # 全局改名成功的那条, 同片重复随合并去掉, 不算在这一步里
+    assert tags["B-1"] == ["フェラ"]  # 没有译词并存的片不动
+    assert tags["C-1"] == ["口交", "后宫"]
+    # 去重的影片进 NFO 同步, 且不写别名规则.
+    syncs = [
+        NfoFieldSyncPayload.model_validate(t.payload)
+        for t in await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    ]
+    a1 = await repo.get_metadata_by_number("A-1")
+    assert a1 is not None
+    assert any(a1.id in p.metadata_ids and any(r.old == "フェラ" and r.new == "口交" for r in p.renames) for p in syncs)
+    assert not [r for r in await repo.list_facet_rules(FacetKind.TAG) if r.source_name == "フェラ"]
+
+    second = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert second.result is not None and second.result.films_deduped == 0
+    assert await _film_tags(repo) == tags

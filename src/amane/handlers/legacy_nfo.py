@@ -4,7 +4,7 @@
 否则下一次普通刮削会用网上值覆盖, 判定白做. 人工审核经 ``update_metadata(MANUAL)`` 写入, 不受锁影响.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +22,7 @@ from ..db.models import RULE_REASON_PREFIX, IdentityVerdict, Metadata, NfoFieldR
 from ..db.repo_types import MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
+from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 
@@ -101,6 +102,15 @@ def chosen_value(
             if majority is None:
                 raise ValueError("custom value has no candidate")
             return majority
+
+
+def clean_chosen_tags(
+    field: MetadataField, value: FieldValue, rule_sets: Iterable[NfoTagRules], number: str
+) -> FieldValue:
+    """选定的候选值写库前再洗一遍标签: 旧记录里存的可能是还没清洗的生成型 / 拼坏标签; 其它字段与非列表值原样."""
+    if field is MetadataField.TAGS and isinstance(value, list):
+        return clean_imported_tags(value, rule_sets, number)
+    return value
 
 
 _FIELD_COLUMN = {"extrafanart": "extrafanart_urls", "score": "scores"}

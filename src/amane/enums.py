@@ -284,4 +284,5 @@ class TaskType(StrEnum):
     VIDEO_INFO_BACKFILL = "video_info_backfill"
     POSTER_UPSCALE = "poster_upscale"
     TAG_TRANSLATION_REPAIR = "tag_translation_repair"
+    NFO_TAG_REPAIR = "nfo_tag_repair"
     TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"
