@@ -16,6 +16,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ...enums import ActorField, ActorGender
 from ...parsing import split_actor_aliases
 from ...utils.collections import unique_ids
+from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
@@ -25,8 +26,10 @@ from ..facet_rules import (
     RulesByKind,
     apply_metadata_facet_fields,
     empty_rules_by_kind,
+    facet_field_values,
     resolve_name,
     rules_from_rows,
+    write_facet_field_values,
 )
 from ..models import (
     FAVORITE_FACET_ENTITIES,
@@ -709,9 +712,51 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
     return out
 
 
+async def _existing_entity_name(
+    session: AsyncSession, spec: _ScalarFacetSpec, value: str, rules: Mapping[str, RuleEntry]
+) -> str:
+    """库里没有同名实体、但有比对键相同的实体时, 改用那个实体的名字 (再套一次规则).
+
+    同键有多个实体时取关联影片最多的, 打平取 id 最小; 解析后被剔除时保留原值.
+    """
+    entity = spec.entity
+    if (await session.exec(select(entity.id).where(entity.name == value).limit(1))).first() is not None:
+        return value
+    rows = (
+        await session.exec(select(entity.id, entity.name).where(entity.match_key == compute_match_key(value)))
+    ).all()
+    if not rows:
+        return value
+    if len(rows) == 1:
+        chosen = rows[0][1]
+    else:
+        counted = [
+            (-(await session.exec(select(count()).where(spec.meta_col == name))).one(), entity_id, name)
+            for entity_id, name in rows
+        ]
+        chosen = min(counted)[2]
+    resolved = resolve_name(chosen, rules)
+    return value if resolved is None else resolved
+
+
+async def align_scalar_facets_to_existing(session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind) -> None:
+    """片商 / 发行商 / 系列按比对键归到库里已有的实体名, 避免写出只差全半角、空白、标点的重名实体."""
+    for kind, spec in SCALAR_FACETS.items():
+        value = facet_field_values(meta).names(kind)
+        if not value:
+            continue
+        aligned = await _existing_entity_name(session, spec, value[0], rules_by_kind.get(kind, {}))
+        if aligned != value[0]:
+            write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
+
+
 async def apply_facet_rules_to_metadata(session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind) -> None:
-    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用."""
+    """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用.
+
+    规则之后, 标量分类再按比对键归到库里已有的同键实体; 须在投影重建之前, 投影按最终真值建实体.
+    """
     apply_metadata_facet_fields(meta, rules_by_kind)
+    await align_scalar_facets_to_existing(session, meta, rules_by_kind)
     session.add(meta)
     await session.flush()
 
