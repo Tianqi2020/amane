@@ -4,6 +4,7 @@
 字段链是聚合真值, 单源字段取值顺序与多源字段拼接顺序都由它决定.
 执行: 未声明依赖的节点并发请求, 声明 ``SourceTrait.NEEDS_PARTIAL`` 的来源在第二段并发请求;
 段间把已定值的单源字段与第一段已抓到的图片地址交给第二段 (只读). 单源字段沿链取第一个非空值, 链上存在未处理节点时中断该字段.
+声明 ``SourceTrait.FALLBACK`` 的兜底来源不进字段链: 前两段与字段装配结束后按需作为第三段请求, 见 ``fallback``.
 不在 crawlers 映射中的站点标成已处理空结果, 不写入 failed / sites_queried, 也不调用 invoke_source.
 """
 
@@ -28,7 +29,16 @@ from ..observability import current, invoke_source
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .disagreement import find_field_disagreements
-from .identity import AUTHORITATIVE_SITES, SiteExclusion, build_views, exclusions_by_key, judge_new_sites, judge_sites
+from .fallback import judge_fallback, missing_fields, resolved_view, triggers
+from .identity import (
+    AUTHORITATIVE_SITES,
+    SiteExclusion,
+    SiteView,
+    build_views,
+    exclusions_by_key,
+    judge_new_sites,
+    judge_sites,
+)
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -144,11 +154,13 @@ async def aggregate(
     multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
+    fallback_sites: frozenset[SourceName] = frozenset(),
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
 
-    graph = build_graph(field_priority, fl, multi_lang_sites=multi_lang_sites)
+    # 兜底来源不进字段链, 否则它们在链上的未处理节点会中断字段取值.
+    graph = build_graph(_without_sites(field_priority, fallback_sites), fl, multi_lang_sites=multi_lang_sites)
     current().debug("fetch graph built", graph=str(graph))
     state = await execute_graph(
         graph,
@@ -158,6 +170,7 @@ async def aggregate(
         on_progress=on_progress,
         deferred_sites=deferred_sites,
         load_rules=load_rules,
+        fallback_sites=fallback_sites,
     )
 
     if not state.fetched:
@@ -190,6 +203,14 @@ async def aggregate(
         field_disagreements=state.disagreements,
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
     )
+
+
+def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName]) -> FieldPriority:
+    """各字段的站点顺序去掉 ``sites``; 没有要去掉的站时原样返回."""
+    drop = {str(site) for site in sites}
+    if not drop:
+        return field_priority
+    return {field: [site for site in field_priority[field] if str(site) not in drop] for field in ALL_FIELDS}
 
 
 def _unique_exclusions(excluded: Mapping[SourceKey, SiteExclusion]) -> list[SiteExclusion]:
@@ -242,6 +263,7 @@ async def execute_graph(
     on_progress: ProgressCallback | None = None,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
+    fallback_sites: frozenset[SourceName] = frozenset(),
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -286,6 +308,9 @@ async def execute_graph(
         await _report_progress(on_progress, state, second, field_total)
 
     _assemble_aggregate_fields(graph, state)
+    await _guarded_fallback(
+        graph, state, query, crawlers, snapshots, fallback_sites, load_rules=load_rules, queried=queried, rules=rules
+    )
     _fill_actor_genders(state.result, state.usable)
     state.disagreements = find_field_disagreements(
         state.result,
@@ -857,3 +882,117 @@ async def _fetch_one(
     if fetched is None:
         return node, None
     return node, _normalize_source_text(fetched)
+
+
+async def _guarded_fallback(
+    graph: FetchGraph,
+    state: ExecutionState,
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    fallback_sites: Collection[SourceName],
+    *,
+    load_rules: LoadRules | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> None:
+    """第三段不影响前两段: 任何意外都只记日志, 已定的取值保持原样."""
+    names = sorted(str(site) for site in fallback_sites if str(site) in crawlers)
+    if not names:
+        return
+    try:
+        await _run_fallback(graph, state, query, crawlers, snapshots, names, load_rules, queried, rules)
+    except Exception:
+        current().exception("fallback phase failed", number=query.number, sites=names)
+
+
+async def _run_fallback(
+    graph: FetchGraph,
+    state: ExecutionState,
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    names: Sequence[str],
+    load_rules: LoadRules | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> None:
+    """第三段: 前两段结束后, 缺关键字段 (或权威站无结果) 时按序请求兜底来源, 通过身份核对的才补空字段.
+
+    兜底来源之间串行 (存档站要限速); 前一个把关键字段补齐了就不再请求后一个.
+    """
+    chain = [(node.site, node.cache_key) for node in graph.field_chains[MetadataField.TITLE]]
+    reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES)
+    if not reasons:
+        return
+    current().info("fallback triggered", number=query.number, triggers=[str(r) for r in reasons], sites=list(names))
+    partial = copy.deepcopy(state.result)
+    nodes = [FetchNode(site=name, lang=None) for name in names]
+    for node in _drop_unrouted(state, nodes, query, crawlers, snapshots, partial):
+        key = node.cache_key
+        _, data = await _fetch_one(node, query, crawlers, snapshots, partial)
+        state.sites_queried.append(key)
+        if data is None:
+            state.fetched[key] = None
+            state.failed.append(key)
+            continue
+        state.fetched[key] = data
+        verdict = judge_fallback(node.site, data, _fallback_references(graph, state))
+        if not verdict.accepted:
+            exclusion = verdict.to_exclusion()
+            exclusion.cache_keys.append(key)
+            state.excluded[key] = exclusion
+            current().warning(
+                "fallback result discarded",
+                site=node.site,
+                number=query.number,
+                reason=str(verdict.reason),
+                agree=[str(d) for d in verdict.agree],
+                conflict=[str(d) for d in verdict.conflict],
+                references=list(verdict.references),
+            )
+            continue
+        current().info(
+            "fallback result accepted", site=node.site, number=query.number, agree=[str(d) for d in verdict.agree]
+        )
+        await _fill_from_fallback(graph, state, node, data, load_rules, queried, rules)
+        if not missing_fields(state.result):
+            return
+
+
+def _fallback_references(graph: FetchGraph, state: ExecutionState) -> list[SiteView]:
+    """兜底结果的参照: 前两段主群各站的视图; 没有主群 (全空或身份未定) 时用已定值标量合成一个."""
+    main = set(state.main_sites)
+    views = build_views((node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in main)
+    return views or resolved_view(state.result)
+
+
+async def _fill_from_fallback(
+    graph: FetchGraph,
+    state: ExecutionState,
+    node: FetchNode,
+    data: MediaMetadata,
+    load_rules: LoadRules | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> None:
+    """只补空字段: 标量借 ``_resolve_scalars`` (已有 ``field_sources`` 的字段跳过, 分类字段照常过治理规则),
+    封面 / 缩略图 / 剧照只在整项为空时补; 来源标站名 (``field_sources`` / 剧照按站键)."""
+    key = node.cache_key
+    only = FetchGraph(
+        nodes=[node], field_chains={field: [node] for field in ALL_FIELDS}, field_language=graph.field_language
+    )
+    rules = await _load_rules(load_rules, only, state, queried, base=rules)
+    _resolve_scalars(only, state, rules)
+    result = state.result
+    if result.field_sources.get(MetadataField.RELEASE) == key:
+        result.release_physical = result.release_physical or data.release_physical
+        result.release_digital = result.release_digital or data.release_digital
+    if not result.poster_urls:
+        result.poster_urls = list(dict.fromkeys(data.poster_urls))
+    if not result.thumb_urls:
+        result.thumb_urls = list(dict.fromkeys(data.thumb_urls))
+    if not any(result.extrafanart_urls.values()) and data.extrafanart:
+        result.extrafanart_urls = {key: list(data.extrafanart)}
+    if data.source_url:
+        result.source_urls.setdefault(key, data.source_url)
