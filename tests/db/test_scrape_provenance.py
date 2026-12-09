@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 def test_migration_single_head_and_creates_table(tmp_path: Path) -> None:
     cfg = alembic_config(tmp_path / "m.db")
     assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1
-    command.upgrade(cfg, "f139729271a5")
+    command.upgrade(cfg, "06c77c47af29")
     url = cfg.get_main_option("sqlalchemy.url")
     assert url is not None
     engine = create_engine(url)
@@ -39,7 +39,7 @@ def test_migration_single_head_and_creates_table(tmp_path: Path) -> None:
     fks = inspector.get_foreign_keys("scrape_provenance")
     assert fks[0]["referred_table"] == "metadata"
     assert fks[0].get("options", {}).get("ondelete") == "CASCADE"
-    command.downgrade(cfg, "f139729271a5")
+    command.downgrade(cfg, "06c77c47af29")
     assert "scrape_provenance" not in inspect(engine).get_table_names()
     engine.dispose()
 
