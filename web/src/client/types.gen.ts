@@ -8522,6 +8522,10 @@ export type TagTranslateLeftoverResult = {
      */
     nfo_sync_tasks?: number;
     /**
+     * Nfo Sync Disabled
+     */
+    nfo_sync_disabled?: boolean;
+    /**
      * Items
      */
     items?: Array<TagTranslateLeftoverItem>;
