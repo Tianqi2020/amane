@@ -60,7 +60,8 @@
     "nfo": "NFO conflicts",
     "series": "Series folders",
     "duplicates": "Duplicates",
-    "identity": "Video identity"
+    "identity": "Video identity",
+    "facetDedup": "Duplicate names"
   },
   "series": {
     "empty": "No series folders to confirm",
@@ -178,5 +179,66 @@
       "same": "Same film",
       "different": "Not the same"
     }
+  },
+  "facetDedup": {
+    "view": {
+      "pending": "To review",
+      "history": "Merged"
+    },
+    "emptyPending": "No duplicate names waiting for review",
+    "emptyHistory": "Nothing has been merged yet",
+    "kinds": {
+      "actor": "Actor",
+      "director": "Director",
+      "tag": "Tag",
+      "studio": "Studio",
+      "publisher": "Publisher",
+      "series": "Series",
+      "user_tag": "User tag"
+    },
+    "source": {
+      "key": "Differs only in symbols or spaces",
+      "rule": "Similar names",
+      "llm": "Model judgment"
+    },
+    "status": {
+      "pending": "To review",
+      "merged": "Merged",
+      "rejected": "Not the same",
+      "auto_merged": "Merged automatically",
+      "undone": "Undone"
+    },
+    "columns": {
+      "kind": "Kind",
+      "names": "Spellings (tick the ones to merge, pick the standard name)",
+      "result": "Result",
+      "verdict": "Basis"
+    },
+    "count": "{{num}} films",
+    "custom": "Other",
+    "customPlaceholder": "Type a new name as the standard name",
+    "includeName": "Merge \"{{name}}\"",
+    "needTwo": "Tick at least two spellings to merge",
+    "actions": {
+      "merge": "Merge",
+      "reject": "Not the same",
+      "undo": "Undo"
+    },
+    "confirmMergeTitle": "Confirm merge",
+    "confirmMerge": "Merge {{num}} spellings into \"{{name}}\"; the name on the films changes with it.",
+    "syncNote": "The NFO files of the affected films are rewritten automatically after the merge.",
+    "reorganizeLabel": "Also reorganize by template (moves folders)",
+    "reorganizeWarning": "Emby treats a moved folder as a new item, so watch history may be lost.",
+    "confirmUndo": "Only films that still use \"{{name}}\" are changed back to their old spelling; anything you edited since stays. The NFO files are restored too. Undo?",
+    "merged": "Merged",
+    "rejected": "Marked as not the same; it will not be suggested again",
+    "undone": "Undone",
+    "confirmMerge_one": "facetDedup.confirmMerge",
+    "confirmMerge_other": "facetDedup.confirmMerge",
+    "count_one": "facetDedup.count",
+    "count_other": "facetDedup.count",
+    "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
+    "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
+    "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?"
   }
 }

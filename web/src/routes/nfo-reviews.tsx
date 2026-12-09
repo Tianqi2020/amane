@@ -14,10 +14,11 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, stripSearchParams } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { z } from "zod";
 import {
   listNfoReviewsOptions,
   listNfoReviewsQueryKey,
@@ -30,13 +31,27 @@ import type {
   NfoReviewStatus,
 } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
+import {
+  FacetDedupReviews,
+  useFacetDedupPendingCount,
+} from "@/components/reviews/facet-dedup-reviews";
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 
-export const Route = createFileRoute("/nfo-reviews")({ component: NfoReviewsPage });
+const TABS = ["nfo", "series", "duplicates", "identity", "facetDedup"] as const;
+
+const nfoReviewsSearchSchema = z.object({
+  tab: z.enum(TABS).catch("nfo").default("nfo"),
+});
+
+export const Route = createFileRoute("/nfo-reviews")({
+  validateSearch: nfoReviewsSearchSchema,
+  search: { middlewares: [stripSearchParams({ tab: "nfo" })] },
+  component: NfoReviewsPage,
+});
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "llm", "manual"] as const satisfies readonly NfoReviewStatus[];
@@ -218,15 +233,37 @@ function CustomDialog({
 
 function NfoReviewsPage() {
   const { t } = useTranslation("nfoReviews");
+  const { tab } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const dedupPending = useFacetDedupPendingCount();
   return (
     <Stack gap="md">
       <Title order={2}>{t("title")}</Title>
-      <Tabs defaultValue="nfo" keepMounted={false}>
+      <Tabs
+        value={tab}
+        onChange={(v) => {
+          const next = TABS.find((x) => x === v);
+          if (next != null) void navigate({ search: { tab: next } });
+        }}
+        keepMounted={false}
+      >
         <Tabs.List>
           <Tabs.Tab value="nfo">{t("tabs.nfo")}</Tabs.Tab>
           <Tabs.Tab value="series">{t("tabs.series")}</Tabs.Tab>
           <Tabs.Tab value="duplicates">{t("tabs.duplicates")}</Tabs.Tab>
           <Tabs.Tab value="identity">{t("tabs.identity")}</Tabs.Tab>
+          <Tabs.Tab
+            value="facetDedup"
+            rightSection={
+              dedupPending > 0 ? (
+                <Badge size="sm" circle>
+                  {dedupPending}
+                </Badge>
+              ) : undefined
+            }
+          >
+            {t("tabs.facetDedup")}
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts />
@@ -239,6 +276,9 @@ function NfoReviewsPage() {
         </Tabs.Panel>
         <Tabs.Panel value="identity" pt="md">
           <IdentityReviews />
+        </Tabs.Panel>
+        <Tabs.Panel value="facetDedup" pt="md">
+          <FacetDedupReviews />
         </Tabs.Panel>
       </Tabs>
     </Stack>

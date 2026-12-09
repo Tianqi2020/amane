@@ -12,6 +12,7 @@ import type {
   ContentType,
   DownloadableResource,
   EmbeddingKind,
+  FacetDedupKind,
   FacetKind,
   FacetSortField,
   FeedItemReadState,
@@ -45,7 +46,7 @@ export type TaskPayload = SubmitTaskData["body"];
 export type SubmittableTaskType = TaskPayload["type"];
 
 /** 面板专用类型: 由页内面板发起, 不出现在手动提交入口. */
-export type PanelOnlyTaskType = "delete" | "semantic_benchmark";
+export type PanelOnlyTaskType = "delete" | "semantic_benchmark" | "facet_dedup";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
 
@@ -120,6 +121,8 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "actor_push",
   "test_mode_undo",
   "series_refresh",
+  "facet_dedup",
+  "nfo_field_sync",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
@@ -188,6 +191,15 @@ export const FEED_ITEM_STATES = exhaustiveTuple<FeedItemState>()("active", "igno
 export const FEED_ITEM_READ_STATES = exhaustiveTuple<FeedItemReadState>()("unread", "read", "all");
 
 /** 分类浏览页 kind (演员已独立为 /actors). */
+/** 支持「查找重复」的分类. */
+export const FACET_DEDUP_KINDS = exhaustiveTuple<FacetDedupKind>()(
+  "studio",
+  "publisher",
+  "series",
+  "actor",
+  "tag",
+);
+
 export const CATALOG_FACET_KINDS = exhaustiveTuple<Exclude<FacetKind, "actor">>()(
   "director",
   "tag",

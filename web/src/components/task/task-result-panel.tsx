@@ -92,6 +92,10 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "discard":
     case "discard_restore":
       return <EmptyHint visible={!failed} />;
+    case "facet_dedup":
+      return <FacetDedupCounts result={result} />;
+    case "nfo_field_sync":
+      return <NfoFieldSyncCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
@@ -167,6 +171,76 @@ function SemanticCounts({ result }: { result: Extract<TaskResult, { type: "seman
       {result.failed > 0 && (
         <Badge variant="light" color="red">
           {t("result.semanticFailed", { value: result.failed })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "facet_dedup" }> }) {
+  const { t } = useTranslation("tasks");
+  const autoMerged = result.auto_merged ?? 0;
+  const pending = result.pending ?? 0;
+  const skipped = result.skipped ?? 0;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.facetDedup.autoMerged", { value: autoMerged })}
+        </Badge>
+        <Badge variant="light" color="blue">
+          {t("result.facetDedup.pending", { value: pending })}
+        </Badge>
+        {skipped > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.facetDedup.skipped", { value: skipped })}
+          </Badge>
+        )}
+      </Group>
+      {result.llm_unconfigured === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.llmUnconfigured")}
+        </Text>
+      )}
+      {result.llm_failed === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.llmFailed")}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function NfoFieldSyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "nfo_field_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const notFound = result.not_found ?? 0;
+  const failed = result.failed ?? 0;
+  const reorganize = result.reorganize_tasks ?? 0;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.nfoSync.patched", { value: result.patched ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.nfoSync.unchanged", { value: result.unchanged ?? 0 })}
+      </Badge>
+      {notFound > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.nfoSync.notFound", { value: notFound })}
+        </Badge>
+      )}
+      {failed > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.nfoSync.failed", { value: failed })}
+        </Badge>
+      )}
+      {reorganize > 0 && (
+        <Badge variant="light" color="blue">
+          {t("result.nfoSync.reorganize", { value: reorganize })}
         </Badge>
       )}
     </Group>

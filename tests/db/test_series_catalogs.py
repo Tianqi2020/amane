@@ -52,9 +52,9 @@ async def test_series_without_catalog_needs_films_and_no_link(repo: Repository) 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_two_local_series_share_one_catalog(repo: Repository) -> None:
-    """同一 DMM 系列 ID 只有一张清单, 名字写法不同的本地系列都关联上去."""
+    """同一 DMM 系列 ID 只有一张清单, 名字不同的本地系列 (全半角差异已在写库时归一, 不算) 都关联上去."""
     first = await _series_id(repo, "系列 A")
-    second = await _series_id(repo, "系列　A")
+    second = await _series_id(repo, "系列 A (旧名)")
     one = await repo.link_series_catalog(first, "100", "系列 A")
     two = await repo.link_series_catalog(second, "100", "别名")
     assert one.id == two.id
