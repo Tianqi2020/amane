@@ -733,7 +733,9 @@ async def _resolve_local(
     url: str, store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
 ) -> Path | None:
     """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出)."""
-    return await store.acquire(url, client, max_bytes=max_bytes)
+    path = await store.acquire(url, client, max_bytes=max_bytes)
+    # 整理落盘与写入库内的海报 / 封面: 有有效的超分成品就用成品, 否则是原图.
+    return await store.preferred(url, path) if path is not None else None
 
 
 async def _acquire_first_hit(
@@ -1763,6 +1765,9 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         if payload.remove_unreferenced_resources:
             live_urls, live_hashes = await collect_live_resource_refs(self._repo)
             resources_removed = await self._resource_store.purge_unreferenced(live_urls, live_hashes)
+            # resources-sr 里没有任何记录登记的成品 (记录已删、输出格式换了遗留的) 一并清掉, 计入 resources_removed.
+            orphan_products, _ = await self._resource_store.purge_orphan_products()
+            resources_removed += orphan_products
 
         logger.info("cleanup completed", files_removed=files_removed, resources_removed=resources_removed)
 

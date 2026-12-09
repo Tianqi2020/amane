@@ -264,6 +264,7 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
             DataUsageType.DATABASE_BACKUP
             | DataUsageType.GFRIENDS_INDEX
             | DataUsageType.SR_TOOLS
+            | DataUsageType.SR_POSTERS
             | DataUsageType.SEMANTIC_MODELS
         ):
             return await _clear_file_group(runtime, kind)

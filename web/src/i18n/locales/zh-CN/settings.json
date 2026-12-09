@@ -826,6 +826,7 @@
           "discard_restore": "弃置恢复",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签"
         },
         "$": {
@@ -849,6 +850,7 @@
             "discard_restore": "弃置恢复",
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
+            "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签"
           }
         }
@@ -874,12 +876,33 @@
     },
     "sr": {
       "enabled": {
-        "label": "刮削时超分",
-        "description": "若关闭可用定时任务在空闲时超分"
+        "label": "允许批量超分",
+        "description": "刮削时不再超分; 开启后才能运行「补做海报超分」任务 (手动提交或定时), 它会集中处理库里还没超分的低分辨率海报. 关闭时该任务不运行"
       },
       "max_dim_threshold": {
-        "label": "超分尺寸阈值",
-        "description": "仅当图像长边小于此值时超分"
+        "label": "超分尺寸阈值 (长边)",
+        "description": "仅当图像长边小于此值时超分. 与「短边阈值」「文件大小阈值」须同时满足; 已超分的按原图判"
+      },
+      "min_short_side": {
+        "label": "超分短边阈值",
+        "description": "仅当图像短边小于此值时超分 (与长边阈值并存, 须同时满足)"
+      },
+      "outscale": {
+        "label": "放大倍数",
+        "description": "超分成品是原图的几倍大. 模型原生 4 倍, 取 2 / 3 倍时先放大再用 Lanczos 缩小到目标",
+        "options": {
+          "2": "2 倍",
+          "3": "3 倍",
+          "4": "4 倍"
+        }
+      },
+      "jpeg_quality": {
+        "label": "JPEG / WebP 质量",
+        "description": "成品由 Pillow 编码 (工具只出无损中间图); 仅 JPEG 与 WebP 使用"
+      },
+      "tile": {
+        "label": "分块大小",
+        "description": "0 为自动. 显存吃紧时可填 200 / 400 / 512; 分块大小不影响画质"
       },
       "max_bytes_threshold": {
         "label": "超分文件大小阈值 (字节)",
@@ -895,7 +918,7 @@
       },
       "output_format": {
         "label": "输出格式",
-        "description": "超分后输出的图片格式",
+        "description": "超分成品的图片格式; 原图另存, 不会被覆盖",
         "options": {
           "jpg": "JPEG",
           "png": "PNG",
@@ -904,7 +927,7 @@
       },
       "concurrency": {
         "label": "超分并发数",
-        "description": "同时运行的超分进程数上限, 过高会与本机其他 GPU 程序争抢显存"
+        "description": "同时运行的超分进程数上限 (全局, 跨任务), 过高会与本机其他 GPU 程序争抢显存"
       },
       "tta": {
         "label": "启用 TTA (测试时增强)",

@@ -2282,6 +2282,7 @@ export const DataUsageTypeSchema = {
         'semantic_index',
         'semantic_models',
         'sr_tools',
+        'sr_posters',
         'gfriends_index',
         'agent_sessions',
         'plugins',
@@ -5576,8 +5577,12 @@ export const HotSettingsSchema = {
                 enabled: false,
                 max_dim_threshold: 1200,
                 max_bytes_threshold: 2097152,
+                min_short_side: 800,
+                outscale: 4,
                 preset: 'waifu-photo-2x',
                 output_format: 'jpg',
+                tile: 0,
+                jpeg_quality: 92,
                 tta: false,
                 concurrency: 2
             }
@@ -11643,6 +11648,225 @@ export const PluginResponseSchema = {
     title: 'PluginResponse'
 } as const;
 
+export const PosterUpscaleResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type',
+            default: 'poster_upscale'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        upscaled: {
+            type: 'integer',
+            title: 'Upscaled',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        placed: {
+            type: 'integer',
+            title: 'Placed',
+            default: 0
+        },
+        place_failed: {
+            type: 'integer',
+            title: 'Place Failed',
+            default: 0
+        },
+        place_kept: {
+            type: 'integer',
+            title: 'Place Kept',
+            default: 0
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes'
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
+        },
+        legacy_total: {
+            type: 'integer',
+            title: 'Legacy Total',
+            default: 0
+        },
+        repaired: {
+            type: 'integer',
+            title: 'Repaired',
+            default: 0
+        },
+        repair_failed: {
+            type: 'integer',
+            title: 'Repair Failed',
+            default: 0
+        },
+        repair_backoff: {
+            type: 'integer',
+            title: 'Repair Backoff',
+            default: 0
+        },
+        recropped: {
+            type: 'integer',
+            title: 'Recropped',
+            default: 0
+        },
+        recrop_failed: {
+            type: 'integer',
+            title: 'Recrop Failed',
+            default: 0
+        },
+        place_pending: {
+            type: 'integer',
+            title: 'Place Pending',
+            default: 0
+        },
+        remaining: {
+            type: 'integer',
+            title: 'Remaining',
+            default: 0
+        },
+        unloaded: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unloaded'
+        }
+    },
+    type: 'object',
+    title: 'PosterUpscaleResult'
+} as const;
+
+export const PosterUpscaleSubmissionSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只处理该库的影片; 缺省为全部库',
+            'x-widget': 'LibraryPicker'
+        },
+        media_file_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Media File Ids',
+            description: '只处理这些影片文件的海报; 缺省不限'
+        },
+        limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit',
+            description: '单次最多尝试超分的海报数 (成功与失败都计); 空表示不限'
+        },
+        window_start: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window Start',
+            description: '开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00'
+        },
+        window_end: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window End',
+            description: '截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限'
+        },
+        deadline: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Deadline',
+            description: '截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的'
+        },
+        force: {
+            type: 'boolean',
+            title: 'Force',
+            description: '已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'PosterUpscaleSubmission'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -12363,7 +12587,8 @@ export const RoutineTypeSchema = {
         'r18_import',
         'rescrape',
         'semantic_index',
-        'series_refresh'
+        'series_refresh',
+        'poster_upscale'
     ],
     title: 'RoutineType'
 } as const;
@@ -12843,6 +13068,9 @@ export const ScheduleCreateRequestSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Submission',
@@ -12850,6 +13078,7 @@ export const ScheduleCreateRequestSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -12938,6 +13167,9 @@ export const ScheduleResponseSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Payload',
@@ -12945,6 +13177,7 @@ export const ScheduleResponseSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -13051,12 +13284,16 @@ export const ScheduleUpdateRequestSchema = {
                         },
                         {
                             $ref: '#/components/schemas/SeriesRefreshSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/PosterUpscaleSubmission'
                         }
                     ],
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
                             cleanup: '#/components/schemas/CleanupSubmission',
+                            poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                             r18_import: '#/components/schemas/R18ImportSubmission',
                             rescrape: '#/components/schemas/RescrapeSubmission',
                             semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -15358,6 +15595,23 @@ export const SrConfigSchema = {
             title: 'Max Bytes Threshold',
             default: 2097152
         },
+        min_short_side: {
+            type: 'integer',
+            maximum: 8192,
+            minimum: 64,
+            title: 'Min Short Side',
+            default: 800
+        },
+        outscale: {
+            type: 'integer',
+            enum: [
+                2,
+                3,
+                4
+            ],
+            title: 'Outscale',
+            default: 4
+        },
         preset: {
             $ref: '#/components/schemas/SrPreset',
             default: 'waifu-photo-2x'
@@ -15371,6 +15625,20 @@ export const SrConfigSchema = {
             ],
             title: 'Output Format',
             default: 'jpg'
+        },
+        tile: {
+            type: 'integer',
+            maximum: 4096,
+            minimum: 0,
+            title: 'Tile',
+            default: 0
+        },
+        jpeg_quality: {
+            type: 'integer',
+            maximum: 100,
+            minimum: 50,
+            title: 'Jpeg Quality',
+            default: 92
         },
         tta: {
             type: 'boolean',
@@ -15389,6 +15657,57 @@ export const SrConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'SrConfig'
+} as const;
+
+export const SrPendingResponseSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '``sr.enabled``: 关闭时批量超分任务不运行'
+        },
+        pending_posters: {
+            type: 'integer',
+            title: 'Pending Posters',
+            description: '待超分的海报资源数 (按资源去重)'
+        },
+        pending_media_files: {
+            type: 'integer',
+            title: 'Pending Media Files',
+            description: '用到这些海报的影片文件数'
+        },
+        legacy_inplace: {
+            type: 'integer',
+            title: 'Legacy Inplace',
+            description: '带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切'
+        },
+        legacy_originals: {
+            type: 'integer',
+            title: 'Legacy Originals',
+            description: '其中有来源地址的 (封面、海报、剧照等) 资源数'
+        },
+        legacy_crops: {
+            type: 'integer',
+            title: 'Legacy Crops',
+            description: '其中裁切派生的资源数'
+        },
+        legacy_backoff: {
+            type: 'integer',
+            title: 'Legacy Backoff',
+            description: '其中上次取回失败、还在退避期的资源数'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'pending_posters',
+        'pending_media_files',
+        'legacy_inplace',
+        'legacy_originals',
+        'legacy_crops',
+        'legacy_backoff'
+    ],
+    title: 'SrPendingResponse'
 } as const;
 
 export const SrPresetSchema = {
@@ -15774,6 +16093,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/SeriesRefreshSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/PosterUpscaleSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
@@ -15789,6 +16111,7 @@ export const TaskBatchSubmitRequestSchema = {
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
+                        poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                         r18_import: '#/components/schemas/R18ImportSubmission',
                         refresh: '#/components/schemas/RefreshSubmission',
                         rescrape: '#/components/schemas/RescrapeSubmission',
@@ -16767,6 +17090,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SeriesRefreshResult'
                         },
                         {
+                            $ref: '#/components/schemas/PosterUpscaleResult'
+                        },
+                        {
                             $ref: '#/components/schemas/TestModeUndoResult'
                         },
                         {
@@ -16797,6 +17123,7 @@ export const TaskResponseSchema = {
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
                             rescrape: '#/components/schemas/RescrapeResult',
@@ -16983,6 +17310,7 @@ export const TaskTypeSchema = {
         'discard_restore',
         'facet_dedup',
         'nfo_field_sync',
+        'poster_upscale',
         'tag_translation_repair'
     ],
     title: 'TaskType'
@@ -17490,6 +17818,7 @@ export const TrashBatchKindSchema = {
         'file_marks',
         'duplicate',
         'restore',
+        'poster_upscale',
         'unknown'
     ],
     title: 'TrashBatchKind'
@@ -17759,6 +18088,22 @@ export const UpscaleResultSchema = {
         failed: {
             type: 'integer',
             title: 'Failed'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
         }
     },
     type: 'object',
