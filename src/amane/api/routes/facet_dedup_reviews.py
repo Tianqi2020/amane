@@ -115,4 +115,6 @@ async def undo_facet_dedup_review(review_id: int, repo: RepoDep, config: ConfigD
         raise HTTPException(status_code=404, detail="待确认项不存在")
     task_ids = await submit_nfo_sync(repo, config, reverse_sync_payloads(existing.kind, undone.restored))
     logger.info("facet dedup undone", review_id=review_id, restored=len(undone.restored), sync_tasks=task_ids)
-    return FacetDedupActionResponse(review=_item(undone.review), sync_task_ids=task_ids, skipped=undone.skipped)
+    return FacetDedupActionResponse(
+        review=_item(undone.review), sync_task_ids=task_ids, skipped=undone.skipped, restored=len(undone.restored)
+    )
