@@ -313,7 +313,7 @@ class AppRuntime:
         return handler.adjudicator if isinstance(handler, ScrapeHandler) else None
 
     async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
-        """审核页重试选定的取值按当前翻译配置翻译 (与刮削同一条路径); 第二项为 True 表示该翻译却没成."""
+        """审核页重试选定的取值按当前翻译配置翻译 (与刮削同一条路径); 第二项为 True 表示有翻译器却没翻成."""
         handler = self.worker.handler(TaskType.SCRAPE)
         if not isinstance(handler, ScrapeHandler):
             return value, True
