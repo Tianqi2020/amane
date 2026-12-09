@@ -228,6 +228,8 @@
       "llmDecided": "大模型判定 {{value}}",
       "seeded": "灌入种子 {{value}}",
       "translationFailed": "翻译失败 {{value}}",
+      "split": "拆开拼坏标签 {{value}}",
+      "skippedLocked": "跳过 (标签已上锁) {{value}}",
       "preview": "预览 (未写库)"
     },
     "tagRepair": {
