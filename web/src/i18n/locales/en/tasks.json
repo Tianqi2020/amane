@@ -553,6 +553,14 @@
       "catalog_id": {
         "label": "Catalog",
         "description": "Series catalog ID; use either this or the series ID, leave both empty for all series"
+      },
+      "subscribed_only": {
+        "label": "Subscribed series only",
+        "description": "Refresh only subscribed series catalogs and skip resolving new series; cannot be combined with series / catalog"
+      },
+      "subscribe": {
+        "label": "Subscribe after refresh",
+        "description": "Subscribe this series' catalog; only valid together with a series"
       }
     },
     "facet_dedup": {

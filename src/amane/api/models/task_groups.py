@@ -87,6 +87,8 @@ class TaskGroupClearGroup(BaseModel):
     """后续任务还没完成而留下."""
     skipped_failed_descendants: int = 0
     """后续任务有失败而留下."""
+    skipped_other_group_descendants: int = 0
+    """后续任务都已完成但在组外 (如被别的组共享), 为保住链根而留下; 不算失败."""
     removed: bool = False
     """组空了, 组行也删了."""
 
@@ -100,6 +102,7 @@ class TaskGroupClearResponse(BaseModel):
     skipped_status: int = 0
     skipped_pending_descendants: int = 0
     skipped_failed_descendants: int = 0
+    skipped_other_group_descendants: int = 0
     groups: list[TaskGroupClearGroup] = Field(default_factory=list)
     """按组汇总 (只列有任务被处理或留下的组)."""
 

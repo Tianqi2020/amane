@@ -553,11 +553,19 @@ class SeriesRefreshPayload(BaseModel):
         default=None, description="本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
     )
     catalog_id: int | None = Field(default=None, description="只刷新这个清单")
+    subscribed_only: bool = Field(
+        default=False, description="只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用"
+    )
+    subscribe: bool = Field(default=False, description="刷新后把该系列的清单设为已订阅; 只能与 series_id 同用")
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
         if self.series_id is not None and self.catalog_id is not None:
             raise ValueError("series_id 与 catalog_id 不能同时指定")
+        if self.subscribed_only and (self.series_id is not None or self.catalog_id is not None):
+            raise ValueError("subscribed_only 不能与 series_id / catalog_id 同时指定")
+        if self.subscribe and self.series_id is None:
+            raise ValueError("subscribe 只能与 series_id 一起使用")
         return self
 
 

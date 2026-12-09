@@ -12,7 +12,7 @@ from sqlmodel import Session, select
 from amane.db.models import TaskGroup, TaskGroupKind, TaskGroupStatus
 from tests.helpers import alembic_config
 
-_PREVIOUS = "4898f6ec5482"
+_PREVIOUS = "f139729271a5"
 _TARGET = "06c77c47af29"
 
 

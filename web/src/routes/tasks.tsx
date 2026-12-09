@@ -332,6 +332,7 @@ function TasksPage() {
     ...pauseTaskWorkerMutation(),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
+      invalidateTaskGroupQueries(queryClient);
     },
   });
   const resumeMutation = useMutation({
@@ -340,6 +341,7 @@ function TasksPage() {
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
       // 普通恢复等同「继续」, 启动时的待决定状态随之清掉.
       void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
+      invalidateTaskGroupQueries(queryClient);
     },
   });
 

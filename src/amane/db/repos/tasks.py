@@ -97,9 +97,14 @@ def _organize_file_ids(payload: dict[str, object]) -> list[int]:
 async def _reusable_queued_organize(
     session: AsyncSession, payload: dict[str, object], *, exclude: set[int]
 ) -> Task | None:
-    """同库、文件范围与 ``payload`` 有交集的排队整理任务 (最早的一条); 无文件范围的整理不参与复用."""
+    """可被刮削后继接管的排队整理 (最早的一条): 同库、文件范围有交集, 且只限「刮削派生的自动整理」.
+
+    旧任务的载荷须带 ``skip_organized`` (自动整理后继独有的标志), 新载荷也须带; 并且 ``library_id`` /
+    ``path`` / ``write_nfo`` / ``copy_resources`` / ``prune_empty_dirs`` 都与新载荷一致. 手动 / 批量提交与
+    分类改名同步 (``nfo_field_sync``) 建的整理有自己的选项与意图, 绝不被接管; 不满足就新建.
+    """
     ids = _organize_file_ids(payload)
-    if not ids:
+    if not ids or payload.get("skip_organized") is not True:
         return None
     stmt = text(
         "SELECT DISTINCT t.id FROM tasks t, json_each(t.payload, '$.media_file_ids') je "
@@ -113,9 +118,16 @@ async def _reusable_queued_organize(
         if candidate_id in exclude:
             continue
         task = await session.get(Task, candidate_id)
-        if task is not None and (task.payload or {}).get("library_id") == payload.get("library_id"):
+        if task is not None and _same_auto_organize(task.payload or {}, payload):
             return task
     return None
+
+
+_AUTO_ORGANIZE_KEYS = ("library_id", "path", "write_nfo", "copy_resources", "prune_empty_dirs")
+
+
+def _same_auto_organize(old: dict[str, object], new: dict[str, object]) -> bool:
+    return old.get("skip_organized") is True and all(old.get(k) == new.get(k) for k in _AUTO_ORGANIZE_KEYS)
 
 
 def _retarget_organize(task: Task, payload: dict[str, object], priority: int, root_id: int, group: int) -> None:
@@ -885,7 +897,7 @@ class TasksRepoMixin(RepositoryMixinBase):
 
         两道时间闸防止旧记录误认: 整理完成时间须晚于该行 ``created_at`` (文件 id 删除后会被复用, 旧记录属于别的文件),
         且晚于最近一次 DONE 的测试模式撤回 (撤回把落盘的文件还原, 此前的整理记录作废).
-        还须晚于该文件最近一次 DONE 的刮削: 已落盘的影片被重刮后, 新元数据要等新的整理才写进磁盘, 在此之前算未落盘.
+        还须在该文件最近一次 DONE 刮削完成之后「开始」(不是结束: 整理在刮削运行中就开始的用的是旧元数据): 已落盘的影片被重刮后, 新元数据要等新的整理才写进磁盘, 在此之前算未落盘.
         """
         by_id = {mf.id: mf for mf in files if mf.id is not None}
         if not by_id:
@@ -893,7 +905,12 @@ class TasksRepoMixin(RepositoryMixinBase):
         placed = coalesce(func.json_extract(col(Task.result), "$.organized"), 0) + coalesce(
             func.json_extract(col(Task.result), "$.misfit"), 0
         )
-        stmt = select(func.json_extract(col(Task.payload), "$.media_file_ids"), placed, col(Task.finished_at)).where(
+        stmt = select(
+            func.json_extract(col(Task.payload), "$.media_file_ids"),
+            placed,
+            col(Task.finished_at),
+            col(Task.started_at),
+        ).where(
             col(Task.type) == TaskType.ORGANIZE,
             col(Task.status) == TaskStatus.DONE,
             func.json_type(col(Task.payload), "$.media_file_ids") == "array",
@@ -923,7 +940,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                     )
                 )
             ).one()
-            for raw_ids, placed_n, finished_at in (await session.exec(stmt)).all():
+            for raw_ids, placed_n, finished_at, started_at in (await session.exec(stmt)).all():
                 ids = json.loads(raw_ids) if isinstance(raw_ids, str) else raw_ids
                 if not isinstance(ids, list) or not ids or placed_n < len(ids) or finished_at is None:
                     continue
@@ -934,7 +951,9 @@ class TasksRepoMixin(RepositoryMixinBase):
                     if media is None or finished_at <= media.created_at:
                         continue
                     scraped_at = last_scrape.get(file_id)
-                    if scraped_at is None or finished_at > scraped_at:
+                    # 按整理的「开始」时间对比刮削完成时间: 整理在刮削运行中就开始的, 用的是旧元数据,
+                    # 哪怕它在刮削完成之后才结束, 也不算按当前结果整理过.
+                    if scraped_at is None or (started_at or finished_at) > scraped_at:
                         done.add(file_id)
         return done
 

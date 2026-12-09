@@ -1311,7 +1311,11 @@
       },
       "password": {
         "label": "rar password",
-        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records"
+        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records. After a change, the old password is kept automatically to open earlier archives."
+      },
+      "previous_passwords": {
+        "label": "Previous rar passwords",
+        "description": "Old passwords kept after a password change, used to open earlier archives when restoring; maintained automatically on save"
       },
       "recovery_percent": {
         "label": "Recovery record (%)",

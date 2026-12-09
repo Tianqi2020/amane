@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import update
+from sqlmodel import col
 
 from amane.config import HotSettings
-from amane.db.models import MediaFileStatus, TaskGroupKind, TaskType
+from amane.db.models import MediaFileStatus, Task, TaskGroupKind, TaskStatus, TaskType
+from amane.db.repo_types import _utcnow
 from amane.handlers import OrganizeHandler, OrganizePayload
 
 if TYPE_CHECKING:
@@ -16,6 +20,11 @@ if TYPE_CHECKING:
     from amane.media import ResourceStore
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+def _auto(file_ids: list[int], *, library_id: int = 1) -> OrganizePayload:
+    """刮削派生的自动整理 (带 skip_organized)."""
+    return OrganizePayload(library_id=library_id, media_file_ids=file_ids, skip_organized=True)
 
 
 def _organize(file_ids: list[int], *, library_id: int = 1) -> dict[str, object]:
@@ -32,9 +41,7 @@ async def _claimed_scrape(repo: Repository, group_id: int | None = None) -> int:
 class TestFollowupReuse:
     async def test_reuses_the_queued_organize_of_the_same_file(self, repo: Repository) -> None:
         old_group = await repo.create_task_group(TaskGroupKind.SCAN, "old")
-        stale = await repo.create_task(
-            TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7]), group_id=old_group.id
-        )
+        stale = await repo.create_task(TaskType.ORGANIZE, _auto([7]), group_id=old_group.id)
         new_group = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "new")
         scrape_id = await _claimed_scrape(repo, new_group.id)
 
@@ -52,8 +59,44 @@ class TestFollowupReuse:
         links = await repo.list_children(scrape_id)
         assert [task.id for task, _ in links] == [stale.id]
 
+    async def test_manual_organize_is_never_taken_over(self, repo: Repository) -> None:
+        """手动 / 批量提交的整理 (不带 skip_organized) 保持原样: 不被复用, 选项与标志不变."""
+        manual = await repo.create_task(
+            TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7], write_nfo=False)
+        )
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id != manual.id
+        kept = await repo.get_task(manual.id or 0)
+        assert kept is not None and kept.root_task_id is None
+        assert kept.payload["skip_organized"] is False and kept.payload["write_nfo"] is False
+        assert kept.payload["media_file_ids"] == [7]
+
+    async def test_facet_sync_organize_is_never_taken_over(self, repo: Repository) -> None:
+        """分类改名同步 (handlers/nfo_field_sync.py) 建的整理同样不被接管."""
+        sync = await repo.create_task(
+            TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[9], write_nfo=True)
+        )
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:9", TaskType.ORGANIZE, _organize([9]), -1)]
+        )
+        assert child.id != sync.id
+        assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 2
+
+    async def test_auto_organize_with_different_options_is_not_reused(self, repo: Repository) -> None:
+        other = OrganizePayload(library_id=1, media_file_ids=[6], skip_organized=True, prune_empty_dirs=False)
+        queued = await repo.create_task(TaskType.ORGANIZE, other)
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:6", TaskType.ORGANIZE, _organize([6]), -1)]
+        )
+        assert child.id != queued.id
+
     async def test_overlapping_scope_is_reused_and_scopes_merge(self, repo: Repository) -> None:
-        stale = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7, 8]))
+        stale = await repo.create_task(TaskType.ORGANIZE, _auto([7, 8]))
         scrape_id = await _claimed_scrape(repo)
         [child] = await repo.complete_task_with_followups(
             scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
@@ -62,7 +105,7 @@ class TestFollowupReuse:
         assert child.payload["media_file_ids"] == [7, 8]  # 不丢原先覆盖的文件
 
     async def test_other_files_get_a_new_task(self, repo: Repository) -> None:
-        await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[1]))
+        await repo.create_task(TaskType.ORGANIZE, _auto([1]))
         scrape_id = await _claimed_scrape(repo)
         [child] = await repo.complete_task_with_followups(
             scrape_id, None, [("organize:2", TaskType.ORGANIZE, _organize([2]), -1)]
@@ -71,7 +114,7 @@ class TestFollowupReuse:
         assert child.payload["media_file_ids"] == [2]
 
     async def test_running_organize_is_not_reused(self, repo: Repository) -> None:
-        running = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[3]))
+        running = await repo.create_task(TaskType.ORGANIZE, _auto([3]))
         claimed = await repo.claim_next_task()
         assert claimed is not None and claimed.id == running.id
         scrape_id = await _claimed_scrape(repo)
@@ -81,7 +124,7 @@ class TestFollowupReuse:
         assert child.id != running.id
 
     async def test_two_followups_never_take_the_same_queued_task(self, repo: Repository) -> None:
-        stale = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[4, 5]))
+        stale = await repo.create_task(TaskType.ORGANIZE, _auto([4, 5]))
         scrape_id = await _claimed_scrape(repo)
         children = await repo.complete_task_with_followups(
             scrape_id,
@@ -146,3 +189,83 @@ class TestIdempotentExecution:
         )
         assert result.success is True and result.result is not None
         assert result.result.organized == 0 and result.result.failed == 0
+
+
+class TestOrganizedJudgement:
+    """H2: 按整理的「开始」时间对比刮削完成时间, 整理在刮削运行中开始的不算按当前结果整理过."""
+
+    async def _task(self, repo: Repository, task_type: TaskType, payload: dict, **values: object) -> int:
+        task = await repo.create_task(task_type, payload)
+        async with repo._write_session() as session:
+            await session.exec(update(Task).where(col(Task.id) == task.id).values(**values))
+            await session.commit()
+        return task.id or 0
+
+    async def test_organize_started_during_a_running_scrape_does_not_count(
+        self, repo: Repository, tmp_path: Path
+    ) -> None:
+        lib_id, media_id = await _organized_file(repo, tmp_path)
+        media = await repo.get_media_file(media_id)
+        assert media is not None
+        base = _utcnow() + timedelta(seconds=10)
+
+        def at(n: int) -> datetime:
+            return base + timedelta(seconds=n)
+
+        scrape_payload = {"number": "MIDV-123", "media_file_id": media_id}
+        organize_payload = {"library_id": lib_id, "media_file_ids": [media_id]}
+        done = {"organized": 1, "misfit": 0}
+        # S2 (t0 开始, t2 完成) 运行期间 O1 (t1 开始) 用的是旧元数据, 它在 S2 完成后 (t3) 才结束.
+        await self._task(
+            repo, TaskType.SCRAPE, scrape_payload, status=TaskStatus.DONE, started_at=at(0), finished_at=at(2)
+        )
+        await self._task(
+            repo,
+            TaskType.ORGANIZE,
+            organize_payload,
+            status=TaskStatus.DONE,
+            result=done,
+            started_at=at(1),
+            finished_at=at(3),
+        )
+        # S2 完成后建的 O2: O1 不算按当前结果整理过, O2 不得跳过.
+        assert await repo.organized_media_file_ids([media]) == set()
+        # 在 S2 完成之后才开始的整理 (t4) 才算.
+        await self._task(
+            repo,
+            TaskType.ORGANIZE,
+            organize_payload,
+            status=TaskStatus.DONE,
+            result=done,
+            started_at=at(4),
+            finished_at=at(5),
+        )
+        assert await repo.organized_media_file_ids([media]) == {media_id}
+
+    async def test_o2_after_a_racing_o1_is_not_skipped_by_the_handler(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        lib_id, media_id = await _organized_file(repo, tmp_path)
+        base = _utcnow() + timedelta(seconds=10)
+        await self._task(
+            repo,
+            TaskType.SCRAPE,
+            {"number": "MIDV-123", "media_file_id": media_id},
+            status=TaskStatus.DONE,
+            started_at=base,
+            finished_at=base + timedelta(seconds=2),
+        )
+        await self._task(
+            repo,
+            TaskType.ORGANIZE,
+            {"library_id": lib_id, "media_file_ids": [media_id]},
+            status=TaskStatus.DONE,
+            result={"organized": 1, "misfit": 0},
+            started_at=base + timedelta(seconds=1),
+            finished_at=base + timedelta(seconds=3),
+        )
+        result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+            _auto([media_id]).model_copy(update={"library_id": lib_id})
+        )
+        assert result.result is not None
+        assert (result.result.already_organized, result.result.organized) == (0, 1)

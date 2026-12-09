@@ -81,9 +81,16 @@ export function CronPicker({ value, onChange, label, disabled = false }: CronPic
   );
 }
 
-export function CronSummary({ expression }: { expression: string }) {
+/** `cronLocal` 为假时表达式是 UTC 字段 (旧计划), 摘要换算为本机时间显示. */
+export function CronSummary({
+  expression,
+  cronLocal = true,
+}: {
+  expression: string;
+  cronLocal?: boolean;
+}) {
   const { t } = useTranslation("schedules");
-  const text = summarizeCron(parseCron(expression), t);
+  const text = summarizeCron(parseCron(expression, cronLocal), t);
   if (!text) return null;
   return (
     <Text size="xs" c="dimmed">
