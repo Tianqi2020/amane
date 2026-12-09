@@ -12,8 +12,7 @@ from fastapi.responses import FileResponse
 
 from ...db.models import Resource
 from ...media.file_type import detect_media_type, is_image_mime
-from ...media.resource_store import URL_HASH_PATTERN, ResourceStore
-from ...net.egress import EgressPolicy
+from ...media.resource_store import IMAGE_FETCH_EGRESS, IMAGE_FETCH_MAX_BYTES, URL_HASH_PATTERN, ResourceStore
 from ...net.errors import EgressRejected, RequestError
 from ..deps import RuntimeDep
 from ..support.http_cache import RESOURCE_CACHE_HEADERS, format_etag, maybe_not_modified
@@ -23,10 +22,10 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/resources", tags=["resources"])
 
-_PROXY_EGRESS = EgressPolicy()
-"""代理端点的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查."""
+_PROXY_EGRESS = IMAGE_FETCH_EGRESS
+"""代理端点的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查. 与批量超分取回原图共用."""
 
-_PROXY_MAX_BYTES = 32 * 1024 * 1024
+_PROXY_MAX_BYTES = IMAGE_FETCH_MAX_BYTES
 """代理图片的正文上限. 超过即中止下载, 不把上游自称的长度当作可信边界."""
 
 

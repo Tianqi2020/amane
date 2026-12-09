@@ -1,6 +1,9 @@
 """测试 ResourceStore 的派生资源 (裁剪), 就地超分与获取失败的收尾."""
 
 import asyncio
+import os
+import subprocess
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import AsyncMock
@@ -233,6 +236,74 @@ class TestUpscaleInPlace:
         assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr1")) is UpscaleOutcome.UPSCALED
         row = await resource_store.get_by_url(res.url)
         assert row is not None and resource_store.is_upscaled(row)
+
+    @pytest.mark.asyncio
+    async def test_orphan_registered_between_scan_and_delete_survives(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        """扫描时未登记、删除前被登记 (正在跑的超分刚提交): 删除前再查一次库, 不删."""
+        res = await _seed_small(resource_store)
+        sr = resource_store.sr_dir
+        (sr / "ab").mkdir(parents=True, exist_ok=True)
+        late = sr / "ab" / "late.jpg"
+        late.write_bytes(b"x")
+        old = time.time() - 3 * 3600
+        os.utime(late, (old, old))
+        real = resource_store._sr_registered
+
+        async def register_then_check(path: Path) -> bool:
+            await resource_store.patch_meta(
+                res.url, set_={"sr": {"file": {"path": "ab/late.jpg", "size": 1}, "src_sha256": "x"}}
+            )
+            return await real(path)
+
+        monkeypatch.setattr(resource_store, "_sr_registered", register_then_check)
+
+        assert await resource_store.purge_orphan_products() == (0, 0)
+        assert late.exists()
+
+    @pytest.mark.asyncio
+    async def test_orphan_sweep_does_not_follow_junction_or_symlink(self, resource_store: ResourceStore):
+        outside = resource_store.data_dir.parent / "outside-sr"
+        outside.mkdir(parents=True, exist_ok=True)
+        victim = outside / "victim.jpg"
+        victim.write_bytes(b"important")
+        old = time.time() - 3 * 3600
+        os.utime(victim, (old, old))
+        sr = resource_store.sr_dir
+        sr.mkdir(parents=True, exist_ok=True)
+        junction = sr / "jn"
+        made = (
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(junction), str(outside)], capture_output=True, check=False
+            ).returncode
+            == 0
+        )
+        if not made:
+            try:
+                junction.symlink_to(outside, target_is_directory=True)
+                made = True
+            except OSError:
+                pytest.skip("无法建立联接 / 符号链接")
+        assert made and (junction / "victim.jpg").exists()
+
+        assert await resource_store.purge_orphan_products() == (0, 0)
+
+        assert victim.exists()
+
+    @pytest.mark.asyncio
+    async def test_sr_path_outside_sr_dir_is_not_trusted(self, resource_store: ResourceStore):
+        res = await _seed_small(resource_store)
+        escape = resource_store.data_dir / "escape.jpg"
+        escape.write_bytes(b"abc")
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None
+        await resource_store.patch_meta(
+            res.url,
+            set_={"sr": {"file": {"path": "../escape.jpg", "size": 3}, "src_sha256": row.content_hash}},
+        )
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None and resource_store.sr_path(row) is None
         row.content_hash = "different-original"
         assert not resource_store.is_upscaled(row)
         assert resource_store.served(row)[0] == resource_store.full_path(row)
@@ -892,11 +963,15 @@ class TestInvalidateRemovesProducts:
         (sr / "ab").mkdir(parents=True, exist_ok=True)
         orphan = sr / "ab" / "orphan.jpg"
         orphan.write_bytes(b"x")
+        old = time.time() - 3 * 3600
+        os.utime(orphan, (old, old))
         tmp = sr / "ab" / "x.1.sr_tmp.jpg"
         tmp.write_bytes(b"y")  # 可能属于正在跑的超分
+        fresh = sr / "ab" / "fresh.jpg"  # 刚写出、还没登记的成品 (不论文件名) 也不能删
+        fresh.write_bytes(b"z")
 
         removed, freed = await resource_store.purge_orphan_products()
 
-        assert (removed, freed) == (1, 1) and not orphan.exists() and tmp.exists()
+        assert (removed, freed) == (1, 1) and not orphan.exists() and tmp.exists() and fresh.exists()
         row = await resource_store.get_by_url(res.url)
         assert row is not None and resource_store.is_upscaled(row)

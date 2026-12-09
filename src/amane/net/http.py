@@ -667,6 +667,7 @@ class WebClient:
         egress: EgressPolicy | None = None,
         max_bytes: int | None = None,
         reject_final_url: Callable[[str], bool] | None = None,
+        status_out: list[int] | None = None,
     ) -> bool:
         """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
 
@@ -679,6 +680,8 @@ class WebClient:
         ``max_bytes`` 给定时不信任 ``Content-Length``: 超过上限即中止并切断上游.
         ``reject_final_url`` 在拿到首个应答头 (重定向终址已知) 后调用, 返回真则不读正文并返回 False,
         调用方据此识别上游改派的占位图, 无需另发 HEAD.
+        ``status_out`` 给定时, 失败于 HTTP 错误状态 (404 等) 就把状态码追加进去, 调用方据此区分「上游确实没有」与
+        连接 / 超时之类的瞬时失败.
 
         失败时 ``dest`` 保持原状, 临时文件一并清除.
         """
@@ -695,6 +698,7 @@ class WebClient:
                     egress=egress,
                     max_bytes=max_bytes,
                     reject_final_url=reject_final_url,
+                    status_out=status_out,
                 )
             if result is None:
                 return False
@@ -726,6 +730,7 @@ class WebClient:
         egress: EgressPolicy | None,
         max_bytes: int | None,
         reject_final_url: Callable[[str], bool] | None,
+        status_out: list[int] | None = None,
     ) -> _StreamResult | None:
         written = 0
         expected: int | None = None
@@ -754,6 +759,8 @@ class WebClient:
                     reason=e.reason,
                     error=e.message,
                 )
+                if status_out is not None and e.failure is not None and e.failure.status is not None:
+                    status_out.append(e.failure.status)
                 return None
 
             interrupted: CurlError | None = None

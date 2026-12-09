@@ -220,6 +220,7 @@
       "recropped": "Re-cropped {{value}}",
       "placePending": "Placement pending {{value}}",
       "outsideWindow": "Outside the run window, not run",
+      "repairAborted": "Repeated download failures, legacy repair aborted",
       "gpuBusy": "GPU busy with translation, stopped",
       "disabled": "Upscaling is off; not run",
       "upscaled": "Upscaled {{value}}",

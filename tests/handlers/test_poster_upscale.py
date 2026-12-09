@@ -18,6 +18,7 @@ from amane.handlers import PosterUpscaleHandler, PosterUpscalePayload, ScrapePay
 from amane.handlers import poster_upscale as mod
 from amane.media import ResourceStore, derived_locator
 from amane.sr.run import SrResult
+from tests.helpers import finish_task
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -54,8 +55,24 @@ async def _poster(store: ResourceStore, name: str, size: tuple[int, int]) -> str
     return f"/api/resources/{store.url_hash(res.url)}"
 
 
+async def _mark_organized(repo: Repository, lib_id: int, media_id: int) -> None:
+    """一条 DONE 的整理记录: 库内那份海报是 amane 写出的."""
+    task = await repo.create_task(TaskType.ORGANIZE, {"library_id": lib_id, "media_file_ids": [media_id]})
+    assert task.id is not None
+    await finish_task(
+        repo, task.id, {"type": "organize", "organized": 1, "misfit": 0, "skipped": 0, "conflicted": 0, "failed": 0}
+    )
+
+
 async def _film(
-    repo: Repository, lib_id: int, lib_root: Path, number: str, poster_url: str | None, *, organized: bool = True
+    repo: Repository,
+    lib_id: int,
+    lib_root: Path,
+    number: str,
+    poster_url: str | None,
+    *,
+    organized: bool = True,
+    amane_wrote: bool = True,
 ) -> int:
     meta = await repo.upsert_metadata(number, studio="S", poster_urls=[poster_url] if poster_url else [])
     assert meta.id is not None
@@ -67,6 +84,8 @@ async def _film(
         (folder / "poster.jpg").write_bytes(b"old-poster")
     media = await repo.create_media_file(lib_id, path=str(video), metadata_id=meta.id, number=number)
     assert media.id is not None
+    if organized and amane_wrote:
+        await _mark_organized(repo, lib_id, media.id)
     return media.id
 
 
@@ -184,11 +203,19 @@ async def test_force_redoes_from_original_only_when_params_changed(
 class _Client:
     """替身下载通道: 按预设结果写出原图."""
 
-    def __init__(self, *, ok: bool = True, placeholder: bool = False, size: tuple[int, int] = _SMALL) -> None:
-        self.ok, self.placeholder, self.size, self.downloads = ok, placeholder, size, 0
+    def __init__(
+        self, *, ok: bool = True, placeholder: bool = False, size: tuple[int, int] = _SMALL, status: int | None = None
+    ) -> None:
+        self.ok, self.placeholder, self.size, self.status, self.downloads = ok, placeholder, size, status, 0
+        self.kwargs: list[dict[str, object]] = []
 
     async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
         self.downloads += 1
+        self.kwargs.append(kwargs)
+        out = kwargs.get("status_out")
+        if self.status is not None and isinstance(out, list):
+            out.append(self.status)
+            return False
         reject = kwargs.get("reject_final_url")
         if self.placeholder and callable(reject) and reject("https://s/now_printing/x.jpg"):
             return False
@@ -409,9 +436,9 @@ async def test_window_end_stops_after_current_and_next_run_continues(
     monkeypatch.setattr(mod, "run_SR", run)
     handler = PosterUpscaleHandler(repo, resource_store, _cfg(), clock=clock)
 
-    first = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+    first = await handler.handle(PosterUpscalePayload(window_start="00:00", window_end="08:00"))
     clock.now = t0  # 次日 02:00 再开
-    second = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+    second = await handler.handle(PosterUpscalePayload(window_start="00:00", window_end="08:00"))
 
     assert first.result is not None
     assert (first.result.upscaled, first.result.remaining, first.result.stop_reason) == (2, 3, "deadline")
@@ -426,10 +453,12 @@ async def test_absolute_deadline_and_earliest_wins(repo: Repository, resource_st
     handler = PosterUpscaleHandler(repo, resource_store, _cfg(), clock=_Clock(t0))
 
     assert handler._deadline(PosterUpscalePayload()) is None
-    assert handler._deadline(PosterUpscalePayload(window_end="08:00")) == t0.replace(hour=8)
-    assert handler._deadline(PosterUpscalePayload(window_end="01:00")) == (t0 + timedelta(days=1)).replace(hour=1)
+    assert handler._deadline(PosterUpscalePayload(window_start="00:00", window_end="08:00")) == t0.replace(hour=8)
+    assert handler._deadline(PosterUpscalePayload(window_start="00:00", window_end="01:00")) == (
+        t0 + timedelta(days=1)
+    ).replace(hour=1)
     early = t0 + timedelta(minutes=30)
-    assert handler._deadline(PosterUpscalePayload(window_end="08:00", deadline=early)) == early
+    assert handler._deadline(PosterUpscalePayload(window_start="00:00", window_end="08:00", deadline=early)) == early
     with pytest.raises(ValueError, match="window_end"):
         PosterUpscalePayload(window_end="8am")
 
@@ -466,7 +495,7 @@ async def test_waits_while_translation_task_queued_until_window_end(
         repo, resource_store, _llm_cfg(), ollama_factory=lambda url: ollama, clock=clock, sleep=sleep
     )
 
-    waited = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+    waited = await handler.handle(PosterUpscalePayload(window_start="00:00", window_end="08:00"))
     no_window = await handler.handle(PosterUpscalePayload())
 
     assert waited.result is not None
@@ -495,8 +524,8 @@ async def test_continues_once_translation_work_clears(
     async def busy() -> bool:
         return next(answers)
 
-    handler._translation_busy = busy  # type: ignore[method-assign]
-    result = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+    handler._gate.translation_busy = busy  # type: ignore[method-assign]
+    result = await handler.handle(PosterUpscalePayload(window_start="00:00", window_end="08:00"))
 
     assert result.result is not None and result.result.upscaled == 1
     assert ollama.unloaded == ["m"]
@@ -634,7 +663,7 @@ async def test_failed_restore_backs_off_for_seven_days(
 ) -> None:
     cfg = _cfg()
     await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=True)
-    failing = _Client(ok=False)
+    failing = _Client(placeholder=True)  # 确定性失败才退避
     now = datetime(2026, 12, 9, 2, 0).astimezone()
     handler = PosterUpscaleHandler(repo, resource_store, cfg, web_client=failing, clock=lambda: now)  # type: ignore[arg-type]
 
@@ -755,12 +784,14 @@ async def test_window_stops_between_items_when_it_closes(
     )
 
     assert result.result is not None
-    assert (result.result.upscaled, result.result.remaining, result.result.stop_reason) == (2, 1, "outside_window")
+    assert (result.result.upscaled, result.result.remaining, result.result.stop_reason) == (2, 1, "deadline")
 
 
-def test_window_start_requires_window_end() -> None:
-    with pytest.raises(ValueError, match="window_end"):
+def test_window_start_and_end_must_be_given_together() -> None:
+    with pytest.raises(ValueError, match="成对"):
         PosterUpscalePayload(window_start="02:00")
+    with pytest.raises(ValueError, match="成对"):
+        PosterUpscalePayload(window_end="08:00")
     assert PosterUpscalePayload(window_start="22:00", window_end="06:00").window_start == "22:00"
 
 
@@ -958,7 +989,9 @@ async def test_gpu_busy_with_single_worker_stops_instead_of_waiting(
         clock=_Clock(datetime(2026, 12, 9, 3, 0).astimezone()),
     )
 
-    result = await handler.handle(PosterUpscalePayload(window_end="08:00"))  # 给了窗口也不空占唯一的 worker
+    result = await handler.handle(
+        PosterUpscalePayload(window_start="00:00", window_end="08:00")
+    )  # 给了窗口也不空占唯一的 worker
 
     assert result.result is not None and (result.result.stop_reason, result.result.upscaled) == ("gpu_busy", 0)
     assert sleeps == [] and result.result.remaining == 1

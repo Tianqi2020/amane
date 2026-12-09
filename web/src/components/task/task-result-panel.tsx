@@ -348,6 +348,11 @@ function PosterUpscaleCounts({
           {t("result.posterUpscale.outsideWindow")}
         </Badge>
       )}
+      {result.stop_reason === "repair_aborted" && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.repairAborted")}
+        </Badge>
+      )}
       {result.stop_reason === "gpu_busy" && (
         <Badge variant="light" color="yellow">
           {t("result.posterUpscale.gpuBusy")}
