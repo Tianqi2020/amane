@@ -7,7 +7,7 @@
 不进任何步骤的设置 (不影响结果, 改动后无需重做):
 
 - 网络与调度: ``network.*``、``worker.*``、``watcher.*``、``logging.*``、``llm.rate_limit|max_concurrency|timeout``、
-  ``nfo_import.rate_limit|cli_*``、站点的 ``use_proxy|proxy|use_browser|browser_backend|rate_limit``、``sr.concurrency``;
+  ``nfo_import.rate_limit|cli_*``、站点的 ``use_proxy|proxy|use_browser|browser_backend|rate_limit``、``sr.*`` (刮削不再超分);
   它们只决定能否取到、取得多快, 不决定取到什么.
 - 凭据: ``api_key``、``cookie``、``api_token``、``r18.read_password``; 脱敏后只剩「是否已配置」, 轮换凭据不改变指纹.
 - 其它功能: ``agent.*``、``media_server.*``、``discard.*``、``semantic.*``、``facet_dedup.*``、``actor_scraping.*``、
@@ -74,7 +74,8 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "scraping.field_language.plot",
         "scraping.field_language.tags",
     ),
-    # 角标在整理落盘时叠加; ``sr.*`` 的批量超分由 ``handlers/upscale.py`` 另行处理, 此处只覆盖刮削时的超分判定.
+    # 角标在整理落盘时叠加. 刮削不再超分: ``sr.*`` 只由批量超分 (``handlers/poster_upscale.py``) 使用,
+    # 所用参数记在资源的 ``sr`` 标记里, 参数变了由该任务的 force 重做, 不进来历.
     ProvenanceStage.IMAGES: (
         "scraping.download_resources",
         "scraping.crop_poster",
@@ -83,12 +84,6 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "scraping.poster_crop_skip_ratio",
         "scraping.jpeg_quality",
         "watermark",
-        "sr.enabled",
-        "sr.max_dim_threshold",
-        "sr.max_bytes_threshold",
-        "sr.preset",
-        "sr.output_format",
-        "sr.tta",
     ),
     ProvenanceStage.LEGACY_NFO: (
         "nfo_import.llm_enabled",
