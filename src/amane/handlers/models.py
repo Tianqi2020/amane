@@ -655,6 +655,10 @@ class NfoTagRepairResult(BaseModel):
     """形如 ``X·4P`` 但 X 不是库里已有的标签, 无依据而不拆的标签数 (实体数)."""
     tags_deleted: int = 0
     """随之删除的标签实体数 (没有影片关联且不是收藏)."""
+    glued_blocked: int = 0
+    """拆出的名字被标签治理规则屏蔽而没写入的数 (关联数)."""
+    reviews_cleaned: int = 0
+    """清洗了候选值的标签字段审核记录数 (``nfo_field_reviews`` 里存的旧 NFO 值与网上值)."""
     translations_deleted: int = 0
     """删除的译名行数: 自动译名 (``manual`` 为假), 原文是生成型标签 (如「帧率:60FPS」)."""
     nfo_sync_tasks: int = 0
