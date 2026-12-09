@@ -1,6 +1,6 @@
 """素人系総合 wiki (seesaawiki.jp 上的 sougouwiki) 演员页: 只取艺名与作品番号, 用来判定最新艺名.
 
-页面是 EUC-JP, 地址里的名字按 EUC-JP 编码; 站点禁止站内搜索 (robots), 因此只直接取 ``/d/<名字>`` 页.
+页面是 EUC-JP (站点实际是 eucJP-ms, 带 NEC 选定扩展, Python 里按 ``euc_jis_2004`` 才能严格解码), 地址里的名字按同一编码; 站点禁止站内搜索 (robots), 因此只直接取 ``/d/<名字>`` 页.
 改名的旧名页是跳转页 (「リダイレクト：目标名」), 只跟一次. 正文第一行标题列出同一人的全部艺名 (``／`` 分隔,
 末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行).
 
@@ -27,7 +27,9 @@ from ..base import ActorCrawler
 from ..models import ActorMetadata
 
 _PAGE_PATH = "/w/sougouwiki/d/"
-_ENCODING = "euc-jp"
+_ENCODING = "euc_jis_2004"
+# 站点 (eucJP-ms) 与 Python 编码都编不出的异体字, 换成常用字再试.
+_VARIANT_CHARS = str.maketrans({"髙": "高", chr(0xFA11): "崎", chr(0xFA10): "塚", chr(0x20BB7): "吉"})
 _TITLE_TAIL_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
 _NAME_SPLIT_RE = re.compile(r"[／/]")
 _ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+(\S+)$")
@@ -81,7 +83,10 @@ def page_url(base_url: str, name: str) -> str | None:
     try:
         encoded = target.encode(_ENCODING)
     except UnicodeEncodeError:
-        return None
+        try:
+            encoded = target.translate(_VARIANT_CHARS).encode(_ENCODING)
+        except UnicodeEncodeError:
+            return None
     return f"{base_url}{_PAGE_PATH}{quote(encoded, safe='')}"
 
 
@@ -92,7 +97,13 @@ def pick_current_name(names: list[str], page_name: str, works: list[SougouWork])
     candidates = list(names)
     if not any(is_same_name(name, page_name) for name in candidates):
         candidates.append(page_name)
-    counts = {name: haystack.count(fold_name(name)) if fold_name(name) else 0 for name in candidates}
+    # 从长到短计次, 计过的片段先去掉: 短名 (「彩伽」) 不吃长名 (「河北彩伽」) 的次数.
+    counts: dict[str, int] = {}
+    for name in sorted(candidates, key=lambda n: len(fold_name(n)), reverse=True):
+        folded = fold_name(name)
+        counts[name] = haystack.count(folded) if folded else 0
+        if folded:
+            haystack = haystack.replace(folded, "\n")
     best = max(counts.values(), default=0)
     if best == 0:
         return page_name
