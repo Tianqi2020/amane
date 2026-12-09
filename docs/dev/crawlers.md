@@ -83,7 +83,7 @@ CrawlerFactory (缓存实例)
 
 `WebClient` (`net/http.py`) 是唯一出站 HTTP 通道: 失败抛出 `RequestError` (`SourceError` 子类, `failure` 位于异常上), `ok_statuses` (如 RSS 304) 仍算成功. `HttpClient` (`crawlers/http.py`) 是其薄封装; 启用浏览器渲染的来源由 `for_source` 派生视图改用浏览器, 爬虫与插件均经由它.
 
-- **站点 cookie 由视图携带**: `for_source` 派生的视图以 `SiteConfig.cookie` 为默认 cookie, 视图上所有带 cookie 的入口 (`get_*` / `post_*` / `request` / `check` / 浏览器渲染) 在调用方未给时用默认值, 给了时按键合并, 调用方同名键优先. 爬虫不必也不应逐处传 `cookies=`; 新来源只要经 `for_source` 取得 `client` 即生效. 直接取 `web_client` 发请求会绕过默认值, 须自行带 `self.cookies`. profile 自带的 cookie / headers 仍由爬虫自行传入. `tests/crawlers/test_site_cookie.py` 遍历两个注册表断言每个出站请求都带配置的 cookie.
+- **站点 cookie 由视图携带**: `for_source` 派生的视图以 `SiteConfig.cookie` 为默认 cookie, 视图上所有带 cookie 的入口 (`get_*` / `post_*` / `request` / `check` / 浏览器渲染) 在调用方未给时用默认值, 给了时按键合并, 调用方同名键优先. 默认 cookie 只发给站点域名 (入口地址与 `base_url` 的注册域) 及其子域, 图片 CDN 等其它主机不附加, 调用方显式传入的 cookie 不受限; `for_source` 的 `urls` 由工厂传入来源 profile 的入口地址. 爬虫不必也不应逐处传 `cookies=`; 新来源只要经 `for_source` 取得 `client` 即生效. 直接取 `web_client` 发请求会绕过默认值, 须自行带 `self.cookies`. profile 自带的 cookie / headers 仍由爬虫自行传入. `tests/crawlers/test_site_cookie.py` 遍历两个注册表断言每个出站请求都带配置的 cookie.
 
 - HTML 页用 `get_html`: `get_text` + `classify_block`, 命中拦截 / 空页抛出 `SourceError`.
 - JSON API 用 `get_json` / `post_json`, 不执行 HTML 启发式; `post_json` 载荷可以是 object 或 array (Yii 式 RPC).
@@ -106,7 +106,7 @@ CrawlerFactory (缓存实例)
 
 浏览器通道: `HttpClient` 的渲染视图把 `SiteConfig.proxy` 逐请求交给 `BrowserPool.get_page(proxy=)`, 浏览器池的重建判据仍只看全局配置.
 
-- patchright / camoufox: 站点代理在该来源 context 创建时设置, 站点代理变化则重建该来源的 context; 未设置时沿用浏览器启动时的全局代理. 凭据按 Playwright 要求与地址分开传 (`net/browser.py::playwright_proxy`). Windows 的 Chromium 在启动时没有全局代理的情况下, context 级代理是否生效未经真实浏览器验证.
+- patchright / camoufox: 站点代理在该来源 context 创建时设置, 站点代理变化则重建该来源的 context; 未设置时沿用浏览器启动时的全局代理. 凭据按 Playwright 要求与地址分开传 (`net/browser.py::playwright_proxy`). 启动时不需要全局代理 (Playwright 文档的 context 代理示例即无全局代理启动).
 - solver: 站点代理写入 `request.get` 请求体与 `sessions.create` 命令 (带会话的请求忽略请求体里的代理), 代理变化则销毁并重建会话; clearance 直连复用同样改用站点代理 (clearance 绑定出口). 未设站点代理时不带 `proxy`, 出口由服务自身配置决定.
 - bsk: 驱动用户自己的浏览器, 不接受代理, 只记警告.
 - 站点级 `use_proxy=false` 只作用于直连 (`WebClient`), 不改变浏览器后端的出口. 图片等资源下载 (`download`) 的 host 不在站点集合内时用全局代理.

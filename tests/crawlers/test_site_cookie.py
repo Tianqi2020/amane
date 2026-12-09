@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
+from urllib.parse import urlparse
 
 import pytest
 from curl_cffi.requests import Headers
@@ -15,7 +16,7 @@ from curl_cffi.requests import Headers
 from amane.config import SiteConfig
 from amane.crawlers.actor import actor_registry
 from amane.crawlers.factory import CrawlerFactory
-from amane.crawlers.http import HttpClient
+from amane.crawlers.http import HttpClient, registered_domain
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.registry import registry
 from amane.enums import BrowserBackendName, BrowserMode
@@ -80,11 +81,29 @@ def _factory(web: _FakeWeb, names: list[str], tmp_path: Path, **overrides: Any) 
 _NO_REQUEST_SITES = frozenset({"local_nfo", "r18dev", "gfriends"})
 
 
-def _assert_all_carry_sentinel(name: str, web: _FakeWeb) -> None:
+def _in_site(url: str, domains: set[str]) -> bool:
+    host = urlparse(url).hostname or ""
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def _assert_cookie_scoped(name: str, web: _FakeWeb, urls: list[str]) -> None:
+    """站点域名 (入口地址的注册域) 及子域的请求带哨兵 cookie, 其它主机的请求不带."""
     if name not in _NO_REQUEST_SITES:
         assert web.calls, f"{name} 没有发出任何请求, 测试没有覆盖到它"
-    missing = [c for c in web.calls if not c.cookies or not _SENTINEL.items() <= c.cookies.items()]
-    assert not missing, f"{name} 有请求未带配置 cookie: {missing}"
+    domains = {registered_domain(urlparse(u).hostname or "") for u in urls}
+    wrong = [
+        c
+        for c in web.calls
+        # 无入口地址的来源 (official) 用相对地址探测, 没有主机可判定.
+        if urlparse(c.url).hostname
+        and _in_site(c.url, domains) != bool(c.cookies and _SENTINEL.items() <= c.cookies.items())
+    ]
+    assert not wrong, f"{name} 的 cookie 附加范围不对 (站点域名 {sorted(domains)}): {wrong}"
+
+
+def _profile_urls(crawler: Any) -> list[str]:
+    profile = crawler.profile()
+    return [crawler.base_url, profile.base_url, *profile.urls]
 
 
 async def _swallow(coro: Any) -> None:
@@ -103,7 +122,7 @@ async def test_film_site_requests_carry_configured_cookie(name: str, tmp_path: P
     await _swallow(crawler.check_connectivity())
     if hasattr(crawler, "_scrape"):
         await _swallow(crawler._scrape(f"{crawler.base_url}/detail/1"))
-    _assert_all_carry_sentinel(name, web)
+    _assert_cookie_scoped(name, web, _profile_urls(crawler))
 
 
 @pytest.mark.asyncio
@@ -115,7 +134,7 @@ async def test_actor_site_requests_carry_configured_cookie(name: str, tmp_path: 
     await _swallow(crawler.fetch("河北彩花"))
     await _swallow(crawler.check_connectivity())
     await _swallow(crawler._scrape(f"{crawler.base_url}/detail/1"))
-    _assert_all_carry_sentinel(name, web)
+    _assert_cookie_scoped(name, web, _profile_urls(crawler))
 
 
 @pytest.mark.asyncio
@@ -190,3 +209,50 @@ async def test_javdb_requests_carry_configured_cookie(scope: str, tmp_path: Path
     for call in web.calls:
         assert call.cookies is not None
         assert cookie.items() <= call.cookies.items(), call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "attached"),
+    [
+        ("https://www.dmm.co.jp/a", True),
+        ("https://dmm.co.jp/a", True),
+        ("https://api.video.dmm.co.jp/graphql", True),
+        ("https://pics.dmm.co.jp/x.jpg", True),
+        ("https://evil-dmm.co.jp/a", False),
+        ("https://dmm.co.jp.evil.example/a", False),
+        ("https://cdn.third-party.example/a", False),
+    ],
+)
+async def test_default_cookie_is_limited_to_site_domain(url: str, attached: bool) -> None:
+    web = _FakeWeb()
+    view = HttpClient(web=web).for_source(  # type: ignore[arg-type]
+        "dmm", SiteConfig(cookie={"k": "v"}), ["https://www.dmm.co.jp"]
+    )
+    await view.get_text(url)
+    await view.get_text(url, cookies={"own": "1"})
+    expected = [{"k": "v"}, {"k": "v", "own": "1"}] if attached else [None, {"own": "1"}]
+    assert [c.cookies for c in web.calls] == expected
+
+
+@pytest.mark.parametrize(
+    ("host", "domain"),
+    [
+        ("www.dmm.co.jp", "dmm.co.jp"),
+        ("javdb.com", "javdb.com"),
+        ("a.b.example.com", "example.com"),
+        ("127.0.0.1", "127.0.0.1"),
+    ],
+)
+def test_registered_domain(host: str, domain: str) -> None:
+    assert registered_domain(host) == domain
+
+
+@pytest.mark.asyncio
+async def test_configured_base_url_extends_site_domains() -> None:
+    web = _FakeWeb()
+    view = HttpClient(web=web).for_source(  # type: ignore[arg-type]
+        "dmm", SiteConfig(cookie={"k": "v"}, base_url="https://mirror.example/x"), ["https://www.dmm.co.jp"]
+    )
+    await view.get_text("https://m.mirror.example/a")
+    assert web.calls[0].cookies == {"k": "v"}

@@ -23,7 +23,7 @@ from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import Response
@@ -35,6 +35,30 @@ if TYPE_CHECKING:
     from ..net.http import WebClient
 
 logger = structlog.get_logger()
+
+# 二级后缀: ``co.jp`` / ``com.tw`` 一类, 注册域取三段 (无公共后缀表依赖的近似).
+_SECOND_LEVEL = frozenset({"co", "com", "ne", "or", "ac", "go", "org", "net", "gr", "ed"})
+
+
+def registered_domain(host: str) -> str:
+    """主机名的注册域: ``www.dmm.co.jp`` → ``dmm.co.jp``; IP 与单段主机原样返回."""
+    host = host.lower().rstrip(".")
+    labels = host.split(".")
+    if len(labels) <= 2 or all(label.isdigit() for label in labels):
+        return host
+    if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def _site_domains(urls: Iterable[str | None]) -> frozenset[str]:
+    domains: set[str] = set()
+    for url in urls:
+        host = urlparse(url).hostname if url else None
+        if host:
+            domains.add(registered_domain(host))
+    return frozenset(domains)
+
 
 # 渲染路径收尾前的网络静默上限: 挑战页与长轮询页面永远不会 idle, 到点就按当前正文继续.
 _NETWORK_IDLE_TIMEOUT_MS = 3000.0
@@ -78,9 +102,11 @@ class HttpClient:
         browser_required: set[str] | None = None,
         default_cookies: Mapping[str, str] | None = None,
         browser_proxy: str | None = None,
+        cookie_domains: frozenset[str] = frozenset(),
     ):
         self._web = web
         self._default_cookies = dict(default_cookies or {})
+        self._cookie_domains = cookie_domains
         self._browser_proxy = browser_proxy
         self._browser = browser
         self._source = source
@@ -97,8 +123,11 @@ class HttpClient:
         """Shared low-level client exposed to trusted source plugins."""
         return self._web
 
-    def for_source(self, source: str, config: SiteConfig | None) -> HttpClient:
-        """派生绑定来源的视图; 无来源配置时返回原对象."""
+    def for_source(self, source: str, config: SiteConfig | None, urls: Iterable[str] = ()) -> HttpClient:
+        """派生绑定来源的视图; 无来源配置时返回原对象.
+
+        ``urls`` 是来源自身的入口地址 (profile), 与配置的 ``base_url`` 一起决定站点域名, 见 ``_merge_cookies``.
+        """
         if config is None:
             return self
         return HttpClient(
@@ -111,13 +140,24 @@ class HttpClient:
             browser_required=self._policy.switched,
             default_cookies=config.cookie,
             browser_proxy=config.proxy,
+            cookie_domains=_site_domains([*urls, config.base_url]),
         )
 
-    def _merge_cookies(self, cookies: Mapping[str, str] | None) -> dict[str, str] | None:
-        """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``."""
-        if not self._default_cookies:
+    def _merge_cookies(self, url: str, cookies: Mapping[str, str] | None) -> dict[str, str] | None:
+        """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``.
+
+        默认 cookie 只发给站点域名 (入口地址与 ``base_url`` 的注册域) 及其子域; 其它主机 (图片 CDN、第三方)
+        不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 不受此限.
+        """
+        if not self._default_cookies or not self._covers(url):
             return dict(cookies) if cookies else None
         return {**self._default_cookies, **(cookies or {})}
+
+    def _covers(self, url: str) -> bool:
+        if not self._cookie_domains:
+            return True
+        host = (urlparse(url).hostname or "").lower()
+        return any(host == domain or host.endswith("." + domain) for domain in self._cookie_domains)
 
     async def request(
         self,
@@ -134,7 +174,7 @@ class HttpClient:
             method,
             url,
             headers=headers,
-            cookies=self._merge_cookies(cookies),
+            cookies=self._merge_cookies(url, cookies),
             allow_redirects=allow_redirects,
             max_attempts=max_attempts,
         )
@@ -147,7 +187,9 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
     ) -> str:
-        return await self._web.get_text(url, headers=headers, cookies=self._merge_cookies(cookies), encoding=encoding)
+        return await self._web.get_text(
+            url, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
+        )
 
     async def get_html(
         self,
@@ -189,7 +231,7 @@ class HttpClient:
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
         text = await self._web.post_text(
-            url, data=data, headers=headers, cookies=self._merge_cookies(cookies), encoding=encoding
+            url, data=data, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
         )
         reason = classify_block(text)
         if reason is not None:
@@ -203,7 +245,7 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(cookies))
+        return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(url, cookies))
 
     async def get_bytes(
         self,
@@ -212,7 +254,7 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> bytes:
-        return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(cookies))
+        return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(url, cookies))
 
     async def post_json(
         self,
@@ -222,7 +264,7 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.post_json(url, json=json, headers=headers, cookies=self._merge_cookies(cookies))
+        return await self._web.post_json(url, json=json, headers=headers, cookies=self._merge_cookies(url, cookies))
 
     async def _render(
         self,
@@ -242,7 +284,7 @@ class HttpClient:
             url,
             scope=self._scope(url),
             backend=self._browser_backend,
-            cookies=self._merge_cookies(cookies),
+            cookies=self._merge_cookies(url, cookies),
             headers=headers,
             wait_for=wait_for,
             timeout=timeout if timeout is not None else self._browser_timeout,
@@ -266,7 +308,7 @@ class HttpClient:
         scope = self._scope(url)
         if self._policy.should_render(scope):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
-        outcome = await probe_get(self._web, url, cookies=self._merge_cookies(cookies), headers=headers)
+        outcome = await probe_get(self._web, url, cookies=self._merge_cookies(url, cookies), headers=headers)
         if self._policy.escalate(scope, outcome.reason):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
         return outcome

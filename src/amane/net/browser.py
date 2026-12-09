@@ -706,11 +706,7 @@ class _LocalBackend(ABC):
 
 
 class PatchrightBackend(_LocalBackend):
-    """patchright 驱动的系统 Chrome; ``AMANE_SHOW_BROWSER`` 置位时强制有头.
-
-    站点代理走 context 级 ``proxy``. Playwright 文档注明 Windows 上的 Chromium 须在启动时带全局代理, context
-    级代理才生效; 无全局代理时的站点代理未在 Windows 真实浏览器上验证.
-    """
+    """patchright 驱动的系统 Chrome; ``AMANE_SHOW_BROWSER`` 置位时强制有头."""
 
     async def _launch(self, stack: AsyncExitStack) -> _BrowserLike:
         from patchright.async_api import async_playwright
