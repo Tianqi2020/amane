@@ -22,7 +22,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `nfo-reviews` | `/nfo-reviews` | 旧 NFO 导入的冲突判定记录; 人工选定取值与记录状态同一个写事务 (`resolve_nfo_review`, 手动写入加锁), 库开启自动整理时顺带入队 ORGANIZE. `POST /retry` 不重刮、把待审的字段冲突与身份审核重新交给大模型 (裁决器未启用或不可用返回 409), `GET /retry/status` 查进度, `POST /retry/cancel` 取消; 入口 `handlers/review_retry.py` |
 | `series-folder-reviews` | `/series-folder-reviews` | 整理时因系列文件夹与系列不一致被拦下的文件; resolve 三种决定 (`keep_folder` / `accept_new` / `recheck`), 放行即入队 ORGANIZE, 处理前核对现状, 不符或仍不一致返回 409 |
 | `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本 (或内容明显不同) 文件被拦下的文件, 带 NFO 摘要与内容比对结果; resolve 三种决定 (`replace` / `keep_old` / `keep_both`), 前两者移入回收目录, 放行即入队 ORGANIZE; 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
-| `identity-reviews` | `/identity-reviews` | 旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被整理处理器搁置的文件; resolve 只有 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE), 已处理返回 409; 「不是」无操作, 保持搁置, 手动改番号重刮; `differences` 里带 `context` 标记的项只供重试重建身份问题, 列表不返回; `kind` 区分来源: `nfo` 是旧 NFO 身份核对, `duration` 是一份副本的「片长不符」(`verdict = duration`, `reason` 为中文文案, `differences` 恰有一项 `runtime`: `nfo` 为标称分钟、`online` 为实际分钟, `file_duration` 为该副本总秒数), 同一个文件可以同时有两条, 片长不符不进大模型重试; 确认片长不符时为整份副本里还没整理的文件补排整理 (已排队的不重复排; 排出的整理任务仍过整理处理器里的门卡). 确认只管本条: 影片换了、或标称 / 实际与确认时不同, 片长不符重新转回待审 |
+| `identity-reviews` | `/identity-reviews` | 旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被整理处理器搁置的文件; resolve 只有 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE), 已处理返回 409; 「不是」无操作, 保持搁置, 手动改番号重刮; `differences` 里带 `context` 标记的项只供重试重建身份问题, 列表不返回; `kind` 区分来源: `nfo` 是旧 NFO 身份核对, `duration` 是一份副本的「片长不符」(`verdict = duration`, `reason` 为中文文案, `differences` 恰有一项 `runtime`: `nfo` 为标称分钟、`online` 为实际分钟, `file_duration` 为该副本总秒数), 同一个文件可以同时有两条, 片长不符不进大模型重试; 确认片长不符时为整份副本里还没整理的文件补排自动整理 (`skip_organized`, 已整理过的执行时跳过; 已排队的不重复排; 回到拦下它的任务分组; 排出的整理任务仍过整理处理器里的门卡). 确认只管本条: 影片换了、或标称 / 实际与确认时不同, 片长不符重新转回待审 |
 | `maintenance` | `/maintenance` | `POST /orphans {dry_run=true, kinds?}`: 找出没有影片引用、且用户没动过的标签 / 演员 / 导演 / 制作商 / 发行商 / 系列 (判定见 data-model); dry_run 返回每类总数、前 200 条清单与因用户动过而保留的原因计数. `dry_run=false` 才删除, **不可撤回**: 删除前先用 SQLite 在线备份写到数据目录 `backups/amane.db.pre-migrate-orphans-<时间戳>.bak` (保留 5 份, 备份失败不删 (残缺的备份文件一并删掉), 500; 数据用量页把该目录算作数据库备份), 队列里有任何排队 / 运行中的任务时 409; 响应带备份路径 |
 | `facet-dedup-reviews` | `/facet-dedup-reviews` | 分类重名审核: 列表 (`status` 可重复、`kind`、分页)、`POST /{id}/merge` (`canonical` 为组内写法或自填新名, `names` 可选子集至少两个, `reorganize`)、`POST /{id}/reject`、`POST /{id}/undo`; 返回 `sync_task_ids` (提交的 NFO 同步任务). 缺失 404, 已处理 / 组内实体已变 / 非已合并不可撤销 / 合并后规则又被改过无法自动撤销 409 (带原因), 参数不合法 422 (含标签组里有 VR 固定写法而标准名不是它); 查重经 `POST /tasks` 的 `facet_dedup` |
 | `series-catalogs` | `/series-catalogs` | 系列补全: 按 DMM 系列的作品清单对照本地片库 (总览按缺片降序并列出未找到系列 ID 的系列、按本地系列取清单、标为已看); 刷新经 `POST /tasks` 的 `series_refresh`, 缺片刮削经 `POST /tasks/batch/submit` 的 `scrape` (只给 number) |
@@ -31,6 +31,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `facets` | `/facets` | 分类目录与规则; 片商 / 发行商 / 系列 / 演员 / 标签的改名与合并 (标签的 `reorganize` 无效) 带 `reorganize`, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC` |
 | `tag-translations` | `/tag-translations` | 标签译名表: 列表 (`search` 匹配原文或译名、分页)、`PATCH /{id}` 改译名 (置手动; 库里用旧译名的标签改名或并入已有译名, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`) |
 | `comments` | `/comments` | 评论修改与删除; 新建经由 metadata |
+| `task-groups` | `/task-groups` | 任务页的请求分组 (见 [task-system.md](task-system.md)): 列表 (`status` / `kind` 可重复、分页; 每行带完成 / 失败 / 进行中 / 排队计数、百分比、预计剩余、分阶段计数、`organize_waiting`)、`/overview` (全局刮削 / 整理 / 演员剩余)、`/{id}`、`/{id}/tasks` (`view` = `films` / `all`、`status`、`phase`、分页)、`POST /clear` (按任务清除已完成 / 已取消的, `include_failed` 时含失败; 返回清空 / 保留的组数、`deleted_tasks` 与按原因的跳过计数); 每行另带 `cancelled` 计数与 `awaiting_review` (被审核拦下的整理数); 独立前缀, 不与 `/tasks/{task_id}` 冲突 |
 | `tasks` | `/tasks` | 队列 + `POST /batch`(操作既有) + `POST /batch/submit`(批量入队) + worker 暂停领队 (`GET /worker` 返回 `paused` 与 `held_types`; `POST /worker/pause|resume`; `POST /worker/hold|release` body `{types}` 改 `config.worker.held_types`, 落盘, 与 `PATCH /config` 等价) + 终态 `record` + 日志尾部 |
 | `schedules` | `/schedules` | cron CRUD + trigger |
 | `test-mode` | `/test-mode` | 测试模式状态 / 撤回 (202, 提交 `TEST_MODE_UNDO`, 只经此端点入队) / 确认 (清空记录与存放处, 持全部库锁) |
@@ -52,7 +53,7 @@ OpenAPI 列出参数, 不表达组合语义:
 
 - 片库的关联分类组默认 AND, 仅指定任一匹配的组改用 OR; 标量分类与媒体库的组内语义固定为 OR. 演员的用户标签组同样默认 AND, 可选 OR. 空组不限制结果, 各组与其它条件始终求交. `saved_query_id` 不支持 `data` 实体 (400). 关联文件布尔条件: True = 至少一份具备, False = 没有任何一份具备. 片库 id 组上限在去重后计算; 关联分类每组只生成一条子查询.
 - GET `/media` 的相位 query 作用在单行列上; `uncensored` 与 `content_type` 是例外: 两者都按所属条目判定 (`uncensored` = 条目无码或这一份带无码标记, `content_type` = 条目类型), 未绑定条目的文件只看自身标记、不命中任何类型; 布尔侧按空值安全比较. 未知 `definition` → 422; `SD` / `HD` 是 `480p` / `720p` 的别名 (大小写不敏感, web 侧同名映射在 `web/src/lib/exhaustive-maps.ts`, 改一处须同步另一处), 归一后照常筛选; 相位列不纳入 PATCH.
-- 手动裁切基准是源图**当前本地文件**像素 (含就地超分后尺寸): 海报以 `thumb_urls[0]` 为源并替换 `poster_urls`, 演员头像以 `image_urls[0]` 为源并前插保留原图; 库路径海报不受影响. locator 见 [data-model.md](data-model.md).
+- 手动裁切基准是源图**当前本地文件**像素 (原图尺寸; 超分成品另存, 不影响): 海报以 `thumb_urls[0]` 为源并替换 `poster_urls`, 演员头像以 `image_urls[0]` 为源并前插保留原图; 库路径海报不受影响. locator 见 [data-model.md](data-model.md).
 - `GET /metadata` 的 `sort_by=random` 必须与 `seed` 同时出现 (缺种子 422); `seed` 是 32 位无符号整数, 越界 422. 排序键只依赖行 id 与种子, 同一 URL 翻页稳定, 换种子即换一批. 该排序忽略 `order`, 升序与降序返回相同顺序; 提供 `semantic_query` 时排序被接管, 种子不再必需. 其余排序字段忽略 `seed`. 排序键没有索引, 每页都要算出全表再排序; offset 越大跳过越多, 深页明显变慢, 档位由调用方控制.
 - `POST /metadata/{id}/discard` (202) 提交 `DISCARD`, `GET /metadata/{id}/discard/archives` 查压缩包是否仍在原位置, `POST /metadata/{id}/discard/restore` (202) 提交 `DISCARD_RESTORE`; 设置不全 (没设等待上传文件夹、找不到 rar)、已弃置 / 未弃置、同条目有在途任务、压缩包缺失而没带 `clear_only` 都是 409. 请求里不在预设里的原因由接口并入 `discard.preset_reasons`. `GET /metadata` 的 `discarded` 筛选弃置状态. `GET /config` 与其它密钥字段一样明文返回 `discard.password`, 只在任务记录导出里脱敏.
 - `POST /metadata/batch` 与 `POST /actors/batch` 是只带 `ids` 的动作信封: 请求体为 `{ids, action}`, 响应 `{changed, unchanged, deleted|cleared, missing, skipped}`, 字段按 `action` 解释, 未定义的结果恒为空. 影片的动作是 `favorite` / `unfavorite` / `delete`, 演员是 `favorite` / `unfavorite` / `clear_person`. 收藏由服务端按 `feature_tags.favorite` 现解析标签名并挂载 / 卸载同名用户标签, 调用方不读配置; 配置语义见 [config.md](config.md). 需要额外参数的动作不进这个信封, 仍是独立端点: `/metadata/batch/scrape` (缓存开关与内容类型)、`/metadata/batch/user-tags` 与 `/actors/batch/user-tags` (标签 id)、`/actors/batch/gender` (目标取值).
@@ -89,7 +90,7 @@ OpenAPI 列出参数, 不表达组合语义:
 
 **状态码**: 创建 201、任务入队 202、无返回体 204; 空 PATCH / 非法 cron → 422; 任务状态不允许的 record → 409.
 
-**资源缓存**: `/resources/{hash}` 与 `/proxy` 因就地超分 URL 不变, 不可 immutable — `Cache-Control: public, no-cache` + `content_hash` ETag. proxy 上游失败 502, 进程内负缓存 15 分钟 (不纳入配置), 同 URL singleflight; 刮削下载不经由该缓存. 图片 token 的 proxy 请求只从缓存读取: 未命中返回 404, 不经过负缓存与 singleflight, 也不发起请求.
+**资源缓存**: `/resources/{hash}` 与 `/proxy` 因超分后同一 URL 对外内容会换成成品, 不可 immutable — `Cache-Control: public, no-cache` + `content_hash` ETag. proxy 上游失败 502, 进程内负缓存 15 分钟 (不纳入配置), 同 URL singleflight; 刮削下载不经由该缓存. 图片 token 的 proxy 请求只从缓存读取: 未命中返回 404, 不经过负缓存与 singleflight, 也不发起请求.
 
 **资源出站**: 第三方 URL 进入下载通道前经过 `net/egress` — 协议白名单对每次请求生效, 地址判定由调用点选择 (`/proxy` 只在缓存未命中时判定; 刮削下载允许内网以支持 LAN 镜像), 重定向逐跳复查. 地址判定只拒绝指向本机与内网的段, fake-IP 与 DNS 封堵应答照常放行, 连接失败按上游失败处理. 判定依据本机解析, 不防御 DNS rebinding, 也无法约束由代理解析目标的路径 (HTTP 代理、`socks5h`、TUN); 因此 `/proxy` 另按内容兜底: 不论是否命中缓存, 只回放按内容判定为图片的文件, 下载到非图片时不写入资源记录. 浏览器渲染通道不经该客户端, 不受这条判定约束.
 
@@ -100,4 +101,4 @@ OpenAPI 列出参数, 不表达组合语义:
 
 ## WebSocket
 
-`/ws` 只接收不发送, 协议层 PING/PONG. 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).
+`/ws` 只接收不发送, 协议层 PING/PONG. 事件含逐任务的 `task.*` 与合并节流后的 `task_group.updated` (每约 1.5 秒一条, 带变化的 `group_ids`). 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).

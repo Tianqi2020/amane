@@ -11,6 +11,7 @@ from ..models import (
     SeriesFolderReviewStatus,
 )
 from ..repo_types import _utcnow
+from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -58,6 +59,7 @@ class SeriesFolderReviewsRepoMixin(RepositoryMixinBase):
             review.metadata_id = metadata_id
             review.folder_name = folder_name
             review.series = series
+            stamp_group(review)
             review.studio = studio
             review.publisher = publisher
             review.status = SeriesFolderReviewStatus.PENDING

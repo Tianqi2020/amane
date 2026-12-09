@@ -71,6 +71,7 @@ import { MergeNotice } from "@/components/media/merge-notice";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { type ActorTableColumnKey, useUIStore } from "@/stores/ui";
 import classes from "./actor-table.module.css";
+import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 /** 表头可排序列 = ActorSortField 全集 (与 SortMenu 对齐). */
 const SORTABLE_COLUMNS = [
@@ -538,6 +539,7 @@ export function ActorTable({
         },
         throwOnError: true,
       });
+      invalidateTaskGroupQueries(queryClient);
       if (data.submitted > 0) {
         notifications.show({
           message: t("common:toast.batchScrapeStarted", { count: data.submitted }),

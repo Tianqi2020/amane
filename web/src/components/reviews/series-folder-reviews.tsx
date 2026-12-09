@@ -24,6 +24,7 @@ import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
+import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly SeriesFolderReviewStatus[];
@@ -92,7 +93,10 @@ export function SeriesFolderReviews() {
         color: "red",
       }),
     // 409 时后台也可能刷新了拦下时的快照, 成败都重取列表.
-    onSettled: () => queryClient.invalidateQueries({ queryKey: listSeriesFolderReviewsQueryKey() }),
+    onSettled: () => {
+      invalidateTaskGroupQueries(queryClient);
+      return queryClient.invalidateQueries({ queryKey: listSeriesFolderReviewsQueryKey() });
+    },
   });
 
   function decide(item: SeriesFolderReviewItem, action: SeriesFolderAction, expected?: string) {

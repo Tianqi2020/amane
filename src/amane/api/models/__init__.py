@@ -122,6 +122,16 @@ from .schedules import (
 )
 from .semantic import SemanticDiagnosticsResponse, SemanticModelCounts, SemanticStatusResponse
 from .system import DesktopResponse, ReleaseResponse
+from .task_groups import (
+    TaskGroupClearRequest,
+    TaskGroupClearResponse,
+    TaskGroupCounts,
+    TaskGroupItem,
+    TaskGroupListResponse,
+    TaskGroupPhases,
+    TaskGroupTaskListResponse,
+    TaskOverviewResponse,
+)
 from .tasks import (
     ActorPushSubmission,
     ActorScrapeSubmission,
@@ -129,6 +139,7 @@ from .tasks import (
     DeleteSubmission,
     FacetDedupSubmission,
     OrganizeSubmission,
+    PosterUpscaleSubmission,
     R18ImportSubmission,
     RefreshSubmission,
     RescrapeSubmission,
@@ -271,6 +282,7 @@ __all__ = [
     "PluginConfigUpdate",
     "PluginListResponse",
     "PluginResponse",
+    "PosterUpscaleSubmission",
     "R18ImportSubmission",
     "RefreshSubmission",
     "ReleaseResponse",
@@ -302,8 +314,16 @@ __all__ = [
     "TaskChildItem",
     "TaskChildListResponse",
     "TaskChildStatusCounts",
+    "TaskGroupClearRequest",
+    "TaskGroupClearResponse",
+    "TaskGroupCounts",
+    "TaskGroupItem",
+    "TaskGroupListResponse",
+    "TaskGroupPhases",
+    "TaskGroupTaskListResponse",
     "TaskListItem",
     "TaskListResponse",
+    "TaskOverviewResponse",
     "TaskResponse",
     "TaskSubmission",
     "TaskWorkerHoldRequest",

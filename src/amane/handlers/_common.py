@@ -4,6 +4,8 @@ import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import structlog
+
 from ..db import Library, MediaFileStatus
 from ..library import LibraryHit, LibraryScan, has_companion_subtitle
 from ..library.rules import media_file_size
@@ -18,6 +20,8 @@ if TYPE_CHECKING:
     from ..db.models import MediaFile
     from ..db.repo_types import MediaFileUpdates
     from ..db.repository import Repository
+
+logger = structlog.get_logger()
 
 
 class LibraryTaskLocks:
@@ -144,7 +148,11 @@ async def refresh_video_info(
         media.video_frame_rate = updated.video_frame_rate
         media.definition = updated.definition
         if video_info is not None and updated.metadata_id is not None and updated.duration != previous_duration:
-            await check_durations(repo, video_info, [updated.metadata_id])  # 时长变了: 重新核对片长
+            try:
+                await check_durations(repo, video_info, [updated.metadata_id])  # 时长变了: 重新核对片长
+            except Exception:
+                # 画面大小与时长已写好, 核对失败不让这一项失败; 下一次扫描 / 启动 / 改容差时的核对会补上.
+                logger.warning("duration check after video info refresh failed", media_file_id=media.id, exc_info=True)
     return video_size
 
 

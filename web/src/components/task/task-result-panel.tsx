@@ -104,6 +104,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
       return <SeriesRefreshCounts result={result} />;
+    case "poster_upscale":
+      return <PosterUpscaleCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -337,6 +339,78 @@ function TagTranslationRepairCounts({
               {t(`result.tagRepair.${key}`, { value })}
             </Badge>
           ),
+      )}
+    </Group>
+  );
+}
+
+function PosterUpscaleCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "poster_upscale" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const failedTotal =
+    (result.failed ?? 0) + (result.place_failed ?? 0) + (result.repair_failed ?? 0);
+  if (result.enabled === false) {
+    return (
+      <Badge variant="light" color="yellow">
+        {t("result.posterUpscale.disabled")}
+      </Badge>
+    );
+  }
+  return (
+    <Group gap="xs">
+      {(result.remaining ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.stopped", { value: result.remaining })}
+        </Badge>
+      )}
+      {(result.repaired ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.repaired", { value: result.repaired })}
+        </Badge>
+      )}
+      {(result.recropped ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.recropped", { value: result.recropped })}
+        </Badge>
+      )}
+      {(result.place_pending ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.placePending", { value: result.place_pending })}
+        </Badge>
+      )}
+      {result.stop_reason === "outside_window" && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.outsideWindow")}
+        </Badge>
+      )}
+      {result.stop_reason === "repair_aborted" && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.repairAborted")}
+        </Badge>
+      )}
+      {result.stop_reason === "gpu_busy" && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.gpuBusy")}
+        </Badge>
+      )}
+      <Badge variant="light" color="teal">
+        {t("result.posterUpscale.upscaled", { value: result.upscaled ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.posterUpscale.placed", { value: result.placed ?? 0 })}
+      </Badge>
+      {(result.skipped ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.skipped", { value: result.skipped ?? 0 })}
+        </Badge>
+      )}
+      {failedTotal > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.failed", { value: failedTotal })}
+        </Badge>
       )}
     </Group>
   );

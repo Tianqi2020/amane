@@ -81,6 +81,7 @@
     "facet_dedup": "查找重复",
     "nfo_field_sync": "同步 NFO 名称",
     "video_info_backfill": "补读视频信息",
+    "poster_upscale": "补做海报超分",
     "tag_translation_repair": "修复标签译名"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
@@ -139,7 +140,8 @@
         "subtitle_target_exists": "字幕目标路径已有其它文件",
         "series_mismatch": "系列文件夹与系列不一致, 待确认",
         "duplicate": "库里已有同番号同版本的文件, 待确认",
-        "identity_unconfirmed": "旧 NFO 与网上数据差别很大, 视频是不是这部片待确认"
+        "identity_unconfirmed": "视频是不是这部片待确认 (旧 NFO 与网上数据差别很大, 或片长与标称不符)",
+        "segments_pending": "这份多段副本还有分段没刮削, 自动整理暂缓, 刮完后自动补排 (手动整理不受限)"
       },
       "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志"
     },
@@ -168,6 +170,20 @@
         "skipped": "跳过",
         "failed": "失败"
       }
+    },
+    "posterUpscale": {
+      "stopped": "到时停止, 剩 {{value}}",
+      "repaired": "取回原图 {{value}}",
+      "recropped": "重新裁切 {{value}}",
+      "placePending": "待重新放图 {{value}}",
+      "outsideWindow": "不在运行窗口内, 未运行",
+      "repairAborted": "连续下载失败, 已中止旧资源修复",
+      "gpuBusy": "显存被翻译占用, 已停下",
+      "disabled": "超分未启用, 未运行",
+      "upscaled": "已超分 {{value}}",
+      "placed": "更新库内海报 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "failed": "失败 {{value}}"
     },
     "seriesRefreshed": "已刷新 {{value}}",
     "seriesNewWorks": "新作品 {{value}}",
@@ -240,6 +256,7 @@
       "facet_dedup": "查找重复",
       "nfo_field_sync": "同步 NFO 名称",
       "video_info_backfill": "补读视频信息",
+      "poster_upscale": "补做海报超分",
       "tag_translation_repair": "修复标签译名"
     },
     "cleanup": {
@@ -285,6 +302,10 @@
             "trailer": "预告片"
           }
         }
+      },
+      "skip_organized": {
+        "label": "跳过已整理的文件",
+        "description": "仅自动整理使用: 已按当前刮削结果整理过的文件直接跳过"
       },
       "prune_empty_dirs": {
         "label": "删除腾空的目录",
@@ -501,6 +522,36 @@
         "description": "覆盖媒体服务器上已有的头像与人物字段"
       }
     },
+    "poster_upscale": {
+      "library_id": {
+        "label": "媒体库",
+        "description": "只处理该库的影片; 留空表示全部库"
+      },
+      "media_file_ids": {
+        "label": "影片文件",
+        "description": "只处理这些影片文件的海报; 留空不限"
+      },
+      "limit": {
+        "label": "数量上限",
+        "description": "单次最多尝试超分的海报数; 留空不限"
+      },
+      "window_start": {
+        "label": "开始时刻",
+        "description": "本机时间 HH:MM (例 02:00), 须与截止时刻一起填; 开跑时与每张之前不在 [开始, 截止) 内就停, 可跨午夜. 留空不限"
+      },
+      "window_end": {
+        "label": "截止时刻",
+        "description": "本机时间 HH:MM (例 08:00); 到点做完当前这张就停, 剩余的下次接着做. 留空不限"
+      },
+      "deadline": {
+        "label": "绝对截止时间",
+        "description": "绝对截止时刻 (ISO 8601); 与截止时刻同时给出时取更早的"
+      },
+      "force": {
+        "label": "忽略已超分标记",
+        "description": "已超分的海报, 若所用参数 (预设、倍数、格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做"
+      }
+    },
     "series_refresh": {
       "series_id": {
         "label": "系列",
@@ -576,6 +627,63 @@
   "worker": {
     "pause": "暂停",
     "resume": "恢复"
+  },
+  "groups": {
+    "kind": {
+      "scan": "扫描",
+      "batch_submit": "批量提交",
+      "resume": "重新开始",
+      "retry": "重试失败",
+      "readjudicate": "重新裁决",
+      "retranslate": "重新翻译",
+      "schedule": "定时任务",
+      "loose": "零散任务",
+      "history": "历史任务",
+      "submit": "提交任务"
+    },
+    "source": {
+      "tasks_batch_submit": "批量提交",
+      "metadata_batch_scrape": "批量重刮",
+      "feed_batch_scrape": "订阅源刮削"
+    },
+    "status": {
+      "active": "进行中",
+      "finished": "已结束"
+    },
+    "phase": {
+      "scrape": "刮削",
+      "organize": "整理",
+      "actor": "演员",
+      "other": "其他"
+    },
+    "view": {
+      "films": "每部片一行",
+      "all": "全部任务"
+    },
+    "overview": {
+      "scrape": "刮削剩余 {{count}}",
+      "organize": "整理剩余 {{count}}",
+      "actor": "演员剩余 {{count}}",
+      "groups": "{{count}} 个请求进行中"
+    },
+    "counts": "完成 {{done}} · 失败 {{failed}} · 进行中 {{running}} · 排队 {{queued}} / 共 {{total}}",
+    "eta": {
+      "label": "预计剩余 {{value}}",
+      "seconds": "约 {{count}} 秒",
+      "minutes": "约 {{count}} 分钟",
+      "hours": "约 {{hours}} 小时 {{minutes}} 分"
+    },
+    "organizeWaiting": "整理等待放行",
+    "taskTotal": "共 {{count}} 项",
+    "clearTitle": "清除已完成",
+    "clearMessage": "清除各请求里已完成和已取消的任务记录？失败的、排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearDone": "已清除 {{deleted}} 个任务，{{cleared}} 个请求已清空，{{skipped}} 个请求保留",
+    "viewGroups": "按请求",
+    "viewTasks": "全部任务",
+    "cancelled": "已取消 {{count}}",
+    "awaitingReview": "等审核 {{count}}",
+    "clearIncludeFailed": "含失败",
+    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}"
   },
   "held": {
     "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",

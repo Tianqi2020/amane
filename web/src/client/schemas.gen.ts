@@ -641,6 +641,7 @@ export const ActorScrapingConfigSchema = {
             default: 'https://github.com/gfriends/gfriends'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'ActorScrapingConfig',
     description: '资料来源顺序填空, 头像来源优先.'
@@ -945,13 +946,6 @@ export const AgentConfigSchema = {
             title: 'Max Tokens',
             default: 128000
         },
-        rate_limit: {
-            type: 'number',
-            maximum: 100,
-            minimum: 0.1,
-            title: 'Rate Limit',
-            default: 2
-        },
         retry_initial_s: {
             type: 'number',
             maximum: 60,
@@ -1007,6 +1001,7 @@ export const AgentConfigSchema = {
             'x-hidden': true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'AgentConfig',
     description: '与 llm 翻译 section 分离: 凭据/模型/限速各自独立.'
@@ -1483,6 +1478,7 @@ export const BrowserConfigSchema = {
             default: ''
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'BrowserConfig'
 } as const;
@@ -2286,6 +2282,7 @@ export const DataUsageTypeSchema = {
         'semantic_index',
         'semantic_models',
         'sr_tools',
+        'sr_posters',
         'gfriends_index',
         'agent_sessions',
         'plugins',
@@ -2506,6 +2503,7 @@ export const DiscardConfigSchema = {
             description: '弃置对话框里可选的原因; 填写新原因时会自动加入这里'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'DiscardConfig',
     description: '弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走.'
@@ -3237,7 +3235,7 @@ export const FacetDedupConfigSchema = {
         auto_merge: {
             type: 'boolean',
             title: 'Auto Merge',
-            description: '把握程度够高的重名组自动合并; 关闭后全部进审核页',
+            description: '把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组)',
             default: true
         },
         sync_nfo: {
@@ -3252,9 +3250,10 @@ export const FacetDedupConfigSchema = {
             },
             type: 'array',
             title: 'Llm Auto Merge Kinds',
-            description: '大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限'
+            description: '大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'FacetDedupConfig',
     description: '分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设.'
@@ -3817,6 +3816,7 @@ export const FeatureTagsConfigSchema = {
             default: '收藏'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'FeatureTagsConfig',
     description: '功能标签: 某项功能按名称占用的用户标签, 键是功能标识, 值是标签名.\n\n名称只是锚点: 改名不重命名既有标签, 也不迁移已有标记, 之后的操作落在新名上.'
@@ -5445,7 +5445,6 @@ export const HotSettingsSchema = {
         media_server: {
             $ref: '#/components/schemas/MediaServerConfig',
             default: {
-                kind: 'jellyfin',
                 verify_tls: true
             }
         },
@@ -5553,7 +5552,6 @@ export const HotSettingsSchema = {
                 base_url: 'https://api.openai.com/v1',
                 model: 'gpt-4o-mini',
                 max_tokens: 128000,
-                rate_limit: 2,
                 retry_initial_s: 1,
                 retry_max_s: 60,
                 sql_timeout_ms: 5000,
@@ -5577,9 +5575,6 @@ export const HotSettingsSchema = {
                     solver_url: 'http://127.0.0.1:8191',
                     timeout: 60000
                 },
-                chunked_threshold: 2097152,
-                chunk_size: 1048576,
-                concurrency: 10,
                 rate_limits: {},
                 default_rate_limit: 5
             }
@@ -5590,8 +5585,12 @@ export const HotSettingsSchema = {
                 enabled: false,
                 max_dim_threshold: 1200,
                 max_bytes_threshold: 2097152,
+                min_short_side: 800,
+                outscale: 4,
                 preset: 'waifu-photo-2x',
                 output_format: 'jpg',
+                tile: 0,
+                jpeg_quality: 92,
                 tta: false,
                 concurrency: 2
             }
@@ -5709,7 +5708,7 @@ export const HotSettingsSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'HotSettings',
-    description: '运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败.'
+    description: '运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败.'
 } as const;
 
 export const IdentityActionSchema = {
@@ -6441,7 +6440,7 @@ export const LLMConfigSchema = {
                 'x-long': true
             },
             propertyNames: {
-                $ref: '#/components/schemas/MetadataField'
+                $ref: '#/components/schemas/TranslatableField'
             },
             type: 'object',
             title: 'Field Prompts'
@@ -6493,6 +6492,7 @@ export const LLMConfigSchema = {
             default: 60
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'LLMConfig',
     description: '凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离.'
@@ -6955,6 +6955,7 @@ export const LibraryDefaultsConfigSchema = {
             description: '字幕路径模板'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'LibraryDefaultsConfig',
     description: '新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库.'
@@ -7707,6 +7708,7 @@ export const LoggingConfigSchema = {
             default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'LoggingConfig'
 } as const;
@@ -8334,16 +8336,6 @@ export const MediaListResponseSchema = {
 
 export const MediaServerConfigSchema = {
     properties: {
-        kind: {
-            type: 'string',
-            enum: [
-                'emby',
-                'jellyfin'
-            ],
-            title: 'Kind',
-            description: '媒体服务器类型',
-            default: 'jellyfin'
-        },
         url: {
             anyOf: [
                 {
@@ -8375,6 +8367,7 @@ export const MediaServerConfigSchema = {
             default: true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'MediaServerConfig',
     description: 'Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用.'
@@ -9935,33 +9928,11 @@ export const NetworkConfigSchema = {
         browser: {
             $ref: '#/components/schemas/BrowserConfig'
         },
-        chunked_threshold: {
-            type: 'integer',
-            maximum: 104857600,
-            minimum: 524288,
-            title: 'Chunked Threshold',
-            default: 2097152,
-            'x-hidden': true
-        },
-        chunk_size: {
-            type: 'integer',
-            maximum: 52428800,
-            minimum: 262144,
-            title: 'Chunk Size',
-            default: 1048576,
-            'x-hidden': true
-        },
-        concurrency: {
-            type: 'integer',
-            maximum: 50,
-            minimum: 1,
-            title: 'Concurrency',
-            default: 10,
-            'x-hidden': true
-        },
         rate_limits: {
             additionalProperties: {
-                type: 'number'
+                type: 'number',
+                maximum: 100,
+                exclusiveMinimum: 0
             },
             type: 'object',
             title: 'Rate Limits'
@@ -9974,6 +9945,7 @@ export const NetworkConfigSchema = {
             default: 5
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'NetworkConfig'
 } as const;
@@ -9990,19 +9962,22 @@ export const NfoConfigSchema = {
             type: 'object',
             title: 'Tags',
             description: '各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; 写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写',
+            'x-apply': 'new_items',
             'x-frozen-keys': true
         },
         write_set: {
             type: 'boolean',
             title: 'Write Set',
             description: '系列同时写为 <set>; Emby 会据此自动创建合集',
-            default: true
+            default: true,
+            'x-apply': 'new_items'
         },
         male_actors: {
             type: 'boolean',
             title: 'Male Actors',
             description: 'NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)',
-            default: false
+            default: false,
+            'x-apply': 'new_items'
         },
         series_folder_check: {
             type: 'boolean',
@@ -10020,13 +9995,15 @@ export const NfoConfigSchema = {
             type: 'boolean',
             title: 'Lockdata',
             description: '写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖',
-            default: false
+            default: false,
+            'x-apply': 'new_items'
         },
         mpaa: {
             type: 'string',
             title: 'Mpaa',
             description: '分级 <mpaa> 的取值; 留空不写',
-            default: 'JP-18+'
+            default: 'JP-18+',
+            'x-apply': 'new_items'
         },
         backup_existing: {
             type: 'boolean',
@@ -10035,6 +10012,7 @@ export const NfoConfigSchema = {
             default: true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'NfoConfig',
     description: '整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整.'
@@ -10150,7 +10128,13 @@ export const NfoImportConfigSchema = {
                 }
             ],
             title: 'Cli Path',
-            description: 'claude 可执行文件路径; 留空则在 PATH 中查找'
+            description: 'claude 可执行文件路径; 留空则在 PATH 中查找',
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         },
         cli_max_concurrency: {
             type: 'integer',
@@ -10158,7 +10142,13 @@ export const NfoImportConfigSchema = {
             minimum: 1,
             title: 'Cli Max Concurrency',
             description: '同时运行的 claude 进程数',
-            default: 5
+            default: 5,
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         },
         cli_timeout: {
             type: 'number',
@@ -10166,7 +10156,13 @@ export const NfoImportConfigSchema = {
             minimum: 10,
             title: 'Cli Timeout',
             description: '单次 claude 调用的超时 (秒)',
-            default: 180
+            default: 180,
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         },
         cli_workdir: {
             anyOf: [
@@ -10178,9 +10174,16 @@ export const NfoImportConfigSchema = {
                 }
             ],
             title: 'Cli Workdir',
-            description: 'claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli'
+            description: 'claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli',
+            'x-visible-when': {
+                field: 'provider',
+                in: [
+                    'claude_cli'
+                ]
+            }
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'NfoImportConfig',
     description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.'
@@ -10951,6 +10954,7 @@ export const NfoTagRuleSchema = {
             default: ''
         }
     },
+    additionalProperties: false,
     type: 'object',
     required: [
         'element'
@@ -11040,7 +11044,8 @@ export const OrganizeConflictReasonSchema = {
         'subtitle_target_exists',
         'series_mismatch',
         'duplicate',
-        'identity_unconfirmed'
+        'identity_unconfirmed',
+        'segments_pending'
     ],
     title: 'OrganizeConflictReason',
     description: '整理未处理的原因.'
@@ -11066,6 +11071,11 @@ export const OrganizeResultSchema = {
         skipped: {
             type: 'integer',
             title: 'Skipped'
+        },
+        already_organized: {
+            type: 'integer',
+            title: 'Already Organized',
+            default: 0
         },
         conflicted: {
             type: 'integer',
@@ -11125,7 +11135,7 @@ export const OrganizeSubmissionSchema = {
                 }
             ],
             title: 'Write Nfo',
-            description: '覆盖 Library.write_nfo; None 沿用库设置'
+            description: '覆盖去向库的 write_nfo; None 表示执行时取去向库设置'
         },
         copy_resources: {
             anyOf: [
@@ -11140,7 +11150,7 @@ export const OrganizeSubmissionSchema = {
                 }
             ],
             title: 'Copy Resources',
-            description: '覆盖 Library.copy_resources; None 沿用库设置'
+            description: '覆盖去向库的 copy_resources; None 表示执行时取去向库设置'
         },
         media_file_ids: {
             anyOf: [
@@ -11156,6 +11166,12 @@ export const OrganizeSubmissionSchema = {
             ],
             title: 'Media File Ids',
             description: '勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引'
+        },
+        skip_organized: {
+            type: 'boolean',
+            title: 'Skip Organized',
+            description: '自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized',
+            default: false
         },
         prune_empty_dirs: {
             type: 'boolean',
@@ -11656,6 +11672,225 @@ export const PluginResponseSchema = {
     title: 'PluginResponse'
 } as const;
 
+export const PosterUpscaleResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type',
+            default: 'poster_upscale'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        upscaled: {
+            type: 'integer',
+            title: 'Upscaled',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        placed: {
+            type: 'integer',
+            title: 'Placed',
+            default: 0
+        },
+        place_failed: {
+            type: 'integer',
+            title: 'Place Failed',
+            default: 0
+        },
+        place_kept: {
+            type: 'integer',
+            title: 'Place Kept',
+            default: 0
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes'
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
+        },
+        legacy_total: {
+            type: 'integer',
+            title: 'Legacy Total',
+            default: 0
+        },
+        repaired: {
+            type: 'integer',
+            title: 'Repaired',
+            default: 0
+        },
+        repair_failed: {
+            type: 'integer',
+            title: 'Repair Failed',
+            default: 0
+        },
+        repair_backoff: {
+            type: 'integer',
+            title: 'Repair Backoff',
+            default: 0
+        },
+        recropped: {
+            type: 'integer',
+            title: 'Recropped',
+            default: 0
+        },
+        recrop_failed: {
+            type: 'integer',
+            title: 'Recrop Failed',
+            default: 0
+        },
+        place_pending: {
+            type: 'integer',
+            title: 'Place Pending',
+            default: 0
+        },
+        remaining: {
+            type: 'integer',
+            title: 'Remaining',
+            default: 0
+        },
+        unloaded: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unloaded'
+        }
+    },
+    type: 'object',
+    title: 'PosterUpscaleResult'
+} as const;
+
+export const PosterUpscaleSubmissionSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只处理该库的影片; 缺省为全部库',
+            'x-widget': 'LibraryPicker'
+        },
+        media_file_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Media File Ids',
+            description: '只处理这些影片文件的海报; 缺省不限'
+        },
+        limit: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    minimum: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit',
+            description: '单次最多尝试超分的海报数 (成功与失败都计); 空表示不限'
+        },
+        window_start: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window Start',
+            description: '开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00'
+        },
+        window_end: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window End',
+            description: '截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限'
+        },
+        deadline: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Deadline',
+            description: '截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的'
+        },
+        force: {
+            type: 'boolean',
+            title: 'Force',
+            description: '已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'poster_upscale',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'PosterUpscaleSubmission'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -11677,19 +11912,22 @@ export const R18ConfigSchema = {
         read_user: {
             type: 'string',
             title: 'Read User',
-            default: 'r18dev_readonly'
+            default: 'r18dev_readonly',
+            'x-apply': 'next_import'
         },
         read_password: {
             type: 'string',
             title: 'Read Password',
-            default: 'r18dev_readonly'
+            default: 'r18dev_readonly',
+            'x-apply': 'next_import'
         },
         read_timeout: {
             type: 'integer',
             maximum: 600,
             minimum: 1,
             title: 'Read Timeout',
-            default: 30
+            default: 30,
+            'x-apply': 'next_import'
         },
         download_url: {
             anyOf: [
@@ -11708,6 +11946,7 @@ export const R18ConfigSchema = {
             default: 'psql'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'R18Config',
     description: '放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.\n定时导入不在此节, 须经 Schedule API 创建 r18_import.'
@@ -11801,6 +12040,7 @@ export const RatingConfigSchema = {
             default: 100
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'RatingConfig',
     description: '影片综合评分. 派生值只在写入元数据与本 section 变化时重算, 契约见 docs/dev/data-model.md.'
@@ -12371,7 +12611,8 @@ export const RoutineTypeSchema = {
         'r18_import',
         'rescrape',
         'semantic_index',
-        'series_refresh'
+        'series_refresh',
+        'poster_upscale'
     ],
     title: 'RoutineType'
 } as const;
@@ -12851,6 +13092,9 @@ export const ScheduleCreateRequestSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Submission',
@@ -12858,6 +13102,7 @@ export const ScheduleCreateRequestSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -12946,6 +13191,9 @@ export const ScheduleResponseSchema = {
                 },
                 {
                     $ref: '#/components/schemas/SeriesRefreshSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/PosterUpscaleSubmission'
                 }
             ],
             title: 'Payload',
@@ -12953,6 +13201,7 @@ export const ScheduleResponseSchema = {
                 propertyName: 'type',
                 mapping: {
                     cleanup: '#/components/schemas/CleanupSubmission',
+                    poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
                     rescrape: '#/components/schemas/RescrapeSubmission',
                     semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -13059,12 +13308,16 @@ export const ScheduleUpdateRequestSchema = {
                         },
                         {
                             $ref: '#/components/schemas/SeriesRefreshSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/PosterUpscaleSubmission'
                         }
                     ],
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
                             cleanup: '#/components/schemas/CleanupSubmission',
+                            poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                             r18_import: '#/components/schemas/R18ImportSubmission',
                             rescrape: '#/components/schemas/RescrapeSubmission',
                             semantic_index: '#/components/schemas/SemanticIndexSubmission',
@@ -13272,6 +13525,7 @@ export const ScrapingConfigSchema = {
             minimum: 50,
             title: 'Jpeg Quality',
             default: 95,
+            'x-apply': 'new_items',
             'x-hidden': true
         },
         content_routes: {
@@ -13446,6 +13700,7 @@ export const ScrapingConfigSchema = {
             'x-frozen-keys': true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'ScrapingConfig'
 } as const;
@@ -13642,6 +13897,7 @@ export const SemanticConfigSchema = {
             default: false
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'SemanticConfig',
     description: '封面与剧照语义检索. 模型身份由 ``semantic/models.py`` 的清单决定, 不随配置变化.'
@@ -14918,6 +15174,7 @@ export const SiteConfigSchema = {
         use_proxy: {
             type: 'boolean',
             title: 'Use Proxy',
+            description: '关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)',
             default: true
         },
         proxy: {
@@ -14929,7 +15186,8 @@ export const SiteConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Proxy'
+            title: 'Proxy',
+            description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理'
         },
         use_browser: {
             $ref: '#/components/schemas/BrowserMode',
@@ -15037,6 +15295,7 @@ export const SiteConfigSchema = {
             ]
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'SiteConfig'
 } as const;
@@ -15365,6 +15624,23 @@ export const SrConfigSchema = {
             title: 'Max Bytes Threshold',
             default: 2097152
         },
+        min_short_side: {
+            type: 'integer',
+            maximum: 8192,
+            minimum: 64,
+            title: 'Min Short Side',
+            default: 800
+        },
+        outscale: {
+            type: 'integer',
+            enum: [
+                2,
+                3,
+                4
+            ],
+            title: 'Outscale',
+            default: 4
+        },
         preset: {
             $ref: '#/components/schemas/SrPreset',
             default: 'waifu-photo-2x'
@@ -15378,6 +15654,20 @@ export const SrConfigSchema = {
             ],
             title: 'Output Format',
             default: 'jpg'
+        },
+        tile: {
+            type: 'integer',
+            maximum: 4096,
+            minimum: 0,
+            title: 'Tile',
+            default: 0
+        },
+        jpeg_quality: {
+            type: 'integer',
+            maximum: 100,
+            minimum: 50,
+            title: 'Jpeg Quality',
+            default: 92
         },
         tta: {
             type: 'boolean',
@@ -15393,8 +15683,60 @@ export const SrConfigSchema = {
             default: 2
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'SrConfig'
+} as const;
+
+export const SrPendingResponseSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '``sr.enabled``: 关闭时批量超分任务不运行'
+        },
+        pending_posters: {
+            type: 'integer',
+            title: 'Pending Posters',
+            description: '待超分的海报资源数 (按资源去重)'
+        },
+        pending_media_files: {
+            type: 'integer',
+            title: 'Pending Media Files',
+            description: '用到这些海报的影片文件数'
+        },
+        legacy_inplace: {
+            type: 'integer',
+            title: 'Legacy Inplace',
+            description: '带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切'
+        },
+        legacy_originals: {
+            type: 'integer',
+            title: 'Legacy Originals',
+            description: '其中有来源地址的 (封面、海报、剧照等) 资源数'
+        },
+        legacy_crops: {
+            type: 'integer',
+            title: 'Legacy Crops',
+            description: '其中裁切派生的资源数'
+        },
+        legacy_backoff: {
+            type: 'integer',
+            title: 'Legacy Backoff',
+            description: '其中上次取回失败、还在退避期的资源数'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'pending_posters',
+        'pending_media_files',
+        'legacy_inplace',
+        'legacy_originals',
+        'legacy_crops',
+        'legacy_backoff'
+    ],
+    title: 'SrPendingResponse'
 } as const;
 
 export const SrPresetSchema = {
@@ -15780,6 +16122,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/SeriesRefreshSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/PosterUpscaleSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
@@ -15798,6 +16143,7 @@ export const TaskBatchSubmitRequestSchema = {
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
+                        poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                         r18_import: '#/components/schemas/R18ImportSubmission',
                         refresh: '#/components/schemas/RefreshSubmission',
                         rescrape: '#/components/schemas/RescrapeSubmission',
@@ -16037,6 +16383,335 @@ export const TaskChildStatusCountsSchema = {
     description: '直接后继按状态计数. 四字段之和等于 child_count.'
 } as const;
 
+export const TaskGroupClearGroupSchema = {
+    properties: {
+        group_id: {
+            type: 'integer',
+            title: 'Group Id'
+        },
+        deleted: {
+            type: 'integer',
+            title: 'Deleted',
+            default: 0
+        },
+        skipped_status: {
+            type: 'integer',
+            title: 'Skipped Status',
+            default: 0
+        },
+        skipped_pending_descendants: {
+            type: 'integer',
+            title: 'Skipped Pending Descendants',
+            default: 0
+        },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
+        skipped_other_group_descendants: {
+            type: 'integer',
+            title: 'Skipped Other Group Descendants',
+            default: 0
+        },
+        removed: {
+            type: 'boolean',
+            title: 'Removed',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'group_id'
+    ],
+    title: 'TaskGroupClearGroup',
+    description: '一个组的清除结果 (任务数).'
+} as const;
+
+export const TaskGroupClearRequestSchema = {
+    properties: {
+        group_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Group Ids',
+            description: 'None = 全部分组'
+        },
+        include_failed: {
+            type: 'boolean',
+            title: 'Include Failed',
+            description: '同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupClearRequest'
+} as const;
+
+export const TaskGroupClearResponseSchema = {
+    properties: {
+        cleared: {
+            type: 'integer',
+            title: 'Cleared',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        deleted_tasks: {
+            type: 'integer',
+            title: 'Deleted Tasks',
+            default: 0
+        },
+        skipped_status: {
+            type: 'integer',
+            title: 'Skipped Status',
+            default: 0
+        },
+        skipped_pending_descendants: {
+            type: 'integer',
+            title: 'Skipped Pending Descendants',
+            default: 0
+        },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
+        skipped_other_group_descendants: {
+            type: 'integer',
+            title: 'Skipped Other Group Descendants',
+            default: 0
+        },
+        groups: {
+            items: {
+                $ref: '#/components/schemas/TaskGroupClearGroup'
+            },
+            type: 'array',
+            title: 'Groups'
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupClearResponse'
+} as const;
+
+export const TaskGroupCountsSchema = {
+    properties: {
+        queued: {
+            type: 'integer',
+            title: 'Queued',
+            default: 0
+        },
+        running: {
+            type: 'integer',
+            title: 'Running',
+            default: 0
+        },
+        done: {
+            type: 'integer',
+            title: 'Done',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        cancelled: {
+            type: 'integer',
+            title: 'Cancelled',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupCounts',
+    description: '按状态的任务数.'
+} as const;
+
+export const TaskGroupItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            $ref: '#/components/schemas/TaskGroupKind'
+        },
+        title: {
+            type: 'string',
+            title: 'Title',
+            default: ''
+        },
+        params: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Params'
+        },
+        status: {
+            $ref: '#/components/schemas/TaskGroupStatus'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        counts: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        percent: {
+            type: 'integer',
+            title: 'Percent'
+        },
+        phases: {
+            $ref: '#/components/schemas/TaskGroupPhases'
+        },
+        eta_seconds: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Eta Seconds'
+        },
+        organize_waiting: {
+            type: 'boolean',
+            title: 'Organize Waiting',
+            default: false
+        },
+        awaiting_review: {
+            type: 'integer',
+            title: 'Awaiting Review',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'status',
+        'created_at',
+        'total',
+        'counts',
+        'percent',
+        'phases'
+    ],
+    title: 'TaskGroupItem'
+} as const;
+
+export const TaskGroupKindSchema = {
+    type: 'string',
+    enum: [
+        'scan',
+        'submit',
+        'batch_submit',
+        'resume',
+        'retry',
+        'readjudicate',
+        'retranslate',
+        'schedule',
+        'loose',
+        'history'
+    ],
+    title: 'TaskGroupKind',
+    description: '请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组.'
+} as const;
+
+export const TaskGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/TaskGroupItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        worker_paused: {
+            type: 'boolean',
+            title: 'Worker Paused',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'TaskGroupListResponse'
+} as const;
+
+export const TaskGroupPhasesSchema = {
+    properties: {
+        scrape: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        organize: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        actor: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        other: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupPhases',
+    description: '分阶段计数: 刮削 / 整理 / 演员资料 / 其余 (扫描、清理等).'
+} as const;
+
+export const TaskGroupStatusSchema = {
+    type: 'string',
+    enum: [
+        'active',
+        'finished'
+    ],
+    title: 'TaskGroupStatus',
+    description: '组内仍有排队 / 运行中的任务为 ACTIVE, 否则 FINISHED. 缓存值, 以组内任务实际状态为准.'
+} as const;
+
+export const TaskGroupTaskListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/TaskListItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'TaskGroupTaskListResponse'
+} as const;
+
 export const TaskListItemSchema = {
     properties: {
         id: {
@@ -16242,6 +16917,51 @@ export const TaskLogPageSchema = {
     title: 'TaskLogPage'
 } as const;
 
+export const TaskOverviewResponseSchema = {
+    properties: {
+        scrape: {
+            type: 'integer',
+            title: 'Scrape',
+            default: 0
+        },
+        organize: {
+            type: 'integer',
+            title: 'Organize',
+            default: 0
+        },
+        actor: {
+            type: 'integer',
+            title: 'Actor',
+            default: 0
+        },
+        active_groups: {
+            type: 'integer',
+            title: 'Active Groups',
+            default: 0
+        },
+        worker_paused: {
+            type: 'boolean',
+            title: 'Worker Paused',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'TaskOverviewResponse',
+    description: '全局还剩多少 (排队 + 运行中).'
+} as const;
+
+export const TaskPhaseSchema = {
+    type: 'string',
+    enum: [
+        'scrape',
+        'organize',
+        'actor',
+        'other'
+    ],
+    title: 'TaskPhase',
+    description: '分阶段计数的阶段; 同一影片的刮削 → 整理 → 演员资料各算一个阶段.'
+} as const;
+
 export const TaskResponseSchema = {
     properties: {
         id: {
@@ -16403,6 +17123,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SeriesRefreshResult'
                         },
                         {
+                            $ref: '#/components/schemas/PosterUpscaleResult'
+                        },
+                        {
                             $ref: '#/components/schemas/TestModeUndoResult'
                         },
                         {
@@ -16436,6 +17159,7 @@ export const TaskResponseSchema = {
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             organize: '#/components/schemas/OrganizeResult',
+                            poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
                             rescrape: '#/components/schemas/RescrapeResult',
@@ -16624,6 +17348,7 @@ export const TaskTypeSchema = {
         'facet_dedup',
         'nfo_field_sync',
         'video_info_backfill',
+        'poster_upscale',
         'tag_translation_repair'
     ],
     title: 'TaskType'
@@ -16722,6 +17447,7 @@ export const TestModeConfigSchema = {
             description: '对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键全部撤回或确认后清空记录. 数据库不退回'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'TestModeConfig'
 } as const;
@@ -17130,6 +17856,7 @@ export const TrashBatchKindSchema = {
         'file_marks',
         'duplicate',
         'restore',
+        'poster_upscale',
         'unknown'
     ],
     title: 'TrashBatchKind'
@@ -17399,6 +18126,22 @@ export const UpscaleResultSchema = {
         failed: {
             type: 'integer',
             title: 'Failed'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
         }
     },
     type: 'object',
@@ -17771,6 +18514,7 @@ export const VideoInfoConfigSchema = {
             default: 5
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'VideoInfoConfig',
     description: '视频文件信息 (画面大小、帧率、片长) 的补读与片长核对.'
@@ -17781,23 +18525,27 @@ export const WatcherConfigSchema = {
         use_polling: {
             type: 'boolean',
             title: 'Use Polling',
-            default: false
+            default: false,
+            'x-apply': 'restart'
         },
         debounce_seconds: {
             type: 'number',
             maximum: 30,
             minimum: 0.5,
             title: 'Debounce Seconds',
-            default: 3
+            default: 3,
+            'x-apply': 'restart'
         },
         media_extensions: {
             items: {
                 type: 'string'
             },
             type: 'array',
-            title: 'Media Extensions'
+            title: 'Media Extensions',
+            'x-apply': 'restart'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'WatcherConfig'
 } as const;
@@ -17828,6 +18576,7 @@ export const WatermarkConfigSchema = {
             'x-frozen-keys': true
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'WatermarkConfig'
 } as const;
@@ -17908,6 +18657,7 @@ export const WorkerConfigSchema = {
             title: 'Held Types'
         }
     },
+    additionalProperties: false,
     type: 'object',
     title: 'WorkerConfig'
 } as const;

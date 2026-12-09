@@ -42,12 +42,25 @@ async def update_config(req: dict[str, Any], config: ConfigDep, runtime: Runtime
             runtime.plugin_manager.validate_hot_settings(preview, require_available=False)
         if "discard" in req:
             await _check_archive_root(preview.discard.archive_root, repo)
-        config.update(req)
     except (KeyError, ValidationError, ValueError, DiscardError) as e:
         logger.warning("config update rejected", error=str(e), sections=changed_sections)
         raise HTTPException(status_code=422, detail=str(e)) from e
 
-    rebuilt = await runtime.apply_rebuild(skip_if_unchanged=True)
+    snapshot = config.snapshot()
+    config.update(req)
+    try:
+        rebuilt = await runtime.apply_rebuild(skip_if_unchanged=True)
+    except Exception as e:
+        # 保存后重建失败: 不回退的话, 下次启动会因同一份配置再次失败, 应用起不来.
+        logger.error(
+            "runtime rebuild failed, config rolled back", error=str(e), sections=changed_sections, exc_info=True
+        )
+        config.restore(snapshot)
+        try:
+            await runtime.apply_rebuild()
+        except Exception:
+            logger.error("runtime rebuild after rollback failed", exc_info=True)
+        raise HTTPException(status_code=422, detail=f"新设置无法应用, 已恢复为原有设置: {e}") from e
     logger.info(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )

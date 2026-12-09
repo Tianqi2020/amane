@@ -23,6 +23,7 @@ from ...library import (
 from ...organize.path_templates import (
     VIDEO_TEMPLATE_DEFAULT,
     normalize_link_template,
+    single_library_series_template_error,
     validate_extrafanart_name_template,
     validate_path_template,
 )
@@ -35,7 +36,7 @@ from ...organize.target_library import (
     unique_library_name,
 )
 from ...utils.path import path_is_under, path_key, resolved_path
-from ..models import Library, MediaFile
+from ..models import Library, MediaFile, default_copy_resources
 from ..repo_types import LibraryUpdates
 from .base import RepositoryMixinBase
 
@@ -301,7 +302,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     list(subtitle_extensions) if subtitle_extensions is not None else list(DEFAULT_SUBTITLE_EXTENSIONS)
                 ),
                 write_nfo=write_nfo,
-                copy_resources=list(copy_resources) if copy_resources is not None else list(DownloadableResource),
+                copy_resources=list(copy_resources) if copy_resources is not None else default_copy_resources(),
                 trailer_pattern=validate_trailer_pattern(
                     trailer_pattern if trailer_pattern is not None else DEFAULT_TRAILER_PATTERN
                 ),
@@ -326,6 +327,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 organize_target_id=lib.organize_target_id,
                 misfit_target_id=lib.misfit_target_id,
             )
+            if (series_error := single_library_series_template_error(lib)) is not None:
+                raise ValueError(series_error)
             await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()
@@ -517,6 +520,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     organize_target_id=lib.organize_target_id,
                     misfit_target_id=lib.misfit_target_id,
                 )
+            if (series_error := single_library_series_template_error(lib)) is not None:
+                raise ValueError(series_error)
             await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()

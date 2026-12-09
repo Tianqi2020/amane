@@ -7,7 +7,15 @@ from typing import Any, Protocol
 from sqlalchemy import select as sa_select
 from sqlmodel import col, func, select
 
-from ...parsing import CopyFile, CopyGroup, DurationMismatch, copy_group_key, copy_groups, judge_duration_group
+from ...parsing import (
+    CopyFile,
+    CopyGroup,
+    DurationMismatch,
+    copy_group_key,
+    copy_groups,
+    duration_judgeable,
+    judge_duration_group,
+)
 from ..models import (
     IdentityResolution,
     IdentityReview,
@@ -18,6 +26,7 @@ from ..models import (
     Metadata,
 )
 from ..repo_types import DurationFacts, DurationSyncResult, _utcnow
+from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
@@ -128,6 +137,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             review.file_duration = file_duration
             review.difference_reasons = difference_reasons
             review.differences = differences
+            stamp_group(review)
             review.status = IdentityReviewStatus.PENDING
             review.resolution = None
             review.updated_at = _utcnow()
@@ -356,6 +366,15 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 return True
         return False
 
+    async def duration_segments_pending(self, media_file_id: int) -> bool:
+        """这个文件所在的多段副本还没凑齐: 同目录还有没挂上影片的同组分段 (它们刮完才能判这份副本的片长).
+
+        自动整理的门卡据此暂缓先刮完的分段, 免得它们先被整理走、与后刮完的分段分到两个目录各自被判成「片长不符」.
+        """
+        async with self._session() as session:
+            group = await self._duration_group_of(session, media_file_id)
+            return bool(group) and await self._has_unbound_siblings(session, group)
+
     async def sync_duration_review(
         self, metadata_id: int, *, tolerance_percent: float, tolerance_minutes: float
     ) -> DurationSyncResult:
@@ -364,8 +383,9 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         每份副本 (``copy_groups``) 分别判、各挂一条审核 (``kind=DURATION``, 挂在副本里编号最小的文件上):
         - 不符: 没有记录就新建; 已有待确认的只在数字变了时刷新; 此前被撤掉的重新转待审;
           人工确认过的只在「同一部影片、标称与实际都与确认时一致」时保持确认, 否则转回待审 (照 ``_stays_confirmed`` 的做法).
-        - 相符 (或标称 / 实际缺失不判): 仍待确认的记为重新核对通过, 该副本的文件记入 ``cleared_files``.
-        - 分集号对不上 (``ambiguous``), 或同目录还有没挂上影片的同组分段: 不判, 现状不动.
+        - 相符: 仍待确认的记为重新核对通过, 该副本的文件记入 ``cleared_files``.
+        - 不判 (标称片长缺失 / 为 0、任一分段时长缺失, 见 ``duration_judgeable``; 分集号对不上 ``ambiguous``; 同目录还有
+          没挂上影片的同组分段): 现状不动, 待确认的不撤、不补排整理 (缺的数据补上后再判; 要放行请在审核页确认).
         审核行的 ``metadata_id`` 在重判时更新为当前影片. 副本的组成变了、或文件已改挂别的影片 (改番号重刮) / 已无影片而留下的待审也在这里撤掉.
         """
         result = DurationSyncResult()
@@ -413,10 +433,15 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             for group in groups:
                 primary = group[0].id
                 review = reviews.get(primary)
-                if group.ambiguous or await self._has_unbound_siblings(session, group):
+                durations = [f.duration for f in group]
+                if (
+                    group.ambiguous
+                    or not duration_judgeable(runtime, durations)
+                    or await self._has_unbound_siblings(session, group)
+                ):
                     continue
                 mismatch = judge_duration_group(
-                    runtime, [f.duration for f in group], percent=tolerance_percent, minutes=tolerance_minutes
+                    runtime, durations, percent=tolerance_percent, minutes=tolerance_minutes
                 )
                 if mismatch is None:
                     if review is not None and review.status is IdentityReviewStatus.PENDING:
@@ -452,6 +477,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 review.status = IdentityReviewStatus.PENDING
                 review.resolution = None
                 review.updated_at = now
+                stamp_group(review)  # 在任务里新建 / 转回待审: 记下拦下它的请求分组 (任务页按组聚合「等审核」)
                 session.add(review)
             await session.commit()
         return result

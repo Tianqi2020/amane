@@ -22,7 +22,14 @@ from ...parsing import (
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under
 from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, SortOrder
-from ..repo_types import _MEDIA_SORT_COLUMNS, MediaFileUpdates, _apply_media_phase_filters, _order_clause, _utcnow
+from ..repo_types import (
+    _MEDIA_SORT_COLUMNS,
+    MediaFileUpdates,
+    RemovedMediaFiles,
+    _apply_media_phase_filters,
+    _order_clause,
+    _utcnow,
+)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
@@ -331,27 +338,34 @@ class MediaRepoMixin(RepositoryMixinBase):
             await session.refresh(media)
             return MediaFilePathWrite(updated=media, occupant=None)
 
-    async def delete_media_file(self, media_id: int) -> bool:
+    async def delete_media_file(self, media_id: int) -> RemovedMediaFiles:
+        """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``)."""
         async with self._write_session() as session:
             media = await session.get(MediaFile, media_id)
             if media is None:
-                return False
+                return RemovedMediaFiles()
+            metadata_id = media.metadata_id
             await session.delete(media)
             await session.commit()
-            return True
+            return RemovedMediaFiles(1, frozenset({metadata_id}) if metadata_id is not None else frozenset())
 
-    async def batch_delete_media_files(self, media_ids: Sequence[int]) -> tuple[int, int]:
-        """按 id 批量删除记录, 返回 ``(删除数, 不存在的 id 数)``; 整个批次只提交一次."""
+    async def batch_delete_media_files(self, media_ids: Sequence[int]) -> tuple[RemovedMediaFiles, int]:
+        """按 id 批量删除记录, 返回 ``(删掉的行, 不存在的 id 数)``; 整个批次只提交一次."""
         ids = unique_ids(media_ids)
         if not ids:
-            return 0, 0
+            return RemovedMediaFiles(), 0
         deleted = 0
+        metadata_ids: set[int] = set()
         async with self._write_session() as session:
             for chunk in chunks(ids):
-                result = await session.exec(sqla_delete(MediaFile).where(col(MediaFile.id).in_(chunk)))
-                deleted += result.rowcount or 0
+                result = await session.exec(
+                    sqla_delete(MediaFile).where(col(MediaFile.id).in_(chunk)).returning(col(MediaFile.metadata_id))
+                )
+                rows = result.all()
+                deleted += len(rows)
+                metadata_ids.update(row[0] for row in rows if row[0] is not None)
             await session.commit()
-        return deleted, len(ids) - deleted
+        return RemovedMediaFiles(deleted, frozenset(metadata_ids)), len(ids) - deleted
 
     async def count_media_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, int]:
         """无关联的 id 不出现在结果中."""

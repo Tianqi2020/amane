@@ -250,6 +250,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
     )
+    repo.set_group_notifier(worker.notify_groups)
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start
@@ -289,6 +290,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             use_polling=hot.watcher.use_polling,
             media_extensions=hot.watcher.media_extensions,
             debounce_seconds=hot.watcher.debounce_seconds,
+            video_info=lambda: config.hot.video_info,
         )
         await watcher_service.start()
     except Exception:

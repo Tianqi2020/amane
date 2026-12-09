@@ -60,13 +60,31 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `PATCH /api/config` 的 `_deep_merge` 只合并两层: 顶层 section 及其直接子对象. 更深的嵌套对象 (如 `network.browser`) 由 patch 整体替换, 未列出的子字段回退默认值. `site_config` / `rate_limits` 等字典依赖整体替换删除 key, 不允许改为递归合并.
 
+## 校验与加载
+
+所有配置子模型继承 `SettingsModel` (`extra="forbid"`): PATCH 里任意层级的未知键、`llm.field_prompts` 的非翻译字段键、`llm.translate_fields` 的非翻译字段取值都以 422 拒绝, 不允许静默忽略. 新增子模型必须继承它, 不得直接继承 `BaseModel`.
+
+磁盘上的配置 (`config.toml`、任务记录的 `config.hot.json`) 经 `HotSettings.load_lenient` 加载: 校验严格度与 PATCH 相同, 只把「未知键」「不在枚举内的字典键」与 `_LENIENT_LIST_PATHS` 登记的列表项这三类错误改为剔除后重试, 每项记一条 warning (`config key removed on load`); 其它校验错误照常抛出. 删除或改名字段时不必保留兼容字段, 旧文件里的键在加载时被剔除, 下次保存后从文件消失. 迁移改写键名的 `model_validator(mode="before")` 照常保留, 它先于剔除生效.
+
+`PATCH /api/config` 的顺序: `preview` 校验, 插件与路径校验, `ConfigManager.snapshot`, `update` 落盘, `apply_rebuild`. 重建抛错时 `restore` 按原字节写回文件并恢复内存配置, 再以回退后的配置重建一次, 响应 422. 重建失败不得留下已落盘的新配置, 否则下次启动同样失败.
+
+`network.rate_limits` 的键规范化为小写主机名 (去协议、路径、端口), 与 `WebClient` 取限速器时用的 `httpx.URL(url).host` 同一写法; 值须大于 0. `watcher.media_extensions` 规范化为小写、带前导点、去重.
+
+## 设置表单的 schema 扩展
+
+扩展键清单与类型见 `web/src/components/schema-form/schema/types.ts`; 下列两个键是前后端契约, 后端经 `ApplyTiming` / `_visible_when` 写入, 前端在 `FieldRouter` 与 `FieldChrome` 消费:
+
+- **`x-apply`**: 改动的生效时机, 取值 `restart` (观察器等只在启动时构造的对象读取, 须重启)、`next_import` (只在下一次 r18 导入时写入数据库角色)、`new_items` (只影响之后新处理的影片, 已整理、已刮削、已缓存的不重做). 只给叶子字段标注; 立即或经重建生效的字段不标. 设置页顶部的全局说明 (之后开始的任务用新设置, 在运行的任务不受影响) 对所有字段成立, 不用 `x-apply` 重复.
+- **`x-visible-when`**: `{"field": 兄弟字段名, "in": [取值...]}`, 同一父对象内该兄弟字段的取值 (按字符串比较) 在列表内才显示本字段; 隐藏的字段仍随表单提交, 值不被清空. 只用于对另一字段取值无意义的字段 (`nfo_import.cli_*` 只在 `provider=claude_cli` 时显示). 被其它功能共用的字段不得隐藏: `nfo_import.api_*` 同时供分类查重使用, 始终显示.
+
 ## 配置项增补规范
 
 字段加在 `src/amane/config/manager.py` 对应 section model (全部配置 model 集中在该文件), 然后:
 
 1. 需要 UI 展示时添加 `json_schema_extra` 的 `x-*` 扩展 (`x-*` 清单见 `web/src/components/schema-form/schema/types.ts`). 站点列表字段必须用 `site_roles` 的 schema 收窄 `items.enum`, 不允许直接暴露完整 `SiteName`; 站点级字段的 `x-visible-keys` 只列消费该字段的站点.
-2. 若新字段影响限速 / HTTP / 爬虫 / LLM / handler 行为, 确认 `_rebuild()` 链能传播变更; 若影响 WatcherService 构造参数, 须标明「重启生效」.
+2. 若新字段影响限速 / HTTP / 爬虫 / LLM / handler 行为, 确认 `_rebuild()` 链能传播变更; 若影响 WatcherService 构造参数, 须标 `x-apply: restart`; 界面可改的字段必须有代码读取点, 不允许留下无效字段.
 3. `just generate` 同步前端 schema, 并补 `web/src/i18n/` 翻译, 否则构建失败.
+4. 设置字段 (`HotSettings` 叶子、`Library` 设置列、定时任务参数) 必须登记在 `tests/config/settings_coverage.py` 的 `BEHAVIOR` (配改值后行为变化的测试节点) 或 `EXEMPT` (写明无行为分支的理由); 总表测试 `tests/config/test_settings_coverage.py` 遍历全部字段, 未登记即失败. `PENDING` 是存量, 条数上限只许调低, 不得用于新字段.
 
 `x-frozen-keys` 全量 dict (`site_config` / `content_routes` / `field_language`): `default_factory` 只在整段缺席时生效; 文件里已有该字段但缺 key 时, 校验按代码枚举补默认并丢弃未知 key. UI 不能加 key, 不补则新项无法配置. `GET /api/config` 始终返回全集.
 
@@ -92,7 +110,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `media_server` (Hot)
 
-单服务器, `url` 与 `api_key` 齐备才启用; `kind` 标识 Emby / Jellyfin, 两家接口同源. 客户端不读 `network.proxy`, 单请求超时固定 30s; `api_key` 与其他密钥一样进 secrets 脱敏. 配置变更经 `_rebuild()` 重建 handler 后对新任务生效, 运行中的推送继续使用旧客户端.
+单服务器, `url` 与 `api_key` 齐备才启用; Emby 与 Jellyfin 接口同源, 不区分类型. 客户端不读 `network.proxy`, 单请求超时固定 30s; `api_key` 与其他密钥一样进 secrets 脱敏. 配置变更经 `_rebuild()` 重建 handler 后对新任务生效, 运行中的推送继续使用旧客户端.
 
 ## `actor_scraping` (Hot)
 
@@ -118,7 +136,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `facet_dedup` (Hot)
 
-`min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组不受限). 大模型凭据沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
+`min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
 ## `video_info` (Hot)
 

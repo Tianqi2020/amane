@@ -10,7 +10,15 @@ from pathlib import Path
 
 from .file_info import parse_file_info
 
-__all__ = ["CopyFile", "CopyGroup", "DurationMismatch", "copy_group_key", "copy_groups", "judge_duration_group"]
+__all__ = [
+    "CopyFile",
+    "CopyGroup",
+    "DurationMismatch",
+    "copy_group_key",
+    "copy_groups",
+    "duration_judgeable",
+    "judge_duration_group",
+]
 
 
 @dataclass(frozen=True)
@@ -120,6 +128,13 @@ class DurationMismatch:
         return f"片长不符：标称 {self.runtime_minutes} 分 / 实际 {actual} 分"
 
 
+def duration_judgeable(runtime_minutes: int | None, durations: Sequence[float | None]) -> bool:
+    """能不能判: 有标称片长 (大于 0)、有文件, 且每个文件都有时长 (多段缺一段凑不出总长). 不能判时 ``judge_duration_group`` 也返回 None."""
+    if runtime_minutes is None or runtime_minutes <= 0 or not durations:
+        return False
+    return all(d is not None and d > 0 for d in durations)
+
+
 def judge_duration_group(
     runtime_minutes: int | None, durations: Sequence[float | None], *, percent: float, minutes: float
 ) -> DurationMismatch | None:
@@ -128,13 +143,10 @@ def judge_duration_group(
     容差 ``max(标称 × percent / 100, minutes)``; 差值大于容差才判 (恰好等于算相符), 偏长偏短同样判.
     标称缺失 / 为 0、没有文件、任一文件时长缺失都不判 (多段缺一段凑不出总长).
     """
-    if runtime_minutes is None or runtime_minutes <= 0 or not durations:
+    if not duration_judgeable(runtime_minutes, durations):
         return None
-    seconds = 0.0
-    for duration in durations:
-        if duration is None or duration <= 0:
-            return None
-        seconds += duration
+    assert runtime_minutes is not None
+    seconds = sum(d for d in durations if d is not None)
     expected = runtime_minutes * 60.0
     tolerance = max(expected * percent / 100, minutes * 60.0)
     if abs(seconds - expected) <= tolerance:
