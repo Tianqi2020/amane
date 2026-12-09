@@ -37,12 +37,14 @@ from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     LINK_FACETS,
     SCALAR_FACETS,
+    add_actor_aliases,
     get_facet,
     merge_link_facets,
     merge_scalar_facets,
     rename_link_facet,
     rename_scalar_facet,
     restore_facet_values,
+    revert_rule_changes,
 )
 
 DEDUP_KINDS: tuple[FacetKind, ...] = (FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR)
@@ -86,6 +88,42 @@ async def _merge(session: AsyncSession, kind: FacetKind, target_id: int, source_
     if kind in LINK_FACETS:
         return await merge_link_facets(session, LINK_FACETS[kind], target_id, source_ids)
     return await merge_scalar_facets(session, SCALAR_FACETS[kind], target_id, source_ids)
+
+
+async def _restore_source_actors(session: AsyncSession, record: MergeRecord) -> None:
+    """被并掉的演员建回 (没有影片挂着的也建), 原来的别名挂回去."""
+    for name, aliases in record.source_aliases.items():
+        actor = (await _entities_by_name(session, FacetKind.ACTOR, [name])).get(name)
+        if actor is None:
+            actor = Actor(name=name)
+            session.add(actor)
+            await session.flush()
+        assert isinstance(actor, Actor)
+        await add_actor_aliases(session, actor, aliases)
+
+
+async def _restore_named_entities(session: AsyncSession, kind: FacetKind, record: MergeRecord) -> None:
+    """爬取侧分类: 被并掉的实体按名字建回; 自填新名时那个标准名实体只在没有影片引用时才删."""
+    model = _entity_model(kind)
+    wanted = [name for name in record.sources if name != record.canonical]
+    existing = await _entities_by_name(session, kind, wanted)
+    for name in wanted:
+        if name not in existing:
+            session.add(model(name=name))
+    await session.flush()
+    if not record.renamed_from:
+        return
+    entity = (await _entities_by_name(session, kind, [record.canonical])).get(record.canonical)
+    if entity is None or entity.id is None:
+        return
+    if kind in SCALAR_FACETS:
+        used = (await session.exec(select(count()).where(SCALAR_FACETS[kind].meta_col == record.canonical))).one()
+    else:
+        spec = LINK_FACETS[kind]
+        used = (await session.exec(select(count()).where(col(spec.link_fk) == entity.id))).one()
+    if not used:
+        await session.delete(entity)
+        await session.flush()
 
 
 def _combine_changes(
@@ -229,7 +267,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
 
         ``canonical`` 是现有实体 (不论在不在 ``names`` 里) 时并入它; 是新名字时, 组内影片最多 (打平取 id 最小)
         的实体改成这个名字, 其余并入. 不存在的名字跳过; 组里现存的实体不足以合并 (已被别处合并掉) 或审核行
-        不存在时返回 ``None``, 什么都不写.
+        不存在时返回 ``None``, 什么都不写. 按审核行 id 合并时在写锁内再确认它仍是待审, 不是则抛 ``ValueError``.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -238,6 +276,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 existing = await session.get(FacetDedupReview, review)
                 if existing is None:
                     return None
+                if existing.status is not FacetDedupStatus.PENDING:
+                    raise ValueError("该项已处理")
             found = await _entities_by_name(session, kind, [*names, canonical])
             members = [found[name] for name in dict.fromkeys(names) if name in found]
             counts: dict[str, int] = {}
@@ -271,14 +311,17 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     {*merged.aliased, *([renamed_from] if renamed_from and kind != FacetKind.ACTOR else [])}
                 ),
                 added_aliases=merged.added_aliases,
+                source_aliases=merged.source_aliases,
+                rule_changes=[*change.rule_changes, *merged.rule_changes],
             )
             record = MergeRecord(
                 canonical=canonical,
                 sources=[e.name for e in sources] + ([renamed_from] if renamed_from else []),
                 renamed_from=renamed_from,
                 changes=combined.changes,
-                aliased=combined.aliased,
+                rule_changes=combined.rule_changes,
                 added_aliases=combined.added_aliases,
+                source_aliases=combined.source_aliases,
             )
             now = _utcnow()
             if existing is not None:
@@ -306,9 +349,11 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             return FacetGroupMerge(review=row, change=combined)
 
     async def undo_facet_group(self, review_id: int) -> FacetUndo | None:
-        """撤销一次合并: 删掉合并写下的别名, 把名字仍是标准名的影片改回旧值. 不存在返回 None; 不是已合并抛 ``ValueError``.
+        """撤销一次合并: 还原合并写下的别名规则, 把名字仍是标准名的影片改回旧值. 不存在返回 None.
 
-        实体的收藏、演员的人物资料没有记录, 不还原: 并掉的实体按名字重新建出来.
+        不是已合并抛 ``ValueError``; 合并后相关规则又被改过抛 ``UndoConflictError`` (什么都不改).
+        实体的收藏、演员的人物资料没有记录, 不还原: 并掉的实体按名字重新建出来 (演员连同原来的别名).
+        自填新名时, 爬取侧分类不把标准名实体改回旧名 (它可能已被别的影片用上), 旧名实体新建, 标准名实体在没人用时才删.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -319,6 +364,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 raise ValueError("只有已合并的项可以撤销")
             record = MergeRecord.model_validate(review.affected)
             kind = review.kind
+            await revert_rule_changes(session, kind, record.rule_changes)
             entities = await _entities_by_name(session, kind, [record.canonical])
             canonical_entity = entities.get(record.canonical)
             if kind == FacetKind.ACTOR:
@@ -329,30 +375,24 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                             col(ActorAlias.name).in_(record.added_aliases),
                         )
                     )
-            elif record.aliased:
-                await session.exec(
-                    sqla_delete(FacetRule).where(
-                        col(FacetRule.kind) == kind,
-                        col(FacetRule.action) == FacetRuleAction.ALIAS,
-                        col(FacetRule.target_name) == record.canonical,
-                        col(FacetRule.source_name).in_(record.aliased),
-                    )
-                )
-            if record.renamed_from and canonical_entity is not None:
-                taken = await _entities_by_name(session, kind, [record.renamed_from])
-                if record.renamed_from not in taken:
-                    if kind == FacetKind.ACTOR:
+                if record.renamed_from and canonical_entity is not None:
+                    taken = await _entities_by_name(session, kind, [record.renamed_from])
+                    if record.renamed_from not in taken:
                         await session.exec(
                             sqla_delete(ActorAlias).where(
                                 col(ActorAlias.actor_id) == canonical_entity.id,
                                 col(ActorAlias.name) == record.renamed_from,
                             )
                         )
-                    canonical_entity.name = record.renamed_from
-                    canonical_entity.updated_at = _utcnow()
-                    session.add(canonical_entity)
-                    await session.flush()
+                        canonical_entity.name = record.renamed_from
+                        canonical_entity.updated_at = _utcnow()
+                        session.add(canonical_entity)
+                        await session.flush()
             restored = await restore_facet_values(session, kind, record.changes)
+            if kind == FacetKind.ACTOR:
+                await _restore_source_actors(session, record)
+            else:
+                await _restore_named_entities(session, kind, record)
             review.status = FacetDedupStatus.UNDONE
             review.decided_at = _utcnow()
             session.add(review)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import delete as sqla_delete
 from sqlmodel import col, select
 
 from amane.db.models import (
@@ -14,13 +15,14 @@ from amane.db.models import (
     FacetDedupStatus,
     FacetKind,
     FacetRule,
+    FacetRuleAction,
     Metadata,
     MetadataActor,
     Publisher,
     Series,
     Studio,
 )
-from amane.db.repo_types import FacetGroupDraft
+from amane.db.repo_types import FacetGroupDraft, UndoConflictError
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -277,3 +279,134 @@ async def test_reject_and_declined(repo: Repository) -> None:
     assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[1] == 0
     assert (await repo.list_facet_dedup_reviews(kind=FacetKind.SERIES))[1] == 0
     assert (await repo.list_facet_dedup_reviews(kind=FacetKind.STUDIO, statuses=[FacetDedupStatus.REJECTED]))[1] == 1
+
+
+async def _two_actors(repo: Repository, source_aliases: list[str]) -> list[int]:
+    async with repo._write_session() as session:
+        main, spaced = Actor(name="三上悠亜"), Actor(name="三上 悠亜")
+        session.add_all([main, spaced])
+        await session.flush()
+        assert main.id is not None and spaced.id is not None
+        session.add_all(
+            [ActorAlias(actor_id=main.id, name="Yua Mikami", position=0)]
+            + [ActorAlias(actor_id=spaced.id, name=a, position=i) for i, a in enumerate(source_aliases)]
+        )
+        meta = Metadata(number="ACT-1", actors=["三上 悠亜"])
+        session.add(meta)
+        await session.flush()
+        assert meta.id is not None
+        session.add(MetadataActor(metadata_id=meta.id, actor_id=spaced.id, position=0))
+        await session.commit()
+        return [main.id, spaced.id]
+
+
+async def test_actor_undo_returns_the_source_aliases(repo: Repository) -> None:
+    await _two_actors(repo, ["ゆあ", "Aika"])
+    draft = _draft(FacetKind.ACTOR, ["三上悠亜", "三上 悠亜"])
+    merged = await repo.merge_facet_group(
+        FacetKind.ACTOR, draft.names, "三上悠亜", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    async with repo._session() as session:
+        assert sorted((await session.exec(select(ActorAlias.name))).all()) == sorted(
+            ["Yua Mikami", "三上 悠亜", "ゆあ", "Aika"]
+        )
+
+    await repo.undo_facet_group(merged.review.id)
+
+    async with repo._session() as session:
+        rows = (await session.exec(select(Actor.name, ActorAlias.name).join(ActorAlias))).all()
+    assert sorted(rows) == [("三上 悠亜", "Aika"), ("三上 悠亜", "ゆあ"), ("三上悠亜", "Yua Mikami")]
+
+
+async def test_actor_without_films_is_rebuilt_with_its_aliases(repo: Repository) -> None:
+    ids = await _two_actors(repo, ["ゆあ"])
+    async with repo._write_session() as session:
+        await session.exec(sqla_delete(MetadataActor))
+        await session.commit()
+    draft = _draft(FacetKind.ACTOR, ["三上悠亜", "三上 悠亜"])
+    merged = await repo.merge_facet_group(
+        FacetKind.ACTOR, draft.names, "三上悠亜", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None and ids
+
+    await repo.undo_facet_group(merged.review.id)
+
+    assert await _names(repo, FacetKind.ACTOR) == sorted(["三上悠亜", "三上 悠亜"])
+    async with repo._session() as session:
+        rows = (await session.exec(select(Actor.name, ActorAlias.name).join(ActorAlias))).all()
+    assert ("三上 悠亜", "ゆあ") in rows
+
+
+async def test_undo_restores_rewired_inbound_rules(repo: Repository) -> None:
+    """合并时 ``X→B`` 被压成 ``X→A``; 撤销要还原成 ``X→B``."""
+    await _films(repo, FacetKind.STUDIO, {"Foo Bar": ["M-1", "M-2"], "FooBar": ["M-3"]})
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.STUDIO, source_name="X", action=FacetRuleAction.ALIAS, target_name="FooBar"))
+        await session.commit()
+    draft = _draft(FacetKind.STUDIO, ["Foo Bar", "FooBar"])
+    merged = await repo.merge_facet_group(
+        FacetKind.STUDIO, draft.names, "Foo Bar", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    async with repo._session() as session:
+        rules = {r.source_name: r.target_name for r in (await session.exec(select(FacetRule))).all()}
+    assert rules == {"X": "Foo Bar", "FooBar": "Foo Bar"}
+
+    await repo.undo_facet_group(merged.review.id)
+
+    async with repo._session() as session:
+        rules = {r.source_name: r.target_name for r in (await session.exec(select(FacetRule))).all()}
+    assert rules == {"X": "FooBar"}
+
+
+async def test_undo_refuses_when_rules_changed_since(repo: Repository) -> None:
+    ids = await _films(repo, FacetKind.STUDIO, {"Foo Bar": ["M-1", "M-2"], "FooBar": ["M-3"]})
+    draft = _draft(FacetKind.STUDIO, ["Foo Bar", "FooBar"])
+    merged = await repo.merge_facet_group(
+        FacetKind.STUDIO, draft.names, "Foo Bar", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    async with repo._write_session() as session:
+        rule = (await session.exec(select(FacetRule).where(col(FacetRule.source_name) == "FooBar"))).one()
+        rule.target_name = "Elsewhere"
+        session.add(rule)
+        await session.commit()
+
+    with pytest.raises(UndoConflictError, match="无法自动撤销"):
+        await repo.undo_facet_group(merged.review.id)
+
+    row = await repo.get_facet_dedup_review(merged.review.id)
+    assert row is not None and row.status is FacetDedupStatus.AUTO_MERGED
+    assert await _names(repo, FacetKind.STUDIO) == ["Foo Bar"]
+    meta = await repo.get_metadata(ids["M-3"])
+    assert meta is not None and meta.studio == "Foo Bar"
+
+
+@pytest.mark.parametrize("kind", SCALAR)
+async def test_undo_keeps_a_new_name_that_other_films_now_use(repo: Repository, kind: FacetKind) -> None:
+    ids = await _films(repo, kind, {"Foo Bar": ["M-1"], "FooBar": ["M-2", "M-3"], "Elsewhere": ["M-4"]})
+    merged = await repo.merge_facet_group(
+        kind, ["Foo Bar", "FooBar"], "Brand New", review=(_draft(kind, ["Foo Bar", "FooBar"]), FacetDedupStatus.MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    await repo.update_metadata(ids["M-4"], **{kind.value: "Brand New"})
+
+    await repo.undo_facet_group(merged.review.id)
+
+    assert await _names(repo, kind) == sorted(["Brand New", "Foo Bar", "FooBar", "Elsewhere"])
+    meta = await repo.get_metadata(ids["M-4"])
+    assert meta is not None and meta.model_dump()[kind.value] == "Brand New"
+
+
+async def test_merge_by_id_rechecks_pending_inside_the_lock(repo: Repository) -> None:
+    await _films(repo, FacetKind.SERIES, {"S 1": ["M-1"], "S1": ["M-2"]})
+    [pending] = await repo.replace_pending_facet_dedup(
+        FacetKind.SERIES, [(_draft(FacetKind.SERIES, ["S 1", "S1"], source=FacetDedupSource.LLM), {"S 1": 1, "S1": 1})]
+    )
+    assert pending.id is not None
+    await repo.reject_facet_dedup(pending.id)
+
+    with pytest.raises(ValueError, match="已处理"):
+        await repo.merge_facet_group(FacetKind.SERIES, pending.names, "S1", review=pending.id)
+    assert await _names(repo, FacetKind.SERIES) == ["S 1", "S1"]
