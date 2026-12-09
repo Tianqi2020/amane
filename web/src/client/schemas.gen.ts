@@ -2132,7 +2132,8 @@ export const CookieSkipReasonSchema = {
     type: 'string',
     enum: [
         'domain_mismatch',
-        'invalid'
+        'invalid',
+        'overridden'
     ],
     title: 'CookieSkipReason'
 } as const;

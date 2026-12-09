@@ -174,7 +174,9 @@ async def test_handler_records_the_config_it_holds_not_the_latest(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_rescrape_updates_only_the_stages_that_ran(repo: Repository, resource_store: ResourceStore) -> None:
+async def test_rescrape_updates_ran_stages_and_drops_optional_stages_that_did_not_run(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
     first = HotSettings()
     metadata_id = await _scrape(_handler(repo, resource_store, first, translator=_Translator()), repo)  # type: ignore[arg-type]
     before = await _stages(repo, metadata_id)
@@ -191,7 +193,8 @@ async def test_rescrape_updates_only_the_stages_that_ran(repo: Repository, resou
 
     after = await _stages(repo, metadata_id)
     assert after["aggregate"]["fingerprint"] == snapshots(second)[S.AGGREGATE].fingerprint
-    assert after["translate"] == before["translate"]
+    # 本次没翻译 (无翻译器): 旧的 translate 条目随之删除, 不再算受影响.
+    assert set(after) == {"aggregate"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
