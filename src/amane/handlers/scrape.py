@@ -725,14 +725,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return result
 
 
-_CHECKED_FAILURES = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
-"""「没有这部片」的失败原因: 站点确实回答了, 算核对过 (其余失败是网络 / 过盾 / 解析问题, 没核对成)."""
+_CHECKED_FAILURES = frozenset({FailureReason.NOT_FOUND})
+"""「没有这部片」的失败原因: 站点确实回答了, 算核对过 (其余失败含 no_usable_metadata, 可能是解析问题, 没核对成)."""
 
 
 def _unverified_sites(
     sites_queried: Sequence[str], failed_sites: Sequence[str], outcomes: Sequence[SiteOutcomeRecord]
 ) -> set[str]:
-    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是「没有这部片」、且没有任何节点成功. 查不出原因的失败按没核对成算."""
+    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是 not_found、且没有任何节点成功. 查不出原因的失败按没核对成算."""
     reasons = {row.site: row.reason for row in outcomes}
     failed = set(failed_sites)
     ok: set[str] = set()
