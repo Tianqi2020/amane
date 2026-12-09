@@ -397,12 +397,6 @@ class TestScrapeHandler:
                 Image.new("RGB", self.sizes[url], "blue").save(dest)
                 return True
 
-            async def get_filesize(self, url, **kwargs):
-                return None
-
-            async def resolve_final_url(self, url, **kwargs) -> str:
-                return url
-
         h = ScrapeHandler(
             repo=repo,
             factory=FakeFactory({"javdb": ImgCrawler()}),

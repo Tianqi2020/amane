@@ -20,6 +20,7 @@ from amane.net.egress import EgressPolicy
 from amane.net.http import RateLimiters, WebClient
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
 
@@ -411,6 +412,10 @@ class _StubResponse:
         self.status_code = status
         self.quit_now = None
 
+    async def aiter_content(self) -> AsyncIterator[bytes]:
+        if self.content:
+            yield self.content
+
     async def aclose(self) -> None:
         return
 
@@ -695,7 +700,8 @@ class TestAcquireFailure:
         assert not dest.exists()
         assert _siblings(dest) == []  # 下载用的临时文件也已清理
         assert await resource_store.get_by_url(_REQUEST) is None
-        assert session.methods == ["GET"]
+        # 403/406 另换指纹重发 (见 net/http.py 的轮换): 1 次原请求 + 3 次轮换; 其余状态只发一次
+        assert session.methods == ["GET"] * (4 if status == 403 else 1)
 
     @pytest.mark.asyncio
     async def test_partial_download_is_removed(self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch):
