@@ -50,3 +50,41 @@ export function buildDiscardItems(
 export function restorableIds(items: readonly DiscardCandidate[]): number[] {
   return items.filter((item) => item.discarded_at).map((item) => item.id);
 }
+
+/** 与后端 ``DISCARD_BATCH_MAX_ITEMS`` 一致; 选得更多时前端自动分批提交. */
+export const DISCARD_BATCH_MAX = 500;
+
+export function chunked<T>(items: readonly T[], size: number = DISCARD_BATCH_MAX): T[][] {
+  const out: T[][] = [];
+  for (let offset = 0; offset < items.length; offset += size) {
+    out.push(items.slice(offset, offset + size));
+  }
+  return out;
+}
+
+export interface MergedBatchResult {
+  submitted: number;
+  skipped: number;
+  groupIds: number[];
+  restoreCount: number;
+  clearOnlyCount: number;
+}
+
+/** 合并分批提交的结果 (撤销的 restore_count / clear_only_count 弃置时没有, 按 0 算). */
+export function mergeBatchResponses(
+  responses: readonly {
+    submitted: number;
+    skipped: readonly unknown[];
+    group_id?: number | null;
+    restore_count?: number;
+    clear_only_count?: number;
+  }[],
+): MergedBatchResult {
+  return {
+    submitted: responses.reduce((sum, r) => sum + r.submitted, 0),
+    skipped: responses.reduce((sum, r) => sum + r.skipped.length, 0),
+    groupIds: responses.flatMap((r) => (r.group_id == null ? [] : [r.group_id])),
+    restoreCount: responses.reduce((sum, r) => sum + (r.restore_count ?? 0), 0),
+    clearOnlyCount: responses.reduce((sum, r) => sum + (r.clear_only_count ?? 0), 0),
+  };
+}

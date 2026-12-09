@@ -2487,7 +2487,7 @@
           "metadata"
         ],
         "summary": "Discard Metadata Batch",
-        "description": "批量弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.\n\n设置不全时整批 409 (与单部一致); 请求里不在预设里的原因 (只算真正入队的影片) 一次并入预设.",
+        "description": "批量弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.\n\n设置不全时整批 409 (与单部一致). 请求里不在预设里的新原因 (只算真正入队的影片) 一次并入预设, 一批最多\n``_DISCARD_BATCH_MAX_NEW_REASONS`` 个, 超出 422.",
         "operationId": "discard_metadata_batch",
         "requestBody": {
           "content": {
@@ -2572,7 +2572,7 @@
           "metadata"
         ],
         "summary": "Restore Discard",
-        "description": "撤销弃置: 压缩包校验后解压放回原位置并重新登记; 提交 ``DISCARD_RESTORE`` (只经此端点入队).\n\n压缩包缺失时拒绝 (409), 须带 ``clear_only`` 才只清除状态. 压缩包本身不删.",
+        "description": "撤销弃置: 压缩包校验后解压放回原位置并重新登记; 提交 ``DISCARD_RESTORE`` (只经此端点入队).\n\n压缩包缺失时拒绝 (409), 须带 ``clear_only`` 才只清除状态; 压缩包仍在原位置时 ``clear_only`` 同样拒绝 (清掉后\n压缩包就没有记录指向了). 压缩包本身不删.",
         "operationId": "restore_discard",
         "parameters": [
           {
@@ -2625,7 +2625,7 @@
           "metadata"
         ],
         "summary": "Restore Discard Batch",
-        "description": "批量撤销弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.",
+        "description": "批量撤销弃置: 逐部走与单部端点相同的校验, 不满足的跳过并写明原因, 其余归入同一个任务组入队.\n\n``mode`` 决定压缩包缺失时怎么办, 由后端逐部判断, 见 ``DiscardRestoreMode``; ``dry_run`` 只判断不入队.",
         "operationId": "restore_discard_batch",
         "requestBody": {
           "content": {
@@ -2643,7 +2643,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MetadataDiscardBatchResponse"
+                  "$ref": "#/components/schemas/MetadataDiscardRestoreBatchResponse"
                 }
               }
             }
@@ -12816,6 +12816,16 @@
         "title": "DiscardRecord",
         "description": "弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``."
       },
+      "DiscardRestoreMode": {
+        "type": "string",
+        "enum": [
+          "restore",
+          "auto",
+          "clear_only"
+        ],
+        "title": "DiscardRestoreMode",
+        "description": "批量撤销弃置时压缩包缺失怎么办, 由后端逐部判断."
+      },
       "DiscardRestoreResult": {
         "properties": {
           "type": {
@@ -12913,6 +12923,8 @@
           "no_media",
           "task_active",
           "archive_missing",
+          "archive_present",
+          "archive_partial",
           "record_corrupt"
         ],
         "title": "DiscardSkipReason",
@@ -19721,10 +19733,15 @@
             "title": "Ids",
             "description": "Metadata ID 列表"
           },
-          "clear_only": {
+          "mode": {
+            "$ref": "#/components/schemas/DiscardRestoreMode",
+            "description": "压缩包缺失时的处理, 见枚举说明",
+            "default": "restore"
+          },
+          "dry_run": {
             "type": "boolean",
-            "title": "Clear Only",
-            "description": "同单部撤销的 clear_only, 对整批生效",
+            "title": "Dry Run",
+            "description": "只判断不入队: 返回会放回几部、只清状态几部与跳过清单",
             "default": false
           }
         },
@@ -19733,6 +19750,62 @@
           "ids"
         ],
         "title": "MetadataDiscardRestoreBatchRequest"
+      },
+      "MetadataDiscardRestoreBatchResponse": {
+        "properties": {
+          "submitted": {
+            "type": "integer",
+            "title": "Submitted",
+            "description": "成功入队的任务数"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/DiscardBatchSkipped"
+            },
+            "type": "array",
+            "title": "Skipped",
+            "description": "被跳过的影片及原因"
+          },
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Task Ids",
+            "description": "入队的任务 id 列表"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id",
+            "description": "这一批任务所在的任务组; 没有入队时为空"
+          },
+          "restore_count": {
+            "type": "integer",
+            "title": "Restore Count",
+            "description": "放回 (解压) 的影片数; dry_run 时是将要放回的数",
+            "default": 0
+          },
+          "clear_only_count": {
+            "type": "integer",
+            "title": "Clear Only Count",
+            "description": "只清除弃置状态的影片数; dry_run 时是将要清除的数",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "submitted",
+          "skipped",
+          "task_ids"
+        ],
+        "title": "MetadataDiscardRestoreBatchResponse"
       },
       "MetadataDiscardRestoreRequest": {
         "properties": {

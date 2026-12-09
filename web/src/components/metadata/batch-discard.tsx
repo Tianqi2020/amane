@@ -18,41 +18,58 @@ import { notifications } from "@mantine/notifications";
 import { IconArchive, IconArrowBackUp, IconChevronDown, IconChevronUp } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  discardMetadataBatchMutation,
-  getConfigOptions,
-  listMetadataQueryKey,
-  restoreDiscardBatchMutation,
-} from "@/client/@tanstack/react-query.gen";
-import { getTaskGroup } from "@/client/sdk.gen";
-import type { MetadataDiscardBatchResponse } from "@/client/types.gen";
+import { getConfigOptions, listMetadataQueryKey } from "@/client/@tanstack/react-query.gen";
+import { discardMetadataBatch, getTaskGroup, restoreDiscardBatch } from "@/client/sdk.gen";
+import type {
+  MetadataDiscardBatchItem,
+  MetadataDiscardBatchResponse,
+  MetadataDiscardRestoreBatchResponse,
+} from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
-import { confirmWithCheckbox } from "@/lib/confirm";
+import { confirm } from "@/lib/confirm";
 import {
   buildDiscardItems,
+  chunked,
   type DiscardCandidate,
   type DiscardOverride,
   discardSkipOf,
+  type MergedBatchResult,
+  mergeBatchResponses,
   restorableIds,
 } from "@/lib/media/batch-discard";
 
-/** 轮询任务组到结束, 期间与结束时刷新片库列表, 结束后给出结果摘要. */
-function useGroupWatcher(kind: "discard" | "restore") {
+type BatchKind = "discard" | "restore";
+
+/** 轮询任务组到全部结束, 期间与结束时刷新片库列表, 结束后给出结果摘要; 组件卸载 (离开页面) 后停止. */
+function useGroupWatcher() {
   const { t } = useTranslation("metadata");
   const queryClient = useQueryClient();
-  return function watch(groupId: number | null | undefined) {
-    if (groupId == null) return;
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+  return function watch(kind: BatchKind, groupIds: readonly number[]) {
+    if (groupIds.length === 0) return;
     void (async () => {
-      for (let attempt = 0; attempt < 2400; attempt += 1) {
-        const { data } = await getTaskGroup({ path: { group_id: groupId } });
+      for (let attempt = 0; attempt < 2400 && aliveRef.current; attempt += 1) {
+        const groups = await Promise.all(
+          groupIds.map(
+            async (groupId) => (await getTaskGroup({ path: { group_id: groupId } })).data,
+          ),
+        );
+        if (!aliveRef.current) return;
         void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
-        if (data?.status === "finished") {
-          const failed = data.counts.failed ?? 0;
+        if (groups.every((group) => group?.status === "finished")) {
+          const failed = groups.reduce((sum, group) => sum + (group?.counts.failed ?? 0), 0);
+          const total = groups.reduce((sum, group) => sum + (group?.total ?? 0), 0);
           notifications.show({
             message: t(failed > 0 ? `batchDiscard.${kind}Failed` : `batchDiscard.${kind}Done`, {
-              count: data.total,
+              count: total,
               failed,
             }),
             color: failed > 0 ? "red" : "blue",
@@ -68,15 +85,14 @@ function useGroupWatcher(kind: "discard" | "restore") {
 
 function reportSubmitted(
   t: TFunction<["metadata", "common"]>,
-  kind: "discard" | "restore",
-  response: MetadataDiscardBatchResponse,
+  kind: BatchKind,
+  result: MergedBatchResult,
 ) {
-  const skipped = response.skipped.length;
   notifications.show({
     message:
-      t(`batchDiscard.${kind}Submitted`, { count: response.submitted }) +
-      (skipped > 0 ? t("batchDiscard.skippedSuffix", { count: skipped }) : ""),
-    color: response.submitted > 0 ? "blue" : "yellow",
+      t(`batchDiscard.${kind}Submitted`, { count: result.submitted }) +
+      (result.skipped > 0 ? t("batchDiscard.skippedSuffix", { count: result.skipped }) : ""),
+    color: result.submitted > 0 ? "blue" : "yellow",
   });
 }
 
@@ -87,36 +103,81 @@ interface BatchDiscardActionsProps {
   onSubmitted?: () => void;
 }
 
-/** 选择工具条里的「批量弃置」「批量撤销弃置」两个按钮与它们的对话框. */
+/** 选择工具条里的「批量弃置」「批量撤销弃置」两个按钮与它们的对话框; 超过 500 部自动分批提交并合并结果. */
 export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsProps) {
   const { t } = useTranslation(["metadata", "common"]);
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const restorable = restorableIds(items);
-  const watchRestore = useGroupWatcher("restore");
-  const restore = useMutation({
-    ...restoreDiscardBatchMutation(),
-    onSuccess: (response) => {
-      reportSubmitted(t, "restore", response);
-      watchRestore(response.group_id);
+  const watch = useGroupWatcher();
+  const failed = (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: "red",
+    });
+
+  const discard = useMutation({
+    mutationFn: async (payload: MetadataDiscardBatchItem[]) => {
+      const responses: MetadataDiscardBatchResponse[] = [];
+      for (const part of chunked(payload)) {
+        const { data } = await discardMetadataBatch({ body: { items: part }, throwOnError: true });
+        responses.push(data);
+      }
+      return mergeBatchResponses(responses);
+    },
+    onSuccess: (result) => {
+      reportSubmitted(t, "discard", result);
+      watch("discard", result.groupIds);
+      // 新原因已并入预设.
+      void queryClient.invalidateQueries({ queryKey: getConfigOptions().queryKey });
+      setOpen(false);
       onSubmitted?.();
     },
-    onError: (err) =>
-      notifications.show({
-        message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
-      }),
+    onError: failed,
+  });
+
+  const restore = useMutation({
+    mutationFn: async (vars: { ids: number[]; dryRun: boolean }) => {
+      const responses: MetadataDiscardRestoreBatchResponse[] = [];
+      for (const part of chunked(vars.ids)) {
+        const { data } = await restoreDiscardBatch({
+          body: { ids: part, mode: "auto", dry_run: vars.dryRun },
+          throwOnError: true,
+        });
+        responses.push(data);
+      }
+      return mergeBatchResponses(responses);
+    },
+    onError: failed,
   });
 
   async function handleRestore() {
-    const result = await confirmWithCheckbox({
+    // 先试算: 后端逐部判断压缩包在不在, 才知道哪些放回、哪些只清状态.
+    const plan = await restore.mutateAsync({ ids: restorable, dryRun: true }).catch(() => null);
+    if (plan === null) return;
+    if (plan.restoreCount + plan.clearOnlyCount === 0) {
+      notifications.show({
+        message: t("batchDiscard.nothingToRestore", { count: plan.skipped }),
+        color: "yellow",
+      });
+      return;
+    }
+    const ok = await confirm({
       title: t("batchDiscard.restoreTitle"),
-      message: t("batchDiscard.confirmRestore", { count: restorable.length }),
+      message: t("batchDiscard.confirmRestorePlan", {
+        restore: plan.restoreCount,
+        clear: plan.clearOnlyCount,
+        skipped: plan.skipped,
+      }),
       confirmLabel: t("discard.restore"),
       danger: false,
-      checkbox: { label: t("batchDiscard.clearOnlyOption") },
     });
-    if (!result.ok) return;
-    restore.mutate({ body: { ids: restorable, clear_only: result.checked } });
+    if (!ok) return;
+    const result = await restore.mutateAsync({ ids: restorable, dryRun: false }).catch(() => null);
+    if (result === null) return;
+    reportSubmitted(t, "restore", result);
+    watch("restore", result.groupIds);
+    onSubmitted?.();
   }
 
   return (
@@ -144,11 +205,9 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
       {open && (
         <BatchDiscardDialog
           items={items}
+          submitting={discard.isPending}
           onClose={() => setOpen(false)}
-          onSubmitted={() => {
-            setOpen(false);
-            onSubmitted?.();
-          }}
+          onSubmit={(payload) => discard.mutate(payload)}
         />
       )}
     </>
@@ -157,8 +216,9 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
 
 interface BatchDiscardDialogProps {
   items: readonly DiscardCandidate[];
+  submitting: boolean;
   onClose: () => void;
-  onSubmitted: () => void;
+  onSubmit: (payload: MetadataDiscardBatchItem[]) => void;
 }
 
 function toggled(set: ReadonlySet<number>, id: number): Set<number> {
@@ -168,9 +228,13 @@ function toggled(set: ReadonlySet<number>, id: number): Set<number> {
   return next;
 }
 
-export function BatchDiscardDialog({ items, onClose, onSubmitted }: BatchDiscardDialogProps) {
+export function BatchDiscardDialog({
+  items,
+  submitting,
+  onClose,
+  onSubmit,
+}: BatchDiscardDialogProps) {
   const { t } = useTranslation(["metadata", "common"]);
-  const queryClient = useQueryClient();
   const { data: config } = useQuery(getConfigOptions());
   const presets = config?.discard?.preset_reasons ?? [];
   const archiveRoot = config?.discard?.archive_root ?? "";
@@ -180,7 +244,6 @@ export function BatchDiscardDialog({ items, onClose, onSubmitted }: BatchDiscard
   const [overrides, setOverrides] = useState<Record<number, DiscardOverride | undefined>>({});
   const [excluded, setExcluded] = useState<ReadonlySet<number>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
-  const watchDiscard = useGroupWatcher("discard");
 
   const sharedReasons = [...new Set([...chosen, ...custom])];
   const payload = buildDiscardItems(
@@ -189,22 +252,6 @@ export function BatchDiscardDialog({ items, onClose, onSubmitted }: BatchDiscard
     overrides,
     excluded,
   );
-
-  const mutation = useMutation({
-    ...discardMetadataBatchMutation(),
-    onSuccess: (response) => {
-      reportSubmitted(t, "discard", response);
-      watchDiscard(response.group_id);
-      // 新原因已并入预设.
-      void queryClient.invalidateQueries({ queryKey: getConfigOptions().queryKey });
-      onSubmitted();
-    },
-    onError: (err) =>
-      notifications.show({
-        message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
-      }),
-  });
 
   function patchOverride(id: number, patch: DiscardOverride) {
     setOverrides((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
@@ -347,9 +394,9 @@ export function BatchDiscardDialog({ items, onClose, onSubmitted }: BatchDiscard
           </Button>
           <Button
             color="orange"
-            loading={mutation.isPending}
+            loading={submitting}
             disabled={!canSubmit}
-            onClick={() => mutation.mutate({ body: { items: payload } })}
+            onClick={() => onSubmit(payload)}
           >
             {t("batchDiscard.confirm", { count: payload.length })}
           </Button>

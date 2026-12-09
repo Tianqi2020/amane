@@ -2936,6 +2936,17 @@ export const DiscardRecordSchema = {
     description: '弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``.'
 } as const;
 
+export const DiscardRestoreModeSchema = {
+    type: 'string',
+    enum: [
+        'restore',
+        'auto',
+        'clear_only'
+    ],
+    title: 'DiscardRestoreMode',
+    description: '批量撤销弃置时压缩包缺失怎么办, 由后端逐部判断.'
+} as const;
+
 export const DiscardRestoreResultSchema = {
     properties: {
         type: {
@@ -3035,6 +3046,8 @@ export const DiscardSkipReasonSchema = {
         'no_media',
         'task_active',
         'archive_missing',
+        'archive_present',
+        'archive_partial',
         'record_corrupt'
     ],
     title: 'DiscardSkipReason',
@@ -9987,10 +10000,15 @@ export const MetadataDiscardRestoreBatchRequestSchema = {
             title: 'Ids',
             description: 'Metadata ID 列表'
         },
-        clear_only: {
+        mode: {
+            $ref: '#/components/schemas/DiscardRestoreMode',
+            description: '压缩包缺失时的处理, 见枚举说明',
+            default: 'restore'
+        },
+        dry_run: {
             type: 'boolean',
-            title: 'Clear Only',
-            description: '同单部撤销的 clear_only, 对整批生效',
+            title: 'Dry Run',
+            description: '只判断不入队: 返回会放回几部、只清状态几部与跳过清单',
             default: false
         }
     },
@@ -9999,6 +10017,63 @@ export const MetadataDiscardRestoreBatchRequestSchema = {
         'ids'
     ],
     title: 'MetadataDiscardRestoreBatchRequest'
+} as const;
+
+export const MetadataDiscardRestoreBatchResponseSchema = {
+    properties: {
+        submitted: {
+            type: 'integer',
+            title: 'Submitted',
+            description: '成功入队的任务数'
+        },
+        skipped: {
+            items: {
+                $ref: '#/components/schemas/DiscardBatchSkipped'
+            },
+            type: 'array',
+            title: 'Skipped',
+            description: '被跳过的影片及原因'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids',
+            description: '入队的任务 id 列表'
+        },
+        group_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Group Id',
+            description: '这一批任务所在的任务组; 没有入队时为空'
+        },
+        restore_count: {
+            type: 'integer',
+            title: 'Restore Count',
+            description: '放回 (解压) 的影片数; dry_run 时是将要放回的数',
+            default: 0
+        },
+        clear_only_count: {
+            type: 'integer',
+            title: 'Clear Only Count',
+            description: '只清除弃置状态的影片数; dry_run 时是将要清除的数',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'submitted',
+        'skipped',
+        'task_ids'
+    ],
+    title: 'MetadataDiscardRestoreBatchResponse'
 } as const;
 
 export const MetadataDiscardRestoreRequestSchema = {

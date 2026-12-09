@@ -5,9 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import func
+from sqlmodel import select
 
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
-from amane.db.models import MediaFileStatus, TaskType
+from amane.db.models import MediaFileStatus, TaskGroup, TaskStatus, TaskType
+from amane.db.models import Metadata as MetadataRow
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -322,9 +325,184 @@ async def test_batch_restore_submits_and_skips(
     assert task is not None and task.type == TaskType.DISCARD_RESTORE
     assert task.payload == {"metadata_id": kept.id, "clear_only": False}
 
-    # clear_only 对整批生效: 缺压缩包的也能清除; 已排队的跳过
-    again = await client.post("metadata/discard/restore/batch", json={"ids": [gone.id, kept.id], "clear_only": True})
+    # 缺压缩包的在 clear_only 下清状态; 压缩包还在的跳过 (archive_present); 已排队的跳过
+    again = await client.post("metadata/discard/restore/batch", json={"ids": [gone.id, kept.id], "mode": "clear_only"})
     assert again.status_code == 202
     assert again.json()["submitted"] == 1
-    assert [(i["metadata_id"], i["reason"]) for i in again.json()["skipped"]] == [(kept.id, "task_active")]
+    assert [(i["metadata_id"], i["reason"]) for i in again.json()["skipped"]] == [(kept.id, "archive_present")]
     assert (await client.post("metadata/discard/restore/batch", json={"ids": []})).status_code == 422
+    assert (await client.post("metadata/discard/restore/batch", json={"ids": list(range(1, 502))})).status_code == 422
+
+
+async def _discarded(repo: Repository, tmp_path: Path, number: str, *, present: int, missing: int) -> Metadata:
+    """造一部已弃置影片: 记录里有 present 个存在的压缩包和 missing 个缺失的压缩包."""
+    meta, video = await _movie(repo, tmp_path, number=number)
+    assert meta.id is not None
+    upload = tmp_path / "upload"
+    upload.mkdir(exist_ok=True)
+    archives = []
+    for index in range(present + missing):
+        archive = upload / f"{number}-{index}.rar"
+        if index < present:
+            archive.write_bytes(b"rar")
+        archives.append(
+            DiscardedArchive(
+                library_id=1,
+                archive_path=str(archive),
+                video=DiscardedMember(path=str(video.with_name(f"{number}-{index}.mp4")), size=10),
+                subtitles=[],
+            )
+        )
+    await repo.apply_metadata_discard(meta.id, DiscardRecord(reasons=["x"], comment="c", archives=archives), [])
+    return meta
+
+
+async def _corrupt(repo: Repository, meta: Metadata) -> None:
+    async with repo._write_session() as session:
+        row = await session.get(MetadataRow, meta.id)
+        assert row is not None
+        row.discard = {"archives": "不是列表"}
+        session.add(row)
+        await session.commit()
+
+
+async def _group_count(repo: Repository) -> int:
+    async with repo._session() as session:
+        return (await session.exec(select(func.count()).select_from(TaskGroup))).one()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_restore_modes_decided_per_film(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    kept = await _discarded(repo, tmp_path, "KEPT-001", present=1, missing=0)
+    gone = await _discarded(repo, tmp_path, "GONE-001", present=0, missing=1)
+    partial = await _discarded(repo, tmp_path, "PART-001", present=1, missing=1)
+    bad = await _discarded(repo, tmp_path, "BAD-001", present=1, missing=0)
+    await _corrupt(repo, bad)
+    ids = [kept.id, gone.id, partial.id, bad.id]
+    base_groups = await _group_count(repo)
+
+    # 试算: 不入队, 也不建组
+    dry = await client.post("metadata/discard/restore/batch", json={"ids": ids, "mode": "auto", "dry_run": True})
+    assert dry.status_code == 202, dry.text
+    plan = dry.json()
+    assert (plan["restore_count"], plan["clear_only_count"], plan["submitted"]) == (1, 2, 0)
+    assert [(i["metadata_id"], i["reason"]) for i in plan["skipped"]] == [(partial.id, "archive_partial")]
+    assert await repo.list_tasks(task_types=(TaskType.DISCARD_RESTORE,), limit=10) == []
+    assert await _group_count(repo) == base_groups
+
+    # 只放回: 缺包的与损坏的都跳过, 不会被清状态
+    restore_only = await client.post("metadata/discard/restore/batch", json={"ids": ids, "dry_run": True})
+    assert {(i["metadata_id"], i["reason"]) for i in restore_only.json()["skipped"]} == {
+        (gone.id, "archive_missing"),
+        (partial.id, "archive_missing"),
+        (bad.id, "record_corrupt"),
+    }
+
+    # 只清状态: 压缩包还在的 (含部分缺失的) 跳过, 不会留下没有记录指向的压缩包
+    clear = await client.post(
+        "metadata/discard/restore/batch", json={"ids": ids, "mode": "clear_only", "dry_run": True}
+    )
+    assert {(i["metadata_id"], i["reason"]) for i in clear.json()["skipped"]} == {
+        (kept.id, "archive_present"),
+        (partial.id, "archive_present"),
+    }
+    assert (clear.json()["restore_count"], clear.json()["clear_only_count"]) == (0, 2)
+
+    # 真提交: 放回的 clear_only=False, 只清状态的 clear_only=True
+    real = await client.post("metadata/discard/restore/batch", json={"ids": ids, "mode": "auto"})
+    body = real.json()
+    assert (body["submitted"], body["restore_count"], body["clear_only_count"]) == (3, 1, 2)
+    payloads = {
+        t.payload["metadata_id"]: t.payload["clear_only"]
+        for t in [await repo.get_task(i) for i in body["task_ids"]]
+        if t
+    }
+    assert payloads == {kept.id: False, gone.id: True, bad.id: True}
+
+    # 单部端点: clear_only 遇到完好压缩包被拒; 原有文字不变
+    single = await client.post(f"metadata/{partial.id}/discard/restore", json={"clear_only": True})
+    assert single.status_code == 409 and "仍在原位置" in single.json()["detail"]
+    missing = await client.post(f"metadata/{partial.id}/discard/restore", json={})
+    assert missing.status_code == 409 and missing.json()["detail"].startswith("压缩包不在原位置: ")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_skip_details_match_single_endpoint(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    done, video = await _movie(repo, tmp_path, number="DONE-001")
+    await _mark_discarded(repo, done, video, tmp_path / "upload" / "DONE-001.rar")
+    empty = await repo.upsert_metadata(number="NONE-001")
+    plain, _ = await _movie(repo, tmp_path, number="PLAIN-001")
+    bad = await _discarded(repo, tmp_path, "BAD-001", present=1, missing=0)
+    await _corrupt(repo, bad)
+    await _configure(client, fake_rar, tmp_path / "upload")
+
+    batch = await client.post(
+        "metadata/discard/batch",
+        json={"items": [{"metadata_id": i} for i in (done.id, empty.id, 9999)]},
+    )
+    restore = await client.post("metadata/discard/restore/batch", json={"ids": [plain.id, bad.id, 9999]})
+    singles = {
+        (done.id, "discard"): await client.post(f"metadata/{done.id}/discard", json={}),
+        (empty.id, "discard"): await client.post(f"metadata/{empty.id}/discard", json={}),
+        (9999, "discard"): await client.post("metadata/9999/discard", json={}),
+        (plain.id, "restore"): await client.post(f"metadata/{plain.id}/discard/restore", json={}),
+        (bad.id, "restore"): await client.post(f"metadata/{bad.id}/discard/restore", json={}),
+        (9999, "restore"): await client.post("metadata/9999/discard/restore", json={}),
+    }
+    for kind, response in (("discard", batch), ("restore", restore)):
+        for item in response.json()["skipped"]:
+            assert item["detail"] == singles[(item["metadata_id"], kind)].json()["detail"], item
+    assert {i["reason"] for i in restore.json()["skipped"]} == {"not_discarded", "record_corrupt", "not_found"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_discard_overlap_empty_group_and_limits(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    first, _ = await _movie(repo, tmp_path, number="AAA-001")
+    second, _ = await _movie(repo, tmp_path, number="BBB-002")
+    third, _ = await _movie(repo, tmp_path, number="CCC-003")
+    base_groups = await _group_count(repo)
+    # 没配等待上传文件夹 / 找不到 rar: 整批 409, 不建组
+    assert (await client.post("metadata/discard/batch", json={"items": [{"metadata_id": first.id}]})).status_code == 409
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), tmp_path / "upload")
+    assert (await client.post("metadata/discard/batch", json={"items": [{"metadata_id": first.id}]})).status_code == 409
+    assert await _group_count(repo) == base_groups
+    await _configure(client, fake_rar, tmp_path / "upload")
+
+    one = await client.post(
+        "metadata/discard/batch", json={"items": [{"metadata_id": first.id}, {"metadata_id": second.id}]}
+    )
+    two = await client.post(
+        "metadata/discard/batch", json={"items": [{"metadata_id": second.id}, {"metadata_id": third.id}]}
+    )
+    assert one.json()["submitted"] == 2 and two.json()["submitted"] == 1
+    assert [(i["metadata_id"], i["reason"]) for i in two.json()["skipped"]] == [(second.id, "task_active")]
+    assert one.json()["group_id"] != two.json()["group_id"]
+    # 全部被跳过: 不建空组
+    groups = await _group_count(repo)
+    none = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": first.id}]})
+    assert none.json()["submitted"] == 0 and none.json()["group_id"] is None
+    assert await _group_count(repo) == groups
+
+    # 一批新增的预设原因有上限: 两部各 11 个不同的新原因 = 22 个, 整批 422 且不入队
+    fourth, _ = await _movie(repo, tmp_path, number="DDD-004")
+    fifth, _ = await _movie(repo, tmp_path, number="EEE-005")
+    over = await client.post(
+        "metadata/discard/batch",
+        json={
+            "items": [
+                {"metadata_id": fourth.id, "reasons": [f"甲{i}" for i in range(11)]},
+                {"metadata_id": fifth.id, "reasons": [f"乙{i}" for i in range(11)]},
+            ]
+        },
+    )
+    assert over.status_code == 422
+    assert not await repo.list_tasks(task_types=(TaskType.DISCARD,), statuses=(TaskStatus.QUEUED,), limit=100) or all(
+        t.payload["metadata_id"] not in (fourth.id, fifth.id)
+        for t in await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=100)
+    )

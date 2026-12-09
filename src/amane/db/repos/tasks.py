@@ -844,6 +844,23 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return requeued, result.rowcount
 
+    async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
+        """载荷整数键 ``key`` 落在 ``ids`` 里、且仍在排队或运行的任务的键值; 只查本批 id, 不受条数上限影响."""
+        types = list(task_types)
+        path = f"$.{key}"
+        found: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(ids)):
+                extracted = func.json_extract(col(Task.payload), path)
+                stmt = select(extracted).where(
+                    col(Task.type).in_(types),
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    func.json_type(col(Task.payload), path) == "integer",
+                    extracted.in_(chunk),
+                )
+                found.update(int(value) for value in (await session.exec(stmt)).all())
+        return found
+
     async def list_tasks(
         self,
         statuses: Iterable[TaskStatus] | None = None,

@@ -336,6 +336,8 @@ class DiscardSkipReason(StrEnum):
     NO_MEDIA = "no_media"
     TASK_ACTIVE = "task_active"
     ARCHIVE_MISSING = "archive_missing"
+    ARCHIVE_PRESENT = "archive_present"
+    ARCHIVE_PARTIAL = "archive_partial"
     RECORD_CORRUPT = "record_corrupt"
 
 
@@ -351,9 +353,22 @@ class MetadataDiscardBatchRequest(BaseModel):
     )
 
 
+class DiscardRestoreMode(StrEnum):
+    """批量撤销弃置时压缩包缺失怎么办, 由后端逐部判断."""
+
+    RESTORE = "restore"
+    """只放回: 压缩包缺失的跳过 (archive_missing)."""
+    AUTO = "auto"
+    """压缩包都在的放回; 一个都不在 (或记录里没有压缩包 / 记录已损坏) 的只清除弃置状态; 部分缺失的跳过 (archive_partial),
+    免得清掉状态后留下没有记录指向的压缩包."""
+    CLEAR_ONLY = "clear_only"
+    """只清除弃置状态: 压缩包仍在原位置的跳过 (archive_present), 因为清掉后压缩包就没有记录指向了."""
+
+
 class MetadataDiscardRestoreBatchRequest(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="Metadata ID 列表")
-    clear_only: bool = Field(default=False, description="同单部撤销的 clear_only, 对整批生效")
+    mode: DiscardRestoreMode = Field(default=DiscardRestoreMode.RESTORE, description="压缩包缺失时的处理, 见枚举说明")
+    dry_run: bool = Field(default=False, description="只判断不入队: 返回会放回几部、只清状态几部与跳过清单")
 
 
 class DiscardBatchSkipped(BaseModel):
@@ -367,6 +382,11 @@ class MetadataDiscardBatchResponse(BaseModel):
     skipped: list[DiscardBatchSkipped] = Field(description="被跳过的影片及原因")
     task_ids: list[int] = Field(description="入队的任务 id 列表")
     group_id: int | None = Field(default=None, description="这一批任务所在的任务组; 没有入队时为空")
+
+
+class MetadataDiscardRestoreBatchResponse(MetadataDiscardBatchResponse):
+    restore_count: int = Field(default=0, description="放回 (解压) 的影片数; dry_run 时是将要放回的数")
+    clear_only_count: int = Field(default=0, description="只清除弃置状态的影片数; dry_run 时是将要清除的数")
 
 
 class DiscardArchiveStatus(BaseModel):
