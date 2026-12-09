@@ -10,7 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...enums import Language
 from ...utils.name_key import match_key
 from ..models import FacetKind, Tag, TagTranslation
-from ..repo_types import FacetChange, TagTranslationChange, _utcnow
+from ..repo_types import FacetChange, FacetRename, MetadataFacetChange, TagTranslationChange, _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet
 
@@ -140,7 +140,13 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return 0
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            rows = (await session.exec(select(TagTranslation).where(TagTranslation.translated == old_name))).all()
+            # 按比对键匹配: 库里的标签可能是另一种字形的写法, 译名表里仍是原来的写法.
+            old_key = match_key(old_name)
+            rows = [
+                row
+                for row in (await session.exec(select(TagTranslation))).all()
+                if match_key(row.translated) == old_key
+            ]
             now = _utcnow()
             for row in rows:
                 row.translated = new_name
@@ -154,13 +160,49 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
 async def _move_library_tag(session: AsyncSession, old_name: str, new_name: str) -> FacetChange | None:
     """库里用旧译名的标签换成新译名, 复用标签改名 / 合并的路径 (别名规则、真值与投影一并处理).
 
-    库里没有旧译名的标签实体时没有可改的, 返回 ``None``. 调用方须先取得写锁并负责提交.
+    库里的标签按比对键找: 写库归一可能把译名落成另一种字形的已有标签, 同键的多个标签都要处理.
+    新译名已有同名标签就并进去, 否则先把同键标签并成一个再改名. 改名记录里写库里实际的旧名.
+    没有同键标签时没有可改的, 返回 ``None``. 调用方须先取得写锁并负责提交.
     """
     spec = LINK_FACETS[FacetKind.TAG]
-    old_tag = (await session.exec(select(Tag).where(Tag.name == old_name))).first()
-    if old_tag is None or old_tag.id is None:
-        return None
+    old_key = match_key(old_name)
+    old_tags = list((await session.exec(select(Tag).where(Tag.match_key == old_key).order_by(col(Tag.id)))).all())
     new_tag = (await session.exec(select(Tag).where(Tag.name == new_name))).first()
+    sources = [t for t in old_tags if new_tag is None or t.id != new_tag.id]
+    if not sources:
+        return None
+    old_names = [t.name for t in sources]  # 改名会就地改实体, 先记下实际的旧名
+    parts: list[FacetChange] = []
     if new_tag is not None and new_tag.id is not None:
-        return await merge_link_facets(session, spec, new_tag.id, {old_tag.id})
-    return await rename_link_facet(session, spec, old_tag.id, new_name)
+        target_id = new_tag.id
+        merge_ids = {t.id for t in sources if t.id is not None}
+    else:
+        base, *rest = sources
+        assert base.id is not None
+        target_id = base.id
+        merge_ids = {t.id for t in rest if t.id is not None}
+    if merge_ids:
+        parts.append(await merge_link_facets(session, spec, target_id, merge_ids))
+    if new_tag is None:
+        parts.append(await rename_link_facet(session, spec, target_id, new_name))
+    return _combine(parts, old_names, new_name)
+
+
+def _combine(parts: list[FacetChange], old_names: list[str], new_name: str) -> FacetChange:
+    """合并几步改动: 每个影片取最初的旧值与最终的新值, 改名记录直接写实际旧名到新译名."""
+    changes: dict[int, MetadataFacetChange] = {}
+    for part in parts:
+        for change in part.changes:
+            seen = changes.get(change.metadata_id)
+            changes[change.metadata_id] = (
+                change
+                if seen is None
+                else MetadataFacetChange(metadata_id=change.metadata_id, before=seen.before, after=change.after)
+            )
+    return FacetChange(
+        item=parts[-1].item,
+        renames=[FacetRename(kind=FacetKind.TAG, old=name, new=new_name) for name in old_names if name != new_name],
+        changes=list(changes.values()),
+        aliased=[name for part in parts for name in part.aliased],
+        rule_changes=[rule for part in parts for rule in part.rule_changes],
+    )
