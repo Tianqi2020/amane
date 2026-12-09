@@ -8,6 +8,7 @@ SMB 服务器可能在文件关闭后再改写一次写入时间, 因此指纹�
 import os
 import shutil
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ def _undo_all(journal: ChangeJournal) -> list[UndoStatus]:
 
 
 @pytest.fixture
-def smb_library() -> Path:
+def smb_library() -> Iterator[Path]:
     assert SMB_ROOT is not None
     root = Path(SMB_ROOT) / f"run-{uuid.uuid4().hex[:8]}" / "lib"
     root.mkdir(parents=True)
