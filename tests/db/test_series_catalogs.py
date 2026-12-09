@@ -258,3 +258,15 @@ async def test_mark_seen_by_work_ids(repo: Repository) -> None:
     assert await repo.count_series_alerts() == 1
     assert await repo.mark_series_works_seen(work_ids=[first]) == 0
     assert await repo.mark_series_works_seen() == 1  # 都不给 = 全部
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alerts_skip_limited_editions(repo: Repository) -> None:
+    """FANZA 限定版 (主作品也在清单里) 不提醒; 单独出现的 DK 番号照常提醒."""
+    _, one = await _link(repo, "系列甲", "100")
+    await repo.apply_series_works(one, _works("XVSR-1"))
+    await repo.apply_series_works(one, _works("XVSR-1", "XVSR-2", "DKXVSR-2", "TKXVSR-2", "DKABC-9"))
+    await repo.set_series_catalogs_subscribed([one], True)
+    alerts, total = await repo.list_series_alerts()
+    assert total == 2 and await repo.count_series_alerts() == 2
+    assert {a.work.number for a in alerts} == {"XVSR-2", "DKABC-9"}
