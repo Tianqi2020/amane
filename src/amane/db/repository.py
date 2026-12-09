@@ -24,6 +24,7 @@ class MediaChangeHook(Protocol):
 class Repository(
     repos.AgentRepoMixin,
     repos.DuplicateReviewsRepoMixin,
+    repos.FacetDedupReviewsRepoMixin,
     repos.FacetsRepoMixin,
     repos.FeedsRepoMixin,
     repos.IdentityReviewsRepoMixin,

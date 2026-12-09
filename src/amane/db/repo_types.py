@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
@@ -22,6 +23,10 @@ from ..parsing import ContentType, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorSortField,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetKind,
+    FacetRuleAction,
     FacetSortField,
     MediaFile,
     MediaFileStatus,
@@ -214,6 +219,109 @@ class FacetItem(BaseModel):
     count: int
     #: 不支持收藏的分类恒为假.
     is_favorite: bool = False
+
+
+class FacetRename(BaseModel):
+    """一次改名或合并里某个实体名字的变化."""
+
+    kind: FacetKind
+    old: str
+    new: str
+
+
+class MetadataFacetChange(BaseModel):
+    """一部影片在某个分类上的真值变化; 标量分类各取至多一个元素的列表."""
+
+    metadata_id: int
+    before: list[str]
+    after: list[str]
+
+
+class RuleChange(BaseModel):
+    """一条治理规则 (按 kind + 来源名) 的一次变化; ``None`` 表示没有这条规则."""
+
+    source_name: str
+    before_action: FacetRuleAction | None = None
+    before_target: str | None = None
+    after_action: FacetRuleAction | None = None
+    after_target: str | None = None
+
+
+class FacetChange(BaseModel):
+    """改名 / 合并的结果: 实体项, 以及受影响影片与名字变化 (撤销与同步 NFO 要用)."""
+
+    item: FacetItem | None = None
+    renames: list[FacetRename] = Field(default_factory=list)
+    changes: list[MetadataFacetChange] = Field(default_factory=list)
+    aliased: list[str] = Field(default_factory=list)
+    """爬取侧分类: 写成指向目标的别名规则的来源名."""
+    added_aliases: list[str] = Field(default_factory=list)
+    """演员: 并入目标的别名行."""
+    source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    """演员: 被并掉的演员展示名 → 它原来的别名 (撤销时挂回去)."""
+    rule_changes: list[RuleChange] = Field(default_factory=list)
+    """爬取侧分类: 本次写下或改写的规则, 按发生顺序 (撤销时倒着还原)."""
+
+    @property
+    def metadata_ids(self) -> list[int]:
+        return [change.metadata_id for change in self.changes]
+
+
+class FacetDedupEntity(BaseModel):
+    """查重要比较的一个实体: 名字、比对键、影片数与常见番号前缀."""
+
+    id: int
+    name: str
+    match_key: str
+    count: int
+    prefixes: list[str] = Field(default_factory=list)
+
+
+class FacetGroupDraft(BaseModel):
+    """一组待记录的重名 (还没有审核行)."""
+
+    kind: FacetKind
+    names: list[str]
+    suggested_canonical: str | None = None
+    confidence: float | None = None
+    reason: str = ""
+    source: FacetDedupSource
+
+
+class MergeRecord(BaseModel):
+    """一次重名合并留下的撤销依据 (存进 ``FacetDedupReview.affected``)."""
+
+    canonical: str
+    sources: list[str]
+    """被并掉的名字; 自填新名时含改名前的原名."""
+    renamed_from: str | None = None
+    """标准名是新名字时, 被改名的实体原来的名字."""
+    changes: list[MetadataFacetChange] = Field(default_factory=list)
+    rule_changes: list[RuleChange] = Field(default_factory=list)
+    added_aliases: list[str] = Field(default_factory=list)
+    source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class UndoConflictError(ValueError):
+    """合并之后相关规则又被改过, 无法自动撤销; 消息直接给用户看."""
+
+
+@dataclass(frozen=True)
+class FacetGroupMerge:
+    """合并一组重名的结果."""
+
+    review: FacetDedupReview
+    change: FacetChange
+
+
+@dataclass(frozen=True)
+class FacetUndo:
+    """撤销一次重名合并的结果."""
+
+    review: FacetDedupReview
+    restored: list[MetadataFacetChange]
+    skipped: int
+    """真值已被别处再改过, 没有改回的影片数."""
 
 
 class MetadataMatchGroup(StrEnum):

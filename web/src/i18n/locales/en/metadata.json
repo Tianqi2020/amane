@@ -449,7 +449,10 @@
     "ruleRemoveSelected_other": "Remove selected ({{count}} rules)",
     "ruleDeleteBody": "Remove rule for \"{{name}}\"? Existing titles are not changed",
     "ruleDeleteBodyBatch_one": "Remove {{count}} rule? Existing titles are not changed",
-    "ruleDeleteBodyBatch_other": "Remove {{count}} rules? Existing titles are not changed"
+    "ruleDeleteBodyBatch_other": "Remove {{count}} rules? Existing titles are not changed",
+    "syncNfoNote": "The NFO files of the affected films are rewritten to match.",
+    "reorganizeLabel": "Also reorganize by template (moves folders)",
+    "reorganizeWarning": "Emby treats a moved folder as a new item, so watch history may be lost."
   },
   "merge": {
     "title": "Compare Sources",
@@ -499,5 +502,10 @@
     "confirmClearOnly": "The archive is no longer at its location, so the video cannot be put back. Clear the discard state only (the video file is not restored)?",
     "badge": "Discarded",
     "filter": "Discarded"
+  },
+  "dedup": {
+    "find": "Find duplicates",
+    "submitted": "Looking for duplicates.",
+    "openReviews": "Open \"Duplicate names\" in Review"
   }
 }

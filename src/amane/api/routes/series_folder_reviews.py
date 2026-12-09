@@ -18,7 +18,7 @@ from ...db.models import (
 from ...db.repo_types import WriteMode
 from ...db.repos import SeriesFolderReviewRow
 from ...handlers.models import OrganizePayload
-from ...handlers.series_folder import folder_name_for, mismatched_folder
+from ...handlers.series_folder import current_mismatched_folder, folder_name_for
 from ...organize.series_folder import folder_key
 from ..deps import RepoDep
 from ..models.series_folder_reviews import (
@@ -116,7 +116,7 @@ async def _stale_conflict(
     assert review.id is not None
     if review.status is not SeriesFolderReviewStatus.PENDING:
         return _conflict("该项已处理", review, metadata, media)
-    folder = mismatched_folder(Path(media.path), metadata, library_root)
+    folder = await current_mismatched_folder(repo, Path(media.path), metadata, library_root)
     if folder is None:
         resolved = await repo.resolve_series_folder(review.id, SeriesFolderResolution.SOURCE_CHANGED)
         return _conflict("已无需确认", resolved or review, metadata, media)
@@ -169,13 +169,16 @@ async def resolve_series_folder_review(
             if name is None:
                 return _conflict("系列, 制作商, 发行商都为空, 不能以新系列为准", review, metadata, media)
             if req.expected is not None and folder_key(req.expected) != folder_key(name):
-                folder = mismatched_folder(Path(media.path), metadata, library_root) or review.folder_name
+                folder = (
+                    await current_mismatched_folder(repo, Path(media.path), metadata, library_root)
+                    or review.folder_name
+                )
                 return await _refresh_and_conflict("系列已变化, 请重新确认", repo, metadata, media, folder)
             resolved = await repo.resolve_series_folder(
                 review_id, SeriesFolderResolution.ACCEPT_NEW, approved_series=name
             )
         case SeriesFolderAction.RECHECK:
-            folder = mismatched_folder(Path(media.path), metadata, library_root)
+            folder = await current_mismatched_folder(repo, Path(media.path), metadata, library_root)
             if folder is not None:
                 if review.status is SeriesFolderReviewStatus.PENDING:
                     return await _refresh_and_conflict("系列文件夹仍与系列不一致", repo, metadata, media, folder)

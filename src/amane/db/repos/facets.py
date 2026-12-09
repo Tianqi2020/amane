@@ -43,6 +43,7 @@ from ..repo_types import (
     ActorPersonFields,
     CommentUpdates,
     FacetBatchResult,
+    FacetChange,
     FacetItem,
     UserTagLinkAction,
     UserTagLinkResult,
@@ -510,25 +511,35 @@ class FacetsRepoMixin(RepositoryMixinBase):
         return len(actors), len(ids) - len(actors)
 
     async def rename_facet(self, kind: FacetKind, facet_id: int, new_name: str) -> FacetItem | None:
+        """见 ``rename_facet_change``; 只取实体项."""
+        return (await self.rename_facet_change(kind, facet_id, new_name)).item
+
+    async def rename_facet_change(self, kind: FacetKind, facet_id: int, new_name: str) -> FacetChange:
         """先改 Metadata 真值再重投影. 爬取侧同时写单跳 alias, 否则重刮会回到旧名.
-        新名称与另一实体冲突时抛 ``ValueError``; 不存在返回 None.
+        新名称与另一实体冲突时抛 ``ValueError``; 不存在时 ``item`` 为 None.
+        返回里带受影响的影片与名字变化, 供同步 NFO.
 
         冲突判定与写入同处一个写事务: 并发同名改名不会双双通过判定后撞唯一索引.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             if kind in LINK_FACETS:
-                item = await rename_link_facet(session, LINK_FACETS[kind], facet_id, new_name)
+                change = await rename_link_facet(session, LINK_FACETS[kind], facet_id, new_name)
             elif kind in SCALAR_FACETS:
-                item = await rename_scalar_facet(session, SCALAR_FACETS[kind], facet_id, new_name)
+                change = await rename_scalar_facet(session, SCALAR_FACETS[kind], facet_id, new_name)
             else:
                 raise ValueError(f"unknown facet kind: {kind}")
             await session.commit()
-            return item
+            return change
 
     async def merge_facets(self, kind: FacetKind, target_id: int, source_ids: list[int]) -> FacetItem | None:
+        """见 ``merge_facets_change``; 只取实体项."""
+        return (await self.merge_facets_change(kind, target_id, source_ids)).item
+
+    async def merge_facets_change(self, kind: FacetKind, target_id: int, source_ids: list[int]) -> FacetChange:
         """关联迁到 target, 删除 source. 爬取侧同时写压缩后的 alias.
-        target 不存在返回 None; source 含 target 或不存在则抛 ``ValueError``.
+        target 不存在时 ``item`` 为 None; source 含 target 或不存在则抛 ``ValueError``.
+        返回里带受影响的影片与名字变化, 供撤销与同步 NFO.
         """
         source_id_set = set(source_ids)
         if target_id in source_id_set:
@@ -537,13 +548,13 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             if kind in LINK_FACETS:
-                item = await merge_link_facets(session, LINK_FACETS[kind], target_id, source_id_set)
+                change = await merge_link_facets(session, LINK_FACETS[kind], target_id, source_id_set)
             elif kind in SCALAR_FACETS:
-                item = await merge_scalar_facets(session, SCALAR_FACETS[kind], target_id, source_id_set)
+                change = await merge_scalar_facets(session, SCALAR_FACETS[kind], target_id, source_id_set)
             else:
                 raise ValueError(f"unknown facet kind: {kind}")
             await session.commit()
-            return item
+            return change
 
     async def batch_delete_facets(
         self, kind: FacetKind, facet_ids: Sequence[int], *, add_rule: bool = False

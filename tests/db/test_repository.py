@@ -1891,7 +1891,7 @@ class TestActorLocks:
 
     def test_actor_field_matches_person_surface(self) -> None:
         """ActorField 覆盖人物可写字段全集与别名; 漏加成员会静默不可锁或运行期属性错误."""
-        identity = {"id", "name", "created_at", "updated_at", "locked_fields"}
+        identity = {"id", "name", "match_key", "created_at", "updated_at", "locked_fields"}
         non_person = {"provider_ids", "source_urls", "field_sources", "raw"}
         # 别名真值在 actor_aliases 行, 不在 Actor 列上, 单独补回.
         assert set(ActorField) == (set(Actor.model_fields) - identity - non_person) | {ActorField.ALIASES}

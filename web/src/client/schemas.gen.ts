@@ -665,6 +665,17 @@ export const ActorSortFieldSchema = {
 
 export const ActorUpdateRequestSchema = {
     properties: {
+        match_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Match Key'
+        },
         gender: {
             anyOf: [
                 {
@@ -3151,6 +3162,336 @@ export const FacetBatchResponseSchema = {
     description: '批量动作的结果计数, 字段按 action 解释; 三个已实现动作下三者之和等于去重后的条目数.\n\n`delete` 下 `unchanged` 恒为 0: 删掉的实体不存在「已处于目标态」.'
 } as const;
 
+export const FacetDedupActionResponseSchema = {
+    properties: {
+        review: {
+            $ref: '#/components/schemas/FacetDedupReviewItem'
+        },
+        sync_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Sync Task Ids'
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        restored: {
+            type: 'integer',
+            title: 'Restored',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'review',
+        'sync_task_ids'
+    ],
+    title: 'FacetDedupActionResponse'
+} as const;
+
+export const FacetDedupConfigSchema = {
+    properties: {
+        min_confidence: {
+            type: 'number',
+            maximum: 1,
+            minimum: 0,
+            title: 'Min Confidence',
+            description: '大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认',
+            default: 0.8
+        },
+        auto_merge: {
+            type: 'boolean',
+            title: 'Auto Merge',
+            description: '把握程度够高的重名组自动合并; 关闭后全部进审核页',
+            default: true
+        },
+        sync_nfo: {
+            type: 'boolean',
+            title: 'Sync Nfo',
+            description: '合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)',
+            default: true
+        }
+    },
+    type: 'object',
+    title: 'FacetDedupConfig',
+    description: '分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设.'
+} as const;
+
+export const FacetDedupKindSchema = {
+    type: 'string',
+    enum: [
+        'studio',
+        'publisher',
+        'series',
+        'actor',
+        'tag'
+    ]
+} as const;
+
+export const FacetDedupMergeRequestSchema = {
+    properties: {
+        canonical: {
+            type: 'string',
+            minLength: 1,
+            title: 'Canonical',
+            description: '标准名: 组内某个写法, 或自己填的新名字'
+        },
+        names: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Names',
+            description: '只合并组里的这几个写法; 空表示全组'
+        },
+        reorganize: {
+            type: 'boolean',
+            title: 'Reorganize',
+            description: '同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'canonical'
+    ],
+    title: 'FacetDedupMergeRequest'
+} as const;
+
+export const FacetDedupResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'facet_dedup',
+            title: 'Type',
+            default: 'facet_dedup'
+        },
+        kind: {
+            $ref: '#/components/schemas/FacetKind'
+        },
+        auto_merged: {
+            type: 'integer',
+            title: 'Auto Merged',
+            default: 0
+        },
+        pending: {
+            type: 'integer',
+            title: 'Pending',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        llm_used: {
+            type: 'boolean',
+            title: 'Llm Used',
+            default: false
+        },
+        llm_unconfigured: {
+            type: 'boolean',
+            title: 'Llm Unconfigured',
+            default: false
+        },
+        llm_failed: {
+            type: 'boolean',
+            title: 'Llm Failed',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'kind'
+    ],
+    title: 'FacetDedupResult'
+} as const;
+
+export const FacetDedupReviewItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            $ref: '#/components/schemas/FacetKind'
+        },
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names'
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts'
+        },
+        suggested_canonical: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggested Canonical'
+        },
+        confidence: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Confidence'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        source: {
+            $ref: '#/components/schemas/FacetDedupSource'
+        },
+        status: {
+            $ref: '#/components/schemas/FacetDedupStatus'
+        },
+        decided_canonical: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided Canonical'
+        },
+        merged_names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Merged Names'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        decided_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'names',
+        'counts',
+        'suggested_canonical',
+        'confidence',
+        'reason',
+        'source',
+        'status',
+        'decided_canonical',
+        'merged_names',
+        'created_at',
+        'decided_at'
+    ],
+    title: 'FacetDedupReviewItem'
+} as const;
+
+export const FacetDedupReviewListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/FacetDedupReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'FacetDedupReviewListResponse'
+} as const;
+
+export const FacetDedupSourceSchema = {
+    type: 'string',
+    enum: [
+        'key',
+        'rule',
+        'llm'
+    ],
+    title: 'FacetDedupSource'
+} as const;
+
+export const FacetDedupStatusSchema = {
+    type: 'string',
+    enum: [
+        'pending',
+        'merged',
+        'rejected',
+        'auto_merged',
+        'undone'
+    ],
+    title: 'FacetDedupStatus'
+} as const;
+
+export const FacetDedupSubmissionSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/FacetDedupKind',
+            description: '要查重的分类'
+        },
+        type: {
+            type: 'string',
+            const: 'facet_dedup',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'type'
+    ],
+    title: 'FacetDedupSubmission'
+} as const;
+
 export const FacetKindSchema = {
     type: 'string',
     enum: [
@@ -3202,6 +3543,12 @@ export const FacetMergeRequestSchema = {
             minItems: 1,
             title: 'Source Ids',
             description: '待合并的来源 facet id 列表'
+        },
+        reorganize: {
+            type: 'boolean',
+            title: 'Reorganize',
+            description: '同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)',
+            default: false
         }
     },
     type: 'object',
@@ -3219,6 +3566,12 @@ export const FacetRenameRequestSchema = {
             minLength: 1,
             title: 'Name',
             description: '新名称'
+        },
+        reorganize: {
+            type: 'boolean',
+            title: 'Reorganize',
+            description: '同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)',
+            default: false
         }
     },
     type: 'object',
@@ -5038,6 +5391,14 @@ export const HotSettingsSchema = {
                 min_confidence: 0.8,
                 cli_max_concurrency: 5,
                 cli_timeout: 180
+            }
+        },
+        facet_dedup: {
+            $ref: '#/components/schemas/FacetDedupConfig',
+            default: {
+                min_confidence: 0.8,
+                auto_merge: true,
+                sync_nfo: true
             }
         },
         actor_scraping: {
@@ -9532,6 +9893,44 @@ export const NfoConfigSchema = {
     type: 'object',
     title: 'NfoConfig',
     description: '整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整.'
+} as const;
+
+export const NfoFieldSyncResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'nfo_field_sync',
+            title: 'Type',
+            default: 'nfo_field_sync'
+        },
+        patched: {
+            type: 'integer',
+            title: 'Patched',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        not_found: {
+            type: 'integer',
+            title: 'Not Found',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        reorganize_tasks: {
+            type: 'integer',
+            title: 'Reorganize Tasks',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'NfoFieldSyncResult'
 } as const;
 
 export const NfoImportConfigSchema = {
@@ -14337,6 +14736,9 @@ export const TaskBatchSubmitRequestSchema = {
                     },
                     {
                         $ref: '#/components/schemas/SeriesRefreshSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/FacetDedupSubmission'
                     }
                 ],
                 discriminator: {
@@ -14346,6 +14748,7 @@ export const TaskBatchSubmitRequestSchema = {
                         actor_scrape: '#/components/schemas/ActorScrapeSubmission',
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
+                        facet_dedup: '#/components/schemas/FacetDedupSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
                         r18_import: '#/components/schemas/R18ImportSubmission',
                         refresh: '#/components/schemas/RefreshSubmission',
@@ -14927,6 +15330,12 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/DiscardRestoreResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/FacetDedupResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/NfoFieldSyncResult'
                         }
                     ],
                     discriminator: {
@@ -14938,6 +15347,8 @@ export const TaskResponseSchema = {
                             delete: '#/components/schemas/DeleteResult',
                             discard: '#/components/schemas/DiscardResult',
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
+                            facet_dedup: '#/components/schemas/FacetDedupResult',
+                            nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             organize: '#/components/schemas/OrganizeResult',
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
@@ -15121,7 +15532,9 @@ export const TaskTypeSchema = {
         'test_mode_undo',
         'series_refresh',
         'discard',
-        'discard_restore'
+        'discard_restore',
+        'facet_dedup',
+        'nfo_field_sync'
     ],
     title: 'TaskType'
 } as const;

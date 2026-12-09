@@ -1,0 +1,392 @@
+"""FACET_DEDUP: 比对键相同的自动合并; 相近的写法交大模型 (假实现) 分组, 把握高的自动合并, 其余进审核."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import FacetDedupConfig, HotSettings
+from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, TaskType
+from amane.db.repo_types import FacetDedupEntity
+from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload, rule_candidates
+from amane.llm.facet_dedup import DedupItem, FacetGroup
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+class FakeGrouper:
+    def __init__(self, answers: list[list[FacetGroup] | None]) -> None:
+        self._answers = answers
+        self.calls: list[tuple[list[str], list[list[str]]]] = []
+
+    async def group(
+        self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
+    ) -> list[FacetGroup] | None:
+        self.calls.append(([item.name for item in items], [list(h) for h in hints]))
+        return self._answers.pop(0) if self._answers else []
+
+
+def _hot(config: FacetDedupConfig | None = None) -> HotSettings:
+    hot = HotSettings()
+    hot.facet_dedup = config or FacetDedupConfig()
+    return hot
+
+
+async def _studios(repo: Repository, spec: dict[str, int]) -> None:
+    """直接造片商实体与影片 (绕过写库期归一)."""
+    from amane.db.models import Studio
+
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in spec.items():
+            session.add(Studio(name=name))
+            for _ in range(films):
+                serial += 1
+                session.add(Metadata(number=f"T-{serial}", studio=name))
+        await session.commit()
+
+
+async def _sync_payloads(repo: Repository) -> list[NfoFieldSyncPayload]:
+    tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    return [NfoFieldSyncPayload.model_validate(t.payload) for t in tasks]
+
+
+def _group(names: list[str], *, canonical: str | None = None, confidence: float = 0.95) -> FacetGroup:
+    return FacetGroup(names=names, canonical=canonical, confidence=confidence, reason="理由")
+
+
+async def _entity_names(repo: Repository, kind: FacetKind = FacetKind.STUDIO) -> list[str]:
+    return sorted(e.name for e in await repo.list_facet_dedup_entities(kind))
+
+
+@pytest.mark.asyncio
+async def test_same_key_groups_merge_without_llm(repo: Repository) -> None:
+    await _studios(repo, {"SWITCH（SWITCH）": 1, "SWITCH(SWITCH)": 3, "Other": 1})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert result.success and result.result is not None
+    assert (result.result.auto_merged, result.result.pending, result.result.skipped) == (1, 0, 0)
+    assert await _entity_names(repo) == ["Other", "SWITCH(SWITCH)"]
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [(r.status, r.source, r.decided_canonical) for r in rows] == [
+        (FacetDedupStatus.AUTO_MERGED, FacetDedupSource.KEY, "SWITCH(SWITCH)")
+    ]
+    assert result.followups == []
+    [sync] = await _sync_payloads(repo)
+    assert [(r.old, r.new) for r in sync.renames] == [("SWITCH（SWITCH）", "SWITCH(SWITCH)")] and len(
+        sync.metadata_ids
+    ) == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_nfo_off_queues_nothing(repo: Repository) -> None:
+    await _studios(repo, {"Foo Bar": 1, "FooBar": 2})
+
+    result = await FacetDedupHandler(repo, _hot(FacetDedupConfig(sync_nfo=False))).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert result.result is not None and result.result.auto_merged == 1 and await _sync_payloads(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_without_llm_rule_candidates_go_pending_and_flag_llm_unconfigured(repo: Repository) -> None:
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, "Unrelated": 1})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert result.result is not None
+    assert (result.result.auto_merged, result.result.pending, result.result.llm_used) == (0, 1, False)
+    assert result.result.llm_unconfigured and not result.result.llm_failed
+    [row], total = await repo.list_facet_dedup_reviews()
+    assert total == 1 and row.status is FacetDedupStatus.PENDING and row.source is FacetDedupSource.RULE
+    assert row.names == ["Moodyz", "Moodyz Diva"] and row.suggested_canonical == "Moodyz"
+    assert row.counts == {"Moodyz": 5, "Moodyz Diva": 2} and row.confidence is None
+
+
+@pytest.mark.asyncio
+async def test_rerun_replaces_pending_rows(repo: Repository) -> None:
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2})
+    handler = FacetDedupHandler(repo, _hot())
+    for _ in range(2):
+        await handler.handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+    assert (await repo.list_facet_dedup_reviews())[1] == 1
+
+
+@pytest.mark.parametrize(
+    ("config", "confidence", "status"),
+    [
+        pytest.param(FacetDedupConfig(), 0.9, FacetDedupStatus.AUTO_MERGED, id="够把握自动合并"),
+        pytest.param(FacetDedupConfig(), 0.5, FacetDedupStatus.PENDING, id="把握低进审核"),
+        pytest.param(FacetDedupConfig(auto_merge=False), 0.99, FacetDedupStatus.PENDING, id="关掉自动合并"),
+        pytest.param(FacetDedupConfig(min_confidence=0.95), 0.9, FacetDedupStatus.PENDING, id="门槛调高"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_llm_group_follows_confidence_and_switch(
+    repo: Repository, config: FacetDedupConfig, confidence: float, status: FacetDedupStatus
+) -> None:
+    await _studios(repo, {"エスワン": 4, "S1 NO.1 STYLE": 9, "Other": 1})
+    grouper = FakeGrouper([[_group(["エスワン", "S1 NO.1 STYLE"], canonical="エスワン", confidence=confidence)]])
+
+    result = await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert (
+        result.result is not None
+        and result.result.llm_used
+        and not (result.result.llm_unconfigured or result.result.llm_failed)
+    )
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is status and row.source is FacetDedupSource.LLM and row.confidence == confidence
+    # 影片多的是标准名, 不管大模型建议哪个.
+    assert row.suggested_canonical == "S1 NO.1 STYLE"
+    if status is FacetDedupStatus.AUTO_MERGED:
+        assert await _entity_names(repo) == ["Other", "S1 NO.1 STYLE"]
+        assert (result.result.auto_merged, result.result.pending) == (1, 0)
+    else:
+        assert await _entity_names(repo) == ["Other", "S1 NO.1 STYLE", "エスワン"]
+        assert (result.result.auto_merged, result.result.pending) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_tie_prefers_the_llm_canonical(repo: Repository) -> None:
+    await _studios(repo, {"甲社": 2, "乙社": 2})
+    grouper = FakeGrouper([[_group(["甲社", "乙社"], canonical="乙社", confidence=0.4)]])
+
+    await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.suggested_canonical == "乙社" and row.names == ["乙社", "甲社"]
+
+
+@pytest.mark.parametrize(
+    ("groups", "pending"),
+    [
+        pytest.param(None, 1, id="整批作废时规则候选交人工"),
+        pytest.param([], 0, id="大模型说没有重名就不再提"),
+        pytest.param([_group(["Moodyz", "编造的名字"])], 0, id="含不存在的名字只剩一个, 跳过, 算大模型已判过"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_llm_failure_and_empty_answers(repo: Repository, groups: list[FacetGroup] | None, pending: int) -> None:
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2})
+
+    result = await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([groups])).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert result.result is not None
+    assert (await repo.list_facet_dedup_reviews())[1] == pending
+    assert result.result.llm_used is (groups is not None)
+    assert result.result.llm_failed is (groups is None) and not result.result.llm_unconfigured
+
+
+@pytest.mark.asyncio
+async def test_rejected_groups_are_not_proposed_again(repo: Repository) -> None:
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, "SOD": 3, "SOD Create": 3})
+    handler = FacetDedupHandler(repo, _hot())
+    await handler.handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+    rows, _ = await repo.list_facet_dedup_reviews()
+    moodyz = next(r for r in rows if "Moodyz" in r.names)
+    assert moodyz.id is not None
+    await repo.reject_facet_dedup(moodyz.id)
+
+    again = await handler.handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert again.result is not None and again.result.pending == 1
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [r.names for r in rows] == [["SOD", "SOD Create"]]
+
+
+@pytest.mark.parametrize("how", ["驳回", "撤销"])
+@pytest.mark.asyncio
+async def test_superset_of_declined_pair_never_auto_merges(repo: Repository, how: str) -> None:
+    """判过「不是同一个」的两个名字，后来被拉进更大的一组时也不自动合并，整组进待审."""
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, "Moodyz Extra": 1})
+    first = FakeGrouper([[_group(["Moodyz", "Moodyz Diva"], confidence=0.5)]])
+    await FacetDedupHandler(repo, _hot(), grouper=first).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert row.id is not None
+    if how == "驳回":
+        await repo.reject_facet_dedup(row.id)
+    else:
+        await repo.merge_facet_group(FacetKind.STUDIO, row.names, "Moodyz", review=row.id)
+        await repo.undo_facet_group(row.id)
+
+    grouper = FakeGrouper([[_group(["Moodyz", "Moodyz Diva", "Moodyz Extra"], confidence=0.9)]])
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert result.result is not None
+    assert (result.result.auto_merged, result.result.pending) == (0, 1)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [sorted(r.names) for r in rows] == [["Moodyz", "Moodyz Diva", "Moodyz Extra"]]
+
+
+@pytest.mark.asyncio
+async def test_same_key_group_overlapping_a_rejected_pair_goes_pending(repo: Repository) -> None:
+    await _studios(repo, {"Foo Bar": 1, "FooBar": 2, "Foo-Bar": 3})
+    async with repo._write_session() as session:
+        from amane.db.models import FacetDedupReview
+
+        session.add(
+            FacetDedupReview(
+                kind=FacetKind.STUDIO,
+                names=["Foo Bar", "FooBar"],
+                counts={},
+                source=FacetDedupSource.RULE,
+                status=FacetDedupStatus.REJECTED,
+            )
+        )
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    assert await _entity_names(repo) == ["Foo Bar", "Foo-Bar", "FooBar"]
+
+
+@pytest.mark.asyncio
+async def test_llm_hints_carry_rule_candidates_and_batches_are_capped(repo: Repository) -> None:
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, **{f"Studio {i:04d}x": 0 for i in range(310)}})
+    grouper = FakeGrouper([[], []])
+
+    await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert [len(names) for names, _ in grouper.calls] == [300, 12]
+    assert sum(1 for _, hints in grouper.calls for hint in hints if "Moodyz" in hint) == 1
+
+
+@pytest.mark.asyncio
+async def test_actor_same_key_merge_never_asks_the_llm(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="三上悠亜"), Actor(name="三上 悠亜"), Actor(name="別人")])
+        await session.commit()
+    grouper = FakeGrouper([])
+
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+
+    assert result.result is not None and result.result.auto_merged == 1 and grouper.calls == []
+    assert await _entity_names(repo, FacetKind.ACTOR) == ["三上悠亜", "別人"]
+
+
+def _entity(entity_id: int, name: str, key: str, count: int = 1) -> FacetDedupEntity:
+    return FacetDedupEntity(id=entity_id, name=name, match_key=key, count=count)
+
+
+@pytest.mark.parametrize(
+    ("entities", "expected"),
+    [
+        pytest.param([_entity(1, "A", "a"), _entity(2, "B", "b")], [], id="互不相关"),
+        pytest.param(
+            [_entity(1, "ワンズ(Ones)", "ワンズ(ones)"), _entity(2, "Ones", "ones")],
+            [{"ワンズ(Ones)", "Ones"}],
+            id="括号拆分",
+        ),
+        pytest.param(
+            [_entity(1, "Moodyz", "moodyz"), _entity(2, "Moodyz Diva", "moodyzdiva")],
+            [{"Moodyz", "Moodyz Diva"}],
+            id="前缀",
+        ),
+        pytest.param(
+            [_entity(1, "Diva", "diva"), _entity(2, "Moodyz Diva", "moodyzdiva")], [{"Diva", "Moodyz Diva"}], id="后缀"
+        ),
+        pytest.param([_entity(1, "AB", "ab"), _entity(2, "ABC Studio", "abcstudio")], [], id="短键不足三个字符"),
+    ],
+)
+def test_rule_candidates(entities: list[FacetDedupEntity], expected: list[set[str]]) -> None:
+    assert [set(g) for g in rule_candidates(entities)] == expected
+
+
+@pytest.mark.asyncio
+async def test_completed_merges_queue_sync_even_if_the_run_fails_later(repo: Repository) -> None:
+    await _studios(repo, {"Foo Bar": 1, "FooBar": 2, "Moodyz": 5, "Moodyz Diva": 2})
+
+    class Exploding:
+        async def group(self, *_args: object) -> list[FacetGroup] | None:
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        await FacetDedupHandler(repo, _hot(), grouper=Exploding()).handle(  # type: ignore[arg-type]
+            FacetDedupPayload(kind=FacetKind.STUDIO)
+        )
+
+    [sync] = await _sync_payloads(repo)
+    assert [(r.old, r.new) for r in sync.renames] == [("Foo Bar", "FooBar")]
+    assert await _entity_names(repo) == ["FooBar", "Moodyz", "Moodyz Diva"]
+
+
+@pytest.mark.asyncio
+async def test_latin_only_actor_key_groups_go_pending(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="AIKA"), Actor(name="Aika"), Actor(name="三上悠亜"), Actor(name="三上 悠亜")])
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (1, 1)
+    assert await _entity_names(repo, FacetKind.ACTOR) == ["AIKA", "Aika", "三上悠亜"]
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(row.names) == ["AIKA", "Aika"] and row.source is FacetDedupSource.KEY
+
+
+async def _tags(repo: Repository, spec: dict[str, int]) -> None:
+    """直接造标签实体与影片 (绕过写库期归一); 影片数 = 关联行数."""
+    from amane.db.models import MetadataTag, Tag
+
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in spec.items():
+            tag = Tag(name=name)
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            for _ in range(films):
+                serial += 1
+                meta = Metadata(number=f"G-{serial}", tags=[name])
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag.id, position=0))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_tag_key_groups_merge_and_sync_nfo(repo: Repository) -> None:
+    await _tags(repo, {"3P・4P": 3, "3P、4P": 1, "3P,4P": 1, "4时间以上作品": 2, "4時間以上作品": 1, "剧情": 1})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (2, 0)
+    assert await _entity_names(repo, FacetKind.TAG) == ["3P・4P", "4时间以上作品", "剧情"]
+    syncs = await _sync_payloads(repo)
+    assert sorted((r.kind, r.old, r.new) for p in syncs for r in p.renames) == sorted(
+        [
+            (FacetKind.TAG, "3P、4P", "3P・4P"),
+            (FacetKind.TAG, "3P,4P", "3P・4P"),
+            (FacetKind.TAG, "4時間以上作品", "4时间以上作品"),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_tag_vr_spelling_is_always_the_canonical_name(repo: Repository) -> None:
+    """VR 判定要求标签整体等于固定词表: 同一组里有它的写法时, 标准名必须取它, 不管影片数."""
+    await _tags(repo, {"ＶＲ": 5, "VR": 1, "高清VR": 9, "VR専用": 0})
+    grouper = FakeGrouper([[_group(["高清VR", "VR専用"], canonical="高清VR", confidence=0.95)]])
+
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    assert result.result is not None and result.result.auto_merged == 2
+    assert await _entity_names(repo, FacetKind.TAG) == ["VR", "VR専用"]
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert sorted((r.source.value, r.decided_canonical) for r in rows) == [("key", "VR"), ("llm", "VR専用")]

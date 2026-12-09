@@ -75,7 +75,9 @@
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
     "test_mode_undo": "撤回测试模式",
-    "series_refresh": "系列作品"
+    "series_refresh": "系列作品",
+    "facet_dedup": "查找重复",
+    "nfo_field_sync": "同步 NFO 名称"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -167,7 +169,21 @@
     "seriesNewWorks": "新作品 {{value}}",
     "seriesResolved": "新增系列 {{value}}",
     "seriesUnresolved": "未找到系列 ID {{value}}",
-    "seriesFailed": "失败 {{value}}"
+    "seriesFailed": "失败 {{value}}",
+    "facetDedup": {
+      "autoMerged": "自动合并 {{value}} 组",
+      "pending": "待审 {{value}} 组",
+      "skipped": "跳过 {{value}} 组",
+      "llmUnconfigured": "未配置大模型, 只做了确定性合并",
+      "llmFailed": "大模型没有返回可用结果, 部分候选只能交给人工确认"
+    },
+    "nfoSync": {
+      "patched": "已改写 {{value}}",
+      "unchanged": "无变化 {{value}}",
+      "notFound": "没找到 NFO {{value}}",
+      "failed": "失败 {{value}}",
+      "reorganize": "已提交整理 {{value}} 个"
+    }
   },
   "status": {
     "queued": "排队中",
@@ -194,7 +210,9 @@
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",
       "test_mode_undo": "撤回测试模式",
-      "series_refresh": "系列作品"
+      "series_refresh": "系列作品",
+      "facet_dedup": "查找重复",
+      "nfo_field_sync": "同步 NFO 名称"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -463,6 +481,19 @@
       "catalog_id": {
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
+      }
+    },
+    "facet_dedup": {
+      "kind": {
+        "label": "分类",
+        "description": "要查找重复的分类",
+        "options": {
+          "studio": "制作商",
+          "publisher": "发行商",
+          "series": "系列",
+          "actor": "演员",
+          "tag": "标签"
+        }
       }
     }
   },
