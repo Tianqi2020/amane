@@ -141,6 +141,11 @@
       "ok": "Succeeded",
       "cache_hit": "Cached"
     },
+    "fallback": {
+      "fallback_conflict": "Fallback source {{site}} discarded: not the same film as {{main}} etc. ({{dimensions}}); nothing was filled in",
+      "fallback_unsure": "Fallback source {{site}} discarded: fewer than two dimensions agree with the earlier phases, so it cannot be told to be the same film; nothing was filled in",
+      "fallback_no_reference": "Fallback source {{site}} discarded: the earlier phases had no comparable date / runtime / actors / title; nothing was filled in"
+    },
     "excludedSeparator": ", ",
     "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",
     "excluded": "Excluded: {{site}} (not the same film as {{main}} etc.: {{dimensions}})",

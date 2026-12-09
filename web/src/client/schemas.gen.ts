@@ -3168,6 +3168,17 @@ export const ExcludedSourceSchema = {
             type: 'boolean',
             title: 'Needs Review',
             default: false
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
         }
     },
     type: 'object',
@@ -4952,7 +4963,9 @@ export const HotSettingsSchema = {
                         'dmm',
                         'javdb',
                         'javbus',
-                        'official'
+                        'official',
+                        'wayback_dmm',
+                        'wayback_official'
                     ],
                     chinese: [
                         'iqqtv',
@@ -5530,6 +5543,36 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
+                    },
+                    wayback_dmm: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.25,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
+                    },
+                    wayback_official: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.25,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
                     },
                     wikipedia: {
                         browser_backend: [],
@@ -13790,6 +13833,8 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'wayback_dmm',
+                        'wayback_official',
                         'xcity'
                     ]
                 },
@@ -13841,6 +13886,8 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'wayback_dmm',
+                        'wayback_official',
                         'xcity'
                     ]
                 },
@@ -13892,6 +13939,8 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'wayback_dmm',
+                        'wayback_official',
                         'xcity'
                     ]
                 },
@@ -15562,6 +15611,8 @@ export const SiteNameSchema = {
         'prestige',
         'r18dev',
         'theporndb',
+        'wayback_dmm',
+        'wayback_official',
         'wikipedia',
         'xcity'
     ],
