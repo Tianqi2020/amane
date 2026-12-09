@@ -57,19 +57,22 @@ function BooleanFilter({
   label,
   value,
   onChange,
+  labels,
 }: {
   label: string;
   value: HasFilesFilter;
   onChange: (value: HasFilesFilter) => void;
+  /** 默认 不限 / 是 / 否; 有专用说法的筛选自带三个选项名. */
+  labels?: { any: string; yes: string; no: string };
 }) {
   const { t } = useTranslation("metadata");
   return (
     <TriStateSegment
       label={label}
       value={value === null ? undefined : value ? "true" : "false"}
-      anyLabel={t("search.any")}
-      yesLabel={t("search.yes")}
-      noLabel={t("search.no")}
+      anyLabel={labels?.any ?? t("search.any")}
+      yesLabel={labels?.yes ?? t("search.yes")}
+      noLabel={labels?.no ?? t("search.no")}
       onChange={(next) => onChange(next === undefined ? null : next === "true")}
     />
   );
@@ -165,6 +168,11 @@ export function FacetFilterControls({
             label={t("search.discarded")}
             value={discarded}
             onChange={onDiscardedChange}
+            labels={{
+              any: t("search.discardedAny"),
+              yes: t("search.discardedOnly"),
+              no: t("search.discardedExclude"),
+            }}
           />
           <BooleanFilter
             label={t("search.hasSubtitle")}
