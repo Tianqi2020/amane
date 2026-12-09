@@ -26,6 +26,7 @@ from ..llm.genre_judge import GenreJudge, GenreVerdict, JudgeItem
 from ..llm.protocol import Translator
 from ..parsing.generated_tags import NfoTagRules, clean_imported_tags, split_glued_tag
 from ..parsing.genre_canon import (
+    LEARNED_MAPPING_REASON,
     Decision,
     GenreCanonicalizer,
     GenreKind,
@@ -180,14 +181,15 @@ class GenreCanonService:
             if canon.decide(name).outcome in (Outcome.MAPPED, Outcome.ATTR, Outcome.KEPT, Outcome.PLAIN):
                 continue
             genre = learned_genre(code, name, learned_kind(name))
-            if canon.add_learned(genre):
+            is_new = canon.add_learned(genre)
+            if is_new:
                 fresh.append((code, name, str(genre.kind)))
             else:
                 canon.add_alias(name, code)
             self._ctx.mappings[genre_key(name)] = MappingRef(
-                GenreMappingAction.MAP, code, None, GenreMappingOrigin.RULE
+                GenreMappingAction.MAP, code, None, GenreMappingOrigin.RULE, LEARNED_MAPPING_REASON
             )
-            if self._record:
+            if self._record and not is_new:
                 try:
                     await self._repo.set_learned_genre_mapping(name, code)
                 except Exception as e:
@@ -234,7 +236,7 @@ class GenreCanonService:
         keys = [key for key in dict.fromkeys(genre_key(name) for name in names) if key not in self._ctx.rows]
         for key, row in (await self._repo.get_genre_mappings(keys)).items():
             self._ctx.rows[key] = row
-            self._ctx.mappings[key] = MappingRef(row.action, row.code, row.keep_name, row.origin)
+            self._ctx.mappings[key] = MappingRef(row.action, row.code, row.keep_name, row.origin, row.reason)
 
     async def resolve(self, names: Iterable[str]) -> None:
         """判定这些 (已清洗的) 标签名: 取库里的映射、过映射表、批量翻译剩下的、译文回判、过治理规则, 并记下未知标签."""
@@ -252,6 +254,7 @@ class GenreCanonService:
             if decision.translate and decision.name and self._translator is not None and translated is None:
                 self.failed.add(name)
             texts[name] = translated or (decision.name or name)
+        await self._remember_learned_translations(decided, texts)
         # 译文回过一次判定: 译文已有映射 (或表外分类) 的照办; 命中属性的不采用, 记待审.
         attr_hits: dict[str, str] = {}
         await self._load_rows(text for name, text in texts.items() if text != name)
@@ -287,6 +290,23 @@ class GenreCanonService:
             )
         if self._record:
             self.recorded += await self._repo.add_genre_reviews(self._drafts(todo, attr_hits))
+
+    async def _remember_learned_translations(self, decided: Mapping[str, Decision], texts: Mapping[str, str]) -> None:
+        """日 / 英目标下学到的类别翻成目标语言写法后, 把译文也记成该类别的映射 (下次收敛不再当未知标签进待审)."""
+        for name, decision in decided.items():
+            text = texts[name]
+            if decision.source is not HitSource.LEARNED or decision.code is None or text == name:
+                continue
+            if decision.outcome is not Outcome.KEPT or not decision.translate:
+                continue
+            self._ctx.mappings[genre_key(text)] = MappingRef(
+                GenreMappingAction.MAP, decision.code, None, GenreMappingOrigin.RULE, LEARNED_MAPPING_REASON
+            )
+            if self._record:
+                try:
+                    await self._repo.set_learned_genre_mapping(text, decision.code)
+                except Exception as e:
+                    logger.warning("learned genre translation mapping not saved", code=decision.code, error=str(e))
 
     def _drafts(self, names: Sequence[str], attr_hits: Mapping[str, str]) -> list[GenreReviewDraft]:
         """要记成待审行的名字: 译后仍未判定的 (记译文, 原文挂在后面), 或已是待审行但译文与原文不同 (只补原文)."""

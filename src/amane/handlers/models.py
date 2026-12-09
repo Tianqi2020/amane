@@ -804,7 +804,7 @@ class FacetDedupResult(BaseModel):
     kind: FacetKind
     auto_merged: int = 0
     """自动合并的组数 (比对键相同的与大模型高把握的)."""
-    pending: int | None = None
+    pending: int = 0
     """进审核页等人确认的组数."""
     skipped: int = 0
     """跳过的组数: 用户判过不是同一个、已有待审、或合并时对不上现状."""
