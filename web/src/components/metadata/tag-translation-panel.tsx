@@ -11,17 +11,26 @@ import {
   TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconCheck, IconLanguage, IconPencil, IconSearch, IconX } from "@tabler/icons-react";
+import {
+  IconCheck,
+  IconLanguage,
+  IconPencil,
+  IconSearch,
+  IconTool,
+  IconX,
+} from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   listTagTranslationsOptions,
+  submitTaskMutation,
   updateTagTranslationMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { TagTranslationItem } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 
 const PAGE_SIZE = 20;
 
@@ -119,6 +128,39 @@ function TranslationRow({ item }: { item: TagTranslationItem }) {
   );
 }
 
+function RepairButton() {
+  const { t } = useTranslation(["metadata", "common"]);
+  const submit = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ color: "blue", message: t("tagTranslation.repairSubmitted") }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+  const run = async () => {
+    const ok = await confirm({
+      title: t("tagTranslation.repairTitle"),
+      message: t("tagTranslation.repairBody"),
+      confirmLabel: t("tagTranslation.repair"),
+    });
+    if (ok) submit.mutate({ body: { type: "tag_translation_repair" } });
+  };
+  return (
+    <Button
+      variant="default"
+      size="xs"
+      leftSection={<IconTool size={14} />}
+      loading={submit.isPending}
+      onClick={() => void run()}
+    >
+      {t("tagTranslation.repair")}
+    </Button>
+  );
+}
+
 function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
   const [search, setSearch] = useState("");
@@ -140,6 +182,9 @@ function TranslationTable() {
       <Text size="sm" c="dimmed">
         {t("tagTranslation.intro")}
       </Text>
+      <Group justify="flex-end">
+        <RepairButton />
+      </Group>
       <TextInput
         value={search}
         onChange={(e) => {

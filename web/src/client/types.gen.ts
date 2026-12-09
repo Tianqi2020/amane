@@ -1910,6 +1910,8 @@ export type FacetDedupActionResponse = {
     restored?: number;
 };
 
+export type FacetDedupAutoKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag';
+
 /**
  * FacetDedupConfig
  *
@@ -1934,6 +1936,12 @@ export type FacetDedupConfig = {
      * 合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)
      */
     sync_nfo?: boolean;
+    /**
+     * Llm Auto Merge Kinds
+     *
+     * 大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限
+     */
+    llm_auto_merge_kinds?: Array<FacetDedupAutoKind>;
 };
 
 export type FacetDedupKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag';
@@ -5101,6 +5109,10 @@ export type NfoFieldSyncResult = {
      */
     failed?: number;
     /**
+     * Skipped Unorganized
+     */
+    skipped_unorganized?: number;
+    /**
      * Reorganize Tasks
      */
     reorganize_tasks?: number;
@@ -8093,6 +8105,70 @@ export type TagTranslationListResponse = {
 };
 
 /**
+ * TagTranslationRepairResult
+ */
+export type TagTranslationRepairResult = {
+    /**
+     * Type
+     */
+    type?: 'tag_translation_repair';
+    /**
+     * Translations Deleted
+     */
+    translations_deleted?: number;
+    /**
+     * Alias Rules Deleted
+     */
+    alias_rules_deleted?: number;
+    /**
+     * Deleted Alias Rules
+     */
+    deleted_alias_rules?: Array<string>;
+    /**
+     * Tags Changed
+     */
+    tags_changed?: number;
+    /**
+     * Metadata Affected
+     */
+    metadata_affected?: number;
+    /**
+     * Nfo Sync Tasks
+     */
+    nfo_sync_tasks?: number;
+    /**
+     * Ambiguous Skipped
+     */
+    ambiguous_skipped?: number;
+    /**
+     * Films Reverted
+     */
+    films_reverted?: number;
+    /**
+     * Unverifiable Skipped
+     */
+    unverifiable_skipped?: number;
+    /**
+     * Rule Skipped
+     */
+    rule_skipped?: number;
+    /**
+     * Move Failed
+     */
+    move_failed?: number;
+};
+
+/**
+ * TagTranslationRepairSubmission
+ */
+export type TagTranslationRepairSubmission = {
+    /**
+     * Type
+     */
+    type: 'tag_translation_repair';
+};
+
+/**
  * TagTranslationUpdateRequest
  */
 export type TagTranslationUpdateRequest = {
@@ -8190,7 +8266,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission | TagTranslationRepairSubmission>;
 };
 
 /**
@@ -8541,7 +8617,9 @@ export type TaskResponse = {
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
-    } & NfoFieldSyncResult) | null;
+    } & NfoFieldSyncResult) | ({
+        type: 'tag_translation_repair';
+    } & TagTranslationRepairResult) | null;
 };
 
 /**
@@ -8637,7 +8715,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'tag_translation_repair';
 
 /**
  * TaskWorkerHoldRequest
@@ -13240,7 +13318,9 @@ export type SubmitTaskData = {
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
         type: 'facet_dedup';
-    } & FacetDedupSubmission);
+    } & FacetDedupSubmission) | ({
+        type: 'tag_translation_repair';
+    } & TagTranslationRepairSubmission);
     path?: never;
     query?: never;
     url: '/api/tasks';
