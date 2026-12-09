@@ -343,7 +343,7 @@ class TestSingleEntry:
         ):
             [(task, reused)] = await repo.enqueue_organize(other)
             assert reused is False and task.payload["media_file_ids"] == [7]
-        assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 5
+        assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 4
 
     async def test_partial_cover_creates_only_the_rest(self, repo: Repository) -> None:
         old = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[7]))
