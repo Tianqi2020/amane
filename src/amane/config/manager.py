@@ -833,10 +833,13 @@ class SrConfig(BaseModel):
     min_short_side: int = Field(default=800, ge=64, le=8192)
     """短边 min(w,h) 小于此值才超分. 与 ``max_dim_threshold`` / ``max_bytes_threshold`` 并存, 三个条件须同时满足
     (最长边小于最大尺寸、短边小于此值、文件不超过最大字节); 调大它等于放宽「短边」一侧的限制."""
-    outscale: Literal[2, 3, 4] = 2
+    outscale: Literal[2, 3, 4] = 4
     """实际放大倍数. 模型原生倍率与之不同时先按原生倍率放大, 再用 Lanczos 缩到 ``原图尺寸 × outscale``."""
     preset: SrPreset = SrPreset.WAIFU_PHOTO_2X
     output_format: Literal["jpg", "png", "webp"] = "jpg"
+    tile: int = Field(default=0, ge=0, le=4096)
+    """传给工具 ``-t`` 的分块大小; 0 为自动 (注意不是「不分块」). 显存吃紧时可填 200 / 400 / 512 等:
+    实测分块大小不影响画质 (无接缝, 平均差约 0.25/255)."""
     jpeg_quality: int = Field(default=92, ge=50, le=100)
     """jpg / webp 输出的编码质量 (png 无损, 不使用)."""
     tta: bool = Field(default=False, json_schema_extra={"x-hidden": True})

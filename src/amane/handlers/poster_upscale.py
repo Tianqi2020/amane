@@ -4,20 +4,27 @@
 
 - 对象: 影片 (未弃置) 的 ``Metadata.poster_urls`` 里第一张已有本地缓存的海报 (内部 ``/api/resources/{hash}`` 或外部 URL),
   与整理取海报同一口径.
-- 已超分: ``Resource.meta["sr"]`` 有标记, 且盘上仍是标记所指的那份字节 (``ResourceStore.is_upscaled``).
-  超分关闭期间刮到的、超分失败的海报都没有标记, 因此都会被选中.
+- 存放: Resource 的文件永远是来源原图; 超分成品另存 ``resources-sr/`` (数据目录内), 路径、尺寸、哈希、所用参数
+  记在 ``meta["sr"]``. 有有效成品 (``ResourceStore.is_upscaled``) 即「已超分」; 超分关闭期间刮到的、超分失败的海报
+  都没有成品, 因此都会被选中. 重新超分永远从原图出发.
 - 需要: 最长边小于 ``sr.max_dim_threshold``、短边小于 ``sr.min_short_side`` 且文件不超过 ``sr.max_bytes_threshold``
-  (三者并存, 须同时满足). 已超分的按**原图**的尺寸与大小判.
-- 原图: 超分前的原图留在 ``resources-orig/`` (数据目录内, 路径记在 ``meta["sr"]["orig"]``); 重新超分永远从原图出发.
+  (三者并存, 须同时满足), 一律按原图判.
 - ``force``: 已超分、但标记里的参数 (预设 / 放大倍数 / 输出格式 / 质量) 与当前设置不同的, 从原图重做; 参数相同的不重做.
-  已超分却没有原图的 (标记早于原图留存): 先从 ``Resource.url`` 重新下载原图, 下不到就跳过并记原因.
+  早先就地覆盖了原图的旧资源 (标记没有成品路径): 先从 ``Resource.url`` 重新下载原图写回原位, 再按当前设置重做;
+  下不到 (或是派生资源) 就跳过并记原因.
 
-超分是就地覆盖 Resource 文件 (URL 不变). 影片已整理落盘 (库内按模板算出的海报路径上已有文件) 时, 再按整理的方式
-(水印、逐字节比较、旧图进回收批次、写盘走 fsops 因而受测试模式记账) 把新海报写到库内; 未整理的只更新资源, 整理时自然用新图.
+窗口与显存: 载荷的 ``window_end`` (本机时间 HH:MM) / ``deadline`` 到点后做完当前这张就停, 剩下的下次接着做.
+LLM 设置指向 Ollama 时, 开跑前与每张之前检查显存: 有模型留在显存里而没有排队 / 运行中的翻译类任务就让它卸载,
+有翻译类任务就等, 直到窗口结束 (没给窗口则不等, 直接停).
+
+已整理影片 (库内按模板算出的海报路径上已有文件) 的海报会按整理的方式 (水印、逐字节比较、旧图进回收批次、
+写盘走 fsops 因而受测试模式记账) 换成新成品; 未整理的只更新资源, 整理时自然用成品.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -25,7 +32,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..config import HotSettings
-from ..db.models import MediaFile, Metadata
+from ..db.models import MediaFile, Metadata, TaskStatus, TaskType
 from ..library import TrashBatch, TrashBatchKind
 from ..media import UpscaleOutcome, needs_upscale, probe_size
 from ..media.file_type import IMAGE_MIME_PREFIX, OCTET_STREAM_MIME, detect_media_type
@@ -34,6 +41,7 @@ from ..media.resource_store import internal_url_hash, unscaled_size
 from ..organize import resolve_companion_paths
 from ..parsing import parse_file_info
 from ..sr import run_SR
+from ..sr.gpu_guard import GuardState, HttpOllamaApi, OllamaApi, clear_gpu
 from ..utils.threads import in_thread
 from ._common import LibraryTaskLocks
 from .file import LibraryImagePlacer, PlaceResult
@@ -54,6 +62,8 @@ logger = structlog.get_logger()
 __all__ = ["PosterCandidate", "PosterUpscaleHandler", "find_pending_posters"]
 
 _NOTES_LIMIT = 20
+_TRANSLATING_TASKS = [TaskType.SCRAPE, TaskType.RESCRAPE, TaskType.ACTOR_SCRAPE]
+"""会触发翻译 (占用 LLM / 显存) 的任务类型."""
 SR_DISABLED_MESSAGE = "超分未启用: 到设置的「图像超分」打开后再运行"
 
 
@@ -88,9 +98,9 @@ class _Verdict(StrEnum):
     FRESH = "fresh"
     """盘上是原图, 要超分."""
     REDO = "redo"
-    """已超分、参数变了, 有原图, 从原图重做."""
+    """已超分、参数变了, 从原图重做."""
     RESTORE = "restore"
-    """已超分、参数变了, 没有原图: 先取回原图."""
+    """早先就地覆盖了原图、参数变了: 先取回原图."""
 
 
 def _params_changed(marker: dict, sr: SrConfig) -> bool:
@@ -122,22 +132,22 @@ def _assess(store: ResourceStore, record: Resource, path: Path, sr: SrConfig, fo
             min_short_side=sr.min_short_side,
         )
 
-    marker = (record.meta or {}).get("sr")
-    if isinstance(marker, dict) and store.is_upscaled(record):
+    if store.is_legacy_upscaled(record):
+        # 早先就地覆盖了原图: 默认当作已超分; force 且参数变了才取回原图重做. 按超分前的尺寸判, 文件大小无从得知.
+        marker = (record.meta or {})["sr"]
+        if force and _params_changed(marker, sr):
+            return _Verdict.RESTORE if wanted(unscaled_size(record, path), 0) else None
+        return None
+    if store.is_upscaled(record):
+        marker = (record.meta or {})["sr"]
         if not force or not _params_changed(marker, sr):
             return None
-        orig = store.original_path(record)
-        if orig is None:
-            # 没有原图: 按超分前的尺寸判, 文件大小无从得知 (不参与).
-            return _Verdict.RESTORE if wanted(unscaled_size(record, path), 0) else None
-        info = marker.get("orig") or {}
-        size = (info["width"], info["height"]) if info.get("width") and info.get("height") else probe_size(orig)
-        return _Verdict.REDO if wanted(size, orig.stat().st_size) else None
+    verdict = _Verdict.REDO if store.is_upscaled(record) else _Verdict.FRESH
     try:
         file_bytes = path.stat().st_size
     except OSError:
         return None
-    return _Verdict.FRESH if wanted(probe_size(path), file_bytes) else None
+    return verdict if wanted(probe_size(path), file_bytes) else None
 
 
 async def find_pending_posters(
@@ -208,6 +218,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         safe_dirs: Sequence[Path] | None = (),
         watermark_dir: Path | None = None,
         library_locks: LibraryTaskLocks | None = None,
+        ollama_factory: Callable[[str], OllamaApi] = HttpOllamaApi,
+        clock: Callable[[], datetime] = lambda: datetime.now().astimezone(),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        gpu_poll_seconds: float = 60.0,
     ) -> None:
         super().__init__(payload_t=PosterUpscalePayload, result_t=PosterUpscaleResult)
         self._repo = repo
@@ -217,9 +231,46 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         self._safe_dirs = safe_dirs
         self._watermark_dir = watermark_dir
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
+        self._ollama_factory = ollama_factory
+        self._clock = clock
+        self._sleep = sleep
+        self._gpu_poll = gpu_poll_seconds
 
     async def _sr_producer(self, src: Path, out: Path) -> bool:
         return (await run_SR(src, out, self._config.sr, self._store.data_dir)).success
+
+    def _deadline(self, payload: PosterUpscalePayload) -> datetime | None:
+        """截止时刻: ``deadline`` 与 ``window_end`` (本机时间 HH:MM, 取开跑之后最近的那个时刻) 里更早的."""
+        now = self._clock()
+        points: list[datetime] = []
+        if payload.deadline is not None:
+            points.append(payload.deadline if payload.deadline.tzinfo else payload.deadline.astimezone())
+        if payload.window_end is not None:
+            hour, minute = (int(x) for x in payload.window_end.split(":"))
+            end = datetime.combine(now.date(), time(hour, minute), tzinfo=now.tzinfo)
+            points.append(end if end > now else end + timedelta(days=1))
+        return min(points) if points else None
+
+    async def _translation_busy(self) -> bool:
+        tasks = await self._repo.list_tasks(
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=_TRANSLATING_TASKS, limit=1
+        )
+        return bool(tasks)
+
+    async def _gpu_ready(self, deadline: datetime | None, result: PosterUpscaleResult) -> bool:
+        """显存可用才往下做. 翻译在用时等到截止; 没给截止时刻就不等 (翻译任务可能正排在同一个 worker 后面)."""
+        llm = self._config.llm
+        if not llm.enabled:
+            return True
+        api = self._ollama_factory(llm.base_url)
+        while True:
+            outcome = await clear_gpu(api, self._translation_busy)
+            result.unloaded.extend(m for m in outcome.unloaded if m not in result.unloaded)
+            if outcome.state is GuardState.FREE:
+                return True
+            if deadline is None or self._clock() >= deadline:
+                return False
+            await self._sleep(self._gpu_poll)
 
     async def handle(self, payload: PosterUpscalePayload) -> TaskResult[PosterUpscaleResult]:
         if not self._config.sr.enabled:
@@ -240,9 +291,17 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         attempted = 0
         total = len(candidates)
         await self.report_progress(0, total, "upscale")
+        deadline = self._deadline(payload)
         for i, cand in enumerate(candidates, start=1):
             if payload.limit is not None and attempted >= payload.limit:
                 break
+            if deadline is not None and self._clock() >= deadline:
+                result.stop_reason = "deadline"
+                break
+            if not await self._gpu_ready(deadline, result):
+                result.stop_reason = "deadline" if deadline is not None else "gpu_busy"
+                break
+            result.remaining = total - i
             if cand.restore:
                 reason = (
                     await self._store.restore_original(cand.resource, self._client)
@@ -269,6 +328,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 result.skipped += 1
             await self.report_progress(i, total, f"{i}/{total}")
 
+        if result.stop_reason is not None:
+            result.remaining = max(
+                total - sum([result.upscaled, result.failed, result.skipped, result.restore_failed]), 0
+            )
         logger.info("poster upscale completed", **result.model_dump(exclude={"type"}))
         return TaskResult(success=result.failed == 0 and result.place_failed == 0, result=result)
 
@@ -282,12 +345,15 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
     async def _update_library_posters(
         self,
         cand: PosterCandidate,
-        libraries: dict[int | None, Library],
+        libraries: Mapping[int | None, Library],
         batch: TrashBatch,
         result: PosterUpscaleResult,
     ) -> None:
         """已整理 (库内海报路径上已有文件) 的影片: 用超分后的海报替换库内那份."""
-        source = self._store.full_path(cand.resource)
+        record = await self._store.get_by_url(cand.resource.url)
+        if record is None:
+            return
+        source = self._store.served(record)[0]
         for media, metadata in cand.media:
             library = libraries.get(media.library_id)
             if library is None:

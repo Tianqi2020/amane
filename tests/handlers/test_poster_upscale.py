@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,8 +13,8 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from amane.config import HotSettings
-from amane.db.models import Resource
-from amane.handlers import PosterUpscaleHandler, PosterUpscalePayload, find_pending_posters
+from amane.db.models import Resource, TaskType
+from amane.handlers import PosterUpscaleHandler, PosterUpscalePayload, ScrapePayload, find_pending_posters
 from amane.handlers import poster_upscale as mod
 from amane.media import ResourceStore, derived_locator
 from amane.sr.run import SrResult
@@ -157,11 +158,12 @@ async def test_force_redoes_from_original_only_when_params_changed(
     first = await handler.handle(PosterUpscalePayload())
     record = await resource_store.get_by_url(derived_locator("https://s/p.jpg", "crop", "0.7"))
     assert record is not None
-    orig = resource_store.original_path(record)
-    assert orig is not None and orig.parent.parent == resource_store.orig_dir  # 数据目录内, 不在媒体库
-    assert orig.read_bytes() == _jpeg(_SMALL, "blue")  # 原图字节原样留存
-    assert record.meta["sr"]["orig"]["width"] == _SMALL[0]
-    assert (record.meta["sr"]["outscale"], record.meta["sr"]["jpeg_quality"]) == (2, 92)
+    original = resource_store.full_path(record)
+    assert original.read_bytes() == _jpeg(_SMALL, "blue")  # Resource 的文件始终是原图
+    product = resource_store.sr_path(record)
+    assert product is not None and product.parent.parent == resource_store.sr_dir  # 成品另存, 数据目录内
+    assert record.meta["sr"]["file"]["size"] == product.stat().st_size
+    assert (record.meta["sr"]["outscale"], record.meta["sr"]["jpeg_quality"]) == (4, 92)
 
     same = await handler.handle(PosterUpscalePayload(force=True))  # 参数没变: 不重做
     cfg.sr.outscale = 3
@@ -172,9 +174,10 @@ async def test_force_redoes_from_original_only_when_params_changed(
     assert same.result is not None and same.result.candidates == 0
     assert default_run.result is not None and default_run.result.candidates == 0
     assert forced.result is not None and forced.result.upscaled == 1
-    assert fake_sr[1] == orig  # 重新超分从原图出发, 不在超分结果上叠加
+    assert fake_sr[1] == original  # 重新超分从原图出发, 不在超分结果上叠加
     after = await resource_store.get_by_url(record.url)
     assert after is not None and after.meta["sr"]["outscale"] == 3
+    assert original.read_bytes() == _jpeg(_SMALL, "blue")
 
 
 class _Client:
@@ -198,28 +201,26 @@ class _Client:
         return None
 
 
-async def _marked_without_original(
+async def _legacy_overwritten(
     repo: Repository, store: ResourceStore, tmp_path: Path, client: _Client, cfg: HotSettings, *, remote: bool
 ):
-    """造一条「有 sr 标记、没有原图」的存量: 先正常超分, 再抹掉原图记录与文件."""
+    """造一条早先就地覆盖了原图的旧资源: 资源文件是放大后的字节, 标记没有成品路径, 记录的大小与哈希跟着改过."""
     lib_id, root = await _setup(repo, tmp_path)
     if remote:
         assert await store.acquire("https://s/p.jpg", client) is not None  # type: ignore[arg-type]
-        url = "https://s/p.jpg"
+        url = locator = "https://s/p.jpg"
     else:
         url = await _poster(store, "p", _SMALL)
+        locator = derived_locator("https://s/p.jpg", "crop", "0.7")
     await _film(repo, lib_id, root, "A-001", url)
-    await PosterUpscaleHandler(repo, store, cfg, web_client=client).handle(PosterUpscalePayload())  # type: ignore[arg-type]
-    locator = "https://s/p.jpg" if remote else derived_locator("https://s/p.jpg", "crop", "0.7")
     record = await store.get_by_url(locator)
     assert record is not None
-    orig = store.original_path(record)
-    assert orig is not None
-    orig.unlink()
+    legacy_bytes = _jpeg(_SR_SIZE, "green")
+    store.full_path(record).write_bytes(legacy_bytes)
     async with AsyncSession(store._engine, expire_on_commit=False) as session:
         row = (await session.exec(select(Resource).where(Resource.url == locator))).one()
-        sr = {k: v for k, v in row.meta["sr"].items() if k != "orig"}
-        row.meta = {**row.meta, "sr": sr}
+        row.size, row.content_hash = len(legacy_bytes), ResourceStore._hash_file(store.full_path(record))
+        row.meta = {**row.meta, "sr": {"preset": cfg.sr.preset, "scale": 2}}
         session.add(row)
         await session.commit()
     client.downloads = 0
@@ -231,7 +232,7 @@ async def test_force_restores_missing_original_by_redownload(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
 ) -> None:
     client, cfg = _Client(), _cfg()
-    await _marked_without_original(repo, resource_store, tmp_path, client, cfg, remote=True)
+    await _legacy_overwritten(repo, resource_store, tmp_path, client, cfg, remote=True)
 
     result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
         PosterUpscalePayload(force=True)
@@ -241,8 +242,9 @@ async def test_force_restores_missing_original_by_redownload(
     assert client.downloads == 1
     record = await resource_store.get_by_url("https://s/p.jpg")
     assert record is not None
-    assert resource_store.original_path(record) is not None and record.meta["sr"]["outscale"] == 3
-    assert fake_sr[-1] == resource_store.original_path(record)
+    assert resource_store.full_path(record).read_bytes() == _jpeg(_SMALL, "blue")  # 原图写回原位
+    assert resource_store.sr_path(record) is not None and record.meta["sr"]["outscale"] == 3
+    assert fake_sr[-1] == resource_store.full_path(record)  # 按新设置从取回的原图重做
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -264,8 +266,12 @@ async def test_missing_original_not_restorable_is_skipped_with_reason(
     reason: str,
 ) -> None:
     cfg = _cfg()
-    await _marked_without_original(repo, resource_store, tmp_path, _Client(), cfg, remote=remote)
+    await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=remote)
     calls_before = len(fake_sr)
+    default_run = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+    assert default_run.result is not None and default_run.result.candidates == 0  # 没 force: 旧结果当作已超分
 
     result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
         PosterUpscalePayload(force=True)
@@ -342,3 +348,176 @@ async def test_library_poster_update_is_journaled_in_test_mode(
 
     assert result.result is not None and result.result.placed == 1
     assert test_mode_journal.effective_entries()  # 写盘经 fsops 记账, 可一键还原
+
+
+class _FakeOllama:
+    """替身 Ollama: ``models`` 是显存里的模型, ``None`` 表示不是 Ollama."""
+
+    def __init__(self, models: list[str] | None) -> None:
+        self.models = models
+        self.unloaded: list[str] = []
+
+    async def loaded_models(self) -> list[str] | None:
+        return None if self.models is None else [m for m in self.models if m not in self.unloaded]
+
+    async def unload(self, model: str) -> None:
+        self.unloaded.append(model)
+
+
+class _Clock:
+    """可拨动的本机时钟; 替身超分每做一张拨快 ``step``."""
+
+    def __init__(self, t0: datetime, step: timedelta = timedelta(0)) -> None:
+        self.now, self.step = t0, step
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def _llm_cfg(enabled: bool = True) -> HotSettings:
+    cfg = _cfg()
+    cfg.llm.enabled = enabled
+    cfg.llm.base_url = "http://127.0.0.1:11434/v1"
+    return cfg
+
+
+async def _many(repo: Repository, store: ResourceStore, tmp_path: Path, n: int) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    for i in range(n):
+        await _film(repo, lib_id, root, f"A-{i:03d}", await _poster(store, f"p{i}", _SMALL))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_window_end_stops_after_current_and_next_run_continues(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _many(repo, resource_store, tmp_path, 5)
+    t0 = datetime(2026, 12, 9, 2, 0).astimezone()
+    clock = _Clock(t0, step=timedelta(hours=3))  # 每张 3 小时: 02:00 → 05:00 → 08:00
+
+    async def run(inp: Path, out: Path, cfg: object, data_dir: Path, **kwargs: object) -> SrResult:
+        clock.now += clock.step
+        out.write_bytes(_jpeg(_SR_SIZE, "green"))
+        return SrResult(success=True, output=out)
+
+    monkeypatch.setattr(mod, "run_SR", run)
+    handler = PosterUpscaleHandler(repo, resource_store, _cfg(), clock=clock)
+
+    first = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+    clock.now = t0  # 次日 02:00 再开
+    second = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+
+    assert first.result is not None
+    assert (first.result.upscaled, first.result.remaining, first.result.stop_reason) == (2, 3, "deadline")
+    assert second.result is not None
+    assert (second.result.candidates, second.result.upscaled, second.result.stop_reason) == (3, 2, "deadline")
+    assert second.result.remaining == 1  # 判定来自数据: 剩下的天然续做
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_absolute_deadline_and_earliest_wins(repo: Repository, resource_store: ResourceStore) -> None:
+    t0 = datetime(2026, 12, 9, 2, 0).astimezone()
+    handler = PosterUpscaleHandler(repo, resource_store, _cfg(), clock=_Clock(t0))
+
+    assert handler._deadline(PosterUpscalePayload()) is None
+    assert handler._deadline(PosterUpscalePayload(window_end="08:00")) == t0.replace(hour=8)
+    assert handler._deadline(PosterUpscalePayload(window_end="01:00")) == (t0 + timedelta(days=1)).replace(hour=1)
+    early = t0 + timedelta(minutes=30)
+    assert handler._deadline(PosterUpscalePayload(window_end="08:00", deadline=early)) == early
+    with pytest.raises(ValueError, match="window_end"):
+        PosterUpscalePayload(window_end="8am")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_loaded_ollama_model_is_unloaded_when_no_translation_work(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    await _many(repo, resource_store, tmp_path, 2)
+    ollama = _FakeOllama(["qwen3:14b"])
+    handler = PosterUpscaleHandler(repo, resource_store, _llm_cfg(), ollama_factory=lambda url: ollama)
+
+    result = await handler.handle(PosterUpscalePayload())
+
+    assert result.result is not None and result.result.upscaled == 2
+    assert ollama.unloaded == ["qwen3:14b"] and result.result.unloaded == ["qwen3:14b"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_waits_while_translation_task_queued_until_window_end(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    await _many(repo, resource_store, tmp_path, 1)
+    await repo.create_task(TaskType.SCRAPE, ScrapePayload(number="A-000", media_file_id=1))  # 排队中的翻译类任务
+    ollama = _FakeOllama(["m"])
+    clock = _Clock(datetime(2026, 12, 9, 7, 0).astimezone())
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock.now += timedelta(minutes=30)  # 窗口 08:00 截止: 等两轮后到点
+
+    handler = PosterUpscaleHandler(
+        repo, resource_store, _llm_cfg(), ollama_factory=lambda url: ollama, clock=clock, sleep=sleep
+    )
+
+    waited = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+    no_window = await handler.handle(PosterUpscalePayload())
+
+    assert waited.result is not None
+    assert (waited.result.upscaled, waited.result.stop_reason) == (0, "deadline")
+    assert sleeps == [60.0, 60.0] and ollama.unloaded == []  # 有翻译任务不卸载, 只等
+    assert no_window.result is not None and no_window.result.stop_reason == "gpu_busy"  # 没给窗口不死等
+    assert len(fake_sr) == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_continues_once_translation_work_clears(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    await _many(repo, resource_store, tmp_path, 1)
+    ollama = _FakeOllama(["m"])
+    answers = iter([True, False])
+    clock = _Clock(datetime(2026, 12, 9, 2, 0).astimezone())
+
+    async def sleep(seconds: float) -> None:
+        clock.now += timedelta(seconds=seconds)
+
+    handler = PosterUpscaleHandler(
+        repo, resource_store, _llm_cfg(), ollama_factory=lambda url: ollama, clock=clock, sleep=sleep
+    )
+
+    async def busy() -> bool:
+        return next(answers)
+
+    handler._translation_busy = busy  # type: ignore[method-assign]
+    result = await handler.handle(PosterUpscalePayload(window_end="08:00"))
+
+    assert result.result is not None and result.result.upscaled == 1
+    assert ollama.unloaded == ["m"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("llm_enabled", "models"),
+    [
+        pytest.param(False, ["m"], id="翻译未启用"),
+        pytest.param(True, None, id="不是 Ollama"),
+        pytest.param(True, [], id="显存空"),
+    ],
+)
+async def test_gpu_check_skipped(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    llm_enabled: bool,
+    models: list[str] | None,
+) -> None:
+    await _many(repo, resource_store, tmp_path, 1)
+    ollama = _FakeOllama(models)
+    handler = PosterUpscaleHandler(repo, resource_store, _llm_cfg(llm_enabled), ollama_factory=lambda url: ollama)
+
+    result = await handler.handle(PosterUpscalePayload())
+
+    assert result.result is not None and result.result.upscaled == 1
+    assert ollama.unloaded == []

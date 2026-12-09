@@ -132,14 +132,32 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 - **`scraping.download_resources`** 控制本步下载哪些类型 (thumb / poster / extrafanart / trailer).
 - **候选按序尝试, 命中即停**: 候选是同一张图的回退链, 首选成功后再下载后续地址只会把它在 Resource 里存成多份. 命中的那个置首位, 其余候选 (下载失败与未尝试) 保序留在尾部, 来源恢复后下次物化可重新尝试; 全部失败时列表保持原序. 未选中下载的类型无成败信息, 保持聚合优先级原序; extrafanart 为站点分组 dict, 不重排. `raw` 快照保持站点原始数据.
-- 裁剪海报 → 有码与无码按 `scraping.poster_ratio` 从 thumb 右侧裁切; 超分就地覆盖. 失败不阻断刮削.
-- 候选逐张比, 首位够高即停 (字段优先级只决定尝试顺序, 不保证首位最高); 全部偏矮才裁. 尺寸按超分前算, 见 [data-model.md](data-model.md) 的 `meta`.
+- 裁剪海报 → 有码与无码按 `scraping.poster_ratio` 从 thumb 右侧裁切; 刮削主流程不再超分 (见下节「图像超分」). 失败不阻断刮削.
+- 候选逐张比, 首位够高即停 (字段优先级只决定尝试顺序, 不保证首位最高); 全部偏矮才裁. 尺寸一律按原图算 (超分成品另存, 不影响盘上原图), 见 [data-model.md](data-model.md) 的 `meta`.
 
 手动裁切复用同一派生通道 (`op=crop`, `args=box:…`), 见 [data-model.md](data-model.md).
 
 ## 图像超分
 
-超分只在两处发生, serve 永不触发: scrape 期急切 (`sr.enabled` 时对低质本地副本) 与 UPSCALE 任务 (扫描 Resource, 补低质图); 跳过要求 `meta` 的 `'sr'` 标记存在且盘上字节未变, 变了则重跑并重记. **就地覆盖**: 不产生新 URL, 直接覆盖磁盘文件并在 `meta` 打 `'sr'`, 前端零感知; 预设只暴露两个, 屏蔽工具 / 模型 / 倍率; 二进制按需下到 `{data_dir}/tools/{tool}/{平台}-{架构}/`, 无可选包的目标在下载前即报错.
+刮削主流程**不再超分** (不管 `sr.enabled`), serve 也不触发. 超分只经两个任务: `POSTER_UPSCALE` (批量补做影片海报, 手动或定时, 见下) 与通用 `UPSCALE` (扫描全部 Resource). `sr.enabled` 的含义是「是否允许批量超分任务运行」, 关闭时任务返回 `success=false` / `error="超分未启用: …"` / `result.enabled=false`; `sr.concurrency` 仍是全局并发上限.
+
+**原图与成品分开存、互不覆盖**: `Resource` 的文件 (`resources/<xx>/<hash>.<ext>`) 永远是来源原图; 成品另存 `{data_dir}/resources-sr/<xx>/<hash>.<ext>`, 路径、尺寸、sha256、媒体类型与所用参数 (`preset` / `outscale` / `output_format` / `jpeg_quality`) 记在 `Resource.meta['sr']`, 不需要迁移. 对外提供 (`GET /resources/{hash}`、整理取图、`handlers/file.py`) 时有有效成品用成品 (`ResourceStore.served` / `preferred`: 成品文件在、大小相符、`src_sha256` 仍等于原图哈希), 否则回落原图; 库文件夹里只放一份. 重新超分永远从原图出发, 不叠加放大.
+
+**输出管线**: 工具一律输出 PNG 无损中间图 (realesrgan 恒 `-s 4`; waifu2x 取不小于 `outscale` 的最小倍率), 再由 `sr/post.py` 用 Lanczos 缩到 输入尺寸 × `sr.outscale` (2/3/4, 默认 4), 并由 Pillow 编码 (JPEG `quality=sr.jpeg_quality` 默认 92、`optimize=True`). 不用 ncnn 的 `-s 2` 配 realesrgan-x4plus (输出图块错位), 也不让 ncnn 直出 JPEG (体积约 3 倍). `sr.tile` 传给 `-t` (0 = 自动; 分块大小不影响画质). 预设只暴露两个, 屏蔽工具 / 模型; 二进制按需下到 `{data_dir}/tools/{tool}/{平台}-{架构}/`, 无可选包的目标在下载前即报错.
+
+### POSTER_UPSCALE (批量补做海报超分)
+
+载荷 (`PosterUpscalePayload`, 全可选): `library_id`、`media_file_ids`、`limit`、`window_end` (本机时间 `HH:MM`)、`deadline` (绝对时刻, 与 `window_end` 取更早)、`force`.
+
+**判定** (`handlers/poster_upscale.py::find_pending_posters`, 全从现有数据查出): 对象是未弃置影片 `poster_urls` 里第一张已有本地缓存的海报. 「已超分」= `ResourceStore.is_upscaled`, 即 `meta['sr']` 的成品文件仍在盘上且对应当前原图; 因此超分关闭期间刮到的、超分失败的海报都没有成品, 自然被选中. 需要超分 = 按**原图**判: 最长边 < `sr.max_dim_threshold`、短边 < `sr.min_short_side` (默认 800) 且文件 ≤ `sr.max_bytes_threshold`, 三者并存须同时满足. 派生 (crop) 的海报按其本身判. 已超分的默认不重做; 换预设 / 倍数 / 格式 / 质量后也默认不重做, `force=true` 时只重做标记参数与当前设置不同的 (参数相同的仍不重做).
+
+**旧资源**: 早先就地覆盖了原图的资源 (`meta['sr']` 有、没有成品路径) 默认当作已超分; `force` 且参数变了才处理: 从 `Resource.url` 重新下载原图写回原位、清掉标记, 再按当前设置重做; 派生资源无来源、下载失败或下到的是占位图都跳过并记入 `notes` (`restore_failed`).
+
+**已整理影片**: 超分后, 按整理的模板算出库内海报路径 (`resolve_companion_paths`); 该路径上已有文件才更新 (没有海报或未整理的只更新资源, 整理时自然用成品). 更新经 `LibraryImagePlacer.place(…, cover=True)`: 水印、逐字节比较、旧图进回收批次、写盘走 fsops (因而受测试模式记账), 并持库任务锁.
+
+**运行窗口与显存**: 到 `window_end` / `deadline` 做完当前这张就停, `stop_reason="deadline"`、`remaining` 记剩余数, 下次运行从数据重新判定天然续做. `llm.enabled` 且 `llm.base_url` 是 Ollama (去掉 `/v1` 取 origin, `GET /api/ps` 返回 `models`) 时, 开跑前与每张之前检查: 有模型留在显存里而没有排队 / 运行中的翻译类任务 (SCRAPE / RESCRAPE / ACTOR_SCRAPE) 就 `POST /api/generate {"model":…, "keep_alive":0}` 卸载 (记入 `unloaded`); 有翻译类任务就每 60 秒再查, 等到窗口结束; 没给窗口则不等, 直接停 (`stop_reason="gpu_busy"`). 不是 Ollama (接口不存在或形状不符) 或没启用翻译时跳过检查.
+
+**触发与查询**: `POST /tasks` 提交 `{"type":"poster_upscale", …}` 或建定时任务 (见下「定时」). `GET /api/sr/pending?library_id=` 返回 `{enabled, pending_posters, pending_media_files}`, 供整理前检查; 不改整理流程本身.
 
 ## Worker 并发
 
@@ -193,7 +211,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **即时** (`POST /tasks`): 接收 `TaskSubmission` (含全部即时 type), 经 `resolve_submission` 得到 `(TaskType, Payload)` 后建 Task. REFRESH / ORGANIZE / SCAN_INVALID 只接受 `library_id`, resolve 时由 library 派生 `path` (submission 可显式覆盖) 与 `recursive` / `patterns`; ORGANIZE 还可带 `media_file_ids`, 与显式 `path` 互斥且不含扫描字段. SCRAPE 采用 number / media_id, 二者可同时提交; **`content_type` 可空**, 为空时仅 media_id 按文件路径解析, 有 number 时按番号推断. 覆盖只作用于这一次 `POST /tasks`. ACTOR_SCRAPE 采用 `actor_id`.
 
-**定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; 编辑只修改 name / cron / enabled, 修改任务类型或 payload 须删除后重建 (见 [api.md](api.md)).
+**定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; 编辑只修改 name / cron / enabled, 修改任务类型或 payload 须删除后重建 (见 [api.md](api.md)).
 
 ## ACTOR_SCRAPE
 
@@ -213,7 +231,17 @@ Metadata 是一等公民, CLEANUP **从不**因「无关联 MediaFile」删除 M
 
 三者分属独立循环 (秒级反应、分钟级 routine、每源间隔的远程拉取), 合并会互相拖高 latency.
 
-**UPSCALE 例行任务**: 扫描全部 `Resource`, 就地超分低质图, `limit` 限单次批量.
+**UPSCALE 例行任务**: 扫描全部 `Resource`, 超分低质图 (成品另存, 原图不动), `limit` 限单次批量.
+
+**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. `Schedule.cron` 按 **UTC** 解释 (`scheduler/cron.py`), 而 `window_end` 按本机时间, 建任务时要把本机开跑时刻换算成 UTC. 例 (本机 UTC-5, 每天本机 02:00 开跑 = 07:00 UTC, 08:00 截止, 先建成 disabled):
+
+```powershell
+$body = @{ name = "夜间补做海报超分"; cron = "0 7 * * *"; enabled = $false
+           type = "poster_upscale"; payload = @{ window_end = "08:00" } } | ConvertTo-Json -Depth 4
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:<端口>/api/schedules -ContentType "application/json" -Body $body
+```
+
+确认 `sr.enabled` 打开后, 在定时任务页 (或 `PATCH /schedules/{id}` `{"enabled": true}`) 启用.
 
 **RESCRAPE (滚动补刮)**: 与 `RefreshHandler` 同构的 fan-out — 批量任务只选目标并下发既有刮削. `targets` (`metadata` / `actor`) 每个已选项各自取一批旧条目, 以 `priority=-1` 入队非 force 任务 (见 `handlers/rescrape.py`). 复用 per-site raw 快照仅补缺失站点, 聚合阶段重放当前配置, 因此同时承担「配置变更后再次运行生效」; 它与 SCRAPE 成功后的链式 ACTOR_SCRAPE 正交 (链式跳过 `Actor.raw` 已非空的演员).
 

@@ -265,6 +265,16 @@ function PosterUpscaleCounts({
   }
   return (
     <Group gap="xs">
+      {(result.remaining ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.stopped", { value: result.remaining })}
+        </Badge>
+      )}
+      {(result.restore_failed ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.restoreFailed", { value: result.restore_failed })}
+        </Badge>
+      )}
       <Badge variant="light" color="teal">
         {t("result.posterUpscale.upscaled", { value: result.upscaled ?? 0 })}
       </Badge>

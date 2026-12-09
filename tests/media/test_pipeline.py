@@ -359,8 +359,10 @@ async def test_short_poster_cached_after_upscale_still_crops(resource_store: Res
     await _upscale_2x(resource_store, "https://s/p.jpg")
     poster = await resource_store.get_by_url("https://s/p.jpg")
     assert poster is not None and poster.meta is not None
-    assert poster.meta["sr"]["scale"] == 2  # 判裁切按它除回 400x600
-    assert Image.open(resource_store.full_path(poster)).size == (800, 1200)
+    assert poster.meta["sr"]["scale"] == 2
+    assert Image.open(resource_store.full_path(poster)).size == (400, 600)  # 盘上仍是原图, 成品另存
+    product = resource_store.sr_path(poster)
+    assert product is not None and Image.open(product).size == (800, 1200)
 
     # 次轮封面到位, 候选命中缓存: 判据须用来源比例而不是盘上放大版.
     out = await materialize_images(

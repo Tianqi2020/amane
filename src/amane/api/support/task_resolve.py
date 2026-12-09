@@ -106,7 +106,12 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.SERIES_REFRESH, SeriesRefreshPayload(series_id=req.series_id, catalog_id=req.catalog_id)
         case PosterUpscaleSubmission():
             return TaskType.POSTER_UPSCALE, PosterUpscalePayload(
-                library_id=req.library_id, media_file_ids=req.media_file_ids, limit=req.limit, force=req.force
+                library_id=req.library_id,
+                media_file_ids=req.media_file_ids,
+                limit=req.limit,
+                window_end=req.window_end,
+                deadline=req.deadline,
+                force=req.force,
             )
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)

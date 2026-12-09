@@ -36,6 +36,9 @@ def build_args(input: Path, output: Path, config: SrConfig) -> list[str]:
     if tool == SrTool.WAIFU2X and preset_meta.noise_level >= 0:
         cli += ["-n", str(preset_meta.noise_level)]
 
+    if config.tile > 0:
+        cli += ["-t", str(config.tile)]
+
     if config.tta:
         cli.append("-x")
 

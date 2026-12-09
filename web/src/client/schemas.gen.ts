@@ -5465,9 +5465,10 @@ export const HotSettingsSchema = {
                 max_dim_threshold: 1200,
                 max_bytes_threshold: 2097152,
                 min_short_side: 800,
-                outscale: 2,
+                outscale: 4,
                 preset: 'waifu-photo-2x',
                 output_format: 'jpg',
+                tile: 0,
                 jpeg_quality: 92,
                 tta: false,
                 concurrency: 2
@@ -11348,6 +11349,29 @@ export const PosterUpscaleResultSchema = {
             },
             type: 'array',
             title: 'Notes'
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
+        },
+        remaining: {
+            type: 'integer',
+            title: 'Remaining',
+            default: 0
+        },
+        unloaded: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Unloaded'
         }
     },
     type: 'object',
@@ -11396,6 +11420,32 @@ export const PosterUpscaleSubmissionSchema = {
             ],
             title: 'Limit',
             description: '单次最多尝试超分的海报数 (成功与失败都计); 空表示不限'
+        },
+        window_end: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window End',
+            description: '截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限'
+        },
+        deadline: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Deadline',
+            description: '截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的'
         },
         force: {
             type: 'boolean',
@@ -14826,7 +14876,7 @@ export const SrConfigSchema = {
                 4
             ],
             title: 'Outscale',
-            default: 2
+            default: 4
         },
         preset: {
             $ref: '#/components/schemas/SrPreset',
@@ -14841,6 +14891,13 @@ export const SrConfigSchema = {
             ],
             title: 'Output Format',
             default: 'jpg'
+        },
+        tile: {
+            type: 'integer',
+            maximum: 4096,
+            minimum: 0,
+            title: 'Tile',
+            default: 0
         },
         jpeg_quality: {
             type: 'integer',
