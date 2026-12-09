@@ -189,6 +189,9 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
     ["nameNotFound", result.name_not_found ?? 0, "gray"],
     ["nameFailed", result.name_failed ?? 0, "red"],
   ] as const;
+  // 开头连续失败时 name_checked 为 0, 失败数仍要看得到.
+  const nameShown = nameCounts.filter(([, value]) => value > 0);
+  const nameChecked = result.name_checked ?? 0;
   return (
     <Stack gap="xs">
       <Group gap="xs">
@@ -204,18 +207,18 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
           </Badge>
         )}
       </Group>
-      {(result.name_checked ?? 0) > 0 && (
+      {(nameChecked > 0 || nameShown.length > 0) && (
         <Group gap="xs">
-          <Badge variant="light" color="gray">
-            {t("result.facetDedup.nameChecked", { value: result.name_checked })}
-          </Badge>
-          {nameCounts
-            .filter(([, value]) => value > 0)
-            .map(([key, value, color]) => (
-              <Badge key={key} variant="light" color={color}>
-                {t(`result.facetDedup.${key}`, { value })}
-              </Badge>
-            ))}
+          {nameChecked > 0 && (
+            <Badge variant="light" color="gray">
+              {t("result.facetDedup.nameChecked", { value: nameChecked })}
+            </Badge>
+          )}
+          {nameShown.map(([key, value, color]) => (
+            <Badge key={key} variant="light" color={color}>
+              {t(`result.facetDedup.${key}`, { value })}
+            </Badge>
+          ))}
         </Group>
       )}
       {result.name_check_stopped === true && (
