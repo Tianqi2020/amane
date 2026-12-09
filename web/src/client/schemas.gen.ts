@@ -10958,6 +10958,11 @@ export const NfoTagRepairResultSchema = {
             title: 'Tags Deleted',
             default: 0
         },
+        translations_deleted: {
+            type: 'integer',
+            title: 'Translations Deleted',
+            default: 0
+        },
         nfo_sync_tasks: {
             type: 'integer',
             title: 'Nfo Sync Tasks',

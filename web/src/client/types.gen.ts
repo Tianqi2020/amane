@@ -5632,6 +5632,10 @@ export type NfoTagRepairResult = {
      */
     tags_deleted?: number;
     /**
+     * Translations Deleted
+     */
+    translations_deleted?: number;
+    /**
      * Nfo Sync Tasks
      */
     nfo_sync_tasks?: number;
