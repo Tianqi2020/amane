@@ -412,7 +412,7 @@ class PosterUpscalePayload(BaseModel):
         default=None,
         pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
         description=(
-            "开始时刻, 本机时间 HH:MM; 须与 window_end 一起给出. 开跑时与每张之前不在 [开始, 截止) 内就停 "
+            "开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 "
             "(定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00"
         ),
     )
@@ -436,9 +436,9 @@ class PosterUpscalePayload(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _window_start_needs_end(self) -> PosterUpscalePayload:
-        if self.window_start is not None and self.window_end is None:
-            raise ValueError("window_start 须与 window_end 一起给出")
+    def _window_is_a_pair(self) -> PosterUpscalePayload:
+        if (self.window_start is None) != (self.window_end is None):
+            raise ValueError("window_start 与 window_end 须成对给出 (要么都给, 要么都不给)")
         return self
 
 
@@ -462,7 +462,8 @@ class PosterUpscaleResult(BaseModel):
     """跳过项的原因 (最多 20 条)."""
     stop_reason: str | None = None
     """提前停下的原因: ``deadline`` 到截止时刻; ``outside_window`` 不在 [window_start, window_end) 内;
-    ``gpu_busy`` 显存被翻译占着 (没给截止时刻, 或 worker 并发只有 1 不能空占)."""
+    ``gpu_busy`` 显存被翻译 / LLM 任务占着 (没给截止时刻, 或 worker 并发只有 1 不能空占);
+    ``repair_aborted`` 旧资源修复阶段连续多次下载失败 (多半是网络 / 代理问题), 本次中止."""
     legacy_total: int = 0
     """开跑时带旧标记 (早先就地覆盖了原图) 的资源数."""
     repaired: int = 0
@@ -474,7 +475,7 @@ class PosterUpscaleResult(BaseModel):
     recropped: int = 0
     """随原图修复而重新裁切的派生海报数."""
     recrop_failed: int = 0
-    """无法自动重新裁切的派生资源数 (手动裁切框、源图取不回等)."""
+    """无法自动重新裁切的派生资源数 (手动裁切框、源图取不回等); 手动裁切框记「无法重建」标记, 之后不再重试."""
     place_pending: int = 0
     """超分已完成但库内放图失败、留待下次重试放图的海报数."""
     remaining: int = 0

@@ -7,6 +7,7 @@
 
 import asyncio
 import hashlib
+import os
 import re
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -18,11 +19,13 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import structlog
+from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db.models import Resource
 from ..db.repos.base import acquire_write_lock
+from ..net.egress import EgressPolicy
 from ..net.http import _replace_with_retry
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
@@ -32,20 +35,45 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
-    from ..net.egress import EgressPolicy
     from ..net.http import WebClient
 
 logger = structlog.get_logger()
 
 RESOURCE_URL_PREFIX = "/api/resources"
 
+IMAGE_FETCH_EGRESS = EgressPolicy()
+"""远端图片的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查.
+图片代理端点与批量超分取回原图共用这一条出口检查."""
+
+IMAGE_FETCH_MAX_BYTES = 32 * 1024 * 1024
+"""图片正文上限. 超过即中止下载, 不把上游自称的长度当作可信边界."""
+
 RESTORE_BACKOFF = timedelta(days=7)
 """取不回原图的旧资源, 隔多久再试."""
 SIZE_TOLERANCE = 1
+ASPECT_TOLERANCE = 0.01
 """写回原图前, 下载图与旧标记推得的原图尺寸允许的像素差."""
 META_RESTORE_FAIL = "sr_restore_fail"
 META_PLACE_PENDING = "sr_place_pending"
 META_RECROP = "sr_recrop"
+META_RECROP_FAILED = "sr_recrop_failed"
+"""无法自动重建的派生资源 (手动裁切框等): 记原因, 之后不再重试、不再重复记备注."""
+ORPHAN_MIN_AGE_SECONDS = 30 * 60
+"""``resources-sr`` 里修改时间不到这么久的文件一律不当孤儿 (可能是正在跑的超分刚写出、还没登记的成品)."""
+
+
+@dataclass(frozen=True)
+class RestoreFailure:
+    """取回原图失败. ``permanent``: 确定性失败 (占位图、404/410、不是图片、尺寸不符), 记失败时间并退避;
+    ``download``: 连接失败 / 超时等瞬时下载失败 (不退避, 连续多次熔断); 其余 (写回失败等本地问题) 两者皆否."""
+
+    reason: str
+    permanent: bool = False
+    download: bool = False
+
+    def __str__(self) -> str:
+        return self.reason
+
 
 EXTRAFANART_CONCURRENCY = 4
 
@@ -73,6 +101,10 @@ def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
         return size
     reduced = (size[0] // scale, size[1] // scale)
     return reduced if reduced[0] > 0 and reduced[1] > 0 else size
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
 
 
 def _is_placeholder_url(url: str) -> bool:
@@ -510,6 +542,9 @@ class ResourceStore:
             return None
         path = self.sr_dir / info["path"]
         try:
+            # 记录里的相对路径不可信: 解析后必须仍在 sr_dir 内 (含 ``..``、符号链接 / 联接逃逸).
+            if not path.resolve().is_relative_to(self.sr_dir.resolve()):
+                return None
             return path if path.stat().st_size == info.get("size") else None
         except OSError:
             return None
@@ -587,21 +622,23 @@ class ResourceStore:
             await session.commit()
             return True
 
-    async def restore_original(self, resource: Resource, client: WebClient) -> str | None:
+    async def restore_original(self, resource: Resource, client: WebClient) -> RestoreFailure | None:
         """早先就地覆盖了原图的旧资源: 从 ``Resource.url`` 重新下载原图写回原位, 记录改回「未超分」.
 
-        成功返回 None, 否则返回原因 (盘上现有那份不动), 并在 ``meta`` 记一次失败 (次数与时间, 见 ``restore_due``).
-        复用获取通道的占位图识别; 派生资源 (裁切产物) 没有可下载的来源, 不处理 (见 ``rebuild_derived``).
-        写回前先核对下载图的尺寸与旧标记推得的原图尺寸一致 (±1 像素), 不符就不动.
+        成功返回 None, 否则返回失败 (盘上现有那份不动). 只有确定性失败 (``RestoreFailure.permanent``: 占位图、404/410、
+        不是图片、尺寸不符) 才在 ``meta`` 记一次失败 (次数与时间, 见 ``restore_due``), 连接失败、超时、写回失败不退避.
+        下载沿用图片代理的出口检查 (不接受内网地址) 与正文大小上限. 派生资源 (裁切产物) 没有可下载的来源,
+        不处理 (见 ``rebuild_derived``).
+        写回前核对下载图与旧标记推得的原图: 长宽比一致 (±1%) 且不小于期望尺寸 (盘上字节与记录对不上时不推期望尺寸).
         """
         url = resource.url
         if not url.startswith(("http://", "https://")):
-            return "派生资源没有可重新下载的来源"
+            return RestoreFailure("派生资源没有可重新下载的来源", permanent=True)
         async with self._serialized(url):
-            reason = await self._restore_locked(url, client)
-            if reason is not None:
+            failure = await self._restore_locked(url, client)
+            if failure is not None and failure.permanent:
                 await self._note_restore_failure(url)
-            return reason
+            return failure
 
     async def _note_restore_failure(self, url: str) -> None:
         async with self._session() as session:
@@ -614,17 +651,28 @@ class ResourceStore:
             url, {META_RESTORE_FAIL: {"count": int(count) + 1, "at": datetime.now(UTC).isoformat()}}, ()
         )
 
-    async def _restore_locked(self, url: str, client: WebClient) -> str | None:
+    @staticmethod
+    def _size_matches(got: tuple[int, int] | None, expected: tuple[int, int]) -> bool:
+        """长宽比一致 (±1%) 且各边不小于期望尺寸 (容 1 像素)."""
+        if got is None or got[1] <= 0 or expected[1] <= 0:
+            return False
+        if got[0] < expected[0] - SIZE_TOLERANCE or got[1] < expected[1] - SIZE_TOLERANCE:
+            return False
+        return abs(got[0] / got[1] - expected[0] / expected[1]) <= ASPECT_TOLERANCE * (expected[0] / expected[1])
+
+    async def _restore_locked(self, url: str, client: WebClient) -> RestoreFailure | None:
         async with self._session() as session:
             record = (await session.exec(select(Resource).where(Resource.url == url))).first()
         if record is None:
-            return "资源记录已不存在"
+            return RestoreFailure("资源记录已不存在")
         if not self.has_legacy_marker(record):
             return None
         dest = self.full_path(record)
-        expected = unscaled_size(record, dest) if dest.exists() else None
+        # 只有盘上字节仍是记录里那份, 才能按旧标记的倍率推出原图尺寸; 对不上就不做尺寸校验.
+        expected = unscaled_size(record, dest) if self._matches_record(dest, record) else None
         part = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
         placeholder: list[str] = []
+        statuses: list[int] = []
 
         def reject_placeholder(final_url: str) -> bool:
             if _is_placeholder_url(final_url):
@@ -633,20 +681,29 @@ class ResourceStore:
             return False
 
         try:
-            if not await client.download(url, part, reject_final_url=reject_placeholder):
-                return "上游已把该图换成占位图" if placeholder else "重新下载失败"
+            if not await client.download(
+                url,
+                part,
+                egress=IMAGE_FETCH_EGRESS,
+                max_bytes=IMAGE_FETCH_MAX_BYTES,
+                reject_final_url=reject_placeholder,
+                status_out=statuses,
+            ):
+                if placeholder:
+                    return RestoreFailure("上游已把该图换成占位图", permanent=True)
+                if any(code in (404, 410) for code in statuses):
+                    return RestoreFailure(f"上游已没有该图 (HTTP {statuses[-1]})", permanent=True)
+                return RestoreFailure("重新下载失败", download=True)
             mime = detect_media_type(part)
             if not is_image_mime(mime):
-                return "下载到的不是图片"
+                return RestoreFailure("下载到的不是图片", permanent=True)
             got = probe_size(part)
-            if expected is not None and (
-                got is None or abs(got[0] - expected[0]) > SIZE_TOLERANCE or abs(got[1] - expected[1]) > SIZE_TOLERANCE
-            ):
-                return f"尺寸与原图不符 (下载 {got}, 应为 {expected})"
+            if expected is not None and not self._size_matches(got, expected):
+                return RestoreFailure(f"尺寸与原图不符 (下载 {got}, 应为 {expected})", permanent=True)
             async with self._write_session() as session:
                 row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                 if row is None:
-                    return "资源记录已不存在"
+                    return RestoreFailure("资源记录已不存在")
                 row.size = part.stat().st_size
                 row.content_hash = self._hash_file(part)
                 row.mime_type = mime
@@ -658,7 +715,7 @@ class ResourceStore:
                 try:
                     await _replace_with_retry(part, dest)
                 except OSError as exc:
-                    return f"写回原图失败: {exc}"
+                    return RestoreFailure(f"写回原图失败: {exc}")
                 await session.commit()
             return None
         finally:
@@ -774,28 +831,61 @@ class ResourceStore:
             await session.commit()
             return freed
 
-    async def purge_orphan_products(self, *, min_age_seconds: float = 3600.0) -> tuple[int, int]:
+    async def _sr_registered(self, path: Path) -> bool:
+        """某条成品路径此刻是否被记录登记 (直接查库, 不用旧快照)."""
+        try:
+            rel = path.resolve().relative_to(self.sr_dir.resolve()).as_posix()
+        except OSError, ValueError:
+            return True  # 范围外的不归这里管, 当作已登记 (不删)
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(Resource.id).where(func.json_extract(col(Resource.meta), "$.sr.file.path") == rel).limit(1)
+                )
+            ).first()
+        return row is not None
+
+    async def purge_orphan_products(self, *, min_age_seconds: float = ORPHAN_MIN_AGE_SECONDS) -> tuple[int, int]:
         """清掉 ``resources-sr`` 里没有任何记录登记的文件 (记录已删、格式换了遗留的); 返回 (个数, 字节).
 
-        刚写出不久的临时文件 (``.sr_tmp``) 可能属于正在跑的超分, 留着.
+        - 修改时间不到 ``min_age_seconds`` (默认 30 分钟) 的文件一律跳过, 不论文件名: 刚写出、还没登记的成品属于正在跑的超分.
+        - 删除前对该路径再查一次数据库, 确认此刻仍未登记.
+        - 用 ``os.walk`` 且不跟随链接: 联接点 / 符号链接目录剪枝不进入; 每个文件先解析真实路径, 不在 ``resources-sr`` 根内的跳过.
         """
-        if not self.sr_dir.is_dir():
+        root_dir = self.sr_dir
+        if not root_dir.is_dir():
             return 0, 0
+        root = root_dir.resolve()
         known = {p for r in await self.list_all() if (p := self._sr_any_path(r)) is not None}
         now = datetime.now(UTC).timestamp()
+        candidates: list[tuple[Path, int]] = []
+        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+            here = Path(dirpath)
+            dirnames[:] = [d for d in dirnames if not _is_link_or_junction(here / d)]
+            for name in filenames:
+                path = here / name
+                try:
+                    if _is_link_or_junction(path):
+                        continue
+                    real = path.resolve()
+                    if not real.is_relative_to(root) or real in known:
+                        continue
+                    stat = real.stat()
+                    if now - stat.st_mtime < min_age_seconds:
+                        continue
+                except OSError:
+                    continue
+                candidates.append((real, stat.st_size))
         removed = freed = 0
-        for path in self.sr_dir.rglob("*"):
+        for real, size in candidates:
+            if await self._sr_registered(real):
+                continue
             try:
-                if not path.is_file() or path.resolve() in known:
-                    continue
-                stat = path.stat()
-                if ".sr_tmp" in path.name and now - stat.st_mtime < min_age_seconds:
-                    continue
-                path.unlink()
+                real.unlink()
             except OSError:
                 continue
             removed += 1
-            freed += stat.st_size
+            freed += size
         return removed, freed
 
     async def purge_urls(self, urls: Iterable[str]) -> ResourcePurge:

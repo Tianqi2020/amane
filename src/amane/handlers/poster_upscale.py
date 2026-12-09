@@ -38,7 +38,14 @@ from ..media import UpscaleOutcome, needs_upscale, probe_size
 from ..media.file_type import IMAGE_MIME_PREFIX, OCTET_STREAM_MIME, detect_media_type
 from ..media.images import crop_poster
 from ..media.pipeline import sr_args_dict
-from ..media.resource_store import META_PLACE_PENDING, META_RECROP, internal_url_hash, unscaled_size
+from ..media.resource_store import (
+    META_PLACE_PENDING,
+    META_RECROP,
+    META_RECROP_FAILED,
+    RestoreFailure,
+    internal_url_hash,
+    unscaled_size,
+)
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..parsing import parse_file_info
 from ..sr import run_SR
@@ -63,6 +70,8 @@ logger = structlog.get_logger()
 __all__ = ["PosterCandidate", "PosterUpscaleHandler", "find_pending_posters"]
 
 _NOTES_LIMIT = 20
+_REPAIR_BREAKER = 10
+"""修复阶段连续这么多次下载失败就中止本次运行."""
 SR_DISABLED_MESSAGE = "超分未启用: 到设置的「图像超分」打开后再运行"
 
 
@@ -293,10 +302,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         return start <= now < end if start < end else (now >= start or now < end)
 
     def _stop_reason(self, payload: PosterUpscalePayload, deadline: datetime | None) -> str | None:
+        if deadline is not None and self._clock() >= deadline:
+            return "deadline"  # 跑着跑着到了截止: 先于「不在窗口」(截止时刻同时也是窗口的结尾)
         if not self._in_window(payload):
             return "outside_window"
-        if deadline is not None and self._clock() >= deadline:
-            return "deadline"
         return None
 
     # --- 入口 ---
@@ -314,7 +323,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             logger.info("poster upscale not started", reason=reason)
             return TaskResult(success=True, result=result)
 
-        reason = await self._repair_legacy(payload, deadline, result)
+        reason, attempted = await self._repair_legacy(payload, deadline, result)  # limit 也管修复阶段
         if reason is not None:
             result.stop_reason = reason
             return self._finish(result)
@@ -332,7 +341,6 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         result.candidates = len(candidates)
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
         batch = TrashBatch.start(TrashBatchKind.POSTER_UPSCALE)
-        attempted = 0
         total = len(candidates)
         done = 0
         await self.report_progress(0, total, "upscale")
@@ -341,6 +349,11 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 break
             reason = self._stop_reason(payload, deadline)
             if reason is None and not cand.place_only:
+                # 先判断是否确实要做 (判定到现在可能已变), 要做才过显存守卫.
+                if not await self._still_needed(cand, payload.force):
+                    result.skipped += 1
+                    done = i
+                    continue
                 reason = await self._gate.wait(deadline, result.unloaded)
             if reason is not None:
                 result.stop_reason = reason
@@ -361,6 +374,13 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             result.remaining = max(total - done, 0)
         return self._finish(result)
 
+    async def _still_needed(self, cand: PosterCandidate, force: bool) -> bool:
+        record = await self._store.get_by_url(cand.resource.url)
+        if record is None:
+            return False
+        verdict = await _assess(self._store, record, self._store.full_path(record), self._config.sr, force)
+        return verdict in (_Verdict.FRESH, _Verdict.REDO)
+
     def _finish(self, result: PosterUpscaleResult) -> TaskResult[PosterUpscaleResult]:
         logger.info("poster upscale completed", **result.model_dump(exclude={"type", "notes"}))
         ok = result.failed == 0 and result.place_failed == 0 and result.repair_failed == 0
@@ -373,79 +393,140 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
 
     # --- 旧资源修复 ---
 
+    async def _resolve_record(self, url: str) -> Resource | None:
+        token = internal_url_hash(url)
+        if token is not None:
+            found = await self._store.get_by_url_hash(token)
+            return found[0] if found else None
+        return await self._store.get_by_url(url)
+
+    async def _repair_scope(self, payload: PosterUpscalePayload) -> set[str] | None:
+        """修复阶段的范围: 载荷限定了库 / 影片文件时, 只含这些影片引用的资源 (及派生资源的源图); 否则不限 (None)."""
+        if payload.media_file_ids is None and payload.library_id is None:
+            return None
+        files = await self._repo.list_media_files(limit=None, library_id=payload.library_id, ids=payload.media_file_ids)
+        metadata = await self._repo.get_metadata_by_ids([f.metadata_id for f in files if f.metadata_id])
+        urls: set[str] = set()
+        for meta in metadata:
+            urls.update(meta.poster_urls or [])
+            urls.update(meta.thumb_urls or [])
+            for group in (meta.extrafanart_urls or {}).values():
+                urls.update(group)
+        scope: set[str] = set()
+        for url in urls:
+            record = await self._resolve_record(url)
+            if record is None:
+                continue
+            scope.add(record.url)
+            src = (record.meta or {}).get("src")
+            if isinstance(src, str):
+                scope.add(src)
+        return scope
+
     async def _repair_legacy(
         self, payload: PosterUpscalePayload, deadline: datetime | None, result: PosterUpscaleResult
-    ) -> str | None:
-        """带旧标记的资源取回原图; 返回非空表示被窗口拦下 (已做的保留, 下次接着做)."""
+    ) -> tuple[str | None, int]:
+        """带旧标记的资源取回原图. 返回 (被拦下的原因, 已尝试数); 原因非空表示提前停下 (已做的保留, 下次接着做).
+
+        范围跟随载荷 (限定了库 / 影片文件就只修这些), ``limit`` 也管这一段, 先建一次「源图 -> 派生裁切」映射.
+        连续 ``_REPAIR_BREAKER`` 次下载失败 (连接 / 超时一类, 多半是网络或代理问题) 就熔断: ``repair_aborted``.
+        """
         store = self._store
-        legacy = [r for r in await store.list_all() if store.has_legacy_marker(r)]
+        records = await store.list_all()
+        scope = await self._repair_scope(payload)
+        dependents: dict[str, list[Resource]] = {}
+        for rec in records:
+            meta = rec.meta if isinstance(rec.meta, dict) else {}
+            if meta.get("op") == "crop" and isinstance(meta.get("src"), str):
+                dependents.setdefault(meta["src"], []).append(rec)
+        legacy = [r for r in records if store.has_legacy_marker(r) and (scope is None or r.url in scope)]
         result.legacy_total = len(legacy)
-        for res in legacy:
-            if not res.url.startswith(("http://", "https://")):
-                continue  # 派生资源: 下面随源图一起重建
+        originals = [r for r in legacy if r.url.startswith(("http://", "https://"))]  # 其余是派生资源: 随源图重建
+        attempts = consecutive = 0
+        await self.report_progress(0, len(originals), "repair")
+        for i, res in enumerate(originals, start=1):
+            if payload.limit is not None and attempts >= payload.limit:
+                break
             reason = self._stop_reason(payload, deadline)
             if reason is not None:
-                return reason
+                return reason, attempts
             if not store.restore_due(res, now=self._clock()):
                 result.repair_backoff += 1
                 continue
+            attempts += 1
             try:
                 # 先给以它为源的裁切海报打上「待重建」, 原图写回后清不掉的标记也能在下次接着重建.
-                for dep in await store.derived_dependents(res.url):
+                for dep in dependents.get(res.url, []):
                     await store.patch_meta(dep.url, set_={META_RECROP: True})
                 failure = (
                     await store.restore_original(res, self._client)
                     if self._client is not None
-                    else "没有可用的下载通道"
+                    else RestoreFailure("没有可用的下载通道")
                 )
             except Exception as exc:
-                failure = f"处理出错: {exc}"
+                failure = RestoreFailure(f"处理出错: {exc}")
             if failure is not None:
                 result.repair_failed += 1
                 self._note(result, f"{res.url}: 无法取回原图, 已跳过 ({failure})")
-                logger.warning("legacy original not restored", url=res.url, reason=failure)
-                continue
-            result.repaired += 1
-        return await self._recrop_derived(payload, deadline, result)
+                logger.warning("legacy original not restored", url=res.url, reason=str(failure))
+                consecutive = consecutive + 1 if failure.download else 0
+                if consecutive >= _REPAIR_BREAKER:
+                    self._note(result, f"连续 {_REPAIR_BREAKER} 次下载失败, 本次不再继续修复旧资源")
+                    return "repair_aborted", attempts
+            else:
+                result.repaired += 1
+                consecutive = 0
+            await self.report_progress(i, len(originals), f"repair {i}/{len(originals)}")
+        return await self._recrop_derived(payload, deadline, result, scope), attempts
 
     async def _recrop_derived(
-        self, payload: PosterUpscalePayload, deadline: datetime | None, result: PosterUpscaleResult
+        self,
+        payload: PosterUpscalePayload,
+        deadline: datetime | None,
+        result: PosterUpscaleResult,
+        scope: set[str] | None,
     ) -> str | None:
         store = self._store
         for res in await store.list_all():
             meta = res.meta if isinstance(res.meta, dict) else {}
             if meta.get("op") != "crop" or not (store.has_legacy_marker(res) or meta.get(META_RECROP)):
                 continue
+            if meta.get(META_RECROP_FAILED) or (scope is not None and res.url not in scope):
+                continue  # 已知无法自动重建的 (不再重试、不再重复记备注) / 不在本次范围
             reason = self._stop_reason(payload, deadline)
             if reason is not None:
                 return reason
-            failure = await self._recrop_one(res)
+            failure, permanent = await self._recrop_one(res)
             if failure is None:
                 result.recropped += 1
-            else:
-                result.recrop_failed += 1
-                self._note(result, f"{res.url}: 无法按原图重新裁切, 已跳过 ({failure})")
+                continue
+            result.recrop_failed += 1
+            self._note(result, f"{res.url}: 无法按原图重新裁切, 已跳过 ({failure})")
+            if permanent:
+                await store.patch_meta(res.url, set_={META_RECROP_FAILED: failure})
         return None
 
-    async def _recrop_one(self, res: Resource) -> str | None:
+    async def _recrop_one(self, res: Resource) -> tuple[str | None, bool]:
+        """返回 (失败原因, 是否永久无法重建). 成功 (None, False)."""
         meta = res.meta or {}
         src_url, args = meta.get("src"), meta.get("args")
         if not isinstance(src_url, str) or not isinstance(args, str):
-            return "缺少源图记录"
+            return "缺少源图记录", True
         try:
             ratio = float(args)
         except ValueError:
-            return "手动裁切框按放大后的图量过, 无法自动重建"
+            return "手动裁切框按放大后的图量过, 无法重建", True
         src = await self._store.get_by_url(src_url)
         if src is None or self._store.has_legacy_marker(src):
-            return "源图还没取回原图"
+            return "源图还没取回原图", False
         src_path = self._store.full_path(src)
         quality = self._config.scraping.jpeg_quality
 
         async def producer(dest: Path) -> bool:
             return await asyncio.to_thread(crop_poster, src_path, dest, poster_ratio=ratio, jpeg_quality=quality)
 
-        return await self._store.rebuild_derived(res.url, producer)
+        failure = await self._store.rebuild_derived(res.url, producer)
+        return failure, False
 
     # --- 逐张超分 ---
 
@@ -486,8 +567,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         ok = await self._update_library_posters(cand, libraries, batch, result)
         url = cand.resource.url
         if ok:
-            if cand.place_only:
-                await self._store.patch_meta(url, remove=[META_PLACE_PENDING])
+            await self._store.patch_meta(url, remove=[META_PLACE_PENDING])  # 放图成功一律清掉「待放图」
         else:
             result.place_pending += 1
             await self._store.patch_meta(url, set_={META_PLACE_PENDING: True})
@@ -562,6 +642,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         ).poster
         if not await asyncio.to_thread(target.is_file):
             return None  # 未整理或库里没有海报: 只更新资源
+        if media.id not in await self._repo.organized_media_file_ids([fresh]):
+            # 库内那份海报不一定是 amane 写的: 只替换有 DONE 整理记录 (确认是 amane 写出的) 的.
+            self._note(result, f"{media.path}: 未经 amane 整理, 库内海报不动")
+            return None
         return await _place_poster(
             source,
             target,
