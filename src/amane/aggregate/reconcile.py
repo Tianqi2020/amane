@@ -5,9 +5,10 @@
 网上取值以聚合结果为准 (字段链首个非空值, 分类字段已按治理规则折叠); 各站原值只作为判定证据.
 """
 
+import dataclasses
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
@@ -55,7 +56,8 @@ class FieldComparison:
     nfo: FieldValue | None
     online: FieldValue | None
     # 网上各站给出的非空原值, 按站点名; 只作判定证据, 不参与 verdict.
-    evidence: dict[str, FieldValue] = field(default_factory=dict)
+    # 类体里 ``field`` 是下面的数据类字段名, 工厂只能经模块名取 (否则类型检查器判为未绑定).
+    evidence: dict[str, FieldValue] = dataclasses.field(default_factory=dict)
     # 仅 ``Verdict.RULED``: 规则定下的值与依据 (写进判定记录的说明).
     decided: FieldValue | None = None
     rule: str = ""
