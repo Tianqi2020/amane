@@ -6399,6 +6399,48 @@
         }
       }
     },
+    "/api/tasks/retranslate": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Retranslate Untranslated",
+        "description": "简介仍含假名 (译文失败留日文) 的影片重新刮削: 复用各站快照, 只对没缓存的重新翻译.\n\n失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.",
+        "operationId": "retranslate_untranslated",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetranslateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetranslateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tasks/schema": {
       "get": {
         "tags": [
@@ -13141,7 +13183,9 @@
               "api_type": "chat",
               "base_url": "https://api.openai.com/v1",
               "model": "",
-              "rate_limit": 2.0
+              "rate_limit": 2.0,
+              "max_concurrency": 2,
+              "timeout": 60.0
             }
           },
           "r18": {
@@ -13942,6 +13986,20 @@
             "minimum": 0.1,
             "title": "Rate Limit",
             "default": 2.0
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "maximum": 64.0,
+            "minimum": 1.0,
+            "title": "Max Concurrency",
+            "default": 2
+          },
+          "timeout": {
+            "type": "number",
+            "maximum": 3600.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Timeout",
+            "default": 60.0
           }
         },
         "type": "object",
@@ -19076,6 +19134,69 @@
         ],
         "title": "RestoreResult"
       },
+      "RetranslateRequest": {
+        "properties": {
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id",
+            "description": "只处理该库; 缺省为全部库"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "只统计并列出番号, 不建任务",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RetranslateRequest"
+      },
+      "RetranslateResponse": {
+        "properties": {
+          "matched": {
+            "type": "integer",
+            "title": "Matched"
+          },
+          "numbers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "submitted": {
+            "type": "integer",
+            "title": "Submitted",
+            "default": 0
+          },
+          "overwritten": {
+            "type": "integer",
+            "title": "Overwritten",
+            "default": 0
+          },
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "matched",
+          "numbers"
+        ],
+        "title": "RetranslateResponse",
+        "description": "简介仍含日文假名 (译文失败留原文) 的影片, 以及补救刮削的提交结果."
+      },
       "RetriedRow": {
         "properties": {
           "seq": {
@@ -19824,6 +19945,13 @@
                 "type": "null"
               }
             ]
+          },
+          "translation_failed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Translation Failed"
           }
         },
         "type": "object",

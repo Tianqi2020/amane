@@ -137,6 +137,8 @@ class ScrapeResult(BaseModel):
     """各来源的结果明细; 与记录里的 summary 同源."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
+    translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
 
 
 class LegacyNfoSummary(BaseModel):
