@@ -74,12 +74,19 @@ class TagTranslator:
 
         resolved = await self._resolve(pending, defined, target, use_cache=use_cache)
         glyph_only = is_chinese_target(target)
+        # 目标是中文时纯汉字标签不进表, 但用户在面板手改过的行 (manual) 仍然生效: 只查表, 命中就用.
+        manual: dict[str, str] = {}
+        if glyph_only:
+            others = [match_key(t) for t in tags if t not in wanted and t.strip() and not _is_vr(t) and not has_kana(t)]
+            if others:
+                rows = await self._repo.get_tag_translations(others, target)
+                manual = {key: row.translated for key, row in rows.items() if row.manual}
 
         failed = False
         out: list[str] = []
         for tag in tags:
             if tag not in wanted:
-                out.append(self._glyphs(tag, target, defined) if glyph_only else tag)
+                out.append((manual.get(match_key(tag)) or self._glyphs(tag, target, defined)) if glyph_only else tag)
                 continue
             translated = resolved.get(match_key(tag))
             if translated is None:

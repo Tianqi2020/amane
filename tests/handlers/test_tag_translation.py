@@ -208,3 +208,16 @@ async def test_non_chinese_targets_still_translate_han_tags(repo: Repository, ta
     fake = FakeTranslator()
     out = await TagTranslator(repo, fake).translate(["不倫"], target, use_cache=True)
     assert out.tags == ["译:不倫"] and fake.calls == ["不倫"]
+
+
+async def test_chinese_target_honours_manual_rows_for_kana_free_tags(repo: Repository) -> None:
+    """纯汉字标签不写表, 但用户手改过的行 (manual) 仍然生效; 自动行不生效."""
+    manual = await repo.add_tag_translation("素人", "业余", Language.ZH_CN)
+    assert manual.id is not None
+    await repo.set_tag_translation(manual.id, "素人系")
+    await repo.add_tag_translation("不倫", "婚外情", Language.ZH_CN)
+    fake = FakeTranslator()
+
+    out = await TagTranslator(repo, fake).translate(["素人", "不倫", "単体作品"], Language.ZH_CN, use_cache=True)
+
+    assert out.tags == ["素人系", "不伦", "单体作品"] and fake.calls == []
