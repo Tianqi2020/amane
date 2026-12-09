@@ -118,6 +118,9 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVDB,
         SiteName.JAVBUS,
         SiteName.OFFICIAL,
+        # 兜底来源 (第三段): 不参与字段链, 只在前两段缺关键字段时请求, 见 ``SourceTrait.FALLBACK``.
+        SiteName.WAYBACK_DMM,
+        SiteName.WAYBACK_OFFICIAL,
     ],
     ContentType.UNCENSORED: [
         SiteName.JAVDB,
@@ -163,6 +166,12 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.DMM,
         SiteName.JAVDB,
     ],
+}
+
+
+#: 个别站点的默认设置: 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
+_SITE_DEFAULTS: dict[str, dict[str, Any]] = {
+    str(site): {"use_proxy": False, "rate_limit": 0.25} for site in (SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL)
 }
 
 
@@ -563,7 +572,7 @@ class ScrapingConfig(SettingsModel):
     )
 
     site_config: dict[str, SiteConfig] = Field(
-        default_factory=lambda: {str(site): SiteConfig() for site in SiteName},
+        default_factory=lambda: {str(site): SiteConfig(**_SITE_DEFAULTS.get(str(site), {})) for site in SiteName},
         json_schema_extra={"x-frozen-keys": True},
     )
     """含影片站与演员站."""
@@ -583,7 +592,7 @@ class ScrapingConfig(SettingsModel):
     @field_validator("site_config", mode="before")
     @classmethod
     def _complete_site_config(cls, v: Any) -> Any:
-        return _complete_frozen_dict(v, {str(site): {} for site in SiteName})
+        return _complete_frozen_dict(v, {str(site): dict(_SITE_DEFAULTS.get(str(site), {})) for site in SiteName})
 
     @field_validator("field_priority")
     @classmethod
