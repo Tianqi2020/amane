@@ -5,7 +5,7 @@ from collections import defaultdict
 import pytest
 
 from amane.aggregate import aggregate, build_graph, execute_graph
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import MetadataField, SiteName
 from tests.aggregate.test_engine import MockCrawler
 from tests.aggregate.test_identity import fns004, midv023
@@ -258,7 +258,7 @@ class TestDisputedSources:
             title="まったく別の作品のタイトルですよね",
             release="2016-06-01",
             runtime=150,
-            actors=["誰かさん"],
+            actors=[FilmActor(name="誰かさん")],
             source_url="http://javlibrary/x",
         )
         order = [LIB, "javdb", BUS, DMM, OFF]
