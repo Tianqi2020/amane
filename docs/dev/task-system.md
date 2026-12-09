@@ -21,7 +21,9 @@
 | `SERIES_REFRESH` | 为本地系列确定 DMM 系列 ID (快照 `series_id`、r18 镜像、DMM 详情页), 拉取该系列全部作品并并入清单 (只增不删, 来源不再给出的标 `in_source=false`, 首次不标「新」); 不给范围时刷新全部系列; 连续 5 次请求失败即中止. 可作定时例行, 不自动建 Schedule | 刮削缺片、写 Metadata / Resource |
 | `FACET_DEDUP` | 片商 / 发行商 / 系列 / 演员 / 标签的重名查重: 比对键相同的自动合并; 片商 / 发行商 / 系列 / 标签另按规则候选与大模型分组, 把握不低于 `facet_dedup.min_confidence` 且开着 `auto_merge` 的自动合并, 其余写成待审行 | 联网 (仅大模型)、修改影片其它字段、写文件 |
 | `TAG_TRANSLATION_REPAIR` | 补救标签译名 (标签翻译开着且目标是中文才运行, 可重复执行, 中途失败重跑接着完成): 先删「源是目标字形 (不含假名)、目标不是目标字形或含假名」的标签别名规则 (不要求与译名行同键, 逐条记进任务结果并打警告日志); 再按片改回被误译的标签 (被删行的译名在库里还有标签时, 只有该片站点原始标签里含原文、不含译名的才改回原文的目标字形; 没有站点原始标签的片不动并计数; 译名仍是别的原文的译名、本身是另一被删行的原文、或原文对应多个时不改); 库里标签纯汉字转目标字形 (同键里已有目标字形的实体就并入它)、含假名按译名表 (查不到不动, 表里的译名也转目标字形), 改名前新名会被别名规则改走的跳过, 单次改名出错回滚并计数, 不动 VR 标签 (判定先做 NFKC); 同键标签并成一个; 全程只改库与 NFO、不新增别名规则; 最后才删译名表里 `manual` 为假、原文无假名 (含半角片假名)、无拉丁字母的中文目标语言行. 改名按「改名集合 → 实际受影响影片」分组, 每个阶段结束 (含中途失败) 就提交 `NFO_FIELD_SYNC`, NFO 改名不动 VR 写法. 经 `POST /tasks` 提交, 入口在标签译名表面板 | 联网、调用大模型、修改影片其它字段 |
+| `TAG_TRANSLATE_LEFTOVER` | 翻译库里含假名、译名表无条目的标签 (不重刮; 需标签翻译开启且翻译器可用, 否则失败不静默跳过): 候选取有影片、`tag_needs_translation`、`match_key` 不在译名表的标签 (manual 行因此不会被覆盖); 促销 / 拼接 / 属性类 (`noise_reason`, 待与 Q49 的 `is_promo_tag` 合并) 记跳过不送翻译. 经 `TagTranslator.resolve(persist=False)` 翻译 (查表、提示词与译名清洗同刮削), 译名仍含假名或翻译失败的不改、记进结果 `items`. 新名取目标字形, 同键已有无假名标签就并入它的写法 (`canonical_tag_name`), 被屏蔽 / 别名规则改走的跳过. 有要改的先 `backup_sqlite_database` (`backups/` 里保留份数与孤儿清理共用, 失败即整体不改), 再逐个 `move_library_tag(keep_rules=False)`, 改成功立即登记 NFO 同步, 然后 `add_tag_translation` 写非手动译名 (出错只记「译名表未写入」, 与并发写入的不同译名以表为准再改一次), `follow_tag_translations(skip_manual=True)`; 最后经 `submit_rename_sync` 按 `facet_dedup.sync_nfo` 提交 `NFO_FIELD_SYNC` (关着时结果 `nfo_sync_disabled`). 任务在队列里执行, 备份与改名之间运行时的其它写入不在快照里, 需要时从备份整体还原. `dry_run` 只翻译出清单, 不写表、不改库、不备份. 经 `POST /tasks` 提交, 入口在标签译名表面板 | 联网、调用大模型、修改影片其它字段 |
 | `NFO_FIELD_SYNC` | 合并或改名后, 受影响影片的 NFO 里片商 / 发行商 / 系列 / 演员 / 标签的旧名按比对键换成新名 (标签按 `nfo.tags.genres` 的写法模板匹配 `<genre>` / `<tag>`); `reorganize` 时对相关库提交整理 | 联网、修改数据库、动图片 |
+| `VIDEO_INFO_BACKFILL` | 给没有实际片长 (`media_files.duration` 为空) 的文件补读视频信息: 只读容器头, 同时读取的文件数由 `video_info.probe_concurrency` 限制 (默认 2); 已有片长的跳过, 每读完一个就写库, 中断 / 取消后再提交即从没读过的接着做; 结束后对范围内全部已绑定影片做片长核对 | 只读文件头、修改 `media_files`、写 / 撤「片长不符」审核 |
 | `ACTOR_PUSH` | 读取演员与已落盘头像, 匹配媒体服务器的同名人物并写回字段 / 主图 | 创建人物、修改影片、补下载头像 |
 
 `CLEANUP` / `UPSCALE` 扫描 DB / Resource; `ACTOR_SCRAPE` 刮人物; `ACTOR_PUSH` 写媒体服务器; `R18_IMPORT` 导入 dump. 上述类型均不执行影片落盘.
@@ -61,6 +63,7 @@ ORGANIZE 只读取范围内的 `MediaFile` 行: 缺省为该库全部索引, 显
 - **按组清除**: `POST /task-groups/clear` **按任务清**: 删组内 `DONE` 与已取消的任务 (`include_failed` 时加其余失败的), 失败的 (默认) 与排队 / 运行中的原样留下, 组空了才删组行 (历史组、零散任务组同样按任务清, `loose` 行常驻). 先在一个写事务里算出可删集合与受保护集合, 再按 1500 条一批删 (每批一个写事务, 删除语句自带状态条件并重新核对), 绝不删排队 / 运行中的任务; 记录目录放线程里批量清, 不阻塞事件循环. 走与 `/tasks/batch` 删除相同的后裔保护 (Q38): 有集合外后裔的行留下, 响应按原因汇总 `skipped_status` (状态不符) / `skipped_pending_descendants` (后续未完成) / `skipped_failed_descendants` (后续有失败), `skipped_other_group_descendants` (后续都已完成但在组外, 如被别的组共享的任务; 不算失败), 并在 `groups` 里按组列出; `cleared` = 清空并删掉的组数 (常驻的零散任务组清空也不计), `skipped` = 仍有任务留下的组数. 共享的演员任务只计在首个组 (见上), 其他组清除时看不到它.
 - **空组清理**: `task_groups` 用 `sqlite_autoincrement` (id 不复用, 审核行里残留的旧组号不会指到别的请求); `/tasks/batch` 删除与按组清除之后只清掉本次涉及的、没有任务的组行 (`prune_empty_task_groups(group_ids)`, `loose` 除外; 不扫全表, 免得误删刚建好、任务还没入队的新组).
 - **整理去重 (Q07)**: 刮削 / 重刮在完成事务里建整理后继时, 若同一文件 (`media_file_ids` 有交集, 同库) 已有 `QUEUED` 的整理任务, 且旧任务也是自动整理 (载荷带 `skip_organized`, `library_id` / `path` / `write_nfo` / `copy_resources` / `prune_empty_dirs` 与新载荷一致) 时, 才复用它: 手动 / 批量提交与分类改名同步 (`nfo_field_sync`) 建的整理绝不被接管, 选项不一致也新建. 例外 (兼容 PR 62 之前建的旧队列): 旧载荷**没有** `skip_organized` 键 (缺键, 不是显式 `false`) 时, 只要它有来自 `SCRAPE` / `RESCRAPE` 父任务的入边 (`task_links`) 且上述选项与新载荷一致 (缺键按 `OrganizePayload` 缺省值比), 也视为旧版自动整理而复用; 无刮削父任务的 (手动提交) 与显式 `false` 的仍绝不复用. 复用即改挂到新的刮削父任务 (旧入边作废)、移到新组、载荷以新的为准 (文件范围并上旧的); 运行中的不复用. 自动整理后继带 `skip_organized=true`: 整理执行时对「已按当前结果整理过」 (`organized_media_file_ids`: 有 `DONE` 整理落盘过, 且该整理在最近一次 `DONE` 刮削完成**之后开始**——按开始而非结束比较, 刮削运行期间就开始的整理用的是旧元数据, 不算; 恢复流程 `app/resume.py` 同用此函数, 判定只会更严) 的文件跳过并计入结果的 `already_organized`; 源文件已不在的沿用原有清理 (计 `skipped`). 手动提交的整理不带该标志, 照常执行. 演员资料任务按 `actor_id` 去重 (互斥键), 不需额外处理.
+  **单入口 (Q07 续)**: 其余所有直接提交整理的入口 (审核放行 `nfo_reviews` / `identity_reviews` / `duplicate_reviews` / `series_folder_reviews`、批量重裁 `review_retry`、片长核对放行补排 `handlers/duration_review.py` (`priority=-1`; 测试模式撤回排队或运行时不补排)、启动对账补整理 `handlers/file.py`) 统一走 `Repository.enqueue_organize(payload, group_id=...)` (`db/repos/tasks.py`), 不再直接 `create_task(ORGANIZE)`. 规则: 载荷带 `media_file_ids` 时, 其中已出现在某个 `QUEUED` 整理里、且那条整理的 `library_id` / `path` / `write_nfo` / `copy_resources` / `prune_empty_dirs` (缺键按 `OrganizePayload` 缺省; 不比 `skip_organized`: 它只跳过已整理过的文件, 对未整理的文件 `True` / `False` 的整理效果相同, 所以互相覆盖) 与本次一致的文件视为已覆盖: 全覆盖则不新建, 返回既有任务 (不改它的组与载荷); 部分覆盖只为剩下的文件新建一个任务; 选项不一致照常新建; `RUNNING` 不算覆盖; 按路径 / 整库的载荷 (无 `media_file_ids`) 直接新建. 查询与新建同在一个 `BEGIN IMMEDIATE` 事务里, 并发提交不会双建. 返回 `[(任务, 是否复用)]`; 各接口的 `organize_task_ids` 里复用的给既有任务 id. 分类改名同步 (`nfo_field_sync`) 的整理后继不走这里: 它们建在父任务的完成事务里 (`complete_task_with_followups`), 意图是「改名后重排」, 仍按上面的刮削后继规则 (只接管自动整理) 处理, 与手动 / 同步建的整理互不接管.
 - **推送节流**: worker 在任务起止、以及入队 / 取消 (`Repository.set_group_notifier`, 运行时挂到当前 worker) 时只 `mark(group_id)`, `TaskGroupUpdateThrottle` 每 1.5 秒把期间变化的组合成一条 `task_group.updated` (`group_ids`) 广播, 同时校正这些组的缓存状态. 前端只在该事件 (与断线轮询) 时失效分组查询, 不随逐条 `task.*` 事件失效; 用户操作 (取消排队、恢复横幅的放弃 / 重新开始、提交弹窗、批量提交) 成功后前端主动 `invalidateTaskGroupQueries`. worker 排空 / 关停时 `aclose(flush=True)` 先把登记中的变化推出再关.
 
 ## REFRESH 组合开关
@@ -82,6 +85,14 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 - **建图**: handler 先把 `content_routes[type]`、稀疏 `field_priority` 与稀疏 `field_blacklist` 编成每字段站点链 (见 [config.md](config.md)); `content_routes` 是该类型资格真值, 被全部字段黑名单的站不产生节点. 站点 + 语言唯一确定一个 `FetchNode` (`cache_key`); 站点在任一字段上需要语言时统一用带语言节点.
 - **执行**: 未声明依赖的节点并发请求; 声明 `SourceTrait.NEEDS_PARTIAL` 的来源 (按来源目录的 `traits` 判定) 在第二段并发, 段间注入只读的前序聚合 (`partial_result`, 深拷贝, 内容见 [plugins.md](plugins.md)). 节点不因标量已满足而跳过. `crawlers` 映射是可用集合: 禁用插件 / 未安装第三方 / 构造失败都不在其中, 图节点直接跳过并沿链继续, 不调用 `invoke_source` (因此不会记成 unexpected).
 - **取值**: 标量沿链取第一个非空值 (判定为真值, `0` / 空串 / 空列表都算空), 空值继续回退, 链上仍有未执行节点时中断该字段; 只有非空值写入 `field_sources`. 六个分类字段先按治理规则收敛再判空, 被剔除的取值不算命中 (多值字段整份剔除才回退, 见 [data-model.md](data-model.md)); 规则按本段候选名一次查出. 聚合类字段 (URL / score / extrafanart) 在全部请求结束后按该字段 `field_chains` 拼接, 不按返回先后排列; 某站未返回或该字段为空则跳过. 评分在这一步按来源 `score_max` 换成十分制, 因此同一份 `raw` 重新聚合即得归一值. 段间另按同一顺序为 `partial_result` 装配一次图片地址, 只取第一段节点. 标量可以全空: 只要有来源返回结果, 任务仍成功. 落库跳过锁定字段, 见 [data-model.md](data-model.md).
+- **站级身份核对** (`aggregate/identity.py`, 纯函数): 网上各站互不核对身份, 某站把同番号的另一部片认成这部时, 它的值会混进来. 每段请求结束后 (第二段只核对新增站) 按**站**核对本次非空结果 (`r18dev` 的多个语言节点算一站: 演员取并集、标题取假名最多的节点; `local_nfo` 不参与): 每对站比日期 (取实体 / 配信 / 原值的日期集合, 任一对相差 <=60 天一致, 全部 >180 天冲突)、时长 (差 <=max(10 分钟, 较大值 10%) 一致)、演员 (归一后去括号别名, 有交集一致, 都非空无交集冲突)、标题 (去番号与末尾演员名; 两边假名占比都 >=20% 才比, 包含或字二元组 Dice >=0.5 一致, <0.15 冲突); 冲突 >=2 项为「不同片」, 一致 >=2 项且无冲突为「同一片」, 其余不确定. 主群怎么定:
+  - **权威来源** (`AUTHORITATIVE_SITES`): 片商 / 发行方自己的数据——dmm (FANZA, 发行方登记)、r18dev (DMM 数据镜像)、official (片商官网)、mgstage (MGS 自营)、prestige (官网, 逐档核对品番), 无码与素人的出品方站点 caribbeancom / 10musume / heyzo / fc2 / kin8 / c0930 / h0930 / h4610. giga (搜索取首条不核对品番)、faleno / dahlia 与按番号前缀路由的片商官网 (同号撞片时会返回自家另一部)、1pondo / pacopacomama / muramura (下划线番号同格式常撞号) 不算权威, 与聚合站一起按多数投票. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase、airav、jav321、freejavbt、xcity、getchu 等) 靠收录, 可能认错片, 不算.
+  - **有权威来源有结果**: 权威之间彼此一致 (或比不出) 时, 它们加上与之同一片的聚合站为主群; 聚合站与主群里 >= max(1, 有数据的成员数一半) 个成员判为「不同片」且至少与一个权威成员判为不同片, 就**确定排除**. 权威之间判为「不同片」时不排除任何站, 只记存疑.
+  - **没有权威来源**: 「同一片」边并查集成群; 多数群严格大于其它群、且不会排掉路由第一个有结果的站时, 排除少数站; 平票或会排掉路由第一站时不排除, 只记存疑. 第二段新站只和第一段已定的主群比 (无权威锚时主群只有一站, 或新站是路由第一站, 也只记存疑); 第一段没能定下主群时第二段不再排除.
+  - **第二段权威站裁定**: 第一段只有一个权威站作锚、而将被排除的聚合站有 >=2 站彼此同一片时, 这群站先记存疑并推迟 (`ExecutionState.deferred`), 第一段冻结. 第二段新来的权威站 (如 official) 与锚判为同一片 → 推迟的站转为确定排除; 判为不同片 → 第一段所有确定排除一并撤销为存疑 (`_reopen_exclusions`, 与 M3「第二段权威站与锚定主群冲突」同一处理). 有撤销或转排除时清空已定结果, 按新的 `usable` 重新取值. official 也按番号前缀 / 片商名路由, 撞号时可能返回自家另一部, 但它只在第二段, 只能造成存疑、撤销或确认唯一的锚, 所以仍算权威.
+  - 确定排除的节点记在 `ExecutionState.excluded`, 取值一律经 `ExecutionState.usable` (排除后的视图, 排除的节点按空结果处理): 标量、发行日、图片 / 剧照 / 评分 / 来源链接 / 外部 ID、演员性别与规则候选名都不含它. 被排除站的快照不进 `raw` (下游按 `raw` 现算的旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名都不会把错片带回来), 保存时 `upsert_metadata(drop_raw_sites=…)` 还会把既有 `raw` 里该站的旧快照删掉, 代价是下次重刮该站要重新请求一次; 被排除站的比对值留在 `excluded_sources` (刮削任务结果同名字段, 任务详情显示「已排除」). 存疑的站 (`identity_disputes` / 任务结果 `disputed_sources`) 取值与 `raw` 照旧, 只记身份待审 (`DifferenceReason.SOURCE_CONFLICT`, 差异行带 `site`).
+  - 身份待审合并 (`handlers/identity.py::update_identity`): 有旧 NFO 的刮削, 旧 NFO 部分按本次结论整体替换, 与站级存疑合并, 任一有就搁置; 没有旧 NFO 的刮削保留已有待审里旧 NFO 的原因、差异行与判定, 只替换站级部分, 站级没有结论了也只去掉那一部分. 上次标出的站这次没抓到 (不在 `sites_queried` 或在 `failed`) 时无从判断是否已解决, 沿用上次的差异行. 重试大模型判定 (`review_retry`) 滤掉站级行只重判旧 NFO 部分, 结算时保留站级行; 只有站级原因的待审只能重刮.
+- **字段级比对 (只记录)**: 聚合末尾对发行日 (实体优先口径, 容差同上 60 天)、时长 (容差 `RUNTIME_TOLERANCE_MINUTES`, 2 分钟, 比站级核对的容差严, 否则 138 对 135 分这类差异记不出来)、导演、系列、片商、发行商、演员, 若链首取值站之外未被排除的站里有 >=2 站彼此一致却与取值不一致, 记入 `field_disagreements` (`aggregate/disagreement.py`): 取值站与值、多数的值与站、各站原值. 不改任何取值, 不进审核; 时长一项留给实际片长核对对接.
 
 ## TaskHandler 契约
 
@@ -215,6 +226,17 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 归属边界是**认领开始时刻**: 变更时尚未结算的那次认领仍属于旧 worker, 每次退役至多带走一个旧配置任务; PATCH 返回后开始的认领属于新 worker. 过渡期总并发为新旧 worker 上限之和; 长期挂起的任务会延迟退役 worker 的资源释放.
 
+### 任务中途取设置
+
+处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份; 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
+
+- **任务开始时定**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛) 及旧 NFO 裁决器; 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
+- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记开始时的.
+- **每项重取**: 整理每个文件、批量超分每张海报开始前取一次, 之后该项用同一份.
+- 某步 / 某项取到的设置与上一份在该步相关的段上不同, 记一条 info `settings changed during task` (任务号、步骤、变化的设置路径, 不含值; 比对用 `observability/provenance.py::changed_paths`, 先脱敏). 密钥轮换脱敏后看不出, 翻译器换新时带 `object_replaced`.
+
+旧翻译器没有释放路径, 用着它的任务用完即止. 浏览器池换代时, 要等此前退役的所有 worker 也排空才关 (`AppRuntime._drain_and_close`), 因为它们的任务可能在步骤开始时取过当时的 WebClient.
+
 ### 关闭
 
 `AppRuntime.stop_workers()` 顺序: 对全部 worker (当前与退役中的) `retire()` → 逐个有界等待主循环退出 (超时 `MAIN_LOOP_STOP_TIMEOUT` 后取消主循环) → 统一 `shutdown_active()` (`worker.shutdown_timeout` 是等待活跃任务自然完成的秒数, `0` 表示立即超时并 cancel) → 单次 `recover_interrupted_tasks()` (`REQUEUE_ON_SHUTDOWN` 类型放回 QUEUED, 其余标失败; 这些类型被关停取消时 worker 不写终态, 保持 RUNNING 供清扫放回) → await 后台释放任务.
@@ -279,6 +301,32 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 - **次序**: 后继在父的完成事务里创建, 父此刻已是 DONE, 因此整理必然发生在该文件刮削完成之后 — 不需要批次屏障, 也不依赖优先级. 按番号刮削没有 `MediaFile` (库因而未知), 不整理.
 - **失败**: 刮削业务失败 / 崩溃 / 取消都不产生整理 (重试成功后仍会链出). 完成事务失败与后继构建失败这两条路径下文件同样停在「已刮削未落盘」, 开关开着也不会自愈, 需手动整理或重新刮削.
 - **读取**: 整理结果只在任务列表与任务结果里读. 整理是对文件集合的操作, 不是库的属性, 多次整理之间不构成先后关系, 因此库响应不设整理摘要.
+
+## 片长核对与补读视频信息 {#duration}
+
+实际片长 (`media_files.duration`, 秒) 由三处写入: 登记 (`register_media_file`)、库扫描 (`RefreshHandler._sync_media_file`, 仅在本来就要读容器头时顺带写) 与「更新文件标记」的强制重读 (`refresh_video_info`, 读不出时保留原值). 文件大小变了 (内容换了) 时扫描先把片长写成空, 读成功再覆盖. 来源是 `media/video_probe.py` 读到的 General 轨时长 (毫秒换算); **按 General 轨的容器格式判可信, 不看后缀**: MPEG-TS / MPEG-PS / BDAV 等没有容器头的格式不取, 并与视频轨自己的时长交叉核对 (差超过 5 秒且超过 5% 不取). 存量由 `VIDEO_INFO_BACKFILL` 补读, 不在库扫描里整库补读, 避免一次扫描压满 NAS 网络盘; 补读按扩展名 (`.ts` / `.m2ts` / `.mpg` / `.vob` 等, `UNTRUSTED_DURATION_SUFFIXES`) 预先跳过不可信格式、不读盘, 单独计入 `untrusted`; 并发用 `asyncio.TaskGroup`, 一个 worker 出错其余被取消.
+
+**一份副本**: 判定口径在 `parsing/duration.py`. 同一影片的多个文件按 `copy_groups` 分成「一份副本」: 没有分集号的文件各算一份; 有分集号的按 (库, 分组目录, 去掉分集标记后的文件名小写) 合成一份 (多段). 分集号与解析器一致 (`parse_file_info(path).cd`): 先看文件名 (`-cd1` / `-part1` 为强标记; `-A` / `-B` / `-1` 这类后缀是弱标记), 再看直接父目录 `CDn` / `PARTn` (此时分组目录取祖父目录, 因为各段在不同的子目录里). 分组键含去掉分集标记后的文件名, 所以 `X-cd1` / `X-cd2` 一组, 中字副本 `X-C-cd1` / `X-C-cd2` 另成一组. 多份副本 (普通 / 无码 / 破解 / 流出 / 中字、保留两份、跨库) 不相加, 各判各的. 弱后缀也可能是整理保留两份时加的重名后缀, 所以: 孤立的一个弱后缀文件、或与无后缀文件并存的, 都当独立一份副本; 只有一组弱后缀且分集号从 1 起连续时才当多段. 组内分集号重复、或弱后缀分集号不连续的组标记 `ambiguous`, **不判** (不建待审, 现存待审记录不动, 旧 NFO 的文件时长也按未知处理). 同目录还有同一组、但还没挂上影片 (没刮削) 的分段时也先不判, 等它刮削后由刮削钩子重判; 在凑齐之前**自动整理暂缓**这份副本已刮完的分段 (见下文「多段副本凑齐前暂缓整理」). 每份副本的时长相加, 对照 `Metadata.runtime` (分钟), 容差 `max(标称 × video_info.duration_tolerance_percent / 100, video_info.duration_tolerance_minutes)` (默认 10% 与 5 分钟), 差值大于容差才判, 恰好等于算相符, 偏长偏短同样判. 标称缺失 / 为 0、没有文件、副本里任一文件时长缺失都不判 (`duration_judgeable`). 两个容差都为 0 时文案里的实际分钟数用一位小数. **不判 ≠ 相符**: 不判时不新建待审, 但**已有的待审保持现状** (不撤、不补排整理), 与 `ambiguous` 同样处理; 否则重刮丢了标称、或文件内容换了而新时长还没读出, 都会把已拦下的副本放走. 凡是「读不出」都不新建待审: 标称缺失、任一段时长缺失、分集号对不上、传输流 / 节目流不取时长. 这是有意的 (宁可漏判不误拦), 漏掉的由补读任务读到时长后、刮削后、改设置后的重判补上.
+
+不符的写进**身份审核** (`identity_reviews`, 见 [api.md](api.md)): `kind = duration`、`verdict = DURATION`, `reason = "片长不符：标称 X 分 / 实际 Y 分"`, `file_duration` 是该副本总秒数, `differences = [{"field": "runtime", "nfo": X, "online": Y}]` (界面据此按语言拼文案), 挂在该副本编号最小的文件上. **旧 NFO 审核与片长审核分开存**: 唯一键是 `(media_file_id, kind)`, 同一个文件可以同时有两条, 各管各的 — 旧 NFO 导入「通过」只清 `kind = nfo` 的, 片长核对只动 `kind = duration` 的; `DURATION` 行不进大模型重试 (`list_pending_identity_reviews` 只取 `nfo`). `identity_gate` 两种都查, 并按副本拦: 所在副本有待确认的片长不符时, 副本里所有分段都被拦, 同影片另一份相符的副本不受影响; 确认后一起放行. `review_retry` 与 resolve 路由清掉旧 NFO 审核后照常排整理, 由整理处理器里的门卡自然拦住不符的片长, 不绕过门卡.
+
+`Repository.sync_duration_review(metadata_id, tolerance_percent=, tolerance_minutes=)` 在**一个写事务里**读标称片长与各文件时长再判 (批量核对前先用只读素材筛一遍, 只为不给相符的影片开写事务), 对每份副本: 不符且没有记录 → 新建; 已有待确认的 → 数字变了才刷新 (同一原因不重复建); 此前被撤掉 (`RECHECKED`) 的 → 重新转待审; 人工确认 (`CONFIRMED`) 的 → 不动; 相符 → 仍待确认的记为 `RECHECKED` 撤掉; 不判 → 不动. 副本的组成变了而留下的待审也撤掉. 新建或转回待审时用 `stamp_group` 记下当前任务的请求分组 (`group_id`, 任务页按组聚合「等审核」; 不在任务里时保留原值). 被撤掉的副本的全部文件作为 `cleared_files` 返回.
+
+**改番号重刮 / 确认快照**: 待审的判定对象是审核所挂文件**当前**挂的影片, 不是审核行里记的那部: 批量核对的待审集合取「审核行记的影片 ∪ 审核所挂文件当前挂的影片」, `sync_duration_review` 也会处理名下的、但文件已改挂别处或已无影片的残留待审 (文件改挂了别的影片就留给那部影片的核对接手). 重判时审核行的 `metadata_id` 更新为当前影片. 人工确认过的审核只在「同一部影片、标称与实际分钟数都与确认时一致」时保持确认 (与旧 NFO 审核的 `_stays_confirmed` 同一做法, 快照就是审核行里的 `differences`), 影片换了、重刮改了标称、或时长变了, 都转回待审. 批量预筛 (`confirmed_duration_snapshots`) 排除确认过且没变的影片, 不为它们开写事务.
+
+**撤掉或确认后补排整理**: `sync_duration_review` 返回被撤掉的副本 (`cleared_files`), `check_durations` **每部影片判完就立刻**对其中已刮削 (`SCRAPED`) 且所在库开了自动整理的文件补排 `ORGANIZE` (同库合成一个任务), 不等整批跑完. 补排的是自动整理 (`skip_organized=True`): 已按当前刮削结果整理过的文件执行时跳过 (`organized_media_file_ids`), 补排走统一入口 `Repository.enqueue_organize` (见上「单入口」): 已在同选项排队 (`QUEUED`) 整理里的文件复用那条任务、不重复排; 刮削触发的核对排除刮到的那个文件 (刮削自己已为它排了整理后继). 审核页确认片长不符 (`resolve`) 同样为整份副本补排, 并回到拦下它的那一组 (`group_id=review.group_id`). 补排不在 `sync_duration_review` 的事务里: 入队失败时审核已撤、之后的核对也不会再为它补排, 这批文件停在「已刮削未整理」, 要等它们再被刮削 (派整理后继) 或手动整理; 失败记 error 日志 (带文件 id), 不中断其余影片的核对.
+
+**多段副本凑齐前暂缓整理**: 先刮完的分段若先被整理走, 会与后刮完的分段分到两个目录, 各自被判成「片长不符」. 所以自动整理 (`skip_organized=True`) 的门卡对「所在多段副本同目录还有没挂上影片的同组分段」(`duration_segments_pending`) 的文件暂缓: 不建审核, 结果里记 `segments_pending` 冲突, 工作文件记「分段待齐」. 最后一段刮完、刮削钩子核对没挂上待审时, `release_completed_copy` 为这份副本的其余分段补排整理 (刮到的那一段由刮削后继负责). **出口**: 手动 / 批量提交的整理 (`skip_organized` 为假) 不受暂缓限制, 是剩下的分段永远刮不成 (番号认不出、站点查不到) 时的出路; 把不要的分段删掉或移走后, 手动整理或重刮剩下的分段也会放行. 暂缓不建审核、不会永久扣住: 它只看当下有没有没刮完的同组分段.
+
+核对的触发时机 (都只读库里已存的时长与标称片长, 不碰磁盘):
+- 刮削完成后 (`ScrapeHandler`, 对该影片). **不 fail-open**: 核对本身出错时记错误, 且这次不排自动整理后继 (否则片长不符的文件可能在审核记录建出来之前被整理走), 刮削仍算成功, 结果载荷里 `duration_check_failed: true` (没出错时不出现);
+- 库扫描结束时对时长有变化的影片, 以及「更新文件标记」强制重读后时长有变化的影片 (这一支核对出错只记日志, 不让该项失败);
+- **删掉文件行之后**: 外键开着时挂在被删文件上的片长审核随行级联删除, 同一份副本剩下的分段若不重判, 门卡就会放行. 删行的仓储方法 (`delete_media_file`、`batch_delete_media_files`、`delete_missing_media_file`) 都返回 `RemovedMediaFiles` (删了几行、删前挂的影片), 调用方一律交给 `recheck_after_removal` 重判: 文件系统监视器的删除事件、库扫描移除、整理的清理、清理任务、删除任务、媒体文件删除 API (单个与批量)、重复审核的替换 / 保留旧的、弃置. `tests/handlers/test_duration_removal_paths.py` 逐处核对 `src` 里每个删行调用所在的函数都调了重判. 例外两处: 整理提交 (`commit_organized_media_file`: 文件是被挪走、行被占用行接替, 不是少了一段, 整理途中重判会把同一份副本还没挪的分段误判成不符) 与删库 (整库的行都删了, 副本按库分组, 其余库不受影响). 整理的清理重判出错时, 这次不放行受影响影片的文件 (记 warning); 其余路径出错只记日志, 由下一次扫描 / 启动 / 改设置的重判兜底;
+- 改番号重刮: 文件从旧影片改挂新影片时, 刮削钩子对新旧两部影片都核对 (旧影片那边的副本少了一段);
+- `VIDEO_INFO_BACKFILL` 结束时 (范围内全部已绑定影片, 含此前已读好的: 上一轮中断而没来得及核对的在这里补上);
+- **保存 `video_info` 设置时**: `PATCH /config` 之后 `AppRuntime.schedule_duration_recheck()` 比较新旧 `video_info`, 有变化就在后台对全库重判 (与评分重算同一做法: 新一轮取代未完成的上一轮; 关机时取消并等待). 选这种而不是「重判按钮」, 是因为保存即生效不会漏、重判只读库很快、没有「改了设置忘了点」的状态; 启动时也对一遍, 兜底手改 `config.toml`.
+
+旧 NFO 导入的 `FILE_RUNTIME` 判据 (`aggregate/reconcile.py::assess_difference`) 用的「文件时长」是同一套副本合计 (`Repository.copy_duration`: 多段相加, 缺一段或带 cd 编号却还没绑定影片时为未知), 不再拿单段去比整片标称.
 
 ## 分类重名查重
 

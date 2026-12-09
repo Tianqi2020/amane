@@ -1,4 +1,4 @@
-import { Alert, Badge, Group, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Alert, Badge, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -10,7 +10,12 @@ import {
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { OrganizeResult, SiteOutcomeKind, SiteOutcomeRecord } from "@/client/types.gen";
+import type {
+  ExcludedSource,
+  OrganizeResult,
+  SiteOutcomeKind,
+  SiteOutcomeRecord,
+} from "@/client/types.gen";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -42,6 +47,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
         <>
           <MetadataLink metadataId={metadataId} />
           <OutcomeGroups outcomes={outcomes} />
+          <ExcludedSources items={result.excluded_sources ?? []} />
+          <ExcludedSources items={result.disputed_sources ?? []} disputed />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -96,8 +103,12 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <FacetDedupCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
+    case "video_info_backfill":
+      return <VideoInfoCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
+    case "tag_translate_leftover":
+      return <TagTranslateLeftoverCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
@@ -215,6 +226,42 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
   );
 }
 
+function VideoInfoCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "video_info_backfill" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const unreadable = result.unreadable ?? 0;
+  const flagged = result.duration_flagged ?? 0;
+  const untrusted = result.untrusted ?? 0;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.videoInfo.probed", { value: result.probed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.videoInfo.skipped", { value: result.skipped ?? 0 })}
+      </Badge>
+      {unreadable > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.videoInfo.unreadable", { value: unreadable })}
+        </Badge>
+      )}
+      {untrusted > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.videoInfo.untrusted", { value: untrusted })}
+        </Badge>
+      )}
+      {flagged > 0 && (
+        <Badge variant="light" color="orange">
+          {t("result.videoInfo.flagged", { value: flagged })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
 function NfoFieldSyncCounts({
   result,
 }: {
@@ -303,6 +350,66 @@ function TagTranslationRepairCounts({
           ),
       )}
     </Group>
+  );
+}
+
+function TagTranslateLeftoverCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "tag_translate_leftover" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const items = result.items ?? [];
+  const badges = [
+    ["candidates", result.candidates ?? 0, "gray"],
+    ["translated", result.translated ?? 0, "teal"],
+    ["merged", result.merged ?? 0, "teal"],
+    ["tagsChanged", result.tags_changed ?? 0, "blue"],
+    ["metadataAffected", result.metadata_affected ?? 0, "blue"],
+    ["nfoSyncTasks", result.nfo_sync_tasks ?? 0, "gray"],
+    ["failed", result.failed ?? 0, "yellow"],
+    ["skipped", result.skipped ?? 0, "yellow"],
+  ] as const;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        {result.dry_run && (
+          <Badge variant="light" color="yellow">
+            {t("result.tagLeftover.dryRun")}
+          </Badge>
+        )}
+        {badges.map(([key, value, color]) => (
+          <Badge key={key} variant="light" color={color}>
+            {t(`result.tagLeftover.${key}`, { value })}
+          </Badge>
+        ))}
+      </Group>
+      {result.nfo_sync_disabled && (
+        <Text size="xs" c="yellow">
+          {t("result.tagLeftover.nfoSyncDisabled")}
+        </Text>
+      )}
+      {result.backup && (
+        <Text size="xs" c="dimmed">
+          {t("result.tagLeftover.backup", { value: result.backup })}
+        </Text>
+      )}
+      {items.length > 0 && (
+        <ScrollArea.Autosize mah={240}>
+          <Stack gap={2}>
+            {items.map((item) => (
+              <Text key={item.source} size="xs">
+                {item.source} → {item.new_name ?? item.translated ?? "?"} (
+                {t("result.tagLeftover.films", { count: item.films ?? 0 })}
+                {item.merged ? `, ${t("result.tagLeftover.merge")}` : ""}) ·{" "}
+                {t(`result.tagLeftover.status.${item.status}`)}
+                {item.reason ? `: ${item.reason}` : ""}
+              </Text>
+            ))}
+          </Stack>
+        </ScrollArea.Autosize>
+      )}
+    </Stack>
   );
 }
 
@@ -662,6 +769,33 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
           {t("result.organize.conflictsTruncated", { count: dropped })}
         </Text>
       ) : null}
+    </Stack>
+  );
+}
+
+/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
+function ExcludedSources({
+  items,
+  disputed = false,
+}: {
+  items: ExcludedSource[];
+  disputed?: boolean;
+}) {
+  const { t } = useTranslation("tasks");
+  if (items.length === 0) return null;
+  return (
+    <Stack gap={4}>
+      {items.map((item) => (
+        <Text key={item.site} size="sm" c="orange">
+          {t(disputed ? "result.disputed" : "result.excluded", {
+            site: item.site,
+            main: (item.conflicts_with ?? []).join(", "),
+            dimensions: (item.dimensions ?? [])
+              .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
+              .join(t("result.excludedSeparator")),
+          })}
+        </Text>
+      ))}
     </Stack>
   );
 }
