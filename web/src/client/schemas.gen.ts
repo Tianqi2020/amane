@@ -6781,7 +6781,7 @@ export const HotSettingsSchema = {
                 concurrency: 10,
                 poll_interval: 2,
                 start_interval: 0,
-                shutdown_timeout: 0,
+                shutdown_timeout: 3,
                 held_types: []
             }
         },
@@ -20557,7 +20557,7 @@ export const WorkerConfigSchema = {
             maximum: 120,
             minimum: 0,
             title: 'Shutdown Timeout',
-            default: 0,
+            default: 3,
             'x-hidden': true
         },
         held_types: {

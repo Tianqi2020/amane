@@ -32,7 +32,7 @@ SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回.
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE, TaskType.ORGANIZE)
 
-_DEFAULT_SHUTDOWN_TIMEOUT = 0
+_DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
 MAIN_LOOP_STOP_TIMEOUT = 5.0
 # 主循环崩溃后的退避重启: 首次等待与单次上限, 每次崩溃翻倍直到上限.
