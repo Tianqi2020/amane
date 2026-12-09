@@ -1,24 +1,26 @@
-"""重新开始: 清掉本次重刮范围内上一轮的字段 / 身份审核, 保留人工结论与其余数据."""
+"""重新开始: 清掉一定会重新读旧 NFO 的重刮范围内上一轮的字段审核并解锁, 身份待审与人工结论保留."""
 
 from pathlib import Path
 
 import pytest
-from sqlmodel import col, select
 
+from amane.app import resume
 from amane.app.resume import restart_unfinished, snapshot_unfinished
 from amane.db.models import (
     IdentityResolution,
-    IdentityReview,
     IdentityReviewStatus,
     IdentityVerdict,
+    MediaFileStatus,
     MetadataField,
     NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
+    TaskStatus,
     TaskType,
 )
 from amane.db.repo_types import WriteMode
 from amane.db.repository import Repository
+from amane.handlers.identity import identity_gate
 from amane.scheduler.worker import AsyncWorker
 from tests.api.test_task_resume import _restarted
 
@@ -29,14 +31,16 @@ def _no_claiming(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(AsyncWorker, "start", lambda self: None)
 
 
-def _field_review(field: MetadataField, status: NfoReviewStatus) -> NfoFieldReview:
+def _review(
+    field: MetadataField, status: NfoReviewStatus, choice: NfoReviewChoice | None = None, **values: str
+) -> NfoFieldReview:
     return NfoFieldReview(
         metadata_id=0,
         field=field,
         status=status,
-        choice=NfoReviewChoice.NFO if status is NfoReviewStatus.MANUAL else None,
-        nfo_value="a",
-        online_value="b",
+        choice=choice,
+        nfo_value=values.get("nfo", "a"),
+        online_value=values.get("online", "b"),
     )
 
 
@@ -53,42 +57,38 @@ async def _hold(repo: Repository, media_id: int, meta_id: int) -> None:
     )
 
 
-async def _seed_reviews(repo: Repository, root: Path) -> dict[str, int]:
-    """in: 有排队刮削的影片; out: 没有排队刮削的影片. 两边都有待审 / 大模型 / 人工字段审核与身份待审."""
-    lib = await repo.create_library(name="rc", path=str(root))
-    assert lib.id is not None
-    ids: dict[str, int] = {}
-    for key in ("in", "out", "confirmed"):
-        number = f"{key.upper()}-001"
-        meta = await repo.upsert_metadata(number, title="标题", raw={"nfo": {"title": "旧"}})
-        assert meta.id is not None
-        await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, user_rating=8.0)
-        media = await repo.create_media_file(lib.id, path=str(root / f"{number}.mp4"))
-        assert media.id is not None
-        await repo.update_media_file(media.id, metadata_id=meta.id)
-        await repo.replace_nfo_reviews(
-            meta.id,
-            [
-                _field_review(MetadataField.TITLE, NfoReviewStatus.PENDING),
-                _field_review(MetadataField.PLOT, NfoReviewStatus.LLM),
-                _field_review(MetadataField.STUDIO, NfoReviewStatus.MANUAL),
-            ],
-        )
-        await _hold(repo, media.id, meta.id)
-        ids[f"{key}_media"], ids[f"{key}_meta"] = media.id, meta.id
-    review = await repo.get_identity_review_by_media(ids["confirmed_media"])
-    assert review is not None and review.id is not None
-    await repo.resolve_identity(review.id, IdentityResolution.CONFIRMED)
-    for key in ("in", "confirmed"):
-        await repo.create_task(TaskType.SCRAPE, {"number": f"{key.upper()}-001", "media_file_id": ids[f"{key}_media"]})
-    return ids
+async def _seed_movie(repo: Repository, lib_id: int, root: Path, key: str, *, title: str = "a") -> tuple[int, int]:
+    """一部带审核的片: title 待审 (沿用旧 NFO, 锁 + 来源旧 NFO), plot 大模型选网上 (锁), studio 人工 (锁); 身份待审."""
+    number = f"{key.upper()}-001"
+    meta = await repo.upsert_metadata(number, raw={"nfo": {"title": "旧"}})
+    assert meta.id is not None
+    await repo.update_metadata(
+        meta.id,
+        mode=WriteMode.MANUAL,
+        title=title,
+        plot="b",
+        studio="s",
+        user_rating=8.0,
+        field_sources={"title": "local_nfo"},
+    )
+    media = await repo.create_media_file(lib_id, path=str(root / f"{number}.mp4"))
+    assert media.id is not None
+    await repo.update_media_file(media.id, metadata_id=meta.id)
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            _review(MetadataField.TITLE, NfoReviewStatus.PENDING),
+            _review(MetadataField.PLOT, NfoReviewStatus.LLM, NfoReviewChoice.ONLINE),
+            _review(MetadataField.STUDIO, NfoReviewStatus.MANUAL, NfoReviewChoice.NFO),
+        ],
+    )
+    await _hold(repo, media.id, meta.id)
+    return media.id, meta.id
 
 
-async def _mark_pending(app) -> None:
-    """播种发生在启动之后: 把现有排队任务收进快照并进入「等待决定」."""
-    runtime = app.state.runtime
-    runtime.resume_scope = await snapshot_unfinished(runtime.repo)
-    runtime.resume_pending = True
+def _id(task) -> int:
+    assert task.id is not None
+    return task.id
 
 
 async def _statuses(repo: Repository, meta_id: int) -> set[NfoReviewStatus]:
@@ -96,70 +96,163 @@ async def _statuses(repo: Repository, meta_id: int) -> set[NfoReviewStatus]:
     return {row.review.status for row in rows}
 
 
+async def _restart(repo: Repository, **kwargs: bool) -> resume.ResumeOutcome:
+    return await restart_unfinished(repo, await snapshot_unfinished(repo), **kwargs)
+
+
+async def _locked(repo: Repository, meta_id: int) -> list[str]:
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None
+    return list(meta.locked_fields)
+
+
 class TestRestartClearsReviews:
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_clears_only_scope_and_keeps_manual(self, tmp_path: Path):
+    async def test_legacy_nfo_scrape_clears_unlocks_and_keeps_the_rest(self, tmp_path: Path):
         async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
             repo: Repository = app.state.runtime.repo
-            ids = await _seed_reviews(repo, tmp_path / "files")
-            scope = await snapshot_unfinished(repo)
-            outcome = await restart_unfinished(repo, scope)
-            # 范围内: in + confirmed 各 2 条 (待审 + 大模型); 人工的保留.
-            assert outcome.cleared_field_reviews == 4
-            assert outcome.cleared_identity_reviews == 1  # in 的待审; confirmed 已处理, 保留
-            assert await _statuses(repo, ids["in_meta"]) == {NfoReviewStatus.MANUAL}
-            assert await _statuses(repo, ids["confirmed_meta"]) == {NfoReviewStatus.MANUAL}
-            # 范围外: 原样.
-            assert await _statuses(repo, ids["out_meta"]) == {
-                NfoReviewStatus.PENDING,
-                NfoReviewStatus.LLM,
-                NfoReviewStatus.MANUAL,
-            }
-            out_review = await repo.get_identity_review_by_media(ids["out_media"])
-            assert out_review is not None and out_review.status is IdentityReviewStatus.PENDING
-            confirmed = await repo.get_identity_review_by_media(ids["confirmed_media"])
-            assert confirmed is not None and confirmed.resolution is IdentityResolution.CONFIRMED
-
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_identity_hold_is_lifted_and_data_untouched(self, tmp_path: Path):
-        from amane.handlers.identity import identity_gate
-
-        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
-            repo: Repository = app.state.runtime.repo
-            ids = await _seed_reviews(repo, tmp_path / "files")
-            media = (await repo.list_media_files(ids=[ids["in_media"]], limit=None))[0]
+            lib = await repo.create_library(name="rc", path=str(tmp_path / "files"))
+            assert lib.id is not None
+            media_id, meta_id = await _seed_movie(repo, lib.id, tmp_path / "files", "in")
+            out_media, out_meta = await _seed_movie(repo, lib.id, tmp_path / "files", "out")
+            await repo.create_task(TaskType.SCRAPE, {"number": "IN-001", "media_file_id": media_id, "legacy_nfo": True})
+            outcome = await _restart(repo)
+            assert outcome.cleared_field_reviews == 2  # 待审 + 大模型; 人工的保留
+            assert await _statuses(repo, meta_id) == {NfoReviewStatus.MANUAL}
+            # 来自导入的锁解开, 人工写入的 studio 保持锁定.
+            assert await _locked(repo, meta_id) == ["studio"]
+            # 身份待审不删: 暂扣保持到重新判定.
+            media = (await repo.list_media_files(ids=[media_id], limit=None))[0]
             assert await identity_gate(repo, media) is not None
-            await restart_unfinished(repo, await snapshot_unfinished(repo))
-            assert await identity_gate(repo, media) is None  # 删掉待审即解除暂扣
-            meta = await repo.get_metadata(ids["in_meta"])
+            meta = await repo.get_metadata(meta_id)
             assert meta is not None
             assert meta.raw == {"nfo": {"title": "旧"}}
             assert meta.user_rating == 8.0
-            assert meta.title == "标题"
+            assert meta.title == "a"
+            # 没有排队刮削的片原样.
+            assert len(await _statuses(repo, out_meta)) == 3
+            assert sorted(await _locked(repo, out_meta)) == ["plot", "studio", "title"]
+            out_review = await repo.get_identity_review_by_media(out_media)
+            assert out_review is not None and out_review.status is IdentityReviewStatus.PENDING
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_api_continue_clears_nothing(self, tmp_path: Path):
+    async def test_value_changed_after_import_stays_locked(self, tmp_path: Path):
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            lib = await repo.create_library(name="rc", path=str(tmp_path / "files"))
+            assert lib.id is not None
+            # title 与待审记录里的旧 NFO 值不同: 导入之后被人改过, 拿不准, 保持锁定.
+            media_id, meta_id = await _seed_movie(repo, lib.id, tmp_path / "files", "in", title="手改")
+            await repo.create_task(TaskType.SCRAPE, {"number": "IN-001", "media_file_id": media_id, "legacy_nfo": True})
+            await _restart(repo)
+            assert await _statuses(repo, meta_id) == {NfoReviewStatus.MANUAL}
+            assert sorted(await _locked(repo, meta_id)) == ["studio", "title"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_scrapes_that_may_not_read_legacy_nfo_clear_nothing(self, tmp_path: Path):
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            root = tmp_path / "files"
+            lib = await repo.create_library(name="rc", path=str(root))
+            assert lib.id is not None
+            plain_media, plain_meta = await _seed_movie(repo, lib.id, root, "plain")
+            number_media, number_meta = await _seed_movie(repo, lib.id, root, "number")
+            refresh_media, refresh_meta = await _seed_movie(repo, lib.id, root, "refresh")
+            await repo.create_task(TaskType.SCRAPE, {"number": "PLAIN-001", "media_file_id": plain_media})
+            # 只按番号 (没有文件) 的刮削, 即便载荷带 legacy_nfo 也不读旧 NFO.
+            await repo.create_task(TaskType.SCRAPE, {"number": "NUMBER-001"})
+            # 刷新派生的刮削: 刷新覆盖该文件, 派生载荷不带 legacy_nfo.
+            await repo.update_media_file(refresh_media, status=MediaFileStatus.PENDING)
+            await repo.create_task(TaskType.REFRESH, {"library_id": lib.id})
+            await repo.create_task(TaskType.SCRAPE, {"number": "REFRESH-001", "media_file_id": refresh_media})
+            assert number_media  # 该文件没有排队刮削
+            outcome = await _restart(repo)
+            assert outcome.cleared_field_reviews == 0
+            for meta_id in (plain_meta, number_meta, refresh_meta):
+                assert len(await _statuses(repo, meta_id)) == 3
+                assert sorted(await _locked(repo, meta_id)) == ["plot", "studio", "title"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_auto_on_scrape_covers_plain_scrape_with_file(self, tmp_path: Path):
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            lib = await repo.create_library(name="rc", path=str(tmp_path / "files"))
+            assert lib.id is not None
+            media_id, meta_id = await _seed_movie(repo, lib.id, tmp_path / "files", "in")
+            await repo.create_task(TaskType.SCRAPE, {"number": "IN-001", "media_file_id": media_id})
+            outcome = await _restart(repo, auto_on_scrape=True)
+            assert outcome.cleared_field_reviews == 2
+            assert await _statuses(repo, meta_id) == {NfoReviewStatus.MANUAL}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_cancel_failure_leaves_reviews_and_old_tasks(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            lib = await repo.create_library(name="rc", path=str(tmp_path / "files"))
+            assert lib.id is not None
+            media_id, meta_id = await _seed_movie(repo, lib.id, tmp_path / "files", "in")
+            old = await repo.create_task(
+                TaskType.SCRAPE, {"number": "IN-001", "media_file_id": media_id, "legacy_nfo": True}
+            )
+            scope = await snapshot_unfinished(repo)
+            real_cancel = resume._cancel
+            calls: list[int] = []
+
+            async def failing_cancel(repo_: Repository, tasks):
+                calls.append(len(tasks))
+                if len(calls) == 1:
+                    raise RuntimeError("boom")
+                return await real_cancel(repo_, tasks)
+
+            monkeypatch.setattr(resume, "_cancel", failing_cancel)
+            with pytest.raises(RuntimeError):
+                await restart_unfinished(repo, scope)
+            assert len(await _statuses(repo, meta_id)) == 3
+            assert sorted(await _locked(repo, meta_id)) == ["plot", "studio", "title"]
+            assert (await repo.find_tasks(task_ids=[_id(old)]))[0].status is TaskStatus.QUEUED
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_clearing_failure_only_warns(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        async with _restarted(tmp_path, "ask", seed=False) as (app, _client, _):
+            repo: Repository = app.state.runtime.repo
+            lib = await repo.create_library(name="rc", path=str(tmp_path / "files"))
+            assert lib.id is not None
+            media_id, meta_id = await _seed_movie(repo, lib.id, tmp_path / "files", "in")
+            old = await repo.create_task(
+                TaskType.SCRAPE, {"number": "IN-001", "media_file_id": media_id, "legacy_nfo": True}
+            )
+
+            async def failing(_ids):
+                raise RuntimeError("boom")
+
+            monkeypatch.setattr(repo, "clear_stale_field_reviews", failing)
+            outcome = await _restart(repo)
+            assert outcome.cleared_field_reviews == 0
+            assert outcome.cancelled == 1 and outcome.resubmitted_scrapes == 1  # 任务照常重排
+            assert (await repo.find_tasks(task_ids=[_id(old)]))[0].status is not TaskStatus.QUEUED
+            assert len(await _statuses(repo, meta_id)) == 3
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_api_restart_reports_count_and_continue_clears_nothing(self, tmp_path: Path):
         async with _restarted(tmp_path, "ask", seed=False) as (app, client, _):
             repo: Repository = app.state.runtime.repo
-            ids = await _seed_reviews(repo, tmp_path / "files")
-            await _mark_pending(app)
+            lib = await repo.create_library(name="rc", path=str(tmp_path / "files"))
+            assert lib.id is not None
+            media_id, meta_id = await _seed_movie(repo, lib.id, tmp_path / "files", "in")
+            await repo.create_task(TaskType.SCRAPE, {"number": "IN-001", "media_file_id": media_id, "legacy_nfo": True})
+            runtime = app.state.runtime
+            runtime.resume_scope = await snapshot_unfinished(repo)
+            runtime.resume_pending = True
             resp = await client.post("tasks/resume", json={"action": "continue"})
             assert resp.status_code == 200
             assert resp.json()["cleared_field_reviews"] == 0
-            assert resp.json()["cleared_identity_reviews"] == 0
-            assert len(await _statuses(repo, ids["in_meta"])) == 3
-
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_api_restart_reports_counts(self, tmp_path: Path):
-        async with _restarted(tmp_path, "ask", seed=False) as (app, client, _):
-            repo: Repository = app.state.runtime.repo
-            ids = await _seed_reviews(repo, tmp_path / "files")
-            await _mark_pending(app)
+            assert "cleared_identity_reviews" not in resp.json()
+            assert len(await _statuses(repo, meta_id)) == 3
+            runtime.resume_pending = True
             resp = await client.post("tasks/resume", json={"action": "restart"})
             assert resp.status_code == 200
-            body = resp.json()
-            assert body["cleared_field_reviews"] == 4
-            assert body["cleared_identity_reviews"] == 1
-            async with repo._session() as session:
-                left = (await session.exec(select(IdentityReview).where(col(IdentityReview.status) == "pending"))).all()
-            assert [r.media_file_id for r in left] == [ids["out_media"]]
+            assert resp.json()["cleared_field_reviews"] == 2
+            assert await _statuses(repo, meta_id) == {NfoReviewStatus.MANUAL}
+            review = await repo.get_identity_review_by_media(media_id)
+            assert review is not None and review.status is IdentityReviewStatus.PENDING
+            assert review.resolution is not IdentityResolution.CONFIRMED
