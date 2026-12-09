@@ -75,3 +75,18 @@ async def test_get_actor_genders_uses_display_name_then_alias(repo: Repository) 
     assert genders["FemaleDisplay"] is ActorGender.FEMALE
     assert genders["Plain"] is ActorGender.UNKNOWN
     assert "Nobody" not in genders
+
+
+async def test_actor_entities_by_names_batches_and_skips_ambiguous(repo: Repository) -> None:
+    """聚合判同一人用: 展示名 / 别名命中单一实体给 id 与性别; 命中多个实体不给 id; 没命中不出现."""
+    await repo.upsert_metadata(
+        number="EE-1",
+        actors=["Alpha(SharedAlias, AlphaAlias)", "Beta(SharedAlias)", "Gamma"],
+        actor_genders={"Alpha(SharedAlias, AlphaAlias)": ActorGender.FEMALE, "Gamma": ActorGender.MALE},
+    )
+    found = await repo.actor_entities_by_names(["Alpha", "AlphaAlias", "SharedAlias", "Gamma", "Nobody"])
+    assert found["Alpha"][0] == found["AlphaAlias"][0] and len(found["Alpha"][0]) == 1
+    assert found["Alpha"][1] is ActorGender.FEMALE
+    assert found["SharedAlias"][0] == frozenset()
+    assert found["Gamma"][1] is ActorGender.MALE
+    assert "Nobody" not in found
