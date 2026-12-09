@@ -15,3 +15,10 @@ class Translator(Protocol):
         ``use_cache=False`` 时跳过缓存读取, 但仍回写以刷新缓存.
         """
         ...
+
+
+@runtime_checkable
+class TranslationOutputs(Protocol):
+    """可答「这段文本是不是翻译缓存里的某条译文」的翻译器 (带缓存的实现)."""
+
+    async def is_cached_output(self, text: str, field: MetadataField) -> bool: ...
