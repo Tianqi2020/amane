@@ -1639,6 +1639,23 @@ export type DiscardArchiveStatus = {
 };
 
 /**
+ * DiscardBatchSkipped
+ */
+export type DiscardBatchSkipped = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    reason: DiscardSkipReason;
+    /**
+     * Detail
+     *
+     * 人读的说明 (与单部端点的错误文字一致)
+     */
+    detail?: string;
+};
+
+/**
  * DiscardConfig
  *
  * 弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走.
@@ -1767,6 +1784,13 @@ export type DiscardResult = {
      */
     leftovers?: Array<string>;
 };
+
+/**
+ * DiscardSkipReason
+ *
+ * 批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应.
+ */
+export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'record_corrupt';
 
 /**
  * DiscardedArchive
@@ -4959,6 +4983,72 @@ export type MetadataDiscardArchivesResponse = {
 };
 
 /**
+ * MetadataDiscardBatchItem
+ */
+export type MetadataDiscardBatchItem = {
+    /**
+     * Reasons
+     *
+     * 弃置原因; 去首尾空白、去空、去重
+     */
+    reasons?: Array<string>;
+    /**
+     * Comment
+     *
+     * 文字评价, 可空
+     */
+    comment?: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+};
+
+/**
+ * MetadataDiscardBatchRequest
+ *
+ * 批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409).
+ */
+export type MetadataDiscardBatchRequest = {
+    /**
+     * Items
+     *
+     * 待弃置的影片; 重复 id 只取第一条
+     */
+    items: Array<MetadataDiscardBatchItem>;
+};
+
+/**
+ * MetadataDiscardBatchResponse
+ */
+export type MetadataDiscardBatchResponse = {
+    /**
+     * Submitted
+     *
+     * 成功入队的任务数
+     */
+    submitted: number;
+    /**
+     * Skipped
+     *
+     * 被跳过的影片及原因
+     */
+    skipped: Array<DiscardBatchSkipped>;
+    /**
+     * Task Ids
+     *
+     * 入队的任务 id 列表
+     */
+    task_ids: Array<number>;
+    /**
+     * Group Id
+     *
+     * 这一批任务所在的任务组; 没有入队时为空
+     */
+    group_id?: number | null;
+};
+
+/**
  * MetadataDiscardRequest
  *
  * 弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.
@@ -4976,6 +5066,24 @@ export type MetadataDiscardRequest = {
      * 文字评价, 可空
      */
     comment?: string;
+};
+
+/**
+ * MetadataDiscardRestoreBatchRequest
+ */
+export type MetadataDiscardRestoreBatchRequest = {
+    /**
+     * Ids
+     *
+     * Metadata ID 列表
+     */
+    ids: Array<number>;
+    /**
+     * Clear Only
+     *
+     * 同单部撤销的 clear_only, 对整批生效
+     */
+    clear_only?: boolean;
 };
 
 /**
@@ -12651,6 +12759,31 @@ export type DiscardMetadataResponses = {
 
 export type DiscardMetadataResponse = DiscardMetadataResponses[keyof DiscardMetadataResponses];
 
+export type DiscardMetadataBatchData = {
+    body: MetadataDiscardBatchRequest;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/discard/batch';
+};
+
+export type DiscardMetadataBatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DiscardMetadataBatchError = DiscardMetadataBatchErrors[keyof DiscardMetadataBatchErrors];
+
+export type DiscardMetadataBatchResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardBatchResponse;
+};
+
+export type DiscardMetadataBatchResponse = DiscardMetadataBatchResponses[keyof DiscardMetadataBatchResponses];
+
 export type GetDiscardArchivesData = {
     body?: never;
     path: {
@@ -12710,6 +12843,31 @@ export type RestoreDiscardResponses = {
 };
 
 export type RestoreDiscardResponse = RestoreDiscardResponses[keyof RestoreDiscardResponses];
+
+export type RestoreDiscardBatchData = {
+    body: MetadataDiscardRestoreBatchRequest;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/discard/restore/batch';
+};
+
+export type RestoreDiscardBatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestoreDiscardBatchError = RestoreDiscardBatchErrors[keyof RestoreDiscardBatchErrors];
+
+export type RestoreDiscardBatchResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardBatchResponse;
+};
+
+export type RestoreDiscardBatchResponse = RestoreDiscardBatchResponses[keyof RestoreDiscardBatchResponses];
 
 export type ListNfoReviewsData = {
     body?: never;
