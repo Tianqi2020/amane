@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..config import HotSettings, NfoConfig
+from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import Library, MediaFile, OrganizeIntent
-from ..db.repo_types import MediaFileUpdates
+from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -80,6 +80,7 @@ from ._common import (
     sync_effective_definition,
 )
 from .duplicates import duplicate_gate
+from .duration_review import recheck_after_removal
 from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
 from .models import (
@@ -1229,6 +1230,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 Path((organize_target or library).path), self._safe_dirs, library.name, library.path
             )
         live: list[MediaFile] = []
+        removed: list[RemovedMediaFiles] = []  # 删掉的行: 删完重判片长 (副本少了一份)
         prune_total = len(indexed)
         if prune_total:
             await self.report_progress(0, prune_total, "prune")
@@ -1238,7 +1240,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
                     if missing or not is_descendant(mf_path, library_root) or is_in_reserved_dir(mf_path):
                         # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
-                        if not await self._repo.delete_missing_media_file(mf.id, mf.path):
+                        if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
+                            removed.append(gone)
+                        else:
                             intent = await self._repo.get_organize_intent(mf.id)
                             if intent is not None:
                                 await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs)
@@ -1253,6 +1257,18 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             # 例如库曾用 patterns 收过 .txt). 仍按索引落盘, 不按扫描 glob 再裁一次.
                             live.append(mf)
                 await self.report_progress(i, prune_total, "prune")
+            if not await recheck_after_removal(self._repo, self._hot().video_info, removed):
+                # 重判出错: 剩下的分段可能刚失去挂在被删文件上的片长审核, 这次不放行它们. 之后的整理不会再为此重判
+                # (要等启动、库扫描或改容差时的核对), 所以记 warning 带文件 id.
+                affected = {i for gone in removed for i in gone.metadata_ids}
+                held_back = [mf for mf in live if mf.metadata_id in affected]
+                if held_back:
+                    logger.warning(
+                        "organize skipped files after failed duration recheck",
+                        media_file_ids=[mf.id for mf in held_back],
+                    )
+                    skipped += len(held_back)
+                    live = [mf for mf in live if mf.metadata_id not in affected]
         else:
             live = indexed
 
@@ -1318,6 +1334,32 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 source=path_str,
                                 note=f"视频是否为这部片待确认 ({held.verdict.value})"
                                 + (f": {held.reason}" if held.reason else ""),
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    if (
+                        payload.skip_organized
+                        and media_file.id is not None
+                        and await self._repo.duration_segments_pending(media_file.id)
+                    ):
+                        # 多段副本还没凑齐 (同目录有同组分段还没挂上影片): 自动整理暂缓, 不建审核. 先整理走的分段会与后刮完的
+                        # 分到两个目录, 各自被判成「片长不符」. 最后一段刮完、核对通过后由刮削补排整组 (release_completed_copy);
+                        # 手动整理 (skip_organized 为假) 不受此限, 是剩下的分段刮不成时的出口.
+                        conflicted += _record_conflicts(
+                            conflicts,
+                            [
+                                OrganizeConflict(
+                                    path=path_str, target="", reason=OrganizeConflictReason.segments_pending
+                                )
+                            ],
+                        )
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.SEGMENTS_PENDING,
+                                number=metadata.number,
+                                source=path_str,
+                                note="同一份副本还有分段没刮削, 刮完后自动补排; 也可手动整理",
                             )
                         await self.report_progress(i, total, file_path.name)
                         continue
@@ -1786,9 +1828,10 @@ def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[tuple[int, str]]
 class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
     """不因缺少 MediaFile 而删除 Metadata."""
 
-    def __init__(self, repo: Repository, resource_store: ResourceStore):
+    def __init__(self, repo: Repository, resource_store: ResourceStore, video_info: VideoInfoConfig | None = None):
         super().__init__(payload_t=CleanupPayload, result_t=CleanupResult)
         self._repo = repo
+        self._video_info = video_info
         self._resource_store = resource_store
 
     async def handle(self, payload: CleanupPayload) -> TaskResult[CleanupResult]:
@@ -1804,14 +1847,18 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
                 batch = await self._repo.list_media_files(limit=page, offset=offset)
                 if not batch:
                     break
-                missing_ids.extend(await _missing_media_ids([(mf.id, mf.path) for mf in batch if mf.id is not None]))
+                found = await _missing_media_ids([(mf.id, mf.path) for mf in batch if mf.id is not None])
+                missing_ids.extend(found)
                 offset += len(batch)
                 if len(batch) < page:
                     break
+            removed: list[RemovedMediaFiles] = []
             for media_id, media_path in missing_ids:
                 # 路径已被整理改走或有未收尾的整理意图的行不删.
-                if await self._repo.delete_missing_media_file(media_id, media_path):
-                    files_removed += 1
+                if gone := await self._repo.delete_missing_media_file(media_id, media_path):
+                    files_removed += gone.count
+                    removed.append(gone)
+            await recheck_after_removal(self._repo, self._video_info, removed)
 
         # 删除不被 Metadata / Actor URL 引用的 Resource.
         if payload.remove_unreferenced_resources:

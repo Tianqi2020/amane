@@ -20,6 +20,7 @@ from ..db.profiling import DbLogPolicy
 from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LibraryTaskLocks
+from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
@@ -238,6 +239,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     else:
         logger.info("ratings recomputed", changed=rating_changed)
 
+    # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
+    try:
+        duration_summary = await check_durations(repo, hot.video_info)
+    except Exception:
+        logger.warning("duration recheck failed", exc_info=True)
+    else:
+        logger.info("durations rechecked", changed=duration_summary.changed)
+
     worker = AsyncWorker(
         repo=repo,
         handlers=handlers,
@@ -289,6 +298,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             use_polling=hot.watcher.use_polling,
             media_extensions=hot.watcher.media_extensions,
             debounce_seconds=hot.watcher.debounce_seconds,
+            video_info=lambda: config.hot.video_info,
         )
         await watcher_service.start()
     except Exception:

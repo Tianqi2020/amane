@@ -237,7 +237,7 @@ async def _update_one(
         return _item(media, False, FileMarksNfoOutcome.FAILED, [], [], FileMarksImageOutcome.FAILED, [reason])
 
     await refresh_external_subtitle(repo, media, library)
-    await refresh_video_info(repo, media)
+    await refresh_video_info(repo, media, config.video_info)
 
     metadata = await repo.get_metadata(media.metadata_id) if media.metadata_id is not None else None
     is_vr = metadata.vr if metadata is not None else False
