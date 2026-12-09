@@ -81,7 +81,7 @@ async def test_duration_review_listed_and_resolvable(client: AsyncClient, repo: 
     assert item["verdict"] == "duration"
     assert item["reason"] == "片长不符：标称 100 分 / 实际 130 分"
     assert item["file_duration"] == 7800
-    assert item["differences"] == [{"field": "runtime", "nfo": 100, "online": 130}]
+    assert item["differences"] == [{"field": "runtime", "nfo": 100, "online": 130, "site": None}]
     assert item["media_file_id"] == media_id
 
     resolved = await client.post(f"identity-reviews/{item['id']}/resolve", json={"action": "same"})

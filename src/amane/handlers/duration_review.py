@@ -58,21 +58,22 @@ async def enqueue_organize_for_files(
     """给被放行 (片长不符撤掉或确认、多段副本凑齐) 的文件补排整理.
 
     只补「已刮削 (``SCRAPED``) 且所在库开了自动整理」的文件. 排出的是自动整理 (``skip_organized=True``): 已按当前刮削结果整理过的
-    文件在执行时跳过 (``organized_media_file_ids``), 所以对已整理的文件多排一次也无害; 也因此可被之后的刮削后继接管合并
-    (``_reusable_queued_organize``, 文件范围取并集, 不丢文件). 已有排队中整理任务的文件不再排, 同库合成一个任务; 返回任务 id.
-    ``group_id`` 缺省按 ``create_task`` 的规则归组 (任务内继承当前任务的组).
+    文件在执行时跳过 (``organized_media_file_ids``), 所以对已整理的文件多排一次也无害. 提交走统一入口
+    ``Repository.enqueue_organize`` (Q07): 已在同选项排队整理里的文件复用那条任务、不重复排, 同库合成一个任务; 返回任务 id
+    (含复用的既有任务). ``group_id`` 缺省按 ``create_task`` 的规则归组 (任务内继承当前任务的组).
+    测试模式撤回在排队或运行时一律不补排 (否则刚挪回的文件会被整理走), 记日志; 撤回做完后由用户或下次刮削再触发.
     """
     skip = set(exclude)
     wanted = [i for i in dict.fromkeys(media_ids) if i not in skip]
     if not wanted:
         return []
-    queued: set[int] = set()
-    for task in await repo.list_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.ORGANIZE], limit=10_000):
-        ids = task.payload.get("media_file_ids")
-        if isinstance(ids, list):
-            queued.update(i for i in ids if isinstance(i, int))
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+    ):
+        logger.info("organize after duration release skipped: test mode undo pending", media_file_ids=wanted)
+        return []
     by_library: dict[int, list[int]] = {}
-    for media in await repo.list_media_files(ids=[i for i in wanted if i not in queued], limit=None):
+    for media in await repo.list_media_files(ids=wanted, limit=None):
         if media.id is not None and media.status is MediaFileStatus.SCRAPED:
             by_library.setdefault(media.library_id, []).append(media.id)
     task_ids: list[int] = []
@@ -80,13 +81,13 @@ async def enqueue_organize_for_files(
         library = await repo.get_library(library_id)
         if library is None or not library.auto_organize:
             continue
-        task = await repo.create_task(
-            TaskType.ORGANIZE,
+        for task, _reused in await repo.enqueue_organize(
             OrganizePayload(library_id=library_id, media_file_ids=sorted(ids), skip_organized=True),
+            priority=-1,
             group_id=group_id,
-        )
-        if task.id is not None:
-            task_ids.append(task.id)
+        ):
+            if task.id is not None:
+                task_ids.append(task.id)
     return task_ids
 
 

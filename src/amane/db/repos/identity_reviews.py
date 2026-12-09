@@ -23,6 +23,7 @@ from ..models import (
     IdentityReviewStatus,
     IdentityVerdict,
     MediaFile,
+    MediaFileStatus,
     Metadata,
 )
 from ..repo_types import DurationFacts, DurationSyncResult, _utcnow
@@ -351,7 +352,10 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             return (await session.exec(stmt)).first()
 
     async def _has_unbound_siblings(self, session: Any, group: CopyGroup) -> bool:
-        """同目录里有还没挂上影片的同组分段 (它们刮削完才凑得齐一份副本)."""
+        """同目录里有还没挂上影片的同组分段 (它们刮削完才凑得齐一份副本).
+
+        刮削失败 (``FAILED``) 的未绑定分段不算「还没刮完」: 它可能永远刮不成, 算上会让其余分段一直暂缓.
+        """
         key = copy_group_key(group[0])
         if key is None:
             return False
@@ -359,6 +363,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         stmt = select(MediaFile).where(
             col(MediaFile.library_id) == library_id,
             col(MediaFile.metadata_id).is_(None),
+            col(MediaFile.status) != MediaFileStatus.FAILED,
             col(MediaFile.path).startswith(root, autoescape=True),
         )
         for other in (await session.exec(stmt)).all():

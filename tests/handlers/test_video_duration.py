@@ -569,12 +569,12 @@ async def test_cleared_group_gets_organize_for_unorganized_files(repo: Repositor
     assert len(summary.organize_tasks) == 1
     tasks = await repo.list_tasks(task_types=[TaskType.ORGANIZE])
     assert len(tasks) == 1 and tasks[0].payload["media_file_ids"] == sorted(ids)
-    # 已有排队中的整理任务的文件不再重复排.
+    # 已有排队中的整理任务的文件不再重复排 (统一入口复用既有任务, 返回它的 id).
     await repo.update_media_file(ids[1], duration=30 * 60.0)
     await check_durations(repo, DEFAULT)
     await repo.update_media_file(ids[1], duration=90 * 60.0)
     again = await check_durations(repo, DEFAULT)
-    assert sorted(again.cleared_files) == sorted(ids) and again.organize_tasks == []
+    assert sorted(again.cleared_files) == sorted(ids) and again.organize_tasks == [tasks[0].id]
     assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
 
 
