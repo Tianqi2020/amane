@@ -57,7 +57,7 @@ class TestBuildArgsWaifu2x:
     def test_minimal(self):
         inp = Path("in.jpg")
         out = Path("out.jpg")
-        result = build_args(inp, out, _cfg(preset=SrPreset.WAIFU_PHOTO_2X))
+        result = build_args(inp, out, _cfg(preset=SrPreset.WAIFU_PHOTO_2X, outscale=2))
         assert result == [
             "-i",
             str(inp.absolute()),

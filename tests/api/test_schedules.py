@@ -104,6 +104,8 @@ class TestSchedules:
             "library_id": 2,
             "media_file_ids": None,
             "limit": 30,
+            "window_end": None,
+            "deadline": None,
             "force": False,
         }
         # 手动立即补做: 直接提交同类型任务

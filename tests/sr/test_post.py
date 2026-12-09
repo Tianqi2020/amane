@@ -2,6 +2,7 @@
 
 import random
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from PIL import Image
@@ -64,7 +65,7 @@ def test_webp_and_png_outputs(tmp_path: Path) -> None:
         (SrPreset.WAIFU_PHOTO_2X, 4, 4),
     ],
 )
-def test_run_scale_and_intermediate_png(preset: SrPreset, outscale: int, expected: int) -> None:
+def test_run_scale_and_intermediate_png(preset: SrPreset, outscale: Literal[2, 3, 4], expected: int) -> None:
     assert run_scale(preset, outscale) == expected
     args = build_args(Path("a.jpg"), Path("b.png"), SrConfig(preset=preset, outscale=outscale, output_format="jpg"))
     assert args[args.index("-s") + 1] == str(expected)
