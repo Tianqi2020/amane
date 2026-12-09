@@ -102,6 +102,9 @@ def test_page_slug(number: str, slug: str | None) -> None:
         ("HERK-001", True),
         ("SSIS-001", False),
         ("DPM-001", False),
+        # r18dev 只见到 AVS collector's 的 8 部 GANA, 但 GANA 实为 mgstage 素人系 (200GANA, ナンパTV) 的大系列;
+        # 省略开头数字段的 GANA-xxxx 会被当成有码片, 收进表就会去妄想族取同号的另一部.
+        ("GANA-2950", False),
     ],
 )
 def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool) -> None:

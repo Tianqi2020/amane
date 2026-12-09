@@ -458,13 +458,13 @@ class SiteConfig(SettingsModel):
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
     )
     """OfficialCrawler 的番号前缀→域名路由."""
-    """片商专属站 (giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
+
     route_by_number: bool = Field(
         default=True,
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
         description="按番号前缀路由: 只有番号前缀落在内置前缀表或下方补充前缀内才查该专属站; 关闭则每部片都查",
     )
-    """片商专属站 (giga / prestige / mgstage) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
+    """片商专属站 (``_SITES_WITH_NUMBER_ROUTING``) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
 
     extra_number_prefixes: list[str] = Field(
         default_factory=list,
