@@ -610,7 +610,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 narrowed = await narrow(consistent, result.raw)
                 if narrowed.raw:
                     # 被丢的站记入排除名单 (落库时清掉它们的快照, 与站级排除一致: 错片快照不进库).
-                    dropped = {
+                    dropped: dict[str, dict[str, Any]] = {
                         site: {
                             "site": site,
                             "cache_keys": sorted(k for k in result.raw if base_site(k) == site),
