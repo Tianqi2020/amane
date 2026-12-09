@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
+_DUMP_MAX_BYTES = 8 * 1024**3
+"""dump 压缩包的下载上限. 这份元数据 dump 的压缩包按百 MB 到 GB 计, 8 GiB 留出一个数量级的余量, 只挡失控传输与磁盘写满."""
+
 
 class RemoteMeta(NamedTuple):
     filename: str
@@ -96,7 +99,7 @@ class R18Importer:
                 tmp_path = Path(tmp)
                 archive = tmp_path / filename
                 logger.debug("r18 import downloading", url=file_url, target=str(archive))
-                if not await self.client.download(file_url, archive):
+                if not await self.client.download(file_url, archive, max_bytes=_DUMP_MAX_BYTES):
                     return False, "下载 dump 失败", None
                 logger.debug("r18 dump downloaded", path=str(archive), size=archive.stat().st_size)
 

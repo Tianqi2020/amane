@@ -73,7 +73,6 @@ def _download_client() -> AsyncMock:
         return await _write_replacement(path)
 
     client = AsyncMock()
-    client.resolve_final_url.side_effect = lambda url, **_kwargs: url
     client.download.side_effect = download
     return client
 
@@ -94,7 +93,6 @@ async def test_resource_registration_and_organize_queue_before_checkout(
 
     url = "https://images.example.invalid/poster.jpg"
     client = AsyncMock()
-    client.resolve_final_url.side_effect = lambda candidate, **_kwargs: candidate
     downloading = asyncio.Event()
 
     async def download(_url: str, path: Path, **_kwargs: object) -> bool:
