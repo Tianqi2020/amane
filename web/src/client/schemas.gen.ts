@@ -8827,7 +8827,9 @@ export const MetadataPartialSchema = {
         user_rating: {
             anyOf: [
                 {
-                    type: 'number'
+                    type: 'number',
+                    maximum: 10,
+                    minimum: 0
                 },
                 {
                     type: 'null'
