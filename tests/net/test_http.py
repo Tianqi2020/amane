@@ -139,6 +139,7 @@ class _RangeStubSession:
         extra_headers: dict[str, str] | None = None,
         cut_error: Exception | None = None,
         total_on_resume: int | None = None,
+        omit_length: bool = False,
     ) -> None:
         self._body = body
         self._cut_after = list(cut_after or [])
@@ -148,6 +149,7 @@ class _RangeStubSession:
         self._extra_headers = extra_headers or {}
         self._cut_error = cut_error
         self._total_on_resume = total_on_resume
+        self._omit_length = omit_length
         self.calls: list[tuple[str, str | None]] = []
         self.if_range: list[str | None] = []
 
@@ -158,7 +160,10 @@ class _RangeStubSession:
         offset = int(rng.removeprefix("bytes=").removesuffix("-")) if rng and self._honor_range else 0
         payload = self._body[offset:]
         length = self._declare_length if self._declare_length is not None and offset == 0 else len(payload)
-        headers = {"Content-Length": str(length), **self._extra_headers}
+        headers = {
+            **({} if self._omit_length and offset == 0 else {"Content-Length": str(length)}),
+            **self._extra_headers,
+        }
         status = 200
         if offset:
             status = 206
@@ -636,6 +641,18 @@ class TestStreamingDownload:
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.asyncio
+    async def test_total_from_resume_response_enables_length_check(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """首次应答没有长度: 用续传应答 Content-Range 的总长补上, 续传后正文不足总长不得判成功."""
+        session = _RangeStubSession(
+            _STREAM_BODY, cut_after=[300_000], omit_length=True, total_on_resume=len(_STREAM_BODY) + 5
+        )
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
     async def test_non_curl_error_is_not_resumed(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
         """读流中的程序错误不是断流: 记日志并失败, 不重发请求."""
         session = _RangeStubSession(_STREAM_BODY, cut_after=[100_000], cut_error=ValueError("bug"))
@@ -693,8 +710,7 @@ class TestStreamingDownload:
                     )
                     writer.write(body[:half])
                     await writer.drain()
-                    writer.transport.abort()  # 声明了整份却只发一半就断
-                    return
+                    return  # 声明了整份却只发一半, 随后正常关闭 (不用 RST: Windows 上会丢缓冲, 偶发失败)
                 offset = int(rng.removeprefix("bytes=").removesuffix("-"))
                 payload = body[offset:]
                 writer.write(
