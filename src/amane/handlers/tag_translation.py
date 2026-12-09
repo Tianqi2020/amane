@@ -1,4 +1,8 @@
-"""刮削时的标签翻译: 按译名表保证同一个原文永远得到同一个译名, 表里没有的才请翻译器翻."""
+"""刮削时的标签翻译: 按译名表保证同一个原文永远得到同一个译名, 表里没有的才请翻译器翻.
+
+目标是中文时只有含假名的标签走译名表与翻译器; 纯汉字标签只做确定的字形转换, 其余 (拉丁字母、数字、符号) 原样保留,
+两者都不写译名表.
+"""
 
 import asyncio
 import unicodedata
@@ -10,7 +14,8 @@ from ..db.repository import Repository
 from ..enums import Language, MetadataField
 from ..llm.protocol import Translator
 from ..parsing import VR_TAGS
-from ..utils.language import tag_needs_translation
+from ..utils.glyphs import is_chinese_target, to_target_glyphs
+from ..utils.language import has_kana, tag_needs_translation
 from ..utils.name_key import match_key
 
 logger = structlog.get_logger()
@@ -66,12 +71,13 @@ class TagTranslator:
             pending.setdefault(match_key(tag), tag.strip())
 
         resolved = await self._resolve(pending, defined, target, use_cache=use_cache)
+        glyph_only = is_chinese_target(target)
 
         failed = False
         out: list[str] = []
         for tag in tags:
             if tag not in wanted:
-                out.append(tag)
+                out.append(self._glyphs(tag, target, defined) if glyph_only else tag)
                 continue
             translated = resolved.get(match_key(tag))
             if translated is None:
@@ -80,6 +86,13 @@ class TagTranslator:
             else:
                 out.append(translated)
         return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=failed)
+
+    @staticmethod
+    def _glyphs(tag: str, target: Language, defined: set[str]) -> str:
+        """目标是中文时的非翻译标签: 纯汉字转成目标字形, 其余 (VR、含假名的、拉丁字母与符号) 与表内译名原样保留."""
+        if not tag.strip() or _is_vr(tag) or has_kana(tag) or _exact(tag) in defined:
+            return tag
+        return to_target_glyphs(tag, target)
 
     async def _resolve(
         self, pending: dict[str, str], defined: set[str], target: Language, *, use_cache: bool

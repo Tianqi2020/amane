@@ -1,7 +1,8 @@
 import pytest
 
 from amane.enums import Language
-from amane.utils.language import has_han, has_kana, has_letter, needs_llm_translation
+from amane.utils.glyphs import to_target_glyphs
+from amane.utils.language import has_han, has_kana, has_letter, needs_llm_translation, tag_needs_translation
 
 
 @pytest.mark.parametrize(
@@ -94,3 +95,54 @@ def test_has_letter(s, expected):
 )
 def test_needs_llm_translation(s, target, expected):
     assert needs_llm_translation(s, target) == expected
+
+
+@pytest.mark.parametrize(
+    ("s", "target", "expected"),
+    [
+        ("中出し", Language.ZH_CN, True),
+        ("デジモ", Language.ZH_TW, True),
+        ("ハーレム", Language.JP, False),
+        ("不倫", Language.ZH_CN, False),
+        ("単体作品", Language.ZH_TW, False),
+        ("中文字幕", Language.ZH_CN, False),
+        ("3P", Language.ZH_CN, False),
+        ("Blu-ray", Language.ZH_CN, False),
+        ("4K", Language.ZH_CN, False),
+        ("不倫", Language.EN, True),
+        ("不倫", Language.JP, True),
+        ("Drama", Language.JP, True),
+        ("Drama", Language.EN, False),
+        ("123", Language.EN, False),
+        ("", Language.ZH_CN, False),
+    ],
+)
+def test_tag_needs_translation(s, target, expected):
+    assert tag_needs_translation(s, target) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "expected"),
+    [
+        ("不倫", Language.ZH_CN, "不伦"),
+        ("単体作品", Language.ZH_CN, "单体作品"),
+        ("時間停止", Language.ZH_CN, "时间停止"),
+        (
+            "検査・権利・歩・図・帯・実・売・険・浜・沢・応・恵・薬・変・乗",
+            Language.ZH_CN,
+            "检查・权利・步・图・带・实・卖・险・滨・泽・应・惠・药・变・乘",
+        ),
+        ("単体作品", Language.ZH_TW, "單體作品"),
+        ("不倫", Language.ZH_TW, "不倫"),
+        ("中文字幕", Language.ZH_CN, "中文字幕"),
+        ("数码马赛克", Language.ZH_CN, "数码马赛克"),
+        ("3P", Language.ZH_CN, "3P"),
+        ("中出し", Language.ZH_CN, "中出し"),
+        ("不倫", Language.JP, "不倫"),
+        ("不倫", Language.EN, "不倫"),
+        ("", Language.ZH_CN, ""),
+    ],
+)
+def test_to_target_glyphs(text, target, expected):
+    assert to_target_glyphs(text, target) == expected
+    assert to_target_glyphs(expected, target) == expected  # 幂等: 目标字形转换后不变

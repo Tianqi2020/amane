@@ -14,6 +14,7 @@ from amane.net.errors import SourceError
 from amane.plugins.models import SourceCapability
 from amane.utils import zhconv
 from amane.utils.dates import normalize_calendar_date
+from amane.utils.glyphs import SHINJITAI_FOLD
 
 from ...base import CrawlerProfile
 from ...parsing import extract_text, is_same_name
@@ -71,7 +72,7 @@ _SKIP_WRAPPERS = frozenset({"table", "figure"})
 # 章节白名单: 命中即整节取用, 未命中的章节 (作品 / 出演 / 脚注等) 只保留导语.
 # 标题写法在词条之间不统一, 漏收的写法会让该节整节丢弃, 新出现的写法要补进白名单.
 # 关键字只存简体形态; 比对前折叠标题: 中文繁体经 zhconv 转换, 日文词条不做变体转换, 新字体另见补充表.
-_JA_HEADING_FOLD = str.maketrans({"経": "经"})
+_JA_HEADING_FOLD = SHINJITAI_FOLD
 _SECTION_KEYWORDS: tuple[str, ...] = (
     "人物",
     "简历",
