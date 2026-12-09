@@ -6,6 +6,7 @@ from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
+from .genres import GenresRepoMixin
 from .identity_reviews import IdentityReviewRow, IdentityReviewsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
@@ -38,6 +39,7 @@ __all__ = [
     "FacetDedupReviewsRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
+    "GenresRepoMixin",
     "IdentityReviewRow",
     "IdentityReviewsRepoMixin",
     "LibrariesRepoMixin",

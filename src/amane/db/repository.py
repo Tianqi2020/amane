@@ -28,6 +28,7 @@ class Repository(
     repos.FacetDedupReviewsRepoMixin,
     repos.FacetsRepoMixin,
     repos.FeedsRepoMixin,
+    repos.GenresRepoMixin,
     repos.IdentityReviewsRepoMixin,
     repos.LibrariesRepoMixin,
     repos.MediaRepoMixin,

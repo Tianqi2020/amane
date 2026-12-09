@@ -42,7 +42,7 @@ class MockCrawler:
                 "number": "MIDV-123",
                 "title": "Mock Title",
                 "actors": ["Actor A"],
-                "tags": ["Drama"],
+                "tags": ["Zzzz"],
                 "studio": "MockStudio",
             }
         )
@@ -168,7 +168,7 @@ class TestScrapeHandler:
         updated = await repo.get_metadata_by_number("MIDV-123")
         assert updated is not None
         assert updated.title == "Manual"
-        assert updated.tags == ["Drama"]
+        assert updated.tags == ["Zzzz"]
         assert updated.field_sources["title"] == "manual-src"
         assert updated.locked_fields == ["title"]
 
@@ -619,6 +619,45 @@ class TestRawCacheWriteback:
 # --- 翻译集成测试 ---
 
 
+class TestScrapeGenreCanonicalization:
+    """标签收敛不依赖翻译: 没有翻译器也丢生成型与属性类标签、按类别表合并同义写法."""
+
+    class _TagCrawler(MockCrawler):
+        async def fetch(self, query, options=None) -> MediaMetadata | None:
+            return MediaMetadata.model_validate(
+                {"number": "MIDV-123", "title": "T", "tags": ["寝取", "高清", "中文字幕", "潮吹き", "潮吹", "Zzzz"]}
+            )
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_canonicalizes_without_translator(self, repo: Repository, resource_store):
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": self._TagCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+
+        result = await h.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True
+        assert result.result is not None and result.result.translation_failed == []
+        metadata = await repo.get_metadata_by_number("MIDV-123")
+        assert metadata is not None
+        assert metadata.tags == ["NTR", "潮吹", "Zzzz"]
+        assert metadata.raw["javdb"]["tags"][:2] == ["寝取", "高清"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_translate_value_canonicalizes_tags_without_translator(self, repo: Repository, resource_store):
+        h = ScrapeHandler(
+            repo=repo, factory=FakeFactory({}), resource_store=resource_store, pipeline_config=HotSettings()
+        )
+        value, failed = await h.translate_value(MetadataField.TAGS, ["寝取", "高清", "Zzzz"])
+        assert (value, failed) == (["NTR", "Zzzz"], False)
+
+
 class TestScrapeTranslation:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_translator_applied_to_title(self, repo: Repository, factory, resource_store):
@@ -742,11 +781,11 @@ class TestScrapeTranslation:
         assert first.result.translation_failed == []
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None
-        assert metadata.tags == ["[jp]Drama"]
-        assert metadata.raw["javdb"]["tags"] == ["Drama"]
-        assert stub.calls == [("Drama", MetadataField.TAGS)]
+        assert metadata.tags == ["[jp]Zzzz"]
+        assert metadata.raw["javdb"]["tags"] == ["Zzzz"]
+        assert stub.calls == [("Zzzz", MetadataField.TAGS)]
         rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
-        assert [(r.source, r.translated, r.manual) for r in rows] == [("Drama", "[jp]Drama", False)]
+        assert [(r.source, r.translated, r.manual) for r in rows] == [("Zzzz", "[jp]Zzzz", False)]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_tag_translation_failure_marked_and_original_kept(self, repo: Repository, factory, resource_store):
@@ -776,7 +815,7 @@ class TestScrapeTranslation:
         assert result.result is not None
         assert result.result.translation_failed == ["tags"]
         metadata = await repo.get_metadata_by_number("MIDV-123")
-        assert metadata is not None and metadata.tags == ["Drama"]
+        assert metadata is not None and metadata.tags == ["Zzzz"]
         assert (await repo.list_tag_translations(search=None, offset=0, limit=10))[1] == 0
 
 

@@ -11,6 +11,8 @@ from sqlmodel import JSON, Field, SQLModel, col, select
 from ..enums import (
     ActorGender,
     DownloadableResource,
+    GenreMappingAction,
+    GenreMappingOrigin,
     Language,
     LibraryAutomation,
     LibraryIngest,
@@ -790,6 +792,42 @@ class TagTranslation(SQLModel, table=True):
     manual: bool = Field(default=False, nullable=False)
     """用户改过; 为假表示翻译器给出的译名."""
     created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class GenreMapping(SQLModel, table=True):
+    """标签写法到 JavLibrary 类别表的映射; 同一个比对键 (先折新字体) 只有一行, 手动行优先且不被自动写入覆盖."""
+
+    __tablename__ = "genre_mappings"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    match_key: str = Field(nullable=False, unique=True, index=True)
+    """``parsing/genre_canon.py::genre_key(source_name)``."""
+    source_name: str = Field(nullable=False)
+    action: GenreMappingAction = Field(index=True)
+    code: str | None = Field(default=None)
+    """``map`` 的类别代码; ``review`` 时是建议类别 (不生效)."""
+    keep_name: str | None = Field(default=None)
+    """``keep`` 的规范名."""
+    origin: GenreMappingOrigin = Field(index=True)
+    confidence: float = Field(default=1.0)
+    reason: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    raw_names: list[str] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
+    )
+    """这个落库名字是从哪些原文翻出来的 (待审行: 影片上可能还留着原文, 改判生效时按原文一并找影片)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class GenreNameOverride(SQLModel, table=True):
+    """用户在界面改的类别中文显示名, 覆盖内置值; 删行即恢复默认."""
+
+    __tablename__ = "genre_name_overrides"  # type: ignore[assignment]
+
+    code: str = Field(primary_key=True)
+    zh_cn: str | None = Field(default=None)
+    zh_tw: str | None = Field(default=None)
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
