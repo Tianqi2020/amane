@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import select
 
 from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
@@ -185,6 +186,72 @@ async def test_replace_pending_keeps_sougouwiki_rows(repo: Repository) -> None:
     await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [])
     rows, total = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert total == 1 and rows[0].id == kept.id
+
+
+async def test_replace_pending_drops_stale_and_duplicate_sougouwiki_rows(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙", "丙", "丁", "戊"])
+    stale = await repo.add_pending_facet_dedup(_draft(["甲", "乙"]))
+    same_group = await repo.add_pending_facet_dedup(_draft(["丙", "丁"]))
+    kept = await repo.add_pending_facet_dedup(_draft(["丁", "戊"]))
+    assert stale is not None and same_group is not None and kept is not None
+    # 甲换了展示名: 那一行对不上现存的展示名了.
+    await repo.rename_actor_with_review(await _actor_id(repo, "甲"), "甲新", _draft(["甲", "甲新"]))
+    # 查重这次又算出了 [丁, 丙] (来源不同): 同一组名字只留这一条.
+    fresh = _draft(["丁", "丙"], source=FacetDedupSource.KEY)
+    await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [(fresh, {"丁": 1, "丙": 1})])
+
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted((tuple(r.names), r.source) for r in rows) == sorted(
+        [(("丁", "丙"), FacetDedupSource.KEY), (("丁", "戊"), FacetDedupSource.SOUGOUWIKI)]
+    )
+
+
+async def test_stale_sougouwiki_row_is_dropped_when_a_name_no_longer_exists(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    row = await repo.add_pending_facet_dedup(_draft(["甲", "乙"]))
+    assert row is not None
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "乙"))).one()
+        actor.name = "乙改"
+        session.add(actor)
+        await session.commit()
+
+    await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [])
+
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[1] == 0
+
+
+async def test_rename_and_merge_void_pending_sougouwiki_rows_with_the_old_names(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙", "丙", "丁", "戊", "己"])
+    await repo.upsert_metadata("ACT-2", actors=["丙", "丁"])
+    for names in (["甲", "乙"], ["丙", "戊"], ["丁", "己"], ["乙", "己"]):
+        assert await repo.add_pending_facet_dedup(_draft(names)) is not None
+
+    # 甲改名: 涉及甲的待审行作废.
+    await repo.rename_actor_with_review(await _actor_id(repo, "甲"), "甲新", _draft(["甲", "甲新"]))
+    names_after_rename = sorted(
+        tuple(r.names) for r in (await repo.list_facet_dedup_reviews())[0] if r.status is FacetDedupStatus.PENDING
+    )
+    assert names_after_rename == [("丁", "己"), ("丙", "戊"), ("乙", "己")]
+
+    # 丁并入丙: 涉及丁的待审行作废, 丙那一行 (丙仍在) 保留.
+    merged = await repo.merge_facet_group(
+        FacetKind.ACTOR, ["丙", "丁"], "丙", review=(_draft(["丙", "丁"]), FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(tuple(r.names) for r in rows) == [("丙", "戊"), ("乙", "己")]
+
+
+async def test_merging_a_pending_sougouwiki_row_keeps_that_row(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    row = await repo.add_pending_facet_dedup(_draft(["甲", "乙"]))
+    assert row is not None and row.id is not None
+
+    merged = await repo.merge_facet_group(FacetKind.ACTOR, ["甲", "乙"], "甲", review=row.id)
+
+    assert merged is not None
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.MERGED]))[1] == 1
 
 
 async def test_actors_for_name_check_filters_by_gender_films_and_snapshot_age(repo: Repository) -> None:
