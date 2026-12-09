@@ -19,7 +19,7 @@ from pathlib import Path
 
 import structlog
 
-from ..config import HotSettings
+from ..config import HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
 from ..db.models import FacetKind
 from ..db.repo_types import FacetChange, FacetDedupEntity
@@ -28,6 +28,7 @@ from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import Language, MetadataField
 from ..llm.protocol import Translator
 from ..parsing import is_protected_vr_spelling
+from ..parsing.generated_tags import NfoTagRules, is_generated_tag, is_promo_tag, split_glued_tag
 from ..utils.glyphs import is_chinese_target, to_target_glyphs
 from ..utils.language import has_kana, tag_needs_translation
 from ..utils.name_key import match_key
@@ -49,8 +50,8 @@ _BACKUP_KEEP = 5
 _DB_FILENAME = "amane.db"
 Status = TagTranslateLeftoverStatus
 
-# 促销活动名、拼接坏的标签与文件属性类标签的判定. 与 Q49 (``fix/nfo-generated-tags``,
-# ``parsing/generated_tags.py::is_promo_tag``) 是同一口径, 待两边合并后改为共用那一个函数.
+# 促销活动名、拼接坏的标签与文件属性类标签的粗判 (比 Q49 的 ``parsing/generated_tags.py`` 宽: 裸 ``OFF``、★、``だけのおまけ`` 等
+# 也不送翻译); ``noise_reason`` 另外并上 Q49 的判定, 所以 Q49 认的生成型标签一定不会被送去翻译.
 _PROMO_RE = re.compile(
     r"[%％]|\bOFF\b|オフ(?!ィ)|セール(?!ス)|キャンペーン(?!ガール)|第\s*[0-9０-９]+\s*弾|[★☆]|[·・･•‧∙]\s*4P$|だけのおまけ",
     re.IGNORECASE,
@@ -60,10 +61,16 @@ REASON_PROMO = "疑似促销或拼接"
 REASON_ATTRIBUTE = "属性类"
 
 
-def noise_reason(name: str) -> str | None:
-    """标签是促销活动名 / 拼接坏的标签, 或文件属性类, 不是影片类型: 返回原因; 否则 ``None``."""
-    if _PROMO_RE.search(name):
+def noise_reason(name: str, rule_sets: Sequence[NfoTagRules] = ()) -> str | None:
+    """标签是促销活动名 / 拼接坏的标签, 或文件属性类, 不是影片类型: 返回原因; 否则 ``None``.
+
+    本模块的粗判之外, 还认旧 NFO 导入的生成型标签 (``parsing/generated_tags.py``: 按 ``rule_sets`` 的写法模板、
+    「名: 值」伪标签、促销、拼坏的 ``X·4P``), 它们由 ``NFO_TAG_REPAIR`` 丢弃, 不该花翻译.
+    """
+    if _PROMO_RE.search(name) or is_promo_tag(name) or split_glued_tag(name) is not None:
         return REASON_PROMO
+    if is_generated_tag(name, rule_sets):
+        return REASON_ATTRIBUTE
     if _ATTRIBUTE_RE.search(name):
         return REASON_ATTRIBUTE
     return None
@@ -107,6 +114,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         self._hot = hot
         self._translator = translator
         self._data_dir = data_dir
+        self._rule_sets: list[NfoTagRules] = [hot.nfo.tags, NfoConfig().tags]
 
     async def handle(self, payload: TagTranslateLeftoverPayload) -> TaskResult[TagTranslateLeftoverResult]:
         target = self._hot.scraping.field_language.get(MetadataField.TAGS)
@@ -129,7 +137,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
 
         to_translate: dict[str, list[FacetDedupEntity]] = {}
         for key, members in groups.items():
-            reason = noise_reason(members[0].name)
+            reason = noise_reason(members[0].name, self._rule_sets)
             if reason is None:
                 to_translate[key] = members
             else:

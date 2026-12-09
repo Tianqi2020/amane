@@ -21,10 +21,12 @@
     "library_defaults": "默认模板",
     "test_mode": "测试模式",
     "discard": "弃置",
-    "facet_dedup": "重名查重"
+    "facet_dedup": "重名查重",
+    "video_info": "片长核对"
   },
   "sections": {
     "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值; 已写出的 NFO 不会随之改写",
+    "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
     "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出"
@@ -890,7 +892,9 @@
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
-          "tag_translate_leftover": "翻译残留标签"
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
         },
         "$": {
           "options": {
@@ -915,7 +919,9 @@
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
-            "tag_translate_leftover": "翻译残留标签"
+            "video_info_backfill": "补读视频信息",
+            "tag_translate_leftover": "翻译残留标签",
+            "nfo_tag_repair": "清理旧 NFO 标签"
           }
         }
       },
@@ -1411,6 +1417,20 @@
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
       }
     },
+    "video_info": {
+      "probe_concurrency": {
+        "label": "补读视频信息的并发数",
+        "description": "「补读视频信息」任务同时读取的文件数, 只读容器头. NAS 网络盘不宜调高"
+      },
+      "duration_tolerance_percent": {
+        "label": "片长容差: 比例 (%)",
+        "description": "实际片长与标称片长相差不超过标称片长的这个百分比时算相符; 与下面的分钟数取较大者"
+      },
+      "duration_tolerance_minutes": {
+        "label": "片长容差: 分钟数",
+        "description": "实际片长与标称片长相差不超过这么多分钟时算相符; 与上面的比例算出的值取较大者. 标称很短的片靠它放宽"
+      }
+    },
     "facet_dedup": {
       "min_confidence": {
         "label": "重名合并的把握度门槛",
@@ -1472,7 +1492,7 @@
     "next_import": "只在下一次导入时生效",
     "new_items": "只影响之后新处理的影片, 已处理的不会重做"
   },
-  "saveNote": "保存后, 之后开始的任务使用新设置; 已经在运行的任务继续用旧设置运行完.",
+  "saveNote": "保存后, 之后开始的任务使用新设置; 正在运行的任务接下来的步骤也使用新设置, 已经完成的步骤仍是旧设置.",
   "siteCookie": {
     "title": "导入 Cookie",
     "import": "导入 Cookie",
@@ -1501,6 +1521,55 @@
       "network": "无法判断: 请求失败 ({{failure}})",
       "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
       "sent": "本次请求带上的 Cookie: {{names}}"
+    }
+  },
+  "savedHint": {
+    "tasks": "当前有 {{count}} 个任务正在运行或排队. 运行中的任务接下来的步骤会使用新设置, 已经完成的步骤仍是旧设置.",
+    "affected": "{{count}} 部片受影响, 可只重做: {{stages}}.",
+    "separator": "、",
+    "open": "查看受影响的片"
+  },
+  "provenance": {
+    "title": "受影响的片",
+    "badge": "{{count}} 个步骤受影响",
+    "intro": "当前代码版本 {{version}}. 影片各步骤按记录时的设置与代码版本得出; 设置更改或代码更新后, 受影响的片可以只重做对应步骤.",
+    "stages": {
+      "aggregate": "查站与字段汇总",
+      "translate": "翻译",
+      "images": "图片",
+      "legacy_nfo": "旧 NFO 导入",
+      "nfo_write": "写 NFO"
+    },
+    "settingsChanged": "设置已更改, 受影响 {{count}} 部",
+    "codeChanged": "代码更新过 {{count}} 部",
+    "show": "查看",
+    "hide": "收起",
+    "loadError": "加载受影响的片失败",
+    "selectPage": "选择本页全部",
+    "selectAll": "选择该步骤全部 {{count}} 部",
+    "clearSelection": "取消选择",
+    "pageSelected": "已选择本页 {{count}} 部.",
+    "allSelected": "已选择该步骤全部 {{count}} 部.",
+    "moreKeys": " 等 {{count}} 项",
+    "col": {
+      "number": "番号",
+      "recordedAt": "记录时间",
+      "changedKeys": "更改的设置"
+    },
+    "redo": "只重做这一步 ({{count}})",
+    "redoHint": {
+      "aggregate": "重做方式: 重新刮削, 不使用任何缓存, 重新查询各来源.",
+      "translate": "重做方式: 重新刮削, 复用来源缓存, 不使用译文缓存, 重新翻译.",
+      "images": "重做方式: 重新刮削, 复用两种缓存, 按当前设置重新处理图片.",
+      "legacy_nfo": "重做方式: 带旧 NFO 导入重新刮削; 影片需要有挂载的视频文件.",
+      "nfo_write": "重做方式: 对媒体库内的文件重新整理, 重写 NFO 与附属资源; 若媒体库的路径模板更改过, 文件会随之移动."
+    },
+    "result": {
+      "dispatched": "已派发 {{count}} 部影片的重做任务",
+      "alreadyQueued": "{{count}} 部已有排队或运行中的任务, 未重复派发",
+      "noFile": "{{count}} 部没有可用的文件",
+      "missing": "{{count}} 部影片已不存在",
+      "separator": "; "
     }
   }
 }

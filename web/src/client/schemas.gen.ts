@@ -6175,6 +6175,14 @@ export const HotSettingsSchema = {
                 ]
             }
         },
+        video_info: {
+            $ref: '#/components/schemas/VideoInfoConfig',
+            default: {
+                probe_concurrency: 2,
+                duration_tolerance_percent: 10,
+                duration_tolerance_minutes: 5
+            }
+        },
         actor_scraping: {
             $ref: '#/components/schemas/ActorScrapingConfig',
             default: {
@@ -6495,6 +6503,9 @@ export const IdentityReviewItemSchema = {
             type: 'integer',
             title: 'Metadata Id'
         },
+        kind: {
+            $ref: '#/components/schemas/IdentityReviewKind'
+        },
         number: {
             type: 'string',
             title: 'Number'
@@ -6581,6 +6592,7 @@ export const IdentityReviewItemSchema = {
         'id',
         'media_file_id',
         'metadata_id',
+        'kind',
         'number',
         'title',
         'path',
@@ -6595,6 +6607,16 @@ export const IdentityReviewItemSchema = {
         'updated_at'
     ],
     title: 'IdentityReviewItem'
+} as const;
+
+export const IdentityReviewKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'duration'
+    ],
+    title: 'IdentityReviewKind',
+    description: '身份审核的来源; 同一个文件可以同时有两种, 各管各的.'
 } as const;
 
 export const IdentityReviewListResponseSchema = {
@@ -6634,7 +6656,8 @@ export const IdentityVerdictSchema = {
         'no',
         'undecided',
         'low_confidence',
-        'unavailable'
+        'unavailable',
+        'duration'
     ],
     title: 'IdentityVerdict',
     description: '为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.'
@@ -11653,6 +11676,89 @@ export const NfoTagElementSchema = {
     description: '标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份.'
 } as const;
 
+export const NfoTagRepairResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'nfo_tag_repair',
+            title: 'Type',
+            default: 'nfo_tag_repair'
+        },
+        films_changed: {
+            type: 'integer',
+            title: 'Films Changed',
+            default: 0
+        },
+        marks_removed: {
+            type: 'integer',
+            title: 'Marks Removed',
+            default: 0
+        },
+        prefixes_removed: {
+            type: 'integer',
+            title: 'Prefixes Removed',
+            default: 0
+        },
+        promos_removed: {
+            type: 'integer',
+            title: 'Promos Removed',
+            default: 0
+        },
+        glued_split: {
+            type: 'integer',
+            title: 'Glued Split',
+            default: 0
+        },
+        glued_unknown_skipped: {
+            type: 'integer',
+            title: 'Glued Unknown Skipped',
+            default: 0
+        },
+        tags_deleted: {
+            type: 'integer',
+            title: 'Tags Deleted',
+            default: 0
+        },
+        glued_blocked: {
+            type: 'integer',
+            title: 'Glued Blocked',
+            default: 0
+        },
+        reviews_cleaned: {
+            type: 'integer',
+            title: 'Reviews Cleaned',
+            default: 0
+        },
+        translations_deleted: {
+            type: 'integer',
+            title: 'Translations Deleted',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'NfoTagRepairResult'
+} as const;
+
+export const NfoTagRepairSubmissionSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'nfo_tag_repair',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'NfoTagRepairSubmission'
+} as const;
+
 export const NfoTagRuleSchema = {
     properties: {
         element: {
@@ -11754,7 +11860,8 @@ export const OrganizeConflictReasonSchema = {
         'subtitle_target_exists',
         'series_mismatch',
         'duplicate',
-        'identity_unconfirmed'
+        'identity_unconfirmed',
+        'segments_pending'
     ],
     title: 'OrganizeConflictReason',
     description: '整理未处理的原因.'
@@ -12598,6 +12705,85 @@ export const PosterUpscaleSubmissionSchema = {
         'type'
     ],
     title: 'PosterUpscaleSubmission'
+} as const;
+
+export const ProvenanceRedoRequestSchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        metadata_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Metadata Ids',
+            description: '要重做该步骤的影片; 与 all_stale 二选一'
+        },
+        all_stale: {
+            type: 'boolean',
+            title: 'All Stale',
+            description: '该步骤当前设置已过期的全部影片',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'stage'
+    ],
+    title: 'ProvenanceRedoRequest'
+} as const;
+
+export const ProvenanceRedoResponseSchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        requested: {
+            type: 'integer',
+            title: 'Requested',
+            description: '本次选中的影片数 (all_stale 为当时过期的影片数)'
+        },
+        dispatched: {
+            type: 'integer',
+            title: 'Dispatched',
+            description: '新派发了任务的影片数'
+        },
+        already_queued: {
+            type: 'integer',
+            title: 'Already Queued',
+            description: '已有排队或在跑的同类任务、没有重复派发的影片数'
+        },
+        no_file: {
+            type: 'integer',
+            title: 'No File',
+            description: '该步骤需要挂载文件 (旧 NFO 导入读视频旁的 NFO; 写 NFO 对库里的文件整理) 而没有可用文件的影片数'
+        },
+        missing: {
+            type: 'integer',
+            title: 'Missing',
+            description: '影片已不存在的数'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids',
+            description: '新派发的任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'stage',
+        'requested',
+        'dispatched',
+        'already_queued',
+        'no_file',
+        'missing',
+        'task_ids'
+    ],
+    title: 'ProvenanceRedoResponse'
 } as const;
 
 export const ProvenanceStageSchema = {
@@ -14198,6 +14384,11 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Translation Failed'
+        },
+        duration_check_failed: {
+            type: 'boolean',
+            title: 'Duration Check Failed',
+            default: false
         },
         excluded_sources: {
             items: {
@@ -17038,6 +17229,11 @@ export const TagTranslationRepairResultSchema = {
             type: 'integer',
             title: 'Move Failed',
             default: 0
+        },
+        films_deduped: {
+            type: 'integer',
+            title: 'Films Deduped',
+            default: 0
         }
     },
     type: 'object',
@@ -17273,6 +17469,12 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/NfoTagRepairSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/VideoInfoBackfillSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/TagTranslationRepairSubmission'
                     },
                     {
@@ -17287,6 +17489,7 @@ export const TaskBatchSubmitRequestSchema = {
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
+                        nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
                         poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                         r18_import: '#/components/schemas/R18ImportSubmission',
@@ -17299,7 +17502,8 @@ export const TaskBatchSubmitRequestSchema = {
                         series_refresh: '#/components/schemas/SeriesRefreshSubmission',
                         tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverSubmission',
                         tag_translation_repair: '#/components/schemas/TagTranslationRepairSubmission',
-                        upscale: '#/components/schemas/UpscaleSubmission'
+                        upscale: '#/components/schemas/UpscaleSubmission',
+                        video_info_backfill: '#/components/schemas/VideoInfoBackfillSubmission'
                     }
                 }
             },
@@ -18286,6 +18490,12 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/NfoTagRepairResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/VideoInfoBackfillResult'
+                        },
+                        {
                             $ref: '#/components/schemas/TagTranslationRepairResult'
                         },
                         {
@@ -18303,6 +18513,7 @@ export const TaskResponseSchema = {
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
+                            nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
@@ -18316,7 +18527,8 @@ export const TaskResponseSchema = {
                             tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
-                            upscale: '#/components/schemas/UpscaleResult'
+                            upscale: '#/components/schemas/UpscaleResult',
+                            video_info_backfill: '#/components/schemas/VideoInfoBackfillResult'
                         }
                     }
                 },
@@ -18492,8 +18704,10 @@ export const TaskTypeSchema = {
         'discard_restore',
         'facet_dedup',
         'nfo_field_sync',
+        'video_info_backfill',
         'poster_upscale',
         'tag_translation_repair',
+        'nfo_tag_repair',
         'tag_translate_leftover'
     ],
     title: 'TaskType'
@@ -19555,6 +19769,114 @@ export const VersionSourceSchema = {
     ],
     title: 'VersionSource',
     description: '版本是从哪里判出来的, 按优先级: NFO、文件自己的标记、条目类型; 都没有就是普通版.'
+} as const;
+
+export const VideoInfoBackfillResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'video_info_backfill',
+            title: 'Type',
+            default: 'video_info_backfill'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        probed: {
+            type: 'integer',
+            title: 'Probed',
+            default: 0
+        },
+        unreadable: {
+            type: 'integer',
+            title: 'Unreadable',
+            default: 0
+        },
+        untrusted: {
+            type: 'integer',
+            title: 'Untrusted',
+            default: 0
+        },
+        duration_checked: {
+            type: 'integer',
+            title: 'Duration Checked',
+            default: 0
+        },
+        duration_flagged: {
+            type: 'integer',
+            title: 'Duration Flagged',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'VideoInfoBackfillResult'
+} as const;
+
+export const VideoInfoBackfillSubmissionSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只补这个库的文件; 空表示全部库'
+        },
+        type: {
+            type: 'string',
+            const: 'video_info_backfill',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'VideoInfoBackfillSubmission'
+} as const;
+
+export const VideoInfoConfigSchema = {
+    properties: {
+        probe_concurrency: {
+            type: 'integer',
+            maximum: 8,
+            minimum: 1,
+            title: 'Probe Concurrency',
+            description: '「补读视频信息」任务同时读取的文件数; NAS 网络盘不宜调高',
+            default: 2
+        },
+        duration_tolerance_percent: {
+            type: 'number',
+            maximum: 100,
+            minimum: 0,
+            title: 'Duration Tolerance Percent',
+            description: '片长核对容差的比例 (占标称片长的百分比); 与分钟数取较大者',
+            default: 10
+        },
+        duration_tolerance_minutes: {
+            type: 'number',
+            maximum: 600,
+            minimum: 0,
+            title: 'Duration Tolerance Minutes',
+            description: '片长核对容差的绝对分钟数; 与比例算出的值取较大者',
+            default: 5
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'VideoInfoConfig',
+    description: '视频文件信息 (画面大小、帧率、片长) 的补读与片长核对.'
 } as const;
 
 export const WatcherConfigSchema = {

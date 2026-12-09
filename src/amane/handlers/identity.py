@@ -13,13 +13,14 @@ if TYPE_CHECKING:
 
 
 async def identity_gate(repo: Repository, media_file: MediaFile) -> IdentityReview | None:
-    """文件有待确认的身份审核时返回它 (不可整理), 否则 None."""
+    """文件有待确认的旧 NFO 身份审核、或所在副本有待确认的片长不符审核时返回它 (不可整理); 两种都查, 否则 None."""
     if media_file.id is None:
         return None
     review = await repo.get_identity_review_by_media(media_file.id)
     if review is not None and review.status is IdentityReviewStatus.PENDING:
         return review
-    return None
+    # 片长不符是一份副本 (多段 CD 合计) 的问题, 审核只挂在副本的第一个文件上: 副本的其余分段一并拦下, 确认后一起放行.
+    return await repo.get_pending_duration_review_for_file(media_file.id)
 
 
 async def record_identity(

@@ -5,10 +5,12 @@ from typing import NamedTuple
 from sqlalchemy import and_, or_
 from sqlmodel import col, delete, func, select
 
+from ...enums import MetadataField
 from ...parsing import ContentType
 from ..models import (
     RULE_REASON_PREFIX,
     IdentityReview,
+    IdentityReviewKind,
     IdentityReviewStatus,
     IdentityVerdict,
     MediaFile,
@@ -33,6 +35,13 @@ class NfoReviewRow:
     review: NfoFieldReview
     number: str
     title: str | None
+
+
+class TagReviewCandidates(NamedTuple):
+    id: int
+    number: str
+    nfo_value: list[str] | None
+    online_value: list[str] | None
 
 
 class ReadjudicateFile(NamedTuple):
@@ -209,6 +218,47 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             total = (await session.exec(count_stmt)).one()
             return [NfoReviewRow(review=r, number=number, title=title) for r, number, title in rows], total
 
+    async def list_tag_review_candidates(self) -> list[TagReviewCandidates]:
+        """全部标签字段判定记录 (任何状态) 存下的两边候选值, 连同条目番号; 值不是列表的不返回."""
+        stmt = (
+            select(NfoFieldReview, col(Metadata.number))
+            .join(Metadata, col(Metadata.id) == col(NfoFieldReview.metadata_id))
+            .where(col(NfoFieldReview.field) == MetadataField.TAGS)
+            .order_by(col(NfoFieldReview.id))
+        )
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()
+        return [
+            TagReviewCandidates(
+                id=review.id,
+                number=number,
+                nfo_value=review.nfo_value if isinstance(review.nfo_value, list) else None,
+                online_value=review.online_value if isinstance(review.online_value, list) else None,
+            )
+            for review, number in rows
+            if review.id is not None
+        ]
+
+    async def set_tag_review_candidates(self, updates: Sequence[TagReviewCandidates]) -> int:
+        """改写标签字段判定记录的候选值 (只改记录, 不动影片), 返回实际改动的条数; 记录已不存在的跳过."""
+        changed = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for update in updates:
+                review = await session.get(NfoFieldReview, update.id)
+                if review is None:
+                    continue
+                touched = False
+                if update.nfo_value is not None and review.nfo_value != update.nfo_value:
+                    review.nfo_value = update.nfo_value
+                    touched = True
+                if update.online_value is not None and review.online_value != update.online_value:
+                    review.online_value = update.online_value
+                    touched = True
+                changed += touched
+            await session.commit()
+        return changed
+
     async def get_nfo_review(self, review_id: int) -> NfoFieldReview | None:
         async with self._session() as session:
             return await session.get(NfoFieldReview, review_id)
@@ -224,7 +274,10 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
 
     async def list_pending_identity_reviews(self, review_ids: Collection[int] | None = None) -> list[IdentityReview]:
         """待确认的身份审核, 按 id 排序; ``review_ids`` 给出时只取其中仍待确认的."""
-        stmt = select(IdentityReview).where(col(IdentityReview.status) == IdentityReviewStatus.PENDING)
+        stmt = select(IdentityReview).where(
+            col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+            col(IdentityReview.kind) == IdentityReviewKind.NFO,  # 片长不符不是大模型判的, 没有可重试的判定
+        )
         if review_ids is not None:
             stmt = stmt.where(col(IdentityReview.id).in_(list(review_ids)))
         stmt = stmt.order_by(col(IdentityReview.id))

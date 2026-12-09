@@ -154,6 +154,18 @@ export function LibraryActionButtons({
               {t("scan.modes.remove.desc")}
             </Text>
           </Menu.Item>
+          <Menu.Item
+            onClick={() =>
+              scanMutation.mutate({
+                body: { type: "video_info_backfill", library_id: library.id },
+              })
+            }
+          >
+            <Text size="sm">{t("scan.modes.probe.label")}</Text>
+            <Text size="xs" c="dimmed">
+              {t("scan.modes.probe.desc")}
+            </Text>
+          </Menu.Item>
         </Menu.Dropdown>
       </Menu>
       <HintedActionIcon

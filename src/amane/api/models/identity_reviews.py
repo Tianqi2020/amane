@@ -3,7 +3,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel
 
-from ...db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
+from ...db.models import IdentityResolution, IdentityReviewKind, IdentityReviewStatus, IdentityVerdict
 from ...enums import MetadataField
 
 
@@ -21,6 +21,8 @@ class IdentityReviewItem(BaseModel):
     id: int
     media_file_id: int
     metadata_id: int
+    kind: IdentityReviewKind
+    """来源: 旧 NFO 身份核对, 或一份副本的片长不符; 同一个文件可以同时有两条."""
     number: str
     title: str | None
     path: str
