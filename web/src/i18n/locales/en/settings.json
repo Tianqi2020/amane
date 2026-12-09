@@ -835,6 +835,27 @@
         "label": "Allow batch upscaling",
         "description": "Scraping no longer upscales. Turn this on to let the \"Upscale posters\" task (manual or scheduled) process low-resolution posters that are not upscaled yet. While off, that task does not run"
       },
+      "min_short_side": {
+        "label": "Upscale short-side threshold",
+        "description": "Only upscale when the image's short side is below this value (applies together with the long-side and file-size thresholds)"
+      },
+      "outscale": {
+        "label": "Scale factor",
+        "description": "How many times larger the upscaled copy is. The models are natively 4x; 2x / 3x are scaled down with Lanczos",
+        "options": {
+          "2": "2x",
+          "3": "3x",
+          "4": "4x"
+        }
+      },
+      "jpeg_quality": {
+        "label": "JPEG / WebP quality",
+        "description": "Upscaled copies are encoded by Pillow (the tool only writes a lossless intermediate); used for JPEG and WebP only"
+      },
+      "tile": {
+        "label": "Tile size",
+        "description": "0 is automatic. Use 200 / 400 / 512 when VRAM is tight; tile size does not affect quality"
+      },
       "max_dim_threshold": {
         "label": "SR Dimension Threshold",
         "description": "Only upscale when the image's long side is below this value"

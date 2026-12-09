@@ -5986,6 +5986,18 @@ export type PosterUpscaleResult = {
      * Notes
      */
     notes?: Array<string>;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
+    /**
+     * Remaining
+     */
+    remaining?: number;
+    /**
+     * Unloaded
+     */
+    unloaded?: Array<string>;
 };
 
 /**
@@ -6010,6 +6022,18 @@ export type PosterUpscaleSubmission = {
      * 单次最多尝试超分的海报数 (成功与失败都计); 空表示不限
      */
     limit?: number | null;
+    /**
+     * Window End
+     *
+     * 截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限
+     */
+    window_end?: string | null;
+    /**
+     * Deadline
+     *
+     * 截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的
+     */
+    deadline?: string | null;
     /**
      * Force
      *
@@ -7963,6 +7987,10 @@ export type SrConfig = {
      * Output Format
      */
     output_format?: 'jpg' | 'png' | 'webp';
+    /**
+     * Tile
+     */
+    tile?: number;
     /**
      * Jpeg Quality
      */

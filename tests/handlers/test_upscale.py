@@ -58,15 +58,11 @@ async def _seed_binary(store: ResourceStore, set_mime: _SetMime, url: str, data:
     await set_mime(resource.url, "application/octet-stream")
 
 
-async def _seed_upscaled(store: ResourceStore, url: str, *, stale_on_disk: bool) -> bytes:
-    """造一行已有 sr 标记的超分结果; ``stale_on_disk`` 时把盘上换回低质原图. 返回盘上字节."""
+async def _seed_upscaled(store: ResourceStore, url: str, *, product_damaged: bool) -> bytes:
+    """造一行已有成品的超分结果; ``product_damaged`` 时把成品改坏 (登记的那份文件不在了). 返回成品字节."""
     await _seed_image(store, url, _LOW_QUALITY_SIZE)
     record = await store.get_by_url(derived_locator(url, "crop", "0.7"))
     assert record is not None
-    full = store.full_path(record)
-    original = _jpeg_bytes(_LOW_QUALITY_SIZE, "blue")
-    assert full.read_bytes() == original
-
     sr_bytes = _jpeg_bytes(_SR_SIZE, "green")
 
     async def sr_producer(src: Path, out: Path) -> bool:
@@ -74,12 +70,11 @@ async def _seed_upscaled(store: ResourceStore, url: str, *, stale_on_disk: bool)
         return True
 
     assert await store.upscale_in_place(record, {"scale": 2}, sr_producer) is UpscaleOutcome.UPSCALED
-    baseline = full.read_bytes()
-    if stale_on_disk:
-        # 并发刮削把原图写回: 记录不变, 盘上的字节变了, 大小也回到低质原图的字节数.
-        full.write_bytes(original)
-        assert full.stat().st_size == len(original)
-    return baseline
+    if product_damaged:
+        product = store.sr_path(await store.get_by_url(record.url))  # type: ignore[arg-type]
+        assert product is not None
+        product.write_bytes(b"truncated")
+    return sr_bytes
 
 
 @pytest.fixture
@@ -122,23 +117,24 @@ async def test_skips_already_upscaled(resource_store: ResourceStore, _fake_sr):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("stale_on_disk", "expect_upscaled", "expect_skipped"),
+    ("product_damaged", "expect_upscaled", "expect_skipped"),
     [
-        (True, 1, 0),  # 记录为超分结果而盘上是原图 → 重跑并重记
-        (False, 0, 1),  # 标记所指的字节仍在盘上 → 跳过, 不重复超分
+        (True, 1, 0),  # 登记的成品不在了 → 重跑并重记
+        (False, 0, 1),  # 成品完好 → 跳过, 不重复超分
     ],
 )
-async def test_reruns_when_marker_bytes_gone(
+async def test_reruns_when_product_gone(
     resource_store: ResourceStore,
     _fake_sr,
     monkeypatch: pytest.MonkeyPatch,
-    stale_on_disk: bool,
+    product_damaged: bool,
     expect_upscaled: int,
     expect_skipped: int,
 ):
-    """存量不一致行经 UPSCALE 自愈: 跳过只在记录所指的字节仍在盘上时成立."""
+    """存量不一致行经 UPSCALE 自愈: 跳过只在登记的成品仍在盘上时成立; 原图始终不动."""
 
-    baseline = await _seed_upscaled(resource_store, _URL, stale_on_disk=stale_on_disk)
+    baseline = await _seed_upscaled(resource_store, _URL, product_damaged=product_damaged)
+    original = _jpeg_bytes(_LOW_QUALITY_SIZE, "blue")
     calls = {"n": 0}
     fake_run_sr = upscale_mod.run_SR
 
@@ -153,14 +149,13 @@ async def test_reruns_when_marker_bytes_gone(
     assert result.result.upscaled == expect_upscaled
     assert result.result.skipped == expect_skipped
     assert result.result.failed == 0
-    assert calls["n"] == expect_upscaled  # 标记所指的字节仍在盘上时不启动超分
+    assert calls["n"] == expect_upscaled
 
     record = await resource_store.get_by_url(_LOCATOR)
     assert record is not None
-    full = resource_store.full_path(record)
-    assert full.read_bytes() == baseline  # 重跑写出超分结果 / 原样保留
-    assert record.content_hash == ResourceStore._hash_file(full)  # 记录指向盘上那份
-    assert record.meta is not None and "sr" in record.meta
+    product = resource_store.sr_path(record)
+    assert (product is not None and product.read_bytes() == baseline) is (not product_damaged or expect_upscaled == 1)
+    assert resource_store.full_path(record).read_bytes() == original
 
 
 @pytest.mark.asyncio
@@ -186,7 +181,7 @@ async def test_upscales_octet_stream_image(resource_store: ResourceStore, set_re
 
 @pytest.mark.asyncio
 async def test_upscale_refreshes_mime_type(resource_store: ResourceStore, _fake_sr):
-    """超分输出格式由配置决定: 就地改写后媒体类型必须与盘上字节一致."""
+    """原图记录不随超分改动; 成品的媒体类型记在 ``meta["sr"]["file"]``, 与成品字节一致."""
     png = _png_bytes(_LOW_QUALITY_SIZE)
 
     async def producer(dest: Path) -> bool:
@@ -203,7 +198,8 @@ async def test_upscale_refreshes_mime_type(resource_store: ResourceStore, _fake_
 
     record = await resource_store.get_by_url(resource.url)
     assert record is not None
-    assert record.mime_type == "image/jpeg"
+    assert record.mime_type == "image/png"  # 原图仍是 PNG
+    assert record.meta["sr"]["file"]["mime"] == "image/jpeg"
 
 
 @pytest.mark.asyncio
