@@ -197,3 +197,42 @@ async def test_resource_gc_disabled(cleanup_env):
     assert result.result is not None
     assert result.result.resources_removed == 0
     assert len(await store.list_all()) == 1
+
+
+@pytest.mark.asyncio
+async def test_cleanup_removes_unreferenced_products_and_orphan_sr_files(cleanup_env):
+    """被回收资源的成品随之删掉; resources-sr 里没有任何记录登记的文件 (记录已删遗留的) 也一并清掉."""
+    repo, store, _tmp = cleanup_env
+
+    async def producer(dest: Path) -> bool:
+        Image.new("RGB", (4, 4), "red").save(dest)
+        return True
+
+    async def sr(src: Path, out: Path) -> bool:
+        out.write_bytes(b"sr-product")
+        return True
+
+    keep = await store.acquire_derived("https://cdn.example/a.jpg", "crop", "keep", producer)
+    drop = await store.acquire_derived("https://cdn.example/b.jpg", "crop", "drop", producer)
+    assert keep is not None and drop is not None
+    await store.upscale_in_place(keep, {"output_format": "jpg"}, sr)
+    await store.upscale_in_place(drop, {"output_format": "jpg"}, sr)
+    kept, dropped = await store.get_by_url(keep.url), await store.get_by_url(drop.url)
+    assert kept is not None and dropped is not None
+    keep_product, drop_product = store.sr_path(kept), store.sr_path(dropped)
+    assert keep_product is not None and drop_product is not None
+    stray = store.sr_dir / "zz" / "stray.jpg"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_bytes(b"left-over")
+    await repo.upsert_metadata(
+        number="KEEP-1",
+        thumb_urls=[keep.url],
+        poster_urls=[f"{RESOURCE_URL_PREFIX}/{ResourceStore.url_hash(keep.url)}"],
+    )
+
+    result = await CleanupHandler(repo, store).handle(
+        CleanupPayload(remove_missing_files=False, remove_unreferenced_resources=True)
+    )
+
+    assert result.result is not None and result.result.resources_removed == 2  # 1 条资源 + 1 个孤立成品
+    assert keep_product.exists() and not drop_product.exists() and not stray.exists()

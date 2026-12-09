@@ -11557,9 +11557,9 @@ export const PosterUpscaleResultSchema = {
             title: 'Place Failed',
             default: 0
         },
-        restore_failed: {
+        place_kept: {
             type: 'integer',
-            title: 'Restore Failed',
+            title: 'Place Kept',
             default: 0
         },
         notes: {
@@ -11579,6 +11579,41 @@ export const PosterUpscaleResultSchema = {
                 }
             ],
             title: 'Stop Reason'
+        },
+        legacy_total: {
+            type: 'integer',
+            title: 'Legacy Total',
+            default: 0
+        },
+        repaired: {
+            type: 'integer',
+            title: 'Repaired',
+            default: 0
+        },
+        repair_failed: {
+            type: 'integer',
+            title: 'Repair Failed',
+            default: 0
+        },
+        repair_backoff: {
+            type: 'integer',
+            title: 'Repair Backoff',
+            default: 0
+        },
+        recropped: {
+            type: 'integer',
+            title: 'Recropped',
+            default: 0
+        },
+        recrop_failed: {
+            type: 'integer',
+            title: 'Recrop Failed',
+            default: 0
+        },
+        place_pending: {
+            type: 'integer',
+            title: 'Place Pending',
+            default: 0
         },
         remaining: {
             type: 'integer',
@@ -11639,6 +11674,19 @@ export const PosterUpscaleSubmissionSchema = {
             ],
             title: 'Limit',
             description: '单次最多尝试超分的海报数 (成功与失败都计); 空表示不限'
+        },
+        window_start: {
+            anyOf: [
+                {
+                    type: 'string',
+                    pattern: '^([01]\\d|2[0-3]):[0-5]\\d$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window Start',
+            description: '开始时刻, 本机时间 HH:MM; 须与 window_end 一起给出. 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00'
         },
         window_end: {
             anyOf: [
@@ -15163,7 +15211,22 @@ export const SrPendingResponseSchema = {
         legacy_inplace: {
             type: 'integer',
             title: 'Legacy Inplace',
-            description: '其中早先被就地覆盖了原图的旧资源数 (已计入 pending_posters): 处理时要先从来源重新下载原图'
+            description: '带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切'
+        },
+        legacy_originals: {
+            type: 'integer',
+            title: 'Legacy Originals',
+            description: '其中有来源地址的 (封面、海报、剧照等) 资源数'
+        },
+        legacy_crops: {
+            type: 'integer',
+            title: 'Legacy Crops',
+            description: '其中裁切派生的资源数'
+        },
+        legacy_backoff: {
+            type: 'integer',
+            title: 'Legacy Backoff',
+            description: '其中上次取回失败、还在退避期的资源数'
         }
     },
     type: 'object',
@@ -15171,7 +15234,10 @@ export const SrPendingResponseSchema = {
         'enabled',
         'pending_posters',
         'pending_media_files',
-        'legacy_inplace'
+        'legacy_inplace',
+        'legacy_originals',
+        'legacy_crops',
+        'legacy_backoff'
     ],
     title: 'SrPendingResponse'
 } as const;
@@ -16788,6 +16854,7 @@ export const TrashBatchKindSchema = {
         'file_marks',
         'duplicate',
         'restore',
+        'poster_upscale',
         'unknown'
     ],
     title: 'TrashBatchKind'
@@ -17057,6 +17124,22 @@ export const UpscaleResultSchema = {
         failed: {
             type: 'integer',
             title: 'Failed'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        stop_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop Reason'
         }
     },
     type: 'object',

@@ -699,7 +699,7 @@ def build_handlers(
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
         TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store),
-        TaskType.UPSCALE: UpscaleHandler(resource_store, hot),
+        TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo),
         TaskType.POSTER_UPSCALE: PosterUpscaleHandler(
             repo,
             resource_store,

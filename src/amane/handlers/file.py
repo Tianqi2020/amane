@@ -1734,6 +1734,9 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         if payload.remove_unreferenced_resources:
             live_urls, live_hashes = await collect_live_resource_refs(self._repo)
             resources_removed = await self._resource_store.purge_unreferenced(live_urls, live_hashes)
+            # resources-sr 里没有任何记录登记的成品 (记录已删、输出格式换了遗留的) 一并清掉, 计入 resources_removed.
+            orphan_products, _ = await self._resource_store.purge_orphan_products()
+            resources_removed += orphan_products
 
         logger.info("cleanup completed", files_removed=files_removed, resources_removed=resources_removed)
 

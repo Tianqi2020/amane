@@ -81,6 +81,7 @@
       "allLibraries": "全部库",
       "library": "库 #{{id}}",
       "limit": "每次最多 {{limit}}",
+      "window": "每天 {{start}}-{{end}} 运行",
       "windowEnd": "每次到 {{time}} 截止",
       "force": "忽略已超分标记"
     },

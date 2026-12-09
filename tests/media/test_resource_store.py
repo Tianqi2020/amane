@@ -1,6 +1,7 @@
 """测试 ResourceStore 的派生资源 (裁剪), 就地超分与获取失败的收尾."""
 
 import asyncio
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import AsyncMock
 
@@ -845,3 +846,57 @@ class TestAcquireConcurrency:
         finally:
             released.set()
             await asyncio.gather(first, second, return_exceptions=True)
+
+
+class TestInvalidateRemovesProducts:
+    @pytest.mark.asyncio
+    async def test_product_removed_even_when_no_longer_valid(self, resource_store: ResourceStore):
+        """原图被换掉后成品已失效 (src_sha256 对不上), 删资源时仍要把它删掉, 不留在 resources-sr 里."""
+        res = await _seed_small(resource_store)
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr")) is UpscaleOutcome.UPSCALED
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None
+        product = resource_store.sr_path(row)
+        assert product is not None
+        await resource_store.patch_meta(res.url, set_={"sr": {**row.meta["sr"], "src_sha256": "stale"}})
+        assert resource_store.sr_path(await resource_store.get_by_url(res.url)) is None  # type: ignore[arg-type]
+
+        freed = await resource_store.invalidate(res.url)
+
+        assert not product.exists() and not resource_store.full_path(row).exists()
+        assert freed > 0 and await resource_store.get_by_url(res.url) is None
+
+    @pytest.mark.asyncio
+    async def test_original_undeletable_keeps_record(self, resource_store: ResourceStore, monkeypatch):
+        res = await _seed_small(resource_store)
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr")) is UpscaleOutcome.UPSCALED
+        original = resource_store.full_path(res)
+        real_unlink = Path.unlink
+
+        def locked(self: Path, *a: Any, **k: Any) -> None:
+            if self == original:
+                raise PermissionError("locked")
+            real_unlink(self, *a, **k)
+
+        monkeypatch.setattr(Path, "unlink", locked)
+        with pytest.raises(PermissionError):
+            await resource_store.invalidate(res.url)
+
+        assert await resource_store.get_by_url(res.url) is not None  # 记录保留, 下次还能清
+
+    @pytest.mark.asyncio
+    async def test_orphan_products_swept_but_fresh_tmp_kept(self, resource_store: ResourceStore):
+        res = await _seed_small(resource_store)
+        assert await resource_store.upscale_in_place(res, {"scale": 2}, _sr_producer(b"sr")) is UpscaleOutcome.UPSCALED
+        sr = resource_store.sr_dir
+        (sr / "ab").mkdir(parents=True, exist_ok=True)
+        orphan = sr / "ab" / "orphan.jpg"
+        orphan.write_bytes(b"x")
+        tmp = sr / "ab" / "x.1.sr_tmp.jpg"
+        tmp.write_bytes(b"y")  # 可能属于正在跑的超分
+
+        removed, freed = await resource_store.purge_orphan_products()
+
+        assert (removed, freed) == (1, 1) and not orphan.exists() and tmp.exists()
+        row = await resource_store.get_by_url(res.url)
+        assert row is not None and resource_store.is_upscaled(row)
