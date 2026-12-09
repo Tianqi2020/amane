@@ -177,7 +177,16 @@ function ReviewRow({
   };
   return (
     <Table.Tr>
-      <Table.Td>{item.source_name}</Table.Td>
+      <Table.Td>
+        <Stack gap={0}>
+          <Text size="sm">{item.source_name}</Text>
+          {(item.raw_names ?? []).length > 0 && (
+            <Text size="xs" c="dimmed">
+              {(item.raw_names ?? []).join(" / ")}
+            </Text>
+          )}
+        </Stack>
+      </Table.Td>
       <Table.Td>{item.film_count}</Table.Td>
       <Table.Td>
         <Stack gap={0}>
