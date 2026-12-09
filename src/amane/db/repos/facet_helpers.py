@@ -17,7 +17,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ...enums import ActorField, ActorGender, Language
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
-from ...utils.glyphs import to_target_glyphs
+from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
@@ -763,7 +763,7 @@ async def _existing_entity_name(
 
 
 def _is_target_glyph(name: str, *, target: Language) -> bool:
-    return to_target_glyphs(name, target) == name
+    return is_target_glyph(name, target)
 
 
 async def align_facets_to_existing(

@@ -10,6 +10,7 @@ from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
 from ...parsing import is_vr_tag
 from ...utils.glyphs import to_target_glyphs
+from ...utils.language import has_kana
 from ..deps import ConfigDep, RepoDep
 from ..models.facet_dedup_reviews import (
     FacetDedupActionResponse,
@@ -82,6 +83,8 @@ async def merge_facet_dedup_review(
         raise HTTPException(status_code=422, detail="这一组里有 VR 的固定写法, 标准名必须选它")
     glyph_target = config.hot.tag_glyph_target()
     if review.kind == FacetKind.TAG and glyph_target is not None and not is_vr_tag(canonical):
+        if has_kana(canonical) and any(not has_kana(name) for name in names):
+            raise HTTPException(status_code=400, detail="这一组里有不含假名的写法, 标准名不能是含假名的写法")
         canonical = to_target_glyphs(canonical, glyph_target)
     try:
         merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
