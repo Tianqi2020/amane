@@ -879,7 +879,8 @@
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
           "video_info_backfill": "Video info backfill",
-          "tag_translate_leftover": "Translate leftover tags"
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
         },
         "$": {
           "options": {
@@ -905,7 +906,8 @@
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
             "video_info_backfill": "Video info backfill",
-            "tag_translate_leftover": "Translate leftover tags"
+            "tag_translate_leftover": "Translate leftover tags",
+            "nfo_tag_repair": "Clean legacy NFO tags"
           }
         }
       },

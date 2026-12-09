@@ -228,6 +228,8 @@ class FacetRename(BaseModel):
     kind: FacetKind
     old: str
     new: str
+    extra: list[str] = Field(default_factory=list)
+    """仅标签: 旧名拆成多个时, 紧随新名一并写进 NFO 的其余名字 (已有的不重复写)."""
 
 
 class MetadataFacetChange(BaseModel):
@@ -292,6 +294,7 @@ class TagFilmRaw:
     metadata_id: int
     tags: list[str]
     raw_tags: list[str]
+    number: str = ""
 
 
 class FacetDedupEntity(BaseModel):
