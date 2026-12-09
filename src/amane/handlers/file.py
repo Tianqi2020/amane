@@ -1,4 +1,5 @@
 import filecmp
+import hashlib
 import shutil
 import tempfile
 from collections.abc import Sequence
@@ -376,12 +377,19 @@ async def _resolve_local(url: str, store: ResourceStore, client: WebClient) -> P
     return await store.acquire(url, client)
 
 
-async def acquire_first_local(urls: list[str], store: ResourceStore, client: WebClient) -> Path | None:
+async def _acquire_first_hit(
+    urls: list[str], store: ResourceStore, client: WebClient
+) -> tuple[str | None, Path | None]:
+    """按序取第一个能拿到本地文件的候选, 连同命中的 URL 一起返回."""
     for url in urls:
         path = await _resolve_local(url, store, client)
         if path:
-            return path
-    return None
+            return url, path
+    return None, None
+
+
+async def acquire_first_local(urls: list[str], store: ResourceStore, client: WebClient) -> Path | None:
+    return (await _acquire_first_hit(urls, store, client))[1]
 
 
 def _write_into_library(source: Path, target: Path, library_root: Path | None = None) -> None:
@@ -556,12 +564,13 @@ def _place_library_images(
     watermark_dir: Path | None,
     library_root: Path | None = None,
     trash_batch: TrashBatch | None = None,
-) -> None:
+) -> bool:
     # 复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上.
     # fanart 没有刮削来源, 内容取 thumb, 随 thumb 一同重写.
     # 逐张处理 (库外生成 → 逐字节比较 → 不同才回收旧图再写入) 由 LibraryImagePlacer 完成.
     keep = config.scraping.keep_existing_images if config is not None else False
     batch = trash_batch if trash_batch is not None else TrashBatch.start(TrashBatchKind.UNKNOWN)
+    trailer_verified = False
 
     with LibraryImagePlacer(
         config=config,
@@ -583,13 +592,65 @@ def _place_library_images(
                 placer.place_cropped_poster(thumb_local, paths.poster)
 
         if trailer_local is not None and DownloadableResource.trailer in kinds:
-            placer.place(trailer_local, paths.trailer)
+            trailer_verified = _place_trailer(placer, trailer_local, paths.trailer)
 
         # 已有剧照目录视为一整套, 不往里混入命名规则不同的新图.
         extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
         if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
             for name, p in extrafanart_targets:
                 placer.place(p, paths.extrafanart_dir / name)
+
+    return trailer_verified
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path) -> bool:
+    """放置预告片; 仅当库内文件已确认与缓存一致时返回真, 调用方据此才可清缓存.
+
+    源文件在放置前消失 (并发任务已清掉缓存) 只跳过预告片, 不使整理失败.
+    WRITTEN 比大小与 SHA-256; UNCHANGED 时 ``_install`` 已逐字节比较过, 只比大小.
+    """
+    try:
+        result = placer.place(source, target)
+    except FileNotFoundError:
+        if source.exists():
+            raise
+        logger.warning("trailer cache file vanished, trailer skipped", source=str(source), target=str(target))
+        return False
+    if result is PlaceResult.KEPT:
+        return False
+    try:
+        if target.stat().st_size != source.stat().st_size:
+            logger.warning(
+                "library trailer size differs from cache, cache kept", source=str(source), target=str(target)
+            )
+            return False
+        if result is PlaceResult.WRITTEN and _file_sha256(source) != _file_sha256(target):
+            logger.warning(
+                "library trailer hash differs from cache, cache kept", source=str(source), target=str(target)
+            )
+            return False
+    except OSError as exc:
+        logger.warning(
+            "cannot verify library trailer, cache kept", source=str(source), target=str(target), error=str(exc)
+        )
+        return False
+    return True
+
+
+@in_thread
+def _is_nonempty_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
 
 
 async def _download_images_via_store(
@@ -619,10 +680,18 @@ async def _download_images_via_store(
         poster_urls = metadata.poster_urls
         poster_local = await acquire_first_local(poster_urls, store, client) if poster_urls else None
 
+    trailer_url: str | None = None
     trailer_local = None
     if DownloadableResource.trailer in kinds:
-        trailer_urls = metadata.trailer_urls
-        trailer_local = await acquire_first_local(trailer_urls, store, client) if trailer_urls else None
+        # 预告片约 75 MB, 写进库并校验后即清缓存. 先只看缓存 (不触发下载): 缓存没有而库里已有预告片,
+        # 视为已入库, 不再下载; 都没有才现场下载.
+        for url in metadata.trailer_urls:
+            trailer_local = await store.resolve(url)
+            if trailer_local is not None:
+                trailer_url = url
+                break
+        if trailer_local is None and metadata.trailer_urls and not await _is_nonempty_file(paths.trailer):
+            trailer_url, trailer_local = await _acquire_first_hit(metadata.trailer_urls, store, client)
 
     extrafanart: list[Path] = []
     if DownloadableResource.extrafanart in kinds:
@@ -638,7 +707,7 @@ async def _download_images_via_store(
         names = render_extrafanart_names(template or EXTRAFANART_NAME_TEMPLATE_DEFAULT, paths.context, len(extrafanart))
         extrafanart_targets = list(zip(names, extrafanart, strict=True))
 
-    await _place_library_images(
+    trailer_verified = await _place_library_images(
         paths,
         thumb_local=thumb_local,
         poster_local=poster_local,
@@ -652,6 +721,11 @@ async def _download_images_via_store(
         library_root=Path(library.path) if library is not None else None,
         trash_batch=trash_batch,
     )
+    if trailer_verified and trailer_url is not None:
+        try:
+            await store.invalidate(trailer_url)
+        except Exception as exc:  # 删缓存是回收空间, 失败 (例如文件被并发任务占用) 不影响整理结果
+            logger.warning("failed to evict trailer cache", url=trailer_url, error=str(exc))
 
 
 @in_thread
