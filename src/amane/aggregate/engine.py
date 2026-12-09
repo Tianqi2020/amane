@@ -25,6 +25,7 @@ from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_fiel
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..observability import current, invoke_source
+from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
@@ -392,23 +393,50 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
             continue
+        # 严格判据拒掉的候选里排第一的; 链走完仍无合格候选时用它兜底, 不让字段落空.
+        fallback: tuple[str, MediaMetadata] | None = None
+        interrupted = False
         for node in graph.field_chains[field]:
             cache_key = node.cache_key
             if cache_key not in state.fetched:
+                interrupted = True
                 break
             data = state.fetched[cache_key]
             if data is None:
                 continue
             if field not in FACET_RULE_FIELDS:
-                if getattr(data, field, None):
+                value = getattr(data, field, None)
+                if not value:
+                    continue
+                if _acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
                     break
+                if fallback is None and _acceptable_text(field, value, graph.field_language, strict=False):
+                    fallback = (cache_key, data)
                 continue
             resolved = resolve_field_value(field, data, applicable)
             if resolved.empty:
                 continue
             _fill_resolved(state.result, field, resolved, cache_key)
             break
+        if field not in state.result.field_sources and fallback is not None and not interrupted:
+            _fill_scalar(state.result, field, fallback[1], fallback[0])
+
+
+def _acceptable_text(
+    field: MetadataField, value: object, field_language: Mapping[MetadataField, Language], *, strict: bool
+) -> bool:
+    """标题 / 简介候选能否被采用: 含解码替换字符的永不采用; 标题目标语言是日文时, 只可能是中文的写法不当作日文原名.
+
+    ``strict`` 为 False 只拦乱码: 整条链上都没有合格候选时用它兜底, 不让标题为空.
+    """
+    if field not in (MetadataField.TITLE, MetadataField.PLOT) or not isinstance(value, str):
+        return True
+    if is_garbled(value):
+        return False
+    if strict and field == MetadataField.TITLE and field_language.get(field) == Language.JP:
+        return not looks_chinese_not_japanese(value)
+    return True
 
 
 def _resolve_lang(
@@ -442,6 +470,8 @@ class FetchNode:
 class FetchGraph:
     nodes: list[FetchNode]
     field_chains: dict[MetadataField, list[FetchNode]]
+    field_language: dict[MetadataField, Language] = _f(default_factory=dict)
+    """字段目标语言; 取值期用它拒绝与目标语言不符的标题候选."""
 
     def __str__(self) -> str:
         return "\n".join(
@@ -488,7 +518,7 @@ def build_graph(
                 seen.add(node.cache_key)
         field_chains[field] = chain
 
-    return FetchGraph(nodes=list(registry.values()), field_chains=field_chains)
+    return FetchGraph(nodes=list(registry.values()), field_chains=field_chains, field_language=dict(field_language))
 
 
 def _find_best_node(site: str, field_lang: Language | None, registry: dict[SourceKey, FetchNode]) -> FetchNode | None:
