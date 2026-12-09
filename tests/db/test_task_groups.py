@@ -281,6 +281,14 @@ class TestClearing:
         left = {t.status for t in (await repo.list_group_tasks(gid, films_only=False))[0]}
         assert left == {TaskStatus.QUEUED, TaskStatus.RUNNING}
 
+    async def test_large_groups_are_deleted_in_batches(self, repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+        from amane.db.repos import task_groups as module
+
+        monkeypatch.setattr(module, "CLEAR_BATCH", 2)
+        gid = await self._group(repo, *([TaskStatus.DONE] * 5), TaskStatus.QUEUED)
+        outcome = await repo.clear_group_tasks(gid)
+        assert outcome.deleted == 5 and len(outcome.deleted_ids) == 5 and outcome.remaining == 1
+
     async def test_status_is_rechecked_in_the_delete_statement(self, repo: Repository) -> None:
         """候选取出后到删除之间任务被重新排队 (如重试) 也不会被删: 删除语句自带状态条件."""
         gid = await self._group(repo, TaskStatus.DONE)

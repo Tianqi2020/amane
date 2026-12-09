@@ -504,6 +504,14 @@
       "catalog_id": {
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
+      },
+      "subscribed_only": {
+        "label": "只刷新订阅的系列",
+        "description": "只刷新已订阅的系列清单, 不查找未解析的系列; 不能与系列 / 清单同用"
+      },
+      "subscribe": {
+        "label": "刷新后订阅",
+        "description": "把该系列的清单设为已订阅; 只能与系列同用"
       }
     },
     "facet_dedup": {

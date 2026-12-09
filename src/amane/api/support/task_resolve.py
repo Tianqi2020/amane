@@ -103,7 +103,12 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
         case SemanticBenchmarkSubmission():
             return TaskType.SEMANTIC_BENCHMARK, SemanticBenchmarkPayload()
         case SeriesRefreshSubmission():
-            return TaskType.SERIES_REFRESH, SeriesRefreshPayload(series_id=req.series_id, catalog_id=req.catalog_id)
+            return TaskType.SERIES_REFRESH, SeriesRefreshPayload(
+                series_id=req.series_id,
+                catalog_id=req.catalog_id,
+                subscribed_only=req.subscribed_only,
+                subscribe=req.subscribe,
+            )
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
         case TagTranslationRepairSubmission():

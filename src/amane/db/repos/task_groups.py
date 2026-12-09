@@ -33,13 +33,15 @@ from ..models import (
     TaskType,
 )
 from ..repo_types import _utcnow
-from .base import RepositoryMixinBase, chunks
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .tasks import _ids_with_external_descendants
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _TERMINAL = (TaskStatus.DONE, TaskStatus.FAILED)
 
 # 预计剩余的估算窗口: 只看该组最近这段时间内完成的任务, 并取其中最近的这么多条.
+CLEAR_BATCH = 1500
+"""按组清除每批删多少行 (每批一个写事务)."""
 ETA_WINDOW = timedelta(minutes=10)
 ETA_SAMPLES = 50
 # 少于该样本数, 或最近一条完成已过去太久 (暂停 / 卡住), 都不给估算.
@@ -128,6 +130,7 @@ class GroupClearOutcome:
     """按组清除一个组的结果 (任务数, 不是组数)."""
 
     group_id: int
+    kind: TaskGroupKind | None = None
     deleted: int = 0
     deleted_ids: list[int] = field(default_factory=list)
     protected_ids: list[int] = field(default_factory=list)
@@ -419,19 +422,26 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
 
     async def clear_group_tasks(self, group_id: int, *, include_failed: bool = False) -> GroupClearOutcome:
-        """清掉组内已完成的任务; 在同一个写事务里取候选、过后裔保护、删除, 绝不删排队 / 运行中的任务.
+        """清掉组内已完成的任务, 绝不删排队 / 运行中的任务.
 
         可清: DONE, 以及用户取消的 (FAILED + ``TASK_CANCEL_ERROR``); ``include_failed`` 时加其余 FAILED.
         有集合外后裔的行 (Q38 的后裔保护) 跳过并留下. 组里剩下的任务原样保留, 组空了由调用方删组行.
+
+        大组分两步: 先在一个写事务里算出可删集合与受保护集合 (只读, 不删), 再按 ``CLEAR_BATCH`` 条一批删,
+        每批各自一个写事务并重新核对状态 (删除语句仍带状态条件), 长时间的清除不会一直占着写锁.
         """
         outcome = GroupClearOutcome(group_id=group_id)
+        clearable = col(Task.status) == TaskStatus.DONE
+        failed_clause = col(Task.status) == TaskStatus.FAILED
+        if include_failed:
+            candidates_where = or_(clearable, failed_clause)
+        else:
+            candidates_where = or_(clearable, and_(failed_clause, col(Task.error) == TASK_CANCEL_ERROR))
         async with self._write_session() as session:
-            clearable = [col(Task.status) == TaskStatus.DONE, col(Task.error) == TASK_CANCEL_ERROR]
-            failed_clause = col(Task.status) == TaskStatus.FAILED
-            if include_failed:
-                candidates_where = or_(col(Task.status) == TaskStatus.DONE, failed_clause)
-            else:
-                candidates_where = or_(clearable[0], and_(failed_clause, clearable[1]))
+            await acquire_write_lock(session)
+            group = await session.get(TaskGroup, group_id)
+            if group is not None:
+                outcome.kind = group.kind
             cand_ids = [
                 int(i)
                 for i in (
@@ -443,20 +453,28 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             outcome.kept_status = int(total or 0) - len(cand_ids)
             protected = await _ids_with_external_descendants(session, cand_ids)
             deletable = [i for i in cand_ids if i not in protected]
-            for chunk in chunks(deletable):
-                await session.exec(
-                    sqla_delete(TaskLink).where(
-                        (col(TaskLink.parent_task_id).in_(chunk)) | (col(TaskLink.child_task_id).in_(chunk))
+            await session.rollback()  # 只读: 释放写锁, 删除交给下面逐批的事务
+        outcome.protected_ids = sorted(protected)
+        for start in range(0, len(deletable), CLEAR_BATCH):
+            batch = deletable[start : start + CLEAR_BATCH]
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                still: list[int] = []
+                for chunk in chunks(batch):
+                    rows = await session.exec(select(col(Task.id)).where(col(Task.id).in_(chunk), candidates_where))
+                    still.extend(int(i) for i in rows.all() if i is not None)
+                for chunk in chunks(still):
+                    await session.exec(
+                        sqla_delete(TaskLink).where(
+                            (col(TaskLink.parent_task_id).in_(chunk)) | (col(TaskLink.child_task_id).in_(chunk))
+                        )
                     )
-                )
-            for chunk in chunks(deletable):
-                # 删除语句再带一次状态条件: 即便候选取出后行有变化也不会误删.
-                result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(chunk), candidates_where))
-                outcome.deleted += result.rowcount or 0
-            outcome.deleted_ids = deletable
-            outcome.protected_ids = sorted(protected)
-            outcome.remaining = int(total or 0) - outcome.deleted
-            await session.commit()
+                for chunk in chunks(still):
+                    result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(chunk), candidates_where))
+                    outcome.deleted += result.rowcount or 0
+                await session.commit()
+            outcome.deleted_ids.extend(still)
+        outcome.remaining = int(total or 0) - outcome.deleted
         return outcome
 
     async def prune_empty_task_groups(self, group_ids: Iterable[int] | None = None) -> int:
