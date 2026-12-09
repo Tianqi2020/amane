@@ -35,14 +35,39 @@ def release_years(meta: MediaMetadata) -> set[int]:
     return {int(m.group(1)) for m in found if m is not None}
 
 
+YEAR_TOLERANCE = 1
+"""年份允许的偏差: 配信与实体版、旧 NFO 与站点常差一年 (跨年发售), 差一年时还要片商或演员佐证才算同一部."""
+
+
+def _maker_matches(meta: MediaMetadata, hint: SearchHint) -> bool:
+    wanted = {n for n in (_norm(hint.studio), _norm(hint.publisher)) if n}
+    got = {n for n in (_norm(meta.studio), _norm(meta.publisher)) if n}
+    return bool(wanted & got)
+
+
+def _actors_match(meta: MediaMetadata, hint: SearchHint) -> bool:
+    return bool(_name_keys(hint.actors) & _name_keys(actor.name for actor in meta.actors))
+
+
+def _year_gap(meta: MediaMetadata, hint: SearchHint) -> int | None:
+    """站点年份与 hint 年份最小的差; 任一侧没有年份为 None."""
+    years = release_years(meta)
+    if hint.year is None or not years:
+        return None
+    return min(abs(year - hint.year) for year in years)
+
+
 def hint_conflict(meta: MediaMetadata, hint: SearchHint) -> str | None:
     """站点结果与 hint 明显不是同一部片时返回原因, 否则 None.
 
-    年份: 站点给出了年份且没有一个等于 hint 年份. 演员: 双方都有汉字或假名的演员名, 且无一相同.
+    年份: 站点给出了年份, 与 hint 年份相差超过 ``YEAR_TOLERANCE``; 差在 ``YEAR_TOLERANCE`` 以内但不相等时,
+    片商 / 发行商与演员都对不上也算冲突. 演员: 双方都有汉字或假名的演员名, 且无一相同.
     """
-    years = release_years(meta)
-    if hint.year is not None and years and hint.year not in years:
-        return f"year {sorted(years)} != {hint.year}"
+    gap = _year_gap(meta, hint)
+    if gap is not None and gap > YEAR_TOLERANCE:
+        return f"year {sorted(release_years(meta))} != {hint.year}"
+    if gap is not None and gap > 0 and not (_maker_matches(meta, hint) or _actors_match(meta, hint)):
+        return f"year {sorted(release_years(meta))} != {hint.year} without maker or actor match"
     wanted = _name_keys(hint.actors)
     found = _name_keys(actor.name for actor in meta.actors)
     if wanted and found and not (wanted & found):
@@ -54,9 +79,6 @@ def hint_matches(meta: MediaMetadata, hint: SearchHint) -> bool:
     """无冲突, 且至少有一项正向证据 (年份相符 / 片商或发行商相同 / 演员有交集)."""
     if hint_conflict(meta, hint) is not None:
         return False
-    if hint.year is not None and hint.year in release_years(meta):
+    if _year_gap(meta, hint) == 0:
         return True
-    for wanted, got in ((hint.studio, meta.studio), (hint.publisher, meta.publisher)):
-        if _norm(wanted) and _norm(wanted) == _norm(got):
-            return True
-    return bool(_name_keys(hint.actors) & _name_keys(actor.name for actor in meta.actors))
+    return _maker_matches(meta, hint) or _actors_match(meta, hint)

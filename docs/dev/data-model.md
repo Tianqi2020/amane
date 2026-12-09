@@ -25,7 +25,7 @@
 
 `MediaFile` 与 `Metadata` 解耦: **Metadata 是一等公民** (用户直接管理的番号级条目), 有效性不依赖本地文件; `MediaFile` 是磁盘视频的索引, 能对应到某条 Metadata 时以多对一绑定 `metadata_id`. `metadata_id IS NULL` 的文件 (解析失败 / 尚未刮削) 与**没有任何 MediaFile 的 Metadata** (by-number 刮削、只囤元数据) 都是常态, 不是待清理的对象.
 
-同号可以是两部不同的片, 此时各建一个条目 (**兄弟条目**), 显示的番号都不变: `variant` 区分它们, 空串是主条目 (所有存量条目), 拆出的条目取年份 (`"2009"`) 或序号 (`"2"`, 年份未知或已被占用时), 规则在 `db/siblings.py`. `variant` 只在内部用: 不进对外 PATCH, 不写入 NFO 与文件名, 详情接口只读返回, 详情页在番号旁小字显示. 按番号查条目一律带 variant (`get_metadata_by_number(number, variant="")` / `upsert_metadata(..., variant="")`), `list_metadata_by_number` 取全部兄弟条目. 刮削从文件绑定推出 variant (无文件的按条目重刮用 `ScrapePayload.variant`); 没有兄弟条目的番号, 刮削 / 整理 / 查重与以前逐字一致. 同号有兄弟条目时刮削带 `SearchQuery.hint` (年份 / 片商 / 演员 / 标题, 取自文件旁的旧 NFO, 无法读取时取条目已有的值): DMM 在候选页里选取与 hint 吻合的一页, r18dev 在同号多行里选取发行年份相符的一行, 聚合层 (`aggregate/engine.py::_contradicts_hint`) 排除年份不符、或汉字 / 假名演员名无交集的站点结果 (按没找到处理), 全部排除时以旧 NFO 单站聚合, 不报失败. 整理目标被兄弟条目的文件占用时, 目标路径里由 `{number}` 渲染出的目录那一段替换为「番号 (variant)」重算 (`resolve_paths(number_dir=)`), 仍被占用才记冲突.
+同号可以是两部不同的片, 此时各建一个条目 (**兄弟条目**), 显示的番号都不变: `variant` 区分它们, 空串是主条目 (所有存量条目), 拆出的条目取年份 (`"2009"`) 或序号 (`"2"`, 年份未知或已被占用时), 规则在 `db/siblings.py`. `variant` 只在内部用: 不进对外 PATCH, 不写入 NFO 与文件名, 详情接口只读返回, 详情页在番号旁小字显示. 按番号查条目一律带 variant (`get_metadata_by_number(number, variant="")` / `upsert_metadata(..., variant="")`), `list_metadata_by_number` 取全部兄弟条目. 刮削从文件绑定推出 variant (无文件的按条目重刮用 `ScrapePayload.variant`); 没有兄弟条目的番号, 刮削 / 整理 / 查重与以前逐字一致. 同号有兄弟条目时刮削带 `SearchQuery.hint` (年份 / 片商 / 演员 / 标题, 取自文件旁的旧 NFO, 无法读取时取条目已有的值): DMM 在候选页里选取与 hint 吻合的一页, r18dev 在同号多行里选取发行年份相符 (没有就差一年) 的一行, 聚合层 (`aggregate/engine.py::_contradicts_hint`) 排除年份差一年以上、差一年而片商与演员都对不上、或汉字 / 假名演员名无交集的站点结果 (`crawlers/hint.py`; 跨年发售常差一年) (按没找到处理), 全部排除时以旧 NFO 单站聚合, 不报失败. 整理目标被兄弟条目的文件占用时, 目标路径里由 `{number}` 渲染出的目录那一段替换为「番号 (variant)」重算 (`resolve_paths(number_dir=)`), 仍被占用才记冲突.
 
 类型 (`content_type`) 是**番号的属性**, 落在 `Metadata`: 只在条目创建时落定 (有发现路径时随其路径关键词, 否则只依据番号), 番号不可改, 因此不随文件增删或后续刮削漂移; 它决定刮削路由, 也供「类型」筛选与有码 / 无码角标使用, 不进对外 PATCH. `ContentType.chinese` 是国产, 不是中字.
 
@@ -138,7 +138,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## 系列补全
 
-三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
+三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写; 同号有兄弟条目时每个作品只留一行, 状态取最好的. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
 
 ## Resource (一等存储, 非缓存)
 

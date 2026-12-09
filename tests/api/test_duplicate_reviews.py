@@ -8,6 +8,7 @@ import pytest
 
 from amane.api.routes import duplicate_reviews as duplicate_reviews_route
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus, TaskType
+from amane.handlers.models import CacheKind, ScrapePayload
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -443,3 +444,19 @@ async def test_different_films_without_year_uses_ordinal(
     resp = await client.post(seed.url, json={"action": "different_films"})
     assert resp.status_code == 200, resp.text
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["", "2"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_reuses_queued_scrape(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """文件已有排队中的刮削任务时, 分别录入覆盖它的载荷, 不另建任务."""
+    seed = await _seed(repo, tmp_path)
+    [(queued, _)] = await repo.submit_scrape_tasks(
+        [ScrapePayload(number=NUMBER, media_file_id=seed.old_id, use_cache={CacheKind.metadata})]
+    )
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    assert queued.id in resp.json()["scrape_task_ids"]
+    task = await repo.get_task(queued.id)
+    assert task is not None and task.payload["use_cache"] == ["trans"]

@@ -19,6 +19,16 @@ def test_year_conflict_uses_any_release_date() -> None:
     assert hint_conflict(_meta(title="x"), hint) is None
 
 
+def test_year_off_by_one_needs_maker_or_actor() -> None:
+    """跨年发售差一年: 片商或演员对得上就算同一部; 差两年以上无论如何都不是."""
+    hint = SearchHint(year=2010, studio="S1", actors=("三上悠亜",))
+    assert hint_conflict(_meta(release="2009-12-20"), hint) is not None
+    assert hint_conflict(_meta(release="2009-12-20", studio="S1"), hint) is None
+    assert hint_conflict(_meta(release="2011-01-05", actors=["三上悠亜"]), hint) is None
+    assert hint_matches(_meta(release="2009-12-20", studio="S1"), hint)
+    assert hint_conflict(_meta(release="2008-12-20", studio="S1", actors=["三上悠亜"]), hint) is not None
+
+
 def test_actor_conflict_only_compares_cjk_names() -> None:
     hint = SearchHint(actors=("三上悠亜", "橋本ありな"))
     assert hint_conflict(_meta(actors=["明日香きらり"]), hint) == "actors disjoint"

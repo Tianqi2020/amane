@@ -186,3 +186,25 @@ async def test_unresolved_listing_and_orphan_cleanup(repo: Repository) -> None:
     assert await repo.get_series_catalog_detail(unknown) is None
     assert await repo.apply_series_works(unknown, _works("X-1")) == 0
     await repo.record_series_refresh_error(unknown, "无此清单")  # 不抛错
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sibling_entries_count_once(repo: Repository) -> None:
+    """同号两部片各有一个条目 (variant 区分) 时, 清单里该作品仍只出一行, 状态取最好的, 计数不虚高."""
+    _, catalog_id = await _link(repo, "系列甲")
+    await repo.apply_series_works(catalog_id, _works("TWO-001", "ONE-002"))
+    await repo.upsert_metadata("TWO-001")
+    sibling = await repo.upsert_metadata("TWO-001", variant="2009")
+    library = await repo.create_library(name="lib", path="/lib")
+    assert sibling.id is not None and library.id is not None
+    await repo.create_media_file(library.id, path="/lib/TWO-001.mp4", metadata_id=sibling.id)
+
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    assert [(row.work.number, row.status) for row in detail.works if row.work.number == "TWO-001"] == [
+        ("TWO-001", SeriesWorkStatus.OWNED)
+    ]
+    (summary,) = await repo.list_series_catalog_summaries()
+    assert summary.total == 2
+    assert summary.counts[SeriesWorkStatus.OWNED] == 1
+    assert summary.counts[SeriesWorkStatus.MISSING] == 1
