@@ -60,7 +60,8 @@ def source_identity_finding(
     parts: list[str] = []
     differences: list[dict[str, Any]] = []
     for item in flagged:
-        labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in item.get("dimensions", []))
+        dimensions: list[str] = list(item.get("dimensions", []))
+        labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
         main = "、".join(item.get("conflicts_with", []))
         parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
         differences.extend(dict(row) for row in item.get("differences", []))
