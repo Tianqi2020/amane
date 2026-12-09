@@ -94,6 +94,14 @@ async def test_login_test_reports_state_marker_and_sent_cookie_names(
         json={"text": _export(_c("dm", expirationDate=FUTURE), _c("old", expirationDate=PAST))},
     )
 
+    # javlibrary 声明已知被挡 (needs_browser), auto 下登录探测会直接走浏览器; 本机没有后端, 这里只验证直连的 cookie 与标记.
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    patched = await client.patch(
+        "config",
+        json={"scraping": {"site_config": {"javlibrary": {**site.model_dump(mode="json"), "use_browser": "off"}}}},
+    )
+    assert patched.status_code == 200
+
     seen = _stub(app, monkeypatch, '<a href="logout.php">x</a><a href="login.php">y</a>')
     resp = await client.post("config/sites/javlibrary/cookies/test")
     assert resp.status_code == 200
@@ -110,13 +118,7 @@ async def test_login_test_reports_state_marker_and_sent_cookie_names(
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
     assert (body["state"], body["reason"], body["marker"]) == ("unknown", "no_marker", None)
 
-    # 不走浏览器 (本机没有浏览器后端): 挑战页直接报被拦住.
-    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
-    patched = await client.patch(
-        "config",
-        json={"scraping": {"site_config": {"javlibrary": {**site.model_dump(mode="json"), "use_browser": "off"}}}},
-    )
-    assert patched.status_code == 200
+    # 不走浏览器 (use_browser=off): 挑战页直接报被拦住.
     _stub(app, monkeypatch, "<html>Just a moment...<script>window._cf_chl_opt={}</script></html>")
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
     assert (body["state"], body["reason"]) == ("unknown", "blocked")
@@ -128,3 +130,39 @@ async def test_login_test_unsupported_site_and_no_cookie(client: HttpxClient) ->
     assert (body["state"], body["reason"]) == (None, "unsupported")
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
     assert (body["state"], body["reason"]) == ("unknown", "no_cookie")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_cookie_value_edit_drops_stale_expiry(
+    client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """手工改同名 cookie 的值, 旧过期时间同步作废: 新值照常发送, 没改的项过期记录保留 (Q72)."""
+    text = _export(_c("dm", expirationDate=PAST), _c("keep", expirationDate=FUTURE), _c("tmp", expirationDate=FUTURE))
+    await client.post("config/sites/javlibrary/cookies/import", json={"text": text})
+
+    def site_entry() -> dict[str, Any]:
+        return app.state.runtime.config.hot.scraping.site_config["javlibrary"].model_dump(mode="json")
+
+    entry = site_entry()
+    entry["cookie"] = {**entry["cookie"], "dm": "NEW-VALUE"}  # dm 改值; tmp 值与过期记录原样带回
+    # 只有登录 cookie、没有 cf_clearance 时 javlibrary 会预切换过盾 (Q78); 这里要验证直连发出的 cookie
+    entry["use_browser"] = "off"
+    patched = await client.patch("config", json={"scraping": {"site_config": {"javlibrary": entry}}})
+    assert patched.status_code == 200, patched.text
+
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    assert site.cookie["dm"] == "NEW-VALUE"
+    assert site.cookie_expires == {"keep": float(FUTURE), "tmp": float(FUTURE)}
+
+    seen = _stub(app, monkeypatch, '<a href="logout.php">x</a>')
+    body = (await client.post("config/sites/javlibrary/cookies/test")).json()
+    assert "dm" in body["sent_cookies"]
+    assert seen == [{"dm": "NEW-VALUE", "keep": SECRET, "tmp": SECRET}]
+
+    # 导入自己写的新过期时间不受影响: 值变了而且过期时间也变了.
+    await client.post(
+        "config/sites/javlibrary/cookies/import",
+        json={"text": _export({**_c("dm", expirationDate=FUTURE), "value": "IMPORTED"}), "mode": "merge"},
+    )
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    assert site.cookie["dm"] == "IMPORTED" and site.cookie_expires["dm"] == float(FUTURE)

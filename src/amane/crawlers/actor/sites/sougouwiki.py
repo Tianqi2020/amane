@@ -1,0 +1,221 @@
+"""素人系総合 wiki (seesaawiki.jp 上的 sougouwiki) 演员页: 只取艺名与作品番号, 用来判定最新艺名.
+
+页面是 EUC-JP (站点实际是 eucJP-ms, 带 NEC 选定扩展, Python 里按 ``euc_jis_2004`` 才能严格解码), 地址里的名字按同一编码; 站点禁止站内搜索 (robots), 因此只直接取 ``/d/<名字>`` 页.
+改名的旧名页是跳转页 (「リダイレクト：目标名」), 只跟一次. 正文第一行标题列出同一人的全部艺名 (``／`` 分隔,
+末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行).
+
+最新艺名: 标题里的候选艺名在最新 10 条作品的标题与出演者行里出现次数最多者, 打平取页面名. 该站只提供名字,
+不抢其它站的档案字段, 注册在演员来源的最后.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from urllib.parse import quote
+
+from parsel import Selector
+
+from amane.enums import ActorGender, SiteName
+from amane.net.errors import FailureReason, RequestError
+from amane.plugins.models import SourceCapability
+
+from ...base import CrawlerProfile
+from ...parsing import fold_name, is_same_name
+from ..base import ActorCrawler
+from ..models import ActorMetadata
+
+_PAGE_PATH = "/w/sougouwiki/d/"
+_ENCODING = "euc_jis_2004"
+# 站点 (eucJP-ms) 与 Python 编码都编不出的异体字, 换成常用字再试.
+_VARIANT_CHARS = str.maketrans({"髙": "高", chr(0xFA11): "崎", chr(0xFA10): "塚", chr(0x20BB7): "吉"})
+_TITLE_TAIL_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
+_NAME_SPLIT_RE = re.compile(r"[／/]")
+_ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+(\S+)$")
+_CAST_HEAD_RE = re.compile(r"^出演者\s*[：:]")
+# 标题行末尾的站内导航链接: (レーベル一覧) (シリーズ一覧) 等.
+_NAV_LINKS_RE = re.compile(r"(?:\s*\([^()]*一覧\))+\s*$")
+_REDIRECT_XPATH = (
+    '//div[contains(@class,"user-area")]//a[contains(preceding-sibling::text()[1], "リダイレクト")]/text()'
+)
+_TITLE_XPATH = '(//div[contains(@class,"user-area")]//h3)[1]'
+_LATEST_WORKS = 10
+_MAX_NUMBERS = 200
+
+
+@dataclass(frozen=True)
+class SougouWork:
+    """页面上的一条作品: 日期 (``YYYY/MM/DD``)、大写番号、标题与出演者."""
+
+    date: str
+    number: str
+    title: str = ""
+    cast: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SougouPage:
+    names: list[str] = field(default_factory=list)
+    """标题里的全部艺名, 已去掉读音括号."""
+    redirect: str | None = None
+    works: list[SougouWork] = field(default_factory=list)
+
+
+def split_title_names(title: str) -> list[str]:
+    """标题行切成艺名: 去掉末尾读音括号, 按 ``／`` ``/`` 切开, 去空去重保序."""
+    text = title.strip()
+    while (stripped := _TITLE_TAIL_RE.sub("", text)) != text:
+        text = stripped
+    names: list[str] = []
+    for part in _NAME_SPLIT_RE.split(text):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def page_url(base_url: str, name: str) -> str | None:
+    """名字按 EUC-JP 编码后拼出页面地址; 空名或无法编码 (站点不可能有这个名字) 返回 ``None``."""
+    target = name.strip()
+    if not target:
+        return None
+    try:
+        encoded = target.encode(_ENCODING)
+    except UnicodeEncodeError:
+        try:
+            encoded = target.translate(_VARIANT_CHARS).encode(_ENCODING)
+        except UnicodeEncodeError:
+            return None
+    return f"{base_url}{_PAGE_PATH}{quote(encoded, safe='')}"
+
+
+def pick_current_name(names: list[str], page_name: str, works: list[SougouWork]) -> str:
+    """最新 10 条作品 (按日期倒序) 的标题与出演者里出现次数最多的艺名; 打平取页面名."""
+    latest = sorted(works, key=lambda work: work.date, reverse=True)[:_LATEST_WORKS]
+    haystack = "\n".join(fold_name(f"{work.title}／{'／'.join(work.cast)}") for work in latest)
+    candidates = list(names)
+    if not any(is_same_name(name, page_name) for name in candidates):
+        candidates.append(page_name)
+    # 从长到短计次, 计过的片段先去掉: 短名 (「彩伽」) 不吃长名 (「河北彩伽」) 的次数.
+    counts: dict[str, int] = {}
+    for name in sorted(candidates, key=lambda n: len(fold_name(n)), reverse=True):
+        folded = fold_name(name)
+        counts[name] = haystack.count(folded) if folded else 0
+        if folded:
+            haystack = haystack.replace(folded, "\n")
+    best = max(counts.values(), default=0)
+    if best == 0:
+        return page_name
+    tied = [name for name in candidates if counts[name] == best]
+    for name in tied:
+        if is_same_name(name, page_name):
+            return name
+    return tied[0]
+
+
+def _body_lines(html: Selector) -> list[list[str]]:
+    """每个章节正文按 ``<br>`` 折成行 (文本与链接文字连起来), 一个章节一组."""
+    sections: list[list[str]] = []
+    for body in html.xpath('//div[contains(@class,"wiki-section-body")]'):
+        lines: list[str] = []
+        buffer: list[str] = []
+        for node in body.xpath("./text() | ./br | ./a"):
+            if node.xpath("self::br"):
+                lines.append("".join(buffer).strip())
+                buffer = []
+            elif node.xpath("self::a"):
+                buffer.append(node.xpath("string(.)").get(""))
+            else:
+                buffer.append(node.get())
+        lines.append("".join(buffer).strip())
+        sections.append(lines)
+    return sections
+
+
+def _parse_works(html: Selector) -> list[SougouWork]:
+    works: list[SougouWork] = []
+    for lines in _body_lines(html):
+        # 一条作品从「日期 番号」行开始, 到下一个这样的行为止.
+        groups: list[tuple[re.Match[str], list[str]]] = []
+        for line in lines:
+            head = _ENTRY_HEAD_RE.match(line)
+            if head is not None:
+                groups.append((head, []))
+            elif groups and line:
+                groups[-1][1].append(line)
+        for head, rest in groups:
+            cast = next(
+                (
+                    [name.strip() for name in _NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line)) if name.strip()]
+                    for line in rest
+                    if _CAST_HEAD_RE.match(line)
+                ),
+                [],
+            )
+            title = next((_NAV_LINKS_RE.sub("", line).strip() for line in rest if not _CAST_HEAD_RE.match(line)), "")
+            works.append(SougouWork(date=head.group(1), number=head.group(2).upper(), title=title, cast=cast))
+    return works
+
+
+def parse_page(text: str) -> SougouPage:
+    """解析一页: 跳转页只带 ``redirect``; 演员页带艺名与作品; 都不是的页面各字段为空."""
+    html = Selector(text=text)
+    redirect = (html.xpath(_REDIRECT_XPATH).get() or "").strip() or None
+    if redirect is not None:
+        return SougouPage(redirect=redirect)
+    title = html.xpath(_TITLE_XPATH)
+    names = split_title_names(title.xpath("string(.)").get("")) if title else []
+    return SougouPage(names=names, works=_parse_works(html)) if names else SougouPage()
+
+
+def film_numbers_of(works: list[SougouWork]) -> list[str]:
+    """作品番号去重保序 (页面上新的在前), 最多 200 个."""
+    return list(dict.fromkeys(work.number for work in sorted(works, key=lambda w: w.date, reverse=True)))[:_MAX_NUMBERS]
+
+
+class SougouWikiActorCrawler(ActorCrawler):
+    @classmethod
+    def profile(cls) -> CrawlerProfile:
+        return CrawlerProfile(
+            name=SiteName.SOUGOUWIKI,
+            base_url="https://seesaawiki.jp",
+            capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
+            genders=frozenset({ActorGender.FEMALE}),
+        )
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        """页面标题里的艺名之一与 ``name`` 相同才算命中; 跳转页只跟一次."""
+        looked = await self._load(name)
+        if looked is None:
+            return None
+        page_name, url, page = looked
+        if page.redirect is not None:
+            looked = await self._load(page.redirect)
+            if looked is None:
+                return None
+            page_name, url, page = looked
+            if page.redirect is not None:
+                return None
+        if not any(is_same_name(candidate, name) for candidate in page.names):
+            return None
+        return ActorMetadata(
+            name=page_name,
+            aliases=page.names,
+            source_url=url,
+            current_name=pick_current_name(page.names, page_name, page.works),
+            film_numbers=film_numbers_of(page.works),
+            fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        )
+
+    async def _load(self, name: str) -> tuple[str, str, SougouPage] | None:
+        url = page_url(self.base_url, name)
+        if url is None:
+            return None
+        try:
+            text = await self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING)
+        except RequestError as exc:
+            if exc.reason is FailureReason.NOT_FOUND:
+                return None
+            raise
+        return name.strip(), url, parse_page(text)

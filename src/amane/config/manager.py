@@ -528,6 +528,13 @@ class SiteConfig(SettingsModel):
         return languages
 
 
+_SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
+    # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
+    SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
+}
+"""个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
+
+
 class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
@@ -594,7 +601,7 @@ class ScrapingConfig(SettingsModel):
     )
 
     site_config: dict[str, SiteConfig] = Field(
-        default_factory=lambda: {str(site): SiteConfig() for site in SiteName},
+        default_factory=lambda: {str(site): SiteConfig(**_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName},
         json_schema_extra={"x-frozen-keys": True},
     )
     """含影片站与演员站."""
@@ -614,7 +621,7 @@ class ScrapingConfig(SettingsModel):
     @field_validator("site_config", mode="before")
     @classmethod
     def _complete_site_config(cls, v: Any) -> Any:
-        return _complete_frozen_dict(v, {str(site): {} for site in SiteName})
+        return _complete_frozen_dict(v, {str(site): dict(_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName})
 
     @field_validator("field_priority")
     @classmethod
@@ -1364,6 +1371,10 @@ class FacetDedupConfig(SettingsModel):
     sync_nfo: bool = Field(
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
     )
+    actor_name_check: bool = Field(
+        default=True,
+        description="演员查重时逐个到 sougouwiki 核对艺名 (改成最新艺名、并入重复的演员); 每个演员约需几秒, 演员多时较久",
+    )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
         description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
@@ -1755,6 +1766,31 @@ def _remember_replaced_password(current: dict[str, Any], merged: dict[str, Any])
     section["previous_passwords"] = list(dict.fromkeys([*previous, old]))
 
 
+def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) -> None:
+    """站点 ``cookie`` 里某项的值被改成别的值, 而补丁没有同时给它新的过期时间时, 删掉它旧的 ``cookie_expires`` 记录.
+
+    过期时间属于旧值; 留着会让新值被当成已过期而不发送, 或继承旧的到期时间. 「导入 Cookie」自己写了新过期时间
+    (记录与现有的不同) 或已清掉该项时不受影响.
+    """
+    old_sites = (current.get("scraping") or {}).get("site_config")
+    new_sites = (merged.get("scraping") or {}).get("site_config")
+    if not isinstance(old_sites, dict) or not isinstance(new_sites, dict):
+        return
+    for site, new in new_sites.items():
+        old = old_sites.get(site)
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            continue
+        old_cookie, new_cookie = old.get("cookie") or {}, new.get("cookie") or {}
+        old_expires, new_expires = old.get("cookie_expires") or {}, new.get("cookie_expires")
+        if not isinstance(new_expires, dict) or not isinstance(new_cookie, dict):
+            continue
+        kept = dict(new_expires)  # 不改动调用方传入的补丁
+        for name, value in new_cookie.items():
+            if name in old_cookie and old_cookie[name] != value and kept.get(name) == old_expires.get(name):
+                kept.pop(name, None)
+        new["cookie_expires"] = kept
+
+
 @dataclass(frozen=True)
 class ConfigSnapshot:
     hot: HotSettings
@@ -1835,6 +1871,7 @@ class ConfigManager:
         current = self._hot.model_dump()
         merged = _deep_merge(current, patch, HotSettings)
         _remember_replaced_password(current, merged)
+        _drop_stale_cookie_expires(current, merged)
         return HotSettings(**merged)
 
     def _persist(self, hot: HotSettings) -> None:

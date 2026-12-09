@@ -1,0 +1,294 @@
+"""sougouwiki 演员来源: 名字编码、标题切分、跳转、最新艺名判定与命中确认.
+
+真实页面 (``fixtures/sougouwiki/*.html.gz``, EUC-JP 原样) 覆盖解析; 网络一律用假客户端.
+"""
+
+from __future__ import annotations
+
+import gzip
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.config import ScrapingConfig
+from amane.crawlers.actor import actor_registry
+from amane.crawlers.actor.sites.sougouwiki import (
+    SougouWikiActorCrawler,
+    SougouWork,
+    page_url,
+    parse_page,
+    pick_current_name,
+    split_title_names,
+)
+from amane.crawlers.http import HttpClient
+from amane.enums import ActorGender, SiteName
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
+from amane.plugins.models import SourceCapability
+
+FIXTURES = Path(__file__).parent / "fixtures" / "sougouwiki"
+BASE = "https://seesaawiki.jp"
+
+
+def _page(name: str) -> str:
+    # 站点字节是 eucJP-ms (含 NEC 选定扩展), 严格按 euc_jis_2004 解码不报错.
+    return gzip.decompress((FIXTURES / f"{name}.html.gz").read_bytes()).decode("euc_jis_2004")
+
+
+def _url(name: str) -> str:
+    url = page_url(BASE, name)
+    assert url is not None
+    return url
+
+
+def _crawler(pages: dict[str, str | RequestError]) -> tuple[SougouWikiActorCrawler, list[str]]:
+    """假客户端: 按地址给页面或抛错, 记下实际请求的地址."""
+    requested: list[str] = []
+
+    async def get_html(url: str, **_: object) -> str:
+        requested.append(url)
+        answer = pages[url]
+        if isinstance(answer, RequestError):
+            raise answer
+        return answer
+
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.side_effect = get_html
+    return SougouWikiActorCrawler(client=client), requested
+
+
+def _http_error(name: str, status: int) -> RequestError:
+    failure = RequestFailure(kind=FailureKind.HTTP_STATUS, message=str(status), status=status)
+    return RequestError(_url(name), failure)
+
+
+# (id, 名字, 期望地址尾部)
+_URL_CASES: list[tuple[str, str, str | None]] = [
+    ("汉字", "河北彩花", "%B2%CF%CB%CC%BA%CC%B2%D6"),
+    ("假名", "つぼみ", "%A4%C4%A4%DC%A4%DF"),
+    ("拉丁字母与空格", "Aika Aoi", "Aika%20Aoi"),
+    ("首尾空白被去掉", "  つぼみ ", "%A4%C4%A4%DC%A4%DF"),
+    ("空名", "", None),
+    ("只有空白", "   ", None),
+    ("EUC-JP 编码不了的字符", "Aika😀", None),
+    ("简体字不在 EUC-JP 里", "关晓彤", None),
+    ("异体字换成常用字再编码", "髙橋ひとみ", "%B9%E2%B6%B6%A4%D2%A4%C8%A4%DF"),
+    ("异体字换不了的仍是空", "髙😀", None),
+]
+
+
+@pytest.mark.parametrize(("name", "tail"), [case[1:] for case in _URL_CASES], ids=[case[0] for case in _URL_CASES])
+def test_page_url(name: str, tail: str | None) -> None:
+    expected = None if tail is None else f"{BASE}/w/sougouwiki/d/{tail}"
+    assert page_url(BASE, name) == expected
+
+
+# (id, 标题原文, 期望艺名)
+_TITLE_CASES: list[tuple[str, str, list[str]]] = [
+    ("两个名字加读音", "河北彩伽／河北彩花（かわきたさいか）", ["河北彩伽", "河北彩花"]),
+    ("分隔符前后有空白", "つぼみ ／のぞみ", ["つぼみ", "のぞみ"]),
+    ("半角斜杠与半角括号", "A / B(よみ)", ["A", "B"]),
+    ("单个名字", "つぼみ", ["つぼみ"]),
+    ("读音里有斜杠", "つぼみ／のぞみ（つぼみ／のぞみ）", ["つぼみ", "のぞみ"]),
+    ("多个尾部括号", "A／B（旧名）（よみ）", ["A", "B"]),
+    ("括号在中间不动", "A（元）B", ["A（元）B"]),
+    ("重复名字去重", "A／A／B", ["A", "B"]),
+    ("空分段", "A／／B／", ["A", "B"]),
+    ("空标题", "  ", []),
+]
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"), [case[1:] for case in _TITLE_CASES], ids=[case[0] for case in _TITLE_CASES]
+)
+def test_split_title_names(title: str, expected: list[str]) -> None:
+    assert split_title_names(title) == expected
+
+
+def _work(date: str, title: str = "", cast: tuple[str, ...] = ()) -> SougouWork:
+    return SougouWork(date=date, number="X-1", title=title, cast=list(cast))
+
+
+# (id, 艺名, 页面名, 作品, 期望)
+_CURRENT_CASES: list[tuple[str, list[str], str, list[SougouWork], str]] = [
+    ("新名字出现更多", ["旧", "新"], "旧", [_work("2024/01/01", "新 新"), _work("2023/01/01", cast=("旧",))], "新"),
+    (
+        "出演者行也计数",
+        ["旧", "新"],
+        "旧",
+        [_work("2024/01/01", cast=("新", "旧")), _work("2023/01/01", cast=("新",))],
+        "新",
+    ),
+    ("打平取页面名", ["旧", "新"], "新", [_work("2024/01/01", "旧"), _work("2023/01/01", "新")], "新"),
+    ("打平且页面名不在其中取标题里靠前的", ["甲", "乙", "丙"], "丙", [_work("2024/01/01", "甲乙")], "甲"),
+    ("没有作品取页面名", ["旧", "新"], "旧", [], "旧"),
+    ("名字都没出现取页面名", ["旧", "新"], "新", [_work("2024/01/01", "无关")], "新"),
+    (
+        "只看最新 10 条",
+        ["旧", "新"],
+        "旧",
+        [_work(f"2024/01/{day:02d}", "新") for day in range(1, 11)]
+        + [_work(f"2000/01/{day:02d}", "旧 旧") for day in range(1, 11)],
+        "新",
+    ),
+    ("按日期而不是页面顺序取最新", ["旧", "新"], "旧", [_work("2001/01/01", "旧 旧"), _work("2024/01/01", "新")], "旧"),
+    ("页面名不在标题里", ["旧", "新"], "别名", [_work("2024/01/01", "新")], "新"),
+    ("全半角与大小写折叠", ["Aika", "新"], "新", [_work("2024/01/01", "ＡＩＫＡ ａｉｋａ")], "Aika"),
+    ("短名不吃长名", ["彩伽", "河北彩伽"], "彩伽", [_work("2024/01/01", "河北彩伽 河北彩伽", ("彩伽",))], "河北彩伽"),
+    ("短名自己出现仍计数", ["彩伽", "河北彩伽"], "彩伽", [_work("2024/01/01", "河北彩伽", ("彩伽", "彩伽"))], "彩伽"),
+    ("长短名相互包含只算最长", ["彩", "彩伽", "河北彩伽"], "彩", [_work("2024/01/01", "河北彩伽 彩伽")], "彩伽"),
+]
+
+
+@pytest.mark.parametrize(
+    ("names", "page_name", "works", "expected"),
+    [case[1:] for case in _CURRENT_CASES],
+    ids=[case[0] for case in _CURRENT_CASES],
+)
+def test_pick_current_name(names: list[str], page_name: str, works: list[SougouWork], expected: str) -> None:
+    assert pick_current_name(names, page_name, works) == expected
+
+
+class TestRealPages:
+    def test_redirect_page(self) -> None:
+        page = parse_page(_page("kawakita_ga_redirect"))
+        assert page.redirect == "河北彩花"
+        assert page.names == []
+        assert page.works == []
+
+    def test_actor_page_with_renamed_titles(self) -> None:
+        page = parse_page(_page("kawakita_ka"))
+        assert page.redirect is None
+        assert page.names == ["河北彩伽", "河北彩花"]
+        assert len(page.works) == 115
+        first = page.works[0]
+        assert (first.date, first.number) == ("2026/12/22", "SNOS-535")
+        assert "エスワン ナンバーワンスタイル" in first.title
+        assert first.cast == []
+        with_cast = next(work for work in page.works if work.cast)
+        assert "河北彩伽" in with_cast.cast
+        # 标题不带行尾的站内导航链接文字.
+        assert all("一覧)" not in work.title for work in page.works)
+
+    def test_actor_page_with_slash_title(self) -> None:
+        page = parse_page(_page("tsubomi"))
+        assert page.names == ["つぼみ", "のぞみ"]
+        assert len(page.works) == 718
+        assert {work.number for work in page.works} >= {"MIDV-201", "T28-305", "20ID-033"}
+
+    def test_missing_page_has_no_title(self) -> None:
+        page = parse_page(_page("missing_404"))
+        assert (page.names, page.redirect, page.works) == ([], None, [])
+
+
+class TestFetch:
+    @pytest.mark.asyncio
+    async def test_direct_hit_fills_names_numbers_and_current_name(self) -> None:
+        crawler, requested = _crawler({_url("河北彩花"): _page("kawakita_ka")})
+        meta = await crawler.fetch("河北彩花")
+        assert meta is not None
+        assert requested == [_url("河北彩花")]
+        assert meta.name == "河北彩花"
+        assert meta.aliases == ["河北彩伽", "河北彩花"]
+        assert meta.source_url == _url("河北彩花")
+        assert meta.current_name == "河北彩花"
+        assert meta.film_numbers[:2] == ["SNOS-535", "SNOS-422"]
+        assert len(meta.film_numbers) == len(set(meta.film_numbers)) == 115
+        assert meta.fetched_at is not None
+
+    @pytest.mark.asyncio
+    async def test_redirect_followed_once_and_alias_confirmed(self) -> None:
+        crawler, requested = _crawler(
+            {_url("河北彩伽"): _page("kawakita_ga_redirect"), _url("河北彩花"): _page("kawakita_ka")}
+        )
+        meta = await crawler.fetch("河北彩伽")
+        assert meta is not None
+        assert requested == [_url("河北彩伽"), _url("河北彩花")]
+        assert meta.name == "河北彩花"
+        assert meta.source_url == _url("河北彩花")
+
+    @pytest.mark.asyncio
+    async def test_film_numbers_capped_newest_first(self) -> None:
+        crawler, _ = _crawler({_url("つぼみ"): _page("tsubomi")})
+        meta = await crawler.fetch("つぼみ")
+        assert meta is not None
+        assert len(meta.film_numbers) == 200
+        # 日期最新的在前, 与页面章节顺序无关 (这里最新的是年份章节之外的精选集).
+        assert meta.film_numbers[:2] == ["IBW-991", "AKO-514"]
+        assert meta.aliases == ["つぼみ", "のぞみ"]
+        assert meta.current_name == "つぼみ"
+
+    @pytest.mark.asyncio
+    async def test_name_matched_after_width_folding(self) -> None:
+        crawler, _ = _crawler({_url("つぼみ"): _page("tsubomi")})
+        assert await crawler.fetch(" つぼみ ") is not None
+
+    @pytest.mark.asyncio
+    async def test_page_not_found_is_miss(self) -> None:
+        crawler, requested = _crawler({_url("あいうえおかきくけこ"): _http_error("あいうえおかきくけこ", 404)})
+        assert await crawler.fetch("あいうえおかきくけこ") is None
+        assert len(requested) == 1
+
+    @pytest.mark.asyncio
+    async def test_redirect_target_missing_is_miss(self) -> None:
+        crawler, requested = _crawler(
+            {_url("河北彩伽"): _page("kawakita_ga_redirect"), _url("河北彩花"): _http_error("河北彩花", 404)}
+        )
+        assert await crawler.fetch("河北彩伽") is None
+        assert len(requested) == 2
+
+    @pytest.mark.asyncio
+    async def test_second_redirect_not_followed(self) -> None:
+        crawler, requested = _crawler(
+            {_url("河北彩伽"): _page("kawakita_ga_redirect"), _url("河北彩花"): _page("kawakita_ga_redirect")}
+        )
+        assert await crawler.fetch("河北彩伽") is None
+        assert len(requested) == 2
+
+    @pytest.mark.asyncio
+    async def test_name_not_in_page_title_is_miss(self) -> None:
+        # 该页存在但标题里没有查找名: 可能是同名页被借用, 不算命中.
+        crawler, _ = _crawler({_url("三上悠亜"): _page("tsubomi")})
+        assert await crawler.fetch("三上悠亜") is None
+
+    @pytest.mark.asyncio
+    async def test_page_without_actor_title_is_miss(self) -> None:
+        crawler, _ = _crawler({_url("あ"): _page("missing_404")})
+        assert await crawler.fetch("あ") is None
+
+    @pytest.mark.parametrize("name", ["", "  ", "Aika😀", "关晓彤"], ids=["空", "空白", "表情", "简体字"])
+    @pytest.mark.asyncio
+    async def test_unencodable_or_empty_name_sends_nothing(self, name: str) -> None:
+        crawler, requested = _crawler({})
+        assert await crawler.fetch(name) is None
+        assert requested == []
+
+    @pytest.mark.asyncio
+    async def test_server_error_propagates(self) -> None:
+        crawler, _ = _crawler({_url("つぼみ"): _http_error("つぼみ", 503)})
+        with pytest.raises(SourceError) as info:
+            await crawler.fetch("つぼみ")
+        assert info.value.reason is not FailureReason.NOT_FOUND
+
+
+class TestRegistration:
+    def test_profile_declares_female_profile_only(self) -> None:
+        profile = SougouWikiActorCrawler.profile()
+        assert profile.name == SiteName.SOUGOUWIKI
+        assert profile.capabilities == frozenset({SourceCapability.ACTOR_PROFILE})
+        assert profile.genders == frozenset({ActorGender.FEMALE})
+
+    def test_registered_last_so_it_never_outranks_profile_sites(self) -> None:
+        assert actor_registry.classes()[-1] is SougouWikiActorCrawler
+
+    def test_default_rate_limit_is_slow(self) -> None:
+        config = ScrapingConfig().site_config[str(SiteName.SOUGOUWIKI)]
+        assert config.rate_limit is not None
+        assert config.rate_limit <= 0.34
+        assert ScrapingConfig().site_config[str(SiteName.AVBASE)].rate_limit == 2
+
+    def test_user_rate_limit_overrides_default_and_missing_site_gets_default(self) -> None:
+        kept = ScrapingConfig.model_validate({"site_config": {"sougouwiki": {"rate_limit": 1}}})
+        assert kept.site_config[str(SiteName.SOUGOUWIKI)].rate_limit == 1
+        filled = ScrapingConfig.model_validate({"site_config": {"avbase": {}}})
+        assert filled.site_config[str(SiteName.SOUGOUWIKI)].rate_limit == 0.33

@@ -140,7 +140,11 @@ def _scrape_configs() -> tuple[HotSettings, HotSettings]:
 
 
 async def _run_scrape(
-    repo: Repository, store: ResourceStore, source: _Source, on_fetch: Callable[[], None]
+    repo: Repository,
+    store: ResourceStore,
+    source: _Source,
+    on_fetch: Callable[[], None],
+    path: str = "/media/MIDV-123.mp4",
 ) -> tuple[int, _Factory]:
     factory = _Factory(_Crawler(on_fetch))
     handler = ScrapeHandler(
@@ -152,7 +156,7 @@ async def _run_scrape(
         web_client=source.web_client(),
         hot_source=source,
     )
-    media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+    media = await repo.create_media_file(library_id=1, path=path)
     result = await handler.handle(
         ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
     )
@@ -201,6 +205,64 @@ async def test_scrape_translate_and_images_use_settings_saved_during_aggregate(
     assert steps["translate"]["number"] == "MIDV-123"
     # 只列路径, 不列值
     assert "sk-SECRET-VALUE" not in repr(logs)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scrape_aggregate_uses_construction_generation_not_hot_source(
+    repo: Repository, resource_store: ResourceStore, materialize_calls: list[tuple[Any, HotSettings]]
+) -> None:
+    """站点工厂与裁决器是处理器构造时那一代: 聚合与 aggregate 来历用构造时的设置, 只有翻译 / 图片取来源的最新值 (PR80)."""
+    old, new = _scrape_configs()
+    new_translator = _Translator()
+    source = _Source(new, new_translator, object())  # 来源已领先构造时的设置
+    factory = _Factory(_Crawler(lambda: None))
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=old,
+        translator=None,
+        web_client=None,
+        hot_source=source,
+    )
+    media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+    result = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+    )
+    assert result.success is True and result.result is not None and result.result.metadata_id is not None
+
+    assert factory.asked == [["javdb"]]  # 路由取构造时的 (新设置有 dmm, 工厂并不是那一代)
+    assert new_translator.fields == [MetadataField.TITLE]  # 翻译取来源的最新值
+    ((_, cfg),) = materialize_calls
+    assert cfg.scraping.crop_poster is True
+
+    row = await repo.get_provenance(result.result.metadata_id)
+    assert row is not None
+    assert row.stages["aggregate"]["fingerprint"] == snapshots(old)[S.AGGREGATE].fingerprint
+    assert row.stages["translate"]["fingerprint"] == snapshots(new)[S.TRANSLATE].fingerprint
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rescrape_without_translation_drops_old_translate_and_images_records(
+    repo: Repository, resource_store: ResourceStore, materialize_calls: list[tuple[Any, HotSettings]]
+) -> None:
+    """关掉翻译 / 图片物化失败后重刮: 旧的 translate / images 条目随之删除, 不再算受影响 (审查 M3)."""
+    _, new = _scrape_configs()
+    source = _Source(new, _Translator(), object())
+    metadata_id, _ = await _run_scrape(repo, resource_store, source, lambda: None)
+    row = await repo.get_provenance(metadata_id)
+    assert row is not None and set(row.stages) == {"aggregate", "translate", "images"}
+    assert await repo.list_stale_provenance_ids("translate", snapshots(new)[S.TRANSLATE].fingerprint) == []
+
+    # 关翻译 (translator 为 None) 且没有网络栈 (图片没物化): 两步都没执行.
+    off = _with(new, llm={"translate_fields": [], "api_key": None})
+    source.switch(off, None, None)
+    await _run_scrape(repo, resource_store, source, lambda: None, "/media/again/MIDV-123.mp4")
+    row = await repo.get_provenance(metadata_id)
+    assert row is not None
+    assert set(row.stages) == {"aggregate"} and set(row.values) == {"aggregate"}
+    assert await repo.list_stale_provenance_ids("translate", snapshots(off)[S.TRANSLATE].fingerprint) == []
+    assert await repo.list_stale_provenance_ids("images", snapshots(off)[S.IMAGES].fingerprint) == []
 
 
 @pytest.mark.asyncio(loop_scope="function")

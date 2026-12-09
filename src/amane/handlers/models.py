@@ -797,6 +797,22 @@ class FacetDedupResult(BaseModel):
     """没有配置大模型, 只做了确定性合并, 规则候选全部进了审核."""
     llm_failed: bool = False
     """至少有一批大模型没有返回可用结果, 其中的规则候选交给了人工确认."""
+    name_checked: int = 0
+    """向 sougouwiki 核对过艺名的演员数 (演员查重)."""
+    name_renamed: int = 0
+    """改成最新艺名的演员数."""
+    name_merged: int = 0
+    """核对时并入的重复演员数."""
+    name_pending: int = 0
+    """核对时新增的待审行数."""
+    name_not_found: int = 0
+    """sougouwiki 没有该演员, 或页面作品与库里的影片对不上而没有采信的演员数."""
+    name_failed: int = 0
+    """请求 sougouwiki 失败 (超时、拦截、站点错误) 的演员数, 下次查重再核对."""
+    name_check_stopped: bool = False
+    """连续失败过多, 提前结束了艺名核对."""
+    name_check_unavailable: bool = False
+    """sougouwiki 来源不可用, 没有核对艺名."""
 
 
 # --- NFO TAG REPAIR ---

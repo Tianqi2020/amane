@@ -20,7 +20,7 @@ from ..utils.threads import existing_disk_path, in_thread
 from .duration_review import check_durations
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from ..config import HotSettings, VideoInfoConfig
     from ..db.models import MediaFile
@@ -41,17 +41,30 @@ async def record_provenance(
 
 
 async def record_provenance_by_stage(
-    repo: Repository, metadata_id: int, hots: Mapping[ProvenanceStage, HotSettings]
+    repo: Repository,
+    metadata_id: int,
+    hots: Mapping[ProvenanceStage, HotSettings],
+    *,
+    drop: Collection[ProvenanceStage] = (),
 ) -> None:
-    """同 ``record_provenance``, 但每个步骤各带它实际用的那份设置 (任务中途设置变了, 各步骤可以不同)."""
+    """同 ``record_provenance``, 但每个步骤各带它实际用的那份设置 (任务中途设置变了, 各步骤可以不同).
+
+    ``drop`` 里的步骤本次没执行, 删掉它们的旧记录.
+    """
     try:
-        if not hots:
+        if not hots and not drop:
             return
         entries: dict[str, StageEntry] = {}
         for hot, stages in _group_by_hot(hots):
             for stage, snap in snapshots(hot, stages).items():
                 entries[stage.value] = StageEntry(fingerprint=snap.fingerprint, values=snap.values)
-        await repo.record_provenance(metadata_id, code_version=code_version(), task_id=get_task_id(), stages=entries)
+        await repo.record_provenance(
+            metadata_id,
+            code_version=code_version(),
+            task_id=get_task_id(),
+            stages=entries,
+            drop=[stage.value for stage in drop],
+        )
     except Exception as exc:
         current().warning("provenance write failed", metadata_id=metadata_id, error=str(exc))
 

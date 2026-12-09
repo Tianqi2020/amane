@@ -19,7 +19,7 @@
 | `SEMANTIC_INDEX` | 遍历 Metadata 编码封面与剧照, 对账写 `{data_dir}/embeddings.db`; 首次运行会下载模型 | 不动文件、不写 Metadata |
 | `SEMANTIC_BENCHMARK` | 抽样本地封面与剧照测嵌入吞吐与文本查询延迟, 不写索引 | 不动文件、不写 Metadata / 向量 |
 | `SERIES_REFRESH` | 为本地系列确定 DMM 系列 ID (快照 `series_id`、r18 镜像、DMM 详情页), 拉取该系列全部作品并并入清单 (只增不删, 来源不再给出的标 `in_source=false`, 首次不标「新」); 不给范围时刷新全部系列; 连续 5 次请求失败即中止. 可作定时例行, 不自动建 Schedule | 刮削缺片、写 Metadata / Resource |
-| `FACET_DEDUP` | 片商 / 发行商 / 系列 / 演员 / 标签的重名查重: 比对键相同的自动合并; 片商 / 发行商 / 系列 / 标签另按规则候选与大模型分组, 把握不低于 `facet_dedup.min_confidence` 且开着 `auto_merge` 的自动合并, 其余写成待审行 | 联网 (仅大模型)、修改影片其它字段、写文件 |
+| `FACET_DEDUP` | 片商 / 发行商 / 系列 / 演员 / 标签的重名查重 (演员另到 sougouwiki 核对艺名): 比对键相同的自动合并; 片商 / 发行商 / 系列 / 标签另按规则候选与大模型分组, 把握不低于 `facet_dedup.min_confidence` 且开着 `auto_merge` 的自动合并, 其余写成待审行 | 联网 (仅大模型)、修改影片其它字段、写文件 |
 | `TAG_TRANSLATION_REPAIR` | 补救标签译名 (标签翻译开着且目标是中文才运行, 可重复执行, 中途失败重跑接着完成): 先删「源是目标字形 (不含假名)、目标不是目标字形或含假名」的标签别名规则 (不要求与译名行同键, 逐条记进任务结果并打警告日志); 再按片改回被误译的标签 (被删行的译名在库里还有标签时, 只有该片站点原始标签里含原文、不含译名的才改回原文的目标字形; 没有站点原始标签的片不动并计数; 译名仍是别的原文的译名、本身是另一被删行的原文、或原文对应多个时不改); 库里标签纯汉字转目标字形 (同键里已有目标字形的实体就并入它)、含假名按译名表 (查不到不动, 表里的译名也转目标字形), 改名前新名会被别名规则改走的跳过, 单次改名出错回滚并计数, 不动 VR 标签 (判定先做 NFKC); 同键标签并成一个; 再按片去掉「含假名的原词与译名表里它的译词并存」中的原词 (台账 Q27, 全局改名没成时的收尾); 全程只改库与 NFO、不新增别名规则; 最后才删译名表里 `manual` 为假、原文无假名 (含半角片假名)、无拉丁字母的中文目标语言行. 改名按「改名集合 → 实际受影响影片」分组, 每个阶段结束 (含中途失败) 就提交 `NFO_FIELD_SYNC`, NFO 改名不动 VR 写法. 经 `POST /tasks` 提交, 入口在标签译名表面板 | 联网、调用大模型、修改影片其它字段 |
 | `NFO_TAG_REPAIR` | 补救旧 NFO 导入的标签 (不依赖标签翻译, 可重复执行, 分批提交, 中途失败重跑接着完成): 去掉库里与 `parsing/generated_tags.py::is_generated_tag` 同口径的生成型标签 (文件属性标记与「名: 值」伪标签、按片比对番号的番号前缀、促销活动名), 把 `X·4P` 拆成 X 与 `3P・4P` (X 须是库里已有的标签或本身是生成型, 落到同比对键里影片数最多的实体; 拆出的部分再按生成型判一次, 并过标签治理规则: 屏蔽的不写并计数、别名的写目标名; 没有依据的计数不拆), 删掉这次换掉的、没有影片关联且非收藏的标签实体 (不动本来就孤立的); 同口径清洗 `nfo_field_reviews` 里标签记录存的 `nfo_value` / `online_value` (改判与重试写库前也再洗一遍, 自定义值不动); 顺带删译名表里原文是生成型标签 (`is_generated_tag` 判真, 如「帧率:60FPS」) 的 `manual` 为假的行; 每批先对促销、番号前缀与拆分提交 `NFO_FIELD_SYNC` (受 `facet_dedup.sync_nfo` 控制) 再改库, 建任务失败时库没改, 重跑不丢同步, 文件属性标记仍由 `nfo_marks` 的文件标记补丁管, 不因库里去掉而删 NFO 里的. 经 `POST /tasks` 提交, 入口在标签译名表面板 | 联网、调用大模型、修改影片其它字段 |
 | `TAG_TRANSLATE_LEFTOVER` | 翻译库里含假名、译名表无条目的标签 (不重刮; 需标签翻译开启且翻译器可用, 否则失败不静默跳过): 候选取有影片、`tag_needs_translation`、`match_key` 不在译名表的标签 (manual 行因此不会被覆盖); 促销 / 拼接 / 属性类 (`noise_reason`: 本任务的粗判并上 `parsing/generated_tags.py` 的 `is_promo_tag` / `is_generated_tag` / `split_glued_tag`, 后者按当前与默认 `nfo.tags` 写法, 所以旧 NFO 导入的生成型标签不会被送去翻译) 记跳过不送翻译. 经 `TagTranslator.resolve(persist=False)` 翻译 (查表、提示词与译名清洗同刮削), 译名仍含假名或翻译失败的不改、记进结果 `items`. 新名取目标字形, 同键已有无假名标签就并入它的写法 (`canonical_tag_name`), 被屏蔽 / 别名规则改走的跳过. 有要改的先 `backup_sqlite_database` (`backups/` 里保留份数与孤儿清理共用, 失败即整体不改), 再逐个 `move_library_tag(keep_rules=False)`, 改成功立即登记 NFO 同步, 然后 `add_tag_translation` 写非手动译名 (出错只记「译名表未写入」, 与并发写入的不同译名以表为准再改一次), `follow_tag_translations(skip_manual=True)`; 最后经 `submit_rename_sync` 按 `facet_dedup.sync_nfo` 提交 `NFO_FIELD_SYNC` (关着时结果 `nfo_sync_disabled`). 任务在队列里执行, 备份与改名之间运行时的其它写入不在快照里, 需要时从备份整体还原. `dry_run` 只翻译出清单, 不写表、不改库、不备份. 经 `POST /tasks` 提交, 入口在标签译名表面板 | 联网、调用大模型、修改影片其它字段 |
@@ -229,10 +229,11 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 任务中途取设置
 
-处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份; 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
+处理器经 `handlers/hot_source.py::HotSource` 取热配置、翻译器与 WebClient, 不沿用构造时那份 (刮削聚合除外, 见下); 生产的来源是 `AppRuntime.hot_source` (`LiveHotSource`), 所以退役 worker 里仍在跑的任务也读到最新值. 没注入来源的处理器 (测试、精简构造) 一律用构造时的值. 来源的 WebClient 随 `_rebuild` 更新; 翻译器按其构造参数 (不含 `llm.translate_fields`) 的指纹缓存, 参数没变重建时复用同一个. 取的时机:
 
-- **任务开始时定**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛) 及旧 NFO 裁决器; 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
-- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记开始时的.
+- **取处理器构造时那一代 (不经来源)**: 刮削的聚合 (站点路由、字段优先级与黑名单、字段语言、旧 NFO 导入与其置信门槛), 与站点工厂、旧 NFO 裁决器同一代, 来历的 aggregate / legacy_nfo 也记这一份.
+- **任务开始时定**: 批量超分的 `sr.enabled` 与候选清单; 整理的扩展名白名单.
+- **每步重取**: 刮削的翻译步与图片步各自在开始前取一次 (翻译取设置与翻译器, 图片取设置与 WebClient); 来历 (`record_provenance_by_stage`) 每步记它实际用的那份, 聚合与旧 NFO 记构造时那一代的.
 - **每项重取**: 整理每个文件、批量超分每张海报开始前取一次, 之后该项用同一份.
 - 某步 / 某项取到的设置与上一份在该步相关的段上不同, 记一条 info `settings changed during task` (任务号、步骤、变化的设置路径, 不含值; 比对用 `observability/provenance.py::changed_paths`, 先脱敏). 密钥轮换脱敏后看不出, 翻译器换新时带 `object_replaced`.
 
@@ -258,13 +259,15 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队; `PATCH` 可修改 name / cron / enabled 与 `submission` (其 `type` 必须等于该计划的 `task_type`, 否则 422); 修改任务类型须删除后重建 (见 [api.md](api.md)).
 
-**cron 口径是持久化格式契约**: `Schedule.cron_local` 为真时 cron 字段按服务所在机器的本机时间 (含夏令时) 解释, 为假时按 UTC (迁移前的存量行). API 与智能体写入 cron 一律置真; 前端表达式不做时区换算, 仅对 `cron_local` 为假的行把 UTC 字段换算为本机墙钟用于显示与预填. 下次运行时间只经 `scheduler/cron.py::next_run_after` 计算, 路由、智能体与调度器共用, `edit_updates` 统一「改 cron 或停用改启用时重算 `next_run`」; 停用的计划不触发, 重新启用不补跑停用期间的触发, 应用停机期间错过的一次在启动后补跑一次.
+**cron 口径是持久化格式契约**: `Schedule.cron_local` 为真时 cron 字段按服务所在机器的本机时间 (含夏令时) 解释, 为假时按 UTC (迁移前的存量行). API 与智能体写入 cron 一律置真; 前端表达式不做时区换算, 仅对 `cron_local` 为假的行把 UTC 字段换算为本机墙钟用于显示与预填. 下次运行时间只经 `scheduler/cron.py::next_run_after` 计算, 路由、智能体与调度器共用 (结果恒晚于 now: 回拨重复的那一小时不重复触发, 春季跳过的时刻按跳变前偏移解析), `edit_updates` 统一「改 cron 或停用改启用时重算 `next_run`」; 停用的计划不触发, 重新启用不补跑停用期间的触发, 应用停机期间错过的一次在启动后补跑一次.
 
 ## ACTOR_SCRAPE
 
 `ActorScrapeHandler` 按 `HotSettings.actor_scraping` 的资料来源 / 头像来源顺序获取 (见 [config.md](config.md)). **站点之间并发, 站内按查找名串行**: 只有「名字未命中」(`not_found` / `no_usable_metadata`) 才换下一个名, 其余 `SourceError` 立即中止本站并记该原因. 裁站按 `Actor.gender` 与各站 `profile().genders`: 性别为 `unknown` 时只先查同时覆盖两性的站, 其余站**暂缓**, 第一段结束后按学到的性别对暂缓站再判一次, 可用则补一段, 未取得性别则不补; 未查站不发 HTTP、不消费其 raw 缓存. 聚合是标量填空 (含 `gender`, `unknown` 当空) + 头像优先, 无影片字段 DAG. `use_cache` 与影片同型: 含 `metadata` 时按**已查**站复用 `Actor.raw` 跳过爬虫 (非法快照降级为重爬), 且只决定是否重新爬取, 不改变写回规则. 写回以本次聚合结果为准, 空位取库内值, 锁定字段保留库内值; 参与且有结果的站点整段覆盖 `Actor.raw`, 未参与站点的快照保留; 别名并入别名行.
 
-**链式自动触发**: `actor_scraping.auto_scrape` 开启 (默认) 时, 影片 SCRAPE 成功后在 `ScrapeHandler` 末尾按清洗解析后的 `meta.actors` 查询 Actor 实体, **`Actor.raw` 非空 (已刮过) 则跳过**, 其余以 **`priority=-1`** 入队 (不抢占影片任务优先级); 同 `actor_id` 已有 queued / running 时复用入队互斥. 链式块内异常只记录 warning, 不阻断刮削主流程.
+**采信与最新艺名** (`handlers/actor_stage_name.py`): **独立作品**: 页面列出的作品里, 该演员出演、且页面那位 (本演员, 或展示名 / 别名命中页面标题艺名的其它实体) 没有出演的影片; 多人共演的作品不算证据. 站点结果带 `film_numbers`、而该演员有影片却没有一部独立作品在页面里时整站丢弃. sougouwiki 结果采信后, `current_name` 与展示名 (比对键) 不同且演员别名没锁时经 `rename_actor_with_review` 切换展示名 (旧名入别名, 影片出演者批量改写), 并按 `facet_dedup.sync_nfo` 提交 `NFO_FIELD_SYNC`; 标题里其它艺名若是另一个演员的展示名或别名 (精确或比对键相等), 该实体至少有 2 部独立作品在页面里的并入本演员, 否则记待审行; 最新艺名已被另一个演员占着 (展示名、别名或比对键相等) 时按同一规则并入它或待审. 用户判过不是同一个或撤销过的名字组 (`rejected` / `undone`, 与待审去重同一口径) 不再改名与并入, 用户手动改过展示名的演员 (`status=renamed`、`source=manual` 的标记行, 不进审核页) 不再被改展示名. 都在 `facet_dedup_reviews` 记 `source=sougouwiki` 的行 (切换与并入为 `auto_merged`, 可撤销; 撤销切换时新名挂回别名), 刮削路径不调大模型. 切换或并入遇到名字冲突只记警告, 不让刮削失败.
+
+**链式自动触发**: `actor_scraping.auto_scrape` 开启 (默认) 时, 影片 SCRAPE 成功后在 `ScrapeHandler` 末尾按清洗解析后的 `meta.actors` 查询 Actor 实体, **`Actor.raw` 里有 sougouwiki 以外的站点快照 (已刮过) 则跳过** (艺名核对只留 sougouwiki 快照, 不算已刮过), 其余以 **`priority=-1`** 入队 (不抢占影片任务优先级); 同 `actor_id` 已有 queued / running 时复用入队互斥. 链式块内异常只记录 warning, 不阻断刮削主流程.
 
 ## CLEANUP 悬空引用回收
 
@@ -340,7 +343,8 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 - **标签字形**: 开了标签翻译且目标是中文时, 标签组标准名先取已是目标字形的写法, 都不是则取 `to_target_glyphs` 后的写法 (改名并入); VR 固定写法优先. 禁止合并写下「目标字形 → 非目标字形」的别名规则; 审核页合并时服务端同样把标准名转成目标字形. 合并改了标签名时译名表跟随 (`handlers/tag_translation.py::follow_tag_translations`, 失败只记警告), 被改行的原值记进 `MergeRecord.translation_rows`, 撤销时还原.
 - **标准名**: 组内影片最多; 打平取大模型给的 `canonical`, 再取 id 最小. 一组一个事务 (`merge_facet_group`): 标准名是新名字时影片最多的实体改名后并入其余.
 - **判过的组**: 驳回或撤销过的名字集合不再提出; 新组里有两个以上名字同属某个集合时 (比对键组、规则候选、大模型组都一样) 不自动合并, 整组转待审.
-- **待审替换**: 每次查重先整体替换该分类原有的待审行; 已处理的行保留.
+- **待审替换**: 每次查重先整体替换该分类原有的待审行 (`source=sougouwiki` 的待审行除外, 它们由演员刮削与核对逐条追加, 只清掉名字已对不上现存展示名的、以及这次查重给出同一组名字的); 已处理的行保留. 改名与并入的事务同时作废涉及旧名的 sougouwiki 待审行. 演员查重先落第一步的待审结果, 再核对艺名.
+- **演员艺名核对** (仅 `kind=actor`, `facet_dedup.actor_name_check`): 键分组之后, 对有影片、性别为女或未知、`raw` 里没有 sougouwiki 快照或快照 (`fetched_at`) 超过 30 天的演员逐个查 sougouwiki (受站点限速, 按展示名与别名顺序, 只有「没有这个名字」才换下一个), 结果含未找到都写回 `raw` 快照, 之后按 ACTOR_SCRAPE 同一规则采信与改名. 连续 5 个演员请求失败即停止, 失败的下次再核对; 结果带核对数、改名数、合并数、待审数、未找到数、失败数.
 - 不做入队互斥: 重复提交按当前库重算, 结果幂等.
 
 自动与手动合并、分类页的改名与合并 (片商、发行商、系列、演员) 在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`; 查重每合并一组就在任务内 `create_task` 提交 (中途取消或出错也不漏), 接口路径同样经 `create_task`. `NFO_FIELD_SYNC` 与整理共用 `LibraryTaskLocks`, 对绑定条目的每个文件按「更新文件标记」同一口径定位 NFO (整理模板路径, 退回视频旁; 视频不在盘上也按名字定位), 设置了链接模板的库位置不确定, 计入 `not_found`. 影片所在库设了 `organize_target_id` (源库, 尚未整理) 时不改 NFO, 也不退回视频旁, 只计入 `skipped_unorganized`, 整理时写新 NFO. 原地补丁只替换文本、不改其它字节, 无变化不写文件, 同一元素内因此重复的值只留第一个 (`media/nfo_marks.py::patch_nfo_facet_renames`). `reorganize` 只对视频模板含相关占位符的库提交 `ORGANIZE`. 撤销合并只改回名字仍是标准名的影片, 按记录倒着还原规则 (合并后规则又被改过则整体拒绝, 不改任何东西), 演员的原别名挂回被并演员; 爬取侧分类的自填新名不把标准名实体改回旧名, 旧名实体新建, 标准名实体只在没有影片引用时删除. 反向同步仅限恰好换掉一个名字的影片.
@@ -355,7 +359,7 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 2. **打包校验**: 打成随机名 `.{stem}.{8 位十六进制}.partial.rar`, `rar t` 退出码为 0, `rar lt` 按位置解析核对文件名与字节数, 源文件大小与修改时间前后一致; 全部通过才改成正式名 (从不覆盖). 多视频时任一失败整体不动原文件, 已打好的包一并撤掉.
 3. **两步移走**: 原文件先在原目录改成 `.amane-discard-*` 暂存名 (整批全成或全放回, 同时探测文件是否被占用); 再在一个事务里写 `Metadata.discarded_at` / `discard` 并删除这些 `MediaFile` 行 (`apply_metadata_discard`); 成功后才真正删暂存文件. 数据库失败则放回原名并撤掉 rar. 暂存之后整段 `asyncio.shield`, 取消不会停在中间态.
 4. **rar 位置**: 设 A 为 `archive_root` 的父目录; 视频目录在 A 之下放 `archive_root/{相对 A 的路径}/{stem}.rar`, 否则放 `archive_root/{库目录名}/{相对库根的路径}/{stem}.rar`. `archive_root` 须是已存在的绝对目录, 不在任何库之内也不包住任何库 (保存设置时与运行时都校验).
-5. **密码**: 打包用 `-hp` (同时加密文件名), 读取用 `-p`, 无密码显式 `-p-`; 日志、异常与任务记录里一律替换为 `***`. 记录里每个压缩包存打包密码的指纹 `DiscardedArchive.password_id` (`rar.py::password_fingerprint`, 持久化格式; 不存明文, 未加密与旧记录为空); 设置保存使 `discard.password` 变更时, 旧值并入隐藏字段 `discard.previous_passwords`. 撤销按指纹在「当前 + 历史」密码里找, 找不到则失败且不动压缩包与记录; 无指纹的包依次试当前、历史、空密码 (`rar t`).
+5. **密码**: 打包用 `-hp` (同时加密文件名), 读取用 `-p`, 无密码显式 `-p-`; 日志、异常与任务记录里一律替换为 `***`. 记录里每个压缩包存打包密码的指纹 `DiscardedArchive.password_id` (`rar.py::password_fingerprint`, 持久化格式; 带版本前缀的 `pbkdf2$轮数$盐$摘要`, 每条随机盐, 比对只经 `password_matches_fingerprint`, 它同时认升级前的固定密钥 HMAC 十六进制旧指纹, 旧指纹只读不写, 记录随下一次弃置写成新格式; 慢哈希在线程里算, 错误信息不带指纹; 不存明文, 未加密与更早的记录为空); 设置保存使 `discard.password` 变更时, 旧值并入隐藏字段 `discard.previous_passwords`. 撤销按指纹在「当前 + 历史」密码里找, 找不到则失败且不动压缩包与记录; 无指纹的包依次试当前、历史、空密码 (`rar t`).
 6. **NFO**: 视频旁的 NFO 加「弃置」标签 (`NfoTagCategory.DISCARDED`, 写法随 `nfo.tags`, 视频已不在盘上也按名字定位); 失败只记日志. 撤销时去掉.
 7. **残留判定**: 弃置后番号文件夹只剩 NFO 与图片, 是有意保留的 (以后放回视频即可播放). `OrphanScan.protected_dirs` 取自全部已弃置条目记录的原视频所在目录 (`list_discarded_video_dirs`), 这些目录及其上级不判为残留 (SCAN_INVALID / REFRESH 的清单与 DELETE 的复验一致), 目录里命中黑名单等的无效文件照旧列出.
 8. **撤销**: 压缩包缺失时 API 返回 409, 须带 `clear_only` 才只清状态. 解压到 rar 所在目录下的 `.amane-restore-*` 临时目录, 校验文件名与字节数后再放回; 目标已存在则整体失败不覆盖; rar 本身保留. 已弃置条目不能合并. 撤销后 rar 留在等待上传文件夹, 再次弃置会因同名 rar 已存在而被拒 (不覆盖), 错误文字指明该 rar, 请用户先移走或删除.
