@@ -103,6 +103,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <FacetDedupCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
+    case "video_info_backfill":
+      return <VideoInfoCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
@@ -221,6 +223,42 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
         </Text>
       )}
     </Stack>
+  );
+}
+
+function VideoInfoCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "video_info_backfill" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const unreadable = result.unreadable ?? 0;
+  const flagged = result.duration_flagged ?? 0;
+  const untrusted = result.untrusted ?? 0;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.videoInfo.probed", { value: result.probed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.videoInfo.skipped", { value: result.skipped ?? 0 })}
+      </Badge>
+      {unreadable > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.videoInfo.unreadable", { value: unreadable })}
+        </Badge>
+      )}
+      {untrusted > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.videoInfo.untrusted", { value: untrusted })}
+        </Badge>
+      )}
+      {flagged > 0 && (
+        <Badge variant="light" color="orange">
+          {t("result.videoInfo.flagged", { value: flagged })}
+        </Badge>
+      )}
+    </Group>
   );
 }
 

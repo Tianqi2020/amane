@@ -15,6 +15,7 @@ import { CONTENT_TYPES, FACET_KINDS, FILE_DEFINITIONS, MOSAICS } from "@/lib/exh
 import { facetIdsOf, type FacetFilters } from "@/lib/facets";
 import { isMetadataMatchKind } from "@/lib/media/browse";
 import { BrowseFacetPicker } from "./browse-facet-picker";
+import { type CompletenessFilter, CompletenessFilterControls } from "./completeness-filter";
 import classes from "./facet-filter-controls.module.css";
 
 /** URL / 控件用的三态; null = 不限. */
@@ -51,6 +52,9 @@ interface FacetFilterControlsProps {
   onDiscardedChange: (value: HasFilesFilter) => void;
   filePhase: FilePhaseFilters;
   onFilePhaseChange: (value: FilePhaseFilters) => void;
+  /** 信息完整度筛选. */
+  completeness: CompletenessFilter;
+  onCompletenessChange: (value: CompletenessFilter) => void;
 }
 
 function BooleanFilter({
@@ -122,6 +126,8 @@ export function FacetFilterControls({
   onDiscardedChange,
   filePhase,
   onFilePhaseChange,
+  completeness,
+  onCompletenessChange,
 }: FacetFilterControlsProps) {
   const { t } = useTranslation("metadata");
 
@@ -209,6 +215,11 @@ export function FacetFilterControls({
           />
         </div>
       </BrowseFilterSection>
+      <CompletenessFilterControls
+        value={completeness}
+        onChange={onCompletenessChange}
+        enabled={opened}
+      />
     </BrowseFilterPanel>
   );
 }

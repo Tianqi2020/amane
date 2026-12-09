@@ -19,6 +19,7 @@ from amane.library.rules import (
     validate_trailer_pattern,
 )
 from amane.parsing import is_subtitle_of
+from tests.helpers import requires_symlink
 
 SKIP_CASES = [
     ("(?i)trailer", "trailer.mp4", True),
@@ -158,6 +159,7 @@ def test_is_undersized_video(tmp_path: Path, name: str, size: int, min_size: int
     assert is_undersized_video(path, min_size) is undersized
 
 
+@requires_symlink
 def test_is_undersized_video_follows_symlink_target(tmp_path: Path):
     large = tmp_path / "real.mp4"
     large.write_bytes(b"x" * 100)
@@ -167,6 +169,7 @@ def test_is_undersized_video_follows_symlink_target(tmp_path: Path):
     assert is_undersized_video(link, 50) is False
 
 
+@requires_symlink
 def test_is_undersized_video_symlink_to_small_target(tmp_path: Path):
     small = tmp_path / "ad.mp4"
     small.write_bytes(b"x" * 10)
@@ -175,6 +178,7 @@ def test_is_undersized_video_symlink_to_small_target(tmp_path: Path):
     assert is_undersized_video(link, 50) is True
 
 
+@requires_symlink
 def test_is_undersized_video_broken_symlink_is_not_undersized(tmp_path: Path):
     link = tmp_path / "broken.mp4"
     link.symlink_to(tmp_path / "missing.mp4")

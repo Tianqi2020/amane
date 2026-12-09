@@ -14,6 +14,7 @@ from amane.library import fsops
 from amane.library.discard import DiscardError, PackPlan, SourceFile
 from amane.library.journal import ChangeJournal
 from amane.library.rar import RarTool
+from tests.helpers import requires_symlink
 
 VIDEO_BYTES = b"video" * 200
 SUB_BYTES = b"subtitle"
@@ -98,13 +99,6 @@ def test_plan_archive_path_rejects_video_outside_library(tmp_path: Path) -> None
         files.plan_archive_path(video, tmp_path / "lib", root)
 
 
-def _link_or_skip(link: Path, target: Path) -> None:
-    try:
-        link.symlink_to(target, target_is_directory=True)
-    except OSError:
-        pytest.skip("本机不允许创建符号链接")
-
-
 def test_check_archive_root(tmp_path: Path) -> None:
     lib = tmp_path / "lib"
     lib.mkdir()
@@ -127,11 +121,12 @@ def test_check_archive_root(tmp_path: Path) -> None:
     assert files.check_archive_root(str(ok), [lib]) == ok
 
 
+@requires_symlink
 def test_check_archive_root_follows_links_into_library(tmp_path: Path) -> None:
     lib = tmp_path / "lib"
     lib.mkdir()
     link = tmp_path / "link-to-lib"
-    _link_or_skip(link, lib)
+    link.symlink_to(lib, target_is_directory=True)
 
     with pytest.raises(DiscardError, match="不能在媒体库之内"):
         files.check_archive_root(str(link), [lib])
@@ -222,13 +217,11 @@ def test_precheck_rejects_when_free_space_is_short(world: _World, monkeypatch: p
     _untouched(source)
 
 
+@requires_symlink
 def test_precheck_rejects_links(world: _World) -> None:
     real = world.source("L1", subtitle=False)
     link = world.folder / "L1-link.mp4"
-    try:
-        link.symlink_to(real.video)
-    except OSError:
-        pytest.skip("本机不允许创建符号链接")
+    link.symlink_to(real.video)
 
     with pytest.raises(DiscardError, match="链接"):
         world.plans(SourceFile(1, world.lib, link))
@@ -524,6 +517,7 @@ def test_remove_restore_dir_only_touches_its_own_temp_dirs(tmp_path: Path) -> No
     assert not mine.exists()
 
 
+@requires_symlink
 def test_is_link_on_plain_file_and_missing(tmp_path: Path) -> None:
     plain = tmp_path / "a.mp4"
     plain.write_bytes(b"x")
