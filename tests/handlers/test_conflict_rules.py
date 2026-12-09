@@ -568,6 +568,16 @@ def test_title_containment_still_matches_without_number_or_volume_change() -> No
     assert _title_consistent("恋人と一緒に旅行するよ", "恋人と一緒に旅行するよ 三上悠亜")  # 名字里的汉字不算数字
     assert _title_consistent("恋人と一緒に旅行するよ２", "恋人と一緒に旅行するよ2 特典付き")  # 全角半角数字相同
     assert _title_consistent("恋人と一緒に旅行するよ", "MOON-004 恋人と一緒に旅行するよ")  # 番号前缀不算数字
+    # 番号紧挨着以数字开头的标题 (去标点后连成 cawd58410), 只差番号仍算吻合.
+    assert _title_consistent("10年ぶりに再会した初恋の幼馴染", "CAWD-584 10年ぶりに再会した初恋の幼馴染")
+    # 站点截断的标题: 多出的一段很长, 里面的数字 (100万円、4年) 不当续作.
+    assert _title_consistent(
+        "清楚な美脚CAガニ股固定バイブモデル 日給100万円の制服撮影会で下品なポーズを要求され",
+        "清楚な美脚CAガニ股固定バイブモデル",
+    )
+    assert _title_consistent(
+        "電撃復活 Madonna専属 めぐり 4年ぶりに乱れ輝く超濃厚中出し3本番", "電撃復活 Madonna専属 めぐり"
+    )
     assert _title_consistent("上司と下着で旅行するよ 前編", "上司と下着で旅行するよ 前篇 特典付き")
 
 

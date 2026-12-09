@@ -452,7 +452,9 @@ _NUMBER_TOKEN = re.compile(rf"\d+|第([{_K}]+)|([{_K}]+)(?=[章話话巻卷部�
 """标题里的数字: 阿拉伯数字 (全角经 NFKC 已转半角) 都算; 汉数字只在「第X」「X章/話/巻…」或标题末尾时算
 (「一緒」「三上」这类词里的汉字不算)."""
 _PRODUCT_CODE = re.compile(r"[a-z]+\d+")
-"""番号 (``MOON-004`` 去标点后是 ``moon004``) 这类字母后紧跟的数字不算标题数字: 站点常把番号加在标题前."""
+"""番号 (``MOON-004`` 去标点后是 ``moon004``): 站点常把它加在标题前, 只差这一段不算多了数字."""
+_SHORT_RESIDUE = 8
+"""互相包含时多出的一段不超过这么多字 (去标点后) 且含数字或卷次词, 才当续作 / 另一卷; 更长的多半是站点截断或补全的标题."""
 _VOLUME = re.compile(r"([前中後后])[編篇编]|([上中下])[巻卷編篇编]|(?<!\w)([上中下])(?!\w)")
 """卷次词: 前編 / 後編 / 上巻 / 下巻 / 单独的 (上) (下) 等; 前≈上, 後≈下."""
 _VOLUME_CANON = {"前": "前", "上": "前", "中": "中", "後": "後", "后": "後", "下": "後"}
@@ -470,12 +472,28 @@ def _kanji_number(text: str) -> int:
 
 
 def _title_numbers(normed: str) -> list[int]:
-    """``norm_text`` 之后的标题里的数字, 按出现顺序; 「第二章」与「第2章」相同."""
+    """``norm_text`` 之后的文字里的数字, 按出现顺序; 「第二章」与「第2章」相同."""
     out: list[int] = []
-    for m in _NUMBER_TOKEN.finditer(_PRODUCT_CODE.sub("", normed)):
+    for m in _NUMBER_TOKEN.finditer(normed):
         kanji = m.group(1) or m.group(2) or m.group(3)
         out.append(_kanji_number(kanji) if kanji else int(m.group(0)))
     return out
+
+
+def _residue_marks_another_part(residue: str) -> bool:
+    """互相包含时较长标题多出的一段 (已 ``norm_text``) 是不是「２」「第二章」「下巻」「(下)」这类续作 / 卷次标记."""
+    if not residue or len(residue) > _SHORT_RESIDUE or _PRODUCT_CODE.fullmatch(residue):
+        return False
+    return bool(_title_numbers(residue)) or _VOLUME.search(residue) is not None
+
+
+def _contained(a: str, b: str) -> bool:
+    """一边包含另一边, 且多出的前后段都不是续作 / 卷次标记."""
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    at = long_.find(short)
+    if at < 0:
+        return False
+    return not any(_residue_marks_another_part(r) for r in (long_[:at], long_[at + len(short) :]))
 
 
 def _title_volumes(title: str) -> list[str]:
@@ -487,8 +505,9 @@ def _title_volumes(title: str) -> list[str]:
 def _title_consistent(nfo_title: str | None, site_title: str | None) -> bool:
     """标题互相包含 / 相似度够高; ``●○＊`` 这类站点遮挡字符当通配.
 
-    互相包含那一项要求两边的数字 (含全角数字与「第二章」这类汉数字) 和卷次词 (前編 / 後編 / 上 / 下) 都相同:
-    「恋人と一緒に旅行するよ」与「…よ２」、「…前編」与「…後編」互相包含或只差一两个字, 但不是同一部.
+    互相包含时, 较长一边多出的前后段若很短 (``_SHORT_RESIDUE``) 且含数字 (全角数字、「第二章」这类汉数字) 或卷次词
+    (前編 / 後編 / 上巻 / 单独的上 / 下), 不算吻合: 「恋人と一緒に旅行するよ」与「…よ２」、「…」与「… 下巻」是另一部;
+    只多出番号 (``CAWD-584``) 或较长的截断 / 补全部分 (常含「100万円」之类数字) 仍算吻合.
     相似度那一项要求两边的数字 (含汉数字) 逐个相同, 卷次词也要相同: 「第2章」与「第3章」只差一个数字, 相似度很高但不是同一部.
     """
     if not nfo_title or not site_title:
@@ -496,15 +515,14 @@ def _title_consistent(nfo_title: str | None, site_title: str | None) -> bool:
     a, b = norm_text(_mask_wildcards(nfo_title)), norm_text(_mask_wildcards(site_title))
     if min(len(a), len(b)) < _CONSISTENT_MIN_TITLE_LEN:
         return False
-    same_volume = _title_volumes(nfo_title) == _title_volumes(site_title)
-    if (a in b or b in a) and same_volume and _title_numbers(a) == _title_numbers(b):
+    if _contained(a, b):
         return True
     for pattern_src, other in ((a, b), (b, a)):
         if _WILDCARD in pattern_src:
             regex = "".join("." if ch == _WILDCARD else re.escape(ch) for ch in pattern_src)
             if re.search(regex, other):
                 return True
-    if _NUMBER.findall(a) != _NUMBER.findall(b) or not same_volume:
+    if _NUMBER.findall(a) != _NUMBER.findall(b) or _title_volumes(nfo_title) != _title_volumes(site_title):
         return False
     return (
         difflib.SequenceMatcher(None, a.replace(_WILDCARD, "."), b.replace(_WILDCARD, ".")).ratio()
