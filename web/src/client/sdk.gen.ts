@@ -1187,9 +1187,10 @@ export const getTaskOverview = <ThrowOnError extends boolean = false>(options?: 
 /**
  * Clear Task Groups
  *
- * 清除整组都完成的分组 (连同组内任务); 仍有排队 / 运行中 (默认也含失败) 任务的组跳过.
+ * 按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).
  *
- * 组内个别任务因后继在组外 (被别的组共享的演员资料任务) 没能删掉时, 该组整体算跳过并保留剩余任务.
+ * 排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.
+ * 组清空后删组行; 零散任务组与历史组同样按任务清.
  */
 export const clearTaskGroups = <ThrowOnError extends boolean = false>(options: Options<ClearTaskGroupsData, ThrowOnError>): RequestResult<ClearTaskGroupsResponses, ClearTaskGroupsErrors, ThrowOnError> => (options.client ?? client).post<ClearTaskGroupsResponses, ClearTaskGroupsErrors, ThrowOnError>({
     url: '/api/task-groups/clear',

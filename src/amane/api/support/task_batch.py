@@ -124,6 +124,9 @@ async def _apply_found(
     if action == TaskBatchAction.DELETE:
         ids = [task.id for task in eligible if task.id is not None]
         deleted = await repo.delete_tasks(ids)
+        if deleted:
+            # 组里的任务全删光后组行也不留 (常驻的零散任务组除外).
+            await repo.prune_empty_task_groups()
         leftover_ids: set[int] = set()
         if deleted and deleted < len(ids):
             leftover_ids = {task.id for task in await repo.find_tasks(task_ids=ids) if task.id is not None}

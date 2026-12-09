@@ -1216,6 +1216,13 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         else:
             live = indexed
 
+        already_organized = 0
+        if payload.skip_organized and live:
+            # 自动整理后继: 同一文件的重复整理 (排队期间被重复派生) 只做一次; 判定依据见 ``organized_media_file_ids``.
+            done_ids = await self._repo.organized_media_file_ids(live)
+            if done_ids:
+                already_organized = sum(1 for mf in live if mf.id in done_ids)
+                live = [mf for mf in live if mf.id not in done_ids]
         organized = 0
         misfit = 0
         conflicted = 0
@@ -1450,6 +1457,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             organized=organized,
             misfit=misfit,
             skipped=skipped,
+            already_organized=already_organized,
             conflicted=conflicted,
             failed=failed,
             pruned_dirs=pruned_dirs,
@@ -1461,6 +1469,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 organized=organized,
                 misfit=misfit,
                 skipped=skipped,
+                already_organized=already_organized,
                 conflicted=conflicted,
                 failed=failed,
                 pruned_dirs=pruned_dirs,

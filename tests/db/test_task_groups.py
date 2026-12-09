@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import update
 from sqlmodel import col
 
-from amane.db.models import Task, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
+from amane.db.models import TASK_CANCEL_ERROR, Task, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
 from amane.db.repo_types import _utcnow
 from amane.db.repos.task_groups import ETA_STALE_SECONDS, TaskPhase
 from amane.db.task_group_context import current_group_id
@@ -250,24 +250,92 @@ class TestListing:
 
 
 class TestClearing:
-    async def test_candidates_need_every_task_finished(self, repo: Repository) -> None:
-        clean = await repo.create_task_group(TaskGroupKind.SCAN, "clean")
-        active = await repo.create_task_group(TaskGroupKind.SCAN, "active")
-        failing = await repo.create_task_group(TaskGroupKind.SCAN, "failing")
-        for group, statuses in (
-            (clean, [TaskStatus.DONE]),
-            (active, [TaskStatus.DONE, TaskStatus.QUEUED]),
-            (failing, [TaskStatus.DONE, TaskStatus.FAILED]),
-        ):
-            for status in statuses:
-                task = await repo.create_task(TaskType.CLEANUP, {}, group_id=group.id)
-                await _set(repo, task.id or 0, status=status)
-        ready, blocked = await repo.cleared_candidate_groups()
-        assert ready == [clean.id] and set(blocked) == {active.id, failing.id}
-        ready, blocked = await repo.cleared_candidate_groups(include_failed=True)
-        assert set(ready) == {clean.id, failing.id} and blocked == [active.id]
-        ready, blocked = await repo.cleared_candidate_groups([active.id or 0])
-        assert ready == [] and blocked == [active.id]
+    async def _group(self, repo: Repository, *statuses: TaskStatus | tuple[TaskStatus, str]) -> int:
+        group = await repo.create_task_group(TaskGroupKind.SCAN, "g")
+        for item in statuses:
+            status, error = item if isinstance(item, tuple) else (item, None)
+            task = await repo.create_task(TaskType.CLEANUP, {}, group_id=group.id)
+            await _set(repo, task.id or 0, status=status, error=error, finished_at=_utcnow())
+        return group.id or 0
+
+    async def test_clears_done_and_cancelled_and_keeps_failed_and_active(self, repo: Repository) -> None:
+        gid = await self._group(
+            repo,
+            TaskStatus.DONE,
+            (TaskStatus.FAILED, TASK_CANCEL_ERROR),
+            (TaskStatus.FAILED, "boom"),
+            TaskStatus.QUEUED,
+            TaskStatus.RUNNING,
+        )
+        outcome = await repo.clear_group_tasks(gid)
+        assert outcome.deleted == 2 and outcome.kept_status == 3 and outcome.remaining == 3
+        left = {t.status for t in (await repo.list_group_tasks(gid, films_only=False))[0]}
+        assert left == {TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.RUNNING}
+
+    async def test_include_failed_still_never_touches_queued_or_running(self, repo: Repository) -> None:
+        gid = await self._group(
+            repo, TaskStatus.DONE, (TaskStatus.FAILED, "boom"), TaskStatus.QUEUED, TaskStatus.RUNNING
+        )
+        outcome = await repo.clear_group_tasks(gid, include_failed=True)
+        assert outcome.deleted == 2 and outcome.remaining == 2
+        left = {t.status for t in (await repo.list_group_tasks(gid, films_only=False))[0]}
+        assert left == {TaskStatus.QUEUED, TaskStatus.RUNNING}
+
+    async def test_status_is_rechecked_in_the_delete_statement(self, repo: Repository) -> None:
+        """候选取出后到删除之间任务被重新排队 (如重试) 也不会被删: 删除语句自带状态条件."""
+        gid = await self._group(repo, TaskStatus.DONE)
+        [task] = (await repo.list_group_tasks(gid, films_only=False))[0]
+        await _set(repo, task.id or 0, status=TaskStatus.QUEUED)
+        outcome = await repo.clear_group_tasks(gid)
+        assert outcome.deleted == 0 and await repo.get_task(task.id or 0) is not None
+
+    async def test_descendant_protection_keeps_the_parent(self, repo: Repository) -> None:
+        group = await repo.create_task_group(TaskGroupKind.SCAN, "p")
+        gid = group.id or 0
+        parent = await repo.create_task(TaskType.REFRESH, {"library_id": 1}, group_id=gid)
+        await repo.claim_next_task()
+        [child] = await repo.complete_task_with_followups(
+            parent.id or 0, None, [("k", TaskType.SCRAPE, {"number": "C-1"}, 0)]
+        )
+        await _set(repo, child.id or 0, status=TaskStatus.FAILED, error="boom", finished_at=_utcnow())
+        outcome = await repo.clear_group_tasks(gid)
+        assert outcome.deleted == 0 and outcome.protected_ids == [parent.id]
+        assert await repo.get_task(parent.id or 0) is not None
+        # 一并清失败的后, 父子都能删.
+        outcome = await repo.clear_group_tasks(gid, include_failed=True)
+        assert outcome.deleted == 2 and outcome.remaining == 0
+
+    async def test_loose_and_history_groups_are_cleared_by_task(self, repo: Repository) -> None:
+        loose = await repo.create_task(TaskType.CLEANUP, {})
+        await _set(repo, loose.id or 0, status=TaskStatus.DONE, finished_at=_utcnow())
+        outcome = await repo.clear_group_tasks(loose.group_id or 0)
+        assert outcome.deleted == 1
+        await repo.prune_empty_task_groups([loose.group_id or 0])
+        assert await repo.get_task_group(loose.group_id or 0) is not None  # 零散任务组常驻
+
+    async def test_cancelled_is_counted_apart_from_failed(self, repo: Repository) -> None:
+        gid = await self._group(repo, TaskStatus.DONE, (TaskStatus.FAILED, TASK_CANCEL_ERROR), (TaskStatus.FAILED, "x"))
+        stats = (await repo.task_group_stats([gid]))[gid]
+        assert (stats.total.done, stats.total.failed, stats.total.cancelled) == (1, 1, 1)
+        assert stats.percent == 100
+
+    async def test_groups_with_tasks_skips_empty_groups(self, repo: Repository) -> None:
+        empty = await repo.create_task_group(TaskGroupKind.SCAN)
+        full = await self._group(repo, TaskStatus.DONE)
+        assert await repo.groups_with_tasks() == [full]
+        assert await repo.groups_with_tasks([empty.id or 0]) == []
+
+    async def test_prune_all_removes_only_empty_non_loose_groups(self, repo: Repository) -> None:
+        empty = await repo.create_task_group(TaskGroupKind.SCAN)
+        full = await self._group(repo, TaskStatus.DONE)
+        assert await repo.prune_empty_task_groups() == 1
+        assert await repo.get_task_group(empty.id or 0) is None and await repo.get_task_group(full) is not None
+
+    async def test_group_ids_are_never_reused(self, repo: Repository) -> None:
+        first = await repo.create_task_group(TaskGroupKind.SCAN)
+        await repo.prune_empty_task_groups([first.id or 0])
+        second = await repo.create_task_group(TaskGroupKind.SCAN)
+        assert (second.id or 0) > (first.id or 0)
 
     async def test_prune_keeps_the_resident_loose_group(self, repo: Repository) -> None:
         loose_task = await repo.create_task(TaskType.CLEANUP, {})

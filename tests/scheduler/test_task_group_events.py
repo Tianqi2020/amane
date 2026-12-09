@@ -59,6 +59,17 @@ async def test_before_emit_runs_and_failure_does_not_block_the_push() -> None:
     await throttle.aclose()
 
 
+async def test_aclose_flush_pushes_pending_marks_before_closing() -> None:
+    bus = _Recorder()
+    throttle = TaskGroupUpdateThrottle(bus, interval=5)
+    throttle.mark(1)
+    throttle.mark(2)
+    await throttle.aclose(flush=True)
+    assert bus.group_events() == [[1, 2]]
+    await throttle.aclose(flush=True)  # 幂等: 没有登记时不再推送
+    assert bus.group_events() == [[1, 2]]
+
+
 async def test_aclose_drops_pending_marks() -> None:
     bus = _Recorder()
     throttle = TaskGroupUpdateThrottle(bus, interval=0.5)

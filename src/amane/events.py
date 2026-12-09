@@ -109,6 +109,7 @@ class TaskGroupUpdateThrottle:
         self._before_emit = before_emit
         self._pending: set[int] = set()
         self._flusher: asyncio.Task[None] | None = None
+        self._flushing = False
 
     def mark(self, group_id: int | None) -> None:
         if group_id is None:
@@ -124,20 +125,34 @@ class TaskGroupUpdateThrottle:
     async def _flush_loop(self) -> None:
         while self._pending:
             await asyncio.sleep(self._interval)
-            ids = sorted(self._pending)
-            self._pending.clear()
+            await self._flush()
+
+    async def _flush(self) -> None:
+        ids = sorted(self._pending)
+        self._pending.clear()
+        if not ids:
+            return
+        self._flushing = True
+        try:
             if self._before_emit is not None:
                 try:
                     await self._before_emit(ids)
                 except Exception:
                     logger.warning("task group status refresh failed", exc_info=True)
             await self._bus.emit(EventType.TASK_GROUP_UPDATED, {"group_ids": ids})
+        finally:
+            self._flushing = False
 
-    async def aclose(self) -> None:
-        """取消尚未触发的窗口 (关停时调用); 登记中的变化丢弃."""
+    async def aclose(self, *, flush: bool = False) -> None:
+        """取消尚未触发的窗口 (关停时调用). ``flush=True`` 先把登记中的变化立即推出去, 否则丢弃."""
         flusher = self._flusher
-        self._pending.clear()
         if flusher is not None and not flusher.done():
-            flusher.cancel()
+            if not self._flushing:
+                flusher.cancel()
+            # 正在落地的一轮不打断 (半途取消会弄坏数据库会话), 等它自然结束.
             with suppress(asyncio.CancelledError):
                 await flusher
+        if flush:
+            await self._flush()
+        else:
+            self._pending.clear()

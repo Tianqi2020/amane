@@ -37,6 +37,10 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+# 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
+TASK_CANCEL_ERROR = "已由用户取消"
+
+
 class MediaFileStatus(StrEnum):
     PENDING = "pending"
     SCRAPED = "scraped"
@@ -70,6 +74,7 @@ class TaskGroupKind(StrEnum):
     """请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组."""
 
     SCAN = "scan"
+    SUBMIT = "submit"
     BATCH_SUBMIT = "batch_submit"
     RESUME = "resume"
     RETRY = "retry"
@@ -421,6 +426,8 @@ class TaskGroup(SQLModel, table=True):
     """一次请求一行: 任务页的列表单位. 归属只认 ``Task.group_id``, 不按任务号推断 (任务号会被复用)."""
 
     __tablename__ = "task_groups"  # type: ignore[assignment]
+    # 清空后的组行会被删除: 禁止复用 id, 否则被删组的残留引用 (审核行里记的组号) 会指到别的请求.
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: int | None = Field(default=None, primary_key=True)
     kind: TaskGroupKind = Field(index=True)
@@ -949,6 +956,8 @@ class SeriesFolderReview(SQLModel, table=True):
     """``PENDING`` 时为 None."""
     approved_series: str | None = None
     """``ACCEPT_NEW`` 时记下批准的系列值; 系列再变就不再算批准."""
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的整理所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -992,6 +1001,8 @@ class DuplicateReview(SQLModel, table=True):
     """``PENDING`` 时为 None."""
     approved_other_ids: list[int] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     """``KEEP_BOTH`` 时记下批准时的全部候选 id; 之后出现新的候选就重新拦下."""
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的整理所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -1042,6 +1053,8 @@ class IdentityReview(SQLModel, table=True):
     """差异摘要: 每项 ``{"field", "nfo", "online"}``."""
     status: IdentityReviewStatus = Field(index=True)
     resolution: IdentityResolution | None = None
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的任务所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

@@ -112,3 +112,21 @@ def test_backfill_scales_to_large_task_tables(alembic_cfg: Config) -> None:
         assert conn.execute(text("SELECT COUNT(DISTINCT group_id) FROM tasks")).scalar_one() == 1
     assert elapsed < 30
     engine.dispose()
+
+
+def test_review_tables_get_group_id_and_task_groups_never_reuse_ids(alembic_cfg: Config) -> None:
+    command.upgrade(alembic_cfg, _TARGET)
+    url = alembic_cfg.get_main_option("sqlalchemy.url")
+    assert url is not None
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        for table in ("identity_reviews", "duplicate_reviews", "series_folder_reviews"):
+            assert "group_id" in {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
+            assert f"ix_{table}_group_id" in {row[1] for row in conn.execute(text(f"PRAGMA index_list({table})"))}
+        ddl = conn.execute(text("SELECT sql FROM sqlite_master WHERE name = 'task_groups'")).scalar_one()
+        assert "AUTOINCREMENT" in ddl.upper()
+    command.downgrade(alembic_cfg, _PREVIOUS)
+    with engine.connect() as conn:
+        assert "group_id" not in {row[1] for row in conn.execute(text("PRAGMA table_info(identity_reviews)"))}
+    command.upgrade(alembic_cfg, _TARGET)
+    engine.dispose()

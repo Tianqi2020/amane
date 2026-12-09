@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.feed_keywords import item_matches_ignore_keywords
-from ..db.models import TaskType
+from ..db.models import TaskGroupKind, TaskType
 from ..handlers.models import build_feed_scrape_payload
 from ..net.errors import RequestError
 from ..net.http import WebClient
@@ -232,12 +232,20 @@ class FeedService:
                 read=entry.item_key in enqueue_numbers,
             )
 
-        for number in enqueue_numbers.values():
-            await self._repo.create_task(
-                task_type=TaskType.SCRAPE,
-                payload=build_feed_scrape_payload(feed, number),
-                priority=_SCRAPE_PRIORITY,
+        if enqueue_numbers:
+            # 订阅源每次检查一个定时分组 (没有新条目要入队时不建空组).
+            group = await self._repo.create_task_group(
+                TaskGroupKind.SCHEDULE,
+                feed.name,
+                {"source": "feed_check", "feed_id": feed_id, "enqueued": len(enqueue_numbers)},
             )
+            for number in enqueue_numbers.values():
+                await self._repo.create_task(
+                    task_type=TaskType.SCRAPE,
+                    payload=build_feed_scrape_payload(feed, number),
+                    priority=_SCRAPE_PRIORITY,
+                    group_id=group.id,
+                )
 
         await self._repo.backfill_feed_item_snapshots(
             feed_id, descriptions=description_backfill, published_at=published_backfill

@@ -6753,7 +6753,7 @@
           "task-groups"
         ],
         "summary": "Clear Task Groups",
-        "description": "清除整组都完成的分组 (连同组内任务); 仍有排队 / 运行中 (默认也含失败) 任务的组跳过.\n\n组内个别任务因后继在组外 (被别的组共享的演员资料任务) 没能删掉时, 该组整体算跳过并保留剩余任务.",
+        "description": "按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).\n\n排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.\n组清空后删组行; 零散任务组与历史组同样按任务清.",
         "operationId": "clear_task_groups",
         "requestBody": {
           "content": {
@@ -19778,6 +19778,11 @@
             "type": "integer",
             "title": "Skipped"
           },
+          "already_organized": {
+            "type": "integer",
+            "title": "Already Organized",
+            "default": 0
+          },
           "conflicted": {
             "type": "integer",
             "title": "Conflicted"
@@ -19866,6 +19871,12 @@
             ],
             "title": "Media File Ids",
             "description": "勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引"
+          },
+          "skip_organized": {
+            "type": "boolean",
+            "title": "Skip Organized",
+            "description": "自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized",
+            "default": false
           },
           "prune_empty_dirs": {
             "type": "boolean",
@@ -24241,6 +24252,45 @@
         "title": "TaskChildStatusCounts",
         "description": "直接后继按状态计数. 四字段之和等于 child_count."
       },
+      "TaskGroupClearGroup": {
+        "properties": {
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted",
+            "default": 0
+          },
+          "skipped_status": {
+            "type": "integer",
+            "title": "Skipped Status",
+            "default": 0
+          },
+          "skipped_pending_descendants": {
+            "type": "integer",
+            "title": "Skipped Pending Descendants",
+            "default": 0
+          },
+          "skipped_failed_descendants": {
+            "type": "integer",
+            "title": "Skipped Failed Descendants",
+            "default": 0
+          },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id"
+        ],
+        "title": "TaskGroupClearGroup",
+        "description": "一个组的清除结果 (任务数)."
+      },
       "TaskGroupClearRequest": {
         "properties": {
           "group_ids": {
@@ -24261,7 +24311,7 @@
           "include_failed": {
             "type": "boolean",
             "title": "Include Failed",
-            "description": "含失败任务的组也算「完成」",
+            "description": "同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)",
             "default": false
           }
         },
@@ -24284,6 +24334,28 @@
             "type": "integer",
             "title": "Deleted Tasks",
             "default": 0
+          },
+          "skipped_status": {
+            "type": "integer",
+            "title": "Skipped Status",
+            "default": 0
+          },
+          "skipped_pending_descendants": {
+            "type": "integer",
+            "title": "Skipped Pending Descendants",
+            "default": 0
+          },
+          "skipped_failed_descendants": {
+            "type": "integer",
+            "title": "Skipped Failed Descendants",
+            "default": 0
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/TaskGroupClearGroup"
+            },
+            "type": "array",
+            "title": "Groups"
           }
         },
         "type": "object",
@@ -24309,6 +24381,11 @@
           "failed": {
             "type": "integer",
             "title": "Failed",
+            "default": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "title": "Cancelled",
             "default": 0
           }
         },
@@ -24372,6 +24449,11 @@
             "type": "boolean",
             "title": "Organize Waiting",
             "default": false
+          },
+          "awaiting_review": {
+            "type": "integer",
+            "title": "Awaiting Review",
+            "default": 0
           }
         },
         "type": "object",
@@ -24391,6 +24473,7 @@
         "type": "string",
         "enum": [
           "scan",
+          "submit",
           "batch_submit",
           "resume",
           "retry",

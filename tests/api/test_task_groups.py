@@ -165,6 +165,151 @@ class TestEntryPoints:
         assert all(g.kind is TaskGroupKind.SCHEDULE and g.params["schedule_id"] == schedule.id for g in groups)
 
 
+class TestSubmitGroups:
+    async def test_post_tasks_builds_a_submit_group_per_request(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        repo = seed_library
+        first = (await client.post("tasks", json={"type": "cleanup"})).json()["id"]
+        second = (await client.post("tasks", json={"type": "cleanup"})).json()["id"]
+        a, b = await _group_of(repo, first), await _group_of(repo, second)
+        assert a.id != b.id
+        assert a.kind is TaskGroupKind.SUBMIT and a.params["task_type"] == "cleanup"
+
+    async def test_library_level_submissions_carry_the_library_name(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        resp = await client.post("tasks", json={"type": "organize", "library_id": 1})
+        assert resp.status_code == 202, resp.text
+        group = await _group_of(seed_library, resp.json()["id"])
+        assert group.kind is TaskGroupKind.SUBMIT and group.title == "default"
+        assert group.params == {"task_type": "organize", "library_id": 1}
+
+    async def test_single_actor_scrape_stays_loose(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        await repo.upsert_metadata(number="ACT-1", actors=["Hanako"])
+        actors = (await client.get("facets/actor")).json()["items"]
+        actor_id = next(a["id"] for a in actors if a["name"] == "Hanako")
+        resp = await client.post("tasks", json={"type": "actor_scrape", "actor_id": actor_id})
+        assert (await _group_of(repo, resp.json()["id"])).kind is TaskGroupKind.LOOSE
+
+
+class TestFeedAndReviewRetryGroups:
+    async def test_each_feed_check_builds_a_schedule_group(self, repo: Repository) -> None:
+        from tests.scheduler.test_feeds import RSS_TWO_ITEMS, FakeResp, FakeWeb, _service
+
+        feed = await repo.create_feed(name="rss", url="https://example.com/rss.xml")
+        assert feed.id is not None
+        await _service(repo, FakeWeb(FakeResp(200, RSS_TWO_ITEMS))).poll_one(feed.id)
+        tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+        assert len(tasks) == 1
+        group = await _group_of(repo, tasks[0].id or 0)
+        assert group.kind is TaskGroupKind.SCHEDULE and group.title == "rss" and group.params["feed_id"] == feed.id
+
+    async def test_review_retry_organize_goes_to_a_readjudicate_group(self, repo: Repository) -> None:
+        from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+        service = ReviewRetryService(repo, lambda: None, lambda: 0.5)
+        sink = _Sink()
+        library = await repo.create_library(name="lib", path="/lib", auto_organize=True)
+        meta = await repo.upsert_metadata("RTY-001", title="x")
+        assert library.id is not None and meta.id is not None
+        media = await repo.create_media_file(library.id, path="/lib/RTY-001.mp4", metadata_id=meta.id, number="RTY-001")
+        await service._enqueue_organize([media], sink)
+        assert len(sink.organize) == 1
+        group = await _group_of(repo, sink.organize[0])
+        assert group.kind is TaskGroupKind.READJUDICATE and group.params["source"] == "review_retry"
+
+
+class TestReviewWaiting:
+    async def test_pending_reviews_are_counted_per_group_and_release_returns_to_the_group(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        from amane.db.models import IdentityVerdict
+        from amane.db.task_group_context import current_group_id
+
+        library = await repo.create_library(name="lib", path="/lib", auto_organize=True)
+        meta = await repo.upsert_metadata("AIAV-001", title="x")
+        assert library.id is not None and meta.id is not None
+        media = await repo.create_media_file(
+            library.id, path="/lib/AIAV-001.mp4", metadata_id=meta.id, number="AIAV-001"
+        )
+        assert media.id is not None
+        group = await repo.create_task_group(TaskGroupKind.SCAN, "lib")
+        token = current_group_id.set(group.id)  # 整理任务在 worker 里运行时的上下文
+        try:
+            review = await repo.hold_identity(
+                media.id,
+                meta.id,
+                verdict=IdentityVerdict.NO,
+                confidence=0.8,
+                reason="r",
+                file_duration=1.0,
+                difference_reasons=[],
+                differences=[],
+            )
+        finally:
+            current_group_id.reset(token)
+        assert review.group_id == group.id
+        await repo.create_task(TaskType.ORGANIZE, {"library_id": library.id}, group_id=group.id)
+
+        assert (await client.get(f"task-groups/{group.id}")).json()["awaiting_review"] == 1
+        listed = (await client.get("task-groups")).json()["items"]
+        assert next(g for g in listed if g["id"] == group.id)["awaiting_review"] == 1
+
+        resp = await client.post(f"identity-reviews/{review.id}/resolve", json={"action": "same"})
+        assert resp.status_code == 200, resp.text
+        released = await _group_of(repo, resp.json()["organize_task_ids"][0])
+        assert released.id == group.id  # 放行后建的整理回到原组
+        assert (await client.get(f"task-groups/{group.id}")).json()["awaiting_review"] == 0
+
+    async def test_release_falls_back_when_the_group_is_gone(self, repo: Repository) -> None:
+        task = await repo.create_task(TaskType.ORGANIZE, {"library_id": 1}, group_id=987654)
+        assert (await _group_of(repo, task.id or 0)).kind is TaskGroupKind.LOOSE
+
+
+class TestClearReasonsAndCancel:
+    async def test_clear_reports_why_tasks_were_kept(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        group = await repo.create_task_group(TaskGroupKind.SCAN, "p")
+        gid = group.id or 0
+        parent = await repo.create_task(TaskType.REFRESH, {"library_id": 1}, group_id=gid)
+        await repo.claim_next_task()
+        [child] = await repo.complete_task_with_followups(
+            parent.id or 0, None, [("k", TaskType.SCRAPE, {"number": "K-1"}, 0)]
+        )
+        queued = await repo.create_task(TaskType.CLEANUP, {}, group_id=gid)
+        res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
+        # 父任务已完成, 但后续还在排队: 因后续未完成留下; 另一个排队任务因状态不符留下.
+        assert (res["deleted_tasks"], res["cleared"], res["skipped"]) == (0, 0, 1)
+        assert res["skipped_pending_descendants"] == 1 and res["skipped_status"] == 2
+        assert res["groups"][0]["group_id"] == gid
+        await _set(repo, child.id or 0, status=TaskStatus.FAILED, error="boom", finished_at=_utcnow())
+        await _set(repo, queued.id or 0, status=TaskStatus.DONE, finished_at=_utcnow())
+        res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
+        assert res["deleted_tasks"] == 1 and res["skipped_failed_descendants"] == 1 and res["skipped_status"] == 1
+
+    async def test_cancelled_tasks_are_counted_apart_and_cancel_marks_the_group(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        marked: list[list[int]] = []
+        repo.set_group_notifier(marked.append)
+        gid, ids = await TestGroupApi._batch(TestGroupApi(), client, 2)  # type: ignore[arg-type]
+        assert marked and gid in marked[-1]  # 入队路径通知
+        marked.clear()
+        resp = await client.post("tasks/batch", json={"action": "cancel", "task_ids": [ids[0]]})
+        assert resp.status_code == 200
+        assert marked == [[gid]]  # 取消排队路径通知
+        row = (await client.get(f"task-groups/{gid}")).json()
+        assert row["counts"]["cancelled"] == 1 and row["counts"]["failed"] == 0
+        # 已取消的算已结束, 清除时一并清掉.
+        await _set(repo, ids[1], status=TaskStatus.DONE, finished_at=_utcnow())
+        res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
+        assert res["cleared"] == 1 and res["deleted_tasks"] == 2
+
+
 class TestGroupApi:
     async def _batch(self, client: AsyncClient, n: int = 4) -> tuple[int, list[int]]:
         body = (
@@ -185,7 +330,7 @@ class TestGroupApi:
         assert listing["total"] == 1 and listing["worker_paused"] is False
         row = listing["items"][0]
         assert row["id"] == gid and row["kind"] == "batch_submit" and row["total"] == 4
-        assert row["counts"] == {"queued": 1, "running": 1, "done": 1, "failed": 1}
+        assert row["counts"] == {"queued": 1, "running": 1, "done": 1, "failed": 1, "cancelled": 0}
         assert row["percent"] == 50 and row["status"] == "active"
         assert row["phases"]["scrape"] == row["counts"] and row["phases"]["organize"]["queued"] == 0
         assert row["organize_waiting"] is False
@@ -247,14 +392,17 @@ class TestGroupApi:
         await _set(repo, failing["task_ids"][0], status=TaskStatus.FAILED, finished_at=_utcnow())
 
         res = (await client.post("task-groups/clear", json={})).json()
-        assert res == {"cleared": 1, "skipped": 2, "deleted_tasks": 2}
+        # 按任务清: 完成的清掉 (3 个), 失败 / 排队的留下, 清空的组 (1 个) 连组行一起删.
+        assert (res["cleared"], res["skipped"], res["deleted_tasks"]) == (1, 2, 3)
+        assert res["skipped_status"] == 2  # 混合组里排队的 1 个 + 失败组里失败的 1 个
         assert await repo.get_task_group(finished_gid) is None
         assert await repo.get_task(finished_ids[0]) is None
-        assert await repo.get_task(mixed["task_ids"][0]) is not None
+        assert await repo.get_task(mixed["task_ids"][0]) is None
+        assert await repo.get_task(mixed["task_ids"][1]) is not None
         assert await repo.get_task(failing["task_ids"][0]) is not None
 
         res = (await client.post("task-groups/clear", json={"include_failed": True})).json()
-        assert res["cleared"] == 1 and res["skipped"] == 1
+        assert res["cleared"] == 1 and res["skipped"] == 1 and res["deleted_tasks"] == 1
 
     async def test_clear_respects_the_group_selection(
         self, client: AsyncClient, repo: Repository, stop_worker: None

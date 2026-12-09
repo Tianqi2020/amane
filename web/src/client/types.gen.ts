@@ -5695,6 +5695,10 @@ export type OrganizeResult = {
      */
     skipped: number;
     /**
+     * Already Organized
+     */
+    already_organized?: number;
+    /**
      * Conflicted
      */
     conflicted: number;
@@ -5746,6 +5750,12 @@ export type OrganizeSubmission = {
      * 勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引
      */
     media_file_ids?: Array<number> | null;
+    /**
+     * Skip Organized
+     *
+     * 自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized
+     */
+    skip_organized?: boolean;
     /**
      * Prune Empty Dirs
      *
@@ -8319,6 +8329,38 @@ export type TaskChildStatusCounts = {
 };
 
 /**
+ * TaskGroupClearGroup
+ *
+ * 一个组的清除结果 (任务数).
+ */
+export type TaskGroupClearGroup = {
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * Deleted
+     */
+    deleted?: number;
+    /**
+     * Skipped Status
+     */
+    skipped_status?: number;
+    /**
+     * Skipped Pending Descendants
+     */
+    skipped_pending_descendants?: number;
+    /**
+     * Skipped Failed Descendants
+     */
+    skipped_failed_descendants?: number;
+    /**
+     * Removed
+     */
+    removed?: boolean;
+};
+
+/**
  * TaskGroupClearRequest
  */
 export type TaskGroupClearRequest = {
@@ -8331,7 +8373,7 @@ export type TaskGroupClearRequest = {
     /**
      * Include Failed
      *
-     * 含失败任务的组也算「完成」
+     * 同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)
      */
     include_failed?: boolean;
 };
@@ -8352,6 +8394,22 @@ export type TaskGroupClearResponse = {
      * Deleted Tasks
      */
     deleted_tasks?: number;
+    /**
+     * Skipped Status
+     */
+    skipped_status?: number;
+    /**
+     * Skipped Pending Descendants
+     */
+    skipped_pending_descendants?: number;
+    /**
+     * Skipped Failed Descendants
+     */
+    skipped_failed_descendants?: number;
+    /**
+     * Groups
+     */
+    groups?: Array<TaskGroupClearGroup>;
 };
 
 /**
@@ -8376,6 +8434,10 @@ export type TaskGroupCounts = {
      * Failed
      */
     failed?: number;
+    /**
+     * Cancelled
+     */
+    cancelled?: number;
 };
 
 /**
@@ -8420,6 +8482,10 @@ export type TaskGroupItem = {
      * Organize Waiting
      */
     organize_waiting?: boolean;
+    /**
+     * Awaiting Review
+     */
+    awaiting_review?: number;
 };
 
 /**
@@ -8427,7 +8493,7 @@ export type TaskGroupItem = {
  *
  * 请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组.
  */
-export type TaskGroupKind = 'scan' | 'batch_submit' | 'resume' | 'retry' | 'readjudicate' | 'retranslate' | 'schedule' | 'loose' | 'history';
+export type TaskGroupKind = 'scan' | 'submit' | 'batch_submit' | 'resume' | 'retry' | 'readjudicate' | 'retranslate' | 'schedule' | 'loose' | 'history';
 
 /**
  * TaskGroupListResponse
