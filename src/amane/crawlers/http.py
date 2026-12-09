@@ -7,11 +7,13 @@ scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路
 
 ``for_source`` 派生的视图带该来源的默认 cookie (``SiteConfig.cookie``): 视图上所有携带 cookie 的请求
 (含浏览器渲染与连通性探测) 在调用方未给时用默认值, 给了时按键合并, 调用方的同名键优先. 爬虫实现不必逐处传参.
+已过期的默认 cookie (``SiteConfig.cookie_expires``) 在每次请求发出前剔除, 不随时间推移才失效的设置重建.
 视图同时把站点代理 (``SiteConfig.proxy``) 随渲染请求交给浏览器通道; 直连请求的代理由 ``WebClient`` 按 host 解析.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -20,7 +22,9 @@ import structlog
 
 from ..enums import BrowserMode
 from ..net.connectivity import ConnectivityOutcome, probe_get
+from ..net.cookie_import import expired_names
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
+from .login_probe import LoginProbe, LoginState, detect_login_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -101,11 +105,17 @@ class HttpClient:
         browser_timeout: float = 30000.0,
         browser_required: set[str] | None = None,
         default_cookies: Mapping[str, str] | None = None,
+        default_cookie_expires: Mapping[str, float] | None = None,
         browser_proxy: str | None = None,
         cookie_domains: frozenset[str] = frozenset(),
+        login_probe: LoginProbe | None = None,
     ):
         self._web = web
         self._default_cookies = dict(default_cookies or {})
+        self._cookie_expires = dict(default_cookie_expires or {})
+        self._warned_expired: set[str] = set()
+        self._login_probe = login_probe
+        self._warned_logged_out = False
         self._cookie_domains = cookie_domains
         self._browser_proxy = browser_proxy
         self._browser = browser
@@ -123,7 +133,13 @@ class HttpClient:
         """Shared low-level client exposed to trusted source plugins."""
         return self._web
 
-    def for_source(self, source: str, config: SiteConfig | None, urls: Iterable[str] = ()) -> HttpClient:
+    def for_source(
+        self,
+        source: str,
+        config: SiteConfig | None,
+        urls: Iterable[str] = (),
+        login_probe: LoginProbe | None = None,
+    ) -> HttpClient:
         """派生绑定来源的视图; 无来源配置时返回原对象.
 
         ``urls`` 是来源自身的入口地址 (profile), 与配置的 ``base_url`` 一起决定站点域名, 见 ``_merge_cookies``.
@@ -139,8 +155,10 @@ class HttpClient:
             browser_timeout=self._browser_timeout,
             browser_required=self._policy.switched,
             default_cookies=config.cookie,
+            default_cookie_expires=config.cookie_expires,
             browser_proxy=config.proxy,
             cookie_domains=_site_domains([*urls, config.base_url]),
+            login_probe=login_probe,
         )
 
     def _merge_cookies(self, url: str, cookies: Mapping[str, str] | None) -> dict[str, str] | None:
@@ -151,7 +169,40 @@ class HttpClient:
         """
         if not self._default_cookies or not self._covers(url):
             return dict(cookies) if cookies else None
-        return {**self._default_cookies, **(cookies or {})}
+        now = time.time()
+        gone = expired_names(self._cookie_expires, now)
+        if gone:
+            self._warn_expired(gone)
+        defaults = {k: v for k, v in self._default_cookies.items() if k not in gone}
+        # 来源实例构造时的 cookie 副本 (``Crawler.cookies``) 也会带上已过期的同值项, 一并去掉.
+        given = {k: v for k, v in (cookies or {}).items() if not (k in gone and v == self._default_cookies.get(k))}
+        return {**defaults, **given} or None
+
+    def cookie_names(self, url: str, cookies: Mapping[str, str] | None = None) -> list[str]:
+        """请求 ``url`` 时实际会带上的 cookie 名 (已剔除过期项, 只有名字)."""
+        return sorted(self._merge_cookies(url, cookies) or {})
+
+    def _note_login_state(self, url: str, html: str) -> None:
+        """配了 cookie 的来源, 页面上却只见未登录标记时警告一次 (cookie 失效或被站点拒绝)."""
+        probe = self._login_probe
+        if probe is None or self._warned_logged_out or not self._default_cookies or not self._covers(url):
+            return
+        state, marker = detect_login_state(html, probe)
+        if state is LoginState.LOGGED_OUT:
+            self._warned_logged_out = True
+            logger.warning(
+                "site cookie configured but page looks logged out",
+                source=self._source,
+                marker=marker,
+                cookies=sorted(self._default_cookies),
+            )
+
+    def _warn_expired(self, names: frozenset[str]) -> None:
+        """每个来源每个 cookie 只警告一次, 日志只含名字."""
+        fresh = names - self._warned_expired
+        if fresh:
+            self._warned_expired |= fresh
+            logger.warning("site cookie expired, not sent", source=self._source, cookies=sorted(fresh))
 
     def _covers(self, url: str) -> bool:
         if not self._cookie_domains:
@@ -201,6 +252,19 @@ class HttpClient:
         wait_for: str | None = None,
     ) -> str:
         """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
+        text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
+        self._note_login_state(url, text)
+        return text
+
+    async def _get_html(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None,
+        cookies: dict[str, str] | None,
+        encoding: str,
+        wait_for: str | None,
+    ) -> str:
         scope = self._scope(url)
         if self._policy.should_render(scope):
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
