@@ -13147,6 +13147,11 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Translation Failed'
+        },
+        duration_check_failed: {
+            type: 'boolean',
+            title: 'Duration Check Failed',
+            default: false
         }
     },
     type: 'object',

@@ -746,7 +746,7 @@ def build_handlers(
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
-        TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store),
+        TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store, video_info=hot.video_info),
         TaskType.UPSCALE: UpscaleHandler(resource_store, hot),
         TaskType.RESCRAPE: RescrapeHandler(repo),
         TaskType.SEMANTIC_INDEX: SemanticIndexHandler(semantic),
