@@ -129,7 +129,7 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 | 媒体服务器 | Emby / Jellyfin 类型、地址、API Key、证书校验 | [对接 Emby / Jellyfin](media-server.md#push-config) |
 | NFO | 标签写入元素、系列写为合集、锁定元数据、分级 | [对接 Emby / Jellyfin](media-server.md#nfo-options) |
 | 智能体 | API 类型、端点、密钥、模型、默认思考强度、输出上限 | [智能体](agent.md) |
-| 网络 | 代理、请求超时、重试、速率限制、浏览器渲染、分块下载 | [网络与站点访问](network.md) |
+| 网络 | 代理、请求超时、重试、速率限制、浏览器渲染、下载 | [网络与站点访问](network.md) |
 | 图像超分 | 批量超分开关、尺寸与文件大小阈值、放大倍数、预设、输出格式 | [刮削](scraping.md) |
 | 水印 | 启用水印、水印大小、各类水印的位置 | [整理与路径模板](organize.md#watermark) |
 | LLM 翻译 | 启用翻译、翻译字段、API 配置、系统提示词与字段提示词 | [刮削](scraping.md) |

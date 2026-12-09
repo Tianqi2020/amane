@@ -57,12 +57,6 @@ class FakeClient:
     async def close(self) -> None:
         """应用退出时会关闭 web_client."""
 
-    async def get_filesize(self, url: str, **kwargs: object) -> None:
-        return None
-
-    async def resolve_final_url(self, url: str, **kwargs: object) -> str:
-        return url
-
 
 @pytest.fixture
 def app(tmp_path: Path) -> FastAPI:
