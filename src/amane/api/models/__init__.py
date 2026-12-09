@@ -149,6 +149,7 @@ from .tasks import (
     TaskSubmission,
     TaskWorkerResponse,
     UpscaleSubmission,
+    VideoInfoBackfillSubmission,
 )
 from .test_mode import (
     TestModeClearResiduesResponse,
@@ -307,6 +308,7 @@ __all__ = [
     "UserTagResponse",
     "UserTagsCreateRequest",
     "UserTagsCreateResponse",
+    "VideoInfoBackfillSubmission",
     "normalize_feed_group",
     "path_template_schema",
     "to_media_file_response",
