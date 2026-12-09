@@ -186,7 +186,7 @@ class GenreCanonService:
                 self.failed.add(name)
             texts[name] = translated or (decision.name or name)
         # 译文回过一次判定: 译文已有映射 (或表外分类) 的照办; 命中属性的不采用, 记待审.
-        attr_hits: set[str] = set()
+        attr_hits: dict[str, str] = {}
         await self._load_rows(text for name, text in texts.items() if text != name)
         for name, decision in list(decided.items()):
             text = texts[name]
@@ -196,8 +196,9 @@ class GenreCanonService:
                     decided[name] = again
                     texts[name] = again.name or text
                 elif again.outcome is Outcome.ATTR:
-                    # 机翻的译文碰巧是属性词: 不据此丢标签, 留给人判.
-                    attr_hits.add(name)
+                    # 机翻的译文碰巧是属性词: 不据此丢标签, 片上保留原名, 留给人判 (不为属性词写任何行).
+                    attr_hits[name] = text
+                    texts[name] = name
 
         finals: dict[str, str | None] = {}
         for name, decision in decided.items():
@@ -220,7 +221,7 @@ class GenreCanonService:
         if self._record:
             self.recorded += await self._repo.add_genre_reviews(self._drafts(todo, attr_hits))
 
-    def _drafts(self, names: Sequence[str], attr_hits: set[str]) -> list[GenreReviewDraft]:
+    def _drafts(self, names: Sequence[str], attr_hits: Mapping[str, str]) -> list[GenreReviewDraft]:
         """要记成待审行的名字: 译后仍未判定的 (记译文, 原文挂在后面), 或已是待审行但译文与原文不同 (只补原文)."""
         drafts: list[GenreReviewDraft] = []
         for name in names:
@@ -230,7 +231,7 @@ class GenreCanonService:
                 suggested = resolved.decision.code
                 reason = "复合类别名的一部分, 建议类别仅供参考" if suggested else ""
                 if name in attr_hits:
-                    reason = "译文命中属性"
+                    reason = f"译文「{attr_hits[name]}」命中属性"
                 drafts.append(GenreReviewDraft(resolved.text, name, suggested, reason))
         return drafts
 

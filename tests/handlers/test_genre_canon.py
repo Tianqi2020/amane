@@ -325,8 +325,9 @@ async def test_translated_name_that_is_already_mapped_is_followed(repo: Reposito
 
     outcome = await service.canonicalize(["ひみつの写法", "すたれた写法", "きまった写法"])
 
-    assert outcome.tags == ["凌辱", "废写法", "规范写法"]  # 译文命中属性的不采用, 其余照办
-    assert not await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
+    assert outcome.tags == ["凌辱", "すたれた写法", "规范写法"]  # 译文命中属性的不采用 (保留原名), 其余照办
+    reviews = await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
+    assert [r.source_name for r in reviews] == ["すたれた写法"]  # 只有译文命中属性的那个进待审
 
 
 async def test_final_names_go_through_governance_rules(repo: Repository) -> None:
@@ -405,15 +406,26 @@ async def test_translator_is_used_only_when_tag_translation_is_enabled(repo: Rep
     assert await _tags_of(repo, "AAA-001") == ["秘密写法"]
 
 
-async def test_translation_hitting_an_attribute_is_not_dropped_but_goes_to_review(repo: Repository) -> None:
-    translator = DictTranslator({"ひみつの写法": "高清"})
+async def test_translation_hitting_an_attribute_keeps_the_original_name_and_writes_no_attribute_row(
+    repo: Repository,
+) -> None:
+    translator = DictTranslator({"ひみつの写法": "高清", "ないしょの写法": "R-18"})
     service = GenreCanonService(repo, Language.ZH_CN, [], translator=translator)
 
-    outcome = await service.canonicalize(["ひみつの写法"])
+    first = await service.canonicalize(["ひみつの写法", "ないしょの写法"])
 
-    assert outcome.tags == ["高清"]  # 译文是属性词: 不据此丢标签
+    assert first.tags == ["ひみつの写法", "ないしょの写法"]  # 片上保留原名, 不写属性词
     rows = await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
-    assert [(r.source_name, r.raw_names, r.reason) for r in rows] == [("高清", ["ひみつの写法"], "译文命中属性")]
+    assert {(r.source_name, tuple(r.raw_names), r.reason) for r in rows} == {
+        ("ひみつの写法", (), "译文「高清」命中属性"),
+        ("ないしょの写法", (), "译文「R-18」命中属性"),
+    }
+    assert not await repo.get_genre_mappings([genre_key("高清"), genre_key("R-18")])
+    # 第二轮仍是原名, 且真正的属性词标签照样被丢弃 (没有占位行挡住它).
+    second = await GenreCanonService(repo, Language.ZH_CN, [], translator=translator).canonicalize(
+        ["ひみつの写法", "ないしょの写法", "R-18", "高清"]
+    )
+    assert second.tags == ["ひみつの写法", "ないしょの写法"]
 
 
 async def test_seeding_removes_stale_seed_rows_and_replaces_pending_placeholders(repo: Repository) -> None:

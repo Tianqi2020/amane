@@ -82,6 +82,10 @@ async def _check_new_names(
                 raise _conflict(f"「{name}」已是类别「{other.ja}」的名字")
         decision = await probe.decision(name)
         if decision.outcome is not Outcome.MAPPED or decision.code != code:
+            row = (await repo.get_genre_mappings([key])).get(key)
+            if row is not None and row.code is not None and row.reason == _OLD_NAME_REASON:
+                owner = next((g.ja for g in load_genres() if g.code == row.code), row.code)
+                raise _conflict(f"「{name}」是类别「{owner}」改名前的旧名, 先在映射里改掉它再用")
             raise _conflict(f"「{name}」按现有映射不会判回这个类别 (已被判成别的类别、属性或表外分类)")
         if language is target:
             old_probe = GenreCanonService(repo, language, [], record_unknown=False, overrides=old_overrides)
@@ -117,6 +121,9 @@ async def _follow_library(
     return len(await repo.set_film_tags(changes)) if changes else 0
 
 
+_OLD_NAME_REASON = "改显示名前的旧名"
+
+
 async def _remember_old_names(repo: RepoDep, code: str, old_pair: tuple[str | None, str | None]) -> None:
     """改名前给旧的自定义名各写一条手动映射 (指向本类别): 旧 NFO 再导入时仍认得它; 已有映射行的不动."""
     names = [name for name in old_pair if name]
@@ -124,7 +131,7 @@ async def _remember_old_names(repo: RepoDep, code: str, old_pair: tuple[str | No
     for name in names:
         if genre_key(name) not in existing:
             await repo.set_genre_mapping(
-                name, GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code, reason="改显示名前的旧名"
+                name, GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code, reason=_OLD_NAME_REASON
             )
 
 
