@@ -1266,15 +1266,15 @@
     },
     "facet_dedup": {
       "min_confidence": {
-        "label": "Minimum confidence to auto-merge",
-        "description": "Groups the model rates at or above this value are merged automatically; the rest wait in review (0 to 1)"
+        "label": "Confidence needed to merge duplicate names",
+        "description": "Merge automatically only when the model is at least this sure (0 to 1) that two spellings are the same; lower ones wait in Review"
       },
       "auto_merge": {
-        "label": "Auto-merge",
-        "description": "Merge confident groups automatically; when off, every group waits in review"
+        "label": "Merge duplicate names automatically",
+        "description": "Merge confident duplicates by themselves; when off, every group waits in Review"
       },
       "sync_nfo": {
-        "label": "Sync NFO",
+        "label": "Rewrite NFO after merging",
         "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
       }
     }
