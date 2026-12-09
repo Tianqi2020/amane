@@ -592,6 +592,69 @@ class TasksRepoMixin(RepositoryMixinBase):
                 bucket[st] = int(n)
             return out
 
+    async def descendant_counts(self, task_ids: Iterable[int]) -> dict[int, tuple[int, int]]:
+        """返回 {id: (排队/运行中的后裔数, 失败的后裔数)} (含多层, 菱形多父只算一次); 都为 0 的不出现.
+        按层批量取边与状态, 不对每个任务单独查询.
+        """
+        ids = list(dict.fromkeys(task_ids))
+        if not ids:
+            return {}
+        children_of: dict[int, list[int]] = {}
+        visited = set(ids)
+        frontier = list(ids)
+        async with self._session() as session:
+            while frontier:
+                next_frontier: list[int] = []
+                for chunk in chunks(frontier):
+                    rows = await session.exec(
+                        select(TaskLink.parent_task_id, TaskLink.child_task_id).where(
+                            col(TaskLink.parent_task_id).in_(chunk)
+                        )
+                    )
+                    for parent, child in rows.all():
+                        if parent is None or child is None:
+                            continue
+                        children_of.setdefault(parent, []).append(child)
+                        if child not in visited:
+                            visited.add(child)
+                            next_frontier.append(child)
+                frontier = next_frontier
+            if not children_of:
+                return {}
+            pending: set[int] = set()
+            failed: set[int] = set()
+            for chunk in chunks(list(visited)):
+                rows = await session.exec(
+                    select(Task.id, Task.status).where(
+                        col(Task.id).in_(chunk),
+                        col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.FAILED)),
+                    )
+                )
+                for tid, status in rows.all():
+                    if tid is None:
+                        continue
+                    (failed if status == TaskStatus.FAILED else pending).add(tid)
+        if not pending and not failed:
+            return {}
+        out: dict[int, tuple[int, int]] = {}
+        for start in ids:
+            seen = {start}
+            stack = [start]
+            n_pending = n_failed = 0
+            while stack:
+                for child in children_of.get(stack.pop(), []):
+                    if child in seen:
+                        continue
+                    seen.add(child)
+                    stack.append(child)
+                    if child in pending:
+                        n_pending += 1
+                    elif child in failed:
+                        n_failed += 1
+            if n_pending or n_failed:
+                out[start] = (n_pending, n_failed)
+        return out
+
     async def find_tasks(
         self,
         *,
