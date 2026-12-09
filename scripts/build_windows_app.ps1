@@ -59,6 +59,7 @@ $StdlibArgs = @()
     --add-data "$(Join-Path $Root 'src\amane\media\watermarks');amane/media/watermarks" `
     --add-data "$(Join-Path $Root 'src\amane\utils\zhcdict.json');amane/utils" `
     --add-data "$(Join-Path $Root 'src\amane\utils\zhconv_overrides.json');amane/utils" `
+    --add-data "$(Join-Path $Root 'src\amane\data');amane/data" `
     --add-data "$(Join-Path $Root 'alembic.ini');." `
     --collect-submodules amane `
     --exclude-module patchright `

@@ -1,0 +1,132 @@
+"""标签按类别表判定: 同义合并、属性类丢弃、待判保留、显示名优先级."""
+
+from __future__ import annotations
+
+import pytest
+
+from amane.enums import GenreMappingAction, GenreMappingOrigin, Language
+from amane.parsing.genre_canon import (
+    GenreCanonicalizer,
+    GenreKind,
+    MappingRef,
+    Outcome,
+    genre_key,
+    load_genres,
+    load_seed,
+)
+
+
+def _code(ja: str) -> str:
+    return next(g.code for g in load_genres() if g.ja == ja)
+
+
+def test_catalog_data_is_consistent() -> None:
+    genres = load_genres()
+    assert len(genres) == 286
+    assert len({g.code for g in genres}) == 286
+    assert {g.zh for g in genres if g.kind is GenreKind.ATTR} >= {"单体作品", "R-18", "R-15", "蓝光", "VHS"}
+    assert all(g.zh_cn_name and g.zh_tw_name for g in genres)
+    codes = {g.code for g in genres}
+    seed = load_seed()
+    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 349
+    assert all(row.code in codes for row in seed if row.action is GenreMappingAction.MAP)
+    assert all(row.keep_name for row in seed if row.action is GenreMappingAction.KEEP)
+
+
+@pytest.mark.parametrize(
+    ("tag", "outcome", "name"),
+    [
+        ("寝取", Outcome.MAPPED, "NTR"),
+        ("寝取·被寝取·NTR", Outcome.MAPPED, "NTR"),
+        ("强迫口交", Outcome.KEPT, "强迫口交"),
+        ("羞辱", Outcome.REVIEW, "羞辱"),
+        ("辱め", Outcome.REVIEW, "辱め"),
+        ("高清", Outcome.ATTR, None),
+        ("4K", Outcome.ATTR, None),
+        ("独占配信", Outcome.ATTR, None),
+        ("DMM独家", Outcome.ATTR, None),
+        ("单体作品", Outcome.ATTR, None),
+        ("帧率:60FPS", Outcome.ATTR, None),
+        ("蓝光", Outcome.ATTR, None),
+        ("チアガール", Outcome.KEPT, "拉拉队"),
+        ("拉拉队", Outcome.KEPT, "拉拉队"),
+        ("Fantasy", Outcome.KEPT, "奇幻"),
+        ("奇幻", Outcome.KEPT, "奇幻"),
+        ("VR", Outcome.MAPPED, "VR"),
+        ("VR専用", Outcome.PLAIN, "VR専用"),
+        ("完全没见过的写法", Outcome.UNKNOWN, "完全没见过的写法"),
+    ],
+)
+def test_decide_zh_cn(tag: str, outcome: Outcome, name: str | None) -> None:
+    decision = GenreCanonicalizer(Language.ZH_CN).decide(tag)
+    assert (decision.outcome, decision.name) == (outcome, name)
+
+
+def test_ntr_is_not_the_machine_translated_name() -> None:
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    assert canon.display_name(_code("寝取り、寝取られ")) == "NTR"
+    assert canon.display_name(_code("ローション")) == "润滑油"
+
+
+def test_forced_oral_is_not_mapped_to_deep_throat() -> None:
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    deep = canon.decide("深喉")
+    forced = canon.decide("强迫口交")
+    assert deep.code is not None and forced.code is None and forced.outcome is Outcome.KEPT
+
+
+@pytest.mark.parametrize(("a", "b"), [("3P・4P", "多P"), ("潮吹き", "潮吹"), ("素人", "业余"), ("美臀", "爱美臀")])
+def test_synonyms_merge(a: str, b: str) -> None:
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    assert canon.decide(a).name == canon.decide(b).name
+    assert canon.decide(a).outcome is Outcome.MAPPED
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [(Language.ZH_CN, "NTR"), (Language.ZH_TW, "NTR"), (Language.JP, "寝取り、寝取られ")],
+)
+def test_target_language_names(target: Language, expected: str) -> None:
+    assert GenreCanonicalizer(target).decide("寝取").name == expected
+
+
+def test_traditional_and_japanese_targets_use_their_own_names() -> None:
+    code = _code("エステ")
+    tw = GenreCanonicalizer(Language.ZH_TW).display_name(code)
+    jp = GenreCanonicalizer(Language.JP).display_name(code)
+    en = GenreCanonicalizer(Language.EN).display_name(code)
+    genre = next(g for g in load_genres() if g.code == code)
+    assert (tw, jp, en) == (genre.zh_tw_name, "エステ", genre.en)
+    assert tw == "美容沙龍"
+
+
+def test_display_name_priority_manual_over_ui_override_over_builtin() -> None:
+    code = _code("尻フェチ")
+    builtin = GenreCanonicalizer(Language.ZH_CN).display_name(code)
+    ui = GenreCanonicalizer(Language.ZH_CN, overrides={code: ("界面改的", None)}).display_name(code)
+    manual = GenreCanonicalizer(
+        Language.ZH_CN, overrides={code: ("界面改的", None)}, manual_names={code: "臀控"}
+    ).display_name(code)
+    assert (builtin, ui, manual) == ("美臀", "界面改的", "臀控")
+
+
+def test_manual_translation_applies_to_every_alias_and_is_recognised_again() -> None:
+    code = _code("尻フェチ")
+    canon = GenreCanonicalizer(Language.ZH_CN, manual_names={code: "臀控"})
+    assert {canon.decide(t).name for t in ("尻フェチ", "美臀", "爱美臀", "臀控")} == {"臀控"}
+
+
+def test_db_mapping_beats_seed_and_catalog() -> None:
+    mappings = {
+        genre_key("高清"): MappingRef(GenreMappingAction.KEEP, keep_name="高清", origin=GenreMappingOrigin.MANUAL)
+    }
+    assert GenreCanonicalizer(Language.ZH_CN, mappings=mappings).decide("高清").outcome is Outcome.KEPT
+
+
+def test_mapping_to_unknown_code_is_treated_as_unknown() -> None:
+    mappings = {genre_key("某词"): MappingRef(GenreMappingAction.MAP, code="nope")}
+    assert GenreCanonicalizer(Language.ZH_CN, mappings=mappings).decide("某词").outcome is Outcome.UNKNOWN
+
+
+def test_shinjitai_is_folded_in_key() -> None:
+    assert genre_key("単体作品") == genre_key("单体作品")

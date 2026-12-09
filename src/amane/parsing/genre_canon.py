@@ -1,0 +1,214 @@
+"""标签收敛到 JavLibrary 类别表: 类别表与内置别名种子的载入, 以及单个标签的判定 (纯函数, 不碰库).
+
+类别表 ``data/javlibrary_genres.json`` 的 ``kind`` 为 ``attr`` 的是属性类 (媒体、单体作品、R-18 等), 不算分类.
+内置别名种子 ``data/genre_seed.json`` 只放 DMM / javdb / MDCx 通用的标签写法. 判定优先级与整条管线见
+``handlers/genre_canon.py``; 这里只回答「这个标签按已知映射该怎么处理」.
+"""
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from functools import lru_cache
+from importlib.resources import files
+
+from ..enums import GenreMappingAction, GenreMappingOrigin, Language
+from ..utils.glyphs import SHINJITAI_FOLD
+from ..utils.language import has_kana, is_chinese_target
+from ..utils.name_key import match_key
+from .file_info import is_protected_vr_spelling
+
+__all__ = [
+    "Decision",
+    "Genre",
+    "GenreCanonicalizer",
+    "GenreKind",
+    "MappingRef",
+    "Outcome",
+    "SeedMapping",
+    "genre_key",
+    "load_genres",
+    "load_seed",
+]
+
+
+class GenreKind(StrEnum):
+    CONTENT = "content"
+    ATTR = "attr"
+
+
+class Outcome(StrEnum):
+    MAPPED = "mapped"
+    ATTR = "attr"
+    KEPT = "kept"
+    REVIEW = "review"
+    """已知但待人工判定: 判定前按原名保留."""
+    UNKNOWN = "unknown"
+    """没有任何映射: 按原名保留并记一条待判映射."""
+    PLAIN = "plain"
+    """VR 写法等靠写法识别的标签: 原样保留, 不记待判."""
+
+
+@dataclass(frozen=True, slots=True)
+class Genre:
+    code: str
+    ja: str
+    zh: str
+    """JavLibrary 的简中名 (机翻, 不用来显示)."""
+    zh_tw: str
+    en: str
+    group: str
+    kind: GenreKind
+    zh_cn_name: str
+    """内置的简中显示名: 有改写取改写, 否则同 ``zh``."""
+    zh_tw_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class SeedMapping:
+    alias: str
+    action: GenreMappingAction
+    code: str | None
+    keep_name: str | None
+    confidence: float
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class MappingRef:
+    """已知映射 (库里的一行或内置种子)."""
+
+    action: GenreMappingAction
+    code: str | None = None
+    keep_name: str | None = None
+    origin: GenreMappingOrigin = GenreMappingOrigin.SEED
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    outcome: Outcome
+    name: str | None
+    """落库的名字; 属性类为 ``None``. 待判与未知类是原名, 仍要过翻译器 (``translate``)."""
+    code: str | None = None
+    translate: bool = False
+
+
+def genre_key(name: str) -> str:
+    """映射表的比对键: 日文新字体先折成简体, 再取名字比对键."""
+    return match_key(name.translate(SHINJITAI_FOLD))
+
+
+@lru_cache(maxsize=1)
+def load_genres() -> tuple[Genre, ...]:
+    raw: list[dict[str, str]] = json.loads(files("amane.data").joinpath("javlibrary_genres.json").read_bytes())
+    return tuple(
+        Genre(
+            code=row["code"],
+            ja=row["ja"],
+            zh=row["zh"],
+            zh_tw=row["zh_tw"],
+            en=row["en"],
+            group=row["group"],
+            kind=GenreKind(row["kind"]),
+            zh_cn_name=row["zh_cn_name"],
+            zh_tw_name=row["zh_tw_name"],
+        )
+        for row in raw
+    )
+
+
+@lru_cache(maxsize=1)
+def load_seed() -> tuple[SeedMapping, ...]:
+    raw: list[dict[str, str | float | None]] = json.loads(files("amane.data").joinpath("genre_seed.json").read_bytes())
+    return tuple(
+        SeedMapping(
+            alias=str(row["alias"]),
+            action=GenreMappingAction(str(row["action"])),
+            code=str(row["code"]) if row["code"] else None,
+            keep_name=str(row["keep_name"]) if row["keep_name"] else None,
+            confidence=float(row["confidence"] or 0),
+            reason=str(row["reason"] or ""),
+        )
+        for row in raw
+    )
+
+
+class GenreCanonicalizer:
+    """按已知映射判定标签. 优先级: ``mappings`` (库里的行, 手动 > 规则 / 大模型 > 种子) > 内置种子 > 类别表名字.
+
+    显示名优先级: ``manual_names`` (用户在译名表手定的译名) > ``overrides`` (界面改的显示名) > 内置改写 > JavLibrary 原名.
+    """
+
+    def __init__(
+        self,
+        target: Language,
+        *,
+        mappings: Mapping[str, MappingRef] | None = None,
+        overrides: Mapping[str, tuple[str | None, str | None]] | None = None,
+        manual_names: Mapping[str, str] | None = None,
+    ) -> None:
+        self._target = target
+        self._mappings = mappings if mappings is not None else {}
+        self._overrides = overrides or {}
+        self._manual = manual_names or {}
+        self._genres = {genre.code: genre for genre in load_genres()}
+        self._seed = {genre_key(row.alias): MappingRef(row.action, row.code, row.keep_name) for row in load_seed()}
+        for row in load_seed():
+            if row.action is GenreMappingAction.KEEP and row.keep_name:
+                # 规范名本身再次出现时认得它 (重跑不把它当未知标签).
+                self._seed.setdefault(genre_key(row.keep_name), MappingRef(row.action, keep_name=row.keep_name))
+        self._by_name: dict[str, str] = {}
+        for genre in load_genres():
+            names = [genre.ja, genre.zh, genre.zh_tw, genre.en, genre.zh_cn_name, genre.zh_tw_name]
+            names.extend(self._zh_name(genre, language) for language in (Language.ZH_CN, Language.ZH_TW))
+            names.append(self.display_name(genre.code))
+            for name in names:
+                self._by_name.setdefault(genre_key(name), genre.code)
+
+    def _zh_name(self, genre: Genre, language: Language) -> str:
+        override = self._overrides.get(genre.code, (None, None))
+        if language is Language.ZH_TW:
+            return override[1] or genre.zh_tw_name
+        return override[0] or genre.zh_cn_name
+
+    def display_name(self, code: str) -> str:
+        """类别在目标语言的显示名."""
+        genre = self._genres[code]
+        manual = self._manual.get(code)
+        if manual:
+            return manual
+        match self._target:
+            case Language.JP:
+                return genre.ja
+            case Language.EN:
+                return genre.en
+            case _:
+                return self._zh_name(genre, self._target)
+
+    def known_code(self, code: str | None) -> bool:
+        return code is not None and code in self._genres
+
+    def decide(self, tag: str) -> Decision:
+        key = genre_key(tag)
+        ref = self._mappings.get(key) or self._seed.get(key)
+        if ref is None:
+            code = self._by_name.get(key)
+            if code is None:
+                if is_protected_vr_spelling(tag):
+                    return Decision(Outcome.PLAIN, tag)
+                return Decision(Outcome.UNKNOWN, tag, translate=True)
+            ref = MappingRef(GenreMappingAction.MAP, code)
+        match ref.action:
+            case GenreMappingAction.ATTR:
+                return Decision(Outcome.ATTR, None)
+            case GenreMappingAction.MAP:
+                if ref.code is None or ref.code not in self._genres:
+                    return Decision(Outcome.UNKNOWN, tag, translate=True)
+                if self._genres[ref.code].kind is GenreKind.ATTR:
+                    return Decision(Outcome.ATTR, None, ref.code)
+                return Decision(Outcome.MAPPED, self.display_name(ref.code), ref.code)
+            case GenreMappingAction.KEEP:
+                name = ref.keep_name or tag
+                return Decision(Outcome.KEPT, name, translate=is_chinese_target(self._target) and has_kana(name))
+            case _:
+                return Decision(Outcome.REVIEW, tag, ref.code, translate=True)

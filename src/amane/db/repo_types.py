@@ -297,6 +297,18 @@ class TagFilmRaw:
     number: str = ""
 
 
+@dataclass(frozen=True)
+class GenreEvidence:
+    """判定一个未知标签用的证据."""
+
+    originals: list[str]
+    """译名表里以它为译名的原文."""
+    sample_films: list[str]
+    """挂这个标签的影片样本: 番号与标题."""
+    co_tags: list[str]
+    """同片常见的其它标签."""
+
+
 class FacetDedupEntity(BaseModel):
     """查重要比较的一个实体: 名字、比对键、影片数与常见番号前缀."""
 
