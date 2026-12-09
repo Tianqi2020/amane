@@ -233,3 +233,20 @@ async def test_adjudicate_without_identity_request_is_unchanged() -> None:
     assert user == build_user_prompt("ABC-123", CONFLICTS)
     assert "身份" not in system + user and "identity" not in system
     assert user.startswith("番号: ABC-123\n\n字段 title (标题, 单值)\n  nfo: 中文标题\n  online: 日本語タイトル\n")
+
+
+@pytest.mark.asyncio
+async def test_try_variants_report_request_failure_as_none() -> None:
+    """手动重试要区分「请求失败」与「没把握」; 刮削路径用的 adjudicate 仍把失败当作无法判断."""
+
+    def boom(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise RuntimeError("upstream down")
+
+    adjudicator = LLMAdjudicator(FunctionModel(boom), rate_limit=100)
+    assert await adjudicator.try_adjudicate("ABC-123", CONFLICTS) is None
+    assert await adjudicator.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
+    assert {r.choice for r in (await adjudicator.adjudicate("ABC-123", CONFLICTS)).values()} == {Choice.UNDECIDED}
+    # 答复正文有但不是约定的 JSON: 是「没把握」, 不是请求失败.
+    garbled = LLMAdjudicator(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("not json")])), rate_limit=100)
+    rulings = await garbled.try_adjudicate("ABC-123", CONFLICTS)
+    assert rulings is not None and {r.choice for r in rulings.values()} == {Choice.UNDECIDED}
