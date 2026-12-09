@@ -39,6 +39,7 @@ import type {
   SubmitTaskData,
   TaskStatus,
   TaskType,
+  TranslationFailureKind,
 } from "@/client/types.gen";
 import { exhaustiveTuple } from "./exhaustive";
 
@@ -282,6 +283,15 @@ export const MANUAL_TASK_TYPES = exhaustiveTuple<ManualTaskType>()(
 
 /** 刮削站点结果分组顺序. */
 export const SITE_OUTCOME_KINDS = exhaustiveTuple<SiteOutcomeKind>()("ok", "cache_hit", "failed");
+
+/** 翻译失败原因: 任务详情里逐类给出文案. */
+export const TRANSLATION_FAILURE_KINDS = exhaustiveTuple<TranslationFailureKind>()(
+  "unreachable",
+  "timeout",
+  "http_error",
+  "invalid_output",
+  "other",
+);
 
 export const SORT_ORDERS = exhaustiveTuple<SortOrder>()("asc", "desc");
 

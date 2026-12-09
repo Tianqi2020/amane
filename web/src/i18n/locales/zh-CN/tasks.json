@@ -279,6 +279,26 @@
       "reviewsCleaned": "清洗审核记录 {{value}}",
       "gluedBlocked": "拆出名被规则屏蔽 {{value}}",
       "gluedUnknownSkipped": "无依据未拆 {{value}}"
+    },
+    "translationFailed": {
+      "title": "翻译失败，影片仍是原文",
+      "summary": "翻译失败：{{fields}}（{{reasons}}）",
+      "separator": "、",
+      "item": "{{field}}：{{reason}}",
+      "times": "，{{count}} 次",
+      "hint": "翻译服务恢复后，可重新刮削这部影片补上译文。",
+      "field": {
+        "title": "标题",
+        "plot": "简介",
+        "tags": "标签"
+      },
+      "kind": {
+        "unreachable": "连不上翻译服务",
+        "timeout": "翻译服务超时",
+        "http_error": "翻译服务返回错误 {{status}}",
+        "invalid_output": "没有得到可用译文",
+        "other": "翻译出错"
+      }
     }
   },
   "status": {
@@ -747,7 +767,9 @@
     "cancelled": "已取消 {{count}}",
     "awaitingReview": "等审核 {{count}}",
     "clearIncludeFailed": "含失败",
-    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}"
+    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}",
+    "translationFailed": "翻译失败 {{count}}",
+    "translationFailedFilter": "只看翻译失败"
   },
   "held": {
     "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
@@ -755,5 +777,12 @@
     "confirmTitle": "放行被挡住的任务？",
     "confirmOrganize": "将开始整理 {{count}} 个排队任务，会移动/改名库内的文件。",
     "confirmCounts": "排队任务数：{{lines}}。"
+  },
+  "translationFailed": {
+    "badge": "翻译失败",
+    "badgeTooltip": "翻译服务出错，这部影片仍是原文；展开查看字段与原因",
+    "descendants": "翻译失败 {{count}}",
+    "descendantsTooltip": "后续刮削里有 {{count}} 部翻译失败，影片仍是原文",
+    "filter": "有翻译失败"
   }
 }

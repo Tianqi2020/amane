@@ -750,6 +750,103 @@ class TestScrapeTranslation:
         assert metadata is not None and metadata.tags == ["Drama"]
         assert (await repo.list_tag_translations(search=None, offset=0, limit=10))[1] == 0
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_translation_failure_reason_recorded(self, repo: Repository, factory, resource_store):
+        """翻译请求连不上: 结果记下字段、原因类别与次数; 失败不阻断刮削."""
+        from amane.enums import Language, MetadataField
+        from amane.llm.failures import TranslationFailureKind, record_failure
+
+        class DownTranslator:
+            async def translate(self, text, target, field, *, use_cache=True):
+                record_failure(field, TranslationFailureKind.UNREACHABLE)
+                return
+
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TITLE: Language.ZH_CN, MetadataField.TAGS: Language.JP}
+        config.llm.translate_fields = [MetadataField.TITLE, MetadataField.TAGS]
+        h = ScrapeHandler(
+            repo=repo,
+            factory=factory,
+            resource_store=resource_store,
+            pipeline_config=config,
+            translator=DownTranslator(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        result = await h.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True and result.result is not None
+        assert result.result.translation_failed == ["title", "tags"]
+        got = {(f.field, f.kind, f.status_code, f.count) for f in result.result.translation_failures}
+        assert got == {
+            ("title", TranslationFailureKind.UNREACHABLE, None, 1),
+            ("tags", TranslationFailureKind.UNREACHABLE, None, 1),
+        }
+        dumped = result.result.model_dump(mode="json")
+        assert dumped["translation_failures"][0]["kind"] == "unreachable"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_translator_off_is_not_a_failure(self, repo: Repository, factory, resource_store):
+        """LLM 翻译没开 (没有翻译器): 影片保持原文, 但不算翻译失败, 结果里没有任何翻译失败记录."""
+        from amane.enums import Language, MetadataField
+
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TITLE: Language.ZH_CN}
+        config.llm.translate_fields = [MetadataField.TITLE]
+        h = ScrapeHandler(
+            repo=repo, factory=factory, resource_store=resource_store, pipeline_config=config, translator=None
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        result = await h.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True and result.result is not None
+        assert result.result.translation_failed == []
+        assert result.result.translation_failures == []
+        payload = result.result.model_dump(mode="json")
+        assert "translation_failed" not in payload and "translation_failures" not in payload
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_unavailable_service_logs_one_summary_error(self, repo: Repository, factory, resource_store):
+        """翻译服务连续不可用: 第 3 部起记一条汇总 error, 不是每部一条; 恢复后记一条 info 并清零."""
+        from structlog.testing import capture_logs
+
+        from amane.enums import Language, MetadataField
+        from amane.llm.failures import TranslationFailureKind, record_failure
+
+        class Flaky:
+            up = False
+
+            async def translate(self, text, target, field, *, use_cache=True):
+                if self.up:
+                    return "译文"
+                record_failure(field, TranslationFailureKind.HTTP_ERROR, 502)
+                return None
+
+        flaky = Flaky()
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TITLE: Language.ZH_CN}
+        config.llm.translate_fields = [MetadataField.TITLE]
+        h = ScrapeHandler(
+            repo=repo, factory=factory, resource_store=resource_store, pipeline_config=config, translator=flaky
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        with capture_logs() as logs:
+            for _ in range(5):
+                res = await h.handle(payload)
+            flaky.up = True
+            await h.handle(payload)
+
+        assert res.result is not None
+        assert res.result.translation_failures[0].status_code == 502
+        errors = [e for e in logs if e["log_level"] == "error" and "translation service unavailable" in e["event"]]
+        assert len(errors) == 1
+        assert errors[0]["consecutive_scrapes"] == 3 and errors[0]["status_code"] == 502
+        assert any(e["event"] == "translation service reachable again" for e in logs)
+
 
 # --- RefreshHandler 测试 ---
 

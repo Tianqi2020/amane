@@ -1,0 +1,82 @@
+"""翻译失败的原因归类与收集.
+
+翻译器遇到请求失败时返回 ``None`` (调用方保留原文), 不抛异常; 原因由此处经 ``ContextVar`` 交给调用方:
+刮削在翻译前 ``collect_failures()`` 开一个收集器, 翻译器在重试用尽时 ``record_failure()``, 刮削取回后写进任务结果.
+并发子任务 (``asyncio.gather``) 会拷贝上下文, 但共用同一个收集器对象, 记录不丢.
+没有开收集器时 ``record_failure`` 什么也不做.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import StrEnum
+
+from ..enums import MetadataField
+
+
+class TranslationFailureKind(StrEnum):
+    UNREACHABLE = "unreachable"
+    """连不上翻译服务 (连接被拒、DNS、断开)."""
+    TIMEOUT = "timeout"
+    HTTP_ERROR = "http_error"
+    """服务有响应但返回错误状态 (如网关 502); 状态码见 ``status_code``."""
+    INVALID_OUTPUT = "invalid_output"
+    """请求成功但没拿到可用译文 (空输出或含乱码)."""
+    OTHER = "other"
+    """其余异常, 或原因未知 (如与别的任务合并请求时, 失败记在发起请求的那一个任务里)."""
+
+
+UNAVAILABLE_KINDS = frozenset(
+    {TranslationFailureKind.UNREACHABLE, TranslationFailureKind.TIMEOUT, TranslationFailureKind.HTTP_ERROR}
+)
+"""说明翻译服务本身不可用的原因 (而不是个别文本没翻出来); 连续出现时值得汇总告警."""
+
+
+@dataclass(frozen=True)
+class FailureEvent:
+    field: MetadataField
+    kind: TranslationFailureKind
+    status_code: int | None = None
+
+
+def classify_exception(exc: BaseException) -> tuple[TranslationFailureKind, int | None]:
+    """按异常类型名与 ``status_code`` 归类, 不依赖具体的 provider SDK; 顺着 ``__cause__`` 找."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    status: int | None = None
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        code = getattr(current, "status_code", None)
+        if isinstance(code, int) and not isinstance(code, bool):
+            status = code
+            break
+        name = type(current).__name__.lower()
+        if "timeout" in name:
+            return TranslationFailureKind.TIMEOUT, None
+        if "connect" in name or name in {"gaierror", "connectionerror", "connectionrefusederror"}:
+            return TranslationFailureKind.UNREACHABLE, None
+        current = current.__cause__ or current.__context__
+    if status is not None:
+        return TranslationFailureKind.HTTP_ERROR, status
+    return TranslationFailureKind.OTHER, None
+
+
+_collector: ContextVar[list[FailureEvent] | None] = ContextVar("translation_failures", default=None)
+
+
+@contextmanager
+def collect_failures() -> Iterator[list[FailureEvent]]:
+    """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_failure`` 都进这个列表."""
+    events: list[FailureEvent] = []
+    token = _collector.set(events)
+    try:
+        yield events
+    finally:
+        _collector.reset(token)
+
+
+def record_failure(field: MetadataField, kind: TranslationFailureKind, status_code: int | None = None) -> None:
+    events = _collector.get()
+    if events is not None:
+        events.append(FailureEvent(field, kind, status_code))

@@ -188,6 +188,66 @@ async def test_request_failure_returns_none(monkeypatch):
     assert await t.translate("Hello", Language.ZH_CN, MetadataField.TITLE) is None
 
 
+def _translator_over(handler, monkeypatch):
+    def mock_client(
+        *, proxy: str | None = None, timeout: httpx2.Timeout | None = None, follow_redirects: bool = False
+    ) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+
+    monkeypatch.setattr(translator_module, "AsyncClient", mock_client)
+    t = build_translator(
+        enabled=True,
+        api_type=ApiType.CHAT,
+        api_key="test-key",
+        base_url="https://api.example/v1",
+        model="test-model",
+        rate_limit=100.0,
+    )
+    assert t is not None
+    return t
+
+
+@pytest.mark.asyncio
+async def test_failure_reason_collected_for_http_status(monkeypatch):
+    """网关 502: 开了收集器时记下 http_error 与状态码; 没开收集器时行为不变 (返回 None)."""
+    from amane.llm.failures import TranslationFailureKind, collect_failures
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(502, json={"error": {"message": "bad gateway"}}, headers={"retry-after": "0.01"})
+
+    t = _translator_over(handler, monkeypatch)
+    with collect_failures() as events:
+        assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) is None
+    assert [(e.field, e.kind, e.status_code) for e in events] == [
+        (MetadataField.PLOT, TranslationFailureKind.HTTP_ERROR, 502)
+    ]
+    assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) is None
+
+
+@pytest.mark.asyncio
+async def test_failure_reason_collected_for_connection_error(monkeypatch):
+    """连不上翻译服务: 记 unreachable."""
+    from amane.llm.failures import TranslationFailureKind, collect_failures
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("refused", request=request)
+
+    t = _translator_over(handler, monkeypatch)
+    with collect_failures() as events:
+        assert await t.translate("Hello", Language.ZH_CN, MetadataField.TITLE) is None
+    assert [e.kind for e in events] == [TranslationFailureKind.UNREACHABLE]
+
+
+@pytest.mark.asyncio
+async def test_empty_result_recorded_as_invalid_output():
+    from amane.llm.failures import TranslationFailureKind, collect_failures
+
+    t = _translator(_recording_model("")[0])
+    with collect_failures() as events:
+        assert await t.translate("Hello", Language.ZH_CN, MetadataField.TITLE) is None
+    assert [e.kind for e in events] == [TranslationFailureKind.INVALID_OUTPUT]
+
+
 @pytest.mark.asyncio
 async def test_think_block_stripped():
     """思维链写在正文里 (不是 ``ThinkingPart``) 时剥离, 只留译文."""

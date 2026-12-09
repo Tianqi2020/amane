@@ -325,6 +325,28 @@
       "reviewsCleaned": "Review records cleaned {{value}}",
       "gluedBlocked": "Split names blocked by rules {{value}}",
       "gluedUnknownSkipped": "No evidence, not split {{value}}"
+    },
+    "translationFailed": {
+      "title": "Translation failed; the film keeps its original text",
+      "summary": "Translation failed: {{fields}} ({{reasons}})",
+      "separator": ", ",
+      "item": "{{field}}: {{reason}}",
+      "times": ", {{count}} time",
+      "hint": "Once the translation service is back, rescrape this film to fill in the translation.",
+      "field": {
+        "title": "Title",
+        "plot": "Plot",
+        "tags": "Tags"
+      },
+      "kind": {
+        "unreachable": "translation service unreachable",
+        "timeout": "translation service timed out",
+        "http_error": "translation service returned error {{status}}",
+        "invalid_output": "no usable translation returned",
+        "other": "translation error"
+      },
+      "times_one": ", {{count}} time",
+      "times_other": ", {{count}} times"
     }
   },
   "status": {
@@ -815,7 +837,10 @@
     "awaitingReview_one": "{{count}} awaiting review",
     "awaitingReview_other": "{{count}} awaiting review",
     "cancelled_one": "{{count}} cancelled",
-    "cancelled_other": "{{count}} cancelled"
+    "cancelled_other": "{{count}} cancelled",
+    "translationFailed_one": "{{count}} translation failed",
+    "translationFailed_other": "{{count}} translation failed",
+    "translationFailedFilter": "Translation failed only"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
@@ -824,5 +849,16 @@
     "confirmCounts": "Queued tasks: {{lines}}.",
     "confirmOrganize_one": "This will start organizing {{count}} queued task, which moves/renames files in your libraries.",
     "confirmOrganize_other": "This will start organizing {{count}} queued tasks, which moves/renames files in your libraries."
+  },
+  "translationFailed": {
+    "badge": "Translation failed",
+    "badgeTooltip": "The translation service failed; this film keeps its original text. Expand for fields and reasons",
+    "descendants": "Translation failed {{count}}",
+    "descendantsTooltip": "{{count}} follow-up scrape failed to translate; that film keeps its original text",
+    "filter": "Translation failed",
+    "descendantsTooltip_one": "{{count}} follow-up scrape failed to translate; that film keeps its original text",
+    "descendantsTooltip_other": "{{count}} follow-up scrapes failed to translate; those films keep their original text",
+    "descendants_one": "Translation failed {{count}}",
+    "descendants_other": "Translation failed {{count}}"
   }
 }

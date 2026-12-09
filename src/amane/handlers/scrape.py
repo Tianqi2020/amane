@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+import structlog
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import (
@@ -35,6 +36,12 @@ from ..db.facet_rules import RulesByKind
 from ..db.models import IdentityVerdict, NfoReviewStatus, TaskStatus, TaskType
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
+from ..llm.failures import (
+    UNAVAILABLE_KINDS,
+    FailureEvent,
+    TranslationFailureKind,
+    collect_failures,
+)
 from ..llm.protocol import TranslationOutputs
 from ..media import materialize_images
 from ..net.errors import FailureReason
@@ -60,9 +67,35 @@ from .models import (
     OrganizePayload,
     ScrapePayload,
     ScrapeResult,
+    TranslationFailure,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .tag_translation import TagTranslator
+
+logger = structlog.get_logger()
+
+UNAVAILABLE_STREAK_LOG_EVERY = 50
+"""翻译服务连续不可用时的汇总告警间隔 (部数): 第 3 部记一条, 其后每 50 部再记一条, 不逐部刷屏."""
+UNAVAILABLE_STREAK_FIRST = 3
+
+
+def summarize_translation_failures(failed: Sequence[str], events: Iterable[FailureEvent]) -> list[TranslationFailure]:
+    """把收集到的失败事件按 (字段, 原因, 状态码) 合并计数, 只留 ``failed`` 里的字段; 没有事件的字段记为原因未知."""
+    counts: dict[tuple[str, TranslationFailureKind, int | None], int] = {}
+    for event in events:
+        key = (str(event.field), event.kind, event.status_code)
+        if key[0] in failed:
+            counts[key] = counts.get(key, 0) + 1
+    seen = {key[0] for key in counts}
+    for name in failed:
+        if name not in seen:
+            counts[(name, TranslationFailureKind.OTHER, None)] = 1
+    order = {name: i for i, name in enumerate(failed)}
+    return [
+        TranslationFailure(field=name, kind=kind, status_code=status, count=n)
+        for (name, kind, status), n in sorted(counts.items(), key=lambda kv: (order[kv[0][0]], kv[0][1]))
+    ]
+
 
 if TYPE_CHECKING:
     from ..aggregate import AggregateResult
@@ -108,6 +141,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._web_client = web_client
         self._resource_store = resource_store
         self._translator = translator
+        self._unavailable_streak = 0
+        """连续多少部刮削的翻译因服务不可用 (连不上 / 超时 / HTTP 错误) 失败; 一部没出现这类失败就清零."""
         # 调度事实只从来源目录读取: 内置来源的 descriptor 由 profile() 合成, 插件来源由插件声明.
         catalog = source_catalog if source_catalog is not None else builtin_descriptors()
         self._multi_language_sources = frozenset(d.id for d in catalog if SourceTrait.MULTI_LANGUAGE in d.traits)
@@ -273,14 +308,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             number=payload.number,
         )
         translation_failed: list[str] = []
+        translation_failures: list[TranslationFailure] = []
         if translator is not None:
-            translation_failed = await self._translate_metadata(
-                result.metadata,
-                translate_hot.scraping.field_language,
-                CacheKind.trans in payload.use_cache,
-                translator=translator,
-                hot=translate_hot,
-            )
+            with collect_failures() as failure_events:
+                translation_failed = await self._translate_metadata(
+                    result.metadata,
+                    translate_hot.scraping.field_language,
+                    CacheKind.trans in payload.use_cache,
+                    translator=translator,
+                    hot=translate_hot,
+                )
+            translation_failures = summarize_translation_failures(translation_failed, failure_events)
+            self._note_translation_health(translation_failures, number=payload.number)
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧导入 / 旧译文留下的锁.
         await self._release_stale_locks(
@@ -457,6 +496,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                translation_failures=translation_failures,
                 warnings=list(result.warnings),
                 actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
@@ -466,6 +506,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ),
             followups=[*actor_followups, *organize_followups],
         )
+
+    def _note_translation_health(self, failures: Sequence[TranslationFailure], *, number: str) -> None:
+        """翻译服务连续不可用时只记汇总 error (首次与其后每隔一段), 恢复时记一条 info; 逐部的失败已在各自任务结果里."""
+        unavailable = [f for f in failures if f.kind in UNAVAILABLE_KINDS]
+        if not unavailable:
+            if self._unavailable_streak >= UNAVAILABLE_STREAK_FIRST:
+                logger.info("translation service reachable again", failed_scrapes=self._unavailable_streak)
+            self._unavailable_streak = 0
+            return
+        self._unavailable_streak += 1
+        streak = self._unavailable_streak
+        if streak == UNAVAILABLE_STREAK_FIRST or (
+            streak > UNAVAILABLE_STREAK_FIRST and streak % UNAVAILABLE_STREAK_LOG_EVERY == 0
+        ):
+            first = unavailable[0]
+            logger.error(
+                "translation service unavailable, scraped films keep original text",
+                consecutive_scrapes=streak,
+                kind=str(first.kind),
+                status_code=first.status_code,
+                number=number,
+            )
 
     async def _release_stale_locks(
         self,

@@ -7287,6 +7287,18 @@
             "description": "films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务"
           },
           {
+            "name": "translation_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "只列翻译失败 (影片仍是原文) 的刮削任务",
+              "default": false,
+              "title": "Translation Failed"
+            },
+            "description": "只列翻译失败 (影片仍是原文) 的刮削任务"
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -7402,6 +7414,18 @@
               "title": "Root Task Id"
             },
             "description": "Filter to a task chain (all tasks sharing the root)"
+          },
+          {
+            "name": "translation_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only chains containing a scrape whose translation failed (film kept original text)",
+              "default": false,
+              "title": "Translation Failed"
+            },
+            "description": "Only chains containing a scrape whose translation failed (film kept original text)"
           },
           {
             "name": "limit",
@@ -23767,6 +23791,13 @@
             "type": "array",
             "title": "Translation Failed"
           },
+          "translation_failures": {
+            "items": {
+              "$ref": "#/components/schemas/TranslationFailure"
+            },
+            "type": "array",
+            "title": "Translation Failures"
+          },
           "actor_sources": {
             "additionalProperties": {
               "items": {
@@ -26952,6 +26983,16 @@
             "title": "Failed Descendants",
             "default": 0
           },
+          "translation_failed": {
+            "type": "boolean",
+            "title": "Translation Failed",
+            "default": false
+          },
+          "translation_failed_descendants": {
+            "type": "integer",
+            "title": "Translation Failed Descendants",
+            "default": 0
+          },
           "created_at": {
             "anyOf": [
               {
@@ -27258,6 +27299,11 @@
             "title": "Organize Waiting",
             "default": false
           },
+          "translation_failed": {
+            "type": "integer",
+            "title": "Translation Failed",
+            "default": 0
+          },
           "awaiting_review": {
             "type": "integer",
             "title": "Awaiting Review",
@@ -27440,6 +27486,16 @@
           "failed_descendants": {
             "type": "integer",
             "title": "Failed Descendants",
+            "default": 0
+          },
+          "translation_failed": {
+            "type": "boolean",
+            "title": "Translation Failed",
+            "default": false
+          },
+          "translation_failed_descendants": {
+            "type": "integer",
+            "title": "Translation Failed Descendants",
             "default": 0
           },
           "created_at": {
@@ -27684,6 +27740,16 @@
           "failed_descendants": {
             "type": "integer",
             "title": "Failed Descendants",
+            "default": 0
+          },
+          "translation_failed": {
+            "type": "boolean",
+            "title": "Translation Failed",
+            "default": false
+          },
+          "translation_failed_descendants": {
+            "type": "integer",
+            "title": "Translation Failed Descendants",
             "default": 0
           },
           "created_at": {
@@ -28484,6 +28550,51 @@
           "plot",
           "tags"
         ]
+      },
+      "TranslationFailure": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TranslationFailureKind"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 1
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "kind"
+        ],
+        "title": "TranslationFailure",
+        "description": "一个字段上某类翻译请求失败的汇总 (同字段、同原因、同状态码合成一条)."
+      },
+      "TranslationFailureKind": {
+        "type": "string",
+        "enum": [
+          "unreachable",
+          "timeout",
+          "http_error",
+          "invalid_output",
+          "other"
+        ],
+        "title": "TranslationFailureKind"
       },
       "TrashBatchKind": {
         "type": "string",
