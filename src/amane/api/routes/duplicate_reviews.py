@@ -23,6 +23,7 @@ from ...handlers.models import OrganizePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
 from ...organize.duplicates import NfoSummary, compare_content, file_version, nfo_summary
 from ...parsing import ContentType, parse_file_info
+from ...utils.path import existing_disk_path
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.duplicate_reviews import (
     DuplicateAction,
@@ -190,6 +191,15 @@ async def _resolve_locked(
         refreshed = await repo.hold_duplicate(media.id, first.id, metadata.id, media.path, first.path)
         return await _conflict("情况已变化, 请重新确认", repo, refreshed, media, first)
     assert other.id is not None
+    # 动手前核对留下的那一份还在磁盘上: 数据库里有行不等于文件还在 (被外部删除 / 挪走 / 盘离线),
+    # 此时按「替换」把另一份移进回收目录会让影片一份都不剩. 不改审核记录, 等文件回来或人工处理后再决定.
+    survivor, survivor_name = (
+        (other, "库里已有的文件") if action is DuplicateAction.KEEP_OLD else (media, "被拦下的文件")
+    )
+    if await asyncio.to_thread(existing_disk_path, survivor.path) is None:
+        return await _conflict(
+            f"{survivor_name}已不在磁盘上, 未做任何改动: {survivor.path}", repo, review, media, other
+        )
     media_id, media_library_id = media.id, media.library_id
 
     media_extensions = frozenset(config.hot.watcher.media_extensions) or MEDIA_EXTENSIONS

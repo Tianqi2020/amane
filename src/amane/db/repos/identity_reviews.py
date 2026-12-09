@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,32 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
+
+
+def _difference_keys(differences: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """差别的比较键: 标题只看字段名 (在线标题常有细微波动), 其余字段连网上的值一起看."""
+    keys: set[tuple[str, str]] = set()
+    for item in differences:
+        field = str(item.get("field"))
+        online = item.get("online")
+        if isinstance(online, list):
+            online = sorted(online, key=lambda v: json.dumps(v, sort_keys=True, ensure_ascii=False))  # 换顺序不算新差别
+        value = "" if field == "title" else json.dumps(online, sort_keys=True, ensure_ascii=False)
+        keys.add((field, value))
+    return keys
+
+
+def _stays_confirmed(
+    review: IdentityReview, metadata_id: int, verdict: IdentityVerdict, differences: list[dict[str, Any]]
+) -> bool:
+    """人工确认过的待审是否继续算已确认: 同一条目, 大模型这次没有明确判「不是」, 且差别都在确认时的快照里."""
+    return (
+        review.status is IdentityReviewStatus.RESOLVED
+        and review.resolution is IdentityResolution.CONFIRMED
+        and review.metadata_id == metadata_id
+        and verdict is not IdentityVerdict.NO
+        and _difference_keys(differences) <= _difference_keys(review.differences)
+    )
 
 
 @dataclass(frozen=True)
@@ -45,11 +72,17 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         difference_reasons: list[str],
         differences: list[dict[str, Any]],
     ) -> IdentityReview:
-        """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果."""
+        """拦下一个文件: 新建或改回待确认, 刷新快照, 清掉上次的处理结果.
+
+        人工已确认「是同一部」的文件不再回到待审, 除非: 条目换成另一部, 大模型这次判「不是」, 或差别里出现确认时没有的字段 / 网上的值 (标题只比字段名):
+        同一份旧 NFO 每次重刮都会产生同样的差别, 不记住确认就会让人反复确认同一件事.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             stmt = select(IdentityReview).where(col(IdentityReview.media_file_id) == media_file_id)
             review = (await session.exec(stmt)).first()
+            if review is not None and _stays_confirmed(review, metadata_id, verdict, differences):
+                return review
             if review is None:
                 review = IdentityReview(
                     media_file_id=media_file_id,

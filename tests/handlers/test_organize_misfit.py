@@ -267,3 +267,39 @@ async def test_test_mode_undo_restores_files_path_and_library(env: _Env, test_mo
     # 去向库里被创建的文件与目录也撤回了; 工作文件是日志, 不在撤回之列.
     assert not (env.pending_root / "ABC系列").exists() and not (env.done_root / "N-001").exists()
     assert (env.done_root / WORK_LOG_FILENAME).exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_across_libraries_does_not_let_watcher_rescrape(
+    env: _Env, test_mode_journal: ChangeJournal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库1 (SCRAPE + 自动整理) 的文件整理到库2 再还原: 监控看到挪回的文件也不新建行 / 不排刮削, 涉及的库都排 REFRESH."""
+    from amane.db.models import TaskType
+    from amane.enums import LibraryAutomation
+    from amane.events import EventBus
+    from amane.scheduler.service import WatcherService
+
+    await env.build()
+    await env.repo.update_library(env.src_id, automation=LibraryAutomation.SCRAPE, auto_organize=True)
+    media_id = await env.add("x/N-001.mp4", "N-001")
+    original = env.src_root / "x" / "N-001.mp4"
+    await env.organize()
+    assert not original.exists()
+    service = WatcherService(env.repo, EventBus())
+
+    real_undo_one = TestModeUndoHandler._undo_one
+
+    async def undo_one_with_watcher(self, entry, blocked):
+        outcome = await real_undo_one(self, entry, blocked)
+        if original.exists():
+            await service._on_file_found(original, env.src_id)  # 文件刚挪回, 监控此时看到它
+        return outcome
+
+    monkeypatch.setattr(TestModeUndoHandler, "_undo_one", undo_one_with_watcher)
+    undone = await TestModeUndoHandler(env.repo, library_locks=env.locks).handle(TestModeUndoPayload())
+
+    assert undone.success is True
+    rows = await env.repo.list_media_files(library_id=env.src_id, limit=None)
+    assert [(r.id, r.path) for r in rows] == [(media_id, str(original))]
+    assert await env.repo.list_tasks(task_types=[TaskType.SCRAPE]) == []
+    assert {f.payload["library_id"] for f in undone.followups} == {env.src_id, env.done_id, env.pending_id}
