@@ -51,6 +51,7 @@ export type PanelOnlyTaskType =
   | "delete"
   | "semantic_benchmark"
   | "facet_dedup"
+  | "video_info_backfill"
   | "tag_translation_repair"
   | "tag_translate_leftover";
 
@@ -129,6 +130,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "series_refresh",
   "facet_dedup",
   "nfo_field_sync",
+  "video_info_backfill",
   "poster_upscale",
   "tag_translation_repair",
   "tag_translate_leftover",

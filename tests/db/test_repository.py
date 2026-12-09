@@ -392,7 +392,8 @@ class TestMediaFileRepo:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_delete_media_file_not_found(self, repo: Repository):
         result = await repo.delete_media_file(9999)
-        assert result is False
+        assert not result
+        assert result.count == 0
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_media_files_with_search(self, repo: Repository):
