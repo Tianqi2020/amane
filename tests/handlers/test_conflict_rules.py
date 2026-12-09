@@ -322,28 +322,27 @@ async def test_rule1_alias_is_applied_before_the_model() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rule1_recognizes_new_name_with_old_name_in_parentheses() -> None:
-    """CSCT-012 / HNDS-073 / SDDE-736 / REAL-845 这类「新名（旧名）」与旧名 (或同样写法) 对得上, 与 narrow 同一拆法."""
+async def test_rule1_does_not_apply_before_model_when_only_parenthesized_old_name_matches() -> None:
+    """CSCT-012 / HNDS-073 / SDDE-736 / REAL-845: 网上「新名（旧名）」信息更全, 规则 1 不在模型之前把它换回旧名."""
     c = _actors(
         ["寺田ここの", "甲"], ["夏向ここの（寺田ここの）", "甲"], {"javbus": ["夏向ここの（寺田ここの）", "甲"]}
     )
 
     decided, rest = await apply_conflict_rules([c], _ctx())
+    assert decided == {} and rest == [c]
 
-    assert rest == [] and decided[F.ACTORS].rule and decided[F.ACTORS].choice is Choice.NFO
-    # 括号里的旧名也送去查别名表 (id 相同才算同一人).
-    seen: list[set[str]] = []
-
-    async def ids(names: Collection[str]) -> Mapping[str, int]:
-        seen.append(set(names))
-        return {}
-
-    await apply_conflict_rules([c], RuleContext(ids, None))
-    assert {"夏向ここの", "寺田ここの"} <= seen[0]
-    # 旧名不同的另一人不算.
-    other = _actors(["寺田ここの"], ["夏向ここの（別の人）"], {})
-    decided, rest = await apply_conflict_rules([other], _ctx())
-    assert decided == {} and rest == [other]
+    # 模型没定下 / 低把握时兜底选 ONLINE (保留带括号的新名).
+    for ruling in (UNDECIDED, LOW):
+        out = await apply_fallback_rules([c], {F.ACTORS: ruling}, _ctx(), min_confidence=0.8)
+        fb = out[F.ACTORS]
+        assert fb.choice is Choice.ONLINE and fb.rule and fb.reason == f"{AUTO_RULE_PREFIX} 同一人, 网上名单带新艺名"
+    # 模型已定下的裁决不动.
+    out = await apply_fallback_rules([c], {F.ACTORS: SURE_ONLINE}, _ctx(), min_confidence=0.8)
+    assert out[F.ACTORS] is SURE_ONLINE
+    # 两边各写各的、别名表认同一人的 (没有括号) 仍是规则 1.
+    plain = _actors(["永井みひな"], ["あずみひな"], {})
+    decided, _ = await apply_conflict_rules([plain], _ctx({"永井みひな": 27, "あずみひな": 27}))
+    assert decided[F.ACTORS].choice is Choice.NFO
 
 
 def test_needs_fallback_only_when_model_undecided_or_low() -> None:
