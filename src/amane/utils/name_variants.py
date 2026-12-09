@@ -443,7 +443,7 @@ def find_variant_groups(
     for members in buckets.values():
         if len(members) < 2:
             continue
-        hans = sorted(name for name in members if _keys(name) is None)
+        hans = sorted(name for name in members if _keys(name) is None and not has_kana(name))
         others = sorted(members.difference(hans))
         if len(others) > max_bucket:
             skipped_buckets += 1
