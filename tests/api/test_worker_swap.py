@@ -72,6 +72,8 @@ async def swap_client(
     blocker.install(monkeypatch)
     ctx = app.router.lifespan_context(app)
     await ctx.__aenter__()
+    # 本文件的 handler 永不自行结束, 用例要的是立即取消 (默认会先等 10 秒).
+    app.state.runtime.worker._shutdown_timeout = 0
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as client:
         yield client, blocker, app.state.runtime
