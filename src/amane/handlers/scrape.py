@@ -1,7 +1,7 @@
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from structlog.contextvars import bind_contextvars
 
@@ -208,7 +208,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if read_legacy_nfo and file is not None:
 
             async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
-                """只用 ``sites`` 里的站点重新聚合 (快照都在缓存里, 不再联网)."""
+                """只用 ``sites`` 里的站点重新聚合 (快照优先取自缓存, 缓存里没有的站点仍可能联网)."""
                 kept = {name: crawler for name, crawler in crawlers.items() if name in sites}
                 return await aggregate(
                     q,
@@ -565,7 +565,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         找不到或解析失败时返回原因, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
         大模型判定「视频不是聚合出的这部片」且把握够高, 而 ``result.raw`` 里至少 ``CONSISTENT_MIN_SITES`` 个站点仍与 NFO 一致时
         (例如 dmm 与 r18dev 把同番号的合集当成了这部片, 其余站点与 NFO 吻合), 由 ``narrow`` 只用与 NFO 一致的站点重新聚合
-        (这些站点的快照优先取自缓存, 缓存里没有的站点仍可能联网), 再比对一次 (``result.raw`` 仍保留全部站点快照); 只重做一次.
+        (这些站点的快照优先取自缓存, 缓存里没有的站点仍可能联网), 再比对一次; 被丢的站记入 ``excluded_sources`` (落库时清掉其快照); 只重做一次.
         重做后在字段审核理由与仍存的身份待审理由里写明改用与丢弃的站点, 身份待审另标 ``DifferenceReason.NARROWED``.
         """
         rec = current()
@@ -604,21 +604,39 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
                 narrowed = await narrow(consistent, result.raw)
                 if narrowed.raw:
-                    kept_raw = {k: v for k, v in result.raw.items() if base_site(k) in consistent}
+                    # 被丢的站记入排除名单 (落库时清掉它们的快照, 与站级排除一致: 错片快照不进库).
+                    dropped = {
+                        site: {
+                            "site": site,
+                            "cache_keys": sorted(k for k in result.raw if base_site(k) == site),
+                            "main_sites": sorted(consistent),
+                            "conflicts_with": sorted(consistent),
+                            "dimensions": [],
+                            "comparisons": {},
+                            "differences": [],
+                            "needs_review": False,
+                        }
+                        for site in sorted(others)
+                    }
+                    merged: dict[str, dict[str, Any]] = {}
+                    for item in [*result.excluded_sources, *narrowed.excluded_sources, *dropped.values()]:
+                        merged.setdefault(item["site"], item)
+                    result.raw = dict(narrowed.raw)
                     result.metadata, result.field_sources = narrowed.metadata, narrowed.field_sources
-                    result.excluded_sources = narrowed.excluded_sources
+                    result.excluded_sources = list(merged.values())
                     result.identity_disputes = narrowed.identity_disputes
                     result.field_disagreements = narrowed.field_disagreements
                     comparisons, conflicts, outcome = await self._judge_against_nfo(
-                        number, nfo, result.metadata, kept_raw, file_duration, min_confidence
+                        number, nfo, result.metadata, result.raw, file_duration, min_confidence
                     )
                     note = f"已改用 {'、'.join(sorted(consistent))} 的数据, 丢弃 {'、'.join(sorted(others))}"
                     for review in outcome.reviews:
-                        review.reason = f"{review.reason} [{note}]".strip()
+                        if review.reason:
+                            review.reason = f"{review.reason} [{note}]"
                     if outcome.identity is not None:
                         outcome.identity = dataclasses.replace(
                             outcome.identity,
-                            reason=f"{outcome.identity.reason}\n{note}".strip(),
+                            reason=f"{outcome.identity.reason}\n{note}" if outcome.identity.reason else "",
                             difference_reasons=[*outcome.identity.difference_reasons, str(DifferenceReason.NARROWED)],
                         )
         result.raw[NFO_SOURCE] = nfo.model_dump()
