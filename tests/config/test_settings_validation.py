@@ -246,8 +246,9 @@ class TestSchemaExtensions:
         assert prop["x-visible-when"] == {"field": "provider", "in": ["claude_cli"]}
 
     def test_field_prompts_keys_limited_to_translatable(self):
-        prop = self.schema()["$defs"]["LLMConfig"]["properties"]["field_prompts"]
-        assert prop["propertyNames"]["enum"] == ["title", "plot", "tags"]
+        schema = self.schema()
+        ref = schema["$defs"]["LLMConfig"]["properties"]["field_prompts"]["propertyNames"]["$ref"]
+        assert schema["$defs"][ref.rsplit("/", 1)[-1]]["enum"] == ["title", "plot", "tags"]
 
     def test_schema_has_no_x_apply_on_unknown_value(self):
         allowed = {t.value for t in ApplyTiming}
