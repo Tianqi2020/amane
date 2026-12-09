@@ -13,7 +13,7 @@ from ..aggregate import (
     aggregate,
     compile_priority,
 )
-from ..aggregate.reconcile import Verdict, assess_difference, reconcile
+from ..aggregate.reconcile import FieldValue, Verdict, assess_difference, reconcile
 from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
@@ -87,6 +87,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._multi_language_sources = frozenset(d.id for d in catalog if SourceTrait.MULTI_LANGUAGE in d.traits)
         self._partial_sources = frozenset(d.id for d in catalog if SourceTrait.NEEDS_PARTIAL in d.traits)
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
+
+    @property
+    def adjudicator(self) -> ConflictAdjudicator | None:
+        """当前热配置下的裁决器; 未启用或缺密钥时为 None."""
+        return self._adjudicator
 
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
@@ -460,6 +465,34 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         except Exception:
             current().warning("failed to build actor scrape followups", actors=actor_names)
             return []
+
+    async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
+        """把审核页选定的取值按刮削同一条路径翻译 (``_translate_metadata``: 标题 / 简介走翻译器, 标签走译名表).
+
+        字段不在 ``llm.translate_fields`` 里, 或没有翻译器 (LLM 翻译关闭, 刮削也直接写原文) 时原样返回、不算失败;
+        有翻译器却没拿到译文时第二项为 True, 调用方不应落库. 全程不抛.
+        """
+        if field not in self._config.llm.translate_fields:
+            return value, False
+        if self._translator is None:
+            return value, False  # 没开 LLM 翻译: 刮削直接写原文, 这里同样不算失败
+        scratch = AggregatedMetadata(number="")
+        match field, value:
+            case MetadataField.TITLE, str():
+                scratch.title = value
+            case MetadataField.PLOT, str():
+                scratch.plot = value
+            case MetadataField.TAGS, list():
+                scratch.tags = list(value)
+            case _:
+                return value, False
+        failed = await self._translate_metadata(scratch, self._config.scraping.field_language, True)
+        translated: FieldValue | None = {
+            MetadataField.TITLE: scratch.title,
+            MetadataField.PLOT: scratch.plot,
+            MetadataField.TAGS: scratch.tags,
+        }[field]
+        return (translated if translated is not None else value), str(field) in failed
 
     async def _translate_metadata(
         self, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool

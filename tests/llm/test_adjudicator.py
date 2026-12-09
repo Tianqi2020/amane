@@ -233,3 +233,42 @@ async def test_adjudicate_without_identity_request_is_unchanged() -> None:
     assert user == build_user_prompt("ABC-123", CONFLICTS)
     assert "身份" not in system + user and "identity" not in system
     assert user.startswith("番号: ABC-123\n\n字段 title (标题, 单值)\n  nfo: 中文标题\n  online: 日本語タイトル\n")
+
+
+@pytest.mark.asyncio
+async def test_try_variants_report_request_failure_as_none() -> None:
+    """手动重试要区分「请求失败」与「没把握」; 刮削路径用的 adjudicate 仍把失败当作无法判断."""
+
+    def boom(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise RuntimeError("upstream down")
+
+    adjudicator = LLMAdjudicator(FunctionModel(boom), rate_limit=100)
+    assert await adjudicator.try_adjudicate("ABC-123", CONFLICTS) is None
+    assert await adjudicator.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
+    assert {r.choice for r in (await adjudicator.adjudicate("ABC-123", CONFLICTS)).values()} == {Choice.UNDECIDED}
+    # 答复正文有但不是约定的 JSON: 同样算失败 (不覆盖原把握度与理由); 刮削路径仍当作没把握.
+    garbled = LLMAdjudicator(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("not json")])), rate_limit=100)
+    assert await garbled.try_adjudicate("ABC-123", CONFLICTS) is None
+    assert await garbled.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
+    assert {r.choice for r in (await garbled.adjudicate("ABC-123", CONFLICTS)).values()} == {Choice.UNDECIDED}
+
+
+@pytest.mark.asyncio
+async def test_scrape_identity_path_keeps_the_half_that_parsed() -> None:
+    """刮削路径 (宽松): 一边漏答或无效不拖累另一边; 手动重试 (严格) 则整体算失败."""
+    field = CONFLICTS[0].field
+    identity_ok = '"identity": {"same_film": "yes", "confidence": 0.9, "reason": "ok"}'
+    rulings_ok = f'"rulings": [{{"field": "{field}", "choice": "online", "confidence": 0.9, "reason": "ok"}}]'
+
+    def adjudicator(body: str) -> LLMAdjudicator:
+        return LLMAdjudicator(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart(body)])), rate_limit=100)
+
+    only_rulings = adjudicator("{" + rulings_ok + "}")
+    got = await only_rulings.adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
+    assert got.rulings[field].choice is Choice.ONLINE and got.identity.confidence == 0
+    assert await only_rulings.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
+
+    bad_rulings = adjudicator('{"rulings": "oops", ' + identity_ok + "}")
+    got = await bad_rulings.adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
+    assert got.rulings[field].choice is Choice.UNDECIDED and got.identity.confidence == 0.9
+    assert await bad_rulings.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None

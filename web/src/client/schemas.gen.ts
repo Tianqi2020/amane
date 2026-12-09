@@ -10241,6 +10241,221 @@ export const NfoReadjudicateResponseSchema = {
     description: '没有经过大模型 (未启用、请求失败或答复无法解析) 而转了人工的待审条目, 以及重新刮削的提交结果.'
 } as const;
 
+export const NfoRetryItemSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/NfoRetryItemKind'
+        },
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        outcome: {
+            $ref: '#/components/schemas/NfoRetryOutcome'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'id',
+        'outcome'
+    ],
+    title: 'NfoRetryItem'
+} as const;
+
+export const NfoRetryItemKindSchema = {
+    type: 'string',
+    enum: [
+        'field',
+        'identity'
+    ],
+    title: 'NfoRetryItemKind',
+    description: '审核页「重试」的条目类别.'
+} as const;
+
+export const NfoRetryOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'decided',
+        'pending',
+        'rescrape',
+        'skipped',
+        'failed'
+    ],
+    title: 'NfoRetryOutcome',
+    description: '审核页「重试」一条的结果.'
+} as const;
+
+export const NfoRetryRequestSchema = {
+    properties: {
+        field_review_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            title: 'Field Review Ids',
+            description: '要重试的字段冲突判定记录 id'
+        },
+        identity_review_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            title: 'Identity Review Ids',
+            description: '要重试的身份审核 id'
+        },
+        all_pending: {
+            type: 'boolean',
+            title: 'All Pending',
+            description: '为真时重试全部待审条目, 忽略上面两个列表',
+            default: false
+        },
+        kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/NfoRetryItemKind'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '配合 all_pending: 只重试这一类; 缺省为两类都重试'
+        }
+    },
+    type: 'object',
+    title: 'NfoRetryRequest'
+} as const;
+
+export const NfoRetryResponseSchema = {
+    properties: {
+        accepted_fields: {
+            type: 'integer',
+            title: 'Accepted Fields'
+        },
+        accepted_identities: {
+            type: 'integer',
+            title: 'Accepted Identities'
+        },
+        skipped_not_pending: {
+            type: 'integer',
+            title: 'Skipped Not Pending'
+        },
+        skipped_in_flight: {
+            type: 'integer',
+            title: 'Skipped In Flight'
+        },
+        background: {
+            type: 'boolean',
+            title: 'Background'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/NfoRetryItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        rescrape_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Rescrape Task Ids'
+        },
+        organize_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Organize Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'accepted_fields',
+        'accepted_identities',
+        'skipped_not_pending',
+        'skipped_in_flight',
+        'background',
+        'items',
+        'rescrape_task_ids',
+        'organize_task_ids'
+    ],
+    title: 'NfoRetryResponse'
+} as const;
+
+export const NfoRetryStatusSchema = {
+    properties: {
+        running: {
+            type: 'boolean',
+            title: 'Running'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        done: {
+            type: 'integer',
+            title: 'Done'
+        },
+        decided: {
+            type: 'integer',
+            title: 'Decided'
+        },
+        pending: {
+            type: 'integer',
+            title: 'Pending'
+        },
+        rescrape: {
+            type: 'integer',
+            title: 'Rescrape'
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped'
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed'
+        },
+        organize_queued: {
+            type: 'integer',
+            title: 'Organize Queued'
+        },
+        busy_field_review_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Busy Field Review Ids'
+        },
+        busy_identity_review_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Busy Identity Review Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'running',
+        'total',
+        'done',
+        'decided',
+        'pending',
+        'rescrape',
+        'skipped',
+        'failed',
+        'organize_queued',
+        'busy_field_review_ids',
+        'busy_identity_review_ids'
+    ],
+    title: 'NfoRetryStatus'
+} as const;
+
 export const NfoReviewChoiceSchema = {
     type: 'string',
     enum: [

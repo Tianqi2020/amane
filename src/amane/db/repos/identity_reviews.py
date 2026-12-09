@@ -1,6 +1,7 @@
 import json
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from typing import Any, Protocol
 
 from sqlmodel import col, func, select
 
@@ -20,6 +21,8 @@ def _difference_keys(differences: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """差别的比较键: 标题只看字段名 (在线标题常有细微波动), 其余字段连网上的值一起看."""
     keys: set[tuple[str, str]] = set()
     for item in differences:
+        if item.get("context"):
+            continue
         field = str(item.get("field"))
         online = item.get("online")
         if isinstance(online, list):
@@ -40,6 +43,23 @@ def _stays_confirmed(
         and verdict is not IdentityVerdict.NO
         and _difference_keys(differences) <= _difference_keys(review.differences)
     )
+
+
+class IdentityFindingFields(Protocol):
+    """``settle_identity_review`` 需要的判定内容 (``handlers.legacy_nfo.IdentityFinding`` 满足)."""
+
+    @property
+    def verdict(self) -> IdentityVerdict: ...
+    @property
+    def confidence(self) -> float | None: ...
+    @property
+    def reason(self) -> str: ...
+    @property
+    def file_duration(self) -> float | None: ...
+    @property
+    def difference_reasons(self) -> list[str]: ...
+    @property
+    def differences(self) -> list[dict[str, Any]]: ...
 
 
 @dataclass(frozen=True)
@@ -99,6 +119,44 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             review.differences = differences
             review.status = IdentityReviewStatus.PENDING
             review.resolution = None
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return review
+
+    async def settle_identity_review(
+        self,
+        review_id: int,
+        *,
+        snapshot_updated_at: datetime,
+        snapshot_metadata_id: int,
+        finding: IdentityFindingFields | None,
+    ) -> IdentityReview | None:
+        """重试大模型判定的落库: 写锁内确认待审行仍是取快照时的那一版 (状态、条目、更新时间都没变) 才更新.
+
+        ``finding`` 为 None 记为已处理 (重新核对通过); 否则刷新判定与快照. 行已变 (人工处理、重刮刷新) 时不改, 返回 None.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(IdentityReview, review_id)
+            if (
+                review is None
+                or review.status is not IdentityReviewStatus.PENDING
+                or review.metadata_id != snapshot_metadata_id
+                or review.updated_at != snapshot_updated_at
+            ):
+                return None
+            if finding is None:
+                review.status = IdentityReviewStatus.RESOLVED
+                review.resolution = IdentityResolution.RECHECKED
+            else:
+                review.verdict = finding.verdict
+                review.confidence = finding.confidence
+                review.reason = finding.reason
+                review.file_duration = finding.file_duration
+                review.difference_reasons = finding.difference_reasons
+                review.differences = finding.differences
             review.updated_at = _utcnow()
             session.add(review)
             await session.commit()
