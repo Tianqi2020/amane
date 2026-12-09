@@ -262,7 +262,7 @@ _TAG_NFO = """<movie>
 async def test_import_drops_generated_tags_and_splits_glued(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """生成型标签不从旧 NFO 导回 (也不锁定), 拼坏的 OL·4P 拆开; 4K 是 DMM 的分类, 保留."""
+    """生成型标签不从旧 NFO 导回 (也不锁定), 拼坏的 OL·4P 拆开; Q71 起再按类别表收敛: 4K / ハイビジョン / 单体作品 属性类丢弃, 3P・4P 归「多P」."""
     media_id = await _media(repo, tmp_path)
     (tmp_path / "ABC-123" / "ABC-123.nfo").write_text(_TAG_NFO, encoding="utf-8")
     handler = _handler(repo, resource_store, EmptyCrawler(), None)
@@ -272,8 +272,9 @@ async def test_import_drops_generated_tags_and_splits_glued(
     assert result.success is True
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
-    assert meta.tags == ["4K", "ハイビジョン", "OL", "3P・4P", "单体作品"]
-    assert meta.raw["local_nfo"]["tags"] == meta.tags
+    assert meta.tags == ["OL", "多P"]
+    # 旧 NFO 快照只做 Q49 清洗 (丢生成型、拆拼坏), 类别表收敛只作用于条目字段.
+    assert meta.raw["local_nfo"]["tags"] == ["4K", "ハイビジョン", "OL", "3P・4P", "单体作品"]
 
 
 def _plain_payload(media_id: int | None) -> ScrapePayload:
