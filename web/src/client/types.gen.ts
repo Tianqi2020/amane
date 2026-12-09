@@ -7427,6 +7427,74 @@ export type SemanticStatusResponse = {
 };
 
 /**
+ * SeriesAlertCountResponse
+ */
+export type SeriesAlertCountResponse = {
+    /**
+     * Unread
+     */
+    unread: number;
+};
+
+/**
+ * SeriesAlertItem
+ *
+ * 订阅的系列里新出现、本地还没有的作品.
+ */
+export type SeriesAlertItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Catalog Id
+     */
+    catalog_id: number;
+    /**
+     * Catalog Name
+     */
+    catalog_name: string;
+    /**
+     * Series
+     */
+    series: Array<SeriesCatalogSeries>;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    /**
+     * Release
+     */
+    release: string | null;
+    /**
+     * Cover Url
+     */
+    cover_url: string | null;
+    /**
+     * First Seen At
+     */
+    first_seen_at: string;
+};
+
+/**
+ * SeriesAlertsResponse
+ */
+export type SeriesAlertsResponse = {
+    /**
+     * Items
+     */
+    items: Array<SeriesAlertItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * SeriesCatalogCounts
  */
 export type SeriesCatalogCounts = {
@@ -7486,6 +7554,14 @@ export type SeriesCatalogDetailResponse = {
      */
     error: string | null;
     /**
+     * Subscribed
+     */
+    subscribed: boolean;
+    /**
+     * Subscribed At
+     */
+    subscribed_at: string | null;
+    /**
      * Works
      */
     works: Array<SeriesWorkItem>;
@@ -7520,6 +7596,14 @@ export type SeriesCatalogItem = {
      * Error
      */
     error: string | null;
+    /**
+     * Subscribed
+     */
+    subscribed: boolean;
+    /**
+     * Subscribed At
+     */
+    subscribed_at: string | null;
 };
 
 /**
@@ -7738,6 +7822,18 @@ export type SeriesRefreshSubmission = {
      */
     catalog_id?: number | null;
     /**
+     * Subscribed Only
+     *
+     * 只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用
+     */
+    subscribed_only?: boolean;
+    /**
+     * Subscribe
+     *
+     * 刷新后把该系列的清单设为已订阅; 只能与 series_id 同用
+     */
+    subscribe?: boolean;
+    /**
      * Type
      */
     type: 'series_refresh';
@@ -7750,9 +7846,15 @@ export type SeriesSeenRequest = {
     /**
      * Catalog Ids
      *
-     * 要标为已看的清单; 不给表示全部
+     * 要标为已看的清单; 与 work_ids 都不给表示全部
      */
     catalog_ids?: Array<number> | null;
+    /**
+     * Work Ids
+     *
+     * 要标为已看的作品 id (见新片提醒的 id)
+     */
+    work_ids?: Array<number> | null;
 };
 
 /**
@@ -7763,6 +7865,44 @@ export type SeriesSeenResponse = {
      * Cleared
      */
     cleared: number;
+};
+
+/**
+ * SeriesSeriesSubscriptionRequest
+ */
+export type SeriesSeriesSubscriptionRequest = {
+    /**
+     * Subscribed
+     */
+    subscribed: boolean;
+};
+
+/**
+ * SeriesSubscriptionRequest
+ */
+export type SeriesSubscriptionRequest = {
+    /**
+     * Catalog Ids
+     */
+    catalog_ids: Array<number>;
+    /**
+     * Subscribed
+     */
+    subscribed: boolean;
+};
+
+/**
+ * SeriesSubscriptionResponse
+ */
+export type SeriesSubscriptionResponse = {
+    /**
+     * Changed
+     */
+    changed: number;
+    /**
+     * Task Id
+     */
+    task_id?: number | null;
 };
 
 /**
@@ -14615,3 +14755,108 @@ export type MarkSeriesWorksSeenResponses = {
 };
 
 export type MarkSeriesWorksSeenResponse = MarkSeriesWorksSeenResponses[keyof MarkSeriesWorksSeenResponses];
+
+export type SetSeriesCatalogsSubscriptionData = {
+    body: SeriesSubscriptionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/series-catalogs/subscription';
+};
+
+export type SetSeriesCatalogsSubscriptionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetSeriesCatalogsSubscriptionError = SetSeriesCatalogsSubscriptionErrors[keyof SetSeriesCatalogsSubscriptionErrors];
+
+export type SetSeriesCatalogsSubscriptionResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesSubscriptionResponse;
+};
+
+export type SetSeriesCatalogsSubscriptionResponse = SetSeriesCatalogsSubscriptionResponses[keyof SetSeriesCatalogsSubscriptionResponses];
+
+export type SetSeriesSubscriptionData = {
+    body: SeriesSeriesSubscriptionRequest;
+    path: {
+        /**
+         * Series Id
+         */
+        series_id: number;
+    };
+    query?: never;
+    url: '/api/series-catalogs/by-series/{series_id}/subscription';
+};
+
+export type SetSeriesSubscriptionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetSeriesSubscriptionError = SetSeriesSubscriptionErrors[keyof SetSeriesSubscriptionErrors];
+
+export type SetSeriesSubscriptionResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesSubscriptionResponse;
+};
+
+export type SetSeriesSubscriptionResponse = SetSeriesSubscriptionResponses[keyof SetSeriesSubscriptionResponses];
+
+export type ListSeriesAlertsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/series-catalogs/alerts';
+};
+
+export type ListSeriesAlertsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListSeriesAlertsError = ListSeriesAlertsErrors[keyof ListSeriesAlertsErrors];
+
+export type ListSeriesAlertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesAlertsResponse;
+};
+
+export type ListSeriesAlertsResponse = ListSeriesAlertsResponses[keyof ListSeriesAlertsResponses];
+
+export type CountSeriesAlertsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/series-catalogs/alerts/count';
+};
+
+export type CountSeriesAlertsResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesAlertCountResponse;
+};
+
+export type CountSeriesAlertsResponse = CountSeriesAlertsResponses[keyof CountSeriesAlertsResponses];

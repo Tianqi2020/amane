@@ -8783,6 +8783,179 @@
           }
         }
       }
+    },
+    "/api/series-catalogs/subscription": {
+      "post": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "Set Series Catalogs Subscription",
+        "description": "订阅 / 取消订阅若干清单. 订阅的清单随每周刷新检查新片.",
+        "operationId": "set_series_catalogs_subscription",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesSubscriptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesSubscriptionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/series-catalogs/by-series/{series_id}/subscription": {
+      "post": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "Set Series Subscription",
+        "description": "按本地系列订阅. 还没有清单时, 订阅会提交一个「查找该系列并订阅」的刷新任务; 取消订阅则无事可做.",
+        "operationId": "set_series_subscription",
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesSeriesSubscriptionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesSubscriptionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/series-catalogs/alerts": {
+      "get": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "List Series Alerts",
+        "description": "订阅的系列里新出现、本地还没有的作品.",
+        "operationId": "list_series_alerts",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesAlertsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/series-catalogs/alerts/count": {
+      "get": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "Count Series Alerts",
+        "operationId": "count_series_alerts",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesAlertCountResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -22330,6 +22503,119 @@
         "title": "SemanticStatusResponse",
         "description": "语义检索的轻量状态: 页面据此决定入口与提示, 不读取存储统计."
       },
+      "SeriesAlertCountResponse": {
+        "properties": {
+          "unread": {
+            "type": "integer",
+            "title": "Unread"
+          }
+        },
+        "type": "object",
+        "required": [
+          "unread"
+        ],
+        "title": "SeriesAlertCountResponse"
+      },
+      "SeriesAlertItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "catalog_id": {
+            "type": "integer",
+            "title": "Catalog Id"
+          },
+          "catalog_name": {
+            "type": "string",
+            "title": "Catalog Name"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesCatalogSeries"
+            },
+            "type": "array",
+            "title": "Series"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
+          },
+          "cover_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Url"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Seen At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "catalog_id",
+          "catalog_name",
+          "series",
+          "number",
+          "title",
+          "release",
+          "cover_url",
+          "first_seen_at"
+        ],
+        "title": "SeriesAlertItem",
+        "description": "订阅的系列里新出现、本地还没有的作品."
+      },
+      "SeriesAlertsResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesAlertItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "SeriesAlertsResponse"
+      },
       "SeriesCatalogCounts": {
         "properties": {
           "owned": {
@@ -22415,6 +22701,22 @@
             ],
             "title": "Error"
           },
+          "subscribed": {
+            "type": "boolean",
+            "title": "Subscribed"
+          },
+          "subscribed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subscribed At"
+          },
           "works": {
             "items": {
               "$ref": "#/components/schemas/SeriesWorkItem"
@@ -22432,6 +22734,8 @@
           "counts",
           "refreshed_at",
           "error",
+          "subscribed",
+          "subscribed_at",
           "works"
         ],
         "title": "SeriesCatalogDetailResponse"
@@ -22482,6 +22786,22 @@
               }
             ],
             "title": "Error"
+          },
+          "subscribed": {
+            "type": "boolean",
+            "title": "Subscribed"
+          },
+          "subscribed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subscribed At"
           }
         },
         "type": "object",
@@ -22492,7 +22812,9 @@
           "series",
           "counts",
           "refreshed_at",
-          "error"
+          "error",
+          "subscribed",
+          "subscribed_at"
         ],
         "title": "SeriesCatalogItem"
       },
@@ -22871,6 +23193,18 @@
             "title": "Catalog Id",
             "description": "只刷新这个清单"
           },
+          "subscribed_only": {
+            "type": "boolean",
+            "title": "Subscribed Only",
+            "description": "只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用",
+            "default": false
+          },
+          "subscribe": {
+            "type": "boolean",
+            "title": "Subscribe",
+            "description": "刷新后把该系列的清单设为已订阅; 只能与 series_id 同用",
+            "default": false
+          },
           "type": {
             "type": "string",
             "const": "series_refresh",
@@ -22899,7 +23233,23 @@
               }
             ],
             "title": "Catalog Ids",
-            "description": "要标为已看的清单; 不给表示全部"
+            "description": "要标为已看的清单; 与 work_ids 都不给表示全部"
+          },
+          "work_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Ids",
+            "description": "要标为已看的作品 id (见新片提醒的 id)"
           }
         },
         "type": "object",
@@ -22917,6 +23267,65 @@
           "cleared"
         ],
         "title": "SeriesSeenResponse"
+      },
+      "SeriesSeriesSubscriptionRequest": {
+        "properties": {
+          "subscribed": {
+            "type": "boolean",
+            "title": "Subscribed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subscribed"
+        ],
+        "title": "SeriesSeriesSubscriptionRequest"
+      },
+      "SeriesSubscriptionRequest": {
+        "properties": {
+          "catalog_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Catalog Ids"
+          },
+          "subscribed": {
+            "type": "boolean",
+            "title": "Subscribed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "catalog_ids",
+          "subscribed"
+        ],
+        "title": "SeriesSubscriptionRequest"
+      },
+      "SeriesSubscriptionResponse": {
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "title": "Changed"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "changed"
+        ],
+        "title": "SeriesSubscriptionResponse"
       },
       "SeriesWorkItem": {
         "properties": {
