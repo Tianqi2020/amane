@@ -75,7 +75,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         if change is None:
             return
         run.add(change)
-        await follow_tag_translations(self._repo, FacetKind.TAG, change)
+        await follow_tag_translations(self._repo, FacetKind.TAG, change, mark_manual=False)
 
     async def _revert_wrong_translations(self, run: _Run, target: Language, deleted: list[tuple[str, str]]) -> None:
         """被删译名行的译名在库里还有标签时, 改回原文的目标字形."""

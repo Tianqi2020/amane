@@ -509,7 +509,7 @@ async def test_merge_makes_the_translation_table_follow_and_undo_restores_it(rep
     await FacetDedupHandler(repo, _zh_hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
 
     rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
-    assert [(r.source, r.translated, r.manual) for r in rows] == [("浮気", "不伦", True)]
+    assert [(r.source, r.translated, r.manual) for r in rows] == [("浮気", "不伦", False)]
     [review], _ = await repo.list_facet_dedup_reviews()
     assert review.id is not None
     assert [r["translated"] for r in review.affected["translation_rows"]] == ["不倫"]

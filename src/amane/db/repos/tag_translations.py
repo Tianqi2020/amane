@@ -208,8 +208,13 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         """
         return len(await self.follow_tag_translation_rename(old_name, new_name))
 
-    async def follow_tag_translation_rename(self, old_name: str, new_name: str) -> list[TagTranslationSnapshot]:
-        """同 ``sync_tag_translation_rename``, 返回被改的行改动前的值 (重名合并据此支持撤销)."""
+    async def follow_tag_translation_rename(
+        self, old_name: str, new_name: str, *, mark_manual: bool = True
+    ) -> list[TagTranslationSnapshot]:
+        """同 ``sync_tag_translation_rename``, 返回被改的行改动前的值 (重名合并据此支持撤销).
+
+        译名已经等于新名的行不动. ``mark_manual`` 为假时 (机械的合并与补救) 改过的行保持原来的 ``manual``.
+        """
         if old_name == new_name:
             return []
         async with self._write_session() as session:
@@ -219,7 +224,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             rows = [
                 row
                 for row in (await session.exec(select(TagTranslation))).all()
-                if match_key(row.translated) == old_key
+                if match_key(row.translated) == old_key and row.translated != new_name
             ]
             snapshots = [
                 TagTranslationSnapshot(id=row.id, translated=row.translated, manual=row.manual)
@@ -229,7 +234,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             now = _utcnow()
             for row in rows:
                 row.translated = new_name
-                row.manual = True
+                row.manual = row.manual or mark_manual
                 row.updated_at = now
                 session.add(row)
             await session.commit()
