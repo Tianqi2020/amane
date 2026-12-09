@@ -7929,6 +7929,14 @@ export type ScrapeResult = {
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
+    /**
+     * Skipped By Prefix
+     */
+    skipped_by_prefix?: Array<string>;
+    /**
+     * Fallback Sites
+     */
+    fallback_sites?: Array<string>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -9052,6 +9060,10 @@ export type SiteOutcomeRecord = {
      * Detail Truncated
      */
     detail_truncated?: boolean;
+    /**
+     * Fallback Route
+     */
+    fallback_route?: boolean;
 };
 
 /**
