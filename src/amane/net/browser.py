@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import shutil
 import time
 from abc import ABC, abstractmethod
 from contextlib import AsyncExitStack
@@ -26,7 +27,9 @@ import structlog
 from curl_cffi import CurlError
 
 from ..enums import BrowserBackendName
+from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
+from .challenge import ChallengeMemory
 from .errors import SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestError, RequestFailure, classify_block
 from .recording import skip_body_recording
 
@@ -236,6 +239,8 @@ class BrowserClient(Protocol):
 
     def resolve(self, site_backends: Sequence[BrowserBackendName] | None) -> tuple[BrowserBackendName, ...]: ...
 
+    def has_usable_backend(self, site_backends: Sequence[BrowserBackendName] | None = None) -> bool: ...
+
     async def get_page(
         self,
         url: str,
@@ -284,8 +289,8 @@ class BrowserPool:
         self._instances: dict[BrowserBackendName, BrowserBackend] = {}
         # 来源 → 上次拿到可用正文的后端; 下次从它开始, 不必每次从头试一遍失败的后端.
         self._preferred: dict[str, BrowserBackendName] = {}
-        self.challenged_scopes: set[str] = set()
-        """已确认被 Cloudflare 质询挡住的来源; 随池存活, 网络栈热重建 (池保留) 后不必再直连试探一次."""
+        self.challenged_scopes = ChallengeMemory()
+        """已确认被 Cloudflare 质询挡住的来源 (带过期与 cookie 签名); 随池存活, 网络栈热重建 (池保留) 后不必再直连试探."""
         self._closed = False
 
     def resolve(self, site_backends: Sequence[BrowserBackendName] | None = None) -> tuple[BrowserBackendName, ...]:
@@ -294,6 +299,19 @@ class BrowserPool:
             return self._default
         site = tuple(b for b in dict.fromkeys(site_backends or ()) if b is not BrowserBackendName.OFF)
         return site or DEFAULT_BACKEND_ORDER
+
+    def has_usable_backend(self, site_backends: Sequence[BrowserBackendName] | None = None) -> bool:
+        """按分发实际带的引擎判断是否有后端可用 (不连服务): 本地引擎要模块在, bsk 要 CLI 在, solver 只要配了地址."""
+        for name in self.resolve(site_backends):
+            if name is BrowserBackendName.SOLVER:
+                if self._solver_url:
+                    return True
+            elif name is BrowserBackendName.BSK:
+                if shutil.which(self._bsk_path or "bsk"):
+                    return True
+            elif module_available(MODULE_BACKENDS.get(name, "")):
+                return True
+        return False
 
     def rebind_web_client(self, web_client: WebClient) -> None:
         """热重建复用本实例时同步新的 HTTP 通道 (solver 经它出站)."""
@@ -943,7 +961,9 @@ class SolverBackend:
         cookies = {c["name"]: c["value"] for c in filter_clearance_cookies(clearance.cookies, host)}
         if impersonate is None or not cookies:
             return None, None
-        cookies.update(extra_cookies or {})
+        # solver 过盾得到的 cf_clearance / __cf_bm 绑定它的 UA 与出口, 导入的同名 cookie 不得覆盖.
+        for name, value in (extra_cookies or {}).items():
+            cookies.setdefault(name, value)
         timeout_s = min(timeout_ms / 1000, _CLEARANCE_TIMEOUT_CAP_S)
         status = 0
         text = ""
