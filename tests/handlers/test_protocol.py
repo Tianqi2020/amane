@@ -32,6 +32,7 @@ from amane.handlers.models import (
     SemanticBenchmarkResult,
     SemanticIndexResult,
     SeriesRefreshResult,
+    TagTranslationRepairResult,
     TestModeUndoResult,
     UndoReportItem,
     UpscaleResult,
@@ -154,6 +155,7 @@ RESULT_CASES = [
         id="facet_dedup",
     ),
     pytest.param(NfoFieldSyncResult(patched=3, unchanged=1, not_found=2, reorganize_tasks=1), id="nfo_field_sync"),
+    pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
     pytest.param(
         VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
         id="video_info_backfill",

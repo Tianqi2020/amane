@@ -96,7 +96,8 @@
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
-    "video_info_backfill": "Read video info"
+    "video_info_backfill": "Read video info",
+    "tag_translation_repair": "Repair tag translations"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -230,7 +231,20 @@
       "unchanged": "Unchanged {{value}}",
       "notFound": "No NFO {{value}}",
       "failed": "Failed {{value}}",
-      "reorganize": "Reorganize queued {{value}}"
+      "reorganize": "Reorganize queued {{value}}",
+      "skippedUnorganized": "Skipped (staging library) {{value}}"
+    },
+    "tagRepair": {
+      "translationsDeleted": "Translations removed {{value}}",
+      "rulesDeleted": "Alias rules removed {{value}}",
+      "tagsChanged": "Tags renamed or merged {{value}}",
+      "metadataAffected": "Films {{value}}",
+      "nfoSyncTasks": "NFO sync tasks {{value}}",
+      "ambiguous": "Ambiguous, skipped {{value}}",
+      "filmsReverted": "Films reverted {{value}}",
+      "unverifiable": "No source tags, untouched {{value}}",
+      "ruleSkipped": "Skipped by alias rule {{value}}",
+      "moveFailed": "Renames failed {{value}}"
     },
     "videoInfo": {
       "probed": "Read {{value}}",
@@ -274,7 +288,8 @@
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
-      "video_info_backfill": "Read video info"
+      "video_info_backfill": "Read video info",
+      "tag_translation_repair": "Repair tag translations"
     },
     "cleanup": {
       "remove_missing_files": {
