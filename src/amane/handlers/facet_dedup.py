@@ -1,6 +1,8 @@
 """分类重名查重: 比对键相同的自动合并, 其余按规则候选与大模型分组, 把握高的自动合并, 其余进审核.
 
 大模型只做「哪些名字是同一个」的判断, 不改名字; 没有配置大模型时只做确定性合并, 规则候选全部进审核.
+大模型分出的组只有 ``facet_dedup.llm_auto_merge_kinds`` 里的分类才自动合并 (默认不含系列与标签), 其余进审核页.
+开了标签翻译且目标是中文时, 标签组的标准名取已是目标字形的写法, 都不是就取转换后的写法; VR 固定写法优先于它.
 每合并一组就提交 NFO 同步任务, 不在这里直接动文件.
 """
 
@@ -13,12 +15,15 @@ from ..config import HotSettings
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
 from ..db.repository import Repository
+from ..enums import Language
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from ..parsing import is_vr_tag
+from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
+from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
 
@@ -31,16 +36,32 @@ _MAX_CANDIDATE = 8
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
 
 
+def _is_target_glyph(name: str, target: Language | None) -> bool:
+    return target is None or is_target_glyph(name, target)
+
+
 def _ranked(
-    entities: Sequence[FacetDedupEntity], hint: str | None = None, *, kind: FacetKind | None = None
+    entities: Sequence[FacetDedupEntity],
+    hint: str | None = None,
+    *,
+    kind: FacetKind | None = None,
+    glyph_target: Language | None = None,
 ) -> list[FacetDedupEntity]:
     """影片数多的在前, 打平先看 ``hint`` (大模型建议的标准名), 再看 id.
 
     标签的 VR 例外: 组内有 ``VR_TAGS`` 里的写法时它排最前 (VR 判定要求标签整体等于该词表).
+    其次 ``glyph_target`` 非空 (标签翻译目标是中文) 时, 已是目标字形的写法排在不是的前面.
     """
+    is_tag = kind == FacetKind.TAG
     return sorted(
         entities,
-        key=lambda e: (kind == FacetKind.TAG and not is_vr_tag(e.name), -e.count, e.name != hint, e.id),
+        key=lambda e: (
+            is_tag and not is_vr_tag(e.name),
+            is_tag and not _is_target_glyph(e.name, glyph_target),
+            -e.count,
+            e.name != hint,
+            e.id,
+        ),
     )
 
 
@@ -87,6 +108,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         super().__init__(payload_t=FacetDedupPayload, result_t=FacetDedupResult)
         self._repo = repo
         self._config = hot.facet_dedup
+        self._glyph_target = hot.tag_glyph_target()
         self._grouper = grouper
 
     async def handle(self, payload: FacetDedupPayload) -> TaskResult[FacetDedupResult]:
@@ -124,17 +146,18 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             if entity.match_key:
                 by_key.setdefault(entity.match_key, []).append(entity)
         for key in sorted(by_key):
-            group = _ranked(by_key[key], kind=run.kind)
+            group = self._ranked(run.kind, by_key[key])
             if len(group) < 2:
                 continue
             names = [entity.name for entity in group]
+            canonical = self._canonical(run.kind, group)
             if self._declined(names, declined):
                 run.result.skipped += 1
                 continue
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=names,
-                suggested_canonical=names[0],
+                suggested_canonical=canonical,
                 reason="写法只差空格、全半角、大小写或标点",
                 source=FacetDedupSource.KEY,
             )
@@ -145,7 +168,19 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     draft.reason = "名字只含拉丁字母, 可能是不同的人, 需要人工确认"
                 run.pending.append((draft, {e.name: e.count for e in group}))
                 continue
-            await self._auto_merge(run, draft, names[0])
+            await self._auto_merge(run, draft, canonical)
+
+    def _canonical(self, kind: FacetKind, ranked: Sequence[FacetDedupEntity]) -> str:
+        """标准名: 排最前的写法; 标签组里没有已是目标字形的写法时取它转换后的写法 (VR 固定写法除外)."""
+        name = ranked[0].name
+        if kind != FacetKind.TAG or self._glyph_target is None or is_vr_tag(name):
+            return name
+        return to_target_glyphs(name, self._glyph_target)
+
+    def _ranked(
+        self, kind: FacetKind, entities: Sequence[FacetDedupEntity], hint: str | None = None
+    ) -> list[FacetDedupEntity]:
+        return _ranked(entities, hint, kind=kind, glyph_target=self._glyph_target)
 
     async def _auto_merge(self, run: _Run, draft: FacetGroupDraft, canonical: str) -> bool:
         merged = await self._repo.merge_facet_group(
@@ -155,6 +190,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.result.skipped += 1
             return False
         run.result.auto_merged += 1
+        await follow_tag_translations(
+            self._repo, run.kind, merged.change, review_id=merged.review.id, mark_manual=False
+        )
         await self._queue_sync(merged.change)
         return True
 
@@ -196,12 +234,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         for group in candidates:
             if group in evaluated or group & consumed:
                 continue
-            members = _ranked([by_name[name] for name in group], kind=run.kind)
+            members = self._ranked(run.kind, [by_name[name] for name in group])
             counts = {e.name: e.count for e in members}
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[e.name for e in members],
-                suggested_canonical=members[0].name,
+                suggested_canonical=self._canonical(run.kind, members),
                 reason="名字相近, 需要人工确认",
                 source=FacetDedupSource.RULE,
             )
@@ -219,11 +257,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         if len(names) < 2 or consumed.intersection(names) or self._declined(names, declined):
             run.result.skipped += 1
             return
-        members = _ranked([by_name[name] for name in names], group.canonical, kind=run.kind)
+        members = self._ranked(run.kind, [by_name[name] for name in names], group.canonical)
+        canonical = self._canonical(run.kind, members)
         draft = FacetGroupDraft(
             kind=run.kind,
             names=[e.name for e in members],
-            suggested_canonical=members[0].name,
+            suggested_canonical=canonical,
             confidence=group.confidence,
             reason=group.reason,
             source=FacetDedupSource.LLM,
@@ -231,9 +270,10 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         consumed.update(draft.names)
         if (
             self._config.auto_merge
+            and run.kind in self._config.llm_auto_merge_kinds
             and group.confidence >= self._config.min_confidence
             and not self._overlaps_declined(draft.names, declined)
         ):
-            await self._auto_merge(run, draft, members[0].name)
+            await self._auto_merge(run, draft, canonical)
         else:
             run.pending.append((draft, {e.name: e.count for e in members}))

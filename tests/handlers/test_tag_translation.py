@@ -67,7 +67,7 @@ async def test_translates_writes_table_and_dedups_in_order(repo: Repository) -> 
     [
         pytest.param("キャバ嬢・風俗嬢", "キャバ嬢･風俗嬢", id="中点全半角"),
         pytest.param("ﾐﾆ系", "ミニ系", id="半角假名"),
-        pytest.param("3P・4P", "3P·4P", id="字母加中点"),
+        pytest.param("ミニ・3P", "ミニ･3P", id="假名加字母再加中点"),
     ],
 )
 async def test_same_original_gets_same_translation_and_one_call(repo: Repository, first: str, second: str) -> None:
@@ -152,36 +152,72 @@ async def test_target_language_is_part_of_the_key(repo: Repository) -> None:
 
 
 @pytest.mark.parametrize(
-    ("tags", "seed", "expected", "asked"),
+    ("tags", "seed", "expected"),
     [
-        pytest.param(["4時間以上作品"], {}, ["译:4時間以上作品"], ["4時間以上作品"], id="纯汉字日文标签也翻译"),
+        pytest.param(["4時間以上作品"], {}, ["4时间以上作品"], id="数字加汉字"),
+        pytest.param(["４時間以上作品"], {}, ["４时间以上作品"], id="全角数字原样, 字形照转"),
         pytest.param(
-            ["４時間以上作品"],
-            {"4時間以上作品": "4小时以上作品"},
-            ["4小时以上作品"],
-            [],
-            id="只差全半角的原文命中同一行",
+            ["4小时以上作品"], {"4時間以上作品": "4小时以上作品"}, ["4小时以上作品"], id="已是表内译名原样保留"
+        ),
+        pytest.param(["４小时以上作品"], {"4時間以上作品": "4小时以上作品"}, ["４小时以上作品"], id="译名只差全半角"),
+        pytest.param(["素人"], {"素人": "业余"}, ["素人"], id="纯汉字不查表"),
+        pytest.param(["3", "２０", " "], {}, ["3", "２０", " "], id="无汉字假名字母不动"),
+        pytest.param(
+            ["不倫", "不伦", "単体作品", "時間停止", "中文字幕", "数码马赛克"],
+            {},
+            ["不伦", "单体作品", "时间停止", "中文字幕", "数码马赛克"],
+            id="日文汉字折成简体, 已是中文的不变, 转后重复的去重",
         ),
         pytest.param(
-            ["4小时以上作品"], {"4時間以上作品": "4小时以上作品"}, ["4小时以上作品"], [], id="已是表内译名原样保留"
+            ["3P", "SM", "OL", "4K", "Blu-ray", "VR", "3P・4P"],
+            {},
+            ["3P", "SM", "OL", "4K", "Blu-ray", "VR", "3P・4P"],
+            id="拉丁与VR不翻",
         ),
-        pytest.param(
-            ["４小时以上作品"],
-            {"4時間以上作品": "4小时以上作品"},
-            ["４小时以上作品"],
-            [],
-            id="译名只差全半角也算已是定名",
-        ),
-        pytest.param(["业余", "素人"], {"素人": "业余"}, ["业余"], [], id="定名与原文映射到同一译名时去重"),
-        pytest.param(["3", "２０"], {}, ["3", "２０"], [], id="无汉字假名字母不翻"),
     ],
 )
-async def test_tags_with_han_are_translated_unless_already_defined(
-    repo: Repository, tags: list[str], seed: dict[str, str], expected: list[str], asked: list[str]
+async def test_chinese_target_converts_kana_free_tags_without_llm_or_table(
+    repo: Repository, tags: list[str], seed: dict[str, str], expected: list[str]
 ) -> None:
     for source, translated in seed.items():
         await repo.add_tag_translation(source, translated, Language.ZH_CN)
     fake = FakeTranslator()
     out = await TagTranslator(repo, fake).translate(tags, Language.ZH_CN, use_cache=True)
-    assert out.tags == expected
-    assert fake.calls == asked
+    assert out.tags == expected and out.failed is False
+    assert fake.calls == [] and await _rows(repo) == seed
+
+
+async def test_chinese_target_still_translates_kana_tags_and_writes_the_table(repo: Repository) -> None:
+    fake = FakeTranslator({"中出し": "内射", "デジモ": "数码马赛克"})
+    out = await TagTranslator(repo, fake).translate(["中出し", "不倫", "デジモ"], Language.ZH_CN, use_cache=True)
+    assert out.tags == ["内射", "不伦", "数码马赛克"]
+    assert sorted(fake.calls) == ["デジモ", "中出し"]
+    assert await _rows(repo) == {"中出し": "内射", "デジモ": "数码马赛克"}
+
+
+async def test_traditional_target_converts_glyphs_to_traditional(repo: Repository) -> None:
+    out = await TagTranslator(repo, FakeTranslator()).translate(
+        ["不倫", "単体作品", "时间停止", "3P"], Language.ZH_TW, use_cache=True
+    )
+    assert out.tags == ["不倫", "單體作品", "時間停止", "3P"]
+    assert await _rows(repo) == {}
+
+
+@pytest.mark.parametrize("target", [Language.JP, Language.EN])
+async def test_non_chinese_targets_still_translate_han_tags(repo: Repository, target: Language) -> None:
+    fake = FakeTranslator()
+    out = await TagTranslator(repo, fake).translate(["不倫"], target, use_cache=True)
+    assert out.tags == ["译:不倫"] and fake.calls == ["不倫"]
+
+
+async def test_chinese_target_honours_manual_rows_for_kana_free_tags(repo: Repository) -> None:
+    """纯汉字标签不写表, 但用户手改过的行 (manual) 仍然生效; 自动行不生效."""
+    manual = await repo.add_tag_translation("素人", "业余", Language.ZH_CN)
+    assert manual.id is not None
+    await repo.set_tag_translation(manual.id, "素人系")
+    await repo.add_tag_translation("不倫", "婚外情", Language.ZH_CN)
+    fake = FakeTranslator()
+
+    out = await TagTranslator(repo, fake).translate(["素人", "不倫", "単体作品"], Language.ZH_CN, use_cache=True)
+
+    assert out.tags == ["素人系", "不伦", "单体作品"] and fake.calls == []

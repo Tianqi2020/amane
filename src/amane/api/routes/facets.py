@@ -4,8 +4,8 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetSortField, SortOrder
-from ...db.repo_types import FacetBatchResult, FacetChange, FacetItem
-from ...db.repository import Repository
+from ...db.repo_types import FacetBatchResult, FacetItem
+from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep
 from ..models import (
@@ -33,18 +33,6 @@ router = APIRouter(prefix="/facets", tags=["facets"])
 
 def _facet_response(item: FacetItem) -> FacetResponse:
     return FacetResponse(id=item.id, name=item.name, count=item.count, is_favorite=item.is_favorite)
-
-
-async def _follow_tag_translations(repo: Repository, kind: FacetKind, change: FacetChange) -> None:
-    """标签改名或合并后, 译名表里译名为旧名的行跟着改成新名, 之后刮削同一个原文得到的就是新名."""
-    if kind is not FacetKind.TAG:
-        return
-    # 译名表跟随只是顺带: 失败不能挡住后面的 NFO 同步.
-    for rename in change.renames:
-        try:
-            await repo.sync_tag_translation_rename(rename.old, rename.new)
-        except Exception as e:
-            logger.warning("tag translation follow failed", old=rename.old, new=rename.new, error=str(e))
 
 
 @router.post("/user_tag")
@@ -163,7 +151,7 @@ async def merge_facets(kind: FacetKind, req: FacetMergeRequest, repo: RepoDep, c
         raise HTTPException(status_code=400, detail=str(e)) from e
     if change.item is None:
         raise HTTPException(status_code=404, detail="分类不存在")
-    await _follow_tag_translations(repo, kind, change)
+    await follow_tag_translations(repo, kind, change)
     sync = await submit_change_sync(repo, config, kind, change, reorganize=req.reorganize)
     logger.info("facets merged", kind=kind, target_id=req.target_id, source_ids=req.source_ids, nfo_sync_tasks=sync)
     return _facet_response(change.item)
@@ -183,7 +171,7 @@ async def rename_facet(
         raise HTTPException(status_code=409, detail=str(e)) from e
     if change.item is None:
         raise HTTPException(status_code=404, detail="分类不存在")
-    await _follow_tag_translations(repo, kind, change)
+    await follow_tag_translations(repo, kind, change)
     sync = await submit_change_sync(repo, config, kind, change, reorganize=req.reorganize)
     logger.info("facet renamed", kind=kind, facet_id=facet_id, name=name, nfo_sync_tasks=sync)
     return _facet_response(change.item)
