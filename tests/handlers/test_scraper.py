@@ -247,6 +247,51 @@ class TestScrapeHandler:
         ]
 
     @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("deeps_hits", [True, False])
+    async def test_fallback_fields_reach_result_on_both_paths(
+        self, repo: Repository, resource_store, tmp_path: Path, deeps_hits: bool
+    ):
+        """通用站没有、专属站按前缀被跳过: 兜底放行的统计随成功 / 失败两种结果带出."""
+
+        class SkippedDeeps:
+            name = SiteName.DEEPS
+
+            def accepts(self, query) -> bool:
+                return False
+
+            def routes_by_prefix(self) -> bool:
+                return True
+
+            async def fetch(self, query, options=None) -> MediaMetadata | None:
+                return MediaMetadata(number="NEW-001", title="Deeps Title") if deeps_hits else None
+
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": EmptySearchCrawler(), "deeps": SkippedDeeps()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/NEW-001.mp4")
+        recorder = Recorder.begin(
+            tmp_path, Task(id=92, type=TaskType.SCRAPE, status=TaskStatus.RUNNING, payload={}), HotSettings()
+        )
+        try:
+            result = await h.handle(
+                ScrapePayload(media_file_id=media.id, number="NEW-001", content_type=ContentType.CENSORED)
+            )
+        finally:
+            recorder.close()
+
+        assert result.result is not None
+        assert result.success is deeps_hits
+        assert result.result.skipped_by_prefix == ["deeps"]
+        assert result.result.fallback_sites == ["deeps"]
+        assert result.result.fallback_hits == (["deeps"] if deeps_hits else [])
+        by_site = {row.site: row for row in result.result.outcomes}
+        assert by_site["deeps"].fallback_route is True
+        assert by_site["javdb"].fallback_route is False
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_empty_scalars_with_image_still_succeeds(self, repo: Repository, resource_store):
         """标量全空但有海报 → 仍算抓到数据, 不整单失败."""
 

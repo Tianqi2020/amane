@@ -55,6 +55,7 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "scraping.site_config.*.base_url",
         "scraping.site_config.*.official_routes",
         "scraping.site_config.*.route_by_number",
+        "scraping.site_config.*.fallback_route",
         "scraping.site_config.*.extra_number_prefixes",
         "r18.dsn",
         "r18.db_name",
