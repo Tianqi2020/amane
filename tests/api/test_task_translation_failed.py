@@ -80,7 +80,7 @@ async def test_group_counts_and_filters_translation_failed(
     assert rows["total"] == 1
 
 
-async def test_descendant_counts_for_chain_roots(repo: Repository) -> None:
+async def test_descendant_counts_for_chain_roots(repo: Repository, stop_worker: None) -> None:
     parent = await repo.create_task(task_type=TaskType.REFRESH, payload={"library_id": 1})
     claimed = await repo.claim_next_task()
     assert claimed is not None and parent.id is not None
