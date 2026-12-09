@@ -273,6 +273,8 @@
       "llmDecided": "Decided by LLM {{value}}",
       "seeded": "Seeded {{value}}",
       "translationFailed": "Translation failed {{value}}",
+      "split": "Split from glued tags {{value}}",
+      "skippedLocked": "Skipped (tags locked) {{value}}",
       "preview": "Preview (nothing written)"
     },
     "tagLeftover": {
