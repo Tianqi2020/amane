@@ -8,7 +8,7 @@ from . import repos
 from .shielded import new_session
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -59,6 +59,7 @@ class Repository(
         self._media_hook: MediaChangeHook | None = None
         self._rating_config = rating_config
         self._group_notifier: Callable[[list[int]], None] | None = None
+        self._actor_created_hook: Callable[[list[int]], Awaitable[None]] | None = None
 
     @property
     def embeddings(self) -> EmbeddingStore | None:
@@ -67,6 +68,10 @@ class Repository(
     def set_group_notifier(self, notifier: Callable[[list[int]], None] | None) -> None:
         """入队 / 取消等改变分组计数的写入据此通知推送节流; 热重载换 worker 时重设."""
         self._group_notifier = notifier
+
+    def set_actor_created_hook(self, hook: Callable[[list[int]], Awaitable[None]] | None) -> None:
+        """写事务新建了演员 (任何入口) 时, 提交并释放写锁之后以新演员 id 调用; 运行时据此入队 ACTOR_SCRAPE."""
+        self._actor_created_hook = hook
 
     def set_media_hook(self, hook: MediaChangeHook | None) -> None:
         """热重载替换语义服务时重设; 元数据写库路径据此重算向量."""
