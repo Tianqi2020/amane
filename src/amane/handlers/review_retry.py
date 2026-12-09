@@ -54,6 +54,7 @@ from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_ru
 from .identity import merge_identity_findings, site_part_of
 from .legacy_nfo import (
     IDENTITY_QUESTION_FIELDS,
+    NARROWED_NOTE_PREFIX,
     NFO_SOURCE,
     apply_import,
     chosen_value,
@@ -159,6 +160,18 @@ _NOT_RETRYABLE_REASONS = frozenset({DifferenceReason.SOURCE_CONFLICT, Difference
 """不是「旧 NFO 与网上差别」本身的原因: 重建身份问题时滤掉."""
 
 NARROWED_HELD_NOTE = "已按与 NFO 一致的站点重新聚合过, 仍无法确认, 不再自动重刮, 留待人工确认"
+NARROW_REQUESTED_NOTE = "已提交按与 NFO 一致的站点重刮"
+NARROW_UNFINISHED_HELD_NOTE = (
+    "已提交过按与 NFO 一致的站点重刮, 但没见重新聚合完成 (重刮失败或未重做), 不再自动重刮, 留待人工确认"
+)
+
+
+def _narrowed_reason(model_reason: str, previous: str) -> str:
+    """带 NARROWED 的身份待审重判后的理由: 保留上次「已改用… 丢弃…」那一行, 并按是否真的重新聚合过写明为何不再重刮."""
+    carried = [line for line in previous.splitlines() if line.startswith(NARROWED_NOTE_PREFIX)]
+    done = bool(carried) or NARROWED_HELD_NOTE in previous
+    note = NARROWED_HELD_NOTE if done else NARROW_UNFINISHED_HELD_NOTE
+    return "\n".join(part for part in (model_reason, *carried, note) if part)
 
 
 def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[FieldComparison]] | None:
@@ -564,7 +577,7 @@ class ReviewRetryService:
             # 已经按一致站点重新聚合过: 标记随结论保留, 不再重刮, 理由写明原因.
             nfo_finding = dataclasses.replace(
                 nfo_finding,
-                reason=f"{nfo_finding.reason}\n{NARROWED_HELD_NOTE}".strip(),
+                reason=_narrowed_reason(nfo_finding.reason, review.reason),
                 difference_reasons=[*nfo_finding.difference_reasons, str(DifferenceReason.NARROWED)],
             )
         # 站级存疑的部分原样保留: 大模型只重判旧 NFO 那部分, 结算时与它合并.
@@ -584,7 +597,9 @@ class ReviewRetryService:
                 snapshot_updated_at=review.updated_at,
                 snapshot_metadata_id=review.metadata_id,
                 finding=dataclasses.replace(
-                    finding, difference_reasons=[*finding.difference_reasons, str(DifferenceReason.NARROWED)]
+                    finding,
+                    reason="\n".join(part for part in (finding.reason, NARROW_REQUESTED_NOTE) if part),
+                    difference_reasons=[*finding.difference_reasons, str(DifferenceReason.NARROWED)],
                 ),
             )
             if marked is None:
