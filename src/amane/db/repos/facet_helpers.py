@@ -14,7 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...enums import ActorField, ActorGender
-from ...parsing import split_actor_aliases
+from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
@@ -718,41 +718,80 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
 
 
 async def _existing_entity_name(
-    session: AsyncSession, spec: _ScalarFacetSpec, value: str, rules: Mapping[str, RuleEntry]
+    session: AsyncSession,
+    entity: type[Studio] | type[Publisher] | type[Series] | type[Tag],
+    count_of: Callable[[int, str], Any],
+    value: str,
+    rules: Mapping[str, RuleEntry],
+    *,
+    keep: Callable[[str], bool] | None = None,
+    prefer: Callable[[str], bool] | None = None,
 ) -> str:
     """库里没有同名实体、但有比对键相同的实体时, 改用那个实体的名字 (再套一次规则).
 
     同键有多个实体时取关联影片最多的, 打平取 id 最小; 解析后被剔除时保留原值.
+    ``keep`` 判为真的写法不归并 (VR 标签只认固定写法); 同键候选里有 ``prefer`` 的写法时只在它们里挑.
     """
-    entity = spec.entity
+    if keep is not None and keep(value):
+        return value
     if (await session.exec(select(entity.id).where(entity.name == value).limit(1))).first() is not None:
         return value
     rows = (
         await session.exec(select(entity.id, entity.name).where(entity.match_key == compute_match_key(value)))
     ).all()
+    if prefer is not None and any(prefer(name) for _id, name in rows):
+        rows = [row for row in rows if prefer(row[1])]
     if not rows:
         return value
     if len(rows) == 1:
         chosen = rows[0][1]
     else:
-        counted = [
-            (-(await session.exec(select(count()).where(spec.meta_col == name))).one(), entity_id, name)
-            for entity_id, name in rows
-        ]
+        counted = [(-(await session.exec(count_of(entity_id, name))).one(), entity_id, name) for entity_id, name in rows]
         chosen = min(counted)[2]
     resolved = resolve_name(chosen, rules)
     return value if resolved is None else resolved
 
 
-async def align_scalar_facets_to_existing(session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind) -> None:
-    """片商 / 发行商 / 系列按比对键归到库里已有的实体名, 避免写出只差全半角、空白、标点的重名实体."""
+async def align_facets_to_existing(session: AsyncSession, meta: Metadata, rules_by_kind: RulesByKind) -> None:
+    """片商 / 发行商 / 系列 / 标签按比对键归到库里已有的实体名, 避免写出只差全半角、空白、标点的重名实体.
+
+    只在自动写入 (刮削) 时调用. 标签逐个归并后去重保序; 属于 ``VR_TAGS`` 的写法保持原样, 同键候选里有 VR 写法时只归到它.
+    """
     for kind, spec in SCALAR_FACETS.items():
         value = facet_field_values(meta).names(kind)
         if not value:
             continue
-        aligned = await _existing_entity_name(session, spec, value[0], rules_by_kind.get(kind, {}))
+
+        def scalar_count(_entity_id: int, name: str, column: Any = spec.meta_col) -> Any:
+            return select(count()).where(column == name)
+
+        aligned = await _existing_entity_name(
+            session, spec.entity, scalar_count, value[0], rules_by_kind.get(kind, {})
+        )
         if aligned != value[0]:
             write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
+    tags = facet_field_values(meta).names(FacetKind.TAG)
+    if not tags:
+        return
+
+    def tag_count(entity_id: int, _name: str) -> Any:
+        return select(count()).select_from(MetadataTag).where(col(MetadataTag.tag_id) == entity_id)
+
+    aligned_tags = [
+        await _existing_entity_name(
+            session,
+            Tag,
+            tag_count,
+            tag,
+            rules_by_kind.get(FacetKind.TAG, {}),
+            keep=is_vr_tag,
+            prefer=is_vr_tag,
+        )
+        for tag in tags
+    ]
+    aligned_tags = list(dict.fromkeys(aligned_tags))
+    if aligned_tags != tags:
+        write_facet_field_values(meta, facet_field_values(meta).with_names(FacetKind.TAG, aligned_tags))
 
 
 async def apply_facet_rules_to_metadata(
@@ -765,7 +804,7 @@ async def apply_facet_rules_to_metadata(
     """
     apply_metadata_facet_fields(meta, rules_by_kind)
     if align_keys:
-        await align_scalar_facets_to_existing(session, meta, rules_by_kind)
+        await align_facets_to_existing(session, meta, rules_by_kind)
     session.add(meta)
     await session.flush()
 

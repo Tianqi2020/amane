@@ -676,12 +676,17 @@ def is_amateur(number: str) -> bool:
 VR_TAGS = frozenset({"vr", "vr専用", "8kvr", "ハイクオリティvr", "vr専用作品", "vr作品"})
 
 
+def is_vr_tag(tag: str) -> bool:
+    """这一个标签是不是 VR 的固定写法 (整体相等, 忽略大小写与首尾空白)."""
+    return tag.strip().casefold() in VR_TAGS
+
+
 def is_vr(tags: Iterable[str]) -> bool:
     """VR 判定只依据标签. 番号里的 VR 混在厂商前缀里 (MDVR-123 是 VR, SVR-123 不是), 故不按番号判定.
 
     站点不给 VR 标签时判定为否: 漏标可接受, 误标不可接受. 读取侧 ``Metadata.vr`` 与列表筛选共用本函数与 ``VR_TAGS``.
     """
-    return any(tag.strip().casefold() in VR_TAGS for tag in tags)
+    return any(is_vr_tag(tag) for tag in tags)
 
 
 def file_phase_from_path(path: str | Path) -> FilePhase:
