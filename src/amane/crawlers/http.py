@@ -4,6 +4,10 @@
 浏览器并保持; ``always`` 一律渲染; ``off`` 一律直连. 判定集中在 ``RenderPolicy``, 派生视图共享已切换的
 scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路径一律直连.
 ``get_json`` / ``get_bytes`` / ``download`` 永远直连, 不走 HTML 拦截启发式.
+
+``for_source`` 派生的视图带该来源的默认 cookie (``SiteConfig.cookie``): 视图上所有携带 cookie 的请求
+(含浏览器渲染与连通性探测) 在调用方未给时用默认值, 给了时按键合并, 调用方的同名键优先. 爬虫实现不必逐处传参.
+视图同时把站点代理 (``SiteConfig.proxy``) 随渲染请求交给浏览器通道; 直连请求的代理由 ``WebClient`` 按 host 解析.
 """
 
 from __future__ import annotations
@@ -19,8 +23,11 @@ from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
+
+    from curl_cffi.requests import Response
+    from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
     from ..enums import BrowserBackendName
@@ -69,8 +76,12 @@ class HttpClient:
         browser_backend: Sequence[BrowserBackendName] | None = None,
         browser_timeout: float = 30000.0,
         browser_required: set[str] | None = None,
+        default_cookies: Mapping[str, str] | None = None,
+        browser_proxy: str | None = None,
     ):
         self._web = web
+        self._default_cookies = dict(default_cookies or {})
+        self._browser_proxy = browser_proxy
         self._browser = browser
         self._source = source
         self._browser_backend = tuple(browser_backend) if browser_backend else None
@@ -98,6 +109,34 @@ class HttpClient:
             browser_backend=config.browser_backend,
             browser_timeout=self._browser_timeout,
             browser_required=self._policy.switched,
+            default_cookies=config.cookie,
+            browser_proxy=config.proxy,
+        )
+
+    def _merge_cookies(self, cookies: Mapping[str, str] | None) -> dict[str, str] | None:
+        """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``."""
+        if not self._default_cookies:
+            return dict(cookies) if cookies else None
+        return {**self._default_cookies, **(cookies or {})}
+
+    async def request(
+        self,
+        method: HttpMethod,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
+        allow_redirects: bool = True,
+        max_attempts: int | None = None,
+    ) -> Response:
+        """需要读取响应头的单次请求 (年龄确认、ETag 探测); 默认 cookie 与其它入口一致."""
+        return await self._web.request(
+            method,
+            url,
+            headers=headers,
+            cookies=self._merge_cookies(cookies),
+            allow_redirects=allow_redirects,
+            max_attempts=max_attempts,
         )
 
     async def get_text(
@@ -108,7 +147,7 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
     ) -> str:
-        return await self._web.get_text(url, headers=headers, cookies=cookies, encoding=encoding)
+        return await self._web.get_text(url, headers=headers, cookies=self._merge_cookies(cookies), encoding=encoding)
 
     async def get_html(
         self,
@@ -149,7 +188,9 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
-        text = await self._web.post_text(url, data=data, headers=headers, cookies=cookies, encoding=encoding)
+        text = await self._web.post_text(
+            url, data=data, headers=headers, cookies=self._merge_cookies(cookies), encoding=encoding
+        )
         reason = classify_block(text)
         if reason is not None:
             raise SourceError(reason, detail=url)
@@ -162,10 +203,16 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.get_json(url, headers=headers, cookies=cookies)
+        return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(cookies))
 
-    async def get_bytes(self, url: str, *, headers: dict[str, str] | None = None) -> bytes:
-        return await self._web.get_bytes(url, headers=headers)
+    async def get_bytes(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
+    ) -> bytes:
+        return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(cookies))
 
     async def post_json(
         self,
@@ -173,8 +220,9 @@ class HttpClient:
         *,
         json: Any,
         headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.post_json(url, json=json, headers=headers)
+        return await self._web.post_json(url, json=json, headers=headers, cookies=self._merge_cookies(cookies))
 
     async def _render(
         self,
@@ -194,12 +242,13 @@ class HttpClient:
             url,
             scope=self._scope(url),
             backend=self._browser_backend,
-            cookies=cookies,
+            cookies=self._merge_cookies(cookies),
             headers=headers,
             wait_for=wait_for,
             timeout=timeout if timeout is not None else self._browser_timeout,
             # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
             network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
+            proxy=self._browser_proxy,
         )
         if html is None:
             raise RequestError(
@@ -217,7 +266,7 @@ class HttpClient:
         scope = self._scope(url)
         if self._policy.should_render(scope):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
-        outcome = await probe_get(self._web, url, cookies=cookies, headers=headers)
+        outcome = await probe_get(self._web, url, cookies=self._merge_cookies(cookies), headers=headers)
         if self._policy.escalate(scope, outcome.reason):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
         return outcome
