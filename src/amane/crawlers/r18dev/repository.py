@@ -73,14 +73,16 @@ def pick_rows(
     ``content_ids`` 是番号的 content_id 候选: 同类多行里 content_id 精确命中的排在只靠 dvd_id 命中的前面,
     其余保持 ``rows`` 顺序 (最早发行在前). 多条配信行时优先选能配上通販行的; 只有一种时它就是主行; 两种都没有 (レンタル / 电子书等) 时取第一行.
 
-    ``year`` 给出且有发行年份相符的行时, 主行只在这些行里选 (同号可能是不同年的两部片); 通販行仍在全部行里
+    ``year`` 给出且有发行年份相符 (没有就放宽到差一年, 跨年发售) 的行时, 主行只在这些行里选 (同号可能是不同年的两部片); 通販行仍在全部行里
     按 ``_same_film`` 配对 (配信与实体版可以跨年). 没有相符的行时与不给 ``year`` 一样.
     """
     if not rows:
         return None
     exact = frozenset(content_ids)
     ordered = sorted(rows, key=lambda row: 0 if row.get("content_id") in exact else 1)
-    in_year = [row for row in ordered if year is not None and _row_year(row) == year]
+    in_year = [row for row in ordered if year is not None and _row_year(row) == year] or [
+        row for row in ordered if year is not None and (y := _row_year(row)) is not None and abs(y - year) == 1
+    ]
     if in_year:
         digital = next((row for row in in_year if row.get("service_code") == "digital"), None)
         if digital is not None:
