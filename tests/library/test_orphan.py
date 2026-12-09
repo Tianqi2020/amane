@@ -742,3 +742,57 @@ class TestSurrogateDirectory:
         inventory = _scan(lib, blacklist=["ad"])
 
         assert _reasons(inventory, lib) == {}
+
+
+class TestProtectedDirs:
+    """弃置影片的番号文件夹只剩 NFO 与图片, 是有意保留的: 它与它的上级都不判为残留."""
+
+    @staticmethod
+    def _protected_scan(lib: Path, *kept: Path) -> CleanupInventory:
+        return scan_inventory.sync(
+            lib,
+            library_id=1,
+            library_root=lib,
+            recursive=True,
+            patterns=[],
+            scan=LibraryScan(blacklist_patterns=["ad-"], trailer_pattern="(?i)trailer"),
+            limit=20000,
+            orphan_scan=OrphanScan.from_library(
+                library_root=lib,
+                scope_dir=lib,
+                subtitle_extensions=[".srt"],
+                trailer_pattern="(?i)trailer",
+                patterns=[],
+                media_extensions=None,
+                protected_dirs=kept,
+            ),
+            now=_NOW,
+        )
+
+    def test_protected_folder_is_not_orphan_but_plain_one_is(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        _touch(lib / "Studio" / "ABC-123" / "ABC-123.nfo")
+        _touch(lib / "Studio" / "ABC-123" / "poster.jpg")
+        _touch(lib / "Studio" / "OLD-001" / "OLD-001.nfo")
+
+        reasons = _reasons(self._protected_scan(lib, lib / "Studio" / "ABC-123"), lib)
+
+        assert not [path for path in reasons if path == "Studio" or path.startswith("Studio/ABC-123")]
+        assert reasons["Studio/OLD-001"] is InventoryReason.ORPHAN
+
+    def test_unprotected_baseline_registers_the_folder(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        _touch(lib / "ABC-123" / "ABC-123.nfo")
+
+        assert _reasons(self._protected_scan(lib), lib)["ABC-123"] is InventoryReason.ORPHAN
+
+    def test_invalid_file_inside_protected_folder_is_still_listed(self, tmp_path: Path) -> None:
+        lib = tmp_path / "lib"
+        _touch(lib / "ABC-123" / "ABC-123.nfo")
+        _touch(lib / "ABC-123" / "ad-1.mp4")
+
+        reasons = _reasons(self._protected_scan(lib, lib / "ABC-123"), lib)
+
+        assert "ABC-123" not in reasons
+        assert "ABC-123/ad-1.mp4" in reasons
+        assert "ABC-123/ABC-123.nfo" not in reasons

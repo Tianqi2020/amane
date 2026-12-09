@@ -43,6 +43,9 @@ def needs_secrets_file(hot_dump: dict[str, Any]) -> bool:
     media_server = hot_dump.get("media_server")
     if isinstance(media_server, dict) and media_server.get("api_key"):
         return True
+    discard = hot_dump.get("discard")
+    if isinstance(discard, dict) and discard.get("password"):
+        return True
     network = hot_dump.get("network")
     if isinstance(network, dict) and network.get("proxy"):
         proxy = str(network["proxy"])
@@ -96,6 +99,10 @@ def redact_hot(data: dict[str, Any]) -> dict[str, Any]:
     agent = out.get("agent")
     if isinstance(agent, dict) and agent.get("api_key"):
         agent["api_key"] = REDACTION_PLACEHOLDER
+
+    discard = out.get("discard")
+    if isinstance(discard, dict) and discard.get("password"):
+        discard["password"] = REDACTION_PLACEHOLDER
 
     network = out.get("network")
     if isinstance(network, dict) and network.get("proxy"):
