@@ -80,7 +80,8 @@
     "series_refresh": {
       "all": "全部系列",
       "series": "系列 #{{id}}",
-      "catalog": "清单 #{{id}}"
+      "catalog": "清单 #{{id}}",
+      "subscribed": "订阅的系列"
     }
   },
   "labels": {

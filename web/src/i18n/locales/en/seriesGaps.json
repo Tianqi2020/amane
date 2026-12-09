@@ -44,7 +44,50 @@
     "unresolved": "Series ID not found: {{reason}}",
     "refreshError": "Last refresh failed: {{reason}}",
     "showLimited_one": "Show limited editions ({{count}})",
-    "showLimited_other": "Show limited editions ({{count}})"
+    "showLimited_other": "Show limited editions ({{count}})",
+    "subscribe": "Subscribe",
+    "subscribed": "Subscribed",
+    "subscribeSearching": "Looking up this series; it will be subscribed automatically once found"
   },
-  "limited": "Limited"
+  "limited": "Limited",
+  "tabs": {
+    "overview": "Overview",
+    "subscriptions": "Subscriptions",
+    "new": "New releases"
+  },
+  "alerts": {
+    "description": "Works newly listed in subscribed series that are not in your library yet.",
+    "empty": "No new releases in subscribed series",
+    "bell": "Series release alerts",
+    "firstSeen": "Found {{time}}",
+    "markRead": "Mark read",
+    "markGroupRead": "Mark group read",
+    "markAllRead": "Mark all read",
+    "bellUnread_one": "{{count}} new release in subscribed series",
+    "bellUnread_other": "{{count}} new releases in subscribed series",
+    "groupCount_one": "{{count}} new",
+    "groupCount_other": "{{count}} new"
+  },
+  "subscriptions": {
+    "description": "After each refresh, new releases in subscribed series show up in the New releases tab and the bell in the header.",
+    "noSchedule": "No scheduled task refreshes subscribed series yet",
+    "refreshNow": "Refresh subscribed series now",
+    "adjustSchedule": "Adjust schedule",
+    "runNow": "Run now",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "nextRun": "Next run: {{time}}",
+    "never": "never",
+    "search": "Search series name",
+    "onlySubscribed": "Subscribed only",
+    "subscribe": "Subscribe",
+    "unsubscribe": "Unsubscribe",
+    "subscribedDone": "Subscribed",
+    "unsubscribedDone": "Unsubscribed",
+    "empty": "No matching series catalogs",
+    "selectAll": "Select all",
+    "colSubscribed": "Subscribed",
+    "colNew": "New",
+    "notSubscribed": "Not subscribed"
+  }
 }
