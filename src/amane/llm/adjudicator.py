@@ -22,8 +22,9 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, U
 from pydantic_ai.models import Model
 
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
-from ..config import NfoImportConfig
+from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import MetadataField
+from .claude_cli import ClaudeCliClient
 from .model import build_model
 
 logger = structlog.get_logger()
@@ -248,24 +249,12 @@ def parse_rulings(text: str | None, conflicts: Sequence[FieldComparison]) -> dic
     return out
 
 
-class LLMAdjudicator:
-    def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
-        self._model = model
-        # 与翻译相同: LLM 端点独立限速, 桶容量 1.
-        self._limiter = AsyncLimiter(1, 1 / rate_limit)
+class _BaseAdjudicator:
+    """提示词与解析共用; 子类只实现 ``_ask``."""
 
     async def _ask(self, number: str, system: str, user: str) -> str | None:
         """发一次请求取正文; 失败返回 None."""
-        messages: list[ModelMessage] = [
-            ModelRequest(parts=[SystemPromptPart(content=system), UserPromptPart(content=user)])
-        ]
-        async with self._limiter:
-            try:
-                response = await model_request(self._model, messages)
-            except Exception as e:
-                logger.warning("adjudicator request failed", number=number, error=str(e))
-                return None
-        return response.text
+        raise NotImplementedError
 
     async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
         if not conflicts:
@@ -282,9 +271,52 @@ class LLMAdjudicator:
         return Adjudication(rulings=parse_rulings(text, conflicts), identity=parse_identity(text))
 
 
-def build_adjudicator(config: NfoImportConfig, *, proxy: str | None = None) -> LLMAdjudicator | None:
-    """未启用或缺密钥时返回 ``None``: 调用方把冲突全部转人工."""
-    if not config.llm_enabled or not config.api_key:
+class LLMAdjudicator(_BaseAdjudicator):
+    def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
+        self._model = model
+        # 与翻译相同: LLM 端点独立限速, 桶容量 1.
+        self._limiter = AsyncLimiter(1, 1 / rate_limit)
+
+    async def _ask(self, number: str, system: str, user: str) -> str | None:
+        messages: list[ModelMessage] = [
+            ModelRequest(parts=[SystemPromptPart(content=system), UserPromptPart(content=user)])
+        ]
+        async with self._limiter:
+            try:
+                response = await model_request(self._model, messages)
+            except Exception as e:
+                logger.warning("adjudicator request failed", number=number, error=str(e))
+                return None
+        return response.text
+
+
+class ClaudeCliAdjudicator(_BaseAdjudicator):
+    """经本机 Claude Code (订阅登录) 裁决, 不需要 API 密钥."""
+
+    def __init__(self, client: ClaudeCliClient) -> None:
+        self._client = client
+
+    async def _ask(self, number: str, system: str, user: str) -> str | None:
+        return await self._client.ask(number, system, user)
+
+
+def build_adjudicator(
+    config: NfoImportConfig, *, proxy: str | None = None
+) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
+    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把冲突全部转人工."""
+    if not config.llm_enabled:
+        return None
+    if config.provider is NfoLlmProvider.CLAUDE_CLI:
+        return ClaudeCliAdjudicator(
+            ClaudeCliClient(
+                model=config.model,
+                path=config.cli_path,
+                max_concurrency=config.cli_max_concurrency,
+                timeout=config.cli_timeout,
+                workdir=config.cli_workdir,
+            )
+        )
+    if not config.api_key:
         return None
     http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
     model = build_model(
