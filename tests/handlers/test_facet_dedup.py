@@ -49,6 +49,11 @@ async def _studios(repo: Repository, spec: dict[str, int]) -> None:
         await session.commit()
 
 
+async def _sync_payloads(repo: Repository) -> list[NfoFieldSyncPayload]:
+    tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    return [NfoFieldSyncPayload.model_validate(t.payload) for t in tasks]
+
+
 def _group(names: list[str], *, canonical: str | None = None, confidence: float = 0.95) -> FacetGroup:
     return FacetGroup(names=names, canonical=canonical, confidence=confidence, reason="理由")
 
@@ -70,9 +75,8 @@ async def test_same_key_groups_merge_without_llm(repo: Repository) -> None:
     assert [(r.status, r.source, r.decided_canonical) for r in rows] == [
         (FacetDedupStatus.AUTO_MERGED, FacetDedupSource.KEY, "SWITCH(SWITCH)")
     ]
-    [followup] = result.followups
-    assert followup.task_type is TaskType.NFO_FIELD_SYNC
-    sync = NfoFieldSyncPayload.model_validate(followup.payload)
+    assert result.followups == []
+    [sync] = await _sync_payloads(repo)
     assert [(r.old, r.new) for r in sync.renames] == [("SWITCH（SWITCH）", "SWITCH(SWITCH)")] and len(
         sync.metadata_ids
     ) == 1
@@ -86,7 +90,7 @@ async def test_sync_nfo_off_queues_nothing(repo: Repository) -> None:
         FacetDedupPayload(kind=FacetKind.STUDIO)
     )
 
-    assert result.result is not None and result.result.auto_merged == 1 and result.followups == []
+    assert result.result is not None and result.result.auto_merged == 1 and await _sync_payloads(repo) == []
 
 
 @pytest.mark.asyncio
@@ -295,3 +299,21 @@ def _entity(entity_id: int, name: str, key: str, count: int = 1) -> FacetDedupEn
 )
 def test_rule_candidates(entities: list[FacetDedupEntity], expected: list[set[str]]) -> None:
     assert [set(g) for g in rule_candidates(entities)] == expected
+
+
+@pytest.mark.asyncio
+async def test_completed_merges_queue_sync_even_if_the_run_fails_later(repo: Repository) -> None:
+    await _studios(repo, {"Foo Bar": 1, "FooBar": 2, "Moodyz": 5, "Moodyz Diva": 2})
+
+    class Exploding:
+        async def group(self, *_args: object) -> list[FacetGroup] | None:
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        await FacetDedupHandler(repo, _hot(), grouper=Exploding()).handle(  # type: ignore[arg-type]
+            FacetDedupPayload(kind=FacetKind.STUDIO)
+        )
+
+    [sync] = await _sync_payloads(repo)
+    assert [(r.old, r.new) for r in sync.renames] == [("Foo Bar", "FooBar")]
+    assert await _entity_names(repo) == ["FooBar", "Moodyz", "Moodyz Diva"]
