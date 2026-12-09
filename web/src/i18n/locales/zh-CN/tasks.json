@@ -534,5 +534,57 @@
   "worker": {
     "pause": "暂停",
     "resume": "恢复"
+  },
+  "groups": {
+    "kind": {
+      "scan": "扫描",
+      "batch_submit": "批量提交",
+      "resume": "重新开始",
+      "retry": "重试失败",
+      "readjudicate": "重新裁决",
+      "retranslate": "重新翻译",
+      "schedule": "定时任务",
+      "loose": "零散任务",
+      "history": "历史任务"
+    },
+    "source": {
+      "tasks_batch_submit": "批量提交",
+      "metadata_batch_scrape": "批量重刮",
+      "feed_batch_scrape": "订阅源刮削"
+    },
+    "status": {
+      "active": "进行中",
+      "finished": "已结束"
+    },
+    "phase": {
+      "scrape": "刮削",
+      "organize": "整理",
+      "actor": "演员",
+      "other": "其他"
+    },
+    "view": {
+      "films": "每部片一行",
+      "all": "全部任务"
+    },
+    "overview": {
+      "scrape": "刮削剩余 {{count}}",
+      "organize": "整理剩余 {{count}}",
+      "actor": "演员剩余 {{count}}",
+      "groups": "{{count}} 个请求进行中"
+    },
+    "counts": "完成 {{done}} · 失败 {{failed}} · 进行中 {{running}} · 排队 {{queued}} / 共 {{total}}",
+    "eta": {
+      "label": "预计剩余 {{value}}",
+      "seconds": "约 {{count}} 秒",
+      "minutes": "约 {{count}} 分钟",
+      "hours": "约 {{hours}} 小时 {{minutes}} 分"
+    },
+    "organizeWaiting": "整理等待放行",
+    "taskTotal": "共 {{count}} 项",
+    "clearTitle": "清除已完成",
+    "clearMessage": "清除所有整组都已完成的请求 (含组内任务记录)? 仍有未完成或失败任务的请求会跳过。",
+    "clearDone": "已清除 {{cleared}} 组, 跳过 {{skipped}} 组",
+    "viewGroups": "按请求",
+    "viewTasks": "全部任务"
   }
 }
