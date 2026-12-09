@@ -31,6 +31,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `facets` | `/facets` | 分类目录与规则; 片商 / 发行商 / 系列 / 演员 / 标签的改名与合并 (标签的 `reorganize` 无效) 带 `reorganize`, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC` |
 | `tag-translations` | `/tag-translations` | 标签译名表: 列表 (`search` 匹配原文或译名、分页)、`PATCH /{id}` 改译名 (置手动; 库里用旧译名的标签改名或并入已有译名, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`) |
 | `comments` | `/comments` | 评论修改与删除; 新建经由 metadata |
+| `task-groups` | `/task-groups` | 任务页的请求分组 (见 [task-system.md](task-system.md)): 列表 (`status` / `kind` 可重复、分页; 每行带完成 / 失败 / 进行中 / 排队计数、百分比、预计剩余、分阶段计数、`organize_waiting`)、`/overview` (全局刮削 / 整理 / 演员剩余)、`/{id}`、`/{id}/tasks` (`view` = `films` / `all`、`status`、`phase`、分页)、`POST /clear` (按组清除, 返回 `cleared` / `skipped`); 独立前缀, 不与 `/tasks/{task_id}` 冲突 |
 | `tasks` | `/tasks` | 队列 + `POST /batch`(操作既有) + `POST /batch/submit`(批量入队) + worker 暂停领队 + 终态 `record` + 日志尾部 |
 | `schedules` | `/schedules` | cron CRUD + trigger |
 | `test-mode` | `/test-mode` | 测试模式状态 / 撤回 (202, 提交 `TEST_MODE_UNDO`, 只经此端点入队) / 确认 (清空记录与存放处, 持全部库锁) |
@@ -100,4 +101,4 @@ OpenAPI 列出参数, 不表达组合语义:
 
 ## WebSocket
 
-`/ws` 只接收不发送, 协议层 PING/PONG. 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).
+`/ws` 只接收不发送, 协议层 PING/PONG. 事件含逐任务的 `task.*` 与合并节流后的 `task_group.updated` (每约 1.5 秒一条, 带变化的 `group_ids`). 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).
