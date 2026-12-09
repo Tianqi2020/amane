@@ -30,7 +30,15 @@ async def test_pending_counts_posters_by_library(app: FastAPI, client: AsyncClie
 
     everything = await client.get("sr/pending")
     assert everything.status_code == 200
-    assert everything.json() == {"enabled": False, "pending_posters": 1, "pending_media_files": 1, "legacy_inplace": 0}
+    assert everything.json() == {
+        "enabled": False,
+        "pending_posters": 1,
+        "pending_media_files": 1,
+        "legacy_inplace": 0,
+        "legacy_originals": 0,
+        "legacy_crops": 0,
+        "legacy_backoff": 0,
+    }
     assert (await client.get("sr/pending", params={"library_id": lib.id})).json()["pending_posters"] == 1
     assert (await client.get("sr/pending", params={"library_id": other.id})).json()["pending_posters"] == 0
 
@@ -64,3 +72,4 @@ async def test_pending_counts_legacy_inplace_separately(app: FastAPI, client: As
     body = (await client.get("sr/pending")).json()
 
     assert (body["pending_posters"], body["legacy_inplace"]) == (1, 1)
+    assert (body["legacy_originals"], body["legacy_crops"], body["legacy_backoff"]) == (0, 1, 0)

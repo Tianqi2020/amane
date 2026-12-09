@@ -8,8 +8,9 @@
 import asyncio
 import hashlib
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,6 +23,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db.models import Resource
 from ..db.repos.base import acquire_write_lock
+from ..net.http import _replace_with_retry
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 
@@ -36,6 +38,14 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 RESOURCE_URL_PREFIX = "/api/resources"
+
+RESTORE_BACKOFF = timedelta(days=7)
+"""取不回原图的旧资源, 隔多久再试."""
+SIZE_TOLERANCE = 1
+"""写回原图前, 下载图与旧标记推得的原图尺寸允许的像素差."""
+META_RESTORE_FAIL = "sr_restore_fail"
+META_PLACE_PENDING = "sr_place_pending"
+META_RECROP = "sr_recrop"
 
 EXTRAFANART_CONCURRENCY = 4
 
@@ -457,16 +467,18 @@ class ResourceStore:
                     session.add(row)
                     await session.flush()
                     try:
-                        tmp.replace(target)
+                        await _replace_with_retry(tmp, target)
                     except OSError as exc:
                         logger.warning("upscale in place error", url=record.url, error=str(exc))
                         return UpscaleOutcome.FAILED
                     await session.commit()
                 if old is not None and old != target:
-                    old.unlink(missing_ok=True)  # 输出格式换了: 旧格式的成品不再被记录引用
+                    with suppress(OSError):
+                        old.unlink(missing_ok=True)  # 输出格式换了: 旧格式的成品不再被记录引用
                 return UpscaleOutcome.UPSCALED
             finally:
-                tmp.unlink(missing_ok=True)
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
 
     @property
     def sr_dir(self) -> Path:
@@ -502,6 +514,17 @@ class ResourceStore:
         except OSError:
             return None
 
+    def _sr_any_path(self, record: Resource) -> Path | None:
+        """记录登记的成品路径 (不论是否有效), 只认落在 ``sr_dir`` 内的."""
+        sr = (record.meta or {}).get("sr")
+        info = sr.get("file") if isinstance(sr, dict) else None
+        rel = info.get("path") if isinstance(info, dict) else None
+        if not isinstance(rel, str):
+            return None
+        root = self.sr_dir.resolve()
+        path = (self.sr_dir / rel).resolve()
+        return path if path.is_relative_to(root) else None
+
     def is_upscaled(self, record: Resource) -> bool:
         """有有效的超分成品."""
         return self.sr_path(record) is not None
@@ -528,53 +551,169 @@ class ResourceStore:
             record = await self.get_by_url(url)
         return self.served(record)[0] if record is not None else path
 
+    def has_legacy_marker(self, record: Resource) -> bool:
+        """带早先就地覆盖留下的旧标记: 有 ``sr``、没有成品路径 (不看盘上字节是否仍对得上记录)."""
+        sr = (record.meta or {}).get("sr")
+        return isinstance(sr, dict) and "file" not in sr
+
+    @staticmethod
+    def restore_due(record: Resource, *, now: datetime | None = None) -> bool:
+        """上次取回原图失败已过退避期 (或从没失败过)."""
+        fail = (record.meta or {}).get(META_RESTORE_FAIL)
+        if not isinstance(fail, dict):
+            return True
+        try:
+            last = datetime.fromisoformat(str(fail.get("at")))
+        except ValueError:
+            return True
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
+        return (now or datetime.now(UTC)) - last >= RESTORE_BACKOFF
+
+    async def patch_meta(self, url: str, *, set_: dict | None = None, remove: Iterable[str] = ()) -> bool:
+        """改一行的 ``meta`` 键 (不动文件); 无此行返回假."""
+        async with self._serialized(url):
+            return await self._patch_meta_locked(url, set_, remove)
+
+    async def _patch_meta_locked(self, url: str, set_: dict | None, remove: Iterable[str]) -> bool:
+        async with self._write_session() as session:
+            row = (await session.exec(select(Resource).where(Resource.url == url))).first()
+            if row is None:
+                return False
+            meta = {k: v for k, v in (row.meta or {}).items() if k not in set(remove)}
+            meta.update(set_ or {})
+            row.meta = meta
+            session.add(row)
+            await session.commit()
+            return True
+
     async def restore_original(self, resource: Resource, client: WebClient) -> str | None:
         """早先就地覆盖了原图的旧资源: 从 ``Resource.url`` 重新下载原图写回原位, 记录改回「未超分」.
 
-        成功返回 None, 否则返回原因 (资源保持原状). 复用获取通道的占位图识别; 派生资源 (裁切产物)
-        没有可下载的来源, 不处理. 之后按当前设置重新超分 (旧结果无从保留为成品: 参数未知且不一定可信).
+        成功返回 None, 否则返回原因 (盘上现有那份不动), 并在 ``meta`` 记一次失败 (次数与时间, 见 ``restore_due``).
+        复用获取通道的占位图识别; 派生资源 (裁切产物) 没有可下载的来源, 不处理 (见 ``rebuild_derived``).
+        写回前先核对下载图的尺寸与旧标记推得的原图尺寸一致 (±1 像素), 不符就不动.
         """
         url = resource.url
         if not url.startswith(("http://", "https://")):
             return "派生资源没有可重新下载的来源"
         async with self._serialized(url):
+            reason = await self._restore_locked(url, client)
+            if reason is not None:
+                await self._note_restore_failure(url)
+            return reason
+
+    async def _note_restore_failure(self, url: str) -> None:
+        async with self._session() as session:
+            row = (await session.exec(select(Resource).where(Resource.url == url))).first()
+        if row is None:
+            return
+        previous = (row.meta or {}).get(META_RESTORE_FAIL)
+        count = previous.get("count", 0) if isinstance(previous, dict) else 0
+        await self._patch_meta_locked(
+            url, {META_RESTORE_FAIL: {"count": int(count) + 1, "at": datetime.now(UTC).isoformat()}}, ()
+        )
+
+    async def _restore_locked(self, url: str, client: WebClient) -> str | None:
+        async with self._session() as session:
+            record = (await session.exec(select(Resource).where(Resource.url == url))).first()
+        if record is None:
+            return "资源记录已不存在"
+        if not self.has_legacy_marker(record):
+            return None
+        dest = self.full_path(record)
+        expected = unscaled_size(record, dest) if dest.exists() else None
+        part = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
+        placeholder: list[str] = []
+
+        def reject_placeholder(final_url: str) -> bool:
+            if _is_placeholder_url(final_url):
+                placeholder.append(final_url)
+                return True
+            return False
+
+        try:
+            if not await client.download(url, part, reject_final_url=reject_placeholder):
+                return "上游已把该图换成占位图" if placeholder else "重新下载失败"
+            mime = detect_media_type(part)
+            if not is_image_mime(mime):
+                return "下载到的不是图片"
+            got = probe_size(part)
+            if expected is not None and (
+                got is None or abs(got[0] - expected[0]) > SIZE_TOLERANCE or abs(got[1] - expected[1]) > SIZE_TOLERANCE
+            ):
+                return f"尺寸与原图不符 (下载 {got}, 应为 {expected})"
+            async with self._write_session() as session:
+                row = (await session.exec(select(Resource).where(Resource.url == url))).first()
+                if row is None:
+                    return "资源记录已不存在"
+                row.size = part.stat().st_size
+                row.content_hash = self._hash_file(part)
+                row.mime_type = mime
+                row.meta = {
+                    k: v for k, v in (row.meta or {}).items() if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING}
+                }
+                session.add(row)
+                await session.flush()
+                try:
+                    await _replace_with_retry(part, dest)
+                except OSError as exc:
+                    return f"写回原图失败: {exc}"
+                await session.commit()
+            return None
+        finally:
+            with suppress(OSError):
+                part.unlink(missing_ok=True)
+
+    async def derived_dependents(self, src_url: str) -> list[Resource]:
+        """以 ``src_url`` 为源的裁切派生资源."""
+        return [
+            r
+            for r in await self.list_all()
+            if isinstance(r.meta, dict) and r.meta.get("op") == "crop" and r.meta.get("src") == src_url
+        ]
+
+    async def rebuild_derived(self, url: str, producer: Callable[[Path], Awaitable[bool]]) -> str | None:
+        """就地重做一条派生资源: locator / 文件路径 / 内部 URL 都不变 (读取路径不会 404), 只换内容与哈希,
+        并清掉超分标记与成品. 成功返回 None, 否则返回原因, 盘上现有那份不动."""
+        async with self._serialized(url):
             async with self._session() as session:
                 record = (await session.exec(select(Resource).where(Resource.url == url))).first()
             if record is None:
                 return "资源记录已不存在"
-            if not self.is_legacy_upscaled(record):
-                return None
             dest = self.full_path(record)
-            part = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
-            placeholder: list[str] = []
-
-            def reject_placeholder(final_url: str) -> bool:
-                if _is_placeholder_url(final_url):
-                    placeholder.append(final_url)
-                    return True
-                return False
-
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
             try:
-                if not await client.download(url, part, reject_final_url=reject_placeholder):
-                    return "上游已把该图换成占位图" if placeholder else "重新下载失败"
-                mime = detect_media_type(part)
-                if not is_image_mime(mime):
-                    return "下载到的不是图片"
+                if not await producer(tmp) or not tmp.exists():
+                    return "重新裁切失败"
+                old_product = self._sr_any_path(record)
                 async with self._write_session() as session:
                     row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                     if row is None:
                         return "资源记录已不存在"
-                    row.size = part.stat().st_size
-                    row.content_hash = self._hash_file(part)
-                    row.mime_type = mime
-                    row.meta = {k: v for k, v in (row.meta or {}).items() if k != "sr"}
+                    row.size = tmp.stat().st_size
+                    row.content_hash = self._hash_file(tmp)
+                    row.mime_type = detect_media_type(tmp)
+                    row.meta = {
+                        k: v
+                        for k, v in (row.meta or {}).items()
+                        if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING, META_RECROP}
+                    }
                     session.add(row)
                     await session.flush()
-                    part.replace(dest)
+                    try:
+                        await _replace_with_retry(tmp, dest)
+                    except OSError as exc:
+                        return f"写回失败: {exc}"
                     await session.commit()
+                if old_product is not None:
+                    with suppress(OSError):
+                        old_product.unlink(missing_ok=True)
                 return None
             finally:
-                part.unlink(missing_ok=True)
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
 
     async def acquire_first(self, urls: list[str], client: WebClient) -> AcquireResult:
         if not urls:
@@ -625,13 +764,39 @@ class ResourceStore:
                 freed = 0
             await session.delete(record)
             await session.flush()
-            path.unlink(missing_ok=True)
-            product = self.sr_path(record)
+            # 先删成品再删原图: 成品只要落在 sr_dir 内就删 (哪怕已失效); 原图删不掉时抛错, 记录保留.
+            product = self._sr_any_path(record)
             if product is not None:
-                freed += product.stat().st_size
-                product.unlink(missing_ok=True)
+                with suppress(OSError):
+                    freed += product.stat().st_size
+                    product.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             await session.commit()
             return freed
+
+    async def purge_orphan_products(self, *, min_age_seconds: float = 3600.0) -> tuple[int, int]:
+        """清掉 ``resources-sr`` 里没有任何记录登记的文件 (记录已删、格式换了遗留的); 返回 (个数, 字节).
+
+        刚写出不久的临时文件 (``.sr_tmp``) 可能属于正在跑的超分, 留着.
+        """
+        if not self.sr_dir.is_dir():
+            return 0, 0
+        known = {p for r in await self.list_all() if (p := self._sr_any_path(r)) is not None}
+        now = datetime.now(UTC).timestamp()
+        removed = freed = 0
+        for path in self.sr_dir.rglob("*"):
+            try:
+                if not path.is_file() or path.resolve() in known:
+                    continue
+                stat = path.stat()
+                if ".sr_tmp" in path.name and now - stat.st_mtime < min_age_seconds:
+                    continue
+                path.unlink()
+            except OSError:
+                continue
+            removed += 1
+            freed += stat.st_size
+        return removed, freed
 
     async def purge_urls(self, urls: Iterable[str]) -> ResourcePurge:
         """逐条删除指定 locator 的记录与文件; 单条失败 (文件被占用等) 记入结果, 该条记录保留, 不中断其余."""

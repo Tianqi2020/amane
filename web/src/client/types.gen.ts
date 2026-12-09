@@ -6121,9 +6121,9 @@ export type PosterUpscaleResult = {
      */
     place_failed?: number;
     /**
-     * Restore Failed
+     * Place Kept
      */
-    restore_failed?: number;
+    place_kept?: number;
     /**
      * Notes
      */
@@ -6132,6 +6132,34 @@ export type PosterUpscaleResult = {
      * Stop Reason
      */
     stop_reason?: string | null;
+    /**
+     * Legacy Total
+     */
+    legacy_total?: number;
+    /**
+     * Repaired
+     */
+    repaired?: number;
+    /**
+     * Repair Failed
+     */
+    repair_failed?: number;
+    /**
+     * Repair Backoff
+     */
+    repair_backoff?: number;
+    /**
+     * Recropped
+     */
+    recropped?: number;
+    /**
+     * Recrop Failed
+     */
+    recrop_failed?: number;
+    /**
+     * Place Pending
+     */
+    place_pending?: number;
     /**
      * Remaining
      */
@@ -6164,6 +6192,12 @@ export type PosterUpscaleSubmission = {
      * 单次最多尝试超分的海报数 (成功与失败都计); 空表示不限
      */
     limit?: number | null;
+    /**
+     * Window Start
+     *
+     * 开始时刻, 本机时间 HH:MM; 须与 window_end 一起给出. 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00
+     */
+    window_start?: string | null;
     /**
      * Window End
      *
@@ -8172,9 +8206,27 @@ export type SrPendingResponse = {
     /**
      * Legacy Inplace
      *
-     * 其中早先被就地覆盖了原图的旧资源数 (已计入 pending_posters): 处理时要先从来源重新下载原图
+     * 带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切
      */
     legacy_inplace: number;
+    /**
+     * Legacy Originals
+     *
+     * 其中有来源地址的 (封面、海报、剧照等) 资源数
+     */
+    legacy_originals: number;
+    /**
+     * Legacy Crops
+     *
+     * 其中裁切派生的资源数
+     */
+    legacy_crops: number;
+    /**
+     * Legacy Backoff
+     *
+     * 其中上次取回失败、还在退避期的资源数
+     */
+    legacy_backoff: number;
 };
 
 /**
@@ -9106,7 +9158,7 @@ export type TranslatableField = 'title' | 'plot' | 'tags';
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -9295,6 +9347,14 @@ export type UpscaleResult = {
      * Failed
      */
     failed: number;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
 };
 
 /**

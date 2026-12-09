@@ -389,6 +389,10 @@ class UpscaleResult(BaseModel):
     upscaled: int
     skipped: int
     failed: int
+    enabled: bool = True
+    """``sr.enabled`` 关闭时任务不运行, 为假."""
+    stop_reason: str | None = None
+    """``gpu_busy``: 显存被翻译占着, 提前停下."""
 
 
 # --- POSTER_UPSCALE ---
@@ -404,6 +408,14 @@ class PosterUpscalePayload(BaseModel):
     )
     media_file_ids: list[int] | None = Field(default=None, description="只处理这些影片文件的海报; 缺省不限")
     limit: int | None = Field(default=None, ge=1, description="单次最多尝试超分的海报数 (成功与失败都计); 空表示不限")
+    window_start: str | None = Field(
+        default=None,
+        pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description=(
+            "开始时刻, 本机时间 HH:MM; 须与 window_end 一起给出. 开跑时与每张之前不在 [开始, 截止) 内就停 "
+            "(定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00"
+        ),
+    )
     window_end: str | None = Field(
         default=None,
         pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
@@ -423,6 +435,12 @@ class PosterUpscalePayload(BaseModel):
         ),
     )
 
+    @model_validator(mode="after")
+    def _window_start_needs_end(self) -> PosterUpscalePayload:
+        if self.window_start is not None and self.window_end is None:
+            raise ValueError("window_start 须与 window_end 一起给出")
+        return self
+
 
 class PosterUpscaleResult(BaseModel):
     type: Literal[TaskType.POSTER_UPSCALE] = TaskType.POSTER_UPSCALE
@@ -438,12 +456,27 @@ class PosterUpscaleResult(BaseModel):
     """已整理影片的库内海报被更新的文件数."""
     place_failed: int = 0
     """库内海报更新失败的文件数."""
-    restore_failed: int = 0
-    """要重新超分、但取不回原图 (下载失败、占位图、派生资源) 而跳过的数; 原因在 ``notes``."""
+    place_kept: int = 0
+    """库内已有海报且开着「保留已有图片」而没替换的文件数."""
     notes: list[str] = Field(default_factory=list)
     """跳过项的原因 (最多 20 条)."""
     stop_reason: str | None = None
-    """提前停下的原因: ``deadline`` 到截止时刻; ``gpu_busy`` 显存被翻译占着且没给截止时刻."""
+    """提前停下的原因: ``deadline`` 到截止时刻; ``outside_window`` 不在 [window_start, window_end) 内;
+    ``gpu_busy`` 显存被翻译占着 (没给截止时刻, 或 worker 并发只有 1 不能空占)."""
+    legacy_total: int = 0
+    """开跑时带旧标记 (早先就地覆盖了原图) 的资源数."""
+    repaired: int = 0
+    """旧资源修复: 原图已从来源取回写回原位、清掉标记的数 (含海报、封面等)."""
+    repair_failed: int = 0
+    """旧资源修复失败的数 (下载失败、占位图、尺寸不符、写回失败); 记失败时间, 之后按退避再试."""
+    repair_backoff: int = 0
+    """仍在失败退避期、本次没有重试的旧资源数."""
+    recropped: int = 0
+    """随原图修复而重新裁切的派生海报数."""
+    recrop_failed: int = 0
+    """无法自动重新裁切的派生资源数 (手动裁切框、源图取不回等)."""
+    place_pending: int = 0
+    """超分已完成但库内放图失败、留待下次重试放图的海报数."""
     remaining: int = 0
     """提前停下时还没处理的海报数 (下次运行接着做)."""
     unloaded: list[str] = Field(default_factory=list)

@@ -147,17 +147,19 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### POSTER_UPSCALE (批量补做海报超分)
 
-载荷 (`PosterUpscalePayload`, 全可选): `library_id`、`media_file_ids`、`limit`、`window_end` (本机时间 `HH:MM`)、`deadline` (绝对时刻, 与 `window_end` 取更早)、`force`.
+载荷 (`PosterUpscalePayload`, 全可选): `library_id`、`media_file_ids`、`limit`、`window_start` + `window_end` (本机时间 `HH:MM`, 可跨午夜; 起点须与终点一起给)、`deadline` (绝对时刻, 与 `window_end` 取更早)、`force`.
 
-**判定** (`handlers/poster_upscale.py::find_pending_posters`, 全从现有数据查出): 对象是未弃置影片 `poster_urls` 里第一张已有本地缓存的海报. 「已超分」= `ResourceStore.is_upscaled`, 即 `meta['sr']` 的成品文件仍在盘上且对应当前原图; 因此超分关闭期间刮到的、超分失败的海报都没有成品, 自然被选中. 需要超分 = 按**原图**判: 最长边 < `sr.max_dim_threshold`、短边 < `sr.min_short_side` (默认 800) 且文件 ≤ `sr.max_bytes_threshold`, 三者并存须同时满足. 派生 (crop) 的海报按其本身判. 已超分的默认不重做; 换预设 / 倍数 / 格式 / 质量后也默认不重做, `force=true` 时只重做标记参数与当前设置不同的 (参数相同的仍不重做).
+一次运行分三段:
 
-**旧资源**: 早先就地覆盖了原图的资源 (`meta['sr']` 有、没有成品路径) **默认就处理, 不需要 `force`** (旧成品是工具直出的 JPEG, 与现行管线不一致): 经 amane 自己的 `WebClient` (代理按网络配置) 从 `Resource.url` 重新下载原图写回原位、清掉标记, 再按当前设置出成品; 派生资源无来源、下载失败或下到的是占位图都跳过 (盘上现有那份不动) 并记入 `notes` (`restore_failed`).
+1. **旧资源修复** (`_repair_legacy`): 凡带旧标记 (`meta['sr']` 有、没有 `file`; 早先就地覆盖了原图、旧成品是工具直出的 JPEG) 的资源, **不论是海报还是封面 (thumb)、剧照**, 都不需要 `force`, 一律经 amane 自己的 `WebClient` (代理按网络配置) 从 `Resource.url` 重新下载原图写回原位并清掉标记; 封面只写回、不超分. 写回前核对下载图尺寸与旧标记推得的原图尺寸一致 (±1 像素), 写回走 `net/http.py::_replace_with_retry`. 下载失败 / 占位图 / 尺寸不符 / 写回失败的跳过 (盘上现有那份不动), 在 `meta['sr_restore_fail']` 记次数与时间, 7 天内不再试 (`repair_backoff`), 之后再试; 原因记入 `notes`.
+2. **派生海报重建**: 以这些原图为源的自动裁切海报 (`op=crop`, `args` 为比例) 随之按原图重新裁切. 先在写回前给它们打 `meta['sr_recrop']`, 中途中断下次接着做. 重建是**就地**的 (`ResourceStore.rebuild_derived`): locator、文件路径、内部 URL 都不变, 只换内容与哈希并清掉超分标记与成品, 所以 `/api/resources/{hash}` 与 Metadata 里的引用不会 404. 派生资源自带旧标记的同样按原图重建. 手动裁切框 (坐标按放大后的图量过) 不能自动重建, 源图没取回的也不行, 记入 `notes` (`recrop_failed`). 重建后的海报若满足判定, 按下面正常流程被选中超分.
+3. **判定与逐张超分**: `find_pending_posters` 全从现有数据查出: 对象是未弃置影片 `poster_urls` 里第一张已有本地缓存的海报. 「已超分」= `ResourceStore.is_upscaled`, 即 `meta['sr']` 的成品文件仍在盘上、大小相符、`src_sha256` 仍等于原图哈希; 因此超分关闭期间刮到的、超分失败的海报都没有成品, 自然被选中. 需要超分 = 按**原图**判: 最长边 < `sr.max_dim_threshold`、短边 < `sr.min_short_side` (默认 800) 且文件 ≤ `sr.max_bytes_threshold`, 三者并存须同时满足. 已超分的默认不重做; 换预设 / 倍数 / 格式 / 质量后也默认不重做, `force=true` 只重做标记参数与当前设置不同的. 每张包在 try 里, 出错记 `failed` 与 `notes` 后继续下一张.
 
-**已整理影片**: 超分后, 按整理的模板算出库内海报路径 (`resolve_companion_paths`); 该路径上已有文件才更新 (没有海报或未整理的只更新资源, 整理时自然用成品). 更新经 `LibraryImagePlacer.place(…, cover=True)`: 水印、逐字节比较、旧图进回收批次、写盘走 fsops (因而受测试模式记账), 并持库任务锁.
+**已整理影片的库内海报**: 超分后按整理的模板算出库内海报路径 (`resolve_companion_paths`); 该路径上已有文件才更新 (没有海报或未整理的只更新资源, 整理时自然用成品). 设了**链接模板**的库跳过 (海报位置不确定, 与更新文件标记一致). 取得库锁后**重新读**影片与条目, 确认第一张本地海报仍是这个资源才放, 否则跳过记 `notes`. 水印用的分辨率照更新文件标记, 经 `sync_effective_definition` 取实测宽高换算的有效值. 更新经 `LibraryImagePlacer.place(…, cover=True)`: 水印、逐字节比较、旧图进回收批次 (`TrashBatchKind.POSTER_UPSCALE`)、写盘走 fsops (受测试模式记账), `keep` 跟随 `scraping.keep_existing_images` (开着时库内已有的海报原样保留, 计入 `place_kept`; 要替换需关掉「保留已有图片」). 放图失败的海报不算做完: 在 `meta['sr_place_pending']` 记「待放图」, 下次运行只重试放图 (`PosterCandidate.place_only`), 不再重新超分; 成功后清掉标记.
 
-**运行窗口与显存**: 到 `window_end` / `deadline` 做完当前这张就停, `stop_reason="deadline"`、`remaining` 记剩余数, 下次运行从数据重新判定天然续做. `llm.enabled` 且 `llm.base_url` 是 Ollama (去掉 `/v1` 取 origin, `GET /api/ps` 返回 `models`) 时, 开跑前与每张之前检查: 有模型留在显存里而没有排队 / 运行中的翻译类任务 (SCRAPE / RESCRAPE / ACTOR_SCRAPE) 就 `POST /api/generate {"model":…, "keep_alive":0}` 卸载 (记入 `unloaded`); 有翻译类任务就每 60 秒再查, 等到窗口结束; 没给窗口则不等, 直接停 (`stop_reason="gpu_busy"`). 不是 Ollama (接口不存在或形状不符) 或没启用翻译时跳过检查.
+**运行窗口与显存**: 开跑时与每张之前: 给了 `window_start` 而本机时间不在 [start, end) 内就停 (`stop_reason="outside_window"`, 定时补跑、`worker.resume_on_start` 暂停后晚开跑都不会在白天跑); 到 `window_end` / `deadline` 做完当前这张就停 (`"deadline"`), `remaining` 记剩余数, 下次运行从数据重新判定天然续做. 本机时间用系统本地时区 (或注入的 zoneinfo) 按**日期**换算, 夏令时切换日的截止时刻也对. 显存守卫 (`sr/gpu_guard.py::GpuGate`, 通用 `UPSCALE` 也用): `llm.enabled` 且 `llm.base_url` 是 Ollama (去掉 `/v1` 取 origin, `GET /api/ps` 返回 `models`) 时, 开跑前与每张之前检查: 有模型留在显存里而没有排队 / 运行中的翻译类任务 (SCRAPE / RESCRAPE / ACTOR_SCRAPE) 就 `POST /api/generate {"model":…, "keep_alive":0}` 卸载 (记入 `unloaded`); 有翻译类任务就每 60 秒再查, 等到窗口结束. 没给窗口、或 `worker.concurrency` 为 1 (等就是空占唯一的 worker, 排在后面的翻译任务永远轮不到) 时不等, 直接停 (`stop_reason="gpu_busy"`), 留给下次. 不是 Ollama 或没启用翻译时跳过检查.
 
-**触发与查询**: `POST /tasks` 提交 `{"type":"poster_upscale", …}` 或建定时任务 (见下「定时」). `GET /api/sr/pending?library_id=` 返回 `{enabled, pending_posters, pending_media_files, legacy_inplace}` (`legacy_inplace` 是已计入 `pending_posters` 的旧就地覆盖资源数), 供整理前检查; 不改整理流程本身.
+**触发与查询**: `POST /tasks` 提交 `{"type":"poster_upscale", …}` 或建定时任务 (见下「定时」). `GET /api/sr/pending?library_id=` 返回 `{enabled, pending_posters, pending_media_files, legacy_inplace, legacy_originals, legacy_crops, legacy_backoff}`: `legacy_inplace` 是带旧标记的资源**总数** (含封面、海报、裁切; `legacy_originals` 有来源地址的, `legacy_crops` 裁切派生的, `legacy_backoff` 其中还在失败退避期的), `pending_posters` 里已含仍带旧标记的海报; 供整理前检查, 不改整理流程本身.
 
 ## Worker 并发
 
@@ -233,11 +235,11 @@ Metadata 是一等公民, CLEANUP **从不**因「无关联 MediaFile」删除 M
 
 **UPSCALE 例行任务**: 扫描全部 `Resource`, 超分低质图 (成品另存, 原图不动), `limit` 限单次批量.
 
-**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. `Schedule.cron` 按 **UTC** 解释 (`scheduler/cron.py`), 而 `window_end` 按本机时间, 建任务时要把本机开跑时刻换算成 UTC. 例 (本机 UTC-4, America/Halifax, 每天本机 02:00 开跑 = 06:00 UTC, 08:00 截止, 先建成 disabled; 夏令时期间本机是 UTC-3, 同一条 cron 会变成本机 03:00 开跑, 切换时要自行改一小时; `window_end` 是本机时间, 不受影响):
+**POSTER_UPSCALE 例行任务**: 启动与迁移时**不**自动建. `Schedule.cron` 按 **UTC** 解释 (`scheduler/cron.py`), 而 `window_end` 按本机时间, 建任务时要把本机开跑时刻换算成 UTC. 例 (本机 UTC-4, America/Halifax, 每天本机 02:00 开跑 = 06:00 UTC, 08:00 截止, 先建成 disabled; 夏令时期间本机是 UTC-3, 同一条 cron 会变成本机 03:00 开跑, 切换时要自行改一小时; `window_start` / `window_end` 是本机时间, 不受影响, 所以即使 cron 偏了一小时, 窗口外也不会跑):
 
 ```powershell
 $body = @{ name = "夜间补做海报超分"; cron = "0 6 * * *"; enabled = $false
-           type = "poster_upscale"; payload = @{ window_end = "08:00" } } | ConvertTo-Json -Depth 4
+           type = "poster_upscale"; payload = @{ window_start = "02:00"; window_end = "08:00" } } | ConvertTo-Json -Depth 4
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:<端口>/api/schedules -ContentType "application/json" -Body $body
 ```
 

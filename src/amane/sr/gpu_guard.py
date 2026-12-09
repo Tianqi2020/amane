@@ -4,16 +4,24 @@
 一律视为没有可卸载的模型, 即跳过检查.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
 
 import httpx2
 import structlog
 
+if TYPE_CHECKING:
+    from ..config import HotSettings
+    from ..db.repository import Repository
+
 logger = structlog.get_logger()
+
+_TRANSLATING_TASKS = ("scrape", "rescrape", "actor_scrape")
 
 _TIMEOUT = httpx2.Timeout(5.0, connect=3.0)
 
@@ -82,3 +90,57 @@ async def clear_gpu(api: OllamaApi, translation_busy: Callable[[], Awaitable[boo
         unloaded.append(model)
     logger.info("ollama models unloaded before upscaling", models=unloaded)
     return GuardOutcome(GuardState.FREE, unloaded)
+
+
+class GpuGate:
+    """批量超分类任务开跑前 / 每张之前过一遍: 显存可用才往下做.
+
+    只对 Ollama 且 ``llm.enabled`` 时生效. 有模型留在显存里: 没有排队 / 运行中的翻译类任务就卸载; 有就等到截止时刻.
+    worker 并发只有 1 时不等 (等就是空占唯一的 worker, 排在后面的翻译任务永远轮不到), 直接停, 留给下次.
+    """
+
+    def __init__(
+        self,
+        config: HotSettings,
+        repo: Repository,
+        *,
+        ollama_factory: Callable[[str], OllamaApi] = HttpOllamaApi,
+        clock: Callable[[], datetime] = lambda: datetime.now().astimezone(),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        poll_seconds: float = 60.0,
+    ) -> None:
+        self._config = config
+        self._repo = repo
+        self._factory = ollama_factory
+        self._clock = clock
+        self._sleep = sleep
+        self._poll = poll_seconds
+
+    async def translation_busy(self) -> bool:
+        from ..db.models import TaskStatus, TaskType
+
+        tasks = await self._repo.list_tasks(
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING],
+            task_types=[TaskType(t) for t in _TRANSLATING_TASKS],
+            limit=1,
+        )
+        return bool(tasks)
+
+    async def wait(self, deadline: datetime | None, unloaded: list[str]) -> str | None:
+        """None = 可以继续; 否则是该停下的原因 ``"gpu_busy"`` / ``"deadline"``."""
+        llm = self._config.llm
+        if not llm.enabled:
+            return None
+        api = self._factory(llm.base_url)
+        while True:
+            outcome = await clear_gpu(api, self.translation_busy)
+            unloaded.extend(m for m in outcome.unloaded if m not in unloaded)
+            if outcome.state is GuardState.FREE:
+                return None
+            if self._config.worker.concurrency <= 1:
+                return "gpu_busy"
+            if deadline is None:
+                return "gpu_busy"
+            if self._clock() >= deadline:
+                return "deadline"
+            await self._sleep(self._poll)

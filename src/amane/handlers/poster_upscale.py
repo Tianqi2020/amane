@@ -1,31 +1,30 @@
 """批量补做海报超分 (POSTER_UPSCALE). 刮削主流程不再超分, 这里集中处理库里「需要超分、还没做」的海报.
 
-判定 (``find_pending_posters``, 无需迁移, 全部可从现有数据查出):
+一次运行分三段:
 
-- 对象: 影片 (未弃置) 的 ``Metadata.poster_urls`` 里第一张已有本地缓存的海报 (内部 ``/api/resources/{hash}`` 或外部 URL),
-  与整理取海报同一口径.
-- 存放: Resource 的文件永远是来源原图; 超分成品另存 ``resources-sr/`` (数据目录内), 路径、尺寸、哈希、所用参数
-  记在 ``meta["sr"]``. 有有效成品 (``ResourceStore.is_upscaled``) 即「已超分」; 超分关闭期间刮到的、超分失败的海报
-  都没有成品, 因此都会被选中. 重新超分永远从原图出发.
-- 需要: 最长边小于 ``sr.max_dim_threshold``、短边小于 ``sr.min_short_side`` 且文件不超过 ``sr.max_bytes_threshold``
-  (三者并存, 须同时满足), 一律按原图判.
-- ``force``: 已超分、但标记里的参数 (预设 / 放大倍数 / 输出格式 / 质量) 与当前设置不同的, 从原图重做; 参数相同的不重做.
-- 早先就地覆盖了原图的旧资源 (标记没有成品路径, 旧成品是工具直出的 JPEG) **默认就处理, 不需要 force**: 先经 amane 自己的
-  WebClient (网络代理按配置) 从 ``Resource.url`` 重新下载原图写回原位, 再按当前设置出成品;
-  下载失败 / 占位图 / 派生资源没有来源时跳过并记原因, 盘上现有那份不动.
+1. **旧资源修复** (``_repair_legacy``): 早先版本就地覆盖了原图的资源 (``meta["sr"]`` 有、没有成品路径) 不论是不是海报
+   (封面 thumb、海报、剧照……) 一律从 ``Resource.url`` 经 amane 自己的 ``WebClient`` 重新下载原图写回原位、清掉标记;
+   下载失败 / 占位图 / 尺寸与旧标记推得的原图不符 / 写回失败的跳过 (盘上现有那份不动), 记失败时间, 7 天后再试.
+   以这些原图为源的自动裁切海报 (派生资源) 随之按原图重新裁切: 记录、文件路径与内部 URL 不变 (读取路径不会 404),
+   只换内容并清掉超分标记; 手动裁切框因坐标按放大后的图量过, 不能自动重建, 记入 notes.
+2. **判定** (``find_pending_posters``): 对象是影片 (未弃置) 的 ``Metadata.poster_urls`` 里第一张已有本地缓存的海报.
+   Resource 的文件永远是来源原图, 超分成品另存 ``resources-sr/``, 参数记在 ``meta["sr"]``; 有有效成品即已超分.
+   关闭期间刮到的、失败的海报没有成品, 都会被选中. 需要 = 按原图判: 最长边 < ``sr.max_dim_threshold``、
+   短边 < ``sr.min_short_side`` 且文件 ≤ ``sr.max_bytes_threshold`` (须同时满足). ``force``: 已超分但标记参数
+   (预设 / 倍数 / 格式 / 质量) 与当前设置不同的从原图重做. 超分成功但库内放图失败的海报记 ``sr_place_pending``,
+   下次只重试放图.
+3. **逐张超分并放图**: 已整理影片 (库内按模板算出的海报路径上已有文件, 且库没有设链接模板) 的海报按整理的方式
+   (水印、逐字节比较、旧图进回收批次、写盘走 fsops 因而受测试模式记账) 换成新成品; ``scraping.keep_existing_images``
+   开着时库内已有的海报原样保留. 取得库锁后重新读影片与条目, 确认第一张本地海报仍是这个资源才放.
 
-窗口与显存: 载荷的 ``window_end`` (本机时间 HH:MM) / ``deadline`` 到点后做完当前这张就停, 剩下的下次接着做.
-LLM 设置指向 Ollama 时, 开跑前与每张之前检查显存: 有模型留在显存里而没有排队 / 运行中的翻译类任务就让它卸载,
-有翻译类任务就等, 直到窗口结束 (没给窗口则不等, 直接停).
-
-已整理影片 (库内按模板算出的海报路径上已有文件) 的海报会按整理的方式 (水印、逐字节比较、旧图进回收批次、
-写盘走 fsops 因而受测试模式记账) 换成新成品; 未整理的只更新资源, 整理时自然用成品.
+窗口与显存: ``window_start`` / ``window_end`` (本机时间 HH:MM, 可跨午夜) 与绝对 ``deadline``: 开跑时与每张之前不在
+窗口内就停 (``outside_window`` / ``deadline``), 做完当前这张才停, 剩余下次接着做. Ollama 显存守卫见 ``sr/gpu_guard.py``.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta, tzinfo
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -33,18 +32,19 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..config import HotSettings
-from ..db.models import MediaFile, Metadata, TaskStatus, TaskType
+from ..db.models import MediaFile, Metadata
 from ..library import TrashBatch, TrashBatchKind
 from ..media import UpscaleOutcome, needs_upscale, probe_size
 from ..media.file_type import IMAGE_MIME_PREFIX, OCTET_STREAM_MIME, detect_media_type
+from ..media.images import crop_poster
 from ..media.pipeline import sr_args_dict
-from ..media.resource_store import internal_url_hash, unscaled_size
-from ..organize import resolve_companion_paths
+from ..media.resource_store import META_PLACE_PENDING, META_RECROP, internal_url_hash, unscaled_size
+from ..organize import normalize_link_template, resolve_companion_paths
 from ..parsing import parse_file_info
 from ..sr import run_SR
-from ..sr.gpu_guard import GuardState, HttpOllamaApi, OllamaApi, clear_gpu
+from ..sr.gpu_guard import GpuGate, HttpOllamaApi, OllamaApi
 from ..utils.threads import in_thread
-from ._common import LibraryTaskLocks
+from ._common import LibraryTaskLocks, sync_effective_definition
 from .file import LibraryImagePlacer, PlaceResult
 from .models import PosterUpscalePayload, PosterUpscaleResult
 from .protocol import TaskHandler, TaskResult
@@ -63,8 +63,6 @@ logger = structlog.get_logger()
 __all__ = ["PosterCandidate", "PosterUpscaleHandler", "find_pending_posters"]
 
 _NOTES_LIMIT = 20
-_TRANSLATING_TASKS = [TaskType.SCRAPE, TaskType.RESCRAPE, TaskType.ACTOR_SCRAPE]
-"""会触发翻译 (占用 LLM / 显存) 的任务类型."""
 SR_DISABLED_MESSAGE = "超分未启用: 到设置的「图像超分」打开后再运行"
 
 
@@ -74,8 +72,10 @@ class PosterCandidate:
     path: Path
     media: list[tuple[MediaFile, Metadata]] = field(default_factory=list)
     """用这张海报的影片文件."""
-    restore: bool = False
-    """早先就地覆盖了原图 (旧资源): 超分前要先取回原图."""
+    legacy: bool = False
+    """仍带旧标记 (早先就地覆盖了原图), 修复阶段没能取回原图: 本次不能超分."""
+    place_only: bool = False
+    """已有有效成品, 只差把它放进库内 (上次放图失败)."""
 
 
 async def _local_poster(store: ResourceStore, urls: Sequence[str]) -> tuple[Resource, Path] | None:
@@ -100,8 +100,10 @@ class _Verdict(StrEnum):
     """盘上是原图, 要超分."""
     REDO = "redo"
     """已超分、参数变了, 从原图重做."""
-    RESTORE = "restore"
-    """早先就地覆盖了原图的旧资源: 先取回原图 (默认就处理, 不需要 force)."""
+    LEGACY = "legacy"
+    """带旧标记 (早先就地覆盖了原图): 要先修复 (取回原图), 默认就处理, 不需要 force."""
+    PLACE = "place"
+    """已有有效成品, 上次放图失败: 只重试放图."""
 
 
 def _params_changed(marker: dict, sr: SrConfig) -> bool:
@@ -133,12 +135,13 @@ def _assess(store: ResourceStore, record: Resource, path: Path, sr: SrConfig, fo
             min_short_side=sr.min_short_side,
         )
 
-    if store.is_legacy_upscaled(record):
-        # 早先就地覆盖了原图 (且旧成品是工具直出的 JPEG, 与现行输出管线不一致): 默认就要处理, 不需要 force.
-        # 先取回原图; 取不回就跳过, 盘上现有那份不动. 按超分前的尺寸判, 文件大小无从得知.
-        return _Verdict.RESTORE if wanted(unscaled_size(record, path), 0) else None
+    if store.has_legacy_marker(record):
+        # 旧标记: 默认就要处理 (旧成品是工具直出的 JPEG, 与现行输出管线不一致), 不需要 force. 按超分前的尺寸判.
+        return _Verdict.LEGACY if wanted(unscaled_size(record, path), 0) else None
     if store.is_upscaled(record):
         marker = (record.meta or {})["sr"]
+        if (record.meta or {}).get(META_PLACE_PENDING):
+            return _Verdict.PLACE
         if not force or not _params_changed(marker, sr):
             return None
     verdict = _Verdict.REDO if store.is_upscaled(record) else _Verdict.FRESH
@@ -177,7 +180,12 @@ async def find_pending_posters(
         found_verdict = verdict[record.url]
         if found_verdict is None:
             continue
-        cand = by_url.setdefault(record.url, PosterCandidate(record, path, restore=found_verdict is _Verdict.RESTORE))
+        cand = by_url.setdefault(
+            record.url,
+            PosterCandidate(
+                record, path, legacy=found_verdict is _Verdict.LEGACY, place_only=found_verdict is _Verdict.PLACE
+            ),
+        )
         cand.media.append((media, meta))
     return list(by_url.values())
 
@@ -193,6 +201,7 @@ def _place_poster(
     watermark_dir: Path | None,
     library_root: Path,
     batch: TrashBatch,
+    keep: bool,
 ) -> PlaceResult:
     with LibraryImagePlacer(
         config=config,
@@ -201,9 +210,14 @@ def _place_poster(
         watermark_dir=watermark_dir,
         library_root=library_root,
         trash_batch=batch,
-        keep=False,
+        keep=keep,
     ) as placer:
         return placer.place(source, target, cover=True)
+
+
+def _hhmm(text: str) -> time:
+    hour, minute = (int(x) for x in text.split(":"))
+    return time(hour, minute)
 
 
 class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult]):
@@ -221,6 +235,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         clock: Callable[[], datetime] = lambda: datetime.now().astimezone(),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         gpu_poll_seconds: float = 60.0,
+        tz: tzinfo | None = None,
     ) -> None:
         super().__init__(payload_t=PosterUpscalePayload, result_t=PosterUpscaleResult)
         self._repo = repo
@@ -230,53 +245,81 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         self._safe_dirs = safe_dirs
         self._watermark_dir = watermark_dir
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
-        self._ollama_factory = ollama_factory
         self._clock = clock
-        self._sleep = sleep
-        self._gpu_poll = gpu_poll_seconds
+        self._tz = tz
+        """本机时区; 缺省取系统本地时间 (按日期换算, 夏令时切换日也对)."""
+        self._gate = GpuGate(
+            config, repo, ollama_factory=ollama_factory, clock=clock, sleep=sleep, poll_seconds=gpu_poll_seconds
+        )
 
     async def _sr_producer(self, src: Path, out: Path) -> bool:
         return (await run_SR(src, out, self._config.sr, self._store.data_dir)).success
+
+    # --- 时间窗口 (本机时间) ---
+
+    def _local(self, moment: datetime) -> datetime:
+        return moment.astimezone(self._tz) if self._tz is not None else moment.astimezone()
+
+    def _at(self, day: date, at: time) -> datetime:
+        if self._tz is not None:
+            return datetime.combine(day, at, tzinfo=self._tz)
+        return datetime.combine(day, at).astimezone()
+
+    def _next_occurrence(self, now: datetime, at: time) -> datetime:
+        local = self._local(now)
+        end = self._at(local.date(), at)
+        return end if end > now else self._at(local.date() + timedelta(days=1), at)
 
     def _deadline(self, payload: PosterUpscalePayload) -> datetime | None:
         """截止时刻: ``deadline`` 与 ``window_end`` (本机时间 HH:MM, 取开跑之后最近的那个时刻) 里更早的."""
         now = self._clock()
         points: list[datetime] = []
         if payload.deadline is not None:
-            points.append(payload.deadline if payload.deadline.tzinfo else payload.deadline.astimezone())
+            given = payload.deadline
+            points.append(
+                given if given.tzinfo else (given.replace(tzinfo=self._tz) if self._tz else given.astimezone())
+            )
         if payload.window_end is not None:
-            hour, minute = (int(x) for x in payload.window_end.split(":"))
-            end = datetime.combine(now.date(), time(hour, minute), tzinfo=now.tzinfo)
-            points.append(end if end > now else end + timedelta(days=1))
+            points.append(self._next_occurrence(now, _hhmm(payload.window_end)))
         return min(points) if points else None
 
-    async def _translation_busy(self) -> bool:
-        tasks = await self._repo.list_tasks(
-            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=_TRANSLATING_TASKS, limit=1
-        )
-        return bool(tasks)
-
-    async def _gpu_ready(self, deadline: datetime | None, result: PosterUpscaleResult) -> bool:
-        """显存可用才往下做. 翻译在用时等到截止; 没给截止时刻就不等 (翻译任务可能正排在同一个 worker 后面)."""
-        llm = self._config.llm
-        if not llm.enabled:
+    def _in_window(self, payload: PosterUpscalePayload) -> bool:
+        if payload.window_start is None or payload.window_end is None:
             return True
-        api = self._ollama_factory(llm.base_url)
-        while True:
-            outcome = await clear_gpu(api, self._translation_busy)
-            result.unloaded.extend(m for m in outcome.unloaded if m not in result.unloaded)
-            if outcome.state is GuardState.FREE:
-                return True
-            if deadline is None or self._clock() >= deadline:
-                return False
-            await self._sleep(self._gpu_poll)
+        now = self._local(self._clock()).time()
+        start, end = _hhmm(payload.window_start), _hhmm(payload.window_end)
+        if start == end:
+            return True
+        return start <= now < end if start < end else (now >= start or now < end)
+
+    def _stop_reason(self, payload: PosterUpscalePayload, deadline: datetime | None) -> str | None:
+        if not self._in_window(payload):
+            return "outside_window"
+        if deadline is not None and self._clock() >= deadline:
+            return "deadline"
+        return None
+
+    # --- 入口 ---
 
     async def handle(self, payload: PosterUpscalePayload) -> TaskResult[PosterUpscaleResult]:
         if not self._config.sr.enabled:
             logger.warning("poster upscale not run: sr disabled")
             return TaskResult(success=False, result=PosterUpscaleResult(enabled=False), error=SR_DISABLED_MESSAGE)
 
-        candidates = await find_pending_posters(
+        result = PosterUpscaleResult()
+        deadline = self._deadline(payload)
+        reason = self._stop_reason(payload, deadline)
+        if reason is not None:
+            result.stop_reason = reason
+            logger.info("poster upscale not started", reason=reason)
+            return TaskResult(success=True, result=result)
+
+        reason = await self._repair_legacy(payload, deadline, result)
+        if reason is not None:
+            result.stop_reason = reason
+            return self._finish(result)
+
+        found = await find_pending_posters(
             self._repo,
             self._store,
             self._config.sr,
@@ -284,62 +327,170 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             media_file_ids=payload.media_file_ids,
             force=payload.force,
         )
-        result = PosterUpscaleResult(candidates=len(candidates))
+        # 修复没能取回原图的 (已在 repair_failed 里记过原因) 本次不能超分.
+        candidates = [c for c in found if not c.legacy]
+        result.candidates = len(candidates)
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
-        batch = TrashBatch.start(TrashBatchKind.UNKNOWN)
+        batch = TrashBatch.start(TrashBatchKind.POSTER_UPSCALE)
         attempted = 0
         total = len(candidates)
+        done = 0
         await self.report_progress(0, total, "upscale")
-        deadline = self._deadline(payload)
         for i, cand in enumerate(candidates, start=1):
             if payload.limit is not None and attempted >= payload.limit:
                 break
-            if deadline is not None and self._clock() >= deadline:
-                result.stop_reason = "deadline"
+            reason = self._stop_reason(payload, deadline)
+            if reason is None and not cand.place_only:
+                reason = await self._gate.wait(deadline, result.unloaded)
+            if reason is not None:
+                result.stop_reason = reason
                 break
-            if not await self._gpu_ready(deadline, result):
-                result.stop_reason = "deadline" if deadline is not None else "gpu_busy"
-                break
-            result.remaining = total - i
-            if cand.restore:
-                reason = (
-                    await self._store.restore_original(cand.resource, self._client)
+            try:
+                if cand.place_only:
+                    await self._place_and_track(cand, libraries, batch, result)
+                else:
+                    attempted += await self._upscale_one(cand, payload, libraries, batch, result)
+            except Exception as exc:  # 一张出错不能中断整批
+                result.failed += 1
+                self._note(result, f"{cand.resource.url}: 处理失败 ({exc})")
+                logger.warning("poster upscale item failed", url=cand.resource.url, error=str(exc))
+            done = i
+            await self.report_progress(i, total, f"{i}/{total}")
+
+        if result.stop_reason is not None or (payload.limit is not None and attempted >= payload.limit):
+            result.remaining = max(total - done, 0)
+        return self._finish(result)
+
+    def _finish(self, result: PosterUpscaleResult) -> TaskResult[PosterUpscaleResult]:
+        logger.info("poster upscale completed", **result.model_dump(exclude={"type", "notes"}))
+        ok = result.failed == 0 and result.place_failed == 0 and result.repair_failed == 0
+        return TaskResult(success=ok, result=result)
+
+    @staticmethod
+    def _note(result: PosterUpscaleResult, text: str) -> None:
+        if len(result.notes) < _NOTES_LIMIT:
+            result.notes.append(text)
+
+    # --- 旧资源修复 ---
+
+    async def _repair_legacy(
+        self, payload: PosterUpscalePayload, deadline: datetime | None, result: PosterUpscaleResult
+    ) -> str | None:
+        """带旧标记的资源取回原图; 返回非空表示被窗口拦下 (已做的保留, 下次接着做)."""
+        store = self._store
+        legacy = [r for r in await store.list_all() if store.has_legacy_marker(r)]
+        result.legacy_total = len(legacy)
+        for res in legacy:
+            if not res.url.startswith(("http://", "https://")):
+                continue  # 派生资源: 下面随源图一起重建
+            reason = self._stop_reason(payload, deadline)
+            if reason is not None:
+                return reason
+            if not store.restore_due(res, now=self._clock()):
+                result.repair_backoff += 1
+                continue
+            try:
+                # 先给以它为源的裁切海报打上「待重建」, 原图写回后清不掉的标记也能在下次接着重建.
+                for dep in await store.derived_dependents(res.url):
+                    await store.patch_meta(dep.url, set_={META_RECROP: True})
+                failure = (
+                    await store.restore_original(res, self._client)
                     if self._client is not None
                     else "没有可用的下载通道"
                 )
-                if reason is not None:
-                    self._skip_restore(result, cand, reason)
-                    await self.report_progress(i, total, f"{i}/{total}")
-                    continue
-            outcome = await self._store.upscale_in_place(
-                cand.resource, sr_args_dict(self._config.sr), self._sr_producer, force=payload.force
-            )
-            if outcome is UpscaleOutcome.UPSCALED:
-                attempted += 1
-                result.upscaled += 1
-                await self._update_library_posters(cand, libraries, batch, result)
-            elif outcome is UpscaleOutcome.FAILED:
-                attempted += 1
-                result.failed += 1
-            elif outcome is UpscaleOutcome.NO_ORIGINAL:
-                self._skip_restore(result, cand, "原图不在盘上")
+            except Exception as exc:
+                failure = f"处理出错: {exc}"
+            if failure is not None:
+                result.repair_failed += 1
+                self._note(result, f"{res.url}: 无法取回原图, 已跳过 ({failure})")
+                logger.warning("legacy original not restored", url=res.url, reason=failure)
+                continue
+            result.repaired += 1
+        return await self._recrop_derived(payload, deadline, result)
+
+    async def _recrop_derived(
+        self, payload: PosterUpscalePayload, deadline: datetime | None, result: PosterUpscaleResult
+    ) -> str | None:
+        store = self._store
+        for res in await store.list_all():
+            meta = res.meta if isinstance(res.meta, dict) else {}
+            if meta.get("op") != "crop" or not (store.has_legacy_marker(res) or meta.get(META_RECROP)):
+                continue
+            reason = self._stop_reason(payload, deadline)
+            if reason is not None:
+                return reason
+            failure = await self._recrop_one(res)
+            if failure is None:
+                result.recropped += 1
             else:
-                result.skipped += 1
-            await self.report_progress(i, total, f"{i}/{total}")
+                result.recrop_failed += 1
+                self._note(result, f"{res.url}: 无法按原图重新裁切, 已跳过 ({failure})")
+        return None
 
-        if result.stop_reason is not None:
-            result.remaining = max(
-                total - sum([result.upscaled, result.failed, result.skipped, result.restore_failed]), 0
-            )
-        logger.info("poster upscale completed", **result.model_dump(exclude={"type"}))
-        return TaskResult(success=result.failed == 0 and result.place_failed == 0, result=result)
+    async def _recrop_one(self, res: Resource) -> str | None:
+        meta = res.meta or {}
+        src_url, args = meta.get("src"), meta.get("args")
+        if not isinstance(src_url, str) or not isinstance(args, str):
+            return "缺少源图记录"
+        try:
+            ratio = float(args)
+        except ValueError:
+            return "手动裁切框按放大后的图量过, 无法自动重建"
+        src = await self._store.get_by_url(src_url)
+        if src is None or self._store.has_legacy_marker(src):
+            return "源图还没取回原图"
+        src_path = self._store.full_path(src)
+        quality = self._config.scraping.jpeg_quality
 
-    @staticmethod
-    def _skip_restore(result: PosterUpscaleResult, cand: PosterCandidate, reason: str) -> None:
-        result.restore_failed += 1
-        if len(result.notes) < _NOTES_LIMIT:
-            result.notes.append(f"{cand.resource.url}: 无法取回原图, 已跳过 ({reason})")
-        logger.warning("poster original not restored", url=cand.resource.url, reason=reason)
+        async def producer(dest: Path) -> bool:
+            return await asyncio.to_thread(crop_poster, src_path, dest, poster_ratio=ratio, jpeg_quality=quality)
+
+        return await self._store.rebuild_derived(res.url, producer)
+
+    # --- 逐张超分 ---
+
+    async def _upscale_one(
+        self,
+        cand: PosterCandidate,
+        payload: PosterUpscalePayload,
+        libraries: Mapping[int, Library],
+        batch: TrashBatch,
+        result: PosterUpscaleResult,
+    ) -> int:
+        """返回计入「尝试」的数 (成功与失败 1, 跳过 0)."""
+        outcome = await self._store.upscale_in_place(
+            cand.resource, sr_args_dict(self._config.sr), self._sr_producer, force=payload.force
+        )
+        if outcome is UpscaleOutcome.UPSCALED:
+            result.upscaled += 1
+            await self._place_and_track(cand, libraries, batch, result)
+            return 1
+        if outcome is UpscaleOutcome.FAILED:
+            result.failed += 1
+            return 1
+        if outcome is UpscaleOutcome.NO_ORIGINAL:
+            result.repair_failed += 1
+            self._note(result, f"{cand.resource.url}: 原图不在盘上, 已跳过")
+        else:
+            result.skipped += 1
+        return 0
+
+    async def _place_and_track(
+        self,
+        cand: PosterCandidate,
+        libraries: Mapping[int, Library],
+        batch: TrashBatch,
+        result: PosterUpscaleResult,
+    ) -> None:
+        """放进库内; 有放图失败就记「待放图」(下次只重试放图), 全部成功就清掉."""
+        ok = await self._update_library_posters(cand, libraries, batch, result)
+        url = cand.resource.url
+        if ok:
+            if cand.place_only:
+                await self._store.patch_meta(url, remove=[META_PLACE_PENDING])
+        else:
+            result.place_pending += 1
+            await self._store.patch_meta(url, set_={META_PLACE_PENDING: True})
 
     async def _update_library_posters(
         self,
@@ -347,43 +498,78 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         libraries: Mapping[int, Library],
         batch: TrashBatch,
         result: PosterUpscaleResult,
-    ) -> None:
-        """已整理 (库内海报路径上已有文件) 的影片: 用超分后的海报替换库内那份."""
+    ) -> bool:
+        """已整理 (库内海报路径上已有文件) 的影片: 用超分后的海报替换库内那份. 返回是否没有放图失败."""
         record = await self._store.get_by_url(cand.resource.url)
         if record is None:
-            return
+            return True
         source = self._store.served(record)[0]
-        for media, metadata in cand.media:
+        ok = True
+        for media, _ in cand.media:
             library = libraries.get(media.library_id) if media.library_id is not None else None
             if library is None:
                 continue
+            if normalize_link_template(library.link_template) is not None:
+                self._note(result, f"{media.path}: 库设置了链接模板, 海报位置不确定, 只更新资源")
+                continue
             try:
-                genders = await self._repo.get_actor_genders(metadata.actors)
-                file_info = parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle)
-                target = resolve_companion_paths(
-                    library,
-                    metadata,
-                    Path(media.path),
-                    file_info=file_info,
-                    safe_dirs=self._safe_dirs,
-                    actor_genders=genders,
-                ).poster
-                if not await asyncio.to_thread(target.is_file):
-                    continue  # 未整理或库里没有海报: 只更新资源
                 async with await self._locks.get(media.library_id):
-                    placed = await _place_poster(
-                        source,
-                        target,
-                        config=self._config,
-                        file_info=file_info,
-                        content_type=metadata.content_type,
-                        watermark_dir=self._watermark_dir,
-                        library_root=Path(library.path),
-                        batch=batch,
-                    )
+                    placed = await self._place_one(cand, media, library, source, batch, result)
             except Exception as exc:  # 一个文件出错不能中断整批
                 logger.warning("library poster update failed", path=media.path, error=str(exc))
                 result.place_failed += 1
+                ok = False
                 continue
             if placed is PlaceResult.WRITTEN:
                 result.placed += 1
+            elif placed is PlaceResult.KEPT:
+                result.place_kept += 1
+        return ok
+
+    async def _place_one(
+        self,
+        cand: PosterCandidate,
+        media: MediaFile,
+        library: Library,
+        source: Path,
+        batch: TrashBatch,
+        result: PosterUpscaleResult,
+    ) -> PlaceResult | None:
+        """库锁内重新读影片与条目 (判定到现在可能已变), 确认第一张本地海报仍是这个资源再渲染路径、放图."""
+        if media.id is None:
+            return None
+        fresh = await self._repo.get_media_file(media.id)
+        metadata = await self._repo.get_metadata(fresh.metadata_id) if fresh and fresh.metadata_id is not None else None
+        if fresh is None or metadata is None or metadata.discarded_at is not None:
+            self._note(result, f"{media.path}: 影片已不存在或已弃置, 跳过放图")
+            return None
+        first = await _local_poster(self._store, metadata.poster_urls or [])
+        if first is None or first[0].url != cand.resource.url:
+            self._note(result, f"{media.path}: 影片的海报已换成别的图, 跳过放图")
+            return None
+        definition = await sync_effective_definition(self._repo, fresh, is_vr=metadata.vr)
+        file_info = replace(
+            parse_file_info(fresh.path, has_external_subtitle=fresh.has_external_subtitle), definition=definition
+        )
+        genders = await self._repo.get_actor_genders(metadata.actors)
+        target = resolve_companion_paths(
+            library,
+            metadata,
+            Path(fresh.path),
+            file_info=file_info,
+            safe_dirs=self._safe_dirs,
+            actor_genders=genders,
+        ).poster
+        if not await asyncio.to_thread(target.is_file):
+            return None  # 未整理或库里没有海报: 只更新资源
+        return await _place_poster(
+            source,
+            target,
+            config=self._config,
+            file_info=file_info,
+            content_type=metadata.content_type,
+            watermark_dir=self._watermark_dir,
+            library_root=Path(library.path),
+            batch=batch,
+            keep=self._config.scraping.keep_existing_images,
+        )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from PIL import Image
@@ -37,6 +37,7 @@ def _cfg(*, enabled: bool = True) -> HotSettings:
     cfg = HotSettings()
     cfg.sr.enabled = enabled
     cfg.watermark.enabled = False
+    cfg.scraping.keep_existing_images = False  # 放图测试要替换库内已有的海报
     return cfg
 
 
@@ -183,8 +184,8 @@ async def test_force_redoes_from_original_only_when_params_changed(
 class _Client:
     """替身下载通道: 按预设结果写出原图."""
 
-    def __init__(self, *, ok: bool = True, placeholder: bool = False) -> None:
-        self.ok, self.placeholder, self.downloads = ok, placeholder, 0
+    def __init__(self, *, ok: bool = True, placeholder: bool = False, size: tuple[int, int] = _SMALL) -> None:
+        self.ok, self.placeholder, self.size, self.downloads = ok, placeholder, size, 0
 
     async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
         self.downloads += 1
@@ -194,7 +195,7 @@ class _Client:
         if not self.ok:
             return False
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(_jpeg(_SMALL, "blue"))
+        dest.write_bytes(_jpeg(self.size, "blue"))
         return True
 
     async def get_filesize(self, url: str, **kwargs: object) -> int | None:
@@ -238,7 +239,11 @@ async def test_legacy_inplace_restored_and_redone_by_default(
         PosterUpscalePayload()  # 不带 force: 旧的就地覆盖资源默认就处理
     )
 
-    assert result.result is not None and (result.result.upscaled, result.result.restore_failed) == (1, 0)
+    assert result.result is not None and (
+        result.result.upscaled,
+        result.result.repaired,
+        result.result.repair_failed,
+    ) == (1, 1, 0)
     assert client.downloads == 1
     record = await resource_store.get_by_url("https://s/p.jpg")
     assert record is not None
@@ -249,11 +254,11 @@ async def test_legacy_inplace_restored_and_redone_by_default(
 
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
-    ("client", "remote", "reason"),
+    ("client", "reason"),
     [
-        pytest.param(_Client(ok=False), True, "重新下载失败", id="下载失败"),
-        pytest.param(_Client(placeholder=True), True, "占位图", id="占位图"),
-        pytest.param(_Client(), False, "派生资源", id="派生资源无来源"),
+        pytest.param(_Client(ok=False), "重新下载失败", id="下载失败"),
+        pytest.param(_Client(placeholder=True), "占位图", id="占位图"),
+        pytest.param(_Client(size=(500, 300)), "尺寸与原图不符", id="尺寸不符"),
     ],
 )
 async def test_missing_original_not_restorable_is_skipped_with_reason(
@@ -262,24 +267,26 @@ async def test_missing_original_not_restorable_is_skipped_with_reason(
     tmp_path: Path,
     fake_sr: list[Path],
     client: _Client,
-    remote: bool,
     reason: str,
 ) -> None:
     cfg = _cfg()
-    await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=remote)
+    await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=True)
     calls_before = len(fake_sr)
-    before = {p: p.read_bytes() for p in (resource_store.data_dir / "resources").rglob("*") if p.is_file()}
+    before = _snapshot(resource_store)
 
     result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
         PosterUpscalePayload()
     )
 
-    assert result.success and result.result is not None
-    assert (result.result.upscaled, result.result.restore_failed) == (0, 1)
+    assert result.result is not None
+    assert (result.result.upscaled, result.result.repaired, result.result.repair_failed) == (0, 0, 1)
     assert reason in result.result.notes[0]
     assert len(fake_sr) == calls_before  # 没有在已超分的图上叠加
-    after = {p: p.read_bytes() for p in (resource_store.data_dir / "resources").rglob("*") if p.is_file()}
-    assert after == before  # 盘上现有那份不动
+    assert _snapshot(resource_store) == before  # 盘上现有那份不动
+
+
+def _snapshot(store: ResourceStore) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for p in (store.data_dir / "resources").rglob("*") if p.is_file()}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -520,3 +527,438 @@ async def test_gpu_check_skipped(
 
     assert result.result is not None and result.result.upscaled == 1
     assert ollama.unloaded == []
+
+
+# --- 旧资源修复: 全部旧标记资源 (封面、海报、裁切) 取回原图, 随之重新裁切 ---
+
+
+async def _mark_legacy(store: ResourceStore, url: str, data: bytes, *, scale: int = 2) -> None:
+    """把资源文件写成放大后的字节并打上旧标记 (有 sr、没有成品路径)."""
+    record = await store.get_by_url(url)
+    assert record is not None
+    store.full_path(record).write_bytes(data)
+    async with AsyncSession(store._engine, expire_on_commit=False) as session:
+        row = (await session.exec(select(Resource).where(Resource.url == url))).one()
+        row.size, row.content_hash = len(data), ResourceStore._hash_file(store.full_path(record))
+        row.meta = {**(row.meta or {}), "sr": {"preset": "x", "scale": scale}}
+        session.add(row)
+        await session.commit()
+
+
+async def _thumb_with_crop(
+    repo: Repository, store: ResourceStore, tmp_path: Path, *, crop_own_marker: bool, args: str = "0.7000"
+) -> tuple[str, str]:
+    """封面 (旧标记, 放大过) 与从它裁出的海报 (按放大后的封面裁的); 返回 (封面 locator, 海报内部 URL)."""
+    lib_id, root = await _setup(repo, tmp_path)
+    thumb = "https://s/t.jpg"
+    assert await store.acquire(thumb, _Client()) is not None  # type: ignore[arg-type]
+    await _mark_legacy(store, thumb, _jpeg(_SR_SIZE, "green"))
+    big_crop = _jpeg((753, 1076), "green")
+
+    async def producer(dest: Path) -> bool:
+        dest.write_bytes(big_crop)
+        return True
+
+    crop = await store.acquire_derived(thumb, "crop", args, producer)
+    assert crop is not None
+    if crop_own_marker:
+        await _mark_legacy(store, crop.url, big_crop)
+    poster = f"/api/resources/{store.url_hash(crop.url)}"
+    await _film(repo, lib_id, root, "A-001", poster, organized=False)
+    return thumb, poster
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("crop_own_marker", [True, False], ids=["裁切自带旧标记", "裁切只是从放大封面裁的"])
+async def test_legacy_thumb_restored_and_crop_rebuilt_from_original(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path], crop_own_marker: bool
+) -> None:
+    thumb, _poster_url = await _thumb_with_crop(repo, resource_store, tmp_path, crop_own_marker=crop_own_marker)
+    crop_url = derived_locator(thumb, "crop", "0.7000")
+    before = await resource_store.get_by_url(crop_url)
+    assert before is not None
+    cfg, client = _cfg(), _Client()
+
+    result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=client).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    assert result.result is not None
+    # 封面只写回原图、清标记, 不超分; 裁切按原图重新裁, 然后作为海报正常超分.
+    assert (result.result.repaired, result.result.recropped, result.result.upscaled) == (1, 1, 1)
+    thumb_rec = await resource_store.get_by_url(thumb)
+    assert thumb_rec is not None and "sr" not in thumb_rec.meta
+    assert Image.open(resource_store.full_path(thumb_rec)).size == _SMALL
+    after = await resource_store.get_by_url(crop_url)
+    assert after is not None
+    assert (after.url, after.file_path) == (before.url, before.file_path)  # 位置不变: 读取路径不会 404
+    assert await resource_store.get_by_url_hash(resource_store.url_hash(after.url)) is not None
+    assert after.content_hash != before.content_hash
+    assert Image.open(resource_store.full_path(after)).size == (376, 538)  # 按 800x538 的原图裁
+    assert resource_store.is_upscaled(after) and "sr_recrop" not in after.meta
+    assert fake_sr == [resource_store.full_path(after)]  # 超分的是重新裁出来的原图, 封面没被超分
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_crop_of_restored_thumb_is_not_rebuilt_and_noted(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    await _thumb_with_crop(repo, resource_store, tmp_path, crop_own_marker=False, args="10,20,300,400")
+
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg(), web_client=_Client()).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    assert result.result is not None and (result.result.repaired, result.result.recrop_failed) == (1, 1)
+    assert any("手动裁切" in n for n in result.result.notes)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_derived_legacy_without_restored_source_is_skipped(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    cfg = _cfg()
+    await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=False)
+
+    result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=_Client()).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    assert result.result is not None and (result.result.recropped, result.result.recrop_failed) == (0, 1)
+    assert fake_sr == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_restore_backs_off_for_seven_days(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    cfg = _cfg()
+    await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=True)
+    failing = _Client(ok=False)
+    now = datetime(2026, 12, 9, 2, 0).astimezone()
+    handler = PosterUpscaleHandler(repo, resource_store, cfg, web_client=failing, clock=lambda: now)  # type: ignore[arg-type]
+
+    first = await handler.handle(PosterUpscalePayload())
+    second = await handler.handle(PosterUpscalePayload())  # 退避期内不重试
+    later = datetime(2026, 12, 17, 2, 0).astimezone()
+    handler_later = PosterUpscaleHandler(repo, resource_store, cfg, web_client=failing, clock=lambda: later)  # type: ignore[arg-type]
+    third = await handler_later.handle(PosterUpscalePayload())
+
+    assert first.result is not None and first.result.repair_failed == 1
+    assert second.result is not None and (second.result.repair_backoff, second.result.repair_failed) == (1, 0)
+    assert failing.downloads == 2  # 第一次与过了 7 天的那次
+    assert third.result is not None and third.result.repair_failed == 1
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None and record.meta["sr_restore_fail"]["count"] == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_write_back_failure_keeps_disk(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from amane.media import resource_store as rs
+
+    cfg = _cfg()
+    await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=True)
+    before = _snapshot(resource_store)
+
+    async def boom(src: Path, dst: Path) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(rs, "_replace_with_retry", boom)
+    result = await PosterUpscaleHandler(repo, resource_store, cfg, web_client=_Client()).handle(  # type: ignore[arg-type]
+        PosterUpscalePayload()
+    )
+
+    assert result.result is not None and result.result.repair_failed == 1
+    assert "写回原图失败" in result.result.notes[0]
+    assert _snapshot(resource_store) == before
+    record = await resource_store.get_by_url("https://s/p.jpg")
+    assert record is not None and resource_store.has_legacy_marker(record)  # 记录仍是旧标记, 没有半截
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_item_crash_does_not_stop_the_batch(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p1", _SMALL))
+    await _film(repo, lib_id, root, "A-002", await _poster(resource_store, "p2", _SMALL))
+    real = resource_store.upscale_in_place
+    seen: list[str] = []
+
+    async def flaky(resource: Resource, *args: object, **kwargs: object):
+        seen.append(resource.url)
+        if len(seen) == 1:
+            raise RuntimeError("disk exploded")
+        return await real(resource, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(resource_store, "upscale_in_place", flaky)
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+
+    assert result.result is not None and (result.result.failed, result.result.upscaled) == (1, 1)
+    assert "disk exploded" in result.result.notes[0]
+
+
+# --- 时间窗口: window_start / 夏令时 ---
+
+
+def _handler_at(repo: Repository, store: ResourceStore, when: datetime, **kw: object) -> PosterUpscaleHandler:
+    return PosterUpscaleHandler(repo, store, _cfg(), clock=lambda: when, **kw)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("hour", "inside"),
+    [(1, False), (2, True), (7, True), (8, False), (14, False)],
+)
+async def test_window_start_outside_window_stops_before_any_work(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path], hour: int, inside: bool
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    handler = _handler_at(repo, resource_store, datetime(2026, 12, 9, hour, 30).astimezone())
+
+    result = await handler.handle(PosterUpscalePayload(window_start="02:00", window_end="08:00"))
+
+    assert result.success and result.result is not None
+    assert (result.result.stop_reason is None, result.result.upscaled == 1) == (inside, inside)
+    assert inside or result.result.stop_reason == "outside_window"
+    assert len(fake_sr) == (1 if inside else 0)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_window_stops_between_items_when_it_closes(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    for i in range(3):
+        await _film(repo, lib_id, root, f"A-{i:03d}", await _poster(resource_store, f"p{i}", _SMALL))
+    clock = _Clock(datetime(2026, 12, 9, 7, 0).astimezone(), step=timedelta(minutes=40))
+
+    async def run(inp: Path, out: Path, cfg: object, data_dir: Path, **kwargs: object) -> SrResult:
+        clock.now += clock.step  # 07:40, 08:20
+        out.write_bytes(_jpeg(_SR_SIZE, "green"))
+        return SrResult(success=True, output=out)
+
+    monkeypatch.setattr(mod, "run_SR", run)
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg(), clock=clock).handle(
+        PosterUpscalePayload(window_start="02:00", window_end="08:00")
+    )
+
+    assert result.result is not None
+    assert (result.result.upscaled, result.result.remaining, result.result.stop_reason) == (2, 1, "outside_window")
+
+
+def test_window_start_requires_window_end() -> None:
+    with pytest.raises(ValueError, match="window_end"):
+        PosterUpscalePayload(window_start="02:00")
+    assert PosterUpscalePayload(window_start="22:00", window_end="06:00").window_start == "22:00"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_overnight_window_and_dst_day_use_local_calendar(repo: Repository, resource_store: ResourceStore) -> None:
+    from zoneinfo import ZoneInfo
+
+    halifax = ZoneInfo("America/Halifax")
+    payload = PosterUpscalePayload(window_start="22:00", window_end="06:00")
+    for hour, inside in ((23, True), (3, True), (6, False), (12, False), (22, True)):
+        h = _handler_at(repo, resource_store, datetime(2026, 12, 9, hour, 0, tzinfo=halifax), tz=halifax)
+        assert h._in_window(payload) is inside, hour
+    # 2026-03-08 02:00 本机 AST 跳到 03:00 ADT: 08:00 截止是 ADT (UTC-3) = 11:00 UTC, 不是按开跑时偏移算出的 12:00 UTC.
+    before = datetime(2026, 3, 8, 1, 30, tzinfo=halifax)
+    dst = _handler_at(repo, resource_store, before, tz=halifax)
+    end = dst._deadline(PosterUpscalePayload(window_start="01:00", window_end="08:00"))
+    assert end is not None and end.astimezone(ZoneInfo("UTC")).hour == 11
+    # 次日 (本机时间 08:00) 的下一个出现也按日期换算.
+    after_close = _handler_at(repo, resource_store, datetime(2026, 3, 8, 9, 0, tzinfo=halifax), tz=halifax)
+    nxt = after_close._deadline(PosterUpscalePayload(window_start="01:00", window_end="08:00"))
+    assert nxt is not None and nxt.astimezone(halifax).day == 9 and nxt.astimezone(halifax).hour == 8
+
+
+# --- 放图: 链接模板 / 库锁内复核 / 水印分辨率 / keep / 失败重试 / 回收批次 ---
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_with_link_template_is_not_touched(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    await repo.update_library(lib_id, link_template="{studio}/{number}")
+
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+
+    assert result.result is not None and (result.result.upscaled, result.result.placed) == (1, 0)
+    assert (root / "S" / "A-001" / "poster.jpg").read_bytes() == b"old-poster"
+    assert any("链接模板" in n for n in result.result.notes)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_poster_swapped_during_upscale_is_not_placed(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    media_id = await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    other = await _poster(resource_store, "other", _SMALL)
+
+    async def run(inp: Path, out: Path, cfg: object, data_dir: Path, **kwargs: object) -> SrResult:
+        media = await repo.get_media_file(media_id)
+        assert media is not None and media.metadata_id is not None
+        await repo.update_metadata(media.metadata_id, poster_urls=[other])  # 超分期间影片换了海报
+        out.write_bytes(_jpeg(_SR_SIZE, "green"))
+        return SrResult(success=True, output=out)
+
+    monkeypatch.setattr(mod, "run_SR", run)
+    result = await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(
+        PosterUpscalePayload(media_file_ids=[media_id])
+    )
+
+    assert result.result is not None and (result.result.upscaled, result.result.placed) == (1, 0)
+    assert (root / "S" / "A-001" / "poster.jpg").read_bytes() == b"old-poster"
+    assert any("换成别的图" in n for n in result.result.notes)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_watermark_uses_effective_definition(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    media_id = await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    await repo.update_media_file(media_id, video_width=3840, video_height=2160)
+    seen: list[object] = []
+    real = mod._place_poster
+
+    def spy(source: Path, target: Path, **kwargs: Any):
+        seen.append(kwargs["file_info"].definition)
+        return real(source, target, **kwargs)
+
+    monkeypatch.setattr(mod, "_place_poster", spy)
+    await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+
+    media = await repo.get_media_file(media_id)
+    assert media is not None and media.definition is not None
+    assert seen == [media.definition]  # 取实测宽高换算的有效分辨率, 不是文件名里的
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keep_existing_images_keeps_library_poster(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    cfg = _cfg()
+    cfg.scraping.keep_existing_images = True
+
+    result = await PosterUpscaleHandler(repo, resource_store, cfg).handle(PosterUpscalePayload())
+
+    assert result.result is not None and (result.result.upscaled, result.result.placed, result.result.place_kept) == (
+        1,
+        0,
+        1,
+    )
+    assert (root / "S" / "A-001" / "poster.jpg").read_bytes() == b"old-poster"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_placement_is_retried_next_run_without_upscaling_again(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    real = mod._place_poster
+    state = {"fail": True}
+
+    def flaky(*args: Any, **kwargs: Any):
+        if state["fail"]:
+            raise OSError("share offline")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_place_poster", flaky)
+    handler = PosterUpscaleHandler(repo, resource_store, _cfg())
+
+    first = await handler.handle(PosterUpscalePayload())
+    pending = await find_pending_posters(repo, resource_store, _cfg().sr)
+    state["fail"] = False
+    second = await handler.handle(PosterUpscalePayload())
+    third = await handler.handle(PosterUpscalePayload())
+
+    assert first.result is not None and (
+        first.result.upscaled,
+        first.result.place_failed,
+        first.result.place_pending,
+    ) == (1, 1, 1)
+    assert [c.place_only for c in pending] == [True]  # 成品已有, 只差放图: 仍算待做
+    assert second.result is not None and (second.result.upscaled, second.result.placed) == (0, 1)
+    assert len(fake_sr) == 1  # 第二次没有重新超分
+    assert third.result is not None and third.result.candidates == 0
+    assert (root / "S" / "A-001" / "poster.jpg").read_bytes() != b"old-poster"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_poster_goes_into_poster_upscale_trash_batch(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    fake_sr: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from amane.library import TrashBatch, TrashBatchKind
+
+    lib_id, root = await _setup(repo, tmp_path)
+    await _film(repo, lib_id, root, "A-001", await _poster(resource_store, "p", _SMALL))
+    kinds: list[TrashBatchKind] = []
+    real = TrashBatch.start
+
+    def spy(kind: TrashBatchKind, *a: object, **k: object):
+        kinds.append(kind)
+        return real(kind, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(mod.TrashBatch, "start", staticmethod(spy))
+    await PosterUpscaleHandler(repo, resource_store, _cfg()).handle(PosterUpscalePayload())
+
+    assert kinds == [TrashBatchKind.POSTER_UPSCALE] and TrashBatchKind.POSTER_UPSCALE.value == "poster_upscale"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_gpu_busy_with_single_worker_stops_instead_of_waiting(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+) -> None:
+    await _many(repo, resource_store, tmp_path, 1)
+    await repo.create_task(TaskType.SCRAPE, ScrapePayload(number="A-000", media_file_id=1))
+    cfg = _llm_cfg()
+    cfg.worker.concurrency = 1
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    handler = PosterUpscaleHandler(
+        repo,
+        resource_store,
+        cfg,
+        ollama_factory=lambda url: _FakeOllama(["m"]),
+        sleep=sleep,
+        clock=_Clock(datetime(2026, 12, 9, 3, 0).astimezone()),
+    )
+
+    result = await handler.handle(PosterUpscalePayload(window_end="08:00"))  # 给了窗口也不空占唯一的 worker
+
+    assert result.result is not None and (result.result.stop_reason, result.result.upscaled) == ("gpu_busy", 0)
+    assert sleeps == [] and result.result.remaining == 1
