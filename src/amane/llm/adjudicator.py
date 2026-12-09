@@ -1,16 +1,16 @@
 """旧 NFO 与网上数据冲突时由大模型裁决.
 
 只允许在候选里选 (NFO 值 / 网上值 / 列表字段两边合并 / 单值字段的「多数站的值」) 或判「无法判断」, 不允许编写新值:
-写进库的值必须有出处. 一部片的冲突字段分两组各发一次请求: 简介 (``PLOT_GROUP``) 单独一组, 其余字段一组.
-简介常带模型会拒答的内容, 单独成组才不会连累其它字段. 输出约定为 JSON 正文而非工具调用,
+写进库的值必须有出处. 一部片的冲突字段默认合成一次请求; 答复为空 / 无法解析 / 含拒答时,
+再拆成简介 (``PLOT_GROUP``) 与其余字段两组重问 (简介常带模型会拒答的内容), 一组失败不连累另一组. 输出约定为 JSON 正文而非工具调用,
 中转站与国内厂商对工具调用的支持参差不齐.
 请求失败、正文不是约定的 JSON、或某字段缺答时, 该字段一律判「无法判断」, 由调用方转人工; 不抛异常.
-简介组被模型拒答 (正文里明确拒绝评估) 或答复不是约定的 JSON 时, 按固定规则保留 NFO 简介 (``PLOT_REFUSAL_REASON``), 不转人工.
+简介组被模型明确拒答 (空正文、正文或「无法判断」的理由开头是拒绝) 时, 按固定规则保留 NFO 简介 (``PLOT_REFUSAL_REASON``), 不转人工.
 """
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -53,7 +53,9 @@ class Ruling(BaseModel):
     confidence: float = Field(ge=0, le=1)
     reason: str = ""
     rule: bool = False
-    """按固定规则定的 (拒答保留 NFO 简介、演员别名一致、演员只有单一来源): 不看把握度, 落库时不记把握度."""
+    """按固定规则定的 (拒答保留 NFO 简介、演员别名一致、演员兜底规则): 不看把握度, 落库时不记把握度."""
+    failed: bool = False
+    """该字段所在的一组请求失败或答复无法解析 (只在 ``choice`` 为 undecided 时): 手动重试不动记录, 刮削路径当作无法判断."""
 
 
 UNDECIDED = Ruling(choice=Choice.UNDECIDED, confidence=0, reason="")
@@ -61,12 +63,15 @@ UNDECIDED = Ruling(choice=Choice.UNDECIDED, confidence=0, reason="")
 PLOT_GROUP: frozenset[MetadataField] = frozenset({MetadataField.PLOT})
 """单独发一次请求的字段 (简介常带模型会拒答的内容)."""
 
-PLOT_REFUSAL_REASON = "模型拒答, 按规则保留 NFO 简介"
+AUTO_RULE_PREFIX = "兜底规则:"
+"""规则裁决的理由前缀. 与 ``RULE_REASON_PREFIX`` ("规则:", 规则层定值且不加锁的行) 故意不同: 这类行加锁、清行时要解锁."""
+
+PLOT_REFUSAL_REASON = f"{AUTO_RULE_PREFIX} 模型拒答, 按规则保留 NFO 简介"
 """简介组被拒答或答复无法解析时的固定规则: 旧 NFO 的简介是用户整理过的, 优先保留. 记入判定记录的理由."""
 
 _REFUSAL = re.compile(
     r"^\s*(?:I(?:\s+(?:won'?t|will\s+not|can'?t|cannot|am\s+unable|am\s+not\s+able)|['’]m\s+(?:unable|not\s+able))"
-    r"|Sorry,?\s+(?:but\s+)?I|我(?:不会|无法|不能)(?:评估|协助|处理|帮|判断这)|无法协助|拒绝(?:评估|回答|处理))",
+    r"|(?:I['’]m\s+)?sorry,?\s+(?:but\s+)?(?:I|this|that)|我(?:不会|无法|不能)(?:评估|协助|处理|帮|判断这)|无法协助|拒绝(?:评估|回答|处理))",
     re.IGNORECASE,
 )
 
@@ -311,13 +316,32 @@ def parse_rulings(text: str | None, conflicts: Sequence[FieldComparison]) -> dic
     return parsed if parsed is not None else {c.field: UNDECIDED for c in conflicts}
 
 
-def _plot_group_rulings(text: str | None, group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling] | None:
-    """简介组的解析: 请求失败 (无正文) 返回 None; 拒答或答复不是约定的 JSON 时按固定规则保留 NFO 简介."""
+def _refused(rulings: Mapping[MetadataField, Ruling]) -> bool:
+    """有字段「无法判断」的理由是明确拒答 (选了 nfo / online 等的理由里出现类似措辞不算)."""
+    return any(r.choice is Choice.UNDECIDED and is_refusal(r.reason) for r in rulings.values())
+
+
+def _failed(group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+    """请求失败或答复无法解析的一组: 判无法判断并标 ``failed``, 重试路径据此不动记录."""
+    return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, failed=True) for c in group}
+
+
+def _group_rulings(text: str | None, group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+    """一组字段的答复 (``text`` 为 None = 请求失败) 解析成裁决.
+
+    简介组: 明确拒答 (空正文、正文开头拒绝、或判无法判断而理由是拒答) 按固定规则保留 NFO 简介; 其余无法解析的算失败.
+    """
     if text is None:
-        return None
+        return _failed(group)
+    plot = group[0].field in PLOT_GROUP
     parsed = parse_rulings_strict(text, group)
-    if parsed is None or any(is_refusal(r.reason) for r in parsed.values()):
-        logger.info("adjudicator plot group refused or unparsable, keep nfo plot by rule")
+    if parsed is None:
+        if plot and (not text.strip() or is_refusal(text)):
+            logger.info("adjudicator plot group refused, keep nfo plot by rule")
+            return {c.field: plot_rule_ruling() for c in group}
+        return _failed(group)
+    if plot and _refused(parsed):
+        logger.info("adjudicator plot group refused, keep nfo plot by rule")
         return {c.field: plot_rule_ruling() for c in group}
     return parsed
 
@@ -330,34 +354,41 @@ def split_groups(conflicts: Sequence[FieldComparison]) -> list[list[FieldCompari
 
 
 class _BaseAdjudicator:
-    """提示词与解析共用; 子类只实现 ``_ask``."""
+    """提示词与解析共用; 子类只实现 ``_ask``.
+
+    默认一部片的全部冲突字段 (含简介) 合成一次请求; 只有答复为空 / 无法解析 / 含拒答时, 才拆成「简介」与「其余」两组重问,
+    一组失败不连累另一组 (失败组的裁决带 ``failed``).
+    """
 
     async def _ask(self, number: str, system: str, user: str) -> str | None:
         """发一次请求取正文; 失败返回 None."""
         raise NotImplementedError
 
-    async def _ask_group(self, number: str, group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling] | None:
-        text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, group))
-        if group[0].field in PLOT_GROUP:
-            return _plot_group_rulings(text, group)
-        return parse_rulings_strict(text, group)
+    async def _split(
+        self, number: str, conflicts: Sequence[FieldComparison], first_text: str | None
+    ) -> dict[MetadataField, Ruling] | None:
+        """合并请求不可用时按组重问. ``first_text`` 是合并请求的正文 (只有一组时直接复用它, 不重复提问); 每组都失败返回 None."""
+        groups = split_groups(conflicts)
+        out: dict[MetadataField, Ruling] = {}
+        for group in groups:
+            text = first_text if len(groups) == 1 and first_text is not None else None
+            if text is None:
+                text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, group))
+            out.update(_group_rulings(text, group))
+        return None if out and all(r.failed for r in out.values()) else out
 
     async def try_adjudicate(
         self, number: str, conflicts: Sequence[FieldComparison]
     ) -> dict[MetadataField, Ruling] | None:
-        """各组各发一次请求, 一组失败不连累另一组 (该组字段判无法判断); 每一组都失败才返回 None."""
-        groups = split_groups(conflicts)
-        if not groups:
+        if not conflicts:
             return {}
-        out: dict[MetadataField, Ruling] = {}
-        failed = 0
-        for group in groups:
-            rulings = await self._ask_group(number, group)
-            if rulings is None:
-                failed += 1
-                rulings = {c.field: UNDECIDED for c in group}
-            out.update(rulings)
-        return None if failed == len(groups) else out
+        text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, conflicts))
+        if text is None:
+            return None
+        parsed = parse_rulings_strict(text, conflicts)
+        if parsed is not None and not _refused(parsed):
+            return parsed
+        return await self._split(number, conflicts, text)
 
     async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
         rulings = await self.try_adjudicate(number, conflicts)
@@ -370,37 +401,36 @@ class _BaseAdjudicator:
         user = f"{head}\n{build_identity_block(number, question)}\n"
         return await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
 
-    async def _plot_rulings(
-        self, number: str, conflicts: Sequence[FieldComparison]
+    async def _identity_rulings(
+        self, number: str, conflicts: Sequence[FieldComparison], text: str | None
     ) -> dict[MetadataField, Ruling] | None:
-        plot = [c for c in conflicts if c.field in PLOT_GROUP]
-        if not plot:
+        """身份请求的字段裁决: 合并请求答得好就用它; 无法解析或含拒答时, 字段另按组重问 (不带身份问题)."""
+        if not conflicts:
             return {}
-        return await self._ask_group(number, plot)
+        parsed = parse_rulings_strict(text, conflicts)
+        if text is not None and (parsed is None or _refused(parsed)):
+            return await self._split(number, conflicts, None)
+        return parsed
 
     async def try_adjudicate_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
     ) -> Adjudication | None:
-        # 身份问题与简介以外的冲突字段一次问; 简介另起一次, 被拒答不拖累身份判断.
-        rest = [c for c in conflicts if c.field not in PLOT_GROUP]
-        text = await self._ask_identity(number, rest, question)
+        text = await self._ask_identity(number, conflicts, question)
         identity = parse_identity_strict(text)
-        rulings = parse_rulings_strict(text, rest) if rest else {}
-        plot = await self._plot_rulings(number, conflicts)
-        if identity is None or rulings is None or plot is None:
+        if identity is None:
             return None
-        return Adjudication(rulings={**rulings, **plot}, identity=identity)
+        rulings = await self._identity_rulings(number, conflicts, text)
+        return None if rulings is None else Adjudication(rulings=rulings, identity=identity)
 
     async def adjudicate_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
     ) -> Adjudication:
         # 刮削路径: 字段裁决与身份判断各算各的, 一边漏答不拖累另一边.
-        rest = [c for c in conflicts if c.field not in PLOT_GROUP]
-        text = await self._ask_identity(number, rest, question)
-        plot = await self._plot_rulings(number, conflicts) or {
-            c.field: UNDECIDED for c in conflicts if c.field in PLOT_GROUP
-        }
-        return Adjudication(rulings={**parse_rulings(text, rest), **plot}, identity=parse_identity(text))
+        text = await self._ask_identity(number, conflicts, question)
+        rulings = await self._identity_rulings(number, conflicts, text)
+        return Adjudication(
+            rulings=rulings if rulings is not None else parse_rulings(None, conflicts), identity=parse_identity(text)
+        )
 
 
 class LLMAdjudicator(_BaseAdjudicator):
@@ -419,7 +449,7 @@ class LLMAdjudicator(_BaseAdjudicator):
             except Exception as e:
                 logger.warning("adjudicator request failed", number=number, error=str(e))
                 return None
-        return response.text
+        return response.text or ""
 
 
 class ClaudeCliAdjudicator(_BaseAdjudicator):

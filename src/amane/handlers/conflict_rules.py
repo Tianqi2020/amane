@@ -1,24 +1,53 @@
-"""旧 NFO 字段冲突交给大模型之前的固定规则: 能按规则定的不再占用大模型, 更不转人工.
+"""旧 NFO 字段冲突的固定规则: 能按规则定的不转人工. 目前只有演员一项 (用户定: NFO 的演员只收女演员, 旧 NFO 的名单是整理过的).
 
-目前只有演员一项 (用户定: NFO 的演员只收女演员, 旧 NFO 的演员名单是整理过的):
+- **规则 1 (先于大模型)**: 两边写法不同的演员, 在库里演员别名表里是同一人, 归一后两边名单相同 -> 保留 NFO.
+- **兜底规则 (后于大模型)**: 只在大模型判「无法判断」或把握低于门槛时才用, 绝不改写大模型已经定下的裁决; 且仅限两边演员有交集:
+  - 规则 2: 网上演员名单恰好只有一个站点 (同站多语言算一站) 给出 -> 保留 NFO;
+  - 规则 3: 与 NFO 名单一致 (别名归一后) 的站点数不少于不一致的站点数 (且至少一个) -> 保留 NFO.
+  两边演员完全不重合、或 NFO 里的演员按演员库 / 来源性别全是男的, 不套规则 2、3 (留给身份判断 / 人工).
 
-1. 别名一致: 两边写法不同的演员, 在库里演员别名表里是同一人 (``actor_ids``), 归一后两边名单相同 -> 保留 NFO;
-2. 单一来源: 网上演员名单只有一个站点给出 (其余站点没有演员数据), 单个站点与人工整理过的 NFO 冲突不足以改写 NFO -> 保留 NFO;
-3. 有站点与 NFO 一致: 各站里有一个站点的名单 (别名归一后) 与 NFO 相同 -> 保留 NFO.
-
-不满足的 (多个站点互相矛盾且没有一个与 NFO 一致) 仍交给大模型. 其它字段不在这里定, 简介拒答的规则在 ``llm.adjudicator``.
-规则定的裁决带 ``Ruling.rule = True``: 不看把握度, 状态为「自动裁决」, 理由写明依据.
+规则裁决带 ``Ruling.rule = True``: 状态为「自动裁决」、不记把握度, 理由以 ``AUTO_RULE_PREFIX`` 开头写明依据.
+保留 NFO 只保留名单, 不会把网上的名字加进来, 所以「只收女演员」不受影响.
 """
 
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
 
 from ..aggregate.reconcile import FieldComparison, FieldValue, base_site
-from ..enums import MetadataField
-from ..llm.adjudicator import Choice, Ruling
+from ..enums import ActorGender, MetadataField
+from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
 from ..utils.name_key import match_key
 
 type ActorIds = Callable[[Collection[str]], Awaitable[Mapping[str, int]]]
-"""名字 → 演员 id (展示名或别名命中; 无命中或歧义的名字不返回)."""
+"""名字 → 演员 id (展示名或唯一别名命中; 无命中或歧义的名字不返回)."""
+type ActorGenders = Callable[[Sequence[str]], Awaitable[Mapping[str, ActorGender]]]
+
+
+def genders_from_raw(raw: Mapping[str, Any]) -> dict[str, ActorGender]:
+    """各站快照里演员的性别 (与刮削写入 ``Actor.gender`` 空位同一来源)."""
+    genders: dict[str, ActorGender] = {}
+    for snapshot in raw.values():
+        actors = snapshot.get("actors") if isinstance(snapshot, dict) else None
+        for actor in actors or []:
+            if not isinstance(actor, dict):
+                continue
+            try:
+                gender = ActorGender(actor.get("gender"))
+            except ValueError:
+                continue
+            name = actor.get("name")
+            if isinstance(name, str) and gender != ActorGender.UNKNOWN:
+                genders.setdefault(name, gender)
+    return genders
+
+
+@dataclass
+class RuleContext:
+    actor_ids: ActorIds | None = None
+    actor_genders: ActorGenders | None = None
+    raw_genders: Mapping[str, ActorGender] = field(default_factory=dict)
+    """本片各站快照里的演员性别."""
 
 
 def _names(value: FieldValue | None) -> list[str]:
@@ -34,58 +63,91 @@ def _keys(value: FieldValue | None, ids: Mapping[str, int]) -> set[str]:
     return {_key(n, ids) for n in _names(value)}
 
 
-def actor_rule(c: FieldComparison, ids: Mapping[str, int]) -> Ruling | None:
-    """演员冲突能按规则定则返回保留 NFO 的裁决, 否则 None."""
+def _all_names(c: FieldComparison) -> set[str]:
+    return {*_names(c.nfo), *_names(c.online), *(n for v in c.evidence.values() for n in _names(v))}
+
+
+def _rule(reason: str) -> Ruling:
+    return Ruling(choice=Choice.NFO, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {reason}")
+
+
+def alias_rule(c: FieldComparison, ids: Mapping[str, int]) -> Ruling | None:
+    """规则 1: 别名归一后两边名单相同 -> 保留 NFO."""
     nfo_keys = _keys(c.nfo, ids)
-    if nfo_keys and nfo_keys == _keys(c.online, ids):
-        pairs = [
-            f"{a} = {b}" for a in _names(c.nfo) for b in _names(c.online) if a != b and _key(a, ids) == _key(b, ids)
-        ]
-        return Ruling(
-            choice=Choice.NFO,
-            confidence=1.0,
-            rule=True,
-            reason=f"演员别名表认为两边是同一批人 ({'; '.join(pairs)}), 保留 NFO",
+    if not nfo_keys or nfo_keys != _keys(c.online, ids):
+        return None
+    pairs = [f"{a} = {b}" for a in _names(c.nfo) for b in _names(c.online) if a != b and _key(a, ids) == _key(b, ids)]
+    return _rule(f"演员别名表认为两边是同一批人 ({'; '.join(pairs)}), 保留 NFO")
+
+
+def fallback_rule(c: FieldComparison, ids: Mapping[str, int], genders: Mapping[str, ActorGender]) -> Ruling | None:
+    """规则 2 / 3 (大模型没定下时的兜底); 不满足前提返回 None."""
+    nfo_names = _names(c.nfo)
+    if nfo_names and all(genders.get(n) == ActorGender.MALE for n in nfo_names):
+        return None
+    nfo_keys = _keys(c.nfo, ids)
+    if not nfo_keys & _keys(c.online, ids):
+        return None
+    by_site: dict[str, list[set[str]]] = {}
+    for source, value in c.evidence.items():
+        if isinstance(value, list):
+            by_site.setdefault(base_site(source), []).append(_keys(value, ids))
+    if len(by_site) == 1:
+        origin = next(iter(by_site))
+        return _rule(f"演员只有 {origin} 一个来源与旧 NFO 冲突, 保留 NFO")
+    agree = {site for site, lists in by_site.items() if any(k == nfo_keys for k in lists)}
+    if agree and len(agree) >= len(by_site) - len(agree):
+        return _rule(
+            f"{'、'.join(sorted(agree))} 的演员与旧 NFO 一致 (一致 {len(agree)} 站, 不一致 {len(by_site) - len(agree)} 站), 保留 NFO"
         )
-    lists = {source: v for source, v in c.evidence.items() if isinstance(v, list)}
-    sites = {base_site(source) for source in lists}
-    if len(sites) <= 1:
-        origin = next(iter(sites), "网上")
-        return Ruling(
-            choice=Choice.NFO,
-            confidence=1.0,
-            rule=True,
-            reason=f"演员只有 {origin} 一个来源与旧 NFO 冲突, 按规则保留 NFO",
-        )
-    for source, value in lists.items():
-        if _keys(value, ids) == nfo_keys:
-            return Ruling(
-                choice=Choice.NFO,
-                confidence=1.0,
-                rule=True,
-                reason=f"{base_site(source)} 的演员与旧 NFO 一致, 保留 NFO",
-            )
     return None
 
 
 async def apply_conflict_rules(
-    conflicts: Sequence[FieldComparison], actor_ids: ActorIds | None
+    conflicts: Sequence[FieldComparison], ctx: RuleContext | None
 ) -> tuple[dict[MetadataField, Ruling], list[FieldComparison]]:
-    """返回 (按规则定下的裁决, 仍要交给大模型的冲突). 没有 ``actor_ids`` 时不查别名, 其余规则照常."""
+    """先于大模型的规则 (规则 1). 返回 (按规则定下的裁决, 仍要交给大模型的冲突)."""
     decided: dict[MetadataField, Ruling] = {}
     remaining: list[FieldComparison] = []
     for c in conflicts:
         ruling: Ruling | None = None
-        if c.field is MetadataField.ACTORS:
-            names = {
-                *_names(c.nfo),
-                *_names(c.online),
-                *(n for v in c.evidence.values() for n in _names(v)),
-            }
-            ids = await actor_ids(names) if actor_ids is not None else {}
-            ruling = actor_rule(c, ids)
+        if c.field is MetadataField.ACTORS and ctx is not None and ctx.actor_ids is not None:
+            ruling = alias_rule(c, await ctx.actor_ids(_all_names(c)))
         if ruling is None:
             remaining.append(c)
         else:
             decided[c.field] = ruling
     return decided, remaining
+
+
+def needs_fallback(ruling: Ruling | None, min_confidence: float) -> bool:
+    """大模型答了、但判无法判断或把握低于门槛 (请求 / 解析失败不算, 没有答复也不算)."""
+    if ruling is None or ruling.failed or ruling.rule:
+        return False
+    return ruling.choice is Choice.UNDECIDED or ruling.confidence < min_confidence
+
+
+async def apply_fallback_rules(
+    asked: Sequence[FieldComparison],
+    rulings: Mapping[MetadataField, Ruling],
+    ctx: RuleContext | None,
+    *,
+    min_confidence: float,
+) -> dict[MetadataField, Ruling]:
+    """大模型的裁决里「无法判断 / 把握不足」的演员冲突套兜底规则; 其余裁决原样返回."""
+    out = dict(rulings)
+    if ctx is None:
+        return out
+    for c in asked:
+        if c.field is not MetadataField.ACTORS or not needs_fallback(out.get(c.field), min_confidence):
+            continue
+        names = _all_names(c)
+        ids = await ctx.actor_ids(names) if ctx.actor_ids is not None else {}
+        genders = dict(await ctx.actor_genders(sorted(names))) if ctx.actor_genders is not None else {}
+        genders.update(
+            {n: g for n, g in ctx.raw_genders.items() if n not in genders or genders[n] == ActorGender.UNKNOWN}
+        )
+        ruling = fallback_rule(c, ids, genders)
+        if ruling is not None:
+            out[c.field] = ruling
+    return out
