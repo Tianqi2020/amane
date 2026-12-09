@@ -1248,14 +1248,8 @@ def _place_library_images(
                     placer.place(poster_local, paths.poster, cover=not poster_legacy, **_jpeg(poster_legacy)),
                 )
             elif thumb_local is not None and not (thumb_legacy and _is_nonempty_file_sync(paths.poster)):
-                try:
-                    placer.place_cropped_poster(thumb_local, paths.poster, watermark=not thumb_legacy)
-                except Exception as exc:
-                    if not thumb_legacy:
-                        raise
-                    logger.warning(
-                        "legacy cover unreadable, poster not cropped", source=str(thumb_local), error=str(exc)
-                    )
+                # 坏的旧封面不会从这里抛出 (crop_poster 内部转成 CROP_FAILED); 媒体库写入失败照常抛出.
+                placer.place_cropped_poster(thumb_local, paths.poster, watermark=not thumb_legacy)
 
         if trailer_local is not None and DownloadableResource.trailer in kinds:
             target = trailer_target or paths.trailer
