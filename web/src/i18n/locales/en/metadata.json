@@ -526,6 +526,10 @@
     "repair": "Repair translations and tags",
     "repairTitle": "Repair tag translations and tag glyphs",
     "repairBody": "This will: 1. delete automatic translations whose original has no kana and no letters (such tags are only glyph-converted and never stored), together with the Chinese-to-Japanese alias rules they produced; 2. rename library tags to the target glyphs (kanji-only tags are converted, tags with kana follow the table, same-key tags are merged); 3. rename library tags named after a deleted translation back to the target glyphs of their original; 4. rewrite NFO files of affected films (controlled by the NFO rewrite setting; staging libraries are not touched). Requires tag translation on with a Chinese target; safe to run again.",
-    "repairSubmitted": "Repair task submitted; see the task page for the result."
+    "repairSubmitted": "Repair task submitted; see the task page for the result.",
+    "nfoRepair": "Clean legacy NFO tags",
+    "nfoRepairTitle": "Clean generated tags imported from legacy NFO files",
+    "nfoRepairBody": "This will: 1. remove generated entries from film tags: file marks (Chinese subtitles, resolution, frame rate), label-style tags such as \"Studio: X\", tags equal to the number prefix, and promotion names (containing \"%OFF\" or \"セール\"); these are written from the actual files and are not genres; 2. split \"X·4P\" tags broken by older tools back into X and \"3P・4P\" (X must be an existing tag); 3. delete tags left without films that are not favorites; 4. rewrite NFO files of affected films (controlled by the NFO rewrite setting; staging libraries are not touched; file marks stay under the file-mark updater and are not touched here). Does not need tag translation; safe to run again.",
+    "nfoRepairSubmitted": "Cleanup task submitted; see the task page for the result."
   }
 }

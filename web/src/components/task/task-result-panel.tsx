@@ -96,6 +96,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <FacetDedupCounts result={result} />;
     case "nfo_field_sync":
       return <NfoFieldSyncCounts result={result} />;
+    case "nfo_tag_repair":
+      return <NfoTagRepairCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "test_mode_undo":
@@ -255,6 +257,45 @@ function NfoFieldSyncCounts({
   );
 }
 
+function NfoTagRepairCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "nfo_tag_repair" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const skipped = result.glued_unknown_skipped ?? 0;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="blue">
+        {t("result.nfoTagRepair.filmsChanged", { value: result.films_changed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.nfoTagRepair.marksRemoved", { value: result.marks_removed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.nfoTagRepair.prefixesRemoved", { value: result.prefixes_removed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.nfoTagRepair.promosRemoved", { value: result.promos_removed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.nfoTagRepair.gluedSplit", { value: result.glued_split ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.nfoTagRepair.tagsDeleted", { value: result.tags_deleted ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.nfoTagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
+      </Badge>
+      {skipped > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.nfoTagRepair.gluedUnknownSkipped", { value: skipped })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
 function TagTranslationRepairCounts({
   result,
 }: {
@@ -286,6 +327,9 @@ function TagTranslationRepairCounts({
       </Badge>
       <Badge variant="light" color="blue">
         {t("result.tagRepair.filmsReverted", { value: result.films_reverted ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.filmsDeduped", { value: result.films_deduped ?? 0 })}
       </Badge>
       {ambiguous > 0 && (
         <Badge variant="light" color="yellow">
