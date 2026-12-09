@@ -17,6 +17,7 @@ from amane.aggregate.fallback import (
 from amane.aggregate.identity import AUTHORITATIVE_SITES, Dimension, build_views
 from amane.aggregate.models import AggregatedMetadata
 from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.enums import MetadataField
 from tests.aggregate.test_engine import FailingCrawler, MockCrawler, RecordingCrawler
 
 DMM, DB, BUS, WB, WBO = "dmm", "javdb", "javbus", "wayback_dmm", "wayback_official"
@@ -363,3 +364,49 @@ class TestEngineThirdPhase:
         )
         assert len(first.fetch_calls) == 1 and len(second.fetch_calls) == 1
         assert result.metadata.field_sources["plot"] == WBO
+
+    @pytest.mark.asyncio
+    async def test_field_blacklist_applies_to_fallback_sources(self) -> None:
+        # 用户在字段黑名单里把兜底站从简介 / 剧照 / 封面上去掉: 第三段也不能用它补这几项, 其余字段照补.
+        priority = _priority([DMM, DB, BUS, WB])
+        for field in (MetadataField.PLOT, MetadataField.EXTRAFANART, MetadataField.POSTER_URLS):
+            priority[field] = [DMM, DB, BUS]
+        result = await aggregate(
+            SearchQuery(NUMBER),
+            _gone_dmm_crawlers(MockCrawler(_archived())),
+            priority,
+            fallback_sites=frozenset({WB}),
+        )
+        meta = result.metadata
+        assert meta.plot is None and "plot" not in meta.field_sources
+        assert meta.extrafanart_urls == {}
+        assert meta.poster_urls == []
+        assert meta.series == "存档シリーズ" and meta.field_sources["series"] == WB
+
+    @pytest.mark.asyncio
+    async def test_fallback_site_blacklisted_on_every_field_is_not_requested(self) -> None:
+        fallback = MockCrawler(_archived())
+        result = await aggregate(
+            SearchQuery(NUMBER),
+            _gone_dmm_crawlers(fallback),
+            _priority([DMM, DB, BUS]),
+            fallback_sites=frozenset({WB}),
+        )
+        assert fallback.fetch_calls == []
+        assert WB not in result.sites_queried
+
+    @pytest.mark.asyncio
+    async def test_unexpected_error_in_the_third_phase_is_contained(self) -> None:
+        # 第三段自身的意外 (不是来源请求失败) 只记日志: 前两段的取值、raw 与 failed 原样.
+        class Broken(MockCrawler):
+            def accepts(self, query) -> bool:
+                raise RuntimeError("boom")
+
+        fallback = Broken(_archived())
+        result = await _run(_gone_dmm_crawlers(fallback))
+        assert fallback.fetch_calls == []
+        assert result.metadata.title == TITLE and result.metadata.field_sources["title"] == DB
+        assert result.metadata.plot is None
+        assert set(result.raw) == {DB, BUS}
+        assert result.failed_sites == [DMM]
+        assert WB not in result.sites_queried

@@ -161,7 +161,8 @@ async def aggregate(
     fl = field_language or {}
     snapshots = cache or {}
 
-    # 兜底来源不进字段链, 否则它们在链上的未处理节点会中断字段取值.
+    # 兜底来源不进字段链, 否则它们在链上的未处理节点会中断字段取值; 它能补哪些字段仍按字段链 (含用户字段黑名单) 定.
+    fallback_fields = _fallback_fields(field_priority, fallback_sites)
     graph = build_graph(_without_sites(field_priority, fallback_sites), fl, multi_lang_sites=multi_lang_sites)
     current().debug("fetch graph built", graph=str(graph))
     state = await execute_graph(
@@ -173,6 +174,7 @@ async def aggregate(
         deferred_sites=deferred_sites,
         load_rules=load_rules,
         fallback_sites=fallback_sites,
+        fallback_fields=fallback_fields,
     )
 
     if not state.fetched:
@@ -213,6 +215,16 @@ def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName])
     if not drop:
         return field_priority
     return {field: [site for site in field_priority[field] if str(site) not in drop] for field in ALL_FIELDS}
+
+
+def _fallback_fields(
+    field_priority: FieldPriority, sites: Collection[SourceName]
+) -> dict[str, frozenset[MetadataField]]:
+    """各兜底站允许补的字段: 它出现在哪些字段链上. 字段黑名单已把它从对应链上剔除, 第三段同样不能用它补这些字段."""
+    return {
+        str(site): frozenset(field for field in ALL_FIELDS if str(site) in {str(s) for s in field_priority[field]})
+        for site in sites
+    }
 
 
 def _unique_exclusions(excluded: Mapping[SourceKey, SiteExclusion]) -> list[SiteExclusion]:
@@ -268,6 +280,7 @@ async def execute_graph(
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
     fallback_sites: frozenset[SourceName] = frozenset(),
+    fallback_fields: Mapping[str, Collection[MetadataField]] | None = None,
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -313,7 +326,16 @@ async def execute_graph(
 
     _assemble_aggregate_fields(graph, state)
     await _guarded_fallback(
-        graph, state, query, crawlers, snapshots, fallback_sites, load_rules=load_rules, queried=queried, rules=rules
+        graph,
+        state,
+        query,
+        crawlers,
+        snapshots,
+        fallback_sites,
+        load_rules=load_rules,
+        queried=queried,
+        rules=rules,
+        fallback_fields=fallback_fields,
     )
     _fill_actor_genders(state.result, state.usable)
     state.disagreements = find_field_disagreements(
@@ -958,13 +980,21 @@ async def _guarded_fallback(
     load_rules: LoadRules | None,
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
+    fallback_fields: Mapping[str, Collection[MetadataField]] | None = None,
 ) -> None:
-    """第三段不影响前两段: 任何意外都只记日志, 已定的取值保持原样."""
-    names = sorted(str(site) for site in fallback_sites if str(site) in crawlers)
+    """第三段不影响前两段: 任何意外都只记日志, 已定的取值保持原样.
+
+    ``fallback_fields`` 是各兜底站允许补的字段 (按字段链与黑名单); 省略时不限. 一个字段都不许补的站不请求.
+    """
+    allowed = {
+        str(site): frozenset(ALL_FIELDS if fallback_fields is None else fallback_fields.get(str(site), ()))
+        for site in fallback_sites
+    }
+    names = sorted(name for name, fields in allowed.items() if name in crawlers and fields)
     if not names:
         return
     try:
-        await _run_fallback(graph, state, query, crawlers, snapshots, names, load_rules, queried, rules)
+        await _run_fallback(graph, state, query, crawlers, snapshots, names, load_rules, queried, rules, allowed)
     except Exception:
         current().exception("fallback phase failed", number=query.number, sites=names)
 
@@ -979,6 +1009,7 @@ async def _run_fallback(
     load_rules: LoadRules | None,
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
+    allowed: Mapping[str, frozenset[MetadataField]],
 ) -> None:
     """第三段: 前两段结束后, 缺关键字段 (或权威站无结果) 时按序请求兜底来源, 通过身份核对的才补空字段.
 
@@ -1018,7 +1049,7 @@ async def _run_fallback(
         current().info(
             "fallback result accepted", site=node.site, number=query.number, agree=[str(d) for d in verdict.agree]
         )
-        await _fill_from_fallback(graph, state, node, data, load_rules, queried, rules)
+        await _fill_from_fallback(graph, state, node, data, load_rules, queried, rules, allowed[node.site])
         if not missing_fields(state.result):
             return
 
@@ -1038,12 +1069,15 @@ async def _fill_from_fallback(
     load_rules: LoadRules | None,
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
+    fields: Collection[MetadataField],
 ) -> None:
     """只补空字段: 标量借 ``_resolve_scalars`` (已有 ``field_sources`` 的字段跳过, 分类字段照常过治理规则),
-    封面 / 缩略图 / 剧照只在整项为空时补; 来源标站名 (``field_sources`` / 剧照按站键)."""
+    封面 / 缩略图 / 剧照只在整项为空时补; 来源标站名 (``field_sources`` / 剧照按站键). 只补 ``fields`` 里的字段."""
     key = node.cache_key
     only = FetchGraph(
-        nodes=[node], field_chains={field: [node] for field in ALL_FIELDS}, field_language=graph.field_language
+        nodes=[node],
+        field_chains={field: [node] if field in fields else [] for field in ALL_FIELDS},
+        field_language=graph.field_language,
     )
     rules = await _load_rules(load_rules, only, state, queried, base=rules)
     _resolve_scalars(only, state, rules)
@@ -1051,11 +1085,11 @@ async def _fill_from_fallback(
     if result.field_sources.get(MetadataField.RELEASE) == key:
         result.release_physical = result.release_physical or data.release_physical
         result.release_digital = result.release_digital or data.release_digital
-    if not result.poster_urls:
+    if MetadataField.POSTER_URLS in fields and not result.poster_urls:
         result.poster_urls = list(dict.fromkeys(data.poster_urls))
-    if not result.thumb_urls:
+    if MetadataField.THUMB_URLS in fields and not result.thumb_urls:
         result.thumb_urls = list(dict.fromkeys(data.thumb_urls))
-    if not any(result.extrafanart_urls.values()) and data.extrafanart:
+    if MetadataField.EXTRAFANART in fields and not any(result.extrafanart_urls.values()) and data.extrafanart:
         result.extrafanart_urls = {key: list(data.extrafanart)}
     if data.source_url:
         result.source_urls.setdefault(key, data.source_url)
