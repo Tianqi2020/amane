@@ -134,6 +134,7 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 | 水印 | 启用水印、水印大小、各类水印的位置 | [整理与路径模板](organize.md#watermark) |
 | LLM 翻译 | 启用翻译、翻译字段、API 配置、系统提示词与字段提示词 | [刮削](scraping.md) |
 | r18 | r18.dev 数据源: PostgreSQL 连接串、数据包地址、只读角色 | [刮削](scraping.md) |
+| 片长核对 | 补读视频信息的并发数、片长容差 (比例与分钟数, 取较大值) | [媒体库](libraries.md#duration-check) |
 | 文件监控 | 轮询模式、防抖窗口、媒体扩展名 | [本页](#watcher) |
 | 任务引擎 | 并发数 | [本页](#worker) |
 | 语义检索 | 自动维护 | [本页](#semantic) |

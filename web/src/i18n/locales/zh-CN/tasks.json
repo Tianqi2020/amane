@@ -79,7 +79,8 @@
     "test_mode_undo": "撤回测试模式",
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
-    "nfo_field_sync": "同步 NFO 名称"
+    "nfo_field_sync": "同步 NFO 名称",
+    "video_info_backfill": "补读视频信息"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -185,6 +186,12 @@
       "notFound": "没找到 NFO {{value}}",
       "failed": "失败 {{value}}",
       "reorganize": "已提交整理 {{value}} 个"
+    },
+    "videoInfo": {
+      "probed": "已读取 {{value}}",
+      "skipped": "已有片长 {{value}}",
+      "unreadable": "读不出 {{value}}",
+      "flagged": "片长不符 {{value}}"
     }
   },
   "status": {
@@ -216,7 +223,8 @@
       "test_mode_undo": "撤回测试模式",
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
-      "nfo_field_sync": "同步 NFO 名称"
+      "nfo_field_sync": "同步 NFO 名称",
+      "video_info_backfill": "补读视频信息"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -485,6 +493,12 @@
       "catalog_id": {
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
+      }
+    },
+    "video_info_backfill": {
+      "library_id": {
+        "label": "媒体库",
+        "description": "只补这个库的文件; 留空为全部库. 已有片长的文件跳过"
       }
     },
     "facet_dedup": {

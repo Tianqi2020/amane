@@ -5401,6 +5401,14 @@ export const HotSettingsSchema = {
                 sync_nfo: true
             }
         },
+        video_info: {
+            $ref: '#/components/schemas/VideoInfoConfig',
+            default: {
+                probe_concurrency: 2,
+                duration_tolerance_percent: 10,
+                duration_tolerance_minutes: 5
+            }
+        },
         actor_scraping: {
             $ref: '#/components/schemas/ActorScrapingConfig',
             default: {
@@ -5845,7 +5853,8 @@ export const IdentityVerdictSchema = {
         'no',
         'undecided',
         'low_confidence',
-        'unavailable'
+        'unavailable',
+        'duration'
     ],
     title: 'IdentityVerdict',
     description: '为什么旧 NFO 导入没能确认「视频就是刮到的这部片」.'
@@ -15226,6 +15235,9 @@ export const TaskBatchSubmitRequestSchema = {
                     },
                     {
                         $ref: '#/components/schemas/FacetDedupSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/VideoInfoBackfillSubmission'
                     }
                 ],
                 discriminator: {
@@ -15245,7 +15257,8 @@ export const TaskBatchSubmitRequestSchema = {
                         semantic_benchmark: '#/components/schemas/SemanticBenchmarkSubmission',
                         semantic_index: '#/components/schemas/SemanticIndexSubmission',
                         series_refresh: '#/components/schemas/SeriesRefreshSubmission',
-                        upscale: '#/components/schemas/UpscaleSubmission'
+                        upscale: '#/components/schemas/UpscaleSubmission',
+                        video_info_backfill: '#/components/schemas/VideoInfoBackfillSubmission'
                     }
                 }
             },
@@ -15853,6 +15866,9 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/VideoInfoBackfillResult'
                         }
                     ],
                     discriminator: {
@@ -15876,7 +15892,8 @@ export const TaskResponseSchema = {
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
-                            upscale: '#/components/schemas/UpscaleResult'
+                            upscale: '#/components/schemas/UpscaleResult',
+                            video_info_backfill: '#/components/schemas/VideoInfoBackfillResult'
                         }
                     }
                 },
@@ -16051,7 +16068,8 @@ export const TaskTypeSchema = {
         'discard',
         'discard_restore',
         'facet_dedup',
-        'nfo_field_sync'
+        'nfo_field_sync',
+        'video_info_backfill'
     ],
     title: 'TaskType'
 } as const;
@@ -17067,6 +17085,108 @@ export const VersionSourceSchema = {
     ],
     title: 'VersionSource',
     description: '版本是从哪里判出来的, 按优先级: NFO、文件自己的标记、条目类型; 都没有就是普通版.'
+} as const;
+
+export const VideoInfoBackfillResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'video_info_backfill',
+            title: 'Type',
+            default: 'video_info_backfill'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        probed: {
+            type: 'integer',
+            title: 'Probed',
+            default: 0
+        },
+        unreadable: {
+            type: 'integer',
+            title: 'Unreadable',
+            default: 0
+        },
+        duration_checked: {
+            type: 'integer',
+            title: 'Duration Checked',
+            default: 0
+        },
+        duration_flagged: {
+            type: 'integer',
+            title: 'Duration Flagged',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'VideoInfoBackfillResult'
+} as const;
+
+export const VideoInfoBackfillSubmissionSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只补这个库的文件; 空表示全部库'
+        },
+        type: {
+            type: 'string',
+            const: 'video_info_backfill',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'VideoInfoBackfillSubmission'
+} as const;
+
+export const VideoInfoConfigSchema = {
+    properties: {
+        probe_concurrency: {
+            type: 'integer',
+            maximum: 8,
+            minimum: 1,
+            title: 'Probe Concurrency',
+            description: '「补读视频信息」任务同时读取的文件数; NAS 网络盘不宜调高',
+            default: 2
+        },
+        duration_tolerance_percent: {
+            type: 'number',
+            maximum: 100,
+            minimum: 0,
+            title: 'Duration Tolerance Percent',
+            description: '片长核对容差的比例 (占标称片长的百分比); 与分钟数取较大者',
+            default: 10
+        },
+        duration_tolerance_minutes: {
+            type: 'number',
+            maximum: 600,
+            minimum: 0,
+            title: 'Duration Tolerance Minutes',
+            description: '片长核对容差的绝对分钟数; 与比例算出的值取较大者',
+            default: 5
+        }
+    },
+    type: 'object',
+    title: 'VideoInfoConfig',
+    description: '视频文件信息 (画面大小、帧率、片长) 的补读与片长核对.'
 } as const;
 
 export const WatcherConfigSchema = {

@@ -595,6 +595,31 @@ class NfoFieldSyncResult(BaseModel):
     """提交的整理任务数."""
 
 
+# --- VIDEO INFO BACKFILL ---
+
+
+class VideoInfoBackfillPayload(BaseModel):
+    """给还没有实际片长的文件补读视频信息 (只读容器头); 已有片长的跳过, 中断后再提交即接着做."""
+
+    library_id: int | None = Field(default=None, description="只补这个库的文件; 空表示全部库")
+
+
+class VideoInfoBackfillResult(BaseModel):
+    type: Literal[TaskType.VIDEO_INFO_BACKFILL] = TaskType.VIDEO_INFO_BACKFILL
+    total: int = 0
+    """范围内的文件数 (含已有片长的)."""
+    skipped: int = 0
+    """已有片长, 没有再读的文件数."""
+    probed: int = 0
+    """本次读到片长并写入的文件数."""
+    unreadable: int = 0
+    """读不出片长的文件数 (文件不在盘上、容器没有时长、不是视频等); 下次提交会再试."""
+    duration_checked: int = 0
+    """补读后做了片长核对的影片数."""
+    duration_flagged: int = 0
+    """核对后新进身份审核的「片长不符」数."""
+
+
 # --- FACET DEDUP ---
 
 

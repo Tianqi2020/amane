@@ -40,6 +40,8 @@ from ...handlers import (
     TestModeUndoResult,
     UpscalePayload,
     UpscaleResult,
+    VideoInfoBackfillPayload,
+    VideoInfoBackfillResult,
 )
 from ...parsing import ContentType, infer_content_type, parse_file_info
 
@@ -72,7 +74,8 @@ TaskResultPayload = Annotated[
     | DiscardResult
     | DiscardRestoreResult
     | FacetDedupResult
-    | NfoFieldSyncResult,
+    | NfoFieldSyncResult
+    | VideoInfoBackfillResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -321,6 +324,10 @@ class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
 
+class VideoInfoBackfillSubmission(VideoInfoBackfillPayload):
+    type: Literal["video_info_backfill"]
+
+
 class SemanticIndexSubmission(BaseModel):
     type: Literal["semantic_index"]
     limit: int | None = Field(default=None, ge=1, description="单次最多处理的条目数; 空表示全库")
@@ -363,7 +370,8 @@ TaskSubmission = Annotated[
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
     | SeriesRefreshSubmission
-    | FacetDedupSubmission,
+    | FacetDedupSubmission
+    | VideoInfoBackfillSubmission,
     Field(discriminator="type"),
 ]
 

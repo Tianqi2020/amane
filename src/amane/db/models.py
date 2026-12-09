@@ -64,6 +64,7 @@ class TaskType(StrEnum):
     DISCARD_RESTORE = "discard_restore"
     FACET_DEDUP = "facet_dedup"
     NFO_FIELD_SYNC = "nfo_field_sync"
+    VIDEO_INFO_BACKFILL = "video_info_backfill"
 
 
 class RoutineType(StrEnum):
@@ -972,6 +973,8 @@ class IdentityVerdict(StrEnum):
     """大模型判定是同一部, 但把握低于 ``nfo_import.min_confidence``."""
     UNAVAILABLE = "unavailable"
     """没有可用的大模型裁决器."""
+    DURATION = "duration"
+    """片长核对没过: 文件实际时长之和与影片标称片长 (``Metadata.runtime``) 相差超出容差. 与旧 NFO 导入无关, 不送大模型重试."""
 
 
 class IdentityResolution(StrEnum):
@@ -982,7 +985,7 @@ class IdentityResolution(StrEnum):
 
 
 class IdentityReview(SQLModel, table=True):
-    """旧 NFO 与网上数据差别很大, 且没能确认视频是刮到的这部片: 暂不整理, 待人工确认; 每个文件只有一行."""
+    """视频是不是刮到的这部片没能确认 (旧 NFO 与网上差别很大, 或实际片长与标称片长不符): 暂不整理, 待人工确认; 每个文件只有一行."""
 
     __tablename__ = "identity_reviews"  # type: ignore[assignment]
 

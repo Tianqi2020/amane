@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -13,8 +14,8 @@ from ..models import (
     MediaFile,
     Metadata,
 )
-from ..repo_types import _utcnow
-from .base import RepositoryMixinBase, acquire_write_lock
+from ..repo_types import DurationFacts, DurationMismatch, DurationSync, _utcnow
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
 def _difference_keys(differences: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -39,6 +40,7 @@ def _stays_confirmed(
     return (
         review.status is IdentityReviewStatus.RESOLVED
         and review.resolution is IdentityResolution.CONFIRMED
+        and review.verdict is not IdentityVerdict.DURATION  # 确认的是片长不符, 与旧 NFO 的差别没有被确认过
         and review.metadata_id == metadata_id
         and verdict is not IdentityVerdict.NO
         and _difference_keys(differences) <= _difference_keys(review.differences)
@@ -181,7 +183,12 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
     async def clear_pending_identity(self, media_file_id: int, resolution: IdentityResolution) -> bool:
         """该文件有待确认的身份审核时记为已处理, 返回是否有这样一条."""
         review = await self.get_identity_review_by_media(media_file_id)
-        if review is None or review.id is None or review.status is not IdentityReviewStatus.PENDING:
+        if (
+            review is None
+            or review.id is None
+            or review.status is not IdentityReviewStatus.PENDING
+            or review.verdict is IdentityVerdict.DURATION  # 片长不符由片长核对自己清, 旧 NFO 导入通过不代表片长没问题
+        ):
             return False
         return await self.resolve_identity(review.id, resolution) is not None
 
@@ -214,3 +221,102 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 IdentityReviewRow(review=r, number=meta.number, title=meta.title, path=media.path)
                 for r, meta, media in rows
             ], total
+
+    async def duration_facts(self, metadata_ids: Sequence[int] | None = None) -> dict[int, DurationFacts]:
+        """片长核对素材: 每部有文件的影片的标称片长与各文件时长; ``metadata_ids`` 为 None 取全库."""
+        stmt = select(col(MediaFile.metadata_id), Metadata.runtime, col(MediaFile.id), col(MediaFile.duration)).join(
+            Metadata, col(Metadata.id) == col(MediaFile.metadata_id)
+        )
+        rows: list[tuple[int, int | None, int, float | None]] = []
+        async with self._session() as session:
+            if metadata_ids is None:
+                rows.extend((await session.exec(stmt)).all())  # type: ignore[arg-type]
+            else:
+                for chunk in chunks(list(metadata_ids)):
+                    rows.extend((await session.exec(stmt.where(col(MediaFile.metadata_id).in_(chunk)))).all())  # type: ignore[arg-type]
+        grouped: dict[int, tuple[int | None, list[tuple[int, float | None]]]] = {}
+        for metadata_id, runtime, media_id, duration in rows:
+            grouped.setdefault(metadata_id, (runtime, []))[1].append((media_id, duration))
+        return {key: DurationFacts(runtime=runtime, files=sorted(files)) for key, (runtime, files) in grouped.items()}
+
+    async def pending_duration_metadata_ids(self) -> set[int]:
+        """有待确认的片长不符审核的影片."""
+        stmt = select(col(IdentityReview.metadata_id)).where(
+            col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+            col(IdentityReview.verdict) == IdentityVerdict.DURATION,
+        )
+        async with self._session() as session:
+            return set((await session.exec(stmt)).all())
+
+    async def sync_duration_review(self, metadata_id: int, mismatch: DurationMismatch | None) -> DurationSync:
+        """按片长核对的结论更新这部影片的「片长不符」审核 (挂在编号最小的那个文件上; 判定与写入同一事务).
+
+        - 不符: 没有审核就新建; 已有待确认的「片长不符」只在数字变了时刷新; 以前被核对撤掉的 (重新核对通过) 重新转待确认;
+          人工确认过的不动; 该文件已有别的原因的待审 (旧 NFO 身份核对) 时不另建.
+        - 相符 (或标称 / 实际缺失不判): 把仍待确认的「片长不符」记为重新核对通过; 人工处理过的不动.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            found = (
+                await session.exec(select(col(MediaFile.id)).where(col(MediaFile.metadata_id) == metadata_id))
+            ).all()
+            file_ids = [i for i in found if i is not None]
+            if not file_ids:
+                return DurationSync.UNCHANGED
+            primary = min(file_ids)
+            stmt = select(IdentityReview).where(col(IdentityReview.media_file_id).in_(file_ids))
+            reviews = {r.media_file_id: r for r in (await session.exec(stmt)).all()}
+            outcome = DurationSync.UNCHANGED
+            now = _utcnow()
+            for media_id, review in reviews.items():
+                if (
+                    review.verdict is IdentityVerdict.DURATION
+                    and review.status is IdentityReviewStatus.PENDING
+                    and (mismatch is None or media_id != primary)
+                ):
+                    review.status = IdentityReviewStatus.RESOLVED
+                    review.resolution = IdentityResolution.RECHECKED
+                    review.updated_at = now
+                    session.add(review)
+                    outcome = DurationSync.CLEARED
+            if mismatch is not None:
+                review = reviews.get(primary)
+                differences = [{"field": "runtime", "nfo": mismatch.runtime_minutes, "online": mismatch.actual_minutes}]
+                reasons = ["duration_mismatch"]
+                if review is None:
+                    review = IdentityReview(
+                        media_file_id=primary,
+                        metadata_id=metadata_id,
+                        verdict=IdentityVerdict.DURATION,
+                        status=IdentityReviewStatus.PENDING,
+                    )
+                    outcome = DurationSync.CREATED
+                elif review.status is IdentityReviewStatus.PENDING:
+                    same = (
+                        review.verdict is IdentityVerdict.DURATION
+                        and review.metadata_id == metadata_id
+                        and review.reason == mismatch.reason
+                        and review.differences == differences
+                    )
+                    if review.verdict is not IdentityVerdict.DURATION or same:
+                        await session.commit()
+                        return outcome
+                    outcome = DurationSync.REFRESHED
+                elif review.resolution is IdentityResolution.CONFIRMED:
+                    await session.commit()
+                    return outcome
+                else:
+                    outcome = DurationSync.CREATED
+                review.metadata_id = metadata_id
+                review.verdict = IdentityVerdict.DURATION
+                review.confidence = None
+                review.reason = mismatch.reason
+                review.file_duration = mismatch.total_seconds
+                review.difference_reasons = reasons
+                review.differences = differences
+                review.status = IdentityReviewStatus.PENDING
+                review.resolution = None
+                review.updated_at = now
+                session.add(review)
+            await session.commit()
+            return outcome
