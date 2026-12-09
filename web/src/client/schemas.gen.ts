@@ -3299,16 +3299,15 @@ export const FacetDedupResultSchema = {
             title: 'Llm Used',
             default: false
         },
-        note: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Note'
+        llm_unconfigured: {
+            type: 'boolean',
+            title: 'Llm Unconfigured',
+            default: false
+        },
+        llm_failed: {
+            type: 'boolean',
+            title: 'Llm Failed',
+            default: false
         }
     },
     type: 'object',

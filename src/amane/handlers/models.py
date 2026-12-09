@@ -611,5 +611,7 @@ class FacetDedupResult(BaseModel):
     skipped: int = 0
     """跳过的组数: 用户判过不是同一个、已有待审、或合并时对不上现状."""
     llm_used: bool = False
-    note: str | None = None
-    """需要告诉用户的情况, 如没有配置大模型只做了确定性合并."""
+    llm_unconfigured: bool = False
+    """没有配置大模型, 只做了确定性合并, 规则候选全部进了审核."""
+    llm_failed: bool = False
+    """至少有一批大模型没有返回可用结果, 其中的规则候选交给了人工确认."""

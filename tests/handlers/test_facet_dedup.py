@@ -94,14 +94,14 @@ async def test_sync_nfo_off_queues_nothing(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio
-async def test_without_llm_rule_candidates_go_pending_with_a_note(repo: Repository) -> None:
+async def test_without_llm_rule_candidates_go_pending_and_flag_llm_unconfigured(repo: Repository) -> None:
     await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, "Unrelated": 1})
 
     result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
 
     assert result.result is not None
     assert (result.result.auto_merged, result.result.pending, result.result.llm_used) == (0, 1, False)
-    assert result.result.note == "未配置大模型，只做了确定性合并"
+    assert result.result.llm_unconfigured and not result.result.llm_failed
     [row], total = await repo.list_facet_dedup_reviews()
     assert total == 1 and row.status is FacetDedupStatus.PENDING and row.source is FacetDedupSource.RULE
     assert row.names == ["Moodyz", "Moodyz Diva"] and row.suggested_canonical == "Moodyz"
@@ -137,7 +137,7 @@ async def test_llm_group_follows_confidence_and_switch(
         FacetDedupPayload(kind=FacetKind.STUDIO)
     )
 
-    assert result.result is not None and result.result.llm_used and result.result.note is None
+    assert result.result is not None and result.result.llm_used and not (result.result.llm_unconfigured or result.result.llm_failed)
     [row], _ = await repo.list_facet_dedup_reviews()
     assert row.status is status and row.source is FacetDedupSource.LLM and row.confidence == confidence
     # 影片多的是标准名, 不管大模型建议哪个.
@@ -180,7 +180,7 @@ async def test_llm_failure_and_empty_answers(repo: Repository, groups: list[Face
     assert result.result is not None
     assert (await repo.list_facet_dedup_reviews())[1] == pending
     assert result.result.llm_used is (groups is not None)
-    assert (result.result.note is not None) is (groups is None)
+    assert result.result.llm_failed is (groups is None) and not result.result.llm_unconfigured
 
 
 @pytest.mark.asyncio
