@@ -359,7 +359,7 @@ def _normalize_host(raw: object) -> str:
         host = parsed.hostname
     except ValueError as exc:
         raise ValueError(f"无效的主机名: {raw}") from exc
-    if not host:
+    if not host or any(ch.isspace() for ch in host):
         raise ValueError(f"无效的主机名: {raw}")
     return host
 

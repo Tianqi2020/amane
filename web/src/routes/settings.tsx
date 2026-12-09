@@ -59,6 +59,9 @@ function SettingsPage() {
   return (
     <Stack gap="md" pb={160}>
       <Title order={2}>{t("title")}</Title>
+      <Text size="sm" c="dimmed">
+        {t("saveNote")}
+      </Text>
 
       {loading && (
         <Center py="xl">
