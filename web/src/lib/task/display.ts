@@ -3,11 +3,13 @@ import {
   IconArchive,
   IconArchiveOff,
   IconArrowBackUp,
+  IconArrowMerge,
   IconArrowsDiagonal,
   IconBooks,
   IconCloudUpload,
   IconDatabase,
   IconEraser,
+  IconFileText,
   IconFolder,
   IconGauge,
   IconRefresh,
@@ -49,6 +51,8 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   actor_push: IconCloudUpload,
   test_mode_undo: IconArrowBackUp,
   series_refresh: IconBooks,
+  facet_dedup: IconArrowMerge,
+  nfo_field_sync: IconFileText,
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {

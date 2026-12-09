@@ -436,6 +436,10 @@ export type ActorSortField = 'name' | 'count' | 'updated_at' | 'has_image' | 'bi
  * ActorUpdateRequest
  */
 export type ActorUpdateRequest = {
+    /**
+     * Match Key
+     */
+    match_key?: string | null;
     gender?: ActorGender | null;
     /**
      * Birthday
@@ -1888,6 +1892,201 @@ export type FacetBatchResponse = {
 };
 
 /**
+ * FacetDedupActionResponse
+ */
+export type FacetDedupActionResponse = {
+    review: FacetDedupReviewItem;
+    /**
+     * Sync Task Ids
+     */
+    sync_task_ids: Array<number>;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Restored
+     */
+    restored?: number;
+};
+
+/**
+ * FacetDedupConfig
+ *
+ * 分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设.
+ */
+export type FacetDedupConfig = {
+    /**
+     * Min Confidence
+     *
+     * 大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认
+     */
+    min_confidence?: number;
+    /**
+     * Auto Merge
+     *
+     * 把握程度够高的重名组自动合并; 关闭后全部进审核页
+     */
+    auto_merge?: boolean;
+    /**
+     * Sync Nfo
+     *
+     * 合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)
+     */
+    sync_nfo?: boolean;
+};
+
+export type FacetDedupKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag';
+
+/**
+ * FacetDedupMergeRequest
+ */
+export type FacetDedupMergeRequest = {
+    /**
+     * Canonical
+     *
+     * 标准名: 组内某个写法, 或自己填的新名字
+     */
+    canonical: string;
+    /**
+     * Names
+     *
+     * 只合并组里的这几个写法; 空表示全组
+     */
+    names?: Array<string> | null;
+    /**
+     * Reorganize
+     *
+     * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
+     */
+    reorganize?: boolean;
+};
+
+/**
+ * FacetDedupResult
+ */
+export type FacetDedupResult = {
+    /**
+     * Type
+     */
+    type?: 'facet_dedup';
+    kind: FacetKind;
+    /**
+     * Auto Merged
+     */
+    auto_merged?: number;
+    /**
+     * Pending
+     */
+    pending?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Llm Used
+     */
+    llm_used?: boolean;
+    /**
+     * Llm Unconfigured
+     */
+    llm_unconfigured?: boolean;
+    /**
+     * Llm Failed
+     */
+    llm_failed?: boolean;
+};
+
+/**
+ * FacetDedupReviewItem
+ */
+export type FacetDedupReviewItem = {
+    /**
+     * Id
+     */
+    id: number;
+    kind: FacetKind;
+    /**
+     * Names
+     */
+    names: Array<string>;
+    /**
+     * Counts
+     */
+    counts: {
+        [key: string]: number;
+    };
+    /**
+     * Suggested Canonical
+     */
+    suggested_canonical: string | null;
+    /**
+     * Confidence
+     */
+    confidence: number | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    source: FacetDedupSource;
+    status: FacetDedupStatus;
+    /**
+     * Decided Canonical
+     */
+    decided_canonical: string | null;
+    /**
+     * Merged Names
+     */
+    merged_names: Array<string>;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Decided At
+     */
+    decided_at: string | null;
+};
+
+/**
+ * FacetDedupReviewListResponse
+ */
+export type FacetDedupReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<FacetDedupReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * FacetDedupSource
+ */
+export type FacetDedupSource = 'key' | 'rule' | 'llm';
+
+/**
+ * FacetDedupStatus
+ */
+export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone';
+
+/**
+ * FacetDedupSubmission
+ */
+export type FacetDedupSubmission = {
+    /**
+     * 要查重的分类
+     */
+    kind: FacetDedupKind;
+    /**
+     * Type
+     */
+    type: 'facet_dedup';
+};
+
+/**
  * FacetKind
  */
 export type FacetKind = 'actor' | 'director' | 'tag' | 'studio' | 'publisher' | 'series' | 'user_tag';
@@ -1920,6 +2119,12 @@ export type FacetMergeRequest = {
      * 待合并的来源 facet id 列表
      */
     source_ids: Array<number>;
+    /**
+     * Reorganize
+     *
+     * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
+     */
+    reorganize?: boolean;
 };
 
 /**
@@ -1932,6 +2137,12 @@ export type FacetRenameRequest = {
      * 新名称
      */
     name: string;
+    /**
+     * Reorganize
+     *
+     * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
+     */
+    reorganize?: boolean;
 };
 
 /**
@@ -2621,6 +2832,7 @@ export type HotSettings = {
     media_server?: MediaServerConfig;
     nfo?: NfoConfig;
     nfo_import?: NfoImportConfig;
+    facet_dedup?: FacetDedupConfig;
     actor_scraping?: ActorScrapingConfig;
     agent?: AgentConfig;
     network?: NetworkConfig;
@@ -4862,6 +5074,36 @@ export type NfoConfig = {
      * 覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原
      */
     backup_existing?: boolean;
+};
+
+/**
+ * NfoFieldSyncResult
+ */
+export type NfoFieldSyncResult = {
+    /**
+     * Type
+     */
+    type?: 'nfo_field_sync';
+    /**
+     * Patched
+     */
+    patched?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Not Found
+     */
+    not_found?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Reorganize Tasks
+     */
+    reorganize_tasks?: number;
 };
 
 /**
@@ -7607,7 +7849,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission>;
 };
 
 /**
@@ -7930,7 +8172,11 @@ export type TaskResponse = {
         type: 'discard';
     } & DiscardResult) | ({
         type: 'discard_restore';
-    } & DiscardRestoreResult) | null;
+    } & DiscardRestoreResult) | ({
+        type: 'facet_dedup';
+    } & FacetDedupResult) | ({
+        type: 'nfo_field_sync';
+    } & NfoFieldSyncResult) | null;
 };
 
 /**
@@ -8026,7 +8272,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync';
 
 /**
  * TaskWorkerResponse
@@ -10301,6 +10547,138 @@ export type ResolveDuplicateReviewResponses = {
 
 export type ResolveDuplicateReviewResponse = ResolveDuplicateReviewResponses[keyof ResolveDuplicateReviewResponses];
 
+export type ListFacetDedupReviewsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: Array<FacetDedupStatus> | null;
+        /**
+         * Kind
+         */
+        kind?: FacetKind | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/facet-dedup-reviews';
+};
+
+export type ListFacetDedupReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListFacetDedupReviewsError = ListFacetDedupReviewsErrors[keyof ListFacetDedupReviewsErrors];
+
+export type ListFacetDedupReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupReviewListResponse;
+};
+
+export type ListFacetDedupReviewsResponse = ListFacetDedupReviewsResponses[keyof ListFacetDedupReviewsResponses];
+
+export type MergeFacetDedupReviewData = {
+    body: FacetDedupMergeRequest;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/facet-dedup-reviews/{review_id}/merge';
+};
+
+export type MergeFacetDedupReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type MergeFacetDedupReviewError = MergeFacetDedupReviewErrors[keyof MergeFacetDedupReviewErrors];
+
+export type MergeFacetDedupReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupActionResponse;
+};
+
+export type MergeFacetDedupReviewResponse = MergeFacetDedupReviewResponses[keyof MergeFacetDedupReviewResponses];
+
+export type RejectFacetDedupReviewData = {
+    body?: never;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/facet-dedup-reviews/{review_id}/reject';
+};
+
+export type RejectFacetDedupReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RejectFacetDedupReviewError = RejectFacetDedupReviewErrors[keyof RejectFacetDedupReviewErrors];
+
+export type RejectFacetDedupReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupActionResponse;
+};
+
+export type RejectFacetDedupReviewResponse = RejectFacetDedupReviewResponses[keyof RejectFacetDedupReviewResponses];
+
+export type UndoFacetDedupReviewData = {
+    body?: never;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/facet-dedup-reviews/{review_id}/undo';
+};
+
+export type UndoFacetDedupReviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UndoFacetDedupReviewError = UndoFacetDedupReviewErrors[keyof UndoFacetDedupReviewErrors];
+
+export type UndoFacetDedupReviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupActionResponse;
+};
+
+export type UndoFacetDedupReviewResponse = UndoFacetDedupReviewResponses[keyof UndoFacetDedupReviewResponses];
+
 export type ListIdentityReviewsData = {
     body?: never;
     path?: never;
@@ -12316,7 +12694,9 @@ export type SubmitTaskData = {
         type: 'semantic_benchmark';
     } & SemanticBenchmarkSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'facet_dedup';
+    } & FacetDedupSubmission);
     path?: never;
     query?: never;
     url: '/api/tasks';

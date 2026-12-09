@@ -420,7 +420,10 @@
     "ruleRemove": "移除规则",
     "ruleRemoveSelected": "移除所选 ({{count}})",
     "ruleDeleteBody": "移除「{{name}}」的规则？现有影片不受影响",
-    "ruleDeleteBodyBatch": "移除 {{count}} 条规则？现有影片不受影响"
+    "ruleDeleteBodyBatch": "移除 {{count}} 条规则？现有影片不受影响",
+    "syncNfoNote": "会同步改写受影响影片的 NFO.",
+    "reorganizeLabel": "同时按模板整理 (会挪动文件夹)",
+    "reorganizeWarning": "Emby 会把挪过的文件夹当成新条目, 观看记录可能丢失."
   },
   "merge": {
     "title": "对比来源",
@@ -468,5 +471,10 @@
     "confirmClearOnly": "压缩包已不在原位置, 无法放回视频. 只清除弃置状态 (不会恢复视频文件)?",
     "badge": "弃置",
     "filter": "弃置"
+  },
+  "dedup": {
+    "find": "查找重复",
+    "submitted": "已开始查找重复.",
+    "openReviews": "去审核页「分类重名」查看"
   }
 }

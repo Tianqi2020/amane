@@ -8,6 +8,7 @@ from ...handlers import (
     ActorScrapePayload,
     CleanupPayload,
     DeletePayload,
+    FacetDedupPayload,
     OrganizePayload,
     R18ImportPayload,
     RefreshPayload,
@@ -24,6 +25,7 @@ from ..models import (
     ActorScrapeSubmission,
     CleanupSubmission,
     DeleteSubmission,
+    FacetDedupSubmission,
     OrganizeSubmission,
     R18ImportSubmission,
     RefreshSubmission,
@@ -55,6 +57,7 @@ ResolvedPayload = (
     | SemanticIndexPayload
     | SemanticBenchmarkPayload
     | SeriesRefreshPayload
+    | FacetDedupPayload
 )
 
 
@@ -98,5 +101,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.SEMANTIC_BENCHMARK, SemanticBenchmarkPayload()
         case SeriesRefreshSubmission():
             return TaskType.SERIES_REFRESH, SeriesRefreshPayload(series_id=req.series_id, catalog_id=req.catalog_id)
+        case FacetDedupSubmission():
+            return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
         case _:
             assert_never(req)
