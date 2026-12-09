@@ -445,10 +445,10 @@
   "ja": "レイプ",
   "group": "主题",
   "zh_tw": "強姦",
-  "en": "Rape",
+  "en": "Sexual Assault",
   "kind": "content",
-  "zh_cn_name": "强奸",
-  "zh_tw_name": "強姦"
+  "zh_cn_name": "强暴",
+  "zh_tw_name": "強暴"
  },
  {
   "code": "pe",
@@ -788,8 +788,8 @@
   "zh_tw": "藝人",
   "en": "Entertainer",
   "kind": "content",
-  "zh_cn_name": "艺人",
-  "zh_tw_name": "藝人"
+  "zh_cn_name": "明星",
+  "zh_tw_name": "明星"
  },
  {
   "code": "am3a",
@@ -1479,7 +1479,7 @@
   "ja": "ミニスカート",
   "group": "服装",
   "zh_tw": "超短裙",
-  "en": "Miniskirt",
+  "en": "Micro Miniskirt",
   "kind": "content",
   "zh_cn_name": "超短裙",
   "zh_tw_name": "超短裙"
