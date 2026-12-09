@@ -28,6 +28,16 @@
 - **取自旧 NFO 的标题不翻译**: 落库值须与 `nfo_field_reviews` 记的 NFO 值一致. 译文含 U+FFFD (截断字节) 视为没拿到译文, 不写缓存, 旧缓存里的同类译文按未命中重译.
 - **标签走译名表**, 不逐字段直译 (见下节).
 
+## 标签类别表
+
+标签先收敛到 JavLibrary 类别表 (`src/amane/data/javlibrary_genres.json`, `kind=attr` 的属性类不算分类), 再走译名表; 唯一的管线是 `handlers/genre_canon.py::GenreCanonService`, 刮削与审核改判 / 重试经 `ScrapeHandler._translate_tags` 调用 (只在标签翻译开启时), 补救任务 `GENRE_CANONICALIZE` 按批调用同一组方法.
+
+- **顺序**: 生成型丢弃 (`parsing/generated_tags.py`) → `parsing/genre_canon.py::GenreCanonicalizer` 判定 → 剩余 (未映射、待判、规范名含假名) 才交 `TagTranslator` → 去重保序. VR 固定写法原样保留.
+- **映射优先级**: `genre_mappings` 手动行 > 规则 / 大模型行 > 内置种子 (`genre_seed.json`) > 比对键等于某类别任一语言名 (含当前显示名). 比对键先折日文新字体. 自动写入不覆盖手动行; 种子只补缺.
+- **显示名优先级**: 译名表手动行 (按类别日文名) > 界面改的显示名 (`genre_name_overrides`) > 内置改写 > JavLibrary 原名. 改显示名后库里对应标签随之改名, 只改库.
+- **待判 (`review`)**: 不挡流程, 判定前按原名保留为独立分类并列在待审页; 人工判定写手动行, 对影片生效靠 `GENRE_CANONICALIZE` 的 `tags` 载荷. 大模型判定沿用 `nfo_import.provider` (`llm/genre_judge.py`), 测试里一律用假判定器.
+- **不写 NFO**: 收敛只改库; 新 NFO 由整理时按库内数据写出.
+
 ## 标签译名表
 
 `handlers/tag_translation.py::TagTranslator` 在 `_translate_metadata` 里处理 `Metadata.tags` (此时已套过取值期治理规则), 译名存 `tag_translations` (`db/repos/tag_translations.py`), 键为 `(match_key(原文), 目标语言)`:
