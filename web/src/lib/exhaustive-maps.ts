@@ -12,6 +12,7 @@ import type {
   ContentType,
   DownloadableResource,
   EmbeddingKind,
+  FacetDedupKind,
   FacetKind,
   FacetSortField,
   FeedItemReadState,
@@ -190,6 +191,14 @@ export const FEED_ITEM_STATES = exhaustiveTuple<FeedItemState>()("active", "igno
 export const FEED_ITEM_READ_STATES = exhaustiveTuple<FeedItemReadState>()("unread", "read", "all");
 
 /** 分类浏览页 kind (演员已独立为 /actors). */
+/** 支持「查找重复」的分类. */
+export const FACET_DEDUP_KINDS = exhaustiveTuple<FacetDedupKind>()(
+  "studio",
+  "publisher",
+  "series",
+  "actor",
+);
+
 export const CATALOG_FACET_KINDS = exhaustiveTuple<Exclude<FacetKind, "actor">>()(
   "director",
   "tag",
