@@ -68,6 +68,8 @@ export interface DiscriminatedSchemaFormProps<T extends string, TQueryKey extend
   i18nPrefix?: string;
   submitLabel?: string;
   saving: boolean;
+  /** 固定类型 (编辑已有记录): 不渲染类型选择器, 类型取 `defaultType`. */
+  lockType?: boolean;
   /** Extra disable gate (e.g. schedule cron empty). */
   submitDisabled?: boolean;
   /** Content above the type selector (envelope fields like name/cron). */
@@ -91,6 +93,7 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
   submitLabel,
   saving,
   submitDisabled = false,
+  lockType = false,
   header,
   onSubmit,
 }: DiscriminatedSchemaFormProps<T, TQueryKey>) {
@@ -135,18 +138,20 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
     <Stack gap="md">
       {header}
 
-      <FieldChrome label={t("submit.typeLabel")}>
-        <EnumToggle
-          fullWidth
-          options={types}
-          value={type}
-          onChange={setType}
-          getLabel={(tt) =>
-            // 动态表单: type 标签 key 随调用方传入的联合变化, 无法静态穷尽.
-            t(`submit.types.${tt}` as never)
-          }
-        />
-      </FieldChrome>
+      {!lockType && (
+        <FieldChrome label={t("submit.typeLabel")}>
+          <EnumToggle
+            fullWidth
+            options={types}
+            value={type}
+            onChange={setType}
+            getLabel={(tt) =>
+              // 动态表单: type 标签 key 随调用方传入的联合变化, 无法静态穷尽.
+              t(`submit.types.${tt}` as never)
+            }
+          />
+        </FieldChrome>
+      )}
 
       {isLoading && (
         <Center py="md">
