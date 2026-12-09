@@ -273,6 +273,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw=result.raw,
             # metadata 缓存生效时 raw 只替换/新增, 本次未取得的站点快照保留.
             merge_raw=use_metadata_cache,
+            # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
+            drop_raw_sites=[item["site"] for item in result.excluded_sources],
             tag_glyph_target=self._config.tag_glyph_target() if self._translator is not None else None,
         )
 

@@ -171,7 +171,11 @@ async def aggregate(
             log="",
         )
 
-    raw: dict[str, dict] = {k: v.model_dump() for k, v in state.fetched.items() if v is not None}
+    # 被排除站的快照不进 raw: 下游按 raw 现算的路径 (旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名)
+    # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里.
+    raw: dict[str, dict] = {
+        k: v.model_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
+    }
 
     _sanitize_aggregated_lists(state.result)
 
