@@ -196,6 +196,53 @@ async def test_rejected_groups_are_not_proposed_again(repo: Repository) -> None:
     assert [r.names for r in rows] == [["SOD", "SOD Create"]]
 
 
+@pytest.mark.parametrize("how", ["驳回", "撤销"])
+@pytest.mark.asyncio
+async def test_superset_of_declined_pair_never_auto_merges(repo: Repository, how: str) -> None:
+    """判过「不是同一个」的两个名字，后来被拉进更大的一组时也不自动合并，整组进待审."""
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, "Moodyz Extra": 1})
+    first = FakeGrouper([[_group(["Moodyz", "Moodyz Diva"], confidence=0.5)]])
+    await FacetDedupHandler(repo, _hot(), grouper=first).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert row.id is not None
+    if how == "驳回":
+        await repo.reject_facet_dedup(row.id)
+    else:
+        await repo.merge_facet_group(FacetKind.STUDIO, row.names, "Moodyz", review=row.id)
+        await repo.undo_facet_group(row.id)
+
+    grouper = FakeGrouper([[_group(["Moodyz", "Moodyz Diva", "Moodyz Extra"], confidence=0.9)]])
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert result.result is not None
+    assert (result.result.auto_merged, result.result.pending) == (0, 1)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [sorted(r.names) for r in rows] == [["Moodyz", "Moodyz Diva", "Moodyz Extra"]]
+
+
+@pytest.mark.asyncio
+async def test_same_key_group_overlapping_a_rejected_pair_goes_pending(repo: Repository) -> None:
+    await _studios(repo, {"Foo Bar": 1, "FooBar": 2, "Foo-Bar": 3})
+    async with repo._write_session() as session:
+        from amane.db.models import FacetDedupReview
+
+        session.add(
+            FacetDedupReview(
+                kind=FacetKind.STUDIO,
+                names=["Foo Bar", "FooBar"],
+                counts={},
+                source=FacetDedupSource.RULE,
+                status=FacetDedupStatus.REJECTED,
+            )
+        )
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    assert await _entity_names(repo) == ["Foo Bar", "Foo-Bar", "FooBar"]
+
+
 @pytest.mark.asyncio
 async def test_llm_hints_carry_rule_candidates_and_batches_are_capped(repo: Repository) -> None:
     await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, **{f"Studio {i:04d}x": 0 for i in range(310)}})
