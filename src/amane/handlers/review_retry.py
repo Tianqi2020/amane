@@ -27,7 +27,7 @@ import structlog
 
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, FieldValue, Verdict
-from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind, TaskType
+from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
 from ..enums import ActorGender, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
@@ -38,11 +38,14 @@ from ..llm.adjudicator import (
     Ruling,
 )
 from ..parsing import ContentType
+from ..parsing.generated_tags import NfoTagRules
+from .identity import merge_identity_findings, site_part_of
 from .legacy_nfo import (
     IDENTITY_QUESTION_FIELDS,
     NFO_SOURCE,
     apply_import,
     chosen_value,
+    clean_chosen_tags,
     judge_identity,
     metadata_update,
 )
@@ -146,7 +149,8 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
     完整 = 身份问题涉及的六个字段都在里面: 新记录把没进差异摘要的字段带 ``context`` 标记一并存下.
     """
     try:
-        reasons = tuple(DifferenceReason(r) for r in review.difference_reasons)
+        # 站级存疑的部分 (带 site 的行与 source_conflict 原因) 不是大模型能重判的问题: 滤掉, 按旧 NFO 部分重建.
+        reasons = tuple(DifferenceReason(r) for r in review.difference_reasons if r != DifferenceReason.SOURCE_CONFLICT)
         comparisons = [
             FieldComparison(
                 field=MetadataField(item["field"]),
@@ -155,6 +159,7 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
                 online=item.get("online"),
             )
             for item in review.differences
+            if "site" not in item
         ]
     except ValueError, KeyError, TypeError:
         return None
@@ -199,10 +204,12 @@ class ReviewRetryService:
         get_min_confidence: Callable[[], float],
         translate: Callable[[MetadataField, FieldValue], Awaitable[tuple[FieldValue, bool]]] | None = None,
         *,
+        get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
         concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._repo = repo
         self._translate = translate
+        self._get_tag_rules = get_tag_rules
         self._get_adjudicator = get_adjudicator
         self._get_min_confidence = get_min_confidence
         self._semaphore = asyncio.Semaphore(concurrency)
@@ -445,6 +452,7 @@ class ReviewRetryService:
                 assert new.choice is not None
                 assert review.nfo_value is not None and review.online_value is not None
                 value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value)
+                value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
                     value, translation_failed = await self._translate(review.field, value)
@@ -512,12 +520,16 @@ class ReviewRetryService:
             answer = await adjudicator.adjudicate_identity(meta.number, [], question)
         if answer is None:
             return result(NfoRetryOutcome.FAILED)
-        finding = judge_identity(
-            assessment,
-            comparisons,
-            answer.identity,
-            file_duration=review.file_duration,
-            min_confidence=self._get_min_confidence(),
+        # 站级存疑的部分原样保留: 大模型只重判旧 NFO 那部分, 结算时与它合并.
+        finding = merge_identity_findings(
+            judge_identity(
+                assessment,
+                comparisons,
+                answer.identity,
+                file_duration=review.file_duration,
+                min_confidence=self._get_min_confidence(),
+            ),
+            site_part_of(review),
         )
         settled = await self._repo.settle_identity_review(
             review_id,
@@ -544,14 +556,12 @@ class ReviewRetryService:
             library = await self._repo.get_library(library_id)
             if library is None or not library.auto_organize:
                 continue
-            task = await self._repo.create_task(
-                TaskType.ORGANIZE,
+            tasks = await self._repo.enqueue_organize(
                 OrganizePayload(library_id=library_id, media_file_ids=media_ids),
                 group_id=await self._group_for(sink),
             )
             sink.organized_media.update(media_ids)
-            if task.id is not None:
-                sink.organize.append(task.id)
+            sink.organize.extend(t.id for t, _reused in tasks if t.id is not None and t.id not in sink.organize)
 
     async def _group_for(self, sink: _Sink) -> int | None:
         """一次重试提交 = 一个 READJUDICATE 分组 (重试派生的重刮 / 整理都归它), 首次用到时才建."""

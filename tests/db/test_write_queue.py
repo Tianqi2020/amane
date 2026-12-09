@@ -274,4 +274,8 @@ async def test_resource_publication_waiting_for_sqlite_keeps_old_file(
     assert target.read_bytes() == b"original"
     assert set(target.parent.iterdir()) == {target}
     await store.upscale_in_place(record, {"scale": 2}, _replace_resource)
-    assert target.read_bytes() == b"replacement"
+    assert target.read_bytes() == b"original"  # 原图不动, 成品另存
+    done = await store.get_by_url(record.url)
+    assert done is not None
+    product = store.sr_path(done)
+    assert product is not None and product.read_bytes() == b"replacement"

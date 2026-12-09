@@ -2,7 +2,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import PurePath
-from typing import NamedTuple, Unpack, cast
+from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
 from sqlalchemy import ColumnElement, or_, text, update
@@ -14,10 +14,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, Language, MetadataField
+from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
+from ..completeness import missing_condition, stats_columns
 from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
 from ..models import (
@@ -106,6 +107,14 @@ def _write_columns(instance: Metadata, fields: MetadataFields) -> None:
     for key, value in fields.items():
         setattr(instance, key, value)
     _flag_ordered(instance, fields)
+
+
+def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[str, Any]:
+    """去掉指定站的快照; 键是站名或带语言的节点 ``site:lang``."""
+    if not sites:
+        return dict(raw)
+    drop = set(sites)
+    return {key: value for key, value in raw.items() if key.split(":", 1)[0] not in drop}
 
 
 def _merge_raw_snapshots(
@@ -238,6 +247,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         id_subquery_sql: str | None = None,
         updated_before: datetime | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> list[ColumnElement[bool]] | None:
         """列表与候选集共用的 WHERE 条件; ``None`` 表示条件互斥, 结果必为空."""
         conditions: list[ColumnElement[bool]] = []
@@ -316,6 +327,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             conditions.append(col(Metadata.content_type) == content_type)
         if updated_before is not None:
             conditions.append(col(Metadata.updated_at) < updated_before)
+        missing = missing_condition(missing_items, unscraped_only=missing_unscraped)
+        if missing is not None:
+            conditions.append(missing)
         return conditions
 
     async def list_metadata(
@@ -346,9 +360,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updated_before: datetime | None = None,
         random_seed: int | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> tuple[list[Metadata], int]:
         """关联类 facet 同 kind 默认 AND, match_any 指定 OR; 标量类同 kind 始终为 OR.
         跨 kind 始终 AND. 相位筛选项: 布尔 True=至少一份具备, False=没有任何一份具备.
+        ``missing_items`` 非空: 缺其中任一项即命中; ``missing_unscraped`` 再排除「来源本来就没有」的缺项.
         """
         async with self._session() as session:
             conditions = await self._metadata_filter_conditions(
@@ -374,6 +391,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 id_subquery_sql=id_subquery_sql,
                 updated_before=updated_before,
                 match_any=match_any,
+                missing_items=missing_items,
+                missing_unscraped=missing_unscraped,
             )
             if conditions is None:
                 return [], 0
@@ -418,6 +437,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         id_subquery_sql: str | None = None,
         updated_before: datetime | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> list[int]:
         """与 :meth:`list_metadata` 同一套筛选, 只取 id; 供语义检索先收窄候选集."""
         async with self._session() as session:
@@ -444,6 +465,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 id_subquery_sql=id_subquery_sql,
                 updated_before=updated_before,
                 match_any=match_any,
+                missing_items=missing_items,
+                missing_unscraped=missing_unscraped,
             )
             if conditions is None:
                 return []
@@ -451,6 +474,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             for condition in conditions:
                 stmt = stmt.where(condition)
             return [row for row in (await session.exec(stmt)).all() if row is not None]
+
+    async def completeness_stats(self) -> tuple[int, dict[CompletenessItem, tuple[int, int]]]:
+        """全库 (不含弃置) 的影片数, 与每个检查项 (缺, 其中来源本来就没有) 的影片数."""
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(*stats_columns()).select_from(Metadata).where(col(Metadata.discarded_at).is_(None))  # type: ignore[call-overload]
+                )
+            ).one()
+        values = list(row)
+        total = int(values[0])
+        stats = {
+            item: (int(values[1 + 2 * index]), int(values[2 + 2 * index]))
+            for index, item in enumerate(CompletenessItem)
+        }
+        return total, stats
 
     async def get_metadata(self, metadata_id: int) -> Metadata | None:
         async with self._session() as session:
@@ -533,6 +572,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         content_type: ContentType | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
+        drop_raw_sites: Collection[str] = (),
         tag_glyph_target: Language | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
@@ -542,6 +582,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
+        ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
@@ -557,8 +598,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 before = _image_signature(existing)
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
                 incoming_raw = fields.get("raw")
+                kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
                 if merge_raw and incoming_raw is not None:
-                    fields["raw"] = {**(existing.raw or {}), **incoming_raw}
+                    fields["raw"] = {**kept_raw, **incoming_raw}
+                elif incoming_raw is None and kept_raw != (existing.raw or {}):
+                    fields["raw"] = kept_raw
                 _write_columns(existing, fields)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
                 existing.updated_at = _utcnow()

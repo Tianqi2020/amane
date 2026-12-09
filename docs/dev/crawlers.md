@@ -39,15 +39,17 @@ CrawlerFactory (缓存实例)
 
 ## 番号路由
 
-片商专属站 (giga / prestige / mgstage) 只卖自家厂牌, 对每部片都查只会换来 404 或检索落空 (90 分钟日志里 8000+ 次白发请求). 机制三层:
+片商专属站 (giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora) 只卖自家厂牌, 对每部片都查只会换来 404 或检索落空 (90 分钟日志里 8000+ 次白发请求). 机制三层:
 
-- **前缀表**: `CrawlerProfile.number_prefixes` 是内置表 (`None` = 通用站, 不路由); 数据在 `crawlers/number_prefix_data.py`, 是离线导出的数据文件, 不手改. 来源: mgstage = 站点商品目录三份 sitemap (去掉开头数字段 `200GANA-` 后取字母部分); prestige = `/api/sku/sitemap` 的 `deliveryItemId` (剥离同捆特典前缀后); giga = 本机 r18dev 库里 maker=GIGA 的 dvd_id / content_id 前缀; 三者另并入开发库历史上实际返回过有效结果的前缀. 更新表要重新导出整份, 并用开发库任务结果与日志回放核对「历史成功番号仍被路由到该站」(漏掉数须为 0).
+- **前缀表**: `CrawlerProfile.number_prefixes` 是内置表 (`None` = 通用站, 不路由); 数据在 `crawlers/number_prefix_data.py`, 是离线导出的数据文件, 不手改. 来源: mgstage = 站点商品目录三份 sitemap (去掉开头数字段 `200GANA-` 后取字母部分); prestige = `/api/sku/sitemap` 的 `deliveryItemId` (剥离同捆特典前缀后); giga = 本机 r18dev 库里 maker=GIGA 的 dvd_id / content_id 前缀; faleno / dahlia = 站点 WP REST `/wp-json/wp/v2/works?per_page=100&_fields=slug` 分页导出的全部 slug 前缀 (导出日期 2026-12-09; faleno 1443 条含 JimmyScandal / FLN* 系列, dahlia 536 条; 只在对方站出现 1 次的前缀不收); deeps / gloryquest / nagae / waap / mousouzoku / aurora = 同一份 r18dev 库 (导出日期 2026-12-09) 里片商归属该站的 dvd_id 字母前缀, 只收「该前缀 80% 以上属于该片商且不少于 3 部」的前缀, 其中 3 字母及以下的前缀 (两字母与泛用短前缀如 AA / TT / HIT / GOD) 须 95% 以上属于该集团才收, 多片商共用的前缀 (KK / SS / MAD / AVOP 等) 不收; 被这条移出的前缀 (gloryquest 14 个, waap 26 个, mousouzoku 8 个) 用户可经站点设置 `extra_number_prefixes` 补; r18dev 只收 DMM, 看不到 mgstage 独卖的素人系, 与这些系列同名的前缀即使在 r18dev 里 100% 属于该集团也不收 (mousouzoku 去掉 GANA: 省略 `200` 的 `GANA-xxxx` 会被识别成有码片, 收进表就会去妄想族取同号的另一部); waap = ワープエンタテインメント / ドリームチケット / NON / 光夜蝶 / WAAPサロン 五个片商, mousouzoku = 片商名含「/妄想族」「/エマニエル」及 AVS collector’s、素人ホイホイ 系的片商, aurora = オーロラプロジェクト・アネックス; 更新表要重新导出整份, 并用开发库影片与任务结果回放核对「片商归属该站的影片, 其番号前缀仍被路由到该站」(漏掉数须为 0), 同时统计「前缀落在该站表内的影片数」估算新增请求量.
 - **判定**: `Crawler.accepts(query)` (默认恒真). 前缀 = 番号去掉开头数字段后的整段字母 (`MI` 不匹配 `MIDE`), 在内置表 ∪ 站点设置 `extra_number_prefixes` 内为真; `extra_number_prefixes` 的 `re:` 项对整个大写番号 `re.search`. 站点设置 `route_by_number=False` 恒真 (旧行为). prestige 先剥离同捆特典前缀 (`TKTABW-125` 按 `ABW`). official 本就按系列前缀 / 前序 studio 路由, 其 `accepts` = 能解析出厂商官网, 只为在引擎处跳过时省掉每部一条的 search miss 日志.
 - **执行**: 引擎在每段发请求前 (`_drop_unrouted`) 对有 `accepts` 的来源判定, 返回假的节点记成已处理的空结果, 与「来源不可用」同一语义: 不进 `failed` / `sites_queried`, 不调用 `invoke_source`, 不写站点结果. 已有该来源快照的节点照常复用, 不受路由影响. 插件来源没有 `accepts` 时一律参与. 没有「手动指定单站」的入口 (来源只由类型路由决定), 要无视路由就关掉该站的 `route_by_number`.
 
 ## 连通性探测
 
 `Crawler.check_connectivity` / `ActorCrawler.check_connectivity` 是「网络检测」页的逐来源探测点, 缺省 GET `base_url` 并带上已合并的 cookies 与 headers, 与刮削同用一条 HTTP 通道 (代理 / 指纹 / 限速 / 同源 Referer), 判定复用 `net/errors.py` 的拦截分类. **入口不是 `base_url`、或失效域名仍回 200 跳转壳的来源必须覆盖它**: 前者否则误报不可达 (入口 404 / 是 API 端点), 后者否则误报可达; 缺凭据的来源返回 `SKIPPED` 并给出 `SkipReason`. 探测是单次尝试 (重试只会把同一个结论拖长), 编排与端点见 [api.md](api.md) 的 `/network/check`.
+
+**站点 Cookie**: `site_config.<站>.cookie` 经 `HttpClient.for_source` 并入该站所有请求 (直连、渲染、solver 请求体与复用 clearance 的直连同一份合并结果, 只发往站点域名). `cookie_expires` (隐藏字段, 键随 `cookie` 裁剪) 记导入时的过期时间, `HttpClient._merge_cookies` 每次发请求前剔除已过期项, 来源实例自己的副本 (`Crawler.cookies`) 同样处理; 不靠设置重建. 导入解析在 `net/cookie_import.py` (纯函数, 不含值的错误与跳过报告), 接口在 `api/routes/site_cookies.py`, 写入走 `config.py::save_config_patch`. 站点在 `CrawlerProfile.login_probe` 声明探测页与已登录 / 未登录标记, 「测试登录」与刮削中的未登录警告 (`HttpClient._note_login_state`) 共用 `crawlers/login_probe.py`; 标记依据公开页面结构, 未经真实账号验证, 改标记须有新证据.
 
 ## 番号入参
 

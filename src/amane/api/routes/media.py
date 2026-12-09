@@ -8,6 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...db.models import MediaFile, MediaFileStatus, MediaSortField, SortOrder
+from ...handlers.duration_review import recheck_after_removal
 from ...handlers.file_marks import FileMarksImageOutcome, update_file_marks
 from ...handlers.nfo_rating import update_nfo_rating
 from ...media.nfo_backup import RestoreOutcome, restore_nfo_backup
@@ -15,7 +16,7 @@ from ...media.nfo_marks import FileMarksNfoOutcome, NfoRatingOutcome
 from ...media.watermarks import user_watermark_dir
 from ...parsing import ContentType, Mosaic
 from ...utils.path import nfc_path
-from ..deps import RepoDep, RuntimeDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     FileMarksImageCounts,
     FileMarksNfoCounts,
@@ -112,11 +113,14 @@ async def list_media(
 
 
 @router.post("/batch/delete")
-async def batch_delete_media(req: MediaBatchDeleteRequest, repo: RepoDep) -> MediaBatchDeleteResponse:
-    """批量删除媒体文件记录; 不存在的 id 计入 missing 而不是报错."""
-    deleted, missing = await repo.batch_delete_media_files(req.ids)
-    logger.info("media files batch deleted", deleted=deleted, missing=missing)
-    return MediaBatchDeleteResponse(deleted=deleted, missing=missing)
+async def batch_delete_media(
+    req: MediaBatchDeleteRequest, repo: RepoDep, config: ConfigDep
+) -> MediaBatchDeleteResponse:
+    """批量删除媒体文件记录; 不存在的 id 计入 missing 而不是报错. 删完重判受影响影片的片长 (副本少了分段)."""
+    removed, missing = await repo.batch_delete_media_files(req.ids)
+    await recheck_after_removal(repo, config.hot.video_info, removed)
+    logger.info("media files batch deleted", deleted=removed.count, missing=missing)
+    return MediaBatchDeleteResponse(deleted=removed.count, missing=missing)
 
 
 @router.post("/batch/restore-nfo")
@@ -278,9 +282,10 @@ async def update_media(media_id: int, req: MediaFileUpdateRequest, repo: RepoDep
 
 
 @router.delete("/{media_id}", status_code=204)
-async def delete_media(media_id: int, repo: RepoDep):
+async def delete_media(media_id: int, repo: RepoDep, config: ConfigDep):
     deleted = await repo.delete_media_file(media_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="媒体文件不存在")
+    await recheck_after_removal(repo, config.hot.video_info, deleted)
     logger.info("media file deleted", media_id=media_id)
     return Response(status_code=204)

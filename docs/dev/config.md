@@ -52,7 +52,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 **r18 只读引擎**: 只在 `hot.r18` 实际变化时重建. 旧引擎由 `R18Handle` 标记所有权, 等使用它的退役 worker 排空且无其它 worker 引用后由后台关闭; `AppRuntime.stop_workers()` 在关闭时负责当前句柄. 契约见 [task-system.md](task-system.md).
 
-**浏览器池**: 只在 `network.browser` / `network.proxy` 变化时重建 (见 `src/amane/app/runtime.py::AppRuntime._rebuild`), 其余热重载复用同一实例以保留已解决的挑战会话; 被替换的旧池由 `_release_browser()` 在引用它的退役 worker 排空后关闭.
+**浏览器池**: 只在 `network.browser` / `network.proxy` 变化时重建 (见 `src/amane/app/runtime.py::AppRuntime._rebuild`), 其余热重载复用同一实例以保留已解决的挑战会话; 被替换的旧池由 `_release_browser()` 在引用它的退役 worker 与此前退役的 worker 排空后关闭. 处理器在任务中途重取设置的规则见 [task-system.md](task-system.md) 的「任务中途取设置」.
 
 ## TOML 持久化
 
@@ -74,7 +74,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 扩展键清单与类型见 `web/src/components/schema-form/schema/types.ts`; 下列两个键是前后端契约, 后端经 `ApplyTiming` / `_visible_when` 写入, 前端在 `FieldRouter` 与 `FieldChrome` 消费:
 
-- **`x-apply`**: 改动的生效时机, 取值 `restart` (观察器等只在启动时构造的对象读取, 须重启)、`next_import` (只在下一次 r18 导入时写入数据库角色)、`new_items` (只影响之后新处理的影片, 已整理、已刮削、已缓存的不重做). 只给叶子字段标注; 立即或经重建生效的字段不标. 设置页顶部的全局说明 (之后开始的任务用新设置, 在运行的任务不受影响) 对所有字段成立, 不用 `x-apply` 重复.
+- **`x-apply`**: 改动的生效时机, 取值 `restart` (观察器等只在启动时构造的对象读取, 须重启)、`next_import` (只在下一次 r18 导入时写入数据库角色)、`new_items` (只影响之后新处理的影片, 已整理、已刮削、已缓存的不重做). 只给叶子字段标注; 立即或经重建生效的字段不标. 设置页顶部的全局说明 (之后开始的任务用新设置, 在运行的任务接下来的步骤也用新设置) 对所有字段成立, 不用 `x-apply` 重复.
 - **`x-visible-when`**: `{"field": 兄弟字段名, "in": [取值...]}`, 同一父对象内该兄弟字段的取值 (按字符串比较) 在列表内才显示本字段; 隐藏的字段仍随表单提交, 值不被清空. 只用于对另一字段取值无意义的字段 (`nfo_import.cli_*` 只在 `provider=claude_cli` 时显示). 被其它功能共用的字段不得隐藏: `nfo_import.api_*` 同时供分类查重使用, 始终显示.
 
 ## 配置项增补规范
@@ -84,6 +84,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 1. 需要 UI 展示时添加 `json_schema_extra` 的 `x-*` 扩展 (`x-*` 清单见 `web/src/components/schema-form/schema/types.ts`). 站点列表字段必须用 `site_roles` 的 schema 收窄 `items.enum`, 不允许直接暴露完整 `SiteName`; 站点级字段的 `x-visible-keys` 只列消费该字段的站点.
 2. 若新字段影响限速 / HTTP / 爬虫 / LLM / handler 行为, 确认 `_rebuild()` 链能传播变更; 若影响 WatcherService 构造参数, 须标 `x-apply: restart`; 界面可改的字段必须有代码读取点, 不允许留下无效字段.
 3. `just generate` 同步前端 schema, 并补 `web/src/i18n/` 翻译, 否则构建失败.
+4. 设置字段 (`HotSettings` 叶子、`Library` 设置列、定时任务参数) 必须登记在 `tests/config/settings_coverage.py` 的 `BEHAVIOR` (配改值后行为变化的测试节点) 或 `EXEMPT` (写明无行为分支的理由); 总表测试 `tests/config/test_settings_coverage.py` 遍历全部字段, 未登记即失败. `PENDING` 是存量, 条数上限只许调低, 不得用于新字段.
 
 `x-frozen-keys` 全量 dict (`site_config` / `content_routes` / `field_language`): `default_factory` 只在整段缺席时生效; 文件里已有该字段但缺 key 时, 校验按代码枚举补默认并丢弃未知 key. UI 不能加 key, 不补则新项无法配置. `GET /api/config` 始终返回全集.
 
@@ -137,9 +138,17 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
+## `video_info` (Hot)
+
+`probe_concurrency` (默认 2, 1 到 8, 「补读视频信息」同时读的文件数)、`duration_tolerance_percent` (默认 10, 0 到 100, 占标称片长的百分比)、`duration_tolerance_minutes` (默认 5, 0 到 600). 片长容差取两者算出的较大值; 保存后后台按新值重判已有的「片长不符」审核. 口径与触发时机见 [task-system.md](task-system.md) 片长核对.
+
 ## `test_mode` (Hot)
 
 `enabled` 的默认值读环境变量 `AMANE_DEV` (`default_factory`), 显式配置优先. runtime 启动与每次 rebuild 都按它设置账本的 active; 语义见 [task-system.md](task-system.md) 测试模式.
+
+## `completeness` (Hot)
+
+`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」筛选与卡片上的缺项标记按它算; 它是列表字段, PATCH 整条替换不会丢别的设置. 只影响展示与筛选, 不影响刮削和写出.
 
 ## `feature_tags` (Hot)
 

@@ -13,7 +13,7 @@ from amane.db.models import TaskType
 from amane.enums import DownloadableResource
 from amane.handlers import models as handler_models
 from amane.observability.recorder import task_dir_for
-from tests.helpers import finish_task
+from tests.helpers import finish_task, requires_symlink
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -190,6 +190,15 @@ class TestSubmitTask:
             - {TaskType.TEST_MODE_UNDO, TaskType.DISCARD, TaskType.DISCARD_RESTORE, TaskType.NFO_FIELD_SYNC}
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_submit_nfo_tag_repair(self, client: AsyncClient, stop_worker: None):
+        response = await client.post("tasks", json={"type": "nfo_tag_repair"})
+
+        assert response.status_code == 202
+        body = response.json()
+        assert body["type"] == "nfo_tag_repair"
+        assert body["payload"] == {}
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_semantic_benchmark(self, client: AsyncClient, stop_worker: None):
@@ -580,6 +589,7 @@ class TestTaskRecord:
         assert resp.headers.get("content-type") == "application/zip"
         assert resp.content[:2] == b"PK"
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_scope_path_lands_on_real_path(self, client: AsyncClient, repo: Repository, safe_path: Path):
         """范围路径与库路径同一形式: 文件选择器给的是真实路径, 别名写法必须先解析为真实路径再入队."""
@@ -644,13 +654,15 @@ class TestRetranslate:
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ):
         lib = await repo.create_library(name="t", path="/lib-rt")
+        assert lib.id is not None
+        lib_id = lib.id
         kana = "これは翻訳されなかった日本語のあらすじです。"
         zh = "这是已经翻译好的中文简介, 只夹一个ア字."
         for number, plot, name in (("RT-1", kana, "a"), ("RT-2", zh, "b"), ("RT-3", None, "c")):
             await repo.upsert_metadata(number=number, plot=plot)
             meta = await repo.get_metadata_by_number(number)
             assert meta is not None
-            await repo.create_media_file(lib.id, path=f"/lib-rt/{name}.mp4", metadata_id=meta.id)
+            await repo.create_media_file(lib_id, path=f"/lib-rt/{name}.mp4", metadata_id=meta.id)
 
         dry = await client.post("tasks/retranslate", json={"dry_run": True})
         assert dry.status_code == 200
@@ -659,7 +671,7 @@ class TestRetranslate:
         assert dry.json()["submitted"] == 0
         assert await repo.count_tasks() == 0
 
-        other = await client.post("tasks/retranslate", json={"library_id": lib.id + 99})
+        other = await client.post("tasks/retranslate", json={"library_id": lib_id + 99})
         assert other.json()["matched"] == 0
 
         real = await client.post("tasks/retranslate", json={})

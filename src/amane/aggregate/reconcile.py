@@ -5,9 +5,10 @@
 网上取值以聚合结果为准 (字段链首个非空值, 分类字段已按治理规则折叠); 各站原值只作为判定证据.
 """
 
+import dataclasses
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
@@ -55,7 +56,8 @@ class FieldComparison:
     nfo: FieldValue | None
     online: FieldValue | None
     # 网上各站给出的非空原值, 按站点名; 只作判定证据, 不参与 verdict.
-    evidence: dict[str, FieldValue] = field(default_factory=dict)
+    # 类体里 ``field`` 是下面的数据类字段名, 工厂只能经模块名取 (否则类型检查器判为未绑定).
+    evidence: dict[str, FieldValue] = dataclasses.field(default_factory=dict)
     # 仅 ``Verdict.RULED``: 规则定下的值与依据 (写进判定记录的说明).
     decided: FieldValue | None = None
     rule: str = ""
@@ -77,7 +79,7 @@ class FieldComparison:
                 return None
 
 
-def _norm_text(value: str) -> str:
+def norm_text(value: str) -> str:
     """全半角、大小写、空白与标点差异不算不同."""
     text = unicodedata.normalize("NFKC", value).casefold()
     return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
@@ -122,9 +124,9 @@ def values_agree(name: MetadataField, a: FieldValue, b: FieldValue) -> bool:
         return a == b
     if isinstance(a, list) and isinstance(b, list):
         # 列表按集合比较: 顺序不同不算冲突.
-        return {_norm_text(x) for x in a} == {_norm_text(x) for x in b}
+        return {norm_text(x) for x in a} == {norm_text(x) for x in b}
     if isinstance(a, str) and isinstance(b, str):
-        return _norm_text(a) == _norm_text(b)
+        return norm_text(a) == norm_text(b)
     return False
 
 
@@ -233,6 +235,8 @@ class DifferenceReason(StrEnum):
     """发行日期 / 时长 / 片商发行商里多项冲突."""
     FILE_RUNTIME = "file_runtime"
     """视频文件的实际时长与 NFO 相符、与网上不符."""
+    SOURCE_CONFLICT = "source_conflict"
+    """网上来源之间认成了不同的片, 站级身份核对没有足够把握排除 (平票 / 权威来源之间冲突 / 会排掉路由第一站)."""
 
 
 @dataclass(frozen=True)
@@ -252,9 +256,9 @@ def _by_field(comparisons: Sequence[FieldComparison]) -> dict[MetadataField, Fie
 
 def _norm_set(value: FieldValue | None) -> set[str]:
     if isinstance(value, list):
-        return {n for item in value if (n := _norm_text(item))}
+        return {n for item in value if (n := norm_text(item))}
     if isinstance(value, str):
-        n = _norm_text(value)
+        n = norm_text(value)
         return {n} if n else set()
     return set()
 

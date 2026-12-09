@@ -26,7 +26,11 @@ import {
 import classes from "./dict-field.module.css";
 import { asDict, DictEntryScope, dictEntryForm } from "./dict-entry-form";
 import { DictTable, isTableDictValue } from "./dict-table";
+import { SiteCookiePanel } from "@/components/site-cookie/site-cookie-panel";
 import { FieldRouter } from "./field-router";
+
+/** 站点设置字典的绑定路径: 每个站点条目下附加 Cookie 导入区. */
+const SITE_CONFIG_PATH = "scraping.site_config";
 
 export function DictField({
   name,
@@ -310,6 +314,7 @@ export function DictField({
                                 ),
                             )}
                           </Stack>
+                          {name === SITE_CONFIG_PATH && <SiteCookiePanel site={key} />}
                         </DictEntryScope>
                       ) : (
                         <DictEntryScope parentField={field} entryKey={key} bindEntry>
