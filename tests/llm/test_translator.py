@@ -562,3 +562,54 @@ async def test_failure_after_one_retry_returns_none():
     t = LLMTranslator(FunctionModel(respond), None, rate_limit=100.0)
     assert await t.translate("Hello", Language.ZH_CN, MetadataField.PLOT) is None
     assert attempts == 2
+
+
+class TestGarbledOutput:
+    """模型输出带解码替换字符 (被截断的字节): 当作没拿到译文, 不写缓存, 旧缓存里的乱码译文也不再命中."""
+
+    @pytest.mark.asyncio
+    async def test_garbled_result_dropped_and_not_cached(self, tmp_path) -> None:
+        model, calls = _recording_model("乱�码")
+        cache = TranslationCache(tmp_path / "t.db")
+        translator = _translator(model, cache)
+
+        assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) is None
+        assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) is None
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_garbled_cache_entry_is_a_miss(self, tmp_path) -> None:
+        cache = TranslationCache(tmp_path / "t.db")
+        await cache.put("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, "旧�译文")
+        model, calls = _recording_model("你好世界")
+        translator = _translator(model, cache)
+
+        assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) == "你好世界"
+        assert len(calls) == 1
+        assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) == "你好世界"
+
+
+class TestCachePurgeAndOutputs:
+    @pytest.mark.asyncio
+    async def test_garbled_rows_purged_on_open(self, tmp_path) -> None:
+        path = tmp_path / "t.db"
+        first = TranslationCache(path)
+        await first.put("a", Language.ZH_CN, MetadataField.TITLE, "p", "坏�译文")
+        await first.put("b", Language.ZH_CN, MetadataField.TITLE, "p", "好译文")
+        await first.close()
+
+        second = TranslationCache(path)
+        assert await second.get("a", Language.ZH_CN, MetadataField.TITLE, "p") is None
+        assert await second.get("b", Language.ZH_CN, MetadataField.TITLE, "p") == "好译文"
+        await second.close()
+
+    @pytest.mark.asyncio
+    async def test_has_output(self, tmp_path) -> None:
+        cache = TranslationCache(tmp_path / "t.db")
+        await cache.put("a", Language.ZH_CN, MetadataField.TITLE, "p", "译文")
+        translator = _translator(_recording_model()[0], cache)
+        assert await cache.has_output("译文", MetadataField.TITLE) is True
+        assert await cache.has_output("译文", MetadataField.PLOT) is False
+        assert await translator.is_cached_output("译文", MetadataField.TITLE) is True
+        assert await translator.is_cached_output("别的", MetadataField.TITLE) is False
+        await cache.close()
