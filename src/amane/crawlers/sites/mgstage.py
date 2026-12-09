@@ -22,6 +22,7 @@ from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
 from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
+from ..number_prefix_data import MGSTAGE_PREFIXES
 from ..parsing import (
     extract_all_texts,
     extract_text,
@@ -144,7 +145,12 @@ class MGStageCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.MGSTAGE, base_url="https://www.mgstage.com", cookies={"adc": "1"})
+        return CrawlerProfile(
+            name=SiteName.MGSTAGE,
+            base_url="https://www.mgstage.com",
+            cookies={"adc": "1"},
+            number_prefixes=MGSTAGE_PREFIXES,
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """索引 → 直连候选 → 尾号检索. 三档皆未命中返回 ``None`: 本店没有该番号不是来源失败."""
