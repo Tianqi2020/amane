@@ -3,6 +3,7 @@
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
+from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
 from .identity_reviews import IdentityReviewRow, IdentityReviewsRepoMixin
@@ -24,9 +25,11 @@ from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRep
 from .tasks import TasksRepoMixin
 
 __all__ = [
+    "DEDUP_KINDS",
     "AgentRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
+    "FacetDedupReviewsRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
     "IdentityReviewRow",
