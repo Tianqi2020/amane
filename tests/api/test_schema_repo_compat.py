@@ -485,7 +485,14 @@ _ROUNDTRIP = [
         ),
     ),
     (ScheduleUpdates, _make_schedule, "update_schedule", frozenset(), frozenset()),
-    (MetadataFields, _make_metadata, "update_metadata", frozenset(), frozenset()),
+    (
+        MetadataFields,
+        _make_metadata,
+        "update_metadata",
+        frozenset(),
+        # 个人评分只接受 MANUAL 写入且限 0 到 10, 默认的 AUTO 写入丢弃它; 由 tests/db/test_metadata_rating.py 覆盖
+        frozenset({"user_rating"}),
+    ),
     (FeedUpdates, _make_feed, "update_feed", frozenset(), frozenset()),
 ]
 _ROUNDTRIP_IDS = ["media", "library", "schedule", "metadata", "feed"]

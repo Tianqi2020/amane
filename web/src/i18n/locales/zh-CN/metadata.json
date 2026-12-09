@@ -76,7 +76,8 @@
     "created": "创建时间",
     "updated": "更新时间",
     "fileCount": "关联文件",
-    "random": "随机"
+    "random": "随机",
+    "scorePersonal": "个人评分"
   },
   "actions": {
     "scrape": "重新刮削",
@@ -110,7 +111,10 @@
       "poster": "海报",
       "thumb": "封面",
       "extrafanart": "剧照",
-      "sourceUrls": "来源链接"
+      "sourceUrls": "来源链接",
+      "userRating": "个人评分",
+      "rating": "综合评分",
+      "siteScores": "各站评分"
     },
     "connections": "关联文件",
     "noFiles": "无关联文件",
@@ -186,7 +190,10 @@
     "playbackCopied": "已复制到剪贴板",
     "playbackCopyFailed": "复制失败",
     "playbackCommentPosted": "已发送时间戳评论",
-    "playbackCommentFailed": "发送评论失败"
+    "playbackCommentFailed": "发送评论失败",
+    "userRating": {
+      "placeholder": "0-10"
+    }
   },
   "browse": {
     "title": "分类浏览",
@@ -366,7 +373,10 @@
       "label": "剧照 URL"
     },
     "scores": {
-      "label": "评分"
+      "label": "各站评分"
+    },
+    "user_rating": {
+      "label": "个人评分 (0-10)"
     },
     "external_ids": {
       "label": "外部 ID"

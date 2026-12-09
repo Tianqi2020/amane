@@ -44,15 +44,15 @@ def _utcnow() -> datetime:
 
 
 # 显式枚举 → Column. 禁止 getattr 反射: 类型检查须能验证列存在;
-# 新增枚举值未映射须 KeyError, 禁止静默. FILE_COUNT 无对应列, 见 _metadata_primary_order. SCORE 是综合评分列 ``rating`` (与 `Metadata.score` 同口径), 无评分的行键为 NULL, 不被排除.
-_METADATA_SORT_COLUMNS: dict[MetadataSortField, Mapped[Any]] = {
+# 新增枚举值未映射须 KeyError, 禁止静默. FILE_COUNT 无对应列, 见 _metadata_primary_order. SCORE 取个人评分, 为空时取综合评分 (与 `Metadata.score` 同口径), 无评分的行键为 NULL, 不被排除.
+_METADATA_SORT_COLUMNS: dict[MetadataSortField, Mapped[Any] | ColumnElement[Any]] = {
     MetadataSortField.NUMBER: col(Metadata.number),
     MetadataSortField.TITLE: col(Metadata.title),
     MetadataSortField.STUDIO: col(Metadata.studio),
     MetadataSortField.RELEASE: col(Metadata.release),
     MetadataSortField.CREATED_AT: col(Metadata.created_at),
     MetadataSortField.UPDATED_AT: col(Metadata.updated_at),
-    MetadataSortField.SCORE: col(Metadata.rating),
+    MetadataSortField.SCORE: func.coalesce(col(Metadata.user_rating), col(Metadata.rating)),
 }
 
 _MEDIA_SORT_COLUMNS: dict[MediaSortField, Mapped[Any]] = {
@@ -74,7 +74,7 @@ _TASK_SORT_COLUMNS: dict[TaskSortField, Mapped[Any]] = {
 }
 
 
-def _order_clause[T](column: Mapped[T], order: SortOrder) -> UnaryExpression[T]:
+def _order_clause[T](column: Mapped[T] | ColumnElement[T], order: SortOrder) -> UnaryExpression[T]:
     # 用列上的方法而非独立函数: 后者返回 OrderByList | UnaryExpression, 收窄不掉.
     return column.asc() if order == SortOrder.ASC else column.desc()
 
@@ -331,6 +331,19 @@ class ActorBrowseParams(BaseModel):
         return self
 
 
+USER_RATING_MAX = 10.0
+
+
+def check_user_rating(value: object) -> None:
+    """个人评分须为 0 到 10 的有限数值 (None 表示清空, 合法); 违反时抛 ``ValueError`` 并说明原因."""
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"个人评分必须是 0 到 {USER_RATING_MAX:g} 之间的数字, 收到 {value!r}")
+    if not 0 <= value <= USER_RATING_MAX:
+        raise ValueError(f"个人评分必须在 0 到 {USER_RATING_MAX:g} 之间, 收到 {value:g}")
+
+
 class MetadataFields(TypedDict, total=False):
     title: str | None
     actors: list[str]
@@ -349,6 +362,7 @@ class MetadataFields(TypedDict, total=False):
     trailer_urls: list[str]
     extrafanart_urls: dict[str, list[str]]
     scores: dict[str, float]
+    user_rating: float | None
     external_ids: dict[str, str]
     source_urls: dict[str, str]
     field_sources: dict[str, str]
