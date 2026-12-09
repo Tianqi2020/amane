@@ -10,7 +10,8 @@ from sqlalchemy.exc import IntegrityError
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "06c77c47af29"  # task_groups: 给 identity_reviews 加了 group_id 列与索引
+# scrape_provenance; 其前一版 06c77c47af29 (task_groups) 给 identity_reviews 加了 group_id 列与索引.
+_PREVIOUS = "1c9337b0a2c3"
 _TARGET = "b3d91c7a2e45"
 
 # 原生连接默认不强制外键: 不必为这张表造出整条父行链.

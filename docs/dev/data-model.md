@@ -99,6 +99,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 |------|---------|------|
 | `MediaFile` 删除 | 不级联 Metadata | Metadata 是一等公民; 文件索引消失不影响元数据条目 |
 | `Metadata` 删除 | **nullify** `MediaFile.metadata_id`, 状态回 `PENDING` | 应用层级联 (`delete_metadata`); 文件本身保留, 可再刮削 |
+| `Metadata` 删除 / 合并掉来源条目 | **级联删除** `scrape_provenance` 行 | 数据库外键 `ON DELETE CASCADE` (引擎启用 `PRAGMA foreign_keys`); 合并后目标条目保留自己的来历 |
 | `Metadata` 合并 | 来源的 `MediaFile` / `Comment` / `MetadataUserTag` 改挂 target 并去重, 分类投影与来源条目删除 | `merge_metadata_entries`; target 字段与锁定不变, `raw` 只补目标缺失的站点 (来源之间按传入顺序), 不重新聚合; 请求的 `rescrape` 在合并提交后对目标番号入队 SCRAPE (复用 raw 缓存), 由聚合按当前优先级重建字段与站点级字典 |
 | 弃置 | `Metadata.discarded_at` (带索引) 与 `discard` (JSON, 形状见 `db/discard.py::DiscardRecord`: 原因、评价、每个视频的压缩包与成员) 一并写入, 同一事务删除已移走视频的 `MediaFile` 行 | 元数据与图片保留; 清除状态即还原. 已弃置条目不能合并 (`merge_metadata_entries` 抛 `ValueError`). 见 [task-system.md](task-system.md) 弃置 |
 | `Library` 删除 | **级联删除** `MediaFile` | 应用层级联 (`delete_library` 先 flush 删子表再删库, 无 ORM relationship). 仅删 DB 索引, 不动磁盘文件; 路由层同时 `remove_library` 停止监控 |
@@ -140,6 +141,18 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 ## 系列补全
 
 三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
+
+## 刮削来历
+
+`scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.
+
+- **步骤**: `aggregate` (查站与字段汇总)、`translate`、`images`、`legacy_nfo`、`nfo_write`. 各步骤独立更新, 只有实际执行的步骤才有条目; `images` 只在图片物化成功时记录, `legacy_nfo` 只在走过旧 NFO 导入时记录.
+- **指纹**: 先对整份热配置脱敏 (`redact_hot`), 再按步骤读取设置值并展平为「叶子路径 -> 值」, 对键排序的规范 JSON 截取 sha256 的前 12 位. 指纹与保存的值同口径, 轮换凭据不改变指纹, 凭据从无到有会改变.
+- **持久化**: `stages` 为 `步骤 -> {fingerprint, at, task_id, code_version}`, `values` 为 `步骤 -> 展平的设置值 (脱敏)`; 行级的 `code_version` / `task_id` / `updated_at` 采用最近一次写入的值. 查询过期影片时用 `values` 与当前值逐键比较得到改动的设置路径 (`changed_keys`).
+- **写入点**: 只经 `handlers/_common.py::record_provenance`, 采用**处理器持有的那份配置** (不采用全局最新值), 因此换代前领走的任务记录的是旧设置. 刮削成功写库后记录 `aggregate` / `translate` / `images` / `legacy_nfo`; 整理写出 NFO 后 (`apply_file_operations`) 记录 `nfo_write`. 写入失败只记警告, 不影响所在任务.
+- **未覆盖**: `rating.*` 由仓库读取进程内当前值, 不属于处理器持有的配置, 不进指纹; 水印在整理落盘时叠加, 列入 `images` 是因为刮削时不记录整理, 改水印会使 `images` 记录过期而实际效果要待整理才体现; 刮削不再超分, `sr.*` 不进指纹: 批量超分 (`handlers/poster_upscale.py`) 把所用参数记在资源的 `sr` 标记里, 参数变了由该任务的 force 重做.
+- **代码版本**: `build_info.py::code_version`, 取得顺序见该模块文档. 打包版依赖 `scripts/write_build_info.py` 在 PyInstaller 之前写出 `amane/_build_commit.py`, 两个打包脚本已调用; 容器镜像经构建参数 `AMANE_BUILD_COMMIT` 传入. 新增打包路径必须同样调用, 否则回退为包版本号, 无法区分同一版本号下的不同提交.
+- **接口**: `GET /api/provenance/summary` 与 `GET /api/provenance/stale`, 见 [api.md](api.md).
 
 ## Resource (一等存储, 非缓存)
 
