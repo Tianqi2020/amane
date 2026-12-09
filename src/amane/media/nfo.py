@@ -2,9 +2,10 @@
 
 import asyncio
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from io import StringIO
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import aiofiles
 import structlog
@@ -58,6 +59,72 @@ def _external_id_tag(source_key: str) -> str | None:
     if not (site[0].isalpha() or site[0] == "_"):
         site = f"_{site}"
     return f"{site}id"
+
+
+_HTTP_PREFIXES = ("http://", "https://")
+
+
+def is_external_url(value: str) -> bool:
+    return value.strip().lower().startswith(_HTTP_PREFIXES)
+
+
+def first_external_url(urls: Iterable[str]) -> str | None:
+    """第一个 http(s) 外部网址. 内部接口 (``/api/resources/<hash>``) 与派生定位串不是 Emby / Kodi 能打开的地址, 一律跳过."""
+    for url in urls:
+        if isinstance(url, str) and is_external_url(url):
+            return url.strip()
+    return None
+
+
+_DMM_CID_PATH_RE = re.compile(r"/cid=([^/?#&]+)")
+_PRODUCT_DETAIL_RE = re.compile(r"/product/product_detail/([^/?#]+)")
+_JAVDB_ID_RE = re.compile(r"/v/([^/?#]+)")
+_FC2_ARTICLE_RE = re.compile(r"/article/(\d+)")
+
+
+def _last_path_segment(path: str) -> str | None:
+    segments = [seg for seg in path.split("/") if seg]
+    return unquote(segments[-1]) if segments else None
+
+
+def _id_from_url(site: str, url: str) -> str | None:
+    parts = urlsplit(url)
+    query = parse_qs(parts.query)
+    match site:
+        case "dmm":
+            for key in ("id", "cid", "content"):
+                if query.get(key) and query[key][0].strip():
+                    return query[key][0].strip()
+            found = _DMM_CID_PATH_RE.search(parts.path)
+            return unquote(found.group(1)) if found else None
+        case "javbus":
+            return _last_path_segment(parts.path)
+        case "javdb":
+            found = _JAVDB_ID_RE.search(parts.path)
+        case "mgstage":
+            found = _PRODUCT_DETAIL_RE.search(parts.path)
+        case "fc2":
+            found = _FC2_ARTICLE_RE.search(parts.path)
+        case _:
+            return None
+    return unquote(found.group(1)) if found else None
+
+
+def nfo_external_id(source_key: str, value: object) -> str | None:
+    """写进 ``<{来源}id>`` 的值: 站点自己的 ID, 绝不是网址.
+
+    多数爬虫把页面网址存进 ``external_ids`` (别的功能会用到), 写 NFO 时在这里转成 ID:
+    dmm 取 cid (``id=`` / ``cid=`` / ``content=`` 参数, 或路径里的 ``/cid=xxx/``), javbus 取番号段,
+    javdb 取 ``/v/`` 后的段, mgstage 取 ``product_detail`` 后的段, fc2 取 ``/article/`` 后的数字.
+    取不出 (网址形状不认识, 或来源不在上面几个里) 返回 None, 调用方就不写该元素. 本来就是 ID 的值原样返回.
+    """
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        return None
+    if not is_external_url(text) and "/" not in text:
+        return text
+    site = source_key.partition(":")[0].strip().lower()
+    return _id_from_url(site, text) if is_external_url(text) else None
 
 
 def _title_with_number(number: str, title: str) -> str:
@@ -205,14 +272,16 @@ async def write_nfo(
             ),
         )
 
-        if metadata.poster_url:
-            code.write(f"  <poster>{_escape_xml(metadata.poster_url)}</poster>\n")
+        # 图片与预告片元素只写外部网址: 内部接口地址 (裁剪海报等) 在媒体库之外没有意义. 没有外部网址就不写 --
+        # 本地的 poster / thumb / trailer 文件由 Emby / Kodi 按文件名约定自己找到.
+        if poster := first_external_url(metadata.poster_urls or []):
+            code.write(f"  <poster>{_escape_xml(poster)}</poster>\n")
 
-        if metadata.thumb_url:
-            code.write(f"  <cover>{_escape_xml(metadata.thumb_url)}</cover>\n")
+        if cover := first_external_url(metadata.thumb_urls or []):
+            code.write(f"  <cover>{_escape_xml(cover)}</cover>\n")
 
-        if metadata.trailer_url:
-            code.write(f"  <trailer>{_escape_xml(metadata.trailer_url)}</trailer>\n")
+        if trailer := first_external_url(metadata.trailer_urls or []):
+            code.write(f"  <trailer>{_escape_xml(trailer)}</trailer>\n")
 
         if metadata.directors:
             for director in metadata.directors:
@@ -222,9 +291,10 @@ async def write_nfo(
             written_tags: set[str] = set()
             for source_key, ext_id in metadata.external_ids.items():
                 tag = _external_id_tag(source_key)
-                if ext_id and tag is not None and tag not in written_tags:
+                value = nfo_external_id(source_key, ext_id)
+                if value and tag is not None and tag not in written_tags:
                     written_tags.add(tag)
-                    code.write(f"  <{tag}>{_escape_xml(str(ext_id))}</{tag}>\n")
+                    code.write(f"  <{tag}>{_escape_xml(value)}</{tag}>\n")
 
         if format3d and format3d != "NONE":
             code.write("  <fileinfo>\n    <streamdetails>\n      <video>\n")
