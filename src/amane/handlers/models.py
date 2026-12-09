@@ -142,6 +142,9 @@ class ExcludedSource(BaseModel):
     """冲突的维度: ``date`` / ``runtime`` / ``actors`` / ``title``."""
     needs_review: bool = False
     """为真表示只是存疑 (没有排除, 取值照旧), 同时记了身份待审."""
+    reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """兜底来源 (第三段) 的结果被丢弃的原因: ``fallback_conflict`` 与参照冲突 / ``fallback_unsure`` 一致维度不足 /
+    ``fallback_no_reference`` 没有可比的参照; 站级核对的排除没有该字段. 丢弃不进审核."""
 
 
 class DisagreementMajority(BaseModel):
