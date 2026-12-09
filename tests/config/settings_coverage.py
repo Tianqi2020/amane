@@ -77,6 +77,7 @@ _NUMBER_ROUTING = "tests/crawlers/test_number_routing.py"
 _RECORDER = "tests/observability/test_recorder.py"
 _ORGANIZE = "tests/handlers/test_organize.py"
 _ORGANIZE_MISFIT = "tests/handlers/test_organize_misfit.py"
+_VIDEO_DURATION = "tests/handlers/test_video_duration.py"
 
 
 BEHAVIOR: dict[str, tuple[str, ...]] = {
@@ -303,6 +304,18 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "schedule.enabled": (
         f"{_CRON_LOCAL}::test_reenabled_schedule_recomputes_next_run_and_does_not_fire",
         "tests/api/test_schedules_edit.py::test_reenable_recomputes_stale_next_run",
+    ),
+    "video_info.probe_concurrency": (
+        f"{_VIDEO_DURATION}::test_backfill_skips_existing_and_limits_concurrency",
+        f"{_VIDEO_DURATION}::test_backfill_concurrency_setting_and_library_scope",
+    ),
+    "video_info.duration_tolerance_percent": (
+        f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
+        f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
+    ),
+    "video_info.duration_tolerance_minutes": (
+        f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
+        f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
     ),
     "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),

@@ -18,6 +18,10 @@
       "remove": {
         "label": "Remove dead entries",
         "desc": "Delete records for files that no longer exist on disk"
+      },
+      "probe": {
+        "label": "Read video info",
+        "desc": "Read the duration of files that have none yet (headers only; concurrency is in Settings), then check durations against the listed runtime. Files that already have one are skipped; run it again to continue after an interruption"
       }
     }
   },

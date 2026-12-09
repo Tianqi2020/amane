@@ -34,6 +34,7 @@ class WorkResult(StrEnum):
     DUPLICATE = "重复待审"
     SERIES_FOLDER = "系列文件夹待审"
     IDENTITY = "身份待审"
+    SEGMENTS_PENDING = "分段待齐"
     TARGET_EXISTS = "目标已存在"
     UNSCRAPED = "未刮削跳过"
     RULE_SKIPPED = "规则跳过"
