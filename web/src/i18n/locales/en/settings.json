@@ -1488,7 +1488,7 @@
     "next_import": "Takes effect at the next import",
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
-  "saveNote": "After saving, tasks that start later use the new settings; tasks already running finish with the old ones.",
+  "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",
   "siteCookie": {
     "title": "Import cookies",
     "import": "Import cookies",
@@ -1520,5 +1520,68 @@
     },
     "imported_one": "siteCookie.imported",
     "imported_other": "siteCookie.imported"
+  },
+  "savedHint": {
+    "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
+    "tasks_other": "{{count}} tasks are running or queued. Their next steps use the new settings; steps already finished keep the old ones.",
+    "affected_one": "{{count}} film affected; you can redo only: {{stages}}.",
+    "affected_other": "{{count}} films affected; you can redo only: {{stages}}.",
+    "separator": ", ",
+    "open": "View affected films"
+  },
+  "provenance": {
+    "title": "Affected films",
+    "badge_one": "{{count}} step affected",
+    "badge_other": "{{count}} steps affected",
+    "intro": "Current code version {{version}}. Each step of a film reflects the settings and code version recorded when it ran; after a settings change or a code update, affected films can redo just that step.",
+    "stages": {
+      "aggregate": "Source lookup and field merge",
+      "translate": "Translation",
+      "images": "Images",
+      "legacy_nfo": "Legacy NFO import",
+      "nfo_write": "NFO writing"
+    },
+    "settingsChanged_one": "settings changed, {{count}} film affected",
+    "settingsChanged_other": "settings changed, {{count}} films affected",
+    "codeChanged_one": "code updated since: {{count}} film",
+    "codeChanged_other": "code updated since: {{count}} films",
+    "show": "Show",
+    "hide": "Hide",
+    "loadError": "Failed to load affected films",
+    "selectPage": "Select all on this page",
+    "selectAll_one": "Select the {{count}} film of this step",
+    "selectAll_other": "Select all {{count}} films of this step",
+    "clearSelection": "Clear selection",
+    "pageSelected_one": "{{count}} film on this page selected.",
+    "pageSelected_other": "{{count}} films on this page selected.",
+    "allSelected_one": "The {{count}} film of this step is selected.",
+    "allSelected_other": "All {{count}} films of this step are selected.",
+    "moreKeys_one": " and {{count}} more",
+    "moreKeys_other": " and {{count}} more",
+    "col": {
+      "number": "Number",
+      "recordedAt": "Recorded at",
+      "changedKeys": "Changed settings"
+    },
+    "redo_one": "Redo only this step ({{count}})",
+    "redo_other": "Redo only this step ({{count}})",
+    "redoHint": {
+      "aggregate": "Redo method: rescrape without any cache, querying every source again.",
+      "translate": "Redo method: rescrape reusing the source cache but not the translation cache, translating again.",
+      "images": "Redo method: rescrape reusing both caches, processing images again with the current settings.",
+      "legacy_nfo": "Redo method: rescrape with legacy NFO import; the film needs an attached video file.",
+      "nfo_write": "Redo method: reorganize the files inside the library, rewriting the NFO and companion resources; if the library path template changed, files are moved accordingly."
+    },
+    "result": {
+      "dispatched_one": "Redo task dispatched for {{count}} film",
+      "dispatched_other": "Redo tasks dispatched for {{count}} films",
+      "alreadyQueued_one": "{{count}} already has a queued or running task; not dispatched again",
+      "alreadyQueued_other": "{{count}} already have a queued or running task; not dispatched again",
+      "noFile_one": "{{count}} has no usable file",
+      "noFile_other": "{{count}} have no usable file",
+      "missing_one": "{{count}} film no longer exists",
+      "missing_other": "{{count}} films no longer exist",
+      "separator": "; "
+    }
   }
 }
