@@ -5617,6 +5617,99 @@ export type OrganizeSubmission = {
 };
 
 /**
+ * OrphanCleanupRequest
+ */
+export type OrphanCleanupRequest = {
+    /**
+     * Dry Run
+     *
+     * 为真只统计不删除 (默认); 为假才删除
+     */
+    dry_run?: boolean;
+    /**
+     * Kinds
+     *
+     * 要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部
+     */
+    kinds?: Array<FacetKind> | null;
+};
+
+/**
+ * OrphanCleanupResponse
+ */
+export type OrphanCleanupResponse = {
+    /**
+     * Dry Run
+     */
+    dry_run: boolean;
+    /**
+     * Kinds
+     */
+    kinds: Array<OrphanKindReport>;
+    /**
+     * Deleted Total
+     */
+    deleted_total?: number;
+};
+
+/**
+ * OrphanItem
+ */
+export type OrphanItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+};
+
+/**
+ * OrphanKindReport
+ */
+export type OrphanKindReport = {
+    kind: FacetKind;
+    /**
+     * Total
+     *
+     * 可删的孤儿总数 (没有影片引用且用户没动过)
+     */
+    total: number;
+    /**
+     * Items
+     *
+     * 清单, 最多前 200 条; 完整数量见 total
+     */
+    items: Array<OrphanItem>;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
+    /**
+     * Unreferenced
+     *
+     * 没有影片引用的总数, 含因用户动过而保留的
+     */
+    unreferenced: number;
+    /**
+     * Protected
+     *
+     * 没有影片引用但保留的数量, 按原因 (一个实体可能计入多个原因)
+     */
+    protected: {
+        [key: string]: number;
+    };
+    /**
+     * Deleted
+     *
+     * 实际删除数; dry_run 时为 0
+     */
+    deleted?: number;
+};
+
+/**
  * PathTemplatePlaceholder
  */
 export type PathTemplatePlaceholder = {
@@ -8223,6 +8316,18 @@ export type TaskResumeResponse = {
      * 已整理落盘而没有重刮的影片数
      */
     kept_organized?: number;
+    /**
+     * Cleared Field Reviews
+     *
+     * 重刮范围内清掉的字段审核数 (待审与大模型判定; 人工的保留)
+     */
+    cleared_field_reviews?: number;
+    /**
+     * Cleared Identity Reviews
+     *
+     * 重刮范围内清掉的身份待审数 (清掉即解除暂扣)
+     */
+    cleared_identity_reviews?: number;
 };
 
 /**
@@ -9438,6 +9543,34 @@ export type ListFilesResponses = {
 };
 
 export type ListFilesResponse = ListFilesResponses[keyof ListFilesResponses];
+
+export type CleanupOrphansData = {
+    /**
+     * Req
+     */
+    body?: OrphanCleanupRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/maintenance/orphans';
+};
+
+export type CleanupOrphansErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CleanupOrphansError = CleanupOrphansErrors[keyof CleanupOrphansErrors];
+
+export type CleanupOrphansResponses = {
+    /**
+     * Successful Response
+     */
+    200: OrphanCleanupResponse;
+};
+
+export type CleanupOrphansResponse = CleanupOrphansResponses[keyof CleanupOrphansResponses];
 
 export type ListMediaData = {
     body?: never;
