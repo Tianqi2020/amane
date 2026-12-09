@@ -10,7 +10,7 @@
 """
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import structlog
@@ -100,8 +100,11 @@ class GenreCanonService:
         translator: Translator | None = None,
         record_unknown: bool = True,
         use_cache: bool = True,
+        overrides: Mapping[str, tuple[str | None, str | None]] | None = None,
     ) -> None:
         self._repo = repo
+        self._overrides = overrides
+        """给定时取代库里的显示名覆盖 (改名前拿新值试判用)."""
         self._target = target
         self._rule_sets = list(rule_sets)
         self._translator = translator
@@ -121,7 +124,7 @@ class GenreCanonService:
     async def canonicalizer(self) -> GenreCanonicalizer:
         if self._canon is None:
             manual = await self._manual_names()
-            overrides = await self._repo.list_genre_name_overrides()
+            overrides = self._overrides if self._overrides is not None else await self._repo.list_genre_name_overrides()
             self._canon = GenreCanonicalizer(
                 self._target, mappings=self._ctx.mappings, overrides=overrides, manual_names=manual
             )
@@ -162,6 +165,11 @@ class GenreCanonService:
             self.recorded += await self._repo.add_genre_reviews(unknown)
         for name in todo:
             self._final[name] = await self._finalize(name, self._decisions[name])
+
+    async def decision(self, name: str) -> Decision:
+        """单个名字的判定 (含库里的映射行); 不翻译、不记待判."""
+        await self.resolve([name])
+        return self._decisions[name]
 
     async def _finalize(self, name: str, decision: Decision) -> str | None:
         if decision.name is None:
