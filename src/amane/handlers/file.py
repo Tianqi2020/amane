@@ -81,6 +81,7 @@ from ._common import (
 )
 from .duplicates import duplicate_gate
 from .duration_review import recheck_after_removal
+from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
@@ -105,6 +106,18 @@ logger = structlog.get_logger()
 ORGANIZE_SHUTDOWN_GRACE = 120.0
 """取消 (关停 / 用户取消) 到来时, 等正在挪动的那个文件做完的上限 (秒)."""
 
+
+# 整理每个文件开始前比对的设置段: NFO、水印、图片落盘参数与网络栈.
+_ORGANIZE_SCOPES = (
+    "nfo",
+    "watermark",
+    "scraping.jpeg_quality",
+    "scraping.keep_existing_images",
+    "scraping.crop_poster",
+    "scraping.poster_ratio",
+    "scraping.poster_crop_skip_ratio",
+    "network",
+)
 
 _DETACHED: dict[int, asyncio.Task[Any]] = {}
 """宽限超时后被丢下继续跑的单文件收尾任务 (media_file_id -> task). 模块级: 设置变更会重建 handler, 实例级会丢.
@@ -1121,8 +1134,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         watermark_dir: Path | None = None,
         *,
         library_locks: LibraryTaskLocks | None = None,
+        hot_source: HotSource | None = None,
     ):
         super().__init__(payload_t=OrganizePayload, result_t=OrganizeResult)
+        self._hot_source = hot_source
+        """注入后, 每个文件开始前经它重取热配置与网络栈; 没注入时用下面构造时的那份."""
         self._repo = repo
         self._config = config
         self._web_client = web_client
@@ -1130,6 +1146,12 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         self._safe_dirs = safe_dirs
         self._watermark_dir = watermark_dir
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
+
+    def _hot(self) -> HotSettings:
+        return self._hot_source.hot() if self._hot_source is not None else self._config
+
+    def _current_web_client(self) -> WebClient | None:
+        return self._hot_source.web_client() if self._hot_source is not None else self._web_client
 
     async def _load_scope(self, payload: OrganizePayload, library: Library) -> list[MediaFile]:
         assert library.id is not None
@@ -1193,7 +1215,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             logger.warning("organize scope missing", library_id=library.id, media_file_ids=payload.media_file_ids)
             skipped += 1
         library_root = Path(library.path)
-        media_extensions = frozenset(self._config.watcher.media_extensions) or MEDIA_EXTENSIONS
+        start_hot = self._hot()
+        media_extensions = frozenset(start_hot.watcher.media_extensions) or MEDIA_EXTENSIONS
         scan = LibraryScan(
             trailer_pattern=library.trailer_pattern,
             blacklist_patterns=library.blacklist_patterns,
@@ -1234,7 +1257,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             # 例如库曾用 patterns 收过 .txt). 仍按索引落盘, 不按扫描 glob 再裁一次.
                             live.append(mf)
                 await self.report_progress(i, prune_total, "prune")
-            if not await recheck_after_removal(self._repo, self._config.video_info, removed):
+            if not await recheck_after_removal(self._repo, self._hot().video_info, removed):
                 # 重判出错: 剩下的分段可能刚失去挂在被删文件上的片长审核, 这次不放行它们. 之后的整理不会再为此重判
                 # (要等启动、库扫描或改容差时的核对), 所以记 warning 带文件 id.
                 affected = {i for gone in removed for i in gone.metadata_ids}
@@ -1272,9 +1295,15 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 await self.report_progress(1, 1, "done")
             else:
                 await self.report_progress(0, total, "organize")
+                baseline = start_hot
                 for i, media_file in enumerate(live, start=1):
                     path_str = media_file.path
                     file_path = Path(path_str)
+                    # 每个文件开始前重取热配置 (NFO、水印、资源复制、查重开关); 库设置在执行时已从库里读.
+                    file_hot = self._hot()
+                    web_client = self._current_web_client()
+                    if log_hot_change("organize_file", baseline, file_hot, _ORGANIZE_SCOPES, path=path_str):
+                        baseline = file_hot
                     metadata = (
                         await self._repo.get_metadata(media_file.metadata_id)
                         if media_file.metadata_id is not None
@@ -1335,7 +1364,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    if self._config.nfo.duplicate_check and (
+                    if file_hot.nfo.duplicate_check and (
                         existing := await duplicate_gate(self._repo, media_file, metadata)
                     ):
                         # 库里已有同番号同版本的文件: 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
@@ -1365,7 +1394,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     if (
                         not is_misplaced
-                        and self._config.nfo.series_folder_check
+                        and file_hot.nfo.series_folder_check
                         and not await series_folder_gate(self._repo, media_file, metadata, library_root)
                     ):
                         # 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
@@ -1443,6 +1472,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         dest_library=dest_library,
                         target_library=target_library,
                         on_cancel_settled=_record_settled,
+                        hot=file_hot,
+                        web_client=web_client,
                     )
                     if fop_result is None:
                         skipped += 1
@@ -1561,6 +1592,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         trash_batch: TrashBatch,
         dest_library: Library | None,
         target_library: Library,
+        hot: HotSettings,
+        web_client: WebClient | None,
         on_cancel_settled: Callable[[FileOperationsResult | None], Awaitable[None]] | None = None,
     ) -> FileOperationsResult | None:
         """一个文件的「挪动 -> 附属文件 -> 提交数据库路径」: 取消到来时不会停在中间.
@@ -1574,7 +1607,16 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         gate = _MoveGate()
         work = asyncio.create_task(
             self._place_and_commit_inner(
-                media_file, metadata, gate, write_nfo, copy_resources, trash_batch, dest_library, target_library
+                media_file,
+                metadata,
+                gate,
+                write_nfo,
+                copy_resources,
+                trash_batch,
+                dest_library,
+                target_library,
+                hot,
+                web_client,
             )
         )
         work.add_done_callback(_consume_exception)
@@ -1612,6 +1654,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         trash_batch: TrashBatch,
         dest_library: Library | None,
         target_library: Library,
+        hot: HotSettings,
+        web_client: WebClient | None,
     ) -> FileOperationsResult | None:
         media_id = media_file.id
         if media_id is not None and (stale := await self._repo.get_organize_intent(media_id)) is not None:
@@ -1628,11 +1672,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 self._repo,
                 media_id,
                 metadata,
-                self._config,
+                hot,
                 self._resource_store,
                 write_nfo=write_nfo,
                 copy_resources=copy_resources,
-                web_client=self._web_client,
+                web_client=web_client,
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermark_dir,
                 trash_batch=trash_batch,
