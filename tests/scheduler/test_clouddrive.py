@@ -423,5 +423,6 @@ class TestCloudDriveIngest:
 
         monkeypatch.setattr(FileWatcher, "start", boom)
         service.add_library(str(native_root), native.id)
+        await service.wait_native_ready()
         assert service._watcher is None
         await service.stop()
