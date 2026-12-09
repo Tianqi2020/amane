@@ -108,6 +108,12 @@ class TestCrawlerBase:
         ("redirecting... driver-verify", None, True),
         # Age verification page (Japanese)
         ("年齢認証が必要です", None, True),
+        # 正常页面的 HTML 注释里出现「年齢認証」不算年龄确认页 (GloryQuest / WAAP).
+        (
+            "<html><!--年齢認証JS--><script></script><!--\n年齢認証\n--><div class='package'>ok</div></html>",
+            None,
+            False,
+        ),
         # Age verification page (English)
         ("This site requires age verification", None, True),
         # Normal responses
