@@ -257,3 +257,24 @@ class TaskType(StrEnum):
     NFO_FIELD_SYNC = "nfo_field_sync"
     TAG_TRANSLATION_REPAIR = "tag_translation_repair"
     NFO_TAG_REPAIR = "nfo_tag_repair"
+    GENRE_CANONICALIZE = "genre_canonicalize"
+
+
+class GenreMappingAction(StrEnum):
+    """标签写法落到 JavLibrary 类别表的处理方式."""
+
+    MAP = "map"
+    """换成类别表里某个类别的显示名."""
+    ATTR = "attr"
+    """属性类 (画质、字幕、促销、片商品牌等), 不算分类: 丢弃."""
+    KEEP = "keep"
+    """表外但确是内容分类: 换成 ``keep_name`` (同义写法共用一个)."""
+    REVIEW = "review"
+    """拿不准, 待人工判定: 判定前按原名保留为独立分类."""
+
+
+class GenreMappingOrigin(StrEnum):
+    SEED = "seed"
+    RULE = "rule"
+    LLM = "llm"
+    MANUAL = "manual"
