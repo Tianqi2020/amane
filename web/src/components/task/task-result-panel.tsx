@@ -262,6 +262,11 @@ function TagTranslationRepairCounts({
 }) {
   const { t } = useTranslation("tasks");
   const ambiguous = result.ambiguous_skipped ?? 0;
+  const warnings = [
+    ["unverifiable", result.unverifiable_skipped ?? 0],
+    ["ruleSkipped", result.rule_skipped ?? 0],
+    ["moveFailed", result.move_failed ?? 0],
+  ] as const;
   return (
     <Group gap="xs">
       <Badge variant="light" color="teal">
@@ -279,10 +284,21 @@ function TagTranslationRepairCounts({
       <Badge variant="light" color="gray">
         {t("result.tagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
       </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.filmsReverted", { value: result.films_reverted ?? 0 })}
+      </Badge>
       {ambiguous > 0 && (
         <Badge variant="light" color="yellow">
           {t("result.tagRepair.ambiguous", { value: ambiguous })}
         </Badge>
+      )}
+      {warnings.map(
+        ([key, value]) =>
+          value > 0 && (
+            <Badge key={key} variant="light" color="yellow">
+              {t(`result.tagRepair.${key}`, { value })}
+            </Badge>
+          ),
       )}
     </Group>
   );
