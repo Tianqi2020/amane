@@ -154,11 +154,13 @@ class _RangeStubSession:
         self._omit_length = omit_length
         self.calls: list[tuple[str, str | None]] = []
         self.if_range: list[str | None] = []
+        self.versions: list[Any] = []
 
     async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
         rng = (kwargs.get("headers") or {}).get("Range")
         self.calls.append((method, rng))
         self.if_range.append((kwargs.get("headers") or {}).get("If-Range"))
+        self.versions.append(kwargs.get("http_version"))
         offset = int(rng.removeprefix("bytes=").removesuffix("-")) if rng and self._honor_range else 0
         payload = self._body[offset:]
         length = self._declare_length if self._declare_length is not None and offset == 0 else len(payload)
@@ -478,17 +480,27 @@ class TestProxyResolution:
         assert {call["proxy"] for call in session.calls} == {_SITE_PROXY}
 
 
+def _pinned_client(monkeypatch: pytest.MonkeyPatch, session: Any, fingerprint: str) -> WebClient:
+    """进程默认指纹固定为 ``fingerprint``."""
+    monkeypatch.setattr(random, "choice", lambda _options: fingerprint)
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    client = WebClient(limiters=RateLimiters(default_rate=100))
+    monkeypatch.setattr(client, "_session", session)
+    return client
+
+
 class TestDownloadHttpVersion:
-    """下载固定 HTTP/1.1 (Firefox 指纹的 HTTP/2 拉大文件极慢); 其它请求不传, 由指纹自己协商."""
+    """Firefox 指纹下资源下载改走 HTTP/1.1 (其 HTTP/2 拉大文件极慢); Chrome 指纹与非下载请求不设, 按指纹协商."""
 
     @pytest.mark.asyncio
-    async def test_download_pins_http11_on_every_hop(self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None):
-        client = WebClient(limiters=RateLimiters(default_rate=100))
+    async def test_firefox_download_pins_http11_on_every_hop(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None
+    ):
         session = _StubSession(
             _StubResponse(status=302, headers={"Location": "https://cdn.example/final.mp4"}),
             _StubResponse(content=b"mp4-bytes", stream=True),
         )
-        monkeypatch.setattr(client, "_session", session)
+        client = _pinned_client(monkeypatch, session, "firefox133")
 
         assert await client.download("https://public.example/a.mp4", tmp_path / "a.mp4", egress=EgressPolicy()) is True
 
@@ -499,14 +511,45 @@ class TestDownloadHttpVersion:
         assert all(call["http_version"] == CurlHttpVersion.V1_1 for call in session.calls)
 
     @pytest.mark.asyncio
-    async def test_plain_request_leaves_version_to_fingerprint(self, monkeypatch: pytest.MonkeyPatch):
-        client = WebClient(limiters=RateLimiters(default_rate=100))
+    async def test_chrome_download_keeps_negotiation(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        session = _StubSession(_StubResponse(content=b"mp4-bytes", stream=True))
+        client = _pinned_client(monkeypatch, session, "chrome131")
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls[0]["http_version"] is None
+
+    @pytest.mark.asyncio
+    async def test_plain_request_never_pins(self, monkeypatch: pytest.MonkeyPatch):
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        client = _pinned_client(monkeypatch, session, "firefox135")
 
         await client.request("GET", "https://pics.example/page")
 
         assert session.calls[0]["http_version"] is None
+
+    @pytest.mark.asyncio
+    async def test_version_follows_rotated_fingerprint(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """Firefox 被 403 拒后轮换到 Chrome: 重发那次不再固定 HTTP/1.1."""
+        session = _StubSession(_StubResponse(status=403), _StubResponse(content=b"jpeg", stream=True))
+        client = _pinned_client(monkeypatch, session, "firefox133")
+
+        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
+
+        assert [(call["impersonate"], call["http_version"]) for call in session.calls] == [
+            ("firefox133", CurlHttpVersion.V1_1),
+            (_IMPERSONATE_OPTIONS[0], None),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_resume_keeps_http11(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000])
+        client = _pinned_client(monkeypatch, session, "firefox133")
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert [rng for _, rng in session.calls] == [None, "bytes=300000-"]
+        assert session.versions == [CurlHttpVersion.V1_1, CurlHttpVersion.V1_1]
 
 
 _STREAM_BODY = bytes(range(256)) * 4096  # 1 MiB, 便于按偏移断言
