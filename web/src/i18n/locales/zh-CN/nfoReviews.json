@@ -236,5 +236,21 @@
     "undoneSkipped": "已撤销, 但有 {{num}} 部影片的名字之后被改过, 没有改回",
     "undoneNothing": "没有改回任何影片: 这 {{num}} 部影片的名字之后都被改过 (或已不是合并后的名字), 只还原了别名规则",
     "confirmUndoNoSync": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动. 确定撤销?"
+  },
+  "retry": {
+    "button": "重试",
+    "retrying": "判定中",
+    "selected": "重试所选 ({{num}})",
+    "all": "重试全部待审",
+    "confirmAll": "把全部待审条目重新交给大模型判定一次 (会产生大模型请求). 确定?",
+    "select": "选择该条",
+    "selectAll": "选择本页全部",
+    "decided": "大模型已给出结论, 已采用",
+    "stillPending": "大模型仍没有把握, 保持待审",
+    "rescraped": "已重新排队刮削, 稍后刷新",
+    "started": "已开始在后台重试 {{num}} 项",
+    "nothing": "没有可重试的条目 (已处理或正在重试 {{inFlight}} 项)",
+    "progress": "重试进度 {{done}} / {{total}}",
+    "batchDone": "重试完成: 采用 {{decided}} 项, 仍待审 {{pending}} 项, 转重刮 {{rescrape}} 项"
   }
 }

@@ -87,6 +87,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._partial_sources = frozenset(d.id for d in catalog if SourceTrait.NEEDS_PARTIAL in d.traits)
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
 
+    @property
+    def adjudicator(self) -> ConflictAdjudicator | None:
+        """当前热配置下的裁决器; 未启用或缺密钥时为 None."""
+        return self._adjudicator
+
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
 

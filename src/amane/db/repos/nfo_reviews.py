@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -132,6 +132,49 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 return None
             review.status = NfoReviewStatus.MANUAL
             review.choice = choice
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return review
+
+    async def list_pending_nfo_reviews(self, review_ids: Collection[int] | None = None) -> list[NfoFieldReview]:
+        """待审的字段判定记录, 按条目、id 排序; ``review_ids`` 给出时只取其中仍待审的."""
+        stmt = select(NfoFieldReview).where(col(NfoFieldReview.status) == NfoReviewStatus.PENDING)
+        if review_ids is not None:
+            stmt = stmt.where(col(NfoFieldReview.id).in_(list(review_ids)))
+        stmt = stmt.order_by(col(NfoFieldReview.metadata_id), col(NfoFieldReview.id))
+        async with self._session() as session:
+            return list((await session.exec(stmt)).all())
+
+    async def list_pending_identity_reviews(self, review_ids: Collection[int] | None = None) -> list[IdentityReview]:
+        """待确认的身份审核, 按 id 排序; ``review_ids`` 给出时只取其中仍待确认的."""
+        stmt = select(IdentityReview).where(col(IdentityReview.status) == IdentityReviewStatus.PENDING)
+        if review_ids is not None:
+            stmt = stmt.where(col(IdentityReview.id).in_(list(review_ids)))
+        stmt = stmt.order_by(col(IdentityReview.id))
+        async with self._session() as session:
+            return list((await session.exec(stmt)).all())
+
+    async def settle_pending_nfo_review(
+        self,
+        review_id: int,
+        *,
+        status: NfoReviewStatus,
+        choice: NfoReviewChoice | None,
+        confidence: float | None,
+        reason: str,
+    ) -> NfoFieldReview | None:
+        """重问大模型后更新仍待审的记录; 记录已不是待审 (被人工处理或重刮替换) 或不存在时不动并返回 None."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(NfoFieldReview, review_id)
+            if review is None or review.status is not NfoReviewStatus.PENDING:
+                return None
+            review.status = status
+            review.choice = choice
+            review.confidence = confidence
+            review.reason = reason
             review.updated_at = _utcnow()
             session.add(review)
             await session.commit()
