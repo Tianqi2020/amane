@@ -10,6 +10,7 @@ import {
   Menu,
   Paper,
   ScrollArea,
+  SegmentedControl,
   SimpleGrid,
   Stack,
   Text,
@@ -51,14 +52,16 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
+import { TaskGroupPanel } from "@/components/task/task-group-panel";
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
 import { TaskTree } from "@/components/task/task-tree";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
-import { invalidateTaskQueries } from "@/lib/connection";
+import { invalidateTaskQueries, invalidateTaskGroupQueries } from "@/lib/connection";
 import { TASK_STATUSES, TASK_TYPES } from "@/lib/exhaustive-maps";
 import { childCountOf } from "@/lib/task/display";
 import { useProgressStore } from "@/stores/progress";
@@ -77,11 +80,13 @@ const tasksSearchSchema = z.object({
   status: z.array(z.enum(TASK_STATUSES)).optional(),
   type: z.array(z.enum(TASK_TYPES)).optional(),
   page: z.coerce.number().int().min(1).catch(1).default(1),
+  /** groups: 一次请求一行 (默认); tasks: 旧的全部任务树. */
+  view: z.enum(["groups", "tasks"]).catch("groups").default("groups"),
 });
 
 export const Route = createFileRoute("/tasks")({
   validateSearch: tasksSearchSchema,
-  search: { middlewares: [stripSearchParams({ page: 1 })] },
+  search: { middlewares: [stripSearchParams({ page: 1, view: "groups" })] },
   component: TasksPage,
 });
 
@@ -275,6 +280,7 @@ function TasksPage() {
   const [preview, setPreview] = useState<string[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const narrow = useNarrowViewport();
+  const view = search.view;
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const offset = (search.page - 1) * limit;
@@ -296,14 +302,22 @@ function TasksPage() {
 
   const invalidate = () => {
     invalidateTaskQueries(queryClient);
+    invalidateTaskGroupQueries(queryClient);
   };
 
   const batchMutation = useMutation({
     ...batchTasksMutation(),
     onSuccess: (res, vars) => {
       const action: TaskBatchAction = vars.body.action;
+      const blockedPending = res.skipped_pending_descendants ?? 0;
+      const blockedFailed = res.skipped_failed_descendants ?? 0;
       notifications.show({
-        message: t(`batch.${action}`, { count: res.affected ?? 0 }),
+        message:
+          action === "delete" && blockedPending > 0
+            ? t("batch.deleteSkipped", { count: res.affected ?? 0, skipped: blockedPending })
+            : action === "delete" && blockedFailed > 0
+              ? t("batch.deleteSkippedFailed", { count: res.affected ?? 0, skipped: blockedFailed })
+              : t(`batch.${action}`, { count: res.affected ?? 0 }),
         color: "blue",
       });
       invalidate();
@@ -318,6 +332,7 @@ function TasksPage() {
     ...pauseTaskWorkerMutation(),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
+      invalidateTaskGroupQueries(queryClient);
     },
   });
   const resumeMutation = useMutation({
@@ -326,6 +341,7 @@ function TasksPage() {
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
       // 普通恢复等同「继续」, 启动时的待决定状态随之清掉.
       void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
+      invalidateTaskGroupQueries(queryClient);
     },
   });
 
@@ -589,6 +605,7 @@ function TasksPage() {
   return (
     <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
       <ResumeBanner />
+      <HeldBanner />
       {narrow ? (
         // 窄屏: 标题行只留必需的图标按钮, 筛选与批量操作分别移入 Drawer 与 Menu.
         // 钉高容器内不再展开图表面板, 表体因此保持可视高度.
@@ -731,18 +748,22 @@ function TasksPage() {
             </Group>
           </Group>
 
-          <Group gap="xs" wrap="wrap" style={{ flexShrink: 0 }}>
-            {statusChips}
-          </Group>
-          <Group align="flex-end" justify="space-between" wrap="wrap" style={{ flexShrink: 0 }}>
-            <Group gap="xs" wrap="wrap">
-              {typeChips}
-            </Group>
-            <PageSizeSelect
-              sizeKey="tasks"
-              onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
-            />
-          </Group>
+          {view === "tasks" && (
+            <>
+              <Group gap="xs" wrap="wrap" style={{ flexShrink: 0 }}>
+                {statusChips}
+              </Group>
+              <Group align="flex-end" justify="space-between" wrap="wrap" style={{ flexShrink: 0 }}>
+                <Group gap="xs" wrap="wrap">
+                  {typeChips}
+                </Group>
+                <PageSizeSelect
+                  sizeKey="tasks"
+                  onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
+                />
+              </Group>
+            </>
+          )}
 
           <Box style={{ flexShrink: 0 }}>
             <Collapse expanded={batchOpen}>{renderBatchPanel(true)}</Collapse>
@@ -750,63 +771,82 @@ function TasksPage() {
         </>
       )}
 
-      <ListToolbar
-        totalPages={totalPages}
-        page={search.page}
-        onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
-        trailing={narrow ? undefined : treeActionButtons}
-        header={narrow || !hasBatchActions ? undefined : batchActionButtons}
-      >
-        <TaskTree
-          tasks={items}
-          progressByTask={progressByTask}
-          opened={opened}
-          focusId={focusId}
-          onToggle={(id) => {
-            const closing = opened.has(id);
-            setOpened((prev) => {
-              const next = new Set(prev);
-              if (closing) next.delete(id);
-              else next.add(id);
-              return next;
-            });
-            setFocusId(closing ? null : id);
-          }}
-          actions={{
-            onCancel: (taskId) =>
-              batchMutation.mutate({ body: { action: "cancel", task_ids: [taskId] } }),
-            onRetry: (taskId) =>
-              batchMutation.mutate({ body: { action: "retry", task_ids: [taskId] } }),
-            onDelete: (taskId) => void handleDeleteTask(taskId),
-            pending: batchMutation.isPending,
-          }}
-        />
+      <SegmentedControl
+        size="xs"
+        value={view}
+        onChange={(next) =>
+          void navigate({
+            search: (prev) => ({ ...prev, view: next === "tasks" ? "tasks" : "groups", page: 1 }),
+          })
+        }
+        data={[
+          { value: "groups", label: t("groups.viewGroups") },
+          { value: "tasks", label: t("groups.viewTasks") },
+        ]}
+        style={{ flexShrink: 0, alignSelf: "flex-start" }}
+      />
 
-        {isError && (
-          <Stack align="center" gap="xs" py="xl">
-            <Text c="red" size="sm">
-              {t("listLoadFailed")}
-            </Text>
-            <Text
-              c="dimmed"
-              size="xs"
-              ta="center"
-              style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}
-            >
-              {extractErrorMessage(error, t("common:toast.operationFailed"))}
-            </Text>
-            <Button size="xs" variant="light" onClick={() => void refetch()}>
-              {t("common:actions.retry")}
-            </Button>
-          </Stack>
-        )}
+      {view === "groups" ? (
+        <TaskGroupPanel />
+      ) : (
+        <ListToolbar
+          totalPages={totalPages}
+          page={search.page}
+          onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+          trailing={narrow ? undefined : treeActionButtons}
+          header={narrow || !hasBatchActions ? undefined : batchActionButtons}
+        >
+          <TaskTree
+            tasks={items}
+            progressByTask={progressByTask}
+            opened={opened}
+            focusId={focusId}
+            onToggle={(id) => {
+              const closing = opened.has(id);
+              setOpened((prev) => {
+                const next = new Set(prev);
+                if (closing) next.delete(id);
+                else next.add(id);
+                return next;
+              });
+              setFocusId(closing ? null : id);
+            }}
+            actions={{
+              onCancel: (taskId) =>
+                batchMutation.mutate({ body: { action: "cancel", task_ids: [taskId] } }),
+              onRetry: (taskId) =>
+                batchMutation.mutate({ body: { action: "retry", task_ids: [taskId] } }),
+              onDelete: (taskId) => void handleDeleteTask(taskId),
+              pending: batchMutation.isPending,
+            }}
+          />
 
-        {!isLoading && !isError && items.length === 0 && (
-          <Text c="dimmed" size="sm" ta="center" py="xl">
-            {t("empty")}
-          </Text>
-        )}
-      </ListToolbar>
+          {isError && (
+            <Stack align="center" gap="xs" py="xl">
+              <Text c="red" size="sm">
+                {t("listLoadFailed")}
+              </Text>
+              <Text
+                c="dimmed"
+                size="xs"
+                ta="center"
+                style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}
+              >
+                {extractErrorMessage(error, t("common:toast.operationFailed"))}
+              </Text>
+              <Button size="xs" variant="light" onClick={() => void refetch()}>
+                {t("common:actions.retry")}
+              </Button>
+            </Stack>
+          )}
+
+          {!isLoading && !isError && items.length === 0 && (
+            <Text c="dimmed" size="sm" ta="center" py="xl">
+              {t("empty")}
+            </Text>
+          )}
+        </ListToolbar>
+      )}
 
       {narrow ? (
         <>

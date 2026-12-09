@@ -41,6 +41,7 @@ from ..media import (
 )
 from ..media import write_nfo as write_nfo_file
 from ..media.nfo_backup import backup_existing_nfo
+from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
@@ -403,6 +404,7 @@ async def execute_file_operations(
     actor_genders: dict[str, ActorGender] | None = None,
     trash_batch: TrashBatch | None = None,
     before_move: Callable[[Path, Path], Awaitable[None]] | None = None,
+    subtitle_extensions: Sequence[str] | None = None,
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_external_subtitle``.
 
@@ -414,6 +416,8 @@ async def execute_file_operations(
     ``before_move(source, dest)`` 在真正挪动视频之前调用 (整理用它写「先记后做」的意图记录).
     挪动成功之后的步骤 (链接 / NFO / 字幕) 出任何错都不向外抛, 而是返回带 ``dest`` 的 FAILED:
     视频已经落到新位置, 调用方必须据此把数据库路径提交过去.
+
+    ``subtitle_extensions`` 是在源视频旁发现字幕的扩展名, 应取源文件所在库的设置; None 时取 ``library`` 的设置.
     """
     source_path = await existing_disk_path(Path(media_file.path))
     if source_path is None:
@@ -454,7 +458,9 @@ async def execute_file_operations(
     # 发现字幕: 必须在视频移动前检查同目录.
     subtitles: list[Path] = []
     if library is not None:
-        subtitles = await discover_subtitles(source_path, library.subtitle_extensions)
+        subtitles = await discover_subtitles(
+            source_path, library.subtitle_extensions if subtitle_extensions is None else subtitle_extensions
+        )
 
     library_root = Path(library.path) if library is not None else None
     if before_move is not None:
@@ -569,7 +575,7 @@ async def apply_file_operations(
     """缺少 media_file_id 或对应记录时返回 None (跳过, 不视为失败).
 
     Library 由 MediaFile.library_id 派生. 整理到别的库时传 ``dest_library``: 路径模板、库根、
-    NFO 与字幕设置取去向库, ``move_mode`` 仍取本库 (挪动的是本库的文件).
+    NFO 设置取去向库; ``move_mode`` 与字幕扩展名仍取本库 (挪动的是本库的文件, 字幕在它旁边).
 
     挪动视频前先写一条 ``OrganizeIntent``: 之后即便进程在「文件已挪、路径未提交」时被打断, 启动对账
     (``reconcile_organize_intents``) 也能补上. 记录由调用方在路径提交后清除 (``on_move_start`` 在写完记录后调用).
@@ -635,6 +641,7 @@ async def apply_file_operations(
         actor_genders=actor_genders,
         trash_batch=trash_batch,
         before_move=_record_intent,
+        subtitle_extensions=library.subtitle_extensions,
     )
 
 
@@ -721,17 +728,19 @@ async def commit_organized_media_file(
     return True
 
 
-async def _resolve_local(url: str, store: ResourceStore, client: WebClient) -> Path | None:
+async def _resolve_local(
+    url: str, store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
+) -> Path | None:
     """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出)."""
-    return await store.acquire(url, client)
+    return await store.acquire(url, client, max_bytes=max_bytes)
 
 
 async def _acquire_first_hit(
-    urls: list[str], store: ResourceStore, client: WebClient
+    urls: list[str], store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
 ) -> tuple[str | None, Path | None]:
     """按序取第一个能拿到本地文件的候选, 连同命中的 URL 一起返回."""
     for url in urls:
-        path = await _resolve_local(url, store, client)
+        path = await _resolve_local(url, store, client, max_bytes=max_bytes)
         if path:
             return url, path
     return None, None
@@ -1040,7 +1049,9 @@ async def _download_images_via_store(
                 trailer_url = url
                 break
         if trailer_local is None and metadata.trailer_urls and not await _is_nonempty_file(paths.trailer):
-            trailer_url, trailer_local = await _acquire_first_hit(metadata.trailer_urls, store, client)
+            trailer_url, trailer_local = await _acquire_first_hit(
+                metadata.trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES
+            )
 
     extrafanart: list[Path] = []
     if DownloadableResource.extrafanart in kinds:
@@ -1211,6 +1222,13 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         else:
             live = indexed
 
+        already_organized = 0
+        if payload.skip_organized and live:
+            # 自动整理后继: 同一文件的重复整理 (排队期间被重复派生) 只做一次; 判定依据见 ``organized_media_file_ids``.
+            done_ids = await self._repo.organized_media_file_ids(live)
+            if done_ids:
+                already_organized = sum(1 for mf in live if mf.id in done_ids)
+                live = [mf for mf in live if mf.id not in done_ids]
         organized = 0
         misfit = 0
         conflicted = 0
@@ -1318,7 +1336,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    # 路径模板、库根、NFO 与资源复制取去向库; payload 覆盖照旧优先.
+                    # 路径模板、库根、NFO 与资源复制取去向库; payload 显式给出的值优先.
                     target_library = dest_library if dest_library is not None else library
                     write_nfo = target_library.write_nfo if payload.write_nfo is None else payload.write_nfo
                     copy_resources = (
@@ -1445,6 +1463,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             organized=organized,
             misfit=misfit,
             skipped=skipped,
+            already_organized=already_organized,
             conflicted=conflicted,
             failed=failed,
             pruned_dirs=pruned_dirs,
@@ -1456,6 +1475,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 organized=organized,
                 misfit=misfit,
                 skipped=skipped,
+                already_organized=already_organized,
                 conflicted=conflicted,
                 failed=failed,
                 pruned_dirs=pruned_dirs,

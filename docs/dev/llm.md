@@ -5,7 +5,7 @@
 
 ## 端口抽象
 
-翻译经 pydantic-ai 接入上游: `llm/model.py::build_model` 按 `ApiType` (chat / response / anthropic) 构造 `Model`, 与助理、旧 NFO 冲突裁决 (`llm/adjudicator.py`, 配置 `nfo_import`) 共用同一套 provider 映射, 但三者的凭据与配置各自独立 (见 [agent.md](agent.md)).
+翻译经 pydantic-ai 接入上游: `llm/model.py::build_model` 按 `ApiType` (chat / response / anthropic) 构造 `Model`, 与助理、旧 NFO 冲突裁决 (`llm/adjudicator.py`, 配置 `nfo_import`) 共用同一套 provider 映射, 但三者的凭据与配置各自独立 (见 [agent.md](agent.md)). 裁决器的 `try_adjudicate*` 把请求失败返回为 None, 供手动重试区分「失败」与「没把握」; 刮削路径的 `adjudicate*` 仍把失败当作无法判断.
 
 - **单轮调用不使用 Agent**: 请求经 `pydantic_ai.direct.model_request` 发出并取 `ModelResponse.text` — 该属性只拼接文本部分, 推理模型写在 `ThinkingPart` 的思维链天然排除; 写进正文的 `<think>` 块由翻译器剥离.
 - **传输客户端归属**: 翻译路径自建 `httpx.AsyncClient` (超时 60 秒, 代理取 `network.proxy`) 交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
@@ -24,16 +24,19 @@
 - **按条件跳过**: translator 为 `None` (未配置) 或单字段翻译抛异常时保留原值、不阻断刮削 — 与资源物化同款策略.
 - **缓存语义不变**: `Metadata.raw` 仍存**源语言**站点快照; 译文是派生值, 写入 `Metadata` 标量字段.
 - **独立限速**: LLM 端点用自己的 `AsyncLimiter`, 与站点 host 限速器隔离.
-- **覆盖字段**: 由 `llm.translate_fields` 控制, 取值只有标题、简介、标签 (配置校验丢弃其它值); 新增字段须在 `_translate_metadata` 显式列出 (项目禁反射). 系列不翻译, 文件夹名与 NFO 合集用原文.
+- **覆盖字段**: 由 `llm.translate_fields` 控制, 取值只有标题、简介、标签; `llm.field_prompts` 的键同样只限这三项 (PATCH 拒绝其它值, 加载磁盘配置时剔除); 新增字段须在 `_translate_metadata` 显式列出 (项目禁反射). 系列不翻译, 文件夹名与 NFO 合集用原文.
+- **取自旧 NFO 的标题不翻译**: 落库值须与 `nfo_field_reviews` 记的 NFO 值一致. 译文含 U+FFFD (截断字节) 视为没拿到译文, 不写缓存, 旧缓存里的同类译文按未命中重译.
 - **标签走译名表**, 不逐字段直译 (见下节).
 
 ## 标签译名表
 
 `handlers/tag_translation.py::TagTranslator` 在 `_translate_metadata` 里处理 `Metadata.tags` (此时已套过取值期治理规则), 译名存 `tag_translations` (`db/repos/tag_translations.py`), 键为 `(match_key(原文), 目标语言)`:
 
-- **顺序**: VR 词表内的写法不翻; 含汉字、假名或字母的都要翻 (`utils/language.py::tag_needs_translation`, 不沿用句子级「纯汉字即中文」, 也不做简繁转换); 已是译名表里某行译名 (按比对键) 的原样保留; 其余先按比对键去重, 查表命中直接取译名, 未命中才调翻译器 (字段 `TAGS`, 走译文缓存与并发合并) 并写表.
+- **目标是中文**: 只有含假名的标签进译名表与翻译器 (`utils/language.py::tag_needs_translation`). 纯汉字标签不送大模型、不写表 (用户手改过的行 `manual` 例外, 刮削时只查表命中就用), 只做 `utils/glyphs.py::to_target_glyphs` (日文新字体折成简体, 再按目标简繁经 zhconv); 纯拉丁字母、数字与符号的标签原样保留. 禁止把纯汉字标签交给大模型: 它会把已是中文的标签改写成近义词. 目标是英文或日文时含汉字、假名或字母的都要翻.
+- **字形一致**: 开了标签翻译且目标是中文时 (`HotSettings.tag_glyph_target`), 写库归并 (`align_facets_to_existing`) 与查重只认已是目标字形的写法 (`to_target_glyphs(x) == x`); 比对键会把繁体转简体, 禁止把中文标签归并到日文字形的旧实体.
+- **顺序**: VR 词表内的写法不翻; 已是译名表里某行译名 (按比对键) 的原样保留; 其余先按比对键去重, 查表命中直接取译名, 未命中才调翻译器 (字段 `TAGS`, 走译文缓存与并发合并) 并写表.
 - **同一原文固定同一译名**: 表命中不看 `use_cache`; 并发写同键只落一行, 后到者读回已有行的译名. 翻译失败或译名不合规 (空、多行、过长) 保留原文、不写表, 结果的 `translation_failed` 含 `tags`.
-- **所有权**: `Metadata.tags` 存译文, `raw` 仍是原文; 译名表是译名的唯一来源. 用户在译名表或分类页改译名后, 库里的标签经标签改名 / 合并路径跟着改 (写别名规则, 之后刮削也得新名), 对应行置 `manual`.
+- **所有权**: `Metadata.tags` 存译文, `raw` 仍是原文; 译名表是译名的唯一来源. 用户在译名表或分类页改译名后, 库里的标签经标签改名 / 合并路径跟着改 (写别名规则, 之后刮削也得新名), 对应行置 `manual`; 重名合并与补救任务带动的改名不改 `manual`, 译名已等于新名的行不动.
 - **存量不自动重译**: 重新翻译走现有「重刮并保留译文缓存」, 不新建任务.
 
 ## 自定义提示词

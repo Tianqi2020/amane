@@ -9,13 +9,14 @@ import structlog
 from pydantic import BaseModel
 
 from ..config import HotSettings
-from ..db.models import TaskType
-from ..events import EventType
+from ..db.models import TASK_CANCEL_ERROR, TaskType
+from ..db.task_group_context import current_group_id
+from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     from ..db.models import Task
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-CANCEL_ERROR = "已由用户取消"
+CANCEL_ERROR = TASK_CANCEL_ERROR
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 优雅关停时放回队列的类型: 重跑无副作用 (刮削只读网络; 整理按库内记录逐个文件收尾, 重跑只处理没整理完的).
 # 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回.
@@ -77,6 +78,10 @@ class AsyncWorker:
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
+        # 分组计数变化合并成每窗口一条推送, 不随任务逐条广播.
+        self._group_updates = (
+            TaskGroupUpdateThrottle(event_bus, before_emit=repo.refresh_task_group_status) if event_bus else None
+        )
         self._log_dir = log_dir
         self._get_hot = get_hot
         # 其它 (已退役、仍在排空的) worker 正在跑的任务数; 认领时计入并发上限, 重建期间总数不超限.
@@ -94,6 +99,10 @@ class AsyncWorker:
     @property
     def active_count(self) -> int:
         return len(self._active_tasks)
+
+    def handler(self, task_type: TaskType) -> TaskHandler[Any, Any] | None:
+        """该类型任务当前的处理器; 供需要与处理器共用同一依赖 (如裁决器) 的调用方读取."""
+        return self._handlers.get(task_type)
 
     @property
     def is_paused(self) -> bool:
@@ -168,6 +177,7 @@ class AsyncWorker:
         if self._active_tasks:
             await asyncio.gather(*list(self._active_tasks.values()), return_exceptions=True)
         self._close_recorders()
+        await self._close_group_updates()
 
     async def shutdown_active(self) -> None:
         """关闭专用: 限时等待活跃任务, 超时取消; 不取消主循环, 不清扫数据库.
@@ -189,6 +199,20 @@ class AsyncWorker:
                     task.cancel()
                 await asyncio.gather(*active, return_exceptions=True)
         self._close_recorders()
+        await self._close_group_updates()
+
+    async def _close_group_updates(self) -> None:
+        """关闭前先把登记中的分组变化推出去, 免得最后一个窗口里的计数丢失."""
+        if self._group_updates is not None:
+            try:
+                await self._group_updates.aclose(flush=True)
+            except Exception:
+                logger.warning("flushing task group updates failed", exc_info=True)
+
+    def notify_groups(self, group_ids: Iterable[int]) -> None:
+        """入队 / 取消等不经 worker 的变化也走同一个合并节流; 未接事件总线时无操作."""
+        if self._group_updates is not None:
+            self._group_updates.mark_many(group_ids)
 
     def _close_recorders(self) -> None:
         for rec in list(self._active_recorders.values()):
@@ -221,7 +245,8 @@ class AsyncWorker:
 
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
-                task = await self._repo.claim_next_task()
+                held = self._get_hot().worker.held_types if self._get_hot is not None else ()
+                task = await (self._repo.claim_next_task(exclude_types=held) if held else self._repo.claim_next_task())
                 if task is not None:
                     if self._start_interval > 0:
                         self._next_claim_at = time.monotonic() + self._start_interval
@@ -253,6 +278,10 @@ class AsyncWorker:
 
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(task_id=task_id, task_type=task_type_str)
+        # 任务内再入队的任务 (整理 / 审核重试等) 默认落在同一请求分组.
+        current_group_id.set(task.group_id)
+        if self._group_updates is not None:
+            self._group_updates.mark(task.group_id)
 
         try:
             await self._execute_claimed(task)
@@ -265,6 +294,10 @@ class AsyncWorker:
                 with suppress(Exception):
                     await asyncio.shield(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
             raise
+        finally:
+            # 终态与后继都已落库: 该组的计数要再推一次 (与起点那次一起被窗口合并).
+            if self._group_updates is not None:
+                self._group_updates.mark(task.group_id)
 
     async def _execute_claimed(self, task: Task) -> None:
         assert task.id is not None

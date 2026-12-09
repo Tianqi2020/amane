@@ -276,6 +276,24 @@ class TagTranslationChange(BaseModel):
     facet: FacetChange | None = None
 
 
+@dataclass(frozen=True)
+class MechanicalTagTranslation:
+    """一行可清理的自动译名."""
+
+    id: int
+    source: str
+    translated: str
+
+
+@dataclass(frozen=True)
+class TagFilmRaw:
+    """一部影片的标签真值, 以及各刮削站点原始快照里的标签原文."""
+
+    metadata_id: int
+    tags: list[str]
+    raw_tags: list[str]
+
+
 class FacetDedupEntity(BaseModel):
     """查重要比较的一个实体: 名字、比对键、影片数与常见番号前缀."""
 
@@ -297,6 +315,14 @@ class FacetGroupDraft(BaseModel):
     source: FacetDedupSource
 
 
+class TagTranslationSnapshot(BaseModel):
+    """一行标签译名在被改动之前的值 (撤销重名合并时按它还原)."""
+
+    id: int
+    translated: str
+    manual: bool
+
+
 class MergeRecord(BaseModel):
     """一次重名合并留下的撤销依据 (存进 ``FacetDedupReview.affected``)."""
 
@@ -309,6 +335,8 @@ class MergeRecord(BaseModel):
     rule_changes: list[RuleChange] = Field(default_factory=list)
     added_aliases: list[str] = Field(default_factory=list)
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    translation_rows: list[TagTranslationSnapshot] = Field(default_factory=list)
+    """标签: 合并后译名表里跟着改名的行改动前的值; 合并时的译名表跟随结束后才写入."""
 
 
 class UndoConflictError(ValueError):
@@ -543,6 +571,7 @@ class LibraryUpdates(TypedDict, total=False):
 class ScheduleUpdates(TypedDict, total=False):
     name: str | None
     cron: str
+    cron_local: bool
     task_type: RoutineType
     payload: dict[str, object]
     enabled: bool

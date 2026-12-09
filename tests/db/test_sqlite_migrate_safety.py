@@ -466,3 +466,34 @@ class TestSqliteDatetimeAdapters:
                 conn.execute("INSERT INTO t VALUES (?, ?)", (now, date(2026, 1, 2)))
             row = conn.execute("SELECT ts, d FROM t").fetchone()
         assert row == ("2026-01-02 03:04:05.000006+00:00", "2026-01-02")
+
+
+def test_backup_failure_midway_leaves_no_partial_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "amane.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("create table t (x)")
+        conn.commit()
+    real_connect = sqlite3.connect
+    calls: list[int] = []
+
+    class _FailingSource:
+        def __init__(self, conn: sqlite3.Connection) -> None:
+            self._conn = conn
+
+        def backup(self, target: sqlite3.Connection) -> None:
+            self._conn.backup(target)  # 目标文件已写出, 之后才失败
+            raise OSError("disk full")
+
+        def close(self) -> None:
+            self._conn.close()
+
+    def fake_connect(path, *args, **kwargs):
+        calls.append(1)
+        conn = real_connect(path, *args, **kwargs)
+        return _FailingSource(conn) if len(calls) == 1 else conn
+
+    monkeypatch.setattr("amane.db.sqlite_migrate.sqlite3.connect", fake_connect)
+    dest = tmp_path / "backups"
+    with pytest.raises(OSError, match="disk full"):
+        backup_sqlite_database(db, dest_dir=dest, label="orphans")
+    assert list(dest.glob("*.bak")) == []

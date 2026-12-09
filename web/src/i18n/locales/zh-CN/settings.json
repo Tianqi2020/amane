@@ -23,7 +23,7 @@
     "facet_dedup": "重名查重"
   },
   "sections": {
-    "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值",
+    "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值; 已写出的 NFO 不会随之改写",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变"
   },
@@ -417,6 +417,14 @@
             "label": "API Token",
             "description": "该站点专用的访问凭据"
           },
+          "route_by_number": {
+            "label": "按番号路由",
+            "description": "只有番号前缀落在内置前缀表或下方补充前缀内才查该站; 关闭则每部片都查"
+          },
+          "extra_number_prefixes": {
+            "label": "补充前缀",
+            "description": "并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号"
+          },
           "official_routes": {
             "label": "制作商路由",
             "description": "按番号前缀指定制作商",
@@ -571,13 +579,6 @@
     },
     "media_server": {
       "label": "媒体服务器",
-      "kind": {
-        "label": "类型",
-        "options": {
-          "emby": "Emby",
-          "jellyfin": "Jellyfin"
-        }
-      },
       "url": {
         "label": "地址",
         "description": "服务器地址, 含协议、端口与可选子路径"
@@ -673,7 +674,7 @@
       },
       "api_key": {
         "label": "API 密钥",
-        "description": "上游服务的密钥; 只保存在本机配置"
+        "description": "上游服务的密钥; 只保存在本地配置. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "api_type": {
         "label": "API 类型",
@@ -681,16 +682,19 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "接口类型. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "base_url": {
-        "label": "API 端点"
+        "label": "API 端点",
+        "description": "API 端点. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "model": {
         "label": "模型"
       },
       "rate_limit": {
-        "label": "每秒请求上限"
+        "label": "每秒请求上限",
+        "description": "每秒请求数. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "min_confidence": {
         "label": "转人工的把握阈值",
@@ -775,25 +779,13 @@
           "description": "直连复用所用代理; 留空不走代理(与 solver 同出口)"
         }
       },
-      "chunked_threshold": {
-        "label": "分块阈值",
-        "description": "超过该大小(字节)时分块下载"
-      },
-      "chunk_size": {
-        "label": "分块大小",
-        "description": "每个分块的大小(字节)"
-      },
-      "concurrency": {
-        "label": "下载并发数",
-        "description": "最大并行分块下载数"
-      },
       "rate_limits": {
         "label": "速率限制",
-        "description": "按 Host (如 javdb.com) 限制请求速率, 优先级高于站点配置"
+        "description": "按主机名 (如 javdb.com) 限制每秒请求数, 须大于 0. 优先级高于站点设置; 填入带协议或端口的地址时会自动规整为主机名"
       },
       "default_rate_limit": {
-        "label": "默认速率限制",
-        "description": "未设置网站默认请求速率"
+        "label": "默认请求速率",
+        "description": "只对没有在「请求速率」和站点设置里单独配置过的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受此项影响"
       }
     },
     "worker": {
@@ -817,6 +809,56 @@
       "start_interval": {
         "label": "启动间隔",
         "description": "认领并启动一个任务后, 等待此秒数再认领下一个, 0 表示不等"
+      },
+      "held_types": {
+        "label": "挡住的任务类型",
+        "description": "列在这里的任务类型不被认领（排队的留在队列里，已在运行的不受影响），即时生效。用于只放行一部分任务；也可在任务页放行",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "tag_translation_repair": "修复译名与标签"
+        },
+        "$": {
+          "options": {
+            "scrape": "刮削",
+            "organize": "整理",
+            "refresh": "扫描",
+            "cleanup": "清理",
+            "upscale": "超分",
+            "r18_import": "R18 导入",
+            "actor_scrape": "演员资料",
+            "rescrape": "重新刮削",
+            "scan_invalid": "扫描失效",
+            "delete": "删除",
+            "semantic_index": "语义索引",
+            "semantic_benchmark": "语义基准",
+            "actor_push": "演员推送",
+            "test_mode_undo": "撤销测试模式",
+            "series_refresh": "系列刷新",
+            "discard": "弃置",
+            "discard_restore": "弃置恢复",
+            "facet_dedup": "分类去重",
+            "nfo_field_sync": "NFO 字段同步",
+            "tag_translation_repair": "修复译名与标签"
+          }
+        }
       },
       "shutdown_timeout": {
         "label": "关闭超时",
@@ -903,7 +945,7 @@
     "llm": {
       "enabled": {
         "label": "启用 LLM 翻译",
-        "description": "刮削时翻译文本字段"
+        "description": "刮削时翻译文本字段. 须同时填写 API 密钥才会翻译, 未填密钥与关闭等效"
       },
       "api_key": {
         "label": "API 密钥",
@@ -968,20 +1010,8 @@
         },
         "options": {
           "title": "标题",
-          "actors": "演员",
           "tags": "标签",
-          "release": "发行日期",
-          "runtime": "时长",
-          "directors": "导演",
-          "series": "系列",
-          "studio": "制作商",
-          "publisher": "发行商",
-          "plot": "剧情",
-          "poster_urls": "海报",
-          "thumb_urls": "封面",
-          "trailer_urls": "预告片",
-          "extrafanart": "剧照",
-          "score": "评分"
+          "plot": "剧情"
         }
       }
     },
@@ -1028,10 +1058,6 @@
         "label": "最大输出 token",
         "description": "单次回复的输出上限. 超过模型上限时上游拒绝请求"
       },
-      "rate_limit": {
-        "label": "每秒请求上限",
-        "description": "参考供应商说明, 过高可能触发限流"
-      },
       "sql_timeout_ms": {
         "label": "查询默认超时 (毫秒)",
         "description": "无需批准即可执行的查询默认超时; 超时查询需用户批准后执行"
@@ -1064,18 +1090,19 @@
       },
       "read_user": {
         "label": "只读角色",
-        "description": "用于查询的只读账号, 由导入器自动创建并授权"
+        "description": "查询用的只读账号, 由导入器自动创建并授权. 只在导入时写入数据库, 更名后须再导入一次"
       },
       "read_password": {
-        "label": "只读角色密码"
+        "label": "只读角色密码",
+        "description": "只读账号的密码. 导入不会修改已存在账号的密码: 只修改这里会让查询连接失败, 直到数据库里的账号同步更新"
       },
       "read_timeout": {
         "label": "查询超时 (秒)",
-        "description": "单条查询的超时秒数"
+        "description": "只读账号的单条查询超时 (秒). 只在下一次导入时写入数据库账号, 修改后不会立即生效"
       },
       "download_url": {
         "label": "数据包地址",
-        "description": "r18.dev 数据包下载地址"
+        "description": "r18.dev 数据包下载地址. 留空表示不自动导入: 导入任务直接成功并跳过"
       },
       "psql_path": {
         "label": "psql 路径"
@@ -1198,7 +1225,7 @@
     "semantic": {
       "auto_maintain": {
         "label": "自动维护",
-        "description": "图片变化后立即重算该条目的向量; 打开时模型常驻内存"
+        "description": "图片变化后立即增量重算该条目的向量; 打开时模型常驻内存. 须先下载好模型并建好索引才会生效"
       }
     },
     "library_defaults": {
@@ -1262,7 +1289,11 @@
       },
       "password": {
         "label": "rar 密码",
-        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它"
+        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包"
+      },
+      "previous_passwords": {
+        "label": "历史 rar 密码",
+        "description": "改过密码之后留下的旧密码, 撤销弃置时用来解开旧压缩包; 保存设置时自动维护"
       },
       "recovery_percent": {
         "label": "恢复记录占比 (%)",
@@ -1289,6 +1320,19 @@
       "actor_name_check": {
         "label": "查重时核对演员艺名",
         "description": "演员查重时逐个到 sougouwiki 核对艺名, 改成最新艺名并处理重复的演员; 每个演员约需几秒, 演员多时较久"
+      },
+      "llm_auto_merge_kinds": {
+        "label": "大模型自动合并的分类",
+        "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        "$": {
+          "options": {
+            "studio": "制作商",
+            "publisher": "发行商",
+            "series": "系列",
+            "actor": "演员",
+            "tag": "标签"
+          }
+        }
       }
     }
   },
@@ -1319,5 +1363,11 @@
     "residuesCleared": "已清除残留",
     "residuesConfirmTitle": "清除残留?",
     "residuesConfirmBody": "会永久删除 {{value}} 个残留存放目录 (共 {{size}}), 之后无法恢复."
-  }
+  },
+  "apply": {
+    "restart": "修改后须重启 Amane 才生效",
+    "next_import": "只在下一次导入时生效",
+    "new_items": "只影响之后新处理的影片, 已处理的不会重做"
+  },
+  "saveNote": "保存后, 之后开始的任务使用新设置; 已经在运行的任务继续用旧设置运行完."
 }

@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Annotated, Self
 from pydantic import BaseModel, Field, model_validator
 
 from ...db import Library
+from ...db.models import default_copy_resources
 from ...enums import DownloadableResource, LibraryAutomation, LibraryIngest, LibrarySeriesKind, LinkMode, MoveMode
 from ...library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
@@ -58,7 +59,7 @@ class LibraryCreateRequest(BaseModel):
     subtitle_template: PathTemplate | None = None
     subtitle_extensions: SubtitleExtensions = Field(default_factory=lambda: list(DEFAULT_SUBTITLE_EXTENSIONS))
     write_nfo: bool = True
-    copy_resources: list[DownloadableResource] = Field(default_factory=lambda: list(DownloadableResource))
+    copy_resources: list[DownloadableResource] = Field(default_factory=default_copy_resources)
     trailer_pattern: TrailerPattern = DEFAULT_TRAILER_PATTERN
     blacklist_patterns: list[BlacklistPattern] = []
     """文件名正则列表; 命中任一则扫描/监控跳过, 并作为无效文件进入清理清单."""

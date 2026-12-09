@@ -108,6 +108,9 @@ class ScrapePayload(BaseModel):
     use_cache: set[CacheKind] = {CacheKind.metadata, CacheKind.trans}
     legacy_nfo: bool = Field(default=False, exclude_if=lambda v: not v)
     """未开启时不序列化, 普通刮削的任务载荷保持原样. 同时读取视频旁的旧 NFO, 与网上结果逐字段比对; 冲突经大模型裁决, 不能裁决的转人工审核."""
+    reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
+    """「重新开始」重提的刮削带上: 旧 NFO 导入成功之后、写库之前, 清掉该片上一轮的字段审核 (待审 / 大模型判定的) 并给来自导入的锁解锁, 让新一轮判定写得进去.
+    旧 NFO 找不到或解析失败 (退回普通刮削) 时什么也不动. 默认关, 旧载荷照常加载."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -138,6 +141,8 @@ class ScrapeResult(BaseModel):
     """各来源的结果明细; 与记录里的 summary 同源."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
+    cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)
+    """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
 
@@ -159,20 +164,27 @@ class LegacyNfoSummary(BaseModel):
 
 
 class OrganizePayload(LibraryBase):
-    """write_nfo / copy_resources 为 None 时沿用 Library 设置.
+    """write_nfo / copy_resources 为 None 时在执行时取去向库的设置.
+
+    去向库依次为纠错库、整理去向库、本库. 载荷不快照源库的这两项, 手动与自动整理 (载荷为空值) 因而一致;
+    显式给出时对本次全部文件生效.
 
     范围三选一: 缺省 (resolve 后 path 为库根) 处理该库全部索引; 显式 path 按前缀过滤;
     `media_file_ids` 为勾选快照 (空列表空跑). 显式 path 与 `media_file_ids` 不能同时给出.
     不含 `recursive` / `patterns`.
     """
 
-    write_nfo: bool | None = Field(default=None, description="覆盖 Library.write_nfo; None 沿用库设置")
+    write_nfo: bool | None = Field(default=None, description="覆盖去向库的 write_nfo; None 表示执行时取去向库设置")
     copy_resources: list[DownloadableResource] | None = Field(
-        default=None, description="覆盖 Library.copy_resources; None 沿用库设置"
+        default=None, description="覆盖去向库的 copy_resources; None 表示执行时取去向库设置"
     )
     media_file_ids: list[int] | None = Field(
         default=None,
         description="勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引",
+    )
+    skip_organized: bool = Field(
+        default=False,
+        description="自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized",
     )
     prune_empty_dirs: bool = Field(
         default=True,
@@ -189,11 +201,8 @@ class OrganizePayload(LibraryBase):
         await super().resolve(repo)
 
     def _apply_library(self, lib: Library) -> None:
-        if self.write_nfo is None:
-            self.write_nfo = lib.write_nfo
-        if self.copy_resources is None:
-            # JSON 列读回是 str; Pydantic dump 要 enum, 否则 UnexpectedValue 警告.
-            self.copy_resources = [DownloadableResource(r) for r in lib.copy_resources]
+        # write_nfo / copy_resources 保持 None: 去向库在任务执行时才确定, 提交时取本库的值会与自动整理不一致.
+        return
 
 
 ORGANIZE_CONFLICT_LIMIT = 200
@@ -206,6 +215,8 @@ class OrganizeResult(BaseModel):
     misfit: int = 0
     """放错库而整理到纠错库的影片数, 不计入 ``organized``."""
     skipped: int
+    already_organized: int = 0
+    """``skip_organized`` 时因「已按当前结果整理过」而跳过的文件数, 不计入 ``skipped``."""
     conflicted: int
     failed: int
     pruned_dirs: int
@@ -542,11 +553,19 @@ class SeriesRefreshPayload(BaseModel):
         default=None, description="本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
     )
     catalog_id: int | None = Field(default=None, description="只刷新这个清单")
+    subscribed_only: bool = Field(
+        default=False, description="只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用"
+    )
+    subscribe: bool = Field(default=False, description="刷新后把该系列的清单设为已订阅; 只能与 series_id 同用")
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
         if self.series_id is not None and self.catalog_id is not None:
             raise ValueError("series_id 与 catalog_id 不能同时指定")
+        if self.subscribed_only and (self.series_id is not None or self.catalog_id is not None):
+            raise ValueError("subscribed_only 不能与 series_id / catalog_id 同时指定")
+        if self.subscribe and self.series_id is None:
+            raise ValueError("subscribe 只能与 series_id 一起使用")
         return self
 
 
@@ -586,6 +605,8 @@ class NfoFieldSyncResult(BaseModel):
     not_found: int = 0
     """找不到 NFO (含目录里有多个视频无法确定、库设置了链接模板)."""
     failed: int = 0
+    skipped_unorganized: int = 0
+    """跳过: 影片所在库设了整理去向 (源库, 尚未整理); 不改源库的 NFO, 整理时会写新的."""
     reorganize_tasks: int = 0
     """提交的整理任务数."""
 
@@ -631,3 +652,36 @@ class FacetDedupResult(BaseModel):
     """连续失败过多, 提前结束了艺名核对."""
     name_check_unavailable: bool = False
     """sougouwiki 来源不可用, 没有核对艺名."""
+
+
+# --- TAG TRANSLATION REPAIR ---
+
+
+class TagTranslationRepairPayload(BaseModel):
+    """补救标签译名: 无载荷, 目标语言取标签翻译的设置 (须已开启且是中文)."""
+
+
+class TagTranslationRepairResult(BaseModel):
+    type: Literal[TaskType.TAG_TRANSLATION_REPAIR] = TaskType.TAG_TRANSLATION_REPAIR
+    translations_deleted: int = 0
+    """删除的译名行数 (自动译名, 原文没有假名也没有字母)."""
+    alias_rules_deleted: int = 0
+    """删除的「中文字形 → 非中文字形」别名规则数."""
+    deleted_alias_rules: list[str] = Field(default_factory=list)
+    """删掉的别名规则, 逐条写成「源 → 目标」."""
+    tags_changed: int = 0
+    """改名或并入已有标签的标签数."""
+    metadata_affected: int = 0
+    """因此改了标签的影片数."""
+    nfo_sync_tasks: int = 0
+    """提交的 NFO 同步任务数."""
+    ambiguous_skipped: int = 0
+    """译名对应多个原文、无法确定改回哪个而跳过的标签数 (按标签或影片计)."""
+    films_reverted: int = 0
+    """按片改回原文字形的影片数."""
+    unverifiable_skipped: int = 0
+    """影片没有刮削原文、无法核对是否被误译而不动的标签数."""
+    rule_skipped: int = 0
+    """新名会被别名规则改走而跳过的改名数."""
+    move_failed: int = 0
+    """改名中途出错、已回滚并跳过的数目."""

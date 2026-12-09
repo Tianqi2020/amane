@@ -15,7 +15,7 @@ CrawlerFactory (缓存实例)
 
 外部影片插件在同一个 `CrawlerFactory` 中按来源 ID 延迟创建: 插件返回的 provider 经适配后满足影片爬虫的 `fetch()` 协议, 统一进入聚合、限速、HTTP 记录和站点结果摘要. 第三方来源 ID 规则见 [plugins.md](plugins.md).
 
-爬虫异步并发安全. `SiteConfig` 在构造期注入, `__init__` 内合并 profile 默认与用户配置, 子类直接使用 `self.base_url` / `self.cookies`; 实例可缓存, 仅配置变化时重建工厂.
+爬虫异步并发安全. `SiteConfig` 在构造期注入, `__init__` 内合并 profile 默认与用户配置, 子类直接使用 `self.base_url` / `self.cookies` (请求侧的站点 cookie 见「HTTP 层」); 实例可缓存, 仅配置变化时重建工厂.
 
 - 演员站与影片站共用 HttpClient / 限速; 实现位于 `crawlers/actor/`, 只注册 `actor_registry` (可以不在影片 `registry`). **双料站**指同一 `SiteName` 在影片 / 演员注册表各有一个类并共用 `site_config`; 不允许在 `site_roles` 中手写双料名单. 两个类的入口主机可以不同 (theporndb 影片走 REST 主机、演员走 GraphQL 主机), 两边的入口主机都必须限速.
 - gFriends 额外依赖 `data_dir` (Filetree 索引缓存与 ETag 记录) 与 `actor_scraping.gfriends_repo`. 校验或下载失败时沿用旧索引并在退避间隔内不重发请求, 上游不可达时不允许每个演员各触发一次超时; ETag 必须随索引一起写, 索引没写成却更新 ETag, 下一次比对会误判为未变化.
@@ -36,6 +36,14 @@ CrawlerFactory (缓存实例)
 ## Crawler 基类
 
 `crawlers/base.py::Crawler` 是 Template Method: 公开 `fetch()` (负责日志; HTTP / 拦截失败冒泡 `SourceError`), 子类实现 `_search` (番号 → URL) 与 `_scrape` (URL → `MediaMetadata`); 特殊源可直接 override `fetch()`. `_search` 交出的地址只服务取详情, 与面向用户的 `source_url` 是两回事: 后者必须是浏览器可读的详情页, 没有可读页面的来源不给链接, 不退回接口地址. `profile()` 类方法给出内置来源 ID / `base_url` / 能力与性别 / 可选 cookies 与限速 URL; `__init__` 在 `profile()` 之后自动合并配置, 子类不得再次调用. 外部来源不要求继承 `Crawler`, 契约见 [plugins.md](plugins.md).
+
+## 番号路由
+
+片商专属站 (giga / prestige / mgstage) 只卖自家厂牌, 对每部片都查只会换来 404 或检索落空 (90 分钟日志里 8000+ 次白发请求). 机制三层:
+
+- **前缀表**: `CrawlerProfile.number_prefixes` 是内置表 (`None` = 通用站, 不路由); 数据在 `crawlers/number_prefix_data.py`, 是离线导出的数据文件, 不手改. 来源: mgstage = 站点商品目录三份 sitemap (去掉开头数字段 `200GANA-` 后取字母部分); prestige = `/api/sku/sitemap` 的 `deliveryItemId` (剥离同捆特典前缀后); giga = 本机 r18dev 库里 maker=GIGA 的 dvd_id / content_id 前缀; 三者另并入开发库历史上实际返回过有效结果的前缀. 更新表要重新导出整份, 并用开发库任务结果与日志回放核对「历史成功番号仍被路由到该站」(漏掉数须为 0).
+- **判定**: `Crawler.accepts(query)` (默认恒真). 前缀 = 番号去掉开头数字段后的整段字母 (`MI` 不匹配 `MIDE`), 在内置表 ∪ 站点设置 `extra_number_prefixes` 内为真; `extra_number_prefixes` 的 `re:` 项对整个大写番号 `re.search`. 站点设置 `route_by_number=False` 恒真 (旧行为). prestige 先剥离同捆特典前缀 (`TKTABW-125` 按 `ABW`). official 本就按系列前缀 / 前序 studio 路由, 其 `accepts` = 能解析出厂商官网, 只为在引擎处跳过时省掉每部一条的 search miss 日志.
+- **执行**: 引擎在每段发请求前 (`_drop_unrouted`) 对有 `accepts` 的来源判定, 返回假的节点记成已处理的空结果, 与「来源不可用」同一语义: 不进 `failed` / `sites_queried`, 不调用 `invoke_source`, 不写站点结果. 已有该来源快照的节点照常复用, 不受路由影响. 插件来源没有 `accepts` 时一律参与. 没有「手动指定单站」的入口 (来源只由类型路由决定), 要无视路由就关掉该站的 `route_by_number`.
 
 ## 连通性探测
 
@@ -79,9 +87,12 @@ CrawlerFactory (缓存实例)
 
 `WebClient` (`net/http.py`) 是唯一出站 HTTP 通道: 失败抛出 `RequestError` (`SourceError` 子类, `failure` 位于异常上), `ok_statuses` (如 RSS 304) 仍算成功. `HttpClient` (`crawlers/http.py`) 是其薄封装; 启用浏览器渲染的来源由 `for_source` 派生视图改用浏览器, 爬虫与插件均经由它.
 
+- **站点 cookie 由视图携带**: `for_source` 派生的视图以 `SiteConfig.cookie` 为默认 cookie, 视图上所有带 cookie 的入口 (`get_*` / `post_*` / `request` / `check` / 浏览器渲染) 在调用方未给时用默认值, 给了时按键合并, 调用方同名键优先. 默认 cookie 只发给站点域名 (入口地址与 `base_url` 的注册域) 及其子域, 图片 CDN 等其它主机不附加, 调用方显式传入的 cookie 不受限; `for_source` 的 `urls` 由工厂传入来源 profile 的入口地址. 爬虫不必也不应逐处传 `cookies=`; 新来源只要经 `for_source` 取得 `client` 即生效. 直接取 `web_client` 发请求会绕过默认值, 须自行带 `self.cookies`. profile 自带的 cookie / headers 仍由爬虫自行传入. `tests/crawlers/test_site_cookie.py` 遍历两个注册表断言每个出站请求都带配置的 cookie.
+
 - HTML 页用 `get_html`: `get_text` + `classify_block`, 命中拦截 / 空页抛出 `SourceError`.
 - JSON API 用 `get_json` / `post_json`, 不执行 HTML 启发式; `post_json` 载荷可以是 object 或 array (Yii 式 RPC).
 - `download` / `ResourceStore.acquire` 失败即跳过, 不阻断调用方: 调用方 `except RequestError: return None` / 返回 `bool`, 不经由第二套错误通道. `ResourceStore.acquire` 另按重定向终址拒收上游改派的占位图 (DMM 的 `now_printing`), 由多 URL 试探回退.
+- `WebClient.download` 一律单连接流式: 整段一次 GET (限速器计一次), 边收边写同目录临时文件, 校验长度后原子改名, 失败不动 `dest`. 重定向终址取自这次 GET 的应答头 (`reject_final_url`), 不发 HEAD 探测. curl 读流异常 (`CurlError`, 同时是 `OSError` 子类, 须先于写盘 `OSError` 判定) 视为断流, 带 `If-Range` 用 `Range` 从已写处续传 (退避 1-2 秒, 次数有限); 上游忽略 `Range` (回 200)、应答带 `Content-Encoding`、续传总长与首次不符时不拼接: 前两者从头重下, 后者失败. 预告片与 r18 数据包传 `max_bytes` 上限.
 - 多 URL 试探可在子类 `except RequestError: continue`; 全部失败时抛出最后一次异常, 不允许静默忽略为裸 `None`.
 - 防盗链: 声明 `CrawlerProfile.same_origin_referer` 的站点, 其 host 由 `build_network_stack` 交给 `WebClient`, 调用方未给 `Referer` 时补 `https://{host}/`; 站点按前缀匹配, 结尾斜杠不可省略.
 
@@ -97,7 +108,12 @@ CrawlerFactory (缓存实例)
 
 `WebClient` 按 host 解析代理: `scraping.site_config[site].proxy` 覆盖全局 `network.proxy`; 站点 `use_proxy=false` 表示该站点的 host 直连, 站点代理与全局代理都不使用. host 取自来源 profile 的 URL 与配置的 `base_url`, 与限速器是同一份集合, 不在其中的 host (CDN 等) 仍走全局代理; 多个站点共享 host 时按注册顺序最后一次写入生效. 代理按请求传入, 会话与 cookie 不随代理拆分; 调用方传 `use_proxy=False` 时强制直连, 站点级配置不参与 (本机 solver 服务用).
 
-浏览器通道 (patchright / camoufox / solver) 只有全局 `network.proxy`: 本地后端的代理由浏览器启动参数决定, solver 的代理属于该服务自身配置. 站点代理与站点级 `use_proxy` 都不改变它, 因此浏览器池的重建判据仍只看全局配置.
+浏览器通道: `HttpClient` 的渲染视图把 `SiteConfig.proxy` 逐请求交给 `BrowserPool.get_page(proxy=)`, 浏览器池的重建判据仍只看全局配置.
+
+- patchright / camoufox: 站点代理在该来源 context 创建时设置, 站点代理变化则重建该来源的 context; 未设置时沿用浏览器启动时的全局代理. 凭据按 Playwright 要求与地址分开传 (`net/browser.py::playwright_proxy`). 启动时不需要全局代理 (Playwright 文档的 context 代理示例即无全局代理启动).
+- solver: 站点代理写入 `request.get` 请求体与 `sessions.create` 命令 (带会话的请求忽略请求体里的代理), 代理变化则销毁并重建会话; clearance 直连复用同样改用站点代理 (clearance 绑定出口). 未设站点代理时不带 `proxy`, 出口由服务自身配置决定.
+- bsk: 驱动用户自己的浏览器, 不接受代理, 只记警告.
+- 站点级 `use_proxy=false` 只作用于直连 (`WebClient`), 不改变浏览器后端的出口. 图片等资源下载 (`download`) 的 host 不在站点集合内时用全局代理.
 
 ## 浏览器指纹与渲染
 

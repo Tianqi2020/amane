@@ -152,3 +152,32 @@ class TestTaskIdFilter:
             for line in lines:
                 record = json.loads(line)
                 assert record["task_id"] == tid
+
+
+def test_log_rotation_params_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """AMANE_LOG_MAX_MB / AMANE_LOG_BACKUPS 经冷配置传给 app.log 与 request.log 的 RotatingFileHandler."""
+    from logging.handlers import RotatingFileHandler
+
+    from amane.config import ColdSettings
+
+    monkeypatch.setenv("AMANE_LOG_MAX_MB", "64")
+    monkeypatch.setenv("AMANE_LOG_BACKUPS", "20")
+    cold = ColdSettings()
+    setup_logging(level="INFO", log_dir=tmp_path, max_mb=cold.log_max_mb, backups=cold.log_backups)
+    handlers = [
+        h
+        for lg in (logging.getLogger("amane"), logging.getLogger("amane.request"))
+        for h in lg.handlers
+        if isinstance(h, RotatingFileHandler)
+    ]
+    assert len(handlers) == 2
+    assert {(h.maxBytes, h.backupCount) for h in handlers} == {(64 * 1024 * 1024, 20)}
+
+
+def test_log_rotation_defaults(monkeypatch: pytest.MonkeyPatch):
+    from amane.config import ColdSettings
+
+    monkeypatch.delenv("AMANE_LOG_MAX_MB", raising=False)
+    monkeypatch.delenv("AMANE_LOG_BACKUPS", raising=False)
+    cold = ColdSettings()
+    assert (cold.log_max_mb, cold.log_backups) == (10, 5)

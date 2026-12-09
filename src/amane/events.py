@@ -1,6 +1,8 @@
 """EventBus 供 scheduler 与 api 共用 (避免 api↔scheduler 环依赖)."""
 
+import asyncio
 import json
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -20,6 +22,7 @@ class EventType(StrEnum):
     TASK_PROGRESS = "task.progress"
     TASK_COMPLETED = "task.completed"
     TASK_FAILED = "task.failed"
+    TASK_GROUP_UPDATED = "task_group.updated"
     FILE_DISCOVERED = "file.discovered"
     FILE_REMOVED = "file.removed"
     LOG = "log"
@@ -80,3 +83,76 @@ class EventBus:
     async def emit(self, event_type: EventType, data: dict | None = None) -> None:
         event = Event(type=event_type, data=data or {})
         await self.broadcast(event)
+
+
+# 同一批分组计数变化的合并窗口. 一次大批量任务每秒可完成十几条, 逐条推送会淹没前端与 WebSocket.
+GROUP_UPDATE_INTERVAL = 1.5
+
+
+class TaskGroupUpdateThrottle:
+    """分组计数变化的合并节流.
+
+    任务起止时 ``mark(group_id)`` 只登记; 窗口 (默认 1.5 秒) 到点后把期间变化过的组合成一条
+    ``task_group.updated`` (``group_ids``) 广播, 同一组每窗口至多出现一次. 落地前先调 ``before_emit``
+    (用来校正组的缓存状态), 它出错不影响广播.
+    """
+
+    def __init__(
+        self,
+        bus: EventBus,
+        *,
+        interval: float = GROUP_UPDATE_INTERVAL,
+        before_emit: Callable[[list[int]], Awaitable[None]] | None = None,
+    ) -> None:
+        self._bus = bus
+        self._interval = interval
+        self._before_emit = before_emit
+        self._pending: set[int] = set()
+        self._flusher: asyncio.Task[None] | None = None
+        self._flushing = False
+
+    def mark(self, group_id: int | None) -> None:
+        if group_id is None:
+            return
+        self._pending.add(group_id)
+        if self._flusher is None or self._flusher.done():
+            self._flusher = asyncio.create_task(self._flush_loop())
+
+    def mark_many(self, group_ids: Iterable[int | None]) -> None:
+        for group_id in group_ids:
+            self.mark(group_id)
+
+    async def _flush_loop(self) -> None:
+        while self._pending:
+            await asyncio.sleep(self._interval)
+            await self._flush()
+
+    async def _flush(self) -> None:
+        ids = sorted(self._pending)
+        self._pending.clear()
+        if not ids:
+            return
+        self._flushing = True
+        try:
+            if self._before_emit is not None:
+                try:
+                    await self._before_emit(ids)
+                except Exception:
+                    logger.warning("task group status refresh failed", exc_info=True)
+            await self._bus.emit(EventType.TASK_GROUP_UPDATED, {"group_ids": ids})
+        finally:
+            self._flushing = False
+
+    async def aclose(self, *, flush: bool = False) -> None:
+        """取消尚未触发的窗口 (关停时调用). ``flush=True`` 先把登记中的变化立即推出去, 否则丢弃."""
+        flusher = self._flusher
+        if flusher is not None and not flusher.done():
+            if not self._flushing:
+                flusher.cancel()
+            # 正在落地的一轮不打断 (半途取消会弄坏数据库会话), 等它自然结束.
+            with suppress(asyncio.CancelledError):
+                await flusher
+        if flush:
+            await self._flush()
+        else:
+            self._pending.clear()

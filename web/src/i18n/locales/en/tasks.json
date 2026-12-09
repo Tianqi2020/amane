@@ -13,7 +13,13 @@
     "retry_other": "Retried {{count}}",
     "delete": "Deleted {{count}}",
     "delete_one": "Deleted {{count}}",
-    "delete_other": "Deleted {{count}}"
+    "delete_other": "Deleted {{count}}",
+    "deleteSkippedFailed": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
+    "deleteSkippedFailed_one": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
+    "deleteSkippedFailed_other": "Cleared {{count}}, skipped {{skipped}} (follow-ups failed; handle them or clear failed tasks too)",
+    "deleteSkipped": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
+    "deleteSkipped_one": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
+    "deleteSkipped_other": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)"
   },
   "batchScrape": {
     "toggle": "Batch Scrape",
@@ -89,7 +95,8 @@
     "test_mode_undo": "Undo test mode",
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
-    "nfo_field_sync": "Sync NFO names"
+    "nfo_field_sync": "Sync NFO names",
+    "tag_translation_repair": "Repair tag translations"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -231,14 +238,33 @@
       "unchanged": "Unchanged {{value}}",
       "notFound": "No NFO {{value}}",
       "failed": "Failed {{value}}",
-      "reorganize": "Reorganize queued {{value}}"
+      "reorganize": "Reorganize queued {{value}}",
+      "skippedUnorganized": "Skipped (staging library) {{value}}"
+    },
+    "tagRepair": {
+      "translationsDeleted": "Translations removed {{value}}",
+      "rulesDeleted": "Alias rules removed {{value}}",
+      "tagsChanged": "Tags renamed or merged {{value}}",
+      "metadataAffected": "Films {{value}}",
+      "nfoSyncTasks": "NFO sync tasks {{value}}",
+      "ambiguous": "Ambiguous, skipped {{value}}",
+      "filmsReverted": "Films reverted {{value}}",
+      "unverifiable": "No source tags, untouched {{value}}",
+      "ruleSkipped": "Skipped by alias rule {{value}}",
+      "moveFailed": "Renames failed {{value}}"
     }
   },
   "status": {
     "queued": "Queued",
     "running": "Running",
     "done": "Done",
-    "failed": "Failed"
+    "failed": "Failed",
+    "doneFailed": "Done, {{count}} follow-up failed",
+    "doneFailed_one": "Done, {{count}} follow-up failed",
+    "doneFailed_other": "Done, {{count}} follow-ups failed",
+    "donePending": "Done, {{count}} follow-up queued",
+    "donePending_one": "Done, {{count}} follow-up queued",
+    "donePending_other": "Done, {{count}} follow-ups queued"
   },
   "submit": {
     "toggle": "Submit Task",
@@ -262,7 +288,8 @@
       "test_mode_undo": "Undo test mode",
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
-      "nfo_field_sync": "Sync NFO names"
+      "nfo_field_sync": "Sync NFO names",
+      "tag_translation_repair": "Repair tag translations"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -307,6 +334,10 @@
             "trailer": "Trailer"
           }
         }
+      },
+      "skip_organized": {
+        "label": "Skip already organized",
+        "description": "Used by auto-organize: files already organized for the current scrape result are skipped"
       },
       "prune_empty_dirs": {
         "label": "Prune emptied directories",
@@ -530,6 +561,14 @@
       "catalog_id": {
         "label": "Catalog",
         "description": "Series catalog ID; use either this or the series ID, leave both empty for all series"
+      },
+      "subscribed_only": {
+        "label": "Subscribed series only",
+        "description": "Refresh only subscribed series catalogs and skip resolving new series; cannot be combined with series / catalog"
+      },
+      "subscribe": {
+        "label": "Subscribe after refresh",
+        "description": "Subscribe this series' catalog; only valid together with a series"
       }
     },
     "facet_dedup": {
@@ -585,5 +624,86 @@
   "worker": {
     "pause": "Pause",
     "resume": "Resume"
+  },
+  "groups": {
+    "kind": {
+      "scan": "Scan",
+      "batch_submit": "Batch submit",
+      "resume": "Restart",
+      "retry": "Retry failed",
+      "readjudicate": "Re-adjudicate",
+      "retranslate": "Re-translate",
+      "schedule": "Schedule",
+      "loose": "Single tasks",
+      "history": "Earlier tasks",
+      "submit": "Submitted task"
+    },
+    "source": {
+      "tasks_batch_submit": "Batch submit",
+      "metadata_batch_scrape": "Batch re-scrape",
+      "feed_batch_scrape": "Feed scrape"
+    },
+    "status": {
+      "active": "In progress",
+      "finished": "Finished"
+    },
+    "phase": {
+      "scrape": "Scrape",
+      "organize": "Organize",
+      "actor": "Actors",
+      "other": "Other"
+    },
+    "view": {
+      "films": "One row per title",
+      "all": "All tasks"
+    },
+    "overview": {
+      "scrape": "Scrape left {{count}}",
+      "organize": "Organize left {{count}}",
+      "actor": "Actors left {{count}}",
+      "groups": "{{count}} requests in progress",
+      "scrape_one": "Scrape left {{count}}",
+      "scrape_other": "Scrape left {{count}}",
+      "organize_one": "Organize left {{count}}",
+      "organize_other": "Organize left {{count}}",
+      "actor_one": "Actors left {{count}}",
+      "actor_other": "Actors left {{count}}",
+      "groups_one": "{{count}} request in progress",
+      "groups_other": "{{count}} requests in progress"
+    },
+    "counts": "Done {{done}} · failed {{failed}} · running {{running}} · queued {{queued}} of {{total}}",
+    "eta": {
+      "label": "About {{value}} left",
+      "seconds": "{{count}} s",
+      "minutes": "{{count}} min",
+      "hours": "{{hours}} h {{minutes}} min",
+      "seconds_one": "{{count}} s",
+      "seconds_other": "{{count}} s",
+      "minutes_one": "{{count}} min",
+      "minutes_other": "{{count}} min"
+    },
+    "organizeWaiting": "Organize waiting to be released",
+    "taskTotal": "{{count}} items",
+    "clearTitle": "Clear finished",
+    "clearMessage": "Remove completed and cancelled task records from every request? Failed, queued and running tasks stay; a request is removed once empty.",
+    "clearDone": "Removed {{deleted}} tasks; {{cleared}} requests emptied, {{skipped}} kept",
+    "viewGroups": "By request",
+    "viewTasks": "All tasks",
+    "taskTotal_one": "{{count}} item",
+    "taskTotal_other": "{{count}} items",
+    "clearIncludeFailed": "Include failed",
+    "clearSkipped": "Kept: status {{status}}, follow-ups unfinished {{pending}}, follow-ups failed {{failed}}",
+    "awaitingReview_one": "{{count}} awaiting review",
+    "awaitingReview_other": "{{count}} awaiting review",
+    "cancelled_one": "{{count}} cancelled",
+    "cancelled_other": "{{count}} cancelled"
+  },
+  "held": {
+    "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
+    "release": "Release",
+    "confirmTitle": "Release held tasks?",
+    "confirmCounts": "Queued tasks: {{lines}}.",
+    "confirmOrganize_one": "This will start organizing {{count}} queued task, which moves/renames files in your libraries.",
+    "confirmOrganize_other": "This will start organizing {{count}} queued tasks, which moves/renames files in your libraries."
   }
 }

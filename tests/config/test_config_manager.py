@@ -824,17 +824,18 @@ class TestLLMConfig:
         assert mgr.hot.llm.system_prompt is None
         assert mgr.hot.llm.field_prompts == {}
 
-    def test_unsupported_translate_fields_dropped_on_load_and_not_persisted(self, mgr: ConfigManager):
-        """旧配置里勾过的系列等不支持的字段加载时去掉, 写回的 TOML 里也不再出现."""
-        mgr.update({"llm": {"translate_fields": ["title", "series", "tags"]}})
-
-        with open(mgr.cold.config_path, "rb") as f:
-            data = tomllib.load(f)
-        assert data["llm"]["translate_fields"] == ["title", "tags"]
+    def test_unsupported_translate_fields_rejected_on_patch_dropped_on_load(self, mgr: ConfigManager):
+        """PATCH 带系列等不支持的字段报错; 旧文件里已有的取值加载时去掉, 下次保存后文件里不再出现."""
+        with pytest.raises(ValidationError):
+            mgr.update({"llm": {"translate_fields": ["title", "series", "tags"]}})
 
         mgr.cold.config_path.write_text('[llm]\ntranslate_fields = ["series", "plot"]\n', encoding="utf-8")
         reloaded = ConfigManager.with_cold(mgr.cold)
         assert reloaded.hot.llm.translate_fields == [MetadataField.PLOT]
+
+        reloaded.update({"llm": {"translate_fields": ["plot", "tags"]}})
+        with open(mgr.cold.config_path, "rb") as f:
+            assert tomllib.load(f)["llm"]["translate_fields"] == ["plot", "tags"]
 
     def test_api_type_default_and_round_trip(self, mgr: ConfigManager):
         """默认 chat 与原先固定走 Chat Completions 的语义一致; 未知协议拒绝."""
@@ -960,3 +961,58 @@ def test_facet_dedup_config_defaults() -> None:
     config = HotSettings().facet_dedup
 
     assert (config.min_confidence, config.auto_merge, config.sync_nfo) == (0.8, True, True)
+
+
+@pytest.mark.parametrize(
+    ("llm", "language", "expected"),
+    [
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.ZH_CN, Language.ZH_CN),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.ZH_TW, Language.ZH_TW),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.JP, None),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["tags"]}, Language.EN, None),
+        ({"enabled": True, "api_key": "k", "translate_fields": ["title"]}, Language.ZH_CN, None),
+        ({"enabled": False, "api_key": "k", "translate_fields": ["tags"]}, Language.ZH_CN, None),
+        ({"enabled": True, "api_key": None, "translate_fields": ["tags"]}, Language.ZH_CN, None),
+    ],
+)
+def test_tag_glyph_target_requires_tag_translation_and_chinese_target(llm: dict, language: Language, expected) -> None:
+    hot = HotSettings.model_validate({"llm": llm, "scraping": {"field_language": {"tags": language}}})
+    assert hot.tag_glyph_target() == expected
+
+
+def test_discard_password_change_keeps_old_one(mgr: ConfigManager) -> None:
+    mgr.update({"discard": {"password": "A"}})
+    assert mgr.hot.discard.previous_passwords == []
+
+    mgr.update({"discard": {"password": "B"}})
+    mgr.update({"discard": {"recovery_percent": 4}})  # 不动密码: 不再追加
+    mgr.update({"discard": {"password": "A"}})
+    mgr.update({"discard": {"password": "B"}})  # 回到旧值再换走: 去重保序
+
+    assert mgr.hot.discard.password == "B"
+    assert mgr.hot.discard.previous_passwords == ["A", "B"]
+    assert mgr.hot.discard.known_passwords() == ["B", "A"]
+
+
+def test_discard_password_cleared_keeps_old_one_and_survives_reload(mgr: ConfigManager) -> None:
+    mgr.update({"discard": {"password": "A"}})
+    mgr.update({"discard": {"password": ""}})
+
+    assert mgr.hot.discard.previous_passwords == ["A"]
+    reloaded = ConfigManager.with_cold(mgr.cold)
+    assert reloaded.hot.discard.previous_passwords == ["A"]
+
+
+def test_discard_password_preview_does_not_touch_current(mgr: ConfigManager) -> None:
+    mgr.update({"discard": {"password": "A"}})
+
+    preview = mgr.preview({"discard": {"password": "B"}})
+
+    assert preview.discard.previous_passwords == ["A"]
+    assert mgr.hot.discard.previous_passwords == []
+
+
+def test_discard_previous_passwords_hidden_in_schema() -> None:
+    schema = DiscardConfig.model_json_schema()["properties"]
+    assert schema["previous_passwords"]["x-hidden"] is True
+    assert "旧密码会自动保留" in schema["password"]["description"]

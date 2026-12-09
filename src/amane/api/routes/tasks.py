@@ -8,8 +8,8 @@ from pydantic import BaseModel, TypeAdapter
 
 from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summarize_unfinished
 from ...db import MediaFile, Repository
-from ...db.models import SortOrder, Task, TaskSortField, TaskStatus, TaskType
-from ...handlers import ActorScrapePayload, ScrapePayload
+from ...db.models import SortOrder, Task, TaskGroupKind, TaskSortField, TaskStatus, TaskType
+from ...handlers import ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind
 from ...observability import TaskLogPage, build_record_zip, read_task_log
 from ...utils.model import to_resp
@@ -35,6 +35,7 @@ from ..models.tasks import (
     TaskResumeRequest,
     TaskResumeResponse,
     TaskResumeStatus,
+    TaskWorkerHoldRequest,
     TaskWorkerResponse,
 )
 from ..support.task_batch import execute_task_batch
@@ -110,6 +111,9 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     """
     titles = await _task_titles(repo, tasks)
     status_map = await repo.child_status_counts([t.id for t in tasks if t.id is not None])
+    descendant_map = await repo.descendant_counts(
+        [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
+    )
     items: list[T] = []
     for t in tasks:
         child_status = _child_status(status_map.get(t.id) if t.id is not None else None)
@@ -119,6 +123,8 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "title": titles.get(t.id) if t.id is not None else None,
                     "child_count": child_status.queued + child_status.running + child_status.done + child_status.failed,
                     "child_status": child_status,
+                    "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
+                    "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
                 }
             )
         )
@@ -202,12 +208,32 @@ async def get_task_children(
 async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep) -> TaskResponse:
     task_type, payload = await resolve_submission(req, repo)
     if task_type is TaskType.SCRAPE:
-        # 同一文件已有排队中的刮削任务时覆盖其载荷而不新建.
+        # 同一文件已有排队中的刮削任务时覆盖其载荷而不新建. 单部手动刮削归「零散任务」组.
         [(task, overwritten)] = await repo.submit_scrape_tasks([payload])
         if overwritten:
             logger.info("queued scrape task overwritten", task_id=task.id)
-    else:
+    elif isinstance(payload, RefreshPayload):
+        # 扫描: 一次请求一组, 派生的刮削 / 整理都归这组.
+        library_names = await repo.get_library_names([payload.library_id])
+        group = await repo.create_task_group(
+            TaskGroupKind.SCAN,
+            library_names.get(payload.library_id, ""),
+            {"library_id": payload.library_id, "path": payload.path},
+        )
+        task = await repo.create_task(task_type=task_type, payload=payload, group_id=group.id)
+    elif task_type is TaskType.ACTOR_SCRAPE:
+        # 单个演员: 归「零散任务」组 (整批演员请求另走批量提交).
         task = await repo.create_task(task_type=task_type, payload=payload)
+    else:
+        # 其余提交 (重刮、库级整理、系列刷新、演员推送、R18 导入、清理、删除、无效文件扫描等) 一次请求一组.
+        library_id = getattr(payload, "library_id", None)
+        library_names = await repo.get_library_names([library_id]) if isinstance(library_id, int) else {}
+        group = await repo.create_task_group(
+            TaskGroupKind.SUBMIT,
+            library_names.get(library_id, "") if isinstance(library_id, int) else "",
+            {"task_type": task_type.value, **({"library_id": library_id} if isinstance(library_id, int) else {})},
+        )
+        task = await repo.create_task(task_type=task_type, payload=payload, group_id=group.id)
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)
@@ -223,6 +249,9 @@ async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)]
     numbers = list(dict.fromkeys(f.number for f in files))
     if req.dry_run or not files:
         return RetranslateResponse(matched=len(files), numbers=numbers)
+    group = await repo.create_task_group(
+        TaskGroupKind.RETRANSLATE, "", {"library_id": req.library_id, "matched": len(files)}
+    )
     queued_legacy = await repo.queued_scrape_legacy_nfo([f.media_id for f in files])
     payloads = [
         ScrapePayload(
@@ -234,7 +263,7 @@ async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)]
         )
         for f in files
     ]
-    created = await repo.submit_scrape_tasks(payloads)
+    created = await repo.submit_scrape_tasks(payloads, group_id=group.id)
     task_ids = [task.id for task, _ in created if task.id is not None]
     overwritten = sum(1 for _, was in created if was)
     logger.info("retranslate submitted", matched=len(files), submitted=len(task_ids), overwritten=overwritten)
@@ -249,23 +278,53 @@ async def get_task_schema() -> dict:
 
 
 @router.get("/worker")
-async def get_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
-    return TaskWorkerResponse(paused=runtime.worker.is_paused)
+async def get_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
+    return _worker_state(runtime, config)
+
+
+def _worker_state(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
+    return TaskWorkerResponse(paused=runtime.worker.is_paused, held_types=list(config.hot.worker.held_types))
+
+
+async def _set_held_types(config: ConfigDep, types: list[TaskType], *, hold: bool) -> None:
+    current = list(config.hot.worker.held_types)
+    wanted = set(types)
+    held = list(dict.fromkeys([*current, *types])) if hold else [t for t in current if t not in wanted]
+    if held != current:
+        config.update({"worker": {"held_types": [str(t) for t in held]}})
+
+
+@router.post("/worker/hold")
+async def hold_task_types(
+    req: Annotated[TaskWorkerHoldRequest, Body(...)], runtime: RuntimeDep, config: ConfigDep
+) -> TaskWorkerResponse:
+    """挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致."""
+    await _set_held_types(config, req.types, hold=True)
+    return _worker_state(runtime, config)
+
+
+@router.post("/worker/release")
+async def release_task_types(
+    req: Annotated[TaskWorkerHoldRequest, Body(...)], runtime: RuntimeDep, config: ConfigDep
+) -> TaskWorkerResponse:
+    """放行这些类型."""
+    await _set_held_types(config, req.types, hold=False)
+    return _worker_state(runtime, config)
 
 
 @router.post("/worker/pause")
-async def pause_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
+async def pause_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
     runtime.worker.set_paused(True)
-    return TaskWorkerResponse(paused=True)
+    return _worker_state(runtime, config)
 
 
 @router.post("/worker/resume")
-async def resume_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
+async def resume_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
     # 启动时等待决定的暂停: 直接恢复等同选「继续」, 待决定状态一并清掉.
     async with runtime.resume_lock:
         runtime.resume_pending = False
         runtime.worker.set_paused(False)
-    return TaskWorkerResponse(paused=False)
+    return _worker_state(runtime, config)
 
 
 @router.get("/resume")
@@ -402,13 +461,23 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep) -> Task
         if entry is not None:
             grouped.setdefault(entry[0], []).append(entry[1])
 
+    # 一次批量提交一组 (无可入队项时不建空组).
+    group_id: int | None = None
+    if grouped:
+        group = await repo.create_task_group(
+            TaskGroupKind.BATCH_SUBMIT, "", {"source": "tasks_batch_submit", "submissions": len(submissions)}
+        )
+        group_id = group.id
+
     # 刮削: 同一文件已有排队中的任务时覆盖其载荷 (task_ids 里放被覆盖的那条), 其余类型照常入队.
     created: dict[TaskType, Iterator[tuple[Task, bool]]] = {}
     for task_type, payloads in grouped.items():
         if task_type is TaskType.SCRAPE:
-            created[task_type] = iter(await repo.submit_scrape_tasks(payloads))
+            created[task_type] = iter(await repo.submit_scrape_tasks(payloads, group_id=group_id))
         else:
-            created[task_type] = iter((task, False) for task in await repo.create_tasks(task_type, payloads))
+            created[task_type] = iter(
+                (task, False) for task in await repo.create_tasks(task_type, payloads, group_id=group_id)
+            )
     task_ids: list[int] = []
     overwritten = 0
     for entry in entries:

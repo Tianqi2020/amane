@@ -1,9 +1,7 @@
 """ORGANIZE: 只处理范围内的索引, 落盘前删除本次读到的失效行."""
 
 import asyncio
-import warnings
 from pathlib import Path
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
 
@@ -28,55 +26,17 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize(
-    "stored",
-    [
-        [DownloadableResource.thumb],
-        [DownloadableResource.thumb, DownloadableResource.poster],
-        [],
-        list(DownloadableResource),
-    ],
-)
-async def test_organize_resolve_coerces_json_copy_resources(
-    repo: Repository, tmp_path: Path, stored: list[DownloadableResource]
-) -> None:
-    """JSON 列读回是 str; resolve 必须做成 enum, 否则 model_dump 会 UnexpectedValue."""
+async def test_organize_resolve_keeps_output_settings_unset(repo: Repository, tmp_path: Path) -> None:
+    """write_nfo / copy_resources 在执行时才取去向库, resolve 不得快照本库的值."""
     lib_root = tmp_path / "lib"
     lib_root.mkdir()
-    lib = await repo.create_library(name="t", path=str(lib_root), copy_resources=stored)
+    lib = await repo.create_library(
+        name="t", path=str(lib_root), write_nfo=False, copy_resources=[DownloadableResource.thumb]
+    )
     assert lib.id is not None
     payload = OrganizePayload(library_id=lib.id)
     await payload.resolve(repo)
-    assert payload.copy_resources == stored
-    assert all(type(item) is DownloadableResource for item in payload.copy_resources or [])
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", UserWarning)
-        dumped = payload.model_dump(mode="json")
-    assert dumped["copy_resources"] == list(stored)
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_organize_resolve_rejects_unknown_copy_resource(
-    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    lib_root = tmp_path / "lib"
-    lib_root.mkdir()
-    lib = await repo.create_library(name="t", path=str(lib_root))
-    assert lib.id is not None
-
-    async def fake_get(_library_id: int):
-        return SimpleNamespace(
-            recursive=lib.recursive,
-            patterns=lib.patterns,
-            path=lib.path,
-            write_nfo=lib.write_nfo,
-            copy_resources=["nope"],
-        )
-
-    monkeypatch.setattr(repo, "get_library", fake_get)
-    payload = OrganizePayload(library_id=lib.id)
-    with pytest.raises(ValueError, match="nope"):
-        await payload.resolve(repo)
+    assert payload.write_nfo is None and payload.copy_resources is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -458,9 +418,6 @@ class _FakeImageClient:
         dest.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", (200, 280), "blue").save(dest)
         return True
-
-    async def resolve_final_url(self, url: str, **kwargs) -> str:
-        return url
 
 
 @pytest.mark.asyncio(loop_scope="function")

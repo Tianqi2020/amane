@@ -16,6 +16,7 @@ from .files import router as files_router
 from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
 from .libraries import router as libraries_router
+from .maintenance import router as maintenance_router
 from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
@@ -30,6 +31,7 @@ from .series_catalogs import router as series_catalogs_router
 from .series_folder_reviews import router as series_folder_reviews_router
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
+from .task_groups import router as task_groups_router
 from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
@@ -45,6 +47,7 @@ router.include_router(config_router)
 router.include_router(cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(files_router)
+router.include_router(maintenance_router)
 router.include_router(media_router)
 router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)
@@ -63,6 +66,7 @@ router.include_router(resources_router)
 router.include_router(schedules_router)
 router.include_router(system_router)
 router.include_router(tag_translations_router)
+router.include_router(task_groups_router)
 router.include_router(tasks_router)
 router.include_router(test_mode_router)
 router.include_router(tools_router)

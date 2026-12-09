@@ -14,7 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, MetadataField
+from ...enums import ActorGender, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
@@ -30,6 +30,9 @@ from ..models import (
     MetadataSortField,
     MetadataTag,
     MetadataUserTag,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
     Publisher,
     Series,
     SortOrder,
@@ -530,6 +533,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         content_type: ContentType | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
+        tag_glyph_target: Language | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
         """查重忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
@@ -538,6 +542,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
+        ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
@@ -561,7 +566,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
                 await clean_actor_names(session, existing, actor_genders, rules_by_kind, align_keys=True)
-                await apply_facet_rules_to_metadata(session, existing, rules_by_kind, align_keys=True)
+                await apply_facet_rules_to_metadata(
+                    session, existing, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
+                )
                 await sync_metadata_facets(session, existing)
                 await session.commit()
                 await session.refresh(existing)
@@ -575,7 +582,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
                 await clean_actor_names(session, meta, actor_genders, rules_by_kind, align_keys=True)
-                await apply_facet_rules_to_metadata(session, meta, rules_by_kind, align_keys=True)
+                await apply_facet_rules_to_metadata(
+                    session, meta, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
+                )
                 await sync_metadata_facets(session, meta)
                 await session.commit()
                 await session.refresh(meta)
@@ -588,15 +597,96 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await self.notify_media_changed(metadata_id)
         return existing if existing is not None else meta
 
+    async def _write_metadata_fields(
+        self,
+        session: AsyncSession,
+        metadata: Metadata,
+        updates: MetadataFields,
+        *,
+        mode: WriteMode,
+        actor_genders: Mapping[str, ActorGender] | None = None,
+        bypass_locks: bool = False,
+        tag_glyph_target: Language | None = None,
+    ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
+        """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
+
+        ``bypass_locks``: AUTO 写入 (名字按比对键对齐) 但不跳过锁定列, 写入的列并入锁定集 —— 供已被锁定的字段由程序改值.
+        """
+        before = _image_signature(metadata)
+        locked = _locked_fields_of(metadata)
+        if mode is WriteMode.AUTO and not bypass_locks:
+            updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
+        else:
+            metadata.locked_fields = _merge_auto_locks(updates, locked)
+        # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
+        if "title" in updates:
+            metadata.title = updates["title"]
+        if "actors" in updates:
+            metadata.actors = updates["actors"]
+        if "studio" in updates:
+            metadata.studio = updates["studio"]
+        if "publisher" in updates:
+            metadata.publisher = updates["publisher"]
+        if "release" in updates:
+            metadata.release = updates["release"]
+        if "release_physical" in updates:
+            metadata.release_physical = updates["release_physical"]
+        if "release_digital" in updates:
+            metadata.release_digital = updates["release_digital"]
+        if "runtime" in updates:
+            metadata.runtime = updates["runtime"]
+        if "tags" in updates:
+            metadata.tags = updates["tags"]
+        if "series" in updates:
+            metadata.series = updates["series"]
+        if "plot" in updates:
+            metadata.plot = updates["plot"]
+        if "directors" in updates:
+            metadata.directors = updates["directors"]
+        if "poster_urls" in updates:
+            metadata.poster_urls = updates["poster_urls"]
+        if "thumb_urls" in updates:
+            metadata.thumb_urls = updates["thumb_urls"]
+        if "trailer_urls" in updates:
+            metadata.trailer_urls = updates["trailer_urls"]
+        if "extrafanart_urls" in updates:
+            metadata.extrafanart_urls = updates["extrafanart_urls"]
+        if "scores" in updates:
+            metadata.scores = updates["scores"]
+        if "user_rating" in updates:
+            metadata.user_rating = updates["user_rating"]
+        if "external_ids" in updates:
+            metadata.external_ids = updates["external_ids"]
+        if "source_urls" in updates:
+            metadata.source_urls = updates["source_urls"]
+        if "field_sources" in updates:
+            metadata.field_sources = updates["field_sources"]
+        if "raw" in updates:
+            metadata.raw = updates["raw"]
+        _flag_ordered(metadata, updates)
+        metadata.rating = _derive_rating(metadata, self._current_rating_config())
+        metadata.updated_at = _utcnow()
+        session.add(metadata)
+        await session.flush()
+        rules_by_kind = await load_all_rules(session)
+        align_keys = mode is WriteMode.AUTO
+        await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
+        await apply_facet_rules_to_metadata(
+            session, metadata, rules_by_kind, align_keys=align_keys, tag_glyph_target=tag_glyph_target
+        )
+        await sync_metadata_facets(session, metadata)
+        return before
+
     async def update_metadata(
         self,
         metadata_id: int,
         *,
         mode: WriteMode = WriteMode.AUTO,
         actor_genders: Mapping[str, ActorGender] | None = None,
+        tag_glyph_target: Language | None = None,
         **updates: Unpack[MetadataFields],
     ) -> Metadata | None:
-        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``."""
+        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``."""
         if "user_rating" in updates:
             check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
@@ -606,67 +696,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return None
-            before = _image_signature(metadata)
-            locked = _locked_fields_of(metadata)
-            if mode is WriteMode.AUTO:
-                updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
-            else:
-                metadata.locked_fields = _merge_auto_locks(updates, locked)
-            # 显式赋值, 禁止 setattr; 字段集由 MetadataFields 与 Metadata 静态对齐.
-            if "title" in updates:
-                metadata.title = updates["title"]
-            if "actors" in updates:
-                metadata.actors = updates["actors"]
-            if "studio" in updates:
-                metadata.studio = updates["studio"]
-            if "publisher" in updates:
-                metadata.publisher = updates["publisher"]
-            if "release" in updates:
-                metadata.release = updates["release"]
-            if "release_physical" in updates:
-                metadata.release_physical = updates["release_physical"]
-            if "release_digital" in updates:
-                metadata.release_digital = updates["release_digital"]
-            if "runtime" in updates:
-                metadata.runtime = updates["runtime"]
-            if "tags" in updates:
-                metadata.tags = updates["tags"]
-            if "series" in updates:
-                metadata.series = updates["series"]
-            if "plot" in updates:
-                metadata.plot = updates["plot"]
-            if "directors" in updates:
-                metadata.directors = updates["directors"]
-            if "poster_urls" in updates:
-                metadata.poster_urls = updates["poster_urls"]
-            if "thumb_urls" in updates:
-                metadata.thumb_urls = updates["thumb_urls"]
-            if "trailer_urls" in updates:
-                metadata.trailer_urls = updates["trailer_urls"]
-            if "extrafanart_urls" in updates:
-                metadata.extrafanart_urls = updates["extrafanart_urls"]
-            if "scores" in updates:
-                metadata.scores = updates["scores"]
-            if "user_rating" in updates:
-                metadata.user_rating = updates["user_rating"]
-            if "external_ids" in updates:
-                metadata.external_ids = updates["external_ids"]
-            if "source_urls" in updates:
-                metadata.source_urls = updates["source_urls"]
-            if "field_sources" in updates:
-                metadata.field_sources = updates["field_sources"]
-            if "raw" in updates:
-                metadata.raw = updates["raw"]
-            _flag_ordered(metadata, updates)
-            metadata.rating = _derive_rating(metadata, self._current_rating_config())
-            metadata.updated_at = _utcnow()
-            session.add(metadata)
-            await session.flush()
-            rules_by_kind = await load_all_rules(session)
-            align_keys = mode is WriteMode.AUTO
-            await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
-            await apply_facet_rules_to_metadata(session, metadata, rules_by_kind, align_keys=align_keys)
-            await sync_metadata_facets(session, metadata)
+            before = await self._write_metadata_fields(
+                session, metadata, updates, mode=mode, actor_genders=actor_genders, tag_glyph_target=tag_glyph_target
+            )
             await session.commit()
             await session.refresh(metadata)
             changed = _image_signature(metadata) != before
@@ -674,6 +706,96 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if changed:
             await self.notify_media_changed(metadata_id)
         return metadata
+
+    async def settle_nfo_review(
+        self,
+        review_id: int,
+        *,
+        metadata_id: int,
+        status: NfoReviewStatus,
+        choice: NfoReviewChoice | None,
+        confidence: float | None,
+        reason: str,
+        updates: MetadataFields | None = None,
+        source: tuple[str, str | None] | None = None,
+        actor_genders: Mapping[str, ActorGender] | None = None,
+    ) -> NfoFieldReview | None:
+        """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
+
+        写值与刮削的 ``upsert_metadata`` 一致 (名字按比对键对齐, 演员带性别), 但不跳过该字段的锁, 写入后仍锁定;
+        ``field_sources`` 只改 ``source`` 给出的那一个键 (站点为 None 时删除该键). 记录已不是待审 (被人工处理或重刮替换)
+        或条目不存在时什么都不改, 返回 None; 任何一步失败整体回滚.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(NfoFieldReview, review_id)
+            if review is None or review.status is not NfoReviewStatus.PENDING or review.metadata_id != metadata_id:
+                return None
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None:
+                return None
+            before = None
+            if updates:
+                fields = dict(_normalize_text_fields(updates))
+                if source is not None:
+                    key, site = source
+                    sources = dict(metadata.field_sources or {})
+                    if site is None:
+                        sources.pop(key, None)
+                    else:
+                        sources[key] = site
+                    fields["field_sources"] = sources
+                before = await self._write_metadata_fields(
+                    session,
+                    metadata,
+                    cast("MetadataFields", fields),
+                    mode=WriteMode.AUTO,
+                    actor_genders=actor_genders,
+                    bypass_locks=True,
+                )
+            review.status = status
+            review.choice = choice
+            review.confidence = confidence
+            review.reason = reason
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            await session.refresh(metadata)
+            changed = before is not None and _image_signature(metadata) != before
+        if changed:
+            await self.notify_media_changed(metadata_id)
+        return review
+
+    async def resolve_nfo_review(
+        self, review_id: int, choice: NfoReviewChoice, updates: MetadataFields
+    ) -> tuple[Metadata, NfoFieldReview] | None:
+        """人工选定取值的落库: 同一个写事务里手动写入字段 (随之锁定) 并把记录记为人工判定.
+
+        与 ``settle_nfo_review`` 同在写锁内串行, 重试不会在两步之间插进来. 记录或条目不存在时返回 None.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(NfoFieldReview, review_id)
+            if review is None:
+                return None
+            metadata = await session.get(Metadata, review.metadata_id)
+            if metadata is None:
+                return None
+            before = await self._write_metadata_fields(
+                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL
+            )
+            review.status = NfoReviewStatus.MANUAL
+            review.choice = choice
+            review.updated_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            await session.refresh(metadata)
+            changed = _image_signature(metadata) != before
+        if changed:
+            await self.notify_media_changed(metadata.id or 0)
+        return metadata, review
 
     def _current_rating_config(self) -> RatingConfig:
         """未注入读取器时按 priority 派生, 与引入综合评分之前的取值一致."""

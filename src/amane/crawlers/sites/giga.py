@@ -9,6 +9,7 @@ from ...enums import SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
+from ..number_prefix_data import GIGA_PREFIXES
 from ..parsing import extract_all_texts, extract_text
 
 if TYPE_CHECKING:
@@ -62,7 +63,7 @@ class GigaCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.GIGA, base_url="https://www.giga-web.jp")
+        return CrawlerProfile(name=SiteName.GIGA, base_url="https://www.giga-web.jp", number_prefixes=GIGA_PREFIXES)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         text = await self._get_html(f"{self.base_url}/search/?keyword={query.number}")
@@ -141,7 +142,7 @@ class GigaCrawler(Crawler):
         入口调用失败不得忽略: 302 不带 ``Location`` 时出站通道判失败并抛 ``RequestError``, 该响应下发的
         会话读不到, 再请求一次入口只会把它删掉. 该形态线上未观察到.
         """
-        resp = await self.client.web_client.request(
+        resp = await self.client.request(
             "GET", f"{self.base_url}{_AGE_GATE_PATH}", headers=self._referer(), allow_redirects=False
         )
         return _issued_session(resp.headers)

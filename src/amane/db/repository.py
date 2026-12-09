@@ -33,10 +33,12 @@ class Repository(
     repos.MetadataRepoMixin,
     repos.NfoReviewsRepoMixin,
     repos.OrganizeIntentsRepoMixin,
+    repos.OrphansRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
     repos.SeriesCatalogsRepoMixin,
     repos.TagTranslationsRepoMixin,
+    repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
 ):
     def __init__(
@@ -53,10 +55,15 @@ class Repository(
         self._embeddings = embeddings
         self._media_hook: MediaChangeHook | None = None
         self._rating_config = rating_config
+        self._group_notifier: Callable[[list[int]], None] | None = None
 
     @property
     def embeddings(self) -> EmbeddingStore | None:
         return self._embeddings
+
+    def set_group_notifier(self, notifier: Callable[[list[int]], None] | None) -> None:
+        """入队 / 取消等改变分组计数的写入据此通知推送节流; 热重载换 worker 时重设."""
+        self._group_notifier = notifier
 
     def set_media_hook(self, hook: MediaChangeHook | None) -> None:
         """热重载替换语义服务时重设; 元数据写库路径据此重算向量."""
