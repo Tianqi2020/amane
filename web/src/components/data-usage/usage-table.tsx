@@ -13,7 +13,10 @@ import { formatFileSize } from "@/lib/utils";
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 /** 徽标默认在窄列里被省略号截断; 级别文字必须完整显示. */
-const BADGE_STYLE = { overflow: "visible", textOverflow: "clip" } as const;
+const BADGE_STYLES = {
+  root: { width: "max-content", maxWidth: "none", overflow: "visible", flexShrink: 0 },
+  label: { overflow: "visible", textOverflow: "clip" },
+} as const;
 
 interface UsageTableProps {
   groups: UsageGroup[];
@@ -115,7 +118,7 @@ export function UsageTable({
                     <Badge
                       color={LEVEL_COLOR[head.sample.level]}
                       variant="light"
-                      style={BADGE_STYLE}
+                      styles={BADGE_STYLES}
                     >
                       {labels.levelName(head.sample.level)}
                     </Badge>
@@ -174,7 +177,7 @@ export function UsageTable({
                       <Text size="sm">{item.file_count}</Text>
                     </Table.Td>
                     <Table.Td style={NOWRAP}>
-                      <Badge color={LEVEL_COLOR[item.level]} variant="light" style={BADGE_STYLE}>
+                      <Badge color={LEVEL_COLOR[item.level]} variant="light" styles={BADGE_STYLES}>
                         {labels.levelName(item.level)}
                       </Badge>
                     </Table.Td>
