@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 from dataclasses import dataclass
@@ -24,7 +26,7 @@ from amane.handlers import (
 )
 from amane.library import InventoryStore
 from amane.library.journal import ChangeJournal
-from amane.library.rar import password_fingerprint
+from amane.library.rar import password_matches_fingerprint
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -518,7 +520,9 @@ async def test_restore_after_password_change_uses_old_password(
     assert (await case.discard().handle(case.payload())).success is True
     fresh = await case.refreshed()
     record = DiscardRecord.model_validate(fresh.discard)
-    assert record.archives[0].password_id == password_fingerprint("pw-A")
+    stored = record.archives[0].password_id
+    assert stored is not None and stored.startswith("pbkdf2$") and password_matches_fingerprint("pw-A", stored)
+    assert not password_matches_fingerprint("pw-B", stored)
     assert "pw-A" not in json.dumps(fresh.discard)
 
     manager.update({"discard": {"password": "pw-B"}})  # 经配置更新流程改密码
@@ -558,14 +562,47 @@ async def test_restore_unknown_password_fails_and_keeps_everything(
     result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
 
     assert result.success is False
-    fingerprint = password_fingerprint("pw-A")
-    assert fingerprint is not None and fingerprint in (result.error or "")
+    assert "pbkdf2" not in (result.error or "")  # 不把指纹 (盐与摘要) 写进任务结果
     assert "填回 rar 密码" in (result.error or "")
     assert "pw-A" not in (result.error or "") and "pw-B" not in (result.error or "")
     assert case.archives() == before
     fresh = await case.refreshed()
     assert fresh.discarded_at is not None and fresh.discard is not None
     assert not [p for p in case.root.rglob("*") if p.name.startswith(".amane-restore-")]
+
+
+async def _set_password_id(repo: Repository, case: _Case, value: str) -> None:
+    assert case.metadata.id is not None
+    async with repo._write_session() as session:
+        metadata = await session.get(Metadata, case.metadata.id)
+        assert metadata is not None and metadata.discard is not None
+        archives = [{**a, "password_id": value} for a in metadata.discard["archives"]]
+        metadata.discard = {**metadata.discard, "archives": archives}
+        session.add(metadata)
+        await session.commit()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_record_with_old_hmac_fingerprint_finds_password_in_history(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    """升级前写下的 16 位 HMAC 指纹仍能在「当前 + 历史」密码里认出打包用的密码; 认不出照旧失败且不动记录."""
+    case = await _make(repo, tmp_path, fake_rar)
+    _with_password(case, "pw-A")
+    assert (await case.discard().handle(case.payload())).success is True
+    old_style = hmac.new(b"amane.discard.password-id.v1", b"pw-A", hashlib.sha256).hexdigest()[:16]
+    await _set_password_id(repo, case, old_style)
+    assert case.metadata.id is not None
+
+    _with_password(case, "pw-B")
+    failed = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+    assert failed.success is False and "填回 rar 密码" in (failed.error or "")
+    assert old_style not in (failed.error or "")
+
+    _with_password(case, "pw-B", previous=["pw-X", "pw-A"])
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+    assert result.success is True, result.error
+    case.untouched()
 
 
 @pytest.mark.asyncio(loop_scope="function")
