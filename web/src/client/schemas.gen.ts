@@ -3227,7 +3227,8 @@ export const FacetDedupKindSchema = {
         'studio',
         'publisher',
         'series',
-        'actor'
+        'actor',
+        'tag'
     ]
 } as const;
 

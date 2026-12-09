@@ -1017,6 +1017,7 @@ export function ActorTable({
             <FacetRenameOptions
               reorganize={identity.renameReorganize}
               onReorganizeChange={identity.setRenameReorganize}
+              showReorganize={identity.offersReorganize}
             />
           )}
           <Button loading={identity.renamePending} onClick={identity.submitRename}>

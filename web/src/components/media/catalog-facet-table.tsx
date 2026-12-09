@@ -434,6 +434,7 @@ export function CatalogFacetTable({
             <FacetRenameOptions
               reorganize={identity.renameReorganize}
               onReorganizeChange={identity.setRenameReorganize}
+              showReorganize={identity.offersReorganize}
             />
           )}
           <Group justify="flex-end">
