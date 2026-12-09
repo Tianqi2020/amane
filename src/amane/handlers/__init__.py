@@ -5,6 +5,7 @@ from .delete import *
 from .discard import *
 from .facet_dedup import *
 from .file import *
+from .genre_canon import *
 from .models import *
 from .nfo_field_sync import *
 from .nfo_tag_repair import *

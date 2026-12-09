@@ -555,3 +555,26 @@ async def test_merge_makes_the_translation_table_follow_and_undo_restores_it(rep
 
     rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
     assert [(r.translated, r.manual) for r in rows] == [("不倫", False)]
+
+
+@pytest.mark.asyncio
+async def test_tags_mapped_to_different_genres_are_not_proposed_as_duplicates(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        for number, tags in (("G-1", ["美少女", "美少女电影"]), ("G-2", ["美少女"]), ("N-1", ["绿帽x", "绿帽x系列"])):
+            session.add(Metadata(number=number, tags=tags))
+        await session.commit()
+    # 造标签实体 (绕过写库期归一).
+    from amane.db.models import Tag
+
+    async with repo._write_session() as session:
+        for name in ("美少女", "美少女电影", "绿帽x", "绿帽x系列"):
+            session.add(Tag(name=name, match_key=name))
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    assert result.result is not None
+    rows, _ = await repo.list_facet_dedup_reviews()
+    groups = [r.names for r in rows]
+    assert ["美少女", "美少女电影"] not in groups  # 类别表里是两个类别
+    assert any("绿帽x" in names for names in groups)  # 与类别表无关的相近写法照旧提出

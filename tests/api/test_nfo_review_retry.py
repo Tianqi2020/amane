@@ -92,7 +92,7 @@ def install(app: FastAPI, adjudicator: FakeAdjudicator | None, *, translate: dic
     """``translate`` 给出时, 选定的字符串取值按它翻译 (查不到的算翻译失败); 缺省原样写入."""
     app.state.runtime.current_adjudicator = lambda: adjudicator
 
-    async def translate_value(field: MetadataField, value: Any) -> tuple[Any, bool]:
+    async def translate_value(field: MetadataField, value: Any, number: str = "") -> tuple[Any, bool]:
         if translate is None:
             return value, False
         items = value if isinstance(value, list) else [value]
