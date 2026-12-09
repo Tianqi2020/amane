@@ -11,6 +11,10 @@ import {
 } from "@/lib/data-usage";
 import { formatFileSize } from "@/lib/utils";
 
+const NOWRAP = { whiteSpace: "nowrap" } as const;
+/** 徽标默认在窄列里被省略号截断; 级别文字必须完整显示. */
+const BADGE_STYLE = { overflow: "visible", textOverflow: "clip" } as const;
+
 interface UsageTableProps {
   groups: UsageGroup[];
   view: UsageView;
@@ -65,9 +69,13 @@ export function UsageTable({
             <Table.Th w={40} />
             <Table.Th>{t("columns.name")}</Table.Th>
             <Table.Th>{t("columns.path")}</Table.Th>
-            <Table.Th ta="right">{t("columns.size")}</Table.Th>
-            <Table.Th ta="right">{t("columns.files")}</Table.Th>
-            <Table.Th>{t("columns.level")}</Table.Th>
+            <Table.Th ta="right" style={NOWRAP}>
+              {t("columns.size")}
+            </Table.Th>
+            <Table.Th ta="right" style={NOWRAP}>
+              {t("columns.files")}
+            </Table.Th>
+            <Table.Th style={NOWRAP}>{t("columns.level")}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -96,15 +104,19 @@ export function UsageTable({
                     </Text>
                   ) : null}
                 </Table.Td>
-                <Table.Td ta="right">
+                <Table.Td ta="right" style={NOWRAP}>
                   <Text fw={600} size="sm">
                     {formatFileSize(sumBytes(group.items))}
                   </Text>
                 </Table.Td>
                 <Table.Td />
-                <Table.Td>
+                <Table.Td style={NOWRAP}>
                   {head.sample ? (
-                    <Badge color={LEVEL_COLOR[head.sample.level]} variant="light">
+                    <Badge
+                      color={LEVEL_COLOR[head.sample.level]}
+                      variant="light"
+                      style={BADGE_STYLE}
+                    >
                       {labels.levelName(head.sample.level)}
                     </Badge>
                   ) : null}
@@ -155,14 +167,14 @@ export function UsageTable({
                         </Text>
                       </Tooltip>
                     </Table.Td>
-                    <Table.Td ta="right">
+                    <Table.Td ta="right" style={NOWRAP}>
                       <Text size="sm">{formatFileSize(item.size_bytes)}</Text>
                     </Table.Td>
-                    <Table.Td ta="right">
+                    <Table.Td ta="right" style={NOWRAP}>
                       <Text size="sm">{item.file_count}</Text>
                     </Table.Td>
-                    <Table.Td>
-                      <Badge color={LEVEL_COLOR[item.level]} variant="light">
+                    <Table.Td style={NOWRAP}>
+                      <Badge color={LEVEL_COLOR[item.level]} variant="light" style={BADGE_STYLE}>
                         {labels.levelName(item.level)}
                       </Badge>
                     </Table.Td>
