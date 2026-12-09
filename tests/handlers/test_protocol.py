@@ -39,6 +39,7 @@ from amane.handlers.models import (
     TestModeUndoResult,
     UndoReportItem,
     UpscaleResult,
+    VideoInfoBackfillResult,
 )
 from amane.handlers.protocol import TaskResult
 from amane.net.errors import FailureReason
@@ -161,6 +162,10 @@ RESULT_CASES = [
     pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
     pytest.param(TagTranslateLeftoverResult(candidates=2, translated=1, failed=1), id="tag_translate_leftover"),
+    pytest.param(
+        VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
+        id="video_info_backfill",
+    ),
     pytest.param(
         SemanticBenchmarkResult(
             backend="Core ML",

@@ -156,6 +156,8 @@
     "confirmed": "已确认, 该文件可以整理",
     "differentHint": "该文件保持搁置. 请手动修改番号后重新刮削; 重新刮削判定为同一部片时, 这条待审会自动清除.",
     "fileDuration": "文件时长 {{minutes}} 分钟",
+    "durationMismatch": "标称 {{expected}} 分 / 实际 {{actual}} 分",
+    "durationHint": "文件实际时长 (多段相加) 与影片标称片长相差超出容差 (设置 → 片长核对). 视频确实是这部片时点「是同一部片」放行; 不是则修改番号后重新刮削.",
     "sourceNote": "左: 主群来源, 右: 该来源",
     "sourceConflict": "来源之间不是同一部片",
     "sourceConflictTag": "来源之间不一致",
@@ -172,7 +174,8 @@
       "no": "大模型: 不是同一部",
       "undecided": "大模型无法判断",
       "low_confidence": "大模型把握不足",
-      "unavailable": "未启用大模型"
+      "unavailable": "未启用大模型",
+      "duration": "片长不符"
     },
     "columns": {
       "path": "视频文件",
