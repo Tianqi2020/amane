@@ -53,6 +53,7 @@ import { ListToolbar } from "@/components/common/list-toolbar";
 import { ResizableTh, SortableTh } from "@/components/common/sortable-th";
 import { SelectionBar } from "@/components/common/selection-bar";
 import { FacetRulesPanel } from "./facet-rules-panel";
+import { FacetRenameOptions } from "@/components/metadata/facet-rename-options";
 import { type FacetNamedTarget, useFacetIdentityActions } from "@/hooks/use-facet-identity-actions";
 import { useFavoritePending } from "@/hooks/use-favorite-pending";
 import { useLatestRef } from "@/hooks/use-latest-ref";
@@ -1012,6 +1013,12 @@ export function ActorTable({
             value={identity.renameValue}
             onChange={(e) => identity.setRenameValue(e.currentTarget.value)}
           />
+          {identity.syncsNfo && (
+            <FacetRenameOptions
+              reorganize={identity.renameReorganize}
+              onReorganizeChange={identity.setRenameReorganize}
+            />
+          )}
           <Button loading={identity.renamePending} onClick={identity.submitRename}>
             {t("common:actions.save")}
           </Button>

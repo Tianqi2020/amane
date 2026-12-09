@@ -38,6 +38,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SelectionBar } from "@/components/common/selection-bar";
 import { SortableTh } from "@/components/common/sortable-th";
+import { FacetRenameOptions } from "@/components/metadata/facet-rename-options";
 import { useFacetIdentityActions } from "@/hooks/use-facet-identity-actions";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useIdSelection } from "@/hooks/use-id-selection";
@@ -429,6 +430,12 @@ export function CatalogFacetTable({
             value={identity.renameValue}
             onChange={(e) => identity.setRenameValue(e.currentTarget.value)}
           />
+          {identity.syncsNfo && (
+            <FacetRenameOptions
+              reorganize={identity.renameReorganize}
+              onReorganizeChange={identity.setRenameReorganize}
+            />
+          )}
           <Group justify="flex-end">
             <Button variant="default" onClick={identity.closeRename}>
               {t("common:actions.cancel")}
