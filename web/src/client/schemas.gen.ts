@@ -15150,6 +15150,11 @@ export const TaskBatchResponseSchema = {
             title: 'Skipped Pending Descendants',
             default: 0
         },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
         missing: {
             type: 'integer',
             title: 'Missing',
@@ -15363,6 +15368,11 @@ export const TaskChildItemSchema = {
             title: 'Pending Descendants',
             default: 0
         },
+        failed_descendants: {
+            type: 'integer',
+            title: 'Failed Descendants',
+            default: 0
+        },
         created_at: {
             anyOf: [
                 {
@@ -15530,6 +15540,11 @@ export const TaskListItemSchema = {
         pending_descendants: {
             type: 'integer',
             title: 'Pending Descendants',
+            default: 0
+        },
+        failed_descendants: {
+            type: 'integer',
+            title: 'Failed Descendants',
             default: 0
         },
         created_at: {
@@ -15730,6 +15745,11 @@ export const TaskResponseSchema = {
         pending_descendants: {
             type: 'integer',
             title: 'Pending Descendants',
+            default: 0
+        },
+        failed_descendants: {
+            type: 'integer',
+            title: 'Failed Descendants',
             default: 0
         },
         created_at: {
