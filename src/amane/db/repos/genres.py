@@ -3,12 +3,13 @@
 from collections import Counter
 from collections.abc import Sequence
 
+from sqlalchemy import func
 from sqlmodel import col, select
 
 from ...enums import GenreMappingAction, GenreMappingOrigin
 from ...parsing.genre_canon import SeedMapping, genre_key
-from ..models import GenreMapping, GenreNameOverride, Metadata, MetadataTag, Tag, TagTranslation
-from ..repo_types import GenreEvidence, GenreReviewDraft, TagFilmRaw, _utcnow
+from ..models import GenreMapping, GenreNameOverride, LearnedGenre, Metadata, MetadataTag, Tag, TagTranslation
+from ..repo_types import GenreEvidence, GenreReviewDraft, TagFilmRaw, _utcnow, parse_genre_codes
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 _PENDING_REASON = "库里出现但类别表与种子都没有收录"
@@ -160,6 +161,29 @@ class GenresRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
+    async def list_learned_genres(self) -> list[LearnedGenre]:
+        """从 JavLibrary 作品页学到的隐藏类别, 按学到的先后."""
+        async with self._session() as session:
+            return list(
+                (
+                    await session.exec(
+                        select(LearnedGenre).order_by(col(LearnedGenre.created_at), col(LearnedGenre.code))
+                    )
+                ).all()
+            )
+
+    async def add_learned_genres(self, rows: Sequence[tuple[str, str, str]], number: str) -> int:
+        """登记学到的类别 ``(代码, 名字, kind)``: 代码已登记的不动 (幂等). 返回新登记的个数."""
+        added = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for code, name, kind in rows:
+                if await session.get(LearnedGenre, code) is None:
+                    session.add(LearnedGenre(code=code, name=name, kind=kind, first_number=number))
+                    added += 1
+            await session.commit()
+        return added
+
     async def list_genre_name_overrides(self) -> dict[str, tuple[str | None, str | None]]:
         async with self._session() as session:
             rows = (await session.exec(select(GenreNameOverride))).all()
@@ -187,7 +211,12 @@ class GenresRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (
                 await session.exec(
-                    select(col(Metadata.id), col(Metadata.number), col(Metadata.tags))
+                    select(
+                        col(Metadata.id),
+                        col(Metadata.number),
+                        col(Metadata.tags),
+                        func.json_extract(col(Metadata.raw), "$.javlibrary.genre_codes"),
+                    )
                     .where(col(Metadata.id) > after_id)
                     .order_by(col(Metadata.id))
                     .limit(limit)
@@ -199,8 +228,9 @@ class GenresRepoMixin(RepositoryMixinBase):
                 tags=list(tags or []),
                 raw_tags=[],
                 number=number,
+                genre_codes=parse_genre_codes(codes),
             )
-            for meta_id, number, tags in rows
+            for meta_id, number, tags, codes in rows
             if meta_id is not None
         ]
 
