@@ -98,3 +98,42 @@ async def test_descendant_counts_for_chain_roots(repo: Repository, stop_worker: 
     roots = await repo.list_tasks(roots_only=True, translation_failed=True)
     assert [t.id for t in roots] == [parent.id]
     assert await repo.count_tasks(roots_only=True, translation_failed=True) == 1
+
+
+async def _group_of(repo: Repository, task_id: int) -> int:
+    task = await repo.get_task(task_id)
+    assert task is not None and task.group_id is not None
+    return task.group_id
+
+
+async def _group_count(client: AsyncClient, group_id: int) -> int:
+    return (await client.get(f"task-groups/{group_id}")).json()["translation_failed"]
+
+
+async def test_later_clean_scrape_clears_badge(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    first = await _done_scrape(repo, "BBB-001", {**_FAILED_RESULT, "metadata_id": 501})
+    gid = await _group_of(repo, first)
+    assert await _group_count(client, gid) == 1
+    # 重新翻译 / 重刮补译成功: 同一影片之后有完成的、没有失败字段的刮削
+    await _done_scrape(repo, "BBB-001", {**_CLEAN_RESULT, "metadata_id": 501})
+    assert await _group_count(client, gid) == 0
+    rows = (await client.get(f"task-groups/{gid}/tasks", params={"translation_failed": True})).json()
+    assert rows["items"] == []
+
+
+async def test_repeated_failures_count_once(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    failed = {**_FAILED_RESULT, "metadata_id": 502}
+    first = await _done_scrape(repo, "BBB-002", failed)
+    second = await _done_scrape(repo, "BBB-002", failed)
+    gid = await _group_of(repo, first)
+    assert await _group_of(repo, second) == gid
+    await _done_scrape(repo, "BBB-003", {**_CLEAN_RESULT, "metadata_id": 503})  # 别的影片不影响
+    assert await _group_count(client, gid) == 1
+    rows = (await client.get(f"task-groups/{gid}/tasks", params={"translation_failed": True})).json()
+    assert [item["id"] for item in rows["items"]] == [second]
+
+
+async def test_later_unfinished_scrape_does_not_clear(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    first = await _done_scrape(repo, "BBB-004", {**_FAILED_RESULT, "metadata_id": 504})
+    await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "BBB-004"})  # 排队中, 还没结果
+    assert await _group_count(client, await _group_of(repo, first)) == 1
