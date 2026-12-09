@@ -1,0 +1,152 @@
+"""测试聚合引擎的站级身份核对: 被排除的站不进任何取值路径, raw 仍保留快照."""
+
+from collections import defaultdict
+
+import pytest
+
+from amane.aggregate import aggregate, build_graph, execute_graph
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.enums import MetadataField, SiteName
+from tests.aggregate.test_engine import MockCrawler
+from tests.aggregate.test_identity import fns004, midv023
+
+BUS, LIB, DMM, R18, OFF, MG = (str(s) for s in ("javbus", "javlibrary", "dmm", "r18dev", "official", "mgstage"))
+
+
+def _with_extras(results: dict[str, MediaMetadata]) -> dict[str, MediaMetadata]:
+    """给每站补上评分 / 来源链接 / 剧照, 便于验证拼接类字段."""
+    out: dict[str, MediaMetadata] = {}
+    for key, meta in results.items():
+        site = key.split(":")[0]
+        out[site] = meta.model_copy(
+            update={
+                "score": 7.0,
+                "score_max": 10.0,
+                "source_url": f"http://{site}/x",
+                "external_id": f"id-{site}",
+                "extrafanart": [f"http://{site}/e1.jpg", f"http://{site}/e2.jpg"],
+                "poster_urls": [f"http://{site}/p.jpg"],
+                "thumb_urls": [f"http://{site}/t.jpg"],
+            }
+        )
+    return out
+
+
+def _midv() -> dict[str, MediaMetadata]:
+    return _with_extras(midv023())
+
+
+def _crawlers(data: dict[str, MediaMetadata]) -> dict[str, MockCrawler]:
+    return {site: MockCrawler(meta) for site, meta in data.items()}
+
+
+def _priority(sites: list[str]) -> defaultdict:
+    return defaultdict(lambda: list(sites))
+
+
+class TestExcludedSources:
+    @pytest.mark.asyncio
+    async def test_midv023_javbus_and_javlibrary_do_not_leak(self) -> None:
+        data = _midv()
+        order = [BUS, LIB, DMM, R18, OFF]
+        result = await aggregate(SearchQuery("MIDV-023"), _crawlers(data), _priority(order))
+        meta = result.metadata
+        assert meta.series is None
+        assert meta.title is not None and meta.title.startswith("媚薬漬け")
+        assert meta.field_sources["title"] == DMM
+        assert set(meta.extrafanart_urls) == {DMM, R18, OFF}
+        assert {s.site for s in meta.scores} == {DMM, R18, OFF}
+        assert set(meta.source_urls) == {DMM, R18, OFF}
+        assert set(meta.external_ids) == {DMM, R18, OFF}
+        assert not any(BUS in url or LIB in url for url in meta.poster_urls + meta.thumb_urls)
+        assert meta.release == "2022-01-04"
+        # raw 仍保留被排除站的快照, 供缓存重刮复用.
+        assert BUS in result.raw
+        assert LIB in result.raw
+        assert {item["site"] for item in result.excluded_sources} == {BUS, LIB}
+        bus = next(item for item in result.excluded_sources if item["site"] == BUS)
+        assert bus["conflicts_with"] == [DMM, R18, OFF]
+        assert set(bus["dimensions"]) >= {"date", "runtime", "actors"}
+
+    @pytest.mark.asyncio
+    async def test_fns004_javlibrary_excluded_from_aggregated_fields(self) -> None:
+        data = _with_extras(fns004())
+        order = [DMM, R18, MG, LIB, BUS]
+        result = await aggregate(SearchQuery("FNS-004"), _crawlers(data), _priority(order))
+        meta = result.metadata
+        assert LIB not in meta.extrafanart_urls
+        assert LIB not in meta.source_urls
+        assert LIB not in {s.site for s in meta.scores}
+        assert [item["site"] for item in result.excluded_sources] == [LIB]
+        assert not result.excluded_sources[0]["needs_review"]
+
+    @pytest.mark.asyncio
+    async def test_cached_snapshots_are_excluded_too(self) -> None:
+        data = _midv()
+        cache = {site: meta.model_dump() for site, meta in data.items()}
+        crawlers = _crawlers(data)
+        result = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority([BUS, LIB, DMM, R18, OFF]), cache=cache)
+        assert all(not c.fetch_calls for c in crawlers.values())
+        assert result.metadata.series is None
+        assert set(result.metadata.extrafanart_urls) == {DMM, R18, OFF}
+        assert {item["site"] for item in result.excluded_sources} == {BUS, LIB}
+
+    @pytest.mark.asyncio
+    async def test_no_exclusion_leaves_result_untouched(self) -> None:
+        data = {k: v for k, v in _with_extras(fns004()).items() if k != LIB}
+        result = await aggregate(SearchQuery("FNS-004"), _crawlers(data), _priority([DMM, R18, MG, BUS]))
+        assert result.excluded_sources == []
+        assert set(result.metadata.source_urls) == {DMM, R18, MG, BUS}
+
+    @pytest.mark.asyncio
+    async def test_excluded_site_does_not_supply_scalars_even_when_first(self) -> None:
+        data = _midv()
+        result = await aggregate(SearchQuery("MIDV-023"), _crawlers(data), _priority([BUS, LIB, DMM, R18, OFF]))
+        for field in (MetadataField.TITLE, MetadataField.ACTORS, MetadataField.RELEASE, MetadataField.RUNTIME):
+            assert result.field_sources[field] not in (BUS, LIB)
+        assert [a.name for a in result.metadata.actors] == ["高橋しょう子"]
+
+
+class TestSecondPhase:
+    @pytest.mark.asyncio
+    async def test_second_phase_site_excluded_without_changing_phase_one(self) -> None:
+        data = _midv()
+        order = [DMM, R18, OFF, BUS]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({k: v for k, v in data.items() if k in order})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({BUS}))
+        assert set(state.excluded) == {BUS}
+        assert state.result.series is None
+        assert set(state.result.extrafanart_urls) == {DMM, R18, OFF}
+        assert state.result.field_sources["title"] == DMM
+
+    @pytest.mark.asyncio
+    async def test_second_phase_site_that_agrees_is_kept(self) -> None:
+        data = _with_extras(fns004())
+        order = [DMM, MG, BUS]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({k: v for k, v in data.items() if k in order})
+        state = await execute_graph(graph, crawlers, SearchQuery("FNS-004"), deferred_sites=frozenset({BUS}))
+        assert state.excluded == {}
+        assert BUS in state.result.source_urls
+
+    @pytest.mark.asyncio
+    async def test_phase_one_identity_does_not_wait_for_second_phase(self) -> None:
+        """第一段已排除的站在第二段之后仍排除, 且第二段新站的核对不改第一段结论."""
+        data = _midv()
+        order = [BUS, DMM, R18, OFF, LIB]
+        graph = build_graph(_priority(order), {})
+        crawlers = _crawlers({k: v for k, v in data.items() if k in order})
+        state = await execute_graph(graph, crawlers, SearchQuery("MIDV-023"), deferred_sites=frozenset({LIB}))
+        assert set(state.excluded) == {BUS, LIB}
+
+
+def test_site_name_values_match_literals() -> None:
+    assert {BUS, LIB, DMM, R18, OFF, MG} == {
+        str(SiteName.JAVBUS),
+        str(SiteName.JAVLIBRARY),
+        str(SiteName.DMM),
+        str(SiteName.R18DEV),
+        str(SiteName.OFFICIAL),
+        str(SiteName.MGSTAGE),
+    }

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..crawlers.models import FilmActor
 
@@ -49,3 +50,7 @@ class AggregateResult:
     sites_queried: list[str]
     raw: dict[str, dict]
     log: str
+    excluded_sources: list[dict[str, Any]] = field(default_factory=list)
+    """站级身份核对排除的站 (JSON 可序列化): ``site`` / ``conflicts_with`` / ``dimensions`` / ``differences`` / ``needs_review`` 等."""
+    field_disagreements: list[dict[str, Any]] = field(default_factory=list)
+    """字段级比对记录 (只记录, 不改值): ``field`` / ``chosen_site`` / ``chosen`` / ``majority`` / ``values``."""

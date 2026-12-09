@@ -69,7 +69,7 @@ def norm_person_name(name: str) -> str:
     return norm_text(text)
 
 
-def _parse_date(value: str | None) -> date | None:
+def parse_date(value: str | None) -> date | None:
     if not value:
         return None
     try:
@@ -126,7 +126,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             continue
         acc = merged.setdefault(site, {"dates": [], "runtime": None, "actors": [], "title": None, "release_text": None})
         for value in (meta.release_physical, meta.release_digital, meta.release):
-            parsed = _parse_date(value)
+            parsed = parse_date(value)
             if parsed is not None and parsed not in acc["dates"]:
                 acc["dates"].append(parsed)
         if acc["release_text"] is None:

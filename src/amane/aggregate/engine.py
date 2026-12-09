@@ -27,6 +27,8 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..observability import current, invoke_source
 from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
+from .disagreement import find_field_disagreements
+from .identity import SiteExclusion, build_views, exclusions_by_key, judge_new_sites, judge_sites
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
@@ -180,7 +182,17 @@ async def aggregate(
         sites_queried=state.sites_queried,
         raw=raw,
         log="",
+        excluded_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.excluded)],
+        field_disagreements=state.disagreements,
     )
+
+
+def _unique_exclusions(excluded: Mapping[SourceKey, SiteExclusion]) -> list[SiteExclusion]:
+    """按站去重 (同站多个语言节点共用一条排除), 保持首次出现顺序."""
+    seen: dict[str, SiteExclusion] = {}
+    for exclusion in excluded.values():
+        seen.setdefault(exclusion.site, exclusion)
+    return list(seen.values())
 
 
 def _resolved_scalar_count(result: AggregatedMetadata) -> int:
@@ -195,6 +207,16 @@ class ExecutionState:
     failed: list[SourceKey] = _f(default_factory=list)
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
+    excluded: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """站级身份核对排除的节点. ``fetched`` 仍保留它们的结果 (``raw`` 快照要复用), 取值一律走 ``usable``."""
+    main_sites: tuple[str, ...] = ()
+    """第一段核对定下的主群, 第二段新站拿它做比对."""
+    disagreements: list[dict[str, Any]] = _f(default_factory=list)
+
+    @property
+    def usable(self) -> dict[SourceKey, MediaMetadata | None]:
+        """取值用的结果视图: 被排除的节点记成空结果 (键仍在, 不会中断字段链)."""
+        return {key: (None if key in self.excluded else data) for key, data in self.fetched.items()}
 
     def __post_init__(self):
         if not self.result.number:
@@ -233,6 +255,7 @@ async def execute_graph(
 
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
+    _check_identity(graph, state, first)
     rules = await _load_rules(load_rules, graph, state, queried)
     _resolve_scalars(graph, state, rules)
     await _report_progress(on_progress, state, first, field_total)
@@ -241,16 +264,60 @@ async def execute_graph(
         # 链上未执行的节点会中断对应字段, 第二段结果不会被段间解析抢先定值.
         partial = copy.deepcopy(state.result)
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
-        _assemble_url_fields(graph, state.fetched, partial, cache_keys={node.cache_key for node in first})
+        _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
+        _check_identity(graph, state, second)
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
         rules = await _load_rules(load_rules, graph, state, queried, base=rules)
         _resolve_scalars(graph, state, rules)
         await _report_progress(on_progress, state, second, field_total)
 
     _assemble_aggregate_fields(graph, state)
-    _fill_actor_genders(state.result, state.fetched)
+    _fill_actor_genders(state.result, state.usable)
+    state.disagreements = find_field_disagreements(
+        state.result,
+        [(node.site, node.cache_key) for node in graph.nodes],
+        state.usable,
+    )
+    if state.disagreements:
+        current().info(
+            "field disagreements recorded",
+            number=query.number,
+            fields=[item["field"] for item in state.disagreements],
+        )
     return state
+
+
+def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> None:
+    """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
+    items = [(node.site, state.fetched.get(node.cache_key)) for node in phase_nodes]
+    views = build_views(items)
+    if not views:
+        return
+    if state.main_sites:
+        by_site = {
+            v.site: v
+            for v in build_views(
+                (node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
+            )
+        }
+        main_views = [by_site[site] for site in state.main_sites if site in by_site]
+        found = judge_new_sites(views, main_views)
+    else:
+        judgement = judge_sites(views)
+        state.main_sites = judgement.main
+        found = judgement.excluded
+    keys = [(node.site, node.cache_key) for node in phase_nodes]
+    state.excluded.update(exclusions_by_key(found, keys))
+    for exclusion in found.values():
+        current().warning(
+            "source excluded by identity check",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
+            needs_review=exclusion.needs_review,
+        )
 
 
 def _drop_unrouted(
@@ -313,7 +380,7 @@ async def _load_rules(
     if load_rules is None:
         return None
     resolved = {field for field in FACET_RULE_FIELDS if field in state.result.field_sources}
-    pending = _names_to_query(pending_rule_names(graph, state.fetched, resolved), queried)
+    pending = _names_to_query(pending_rule_names(graph, state.usable, resolved), queried)
     if not pending:
         return base
     for kind, found in pending.items():
@@ -390,6 +457,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     多值字段整份剔除后为空时同样回退, 部分保留照常采用.
     """
     applicable = rules or {}
+    fetched = state.usable
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
             continue
@@ -398,10 +466,10 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         interrupted = False
         for node in graph.field_chains[field]:
             cache_key = node.cache_key
-            if cache_key not in state.fetched:
+            if cache_key not in fetched:
                 interrupted = True
                 break
-            data = state.fetched[cache_key]
+            data = fetched[cache_key]
             if data is None:
                 continue
             if field not in FACET_RULE_FIELDS:
@@ -655,8 +723,9 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     """
     physical: tuple[str, SourceKey] | None = None
     digital: tuple[str, SourceKey] | None = None
+    fetched = state.usable
     for node in graph.field_chains[MetadataField.RELEASE]:
-        data = state.fetched.get(node.cache_key)
+        data = fetched.get(node.cache_key)
         if data is None:
             continue
         if physical is None and data.release_physical:
@@ -674,13 +743,14 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
 
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
-    _assemble_url_fields(graph, state.fetched, state.result)
+    fetched = state.usable
+    _assemble_url_fields(graph, fetched, state.result)
     _resolve_release_dates(graph, state)
 
     extrafanart: dict[str, list[str]] = {}
     for node in graph.field_chains[MetadataField.EXTRAFANART]:
         ck = node.cache_key
-        data = state.fetched.get(ck)
+        data = fetched.get(ck)
         if data is not None and data.extrafanart:
             extrafanart[ck] = data.extrafanart
     state.result.extrafanart_urls = extrafanart
@@ -688,12 +758,12 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
     scores: list[SourcedScore] = []
     for node in graph.field_chains[MetadataField.SCORE]:
         ck = node.cache_key
-        data = state.fetched.get(ck)
+        data = fetched.get(ck)
         if data is not None and data.score is not None:
             scores.append(SourcedScore(site=ck, score=normalize_score(data.score, data.score_max)))
     state.result.scores = scores
 
-    for ck, data in state.fetched.items():
+    for ck, data in fetched.items():
         if data is None:
             continue
         if data.external_id and ck not in state.result.external_ids:
