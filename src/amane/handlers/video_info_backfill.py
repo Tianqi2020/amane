@@ -15,7 +15,7 @@ import structlog
 
 from ..config import HotSettings
 from ..library.rules import POINTER_EXTENSIONS
-from ..media.video_probe import probe_video_size
+from ..media.video_probe import UNTRUSTED_DURATION_SUFFIXES, probe_video_size
 from .duration_review import check_durations
 from .models import VideoInfoBackfillPayload, VideoInfoBackfillResult
 from .protocol import TaskHandler, TaskResult
@@ -43,6 +43,8 @@ class VideoInfoBackfillHandler(TaskHandler[VideoInfoBackfillPayload, VideoInfoBa
                 result.skipped += 1
             elif Path(path).suffix.lower() in POINTER_EXTENSIONS:
                 result.unreadable += 1
+            elif Path(path).suffix.lower() in UNTRUSTED_DURATION_SUFFIXES:
+                result.untrusted += 1
             else:
                 todo.append((media_id, path))
 
@@ -73,7 +75,9 @@ class VideoInfoBackfillHandler(TaskHandler[VideoInfoBackfillPayload, VideoInfoBa
                 await self.report_progress(done, pending, Path(path).name)
 
         await self.report_progress(0, pending, "probe")
-        await asyncio.gather(*(worker() for _ in range(min(config.probe_concurrency, max(pending, 1)))))
+        async with asyncio.TaskGroup() as group:
+            for _ in range(min(config.probe_concurrency, max(pending, 1))):
+                group.create_task(worker())
 
         # 范围内所有已绑定影片都核对 (含此前已读好的): 上一轮中断时没来得及核对的也在这里补上.
         scoped = sorted({metadata_id for _, _, _, metadata_id in scope if metadata_id is not None})
@@ -85,6 +89,7 @@ class VideoInfoBackfillHandler(TaskHandler[VideoInfoBackfillPayload, VideoInfoBa
             "video info backfill completed",
             total=result.total,
             skipped=result.skipped,
+            untrusted=result.untrusted,
             probed=result.probed,
             unreadable=result.unreadable,
             flagged=result.duration_flagged,

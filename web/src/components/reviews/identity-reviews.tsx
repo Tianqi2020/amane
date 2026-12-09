@@ -277,7 +277,7 @@ function ReviewRow({
         )}
       </Table.Td>
       <Table.Td>
-        {item.verdict === "duration" ? (
+        {item.kind === "duration" ? (
           <DurationDifference item={item} />
         ) : (
           <Table withRowBorders={false} verticalSpacing={2} horizontalSpacing="xs">
@@ -320,7 +320,7 @@ function ReviewRow({
               {t("confidence", { value: item.confidence.toFixed(2) })}
             </Text>
           )}
-          {item.reason !== "" && item.verdict !== "duration" && (
+          {item.reason !== "" && item.kind !== "duration" && (
             <Text size="xs" c="dimmed" style={{ wordBreak: "break-word" }}>
               {item.reason}
             </Text>
@@ -343,7 +343,7 @@ function ReviewRow({
               >
                 {t("identity.actions.different")}
               </Button>
-              {item.verdict !== "duration" && (
+              {item.kind !== "duration" && (
                 <Button
                   size="compact-xs"
                   variant="subtle"

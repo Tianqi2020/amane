@@ -2926,6 +2926,7 @@ export type IdentityReviewItem = {
      * Metadata Id
      */
     metadata_id: number;
+    kind: IdentityReviewKind;
     /**
      * Number
      */
@@ -2966,6 +2967,13 @@ export type IdentityReviewItem = {
      */
     updated_at: string;
 };
+
+/**
+ * IdentityReviewKind
+ *
+ * 身份审核的来源; 同一个文件可以同时有两种, 各管各的.
+ */
+export type IdentityReviewKind = 'nfo' | 'duration';
 
 /**
  * IdentityReviewListResponse
@@ -9423,6 +9431,10 @@ export type VideoInfoBackfillResult = {
      * Unreadable
      */
     unreadable?: number;
+    /**
+     * Untrusted
+     */
+    untrusted?: number;
     /**
      * Duration Checked
      */

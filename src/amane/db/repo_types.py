@@ -1,5 +1,5 @@
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
@@ -19,7 +19,7 @@ from ..enums import (
     LinkMode,
     MoveMode,
 )
-from ..parsing import ContentType, Mosaic, StereoFormat
+from ..parsing import ContentType, CopyFile, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorSortField,
@@ -516,30 +516,24 @@ class MetadataFields(TypedDict, total=False):
 
 @dataclass(frozen=True)
 class DurationFacts:
-    """一部影片的片长核对素材: 标称片长 (分钟) 与它所有文件的 (文件 id, 实际时长秒数); 时长未读出的为 None."""
+    """一部影片的片长核对素材: 标称片长 (分钟) 与它所有文件."""
 
     runtime: int | None
-    files: list[tuple[int, float | None]]
+    files: list[CopyFile]
 
 
-@dataclass(frozen=True)
-class DurationMismatch:
-    """实际片长与标称片长相差超出容差: 记进身份审核所需的数字 (分钟, 供界面按语言拼文案)."""
+@dataclass
+class DurationSyncResult:
+    """一次片长核对对审核记录的改动."""
 
-    runtime_minutes: int
-    actual_minutes: int
-    total_seconds: float
+    created: int = 0
+    refreshed: int = 0
+    cleared_files: list[int] = field(default_factory=list)
+    """被撤掉的「片长不符」所在副本的全部文件 id (这些文件不再被门卡拦, 可补排整理)."""
 
     @property
-    def reason(self) -> str:
-        return f"片长不符：标称 {self.runtime_minutes} 分 / 实际 {self.actual_minutes} 分"
-
-
-class DurationSync(StrEnum):
-    UNCHANGED = "unchanged"
-    CREATED = "created"
-    REFRESHED = "refreshed"
-    CLEARED = "cleared"
+    def cleared(self) -> int:
+        return len(self.cleared_files)
 
 
 class MediaFileUpdates(TypedDict, total=False):

@@ -5812,6 +5812,9 @@ export const IdentityReviewItemSchema = {
             type: 'integer',
             title: 'Metadata Id'
         },
+        kind: {
+            $ref: '#/components/schemas/IdentityReviewKind'
+        },
         number: {
             type: 'string',
             title: 'Number'
@@ -5898,6 +5901,7 @@ export const IdentityReviewItemSchema = {
         'id',
         'media_file_id',
         'metadata_id',
+        'kind',
         'number',
         'title',
         'path',
@@ -5912,6 +5916,16 @@ export const IdentityReviewItemSchema = {
         'updated_at'
     ],
     title: 'IdentityReviewItem'
+} as const;
+
+export const IdentityReviewKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'duration'
+    ],
+    title: 'IdentityReviewKind',
+    description: '身份审核的来源; 同一个文件可以同时有两种, 各管各的.'
 } as const;
 
 export const IdentityReviewListResponseSchema = {
@@ -17334,6 +17348,11 @@ export const VideoInfoBackfillResultSchema = {
         unreadable: {
             type: 'integer',
             title: 'Unreadable',
+            default: 0
+        },
+        untrusted: {
+            type: 'integer',
+            title: 'Untrusted',
             default: 0
         },
         duration_checked: {

@@ -642,6 +642,9 @@ class AppRuntime:
             if self._rating_task is not None:
                 self._rating_task.cancel()
                 await self.wait_rating_recompute()
+            if self._duration_task is not None:
+                self._duration_task.cancel()
+                await self.wait_duration_recheck()
             if self.r18_handle is not None and not self.r18_handle.closed:
                 self.r18_handle.closed = True
                 with suppress(Exception):
@@ -712,7 +715,9 @@ def build_handlers(
     if inventory_store is None:
         inventory_store = InventoryStore()
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
-        TaskType.REFRESH: RefreshHandler(repo, hot.watcher.media_extensions, inventory_store),
+        TaskType.REFRESH: RefreshHandler(
+            repo, hot.watcher.media_extensions, inventory_store, video_info=hot.video_info
+        ),
         TaskType.SCRAPE: ScrapeHandler(
             repo,
             factory,

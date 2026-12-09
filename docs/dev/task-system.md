@@ -232,18 +232,23 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 
 ## 片长核对与补读视频信息 {#duration}
 
-实际片长 (`media_files.duration`, 秒) 由三处写入: 登记 (`register_media_file`) 与库扫描 (`RefreshHandler._sync_media_file`, 仅在本来就要读容器头时顺带写; 文件大小变了而新文件读不出片长时旧值作废) 与「更新文件标记」的强制重读 (`refresh_video_info`, 读不出时保留原值). 来源是 `media/video_probe.py` 读到的 General 轨时长 (毫秒换算); MPEG-TS 只给 MediaInfo 看开头一段, 时长不可信, 一律不取. 存量由 `VIDEO_INFO_BACKFILL` 补读, 不在库扫描里整库补读, 避免一次扫描压满 NAS 网络盘.
+实际片长 (`media_files.duration`, 秒) 由三处写入: 登记 (`register_media_file`)、库扫描 (`RefreshHandler._sync_media_file`, 仅在本来就要读容器头时顺带写) 与「更新文件标记」的强制重读 (`refresh_video_info`, 读不出时保留原值). 文件大小变了 (内容换了) 时扫描先把片长写成空, 读成功再覆盖. 来源是 `media/video_probe.py` 读到的 General 轨时长 (毫秒换算); **按 General 轨的容器格式判可信, 不看后缀**: MPEG-TS / MPEG-PS / BDAV 等没有容器头的格式不取, 并与视频轨自己的时长交叉核对 (差超过 5 秒且超过 5% 不取). 存量由 `VIDEO_INFO_BACKFILL` 补读, 不在库扫描里整库补读, 避免一次扫描压满 NAS 网络盘; 补读按扩展名 (`.ts` / `.m2ts` / `.mpg` / `.vob` 等, `UNTRUSTED_DURATION_SUFFIXES`) 预先跳过不可信格式、不读盘, 单独计入 `untrusted`; 并发用 `asyncio.TaskGroup`, 一个 worker 出错其余被取消.
 
-核对口径只在 `handlers/duration_review.py::judge_duration`: 影片所有文件的实际时长相加 (多段 CD) 对照 `Metadata.runtime` (分钟), 容差 `max(标称 × video_info.duration_tolerance_percent / 100, video_info.duration_tolerance_minutes)` (默认 10% 与 5 分钟), 差值大于容差才判, 恰好等于算相符, 偏长偏短同样判. 标称缺失 / 为 0、没有文件、任一文件时长缺失都不判 (多段缺一段凑不出总长).
+**一份副本**: 判定口径在 `parsing/duration.py`. 同一影片的多个文件按 `copy_groups` 分成「一份副本」: 文件名没有 cd 编号的各算一份; 带 cd 编号的按 (库, 父目录) 合成一份 (多段 CD). 多份副本 (普通 / 无码 / 破解 / 流出、保留两份、跨库) 不相加, 各判各的. 每份副本的时长相加, 对照 `Metadata.runtime` (分钟), 容差 `max(标称 × video_info.duration_tolerance_percent / 100, video_info.duration_tolerance_minutes)` (默认 10% 与 5 分钟), 差值大于容差才判, 恰好等于算相符, 偏长偏短同样判. 标称缺失 / 为 0、没有文件、副本里任一文件时长缺失都不判. 两个容差都为 0 时文案里的实际分钟数用一位小数.
 
-不符的写进**身份审核** (`identity_reviews`, 见 [api.md](api.md)): `verdict = DURATION`, `reason = "片长不符：标称 X 分 / 实际 Y 分"`, `file_duration` 是总秒数, `differences = [{"field": "runtime", "nfo": X, "online": Y}]` (界面据此按语言拼文案), 挂在该影片编号最小的文件上 (每个文件只有一行, 多段影片只建一条). 审核页「是同一部片」(`resolve`) 记为人工确认, 之后核对不再碰它. `identity_gate` 对待审的文件同样拦整理, 并且按影片拦: 所属影片有待确认的「片长不符」时, 该影片的所有分段都被拦, 确认后一起放行. 与旧 NFO 身份核对共用一行时: 文件已有别的原因的待审时片长核对不覆盖; 旧 NFO 判不是同一部时接管该行; 旧 NFO 导入「通过」(`clear_pending_identity`) 清不掉片长不符的待审; `DURATION` 行不进大模型重试 (`list_pending_identity_reviews` 排除), 人工确认过的 `DURATION` 行不算确认过旧 NFO 的差别 (`_stays_confirmed`).
+不符的写进**身份审核** (`identity_reviews`, 见 [api.md](api.md)): `kind = duration`、`verdict = DURATION`, `reason = "片长不符：标称 X 分 / 实际 Y 分"`, `file_duration` 是该副本总秒数, `differences = [{"field": "runtime", "nfo": X, "online": Y}]` (界面据此按语言拼文案), 挂在该副本编号最小的文件上. **旧 NFO 审核与片长审核分开存**: 唯一键是 `(media_file_id, kind)`, 同一个文件可以同时有两条, 各管各的 — 旧 NFO 导入「通过」只清 `kind = nfo` 的, 片长核对只动 `kind = duration` 的; `DURATION` 行不进大模型重试 (`list_pending_identity_reviews` 只取 `nfo`). `identity_gate` 两种都查, 并按副本拦: 所在副本有待确认的片长不符时, 副本里所有分段都被拦, 同影片另一份相符的副本不受影响; 确认后一起放行. `review_retry` 与 resolve 路由清掉旧 NFO 审核后照常排整理, 由整理处理器里的门卡自然拦住不符的片长, 不绕过门卡.
 
-`sync_duration_review` 在一个写事务里: 不符且没有记录 → 新建; 已有待确认的 → 数字变了才刷新 (同一原因不重复建); 此前被撤掉 (`RECHECKED`) 的 → 重新转待审; 人工确认 (`CONFIRMED`) 的 → 不动; 相符 → 仍待确认的记为 `RECHECKED` 撤掉.
+`Repository.sync_duration_review(metadata_id, tolerance_percent=, tolerance_minutes=)` 在**一个写事务里**读标称片长与各文件时长再判 (批量核对前先用只读素材筛一遍, 只为不给相符的影片开写事务), 对每份副本: 不符且没有记录 → 新建; 已有待确认的 → 数字变了才刷新 (同一原因不重复建); 此前被撤掉 (`RECHECKED`) 的 → 重新转待审; 人工确认 (`CONFIRMED`) 的 → 不动; 相符 → 仍待确认的记为 `RECHECKED` 撤掉. 副本的组成变了而留下的待审也撤掉. 被撤掉的副本的全部文件作为 `cleared_files` 返回.
+
+**撤掉或确认后补排整理**: `check_durations` 返回被撤掉的副本, 并对其中还没整理 (已刮削) 且所在库开了自动整理的文件补排 `ORGANIZE` (同库合成一个任务, 照 `review_retry._enqueue_organize`); 刮削触发的核对排除刮到的那个文件 (刮削自己已为它排了整理后继). 审核页确认片长不符 (`resolve`) 同样为整份副本补排.
 
 核对的触发时机 (都只读库里已存的时长与标称片长, 不碰磁盘):
-- 刮削完成后 (`ScrapeHandler`, 对该影片);
+- 刮削完成后 (`ScrapeHandler`, 对该影片). **不 fail-open**: 核对本身出错时记错误, 且这次不排自动整理后继 (否则片长不符的文件可能在审核记录建出来之前被整理走), 刮削仍算成功;
+- 库扫描结束时对时长有变化的影片, 以及「更新文件标记」强制重读后时长有变化的影片;
 - `VIDEO_INFO_BACKFILL` 结束时 (范围内全部已绑定影片, 含此前已读好的: 上一轮中断而没来得及核对的在这里补上);
-- **保存 `video_info` 设置时**: `PATCH /config` 之后 `AppRuntime.schedule_duration_recheck()` 比较新旧 `video_info`, 有变化就在后台对全库重判 (与评分重算同一做法: 新一轮取代未完成的上一轮). 选这种而不是「重判按钮」, 是因为保存即生效不会漏、重判只读库很快、没有「改了设置忘了点」的状态; 启动时也对一遍, 兜底手改 `config.toml`.
+- **保存 `video_info` 设置时**: `PATCH /config` 之后 `AppRuntime.schedule_duration_recheck()` 比较新旧 `video_info`, 有变化就在后台对全库重判 (与评分重算同一做法: 新一轮取代未完成的上一轮; 关机时取消并等待). 选这种而不是「重判按钮」, 是因为保存即生效不会漏、重判只读库很快、没有「改了设置忘了点」的状态; 启动时也对一遍, 兜底手改 `config.toml`.
+
+旧 NFO 导入的 `FILE_RUNTIME` 判据 (`aggregate/reconcile.py::assess_difference`) 用的「文件时长」是同一套副本合计 (`Repository.copy_duration`: 多段相加, 缺一段或带 cd 编号却还没绑定影片时为未知), 不再拿单段去比整片标称.
 
 ## 分类重名查重
 
