@@ -18,6 +18,9 @@ from ...handlers import (
     DeleteResult,
     DiscardRestoreResult,
     DiscardResult,
+    FacetDedupPayload,
+    FacetDedupResult,
+    NfoFieldSyncResult,
     OrganizePayload,
     OrganizeResult,
     R18ImportPayload,
@@ -67,7 +70,9 @@ TaskResultPayload = Annotated[
     | SeriesRefreshResult
     | TestModeUndoResult
     | DiscardResult
-    | DiscardRestoreResult,
+    | DiscardRestoreResult
+    | FacetDedupResult
+    | NfoFieldSyncResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -300,6 +305,10 @@ class SeriesRefreshSubmission(SeriesRefreshPayload):
     type: Literal["series_refresh"]
 
 
+class FacetDedupSubmission(FacetDedupPayload):
+    type: Literal["facet_dedup"]
+
+
 class SemanticIndexSubmission(BaseModel):
     type: Literal["semantic_index"]
     limit: int | None = Field(default=None, ge=1, description="单次最多处理的条目数; 空表示全库")
@@ -341,7 +350,8 @@ TaskSubmission = Annotated[
     | RescrapeSubmission
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
-    | SeriesRefreshSubmission,
+    | SeriesRefreshSubmission
+    | FacetDedupSubmission,
     Field(discriminator="type"),
 ]
 
