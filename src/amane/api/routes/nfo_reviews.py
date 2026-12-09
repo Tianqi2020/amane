@@ -6,11 +6,10 @@ import structlog
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskType
-from ...db.repo_types import WriteMode
 from ...db.repos import NfoReviewRow
 from ...handlers.legacy_nfo import chosen_value, metadata_update
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
-from ...handlers.review_retry import AdjudicatorUnavailable, RetryKind, ReviewRetryService
+from ...handlers.review_retry import AdjudicatorUnavailable, ReviewRetryService
 from ..deps import RepoDep, RuntimeDep
 from ..models.nfo_reviews import (
     NfoReadjudicateRequest,
@@ -89,12 +88,11 @@ async def resolve_nfo_review(review_id: int, req: NfoReviewResolveRequest, repo:
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
-    metadata = await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, **updates)
-    if metadata is None:
-        raise HTTPException(status_code=404, detail="影片不存在")
-    resolved = await repo.mark_nfo_review_manual(review_id, req.choice)
-    if resolved is None:
-        raise HTTPException(status_code=404, detail="判定记录不存在")
+    # 取值与记录状态同一个写事务: 与手动重试串行, 不会在两步之间被改写.
+    done = await repo.resolve_nfo_review(review_id, req.choice, updates)
+    if done is None:
+        raise HTTPException(status_code=404, detail="影片或判定记录不存在")
+    metadata, resolved = done
 
     organize_ids: list[int] = []
     for media in await repo.get_media_by_metadata_id(review.metadata_id):
@@ -174,7 +172,7 @@ async def retry_nfo_reviews(req: NfoRetryRequest, runtime: RuntimeDep) -> NfoRet
             field_review_ids=req.field_review_ids,
             identity_review_ids=req.identity_review_ids,
             all_pending=req.all_pending,
-            kind=RetryKind(req.kind.value) if req.kind is not None else None,
+            kind=req.kind,
         )
     except AdjudicatorUnavailable as e:
         raise HTTPException(status_code=409, detail="大模型裁决未启用或不可用, 请先在设置里启用并填好密钥") from e
@@ -191,15 +189,13 @@ async def retry_nfo_reviews(req: NfoRetryRequest, runtime: RuntimeDep) -> NfoRet
         skipped_not_pending=submission.skipped_not_pending,
         skipped_in_flight=submission.skipped_in_flight,
         background=submission.background,
-        items=[NfoRetryItem(kind=r.kind.value, id=r.id, outcome=r.outcome.value) for r in submission.results],
+        items=[NfoRetryItem(kind=r.kind, id=r.id, outcome=r.outcome) for r in submission.results],
         rescrape_task_ids=submission.rescrape_task_ids,
+        organize_task_ids=submission.organize_task_ids,
     )
 
 
-@router.get("/retry/status")
-async def nfo_retry_status(runtime: RuntimeDep) -> NfoRetryStatus:
-    """后台重试的进度 (累计到全部做完; 之后再提交时清零), 与仍在重试中的条目 id."""
-    service = _retry_service(runtime)
+def _retry_status(service: ReviewRetryService) -> NfoRetryStatus:
     p = service.progress
     return NfoRetryStatus(
         running=p.running,
@@ -210,6 +206,21 @@ async def nfo_retry_status(runtime: RuntimeDep) -> NfoRetryStatus:
         rescrape=p.rescrape,
         skipped=p.skipped,
         failed=p.failed,
+        organize_queued=p.organize_queued,
         busy_field_review_ids=service.busy_field_ids,
         busy_identity_review_ids=service.busy_identity_ids,
     )
+
+
+@router.get("/retry/status")
+async def nfo_retry_status(runtime: RuntimeDep) -> NfoRetryStatus:
+    """后台重试的进度 (按条目计数, 累计到全部做完; 之后再提交时清零), 与仍在重试中的条目 id."""
+    return _retry_status(_retry_service(runtime))
+
+
+@router.post("/retry/cancel")
+async def cancel_nfo_retry(runtime: RuntimeDep) -> NfoRetryStatus:
+    """停止后台重试: 已完成的保留, 没做完的不再继续. 没有批量在跑时无操作."""
+    service = _retry_service(runtime)
+    await service.cancel()
+    return _retry_status(service)

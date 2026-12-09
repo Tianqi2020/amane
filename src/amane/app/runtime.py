@@ -583,6 +583,8 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
+            if self.review_retry is not None:
+                await self.review_retry.aclose()
             # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.
             requeued, failed = await self.repo.recover_interrupted_tasks(
                 REQUEUE_ON_SHUTDOWN, error="Task marked as failed due to application restart"
