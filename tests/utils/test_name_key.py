@@ -83,3 +83,8 @@ def test_placeholder_names_are_recognised_by_pattern(name: str) -> None:
 @pytest.mark.parametrize("name", ["X", "Q", "7", "TODO", "XXL", "X2", "Eight", "前田文豪", "タナカ・ベーコン"])
 def test_real_looking_names_are_kept(name: str) -> None:
     assert is_placeholder_name(name, same_as=["SOD", None]) is False
+
+
+@pytest.mark.parametrize("name", ["監督不明", "名無し", "不詳", "未詳", "None", "---"])
+def test_more_placeholder_words(name: str) -> None:
+    assert is_placeholder_name(name) is True

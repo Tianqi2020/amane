@@ -8,6 +8,7 @@ from amane.utils.name_variants import (
     Reading,
     VariantEvidence,
     evidence_reason,
+    find_variant_groups,
     kana_fold,
     kana_key,
     romaji_keys,
@@ -62,6 +63,10 @@ def test_kana_key_ignores_script_space_and_dots() -> None:
         ("ふみ", "Humi"),
         ("しんいち", "Shin'ichi"),
         ("ヴィクトリア", "Bikutoria"),
+        ("アンナ", "Anna"),
+        ("かんな", "Kanna"),
+        ("れいな", "Reina"),
+        ("きっど", "Kiddo"),
         ("ふぁいと", "Faito"),
         ("みゆ", "Miyu"),
     ],
@@ -79,6 +84,17 @@ def test_same_name_in_different_scripts_is_found(a: str, b: str) -> None:
         ("さとう はるき", "Sato Haruka"),
         ("ティファ", "Tofa"),
         ("きっど", "Kito Kid"),
+        ("アンナ", "アナ"),
+        ("かんな", "かな"),
+        ("Kanna", "Kana"),
+        ("れいな", "れな"),
+        ("Reina", "Rena"),
+        ("えいみ", "えみ"),
+        ("Keiko", "Keko"),
+        ("さき", "さっき"),
+        ("ティナ", "チナ"),
+        ("アイカ", "アイコ"),
+        ("ゆうき", "ゆき"),  # 假名对假名只认纯写法差异, 长音有无不算 (ゆうき 与 ゆき 在假名里是不同读音)
         ("Aika", "AIKA"),  # 只差大小写: match_key 已管, 不算新依据
         ("Aika Sato", "aika  sato"),
         ("北條", "北条"),  # 汉字写法不在此管 (match_key 管繁简)
@@ -119,7 +135,7 @@ def test_romaji_keys_contents() -> None:
 
 
 def test_reading_from_external_source() -> None:
-    readings = {"東城カノア": Reading("東城カノア", "r18dev", kana="とうじょうかのあ", romaji="Toujou Kanoa")}
+    readings = {"東城カノア": [Reading("東城カノア", "r18dev", kana="とうじょうかのあ", romaji="Toujou Kanoa")]}
     [found] = variant_matches("東城カノア", "トウジョウ カノア", readings)
     assert (found.kind, found.confidence) == ("READING:r18dev", 0.7)
     assert variant_matches("東城カノア", "Tojo Kanoa", readings)
@@ -129,12 +145,12 @@ def test_reading_from_external_source() -> None:
 
 def test_two_kanji_spellings_with_the_same_reading() -> None:
     readings = {
-        "北條麻妃": Reading("北條麻妃", "r18dev", kana="ほうじょうまき"),
-        "北条麻妃": Reading("北条麻妃", "r18dev", kana="ほうじょうまき"),
+        "北條麻妃": [Reading("北條麻妃", "r18dev", kana="ほうじょうまき")],
+        "北条麻妃": [Reading("北条麻妃", "r18dev", kana="ほうじょうまき")],
     }
     assert [e.kind for e in variant_matches("北條麻妃", "北条麻妃", readings)] == []  # 繁简键相同, 本来就归 match_key
-    readings["北城真紀"] = Reading("北城真紀", "r18dev", kana="ほうじょうまき")
-    assert [e.kind for e in variant_matches("北條麻妃", "北城真紀", readings)] == ["READING:r18dev"]
+    readings["北城真紀"] = [Reading("北城真紀", "r18dev", kana="ほうじょうまき")]
+    assert variant_matches("北條麻妃", "北城真紀", readings) == []  # 两个汉字名字不靠读音配对
 
 
 @pytest.mark.parametrize(
@@ -147,3 +163,81 @@ def test_two_kanji_spellings_with_the_same_reading() -> None:
 )
 def test_evidence_reason(evidence: VariantEvidence, text: str) -> None:
     assert evidence_reason(evidence) == text
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("ちぢみ", "ちじみ"),
+        ("つづき", "つずき"),
+        ("をか", "おか"),
+        ("ヴィ", "ビ"),
+        ("ヴァイオレット", "バイオレット"),
+        ("トーキョー", "トウキョウ"),
+        ("とーきょー", "トウキョウ"),
+        ("コーヒー", "コウヒイ"),
+        ("さとお", "さとう"),
+    ],
+)
+def test_kana_pairs_only_accept_pure_spelling_differences(a: str, b: str) -> None:
+    assert [e.kind for e in variant_matches(a, b)] == [KANA]
+
+
+@pytest.mark.parametrize("raw", ["コ--ヒ-", "ア-ー-", "ｱｰｰ", "ぱ−−てぃ――", "あ‐‐"])
+def test_kana_fold_is_idempotent_for_dash_runs(raw: str) -> None:
+    once = kana_fold(raw)
+    assert kana_fold(once) == once == kana_fold(kana_fold(once))
+
+
+def test_reading_never_pairs_two_han_names_and_needs_the_other_side_to_have_romaji_keys() -> None:
+    same_sound = {
+        "佐藤由美": [Reading("佐藤由美", "r18dev", kana="さとうゆみ")],
+        "佐藤裕美": [Reading("佐藤裕美", "r18dev", kana="さとうゆみ")],
+    }
+    assert variant_matches("佐藤由美", "佐藤裕美", same_sound) == []
+    assert [e.kind for e in variant_matches("佐藤由美", "さとう ゆみ", same_sound)] == ["READING:r18dev"]
+    # 汉字假名混写的名字没有自身罗马字键, 也能靠读音配对
+    mixed = {"葵つかさ": [Reading("葵つかさ", "r18dev", romaji="Aoi Tsukasa")]}
+    assert [e.kind for e in variant_matches("葵つかさ", "Aoi Tsukasa", mixed)] == ["READING:r18dev"]
+    assert [e.kind for e in variant_matches("葵つかさ", "葵ツカサ")] == [KANA]
+
+
+def test_several_readings_per_name_any_may_match() -> None:
+    readings = {"東城": [Reading("東城", "r18dev", kana="ひがしじょう"), Reading("東城", "r18dev", kana="とうじょう")]}
+    assert variant_matches("東城", "トウジョウ", readings)
+    assert variant_matches("東城", "ひがしじょう", readings)
+    assert variant_matches("東城", "さとう", readings) == []
+
+
+def test_find_variant_groups_buckets_and_splits() -> None:
+    names = [
+        "さとう はるき",
+        "Sato Haruki",
+        "Haruki Satou",
+        "あいか",
+        "アイカ",
+        "Aiko",
+        "Aika Lee",
+        "佐藤由美",
+        "佐藤裕美",
+        "サトウ ユミ",
+    ]
+    readings = {
+        "佐藤由美": [Reading("佐藤由美", "r18dev", kana="さとうゆみ")],
+        "佐藤裕美": [Reading("佐藤裕美", "r18dev", kana="さとうゆみ")],
+    }
+    groups = {tuple(sorted(g.names)): g for g in find_variant_groups(names, readings)}
+    assert ("Haruki Satou", "Sato Haruki", "さとう はるき") in groups
+    assert ("あいか", "アイカ") in groups
+    # 两个同音汉字名字各自挂到假名名字上, 不连在一起
+    assert ("サトウ ユミ", "佐藤由美") in groups and ("サトウ ユミ", "佐藤裕美") in groups
+    assert not any({"佐藤由美", "佐藤裕美"} <= set(g) for g in groups)
+    assert not any("Aiko" in g or "Aika Lee" in g for g in groups)
+
+
+def test_oversized_family_is_split_into_kana_subgroup_instead_of_dropped() -> None:
+    family = ["Satou", "Sato", "Satoh", "Satō", "Satoo", "Satô", "さとう", "サトウ", "さとお", "Sa-toh"]
+    groups = find_variant_groups(family, max_group=4)
+    assert [sorted(g.names) for g in groups if KANA in {e.kind for e in g.evidence}] == [
+        sorted(["さとう", "サトウ", "さとお"])
+    ]

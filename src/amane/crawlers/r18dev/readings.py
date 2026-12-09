@@ -1,6 +1,6 @@
 """r18dev 本地库的人名读音 (name_kanji → name_kana / name_romaji), 给名字写法变体查重当读音来源."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 
 import structlog
 from sqlalchemy import text
@@ -13,32 +13,44 @@ logger = structlog.get_logger()
 __all__ = ["R18ReadingSource"]
 
 SOURCE = "r18dev"
-_TABLES = ("derived_actress", "derived_director")
+_ACTRESS, _DIRECTOR = "derived_actress", "derived_director"
 _CHUNK = 500
 
 
+def _tables(kind: str | None) -> tuple[str, ...]:
+    """按分类决定查表顺序: 导演先查导演表, 其它先查女优表; 两张表都查 (同一个名字在两边都可能出现)."""
+    return (_DIRECTOR, _ACTRESS) if kind == "director" else (_ACTRESS, _DIRECTOR)
+
+
 class R18ReadingSource:
-    """实现 ``ReadingSource``. 库不可用、查询失败或表缺失时返回空表, 不抛错 (只是少一类依据)."""
+    """实现 ``ReadingSource``. 库不可用、查询失败或表缺失时返回空表, 不抛错 (只是少一类依据).
+
+    同一个汉字名字在库里可能有多个读法 (同名不同人), 全部返回, 由调用方逐个比对; 按表顺序、再按 id 排, 结果确定.
+    """
 
     def __init__(self, db: R18Database | None) -> None:
         self._db = db
 
-    async def readings(self, names: Collection[str]) -> Mapping[str, Reading]:
+    async def readings(self, names: Collection[str], *, kind: str | None = None) -> Mapping[str, Sequence[Reading]]:
         wanted = sorted({name for name in names if name})
         if self._db is None or not wanted:
             return {}
-        found: dict[str, Reading] = {}
+        found: dict[str, list[Reading]] = {}
         try:
             async with self._db.session() as session:
-                for table in _TABLES:
+                for table in _tables(kind):
                     stmt = text(
-                        f"SELECT name_kanji, name_kana, name_romaji FROM {table} WHERE name_kanji = ANY(:names)"
+                        f"SELECT name_kanji, name_kana, name_romaji FROM {table} "
+                        "WHERE name_kanji = ANY(:names) ORDER BY id"
                     )
                     for start in range(0, len(wanted), _CHUNK):
                         rows = (await session.execute(stmt, {"names": wanted[start : start + _CHUNK]})).all()
                         for kanji, kana, romaji in rows:
-                            if kanji and (kana or romaji) and kanji not in found:
-                                found[kanji] = Reading(kanji, SOURCE, kana=kana or None, romaji=romaji or None)
+                            if not kanji or not (kana or romaji):
+                                continue
+                            reading = Reading(kanji, SOURCE, kana=kana or None, romaji=romaji or None)
+                            if reading not in found.setdefault(kanji, []):
+                                found[kanji].append(reading)
         except Exception:
             logger.warning("r18 reading lookup failed", exc_info=True)
             return {}

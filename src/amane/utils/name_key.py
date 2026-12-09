@@ -56,7 +56,27 @@ def has_han_or_kana(name: str) -> bool:
 
 
 _PLACEHOLDER_WORDS = frozenset(
-    {"n/a", "na", "none", "null", "unknown", "tbd", "不明", "不詳", "なし", "無し", "无", "未詳", "未知"}
+    {
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "tbd",
+        "不明",
+        "不詳",
+        "なし",
+        "無し",
+        "无",
+        "未詳",
+        "未知",
+        "監督不明",
+        "监督不明",
+        "名無し",
+        "名無",
+        "名无",
+        "不明監督",
+    }
 )
 
 

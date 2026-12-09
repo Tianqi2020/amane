@@ -1,8 +1,7 @@
 import { Tabs } from "@mantine/core";
 import { IconLayoutGrid } from "@tabler/icons-react";
-import { useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { isOneOf } from "@/lib/exhaustive";
 import { CATALOG_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_KIND_ICON } from "@/lib/facets";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -22,33 +21,23 @@ export function CatalogKindTabs({
   view?: "cloud" | "list";
 }) {
   const { t } = useTranslation("metadata");
-  const navigate = useNavigate();
   const narrow = useNarrowViewport("md");
 
-  function handleChange(value: string | null) {
-    if (value == null || value === active) return;
-    if (value === OVERVIEW) {
-      void navigate({ to: "/catalog" });
-      return;
-    }
-    if (!isOneOf(CATALOG_FACET_KINDS, value)) return;
-    void navigate({
-      to: "/catalog/$kind",
-      params: { kind: value },
-      search: { view, page: 1 },
-    });
-  }
-
   return (
-    <Tabs value={active} onChange={handleChange} variant="pills">
+    <Tabs value={active} variant="pills" activateTabWithKeyboard={false}>
       <Tabs.List
+        aria-label={t("browse.title")}
         style={
           narrow
             ? { flexWrap: "nowrap", overflowX: "auto", paddingBottom: 4 }
             : { flexWrap: "wrap" }
         }
       >
-        <Tabs.Tab value={OVERVIEW} leftSection={<IconLayoutGrid size={16} stroke={1.5} />}>
+        <Tabs.Tab
+          value={OVERVIEW}
+          leftSection={<IconLayoutGrid size={16} stroke={1.5} />}
+          renderRoot={(props) => <Link to="/catalog" {...props} />}
+        >
           {t("browse.overview")}
         </Tabs.Tab>
         {CATALOG_FACET_KINDS.map((k) => {
@@ -59,6 +48,14 @@ export function CatalogKindTabs({
               value={k}
               leftSection={<Icon size={16} stroke={1.5} />}
               style={{ flexShrink: 0 }}
+              renderRoot={(props) => (
+                <Link
+                  to="/catalog/$kind"
+                  params={{ kind: k }}
+                  search={{ view, page: 1 }}
+                  {...props}
+                />
+              )}
             >
               {t(`browse.kinds.${k}`)}
             </Tabs.Tab>
