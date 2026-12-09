@@ -32,6 +32,7 @@ from .series_folder_reviews import router as series_folder_reviews_router
 from .sr import router as sr_router
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
+from .task_groups import router as task_groups_router
 from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
@@ -67,6 +68,7 @@ router.include_router(schedules_router)
 router.include_router(sr_router)
 router.include_router(system_router)
 router.include_router(tag_translations_router)
+router.include_router(task_groups_router)
 router.include_router(tasks_router)
 router.include_router(test_mode_router)
 router.include_router(tools_router)

@@ -14,6 +14,7 @@
 | `Metadata` | 番号级聚合元数据 | `number` UNIQUE (**大小写不敏感**; 存库保留首次写入的原始大小写) |
 | `Resource` | URL 级下载缓存 | `url` UNIQUE |
 | `Task` | 持久化任务队列 | `id` |
+| `TaskGroup` | 一次请求一行的任务分组 (`tasks.group_id` 归属, 无外键; 常驻 `loose` 组收零散任务, `history` 组收迁移前的存量; `sqlite_autoincrement` 不复用 id; 三张审核表 `identity_reviews` / `duplicate_reviews` / `series_folder_reviews` 的 `group_id` 记下拦下整理的组, 供「等审核」聚合与放行后回组), 见 [task-system.md](task-system.md) | `id` |
 | `Library` | 媒体库: 根目录 + 路径模板 + 整理方式 + 自动化级别 | `id` |
 | `Feed` | 远程 RSS / Atom 发现源 (间隔与刮削属性按源绑定; 分组是字符串伪路径, 不建目录表) | `url` UNIQUE |
 | `FeedItem` | 某源曾见过的条目 (去重 + 历史 + 阅读器正文快照) | `(feed_id, item_key)` UNIQUE |

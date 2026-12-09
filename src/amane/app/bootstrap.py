@@ -241,6 +241,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
     )
+    repo.set_group_notifier(worker.notify_groups)
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start

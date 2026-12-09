@@ -25,6 +25,7 @@ from .series_catalogs import (
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
 from .tag_translations import TagTranslationsRepoMixin
+from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
 
 __all__ = [
@@ -60,6 +61,7 @@ __all__ = [
     "SeriesRef",
     "SeriesWorkRow",
     "TagTranslationsRepoMixin",
+    "TaskGroupsRepoMixin",
     "TasksRepoMixin",
     "UnresolvedSeries",
 ]

@@ -366,12 +366,12 @@ class TestDecision:
             real = repo.create_tasks
             calls = 0
 
-            async def flaky(task_type, payloads, priority=0):
+            async def flaky(task_type, payloads, priority=0, **kwargs):
                 nonlocal calls
                 calls += 1
                 if calls == 2:
                     raise RuntimeError("boom")
-                return await real(task_type, payloads, priority=priority)
+                return await real(task_type, payloads, priority=priority, **kwargs)
 
             monkeypatch.setattr(repo, "create_tasks", flaky)
             with pytest.raises(RuntimeError):
