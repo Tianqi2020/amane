@@ -11,7 +11,7 @@ import httpx2 as httpx
 import structlog
 
 from ..aggregate.reconcile import FieldValue
-from ..config import NfoLlmProvider, R18Config, RatingConfig
+from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -181,6 +181,7 @@ def build_network_stack(
         gfriends_repo=hot.actor_scraping.gfriends_repo,
         plugin_manager=plugin_manager,
         plugin_configs=hot.plugins,
+        nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags],
     )
 
     return NetworkStack(web_client=web_client, http_client=http_client, factory=factory, browser=browser)

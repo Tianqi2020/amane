@@ -63,6 +63,7 @@ CUSTOM = {
         ("期间限定セール", None, True),
         ("日替わりセール★", None, True),
         ("オトナのサマーキャンペーン", None, True),
+        ("ムーディーズキャンペーン", None, True),
         # 正常标签不动
         ("4K", None, False),
         ("ハイビジョン", None, False),
@@ -71,6 +72,8 @@ CUSTOM = {
         ("寝取り・寝取られ・NTR", None, False),
         ("パンスト・タイツ", None, False),
         ("セールスマン", None, False),
+        ("キャンペーンガール", None, False),
+        ("イベント・キャンペーンガール", None, False),
         ("NTR", "ABC-123", False),
         ("116SHN", "ABC-123", False),
         ("T28", "T-123", False),
@@ -107,6 +110,14 @@ def test_is_generated_tag(name: str, number: str | None, expected: bool) -> None
 )
 def test_is_generated_tag_with_custom_rules(name: str, expected: bool) -> None:
     assert is_generated_tag(name, [CUSTOM, DEFAULTS]) is expected
+
+
+@pytest.mark.parametrize("category", [NfoTagCategory.DEFINITION, NfoTagCategory.FRAME_RATE, NfoTagCategory.STUDIO])
+@pytest.mark.parametrize("name", ["4K", "1080P", "60fps", "巨乳"])
+def test_bare_value_template_never_matches(category: NfoTagCategory, name: str) -> None:
+    """只有 {value} 的写法与影片类型无法区分, 任何分类都不参与匹配 (设置校验之外的兜底)."""
+    rules = {**DEFAULTS, category: NfoTagRule(element=_TAG, template="{value}")}
+    assert not is_generated_tag(name, [{k: v for k, v in rules.items() if k is category}])
 
 
 def test_is_generated_tag_ignores_rules_with_empty_template() -> None:
@@ -184,3 +195,5 @@ def test_clean_imported_tags() -> None:
     ]
     assert clean_imported_tags(tags, [DEFAULTS], "116SHN-040") == ["ハイビジョン", "OL", "3P・4P", "巨乳"]
     assert clean_imported_tags([], [DEFAULTS], None) == []
+    # 拆出的部分也要过一遍: 中文字幕·4P 只留 3P・4P, 促销·4P 同理.
+    assert clean_imported_tags(["中文字幕·4P", "50％OFFセール·4P", "OL·4P"], [DEFAULTS], None) == [GLUED_PART_TAG, "OL"]
