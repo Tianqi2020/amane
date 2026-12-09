@@ -12010,6 +12010,95 @@ export const PosterUpscaleSubmissionSchema = {
     title: 'PosterUpscaleSubmission'
 } as const;
 
+export const ProvenanceStageSchema = {
+    type: 'string',
+    enum: [
+        'aggregate',
+        'translate',
+        'images',
+        'legacy_nfo',
+        'nfo_write'
+    ],
+    title: 'ProvenanceStage'
+} as const;
+
+export const ProvenanceStageSummarySchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        fingerprint: {
+            type: 'string',
+            title: 'Fingerprint',
+            description: '当前设置下该步骤的指纹'
+        },
+        recorded: {
+            type: 'integer',
+            title: 'Recorded',
+            description: '该步骤有记录的影片数'
+        },
+        unrecorded: {
+            type: 'integer',
+            title: 'Unrecorded',
+            description: '该步骤没有记录的影片数; 可选步骤未执行过的影片同样计入'
+        },
+        stale_settings: {
+            type: 'integer',
+            title: 'Stale Settings',
+            description: '记录的指纹与当前不同的影片数'
+        },
+        stale_code: {
+            type: 'integer',
+            title: 'Stale Code',
+            description: '记录的代码版本与当前不同的影片数'
+        }
+    },
+    type: 'object',
+    required: [
+        'stage',
+        'fingerprint',
+        'recorded',
+        'unrecorded',
+        'stale_settings',
+        'stale_code'
+    ],
+    title: 'ProvenanceStageSummary'
+} as const;
+
+export const ProvenanceSummaryResponseSchema = {
+    properties: {
+        code_version: {
+            type: 'string',
+            title: 'Code Version'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '影片总数'
+        },
+        without_record: {
+            type: 'integer',
+            title: 'Without Record',
+            description: '没有任何来历记录的影片数'
+        },
+        stages: {
+            items: {
+                $ref: '#/components/schemas/ProvenanceStageSummary'
+            },
+            type: 'array',
+            title: 'Stages'
+        }
+    },
+    type: 'object',
+    required: [
+        'code_version',
+        'total',
+        'without_record',
+        'stages'
+    ],
+    title: 'ProvenanceSummaryResponse'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -15881,6 +15970,108 @@ export const SrPresetSchema = {
         'waifu-photo-2x'
     ],
     title: 'SrPreset'
+} as const;
+
+export const StaleProvenanceItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        recorded_fingerprint: {
+            type: 'string',
+            title: 'Recorded Fingerprint'
+        },
+        recorded_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Recorded At'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        },
+        code_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Code Version'
+        },
+        changed_keys: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Keys',
+            description: '记录时与当前取值不同的设置路径, 升序'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'recorded_fingerprint',
+        'recorded_at',
+        'task_id',
+        'code_version',
+        'changed_keys'
+    ],
+    title: 'StaleProvenanceItem'
+} as const;
+
+export const StaleProvenanceResponseSchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        fingerprint: {
+            type: 'string',
+            title: 'Fingerprint',
+            description: '当前设置下该步骤的指纹'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/StaleProvenanceItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'stage',
+        'fingerprint',
+        'items',
+        'total'
+    ],
+    title: 'StaleProvenanceResponse'
 } as const;
 
 export const StereoFormatSchema = {
