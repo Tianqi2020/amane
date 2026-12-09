@@ -5,9 +5,11 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, Body, HTTPException, Query
 
+from ...config import NfoConfig
 from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskType
 from ...db.repos import NfoReviewRow
-from ...handlers.legacy_nfo import chosen_value, metadata_update
+from ...enums import MetadataField
+from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...handlers.review_retry import AdjudicatorUnavailable, ReviewRetryService
 from ..deps import RepoDep, RuntimeDep
@@ -65,11 +67,14 @@ async def list_nfo_reviews(
 
 
 @router.post("/{review_id}/resolve")
-async def resolve_nfo_review(review_id: int, req: NfoReviewResolveRequest, repo: RepoDep) -> NfoReviewResolveResponse:
+async def resolve_nfo_review(
+    review_id: int, req: NfoReviewResolveRequest, runtime: RuntimeDep
+) -> NfoReviewResolveResponse:
     """写入选定值 (手动写入, 字段随之锁定) 并记为人工判定.
 
     已判定过的记录也可以改判. 所在库开启自动整理时为该条目的文件入队整理, 以重写 NFO.
     """
+    repo = runtime.repo
     review = await repo.get_nfo_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="判定记录不存在")
@@ -83,6 +88,11 @@ async def resolve_nfo_review(review_id: int, req: NfoReviewResolveRequest, repo:
             value = chosen_value(req.choice, review.nfo_value, review.online_value)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
+        if review.field is MetadataField.TAGS:
+            meta = await repo.get_metadata(review.metadata_id)
+            if meta is not None:
+                rule_sets = [runtime.config.hot.nfo.tags, NfoConfig().tags]
+                value = clean_chosen_tags(review.field, value, rule_sets, meta.number)
     try:
         updates = metadata_update(review.field, value)
     except ValueError as e:
@@ -156,6 +166,7 @@ def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
             lambda: runtime.current_adjudicator(),
             lambda: runtime.config.hot.nfo_import.min_confidence,
             lambda field, value: runtime.translate_value(field, value),
+            get_tag_rules=lambda: [runtime.config.hot.nfo.tags, NfoConfig().tags],
         )
     return runtime.review_retry
 

@@ -15,8 +15,8 @@ from ..config import HotSettings, NfoConfig
 from ..db.facet_rules import RulesBySource
 from ..db.models import FacetKind, FacetRuleAction, TaskType
 from ..db.repo_types import FacetDedupEntity, FacetRename, MetadataFacetChange, TagFilmRaw
-from ..db.repository import Repository
 from ..db.repos import TagReviewCandidates
+from ..db.repository import Repository
 from ..parsing.generated_tags import (
     GLUED_PART_TAG,
     NfoTagRules,

@@ -5632,6 +5632,14 @@ export type NfoTagRepairResult = {
      */
     tags_deleted?: number;
     /**
+     * Glued Blocked
+     */
+    glued_blocked?: number;
+    /**
+     * Reviews Cleaned
+     */
+    reviews_cleaned?: number;
+    /**
      * Translations Deleted
      */
     translations_deleted?: number;

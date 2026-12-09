@@ -10958,6 +10958,16 @@ export const NfoTagRepairResultSchema = {
             title: 'Tags Deleted',
             default: 0
         },
+        glued_blocked: {
+            type: 'integer',
+            title: 'Glued Blocked',
+            default: 0
+        },
+        reviews_cleaned: {
+            type: 'integer',
+            title: 'Reviews Cleaned',
+            default: 0
+        },
         translations_deleted: {
             type: 'integer',
             title: 'Translations Deleted',
