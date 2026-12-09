@@ -74,12 +74,12 @@ def test_long_vowel_kept() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["", "  ", "----", "－－", "?", "…", "N/A", "unknown", "不明", "なし", "Q", "7", "ＳＯＤ"],
+    ["", "  ", "----", "－－", "?", "…", "N/A", "unknown", "不明", "なし", "ＳＯＤ"],
 )
 def test_placeholder_names_are_recognised_by_pattern(name: str) -> None:
     assert is_placeholder_name(name, same_as=["SOD"]) is True
 
 
-@pytest.mark.parametrize("name", ["TODO", "XXL", "X2", "Eight", "前田文豪", "タナカ・ベーコン"])
+@pytest.mark.parametrize("name", ["X", "Q", "7", "TODO", "XXL", "X2", "Eight", "前田文豪", "タナカ・ベーコン"])
 def test_real_looking_names_are_kept(name: str) -> None:
     assert is_placeholder_name(name, same_as=["SOD", None]) is False
