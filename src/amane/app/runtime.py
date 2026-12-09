@@ -38,6 +38,7 @@ from ..handlers import (
     SemanticBenchmarkHandler,
     SemanticIndexHandler,
     SeriesRefreshHandler,
+    TagTranslationRepairHandler,
     TestModeUndoHandler,
     UpscaleHandler,
 )
@@ -706,6 +707,7 @@ def build_handlers(
         TaskType.FACET_DEDUP: FacetDedupHandler(
             repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy)
         ),
+        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).

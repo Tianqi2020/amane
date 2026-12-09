@@ -14,7 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, MetadataField
+from ...enums import ActorGender, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
@@ -533,6 +533,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         content_type: ContentType | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
+        tag_glyph_target: Language | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
         """查重忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
@@ -541,6 +542,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
+        ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
@@ -564,7 +566,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
                 await clean_actor_names(session, existing, actor_genders, rules_by_kind, align_keys=True)
-                await apply_facet_rules_to_metadata(session, existing, rules_by_kind, align_keys=True)
+                await apply_facet_rules_to_metadata(
+                    session, existing, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
+                )
                 await sync_metadata_facets(session, existing)
                 await session.commit()
                 await session.refresh(existing)
@@ -578,7 +582,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.flush()
                 rules_by_kind = await load_all_rules(session)
                 await clean_actor_names(session, meta, actor_genders, rules_by_kind, align_keys=True)
-                await apply_facet_rules_to_metadata(session, meta, rules_by_kind, align_keys=True)
+                await apply_facet_rules_to_metadata(
+                    session, meta, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
+                )
                 await sync_metadata_facets(session, meta)
                 await session.commit()
                 await session.refresh(meta)
@@ -600,6 +606,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         mode: WriteMode,
         actor_genders: Mapping[str, ActorGender] | None = None,
         bypass_locks: bool = False,
+        tag_glyph_target: Language | None = None,
     ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
         """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
 
@@ -664,7 +671,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
         rules_by_kind = await load_all_rules(session)
         align_keys = mode is WriteMode.AUTO
         await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
-        await apply_facet_rules_to_metadata(session, metadata, rules_by_kind, align_keys=align_keys)
+        await apply_facet_rules_to_metadata(
+            session, metadata, rules_by_kind, align_keys=align_keys, tag_glyph_target=tag_glyph_target
+        )
         await sync_metadata_facets(session, metadata)
         return before
 
@@ -674,9 +683,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
         *,
         mode: WriteMode = WriteMode.AUTO,
         actor_genders: Mapping[str, ActorGender] | None = None,
+        tag_glyph_target: Language | None = None,
         **updates: Unpack[MetadataFields],
     ) -> Metadata | None:
-        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``."""
+        """不存在返回 None; 写入策略见 WriteMode. 个人评分越界抛 ``ValueError``. ``tag_glyph_target`` 同 ``upsert_metadata``."""
         if "user_rating" in updates:
             check_user_rating(updates["user_rating"])
         updates = _normalize_text_fields(updates)
@@ -687,7 +697,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if metadata is None:
                 return None
             before = await self._write_metadata_fields(
-                session, metadata, updates, mode=mode, actor_genders=actor_genders
+                session, metadata, updates, mode=mode, actor_genders=actor_genders, tag_glyph_target=tag_glyph_target
             )
             await session.commit()
             await session.refresh(metadata)
