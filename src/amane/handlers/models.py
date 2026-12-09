@@ -616,6 +616,8 @@ class VideoInfoBackfillResult(BaseModel):
     """本次读到片长并写入的文件数."""
     unreadable: int = 0
     """读不出片长的文件数 (文件不在盘上、容器没有时长、不是视频等); 下次提交会再试."""
+    untrusted: int = 0
+    """按扩展名预先跳过的文件数: 传输流 / 节目流 (.ts / .m2ts / .mpg / .vob 等) 没有可信的整段时长, 不读盘."""
     duration_checked: int = 0
     """补读后做了片长核对的影片数."""
     duration_flagged: int = 0

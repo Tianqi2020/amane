@@ -11,8 +11,10 @@ from ..media.video_probe import VideoSize, probe_video_size
 from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path
 from ..utils.oshash import compute_oshash
 from ..utils.threads import existing_disk_path, in_thread
+from .duration_review import check_durations
 
 if TYPE_CHECKING:
+    from ..config import VideoInfoConfig
     from ..db.models import MediaFile
     from ..db.repo_types import MediaFileUpdates
     from ..db.repository import Repository
@@ -116,7 +118,9 @@ async def sync_effective_definition(repo: Repository, media: MediaFile, *, is_vr
     return current
 
 
-async def refresh_video_info(repo: Repository, media: MediaFile) -> VideoSize | None:
+async def refresh_video_info(
+    repo: Repository, media: MediaFile, video_info: VideoInfoConfig | None = None
+) -> VideoSize | None:
     """强制重读视频画面大小、帧率与片长并写回 (同步重算有效分辨率); 读不出时保留原有实测值并返回 None; 片长读不出时保留原值.
 
     登记与库扫描由 ``register_media_file`` 与 ``RefreshHandler`` 自行读取; 本函数供显式更新文件标记使用.
@@ -131,6 +135,7 @@ async def refresh_video_info(repo: Repository, media: MediaFile) -> VideoSize | 
     }
     if video_size.duration is not None:
         updates["duration"] = video_size.duration
+    previous_duration = media.duration
     updated = await repo.update_media_file(media.id, **updates)
     if updated is not None:
         media.duration = updated.duration
@@ -138,6 +143,8 @@ async def refresh_video_info(repo: Repository, media: MediaFile) -> VideoSize | 
         media.video_height = updated.video_height
         media.video_frame_rate = updated.video_frame_rate
         media.definition = updated.definition
+        if video_info is not None and updated.metadata_id is not None and updated.duration != previous_duration:
+            await check_durations(repo, video_info, [updated.metadata_id])  # 时长变了: 重新核对片长
     return video_size
 
 

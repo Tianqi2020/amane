@@ -250,6 +250,7 @@
       "probed": "Read {{value}}",
       "skipped": "Already had duration {{value}}",
       "unreadable": "Unreadable {{value}}",
+      "untrusted": "TS / PS etc. skipped {{value}}",
       "flagged": "Duration mismatch {{value}}"
     }
   },

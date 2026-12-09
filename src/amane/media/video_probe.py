@@ -26,6 +26,9 @@ _PARSE_SPEED = 0.0
 _TRANSPORT_STREAM_SUFFIXES = frozenset({".ts", ".m2ts", ".mts", ".m2t", ".tp", ".trp"})
 _TRANSPORT_STREAM_READ_CAP = 8 * 1024 * 1024
 
+#: 这些扩展名的容器 (传输流 / 节目流) 没有可信的整段时长: 补读任务按扩展名预先跳过, 不去读盘.
+UNTRUSTED_DURATION_SUFFIXES = _TRANSPORT_STREAM_SUFFIXES | frozenset({".mpg", ".mpeg", ".vob", ".m2v"})
+
 
 class _HeadReader(io.RawIOBase):
     """把文件截成前 ``cap`` 字节的只读视图: 读到 cap 即 EOF, 从末尾定位与报告的大小都按 ``min(cap, 实际大小)`` 计算."""
@@ -78,6 +81,30 @@ def _duration_seconds(raw: object) -> float | None:
     return None if value is None else value / 1000
 
 
+# 没有容器头的格式: 时长是 MediaInfo 按码率估的 (或只读了开头一段), 不代表整段, 一律不取. 按 General 轨的格式判断, 不看后缀.
+_UNTRUSTED_DURATION_FORMATS = frozenset({"mpeg-ts", "mpeg-ps", "bdav", "mpeg video", "mpeg audio"})
+_CROSS_CHECK_TOLERANCE_SECONDS = 5.0
+_CROSS_CHECK_TOLERANCE_RATIO = 0.05
+
+
+def _container_duration(general: object, video: object) -> float | None:
+    """General 轨的容器时长 (秒); 格式不可信, 或与视频轨自己的时长明显对不上时为 None."""
+    if general is None:
+        return None
+    container_format = getattr(general, "format", None)
+    if isinstance(container_format, str) and container_format.strip().casefold() in _UNTRUSTED_DURATION_FORMATS:
+        return None
+    duration = _duration_seconds(getattr(general, "duration", None))
+    if duration is None:
+        return None
+    track = _duration_seconds(getattr(video, "duration", None))
+    if track is not None and abs(track - duration) > max(
+        _CROSS_CHECK_TOLERANCE_SECONDS, duration * _CROSS_CHECK_TOLERANCE_RATIO
+    ):
+        return None
+    return duration
+
+
 @in_thread
 def probe_video_size(path: Path) -> VideoSize | None:
     """读取失败、没有视频轨、宽高无效、指针文件 (``.strm``) 均返回 None, 不抛出."""
@@ -88,9 +115,7 @@ def probe_video_size(path: Path) -> VideoSize | None:
         if disk is None:
             logger.debug("video probe skipped: file missing", path=str(path))
             return None
-        # MPEG-TS 只读了开头一段, 容器给出的时长不代表整段, 一律不取.
-        trust_duration = disk.suffix.lower() not in _TRANSPORT_STREAM_SUFFIXES
-        if not trust_duration:
+        if disk.suffix.lower() in _TRANSPORT_STREAM_SUFFIXES:
             try:
                 raw = disk.open("rb")
             except OSError:
@@ -114,5 +139,5 @@ def probe_video_size(path: Path) -> VideoSize | None:
     if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
         logger.debug("video probe: invalid size", path=str(path), width=width, height=height)
         return None
-    duration = _duration_seconds(general[0].duration) if trust_duration and general else None
+    duration = _container_duration(general[0] if general else None, tracks[0])
     return VideoSize(width=width, height=height, frame_rate=_frame_rate(tracks[0].frame_rate), duration=duration)
