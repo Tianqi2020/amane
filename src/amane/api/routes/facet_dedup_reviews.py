@@ -1,0 +1,114 @@
+"""分类重名审核: 查重没有把握的组等人确认, 以及已合并的组可以撤销."""
+
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+
+from ...db.models import FacetDedupReview, FacetDedupStatus, FacetKind
+from ...handlers.nfo_field_sync import reverse_sync_payloads
+from ..deps import ConfigDep, RepoDep
+from ..models.facet_dedup_reviews import (
+    FacetDedupActionResponse,
+    FacetDedupMergeRequest,
+    FacetDedupReviewItem,
+    FacetDedupReviewListResponse,
+)
+from ..support.facet_sync import submit_change_sync, submit_nfo_sync
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/facet-dedup-reviews", tags=["facet-dedup-reviews"])
+
+
+def _item(review: FacetDedupReview) -> FacetDedupReviewItem:
+    assert review.id is not None
+    sources = review.affected.get("sources", [])
+    return FacetDedupReviewItem(
+        id=review.id,
+        kind=review.kind,
+        names=list(review.names),
+        counts=dict(review.counts),
+        suggested_canonical=review.suggested_canonical,
+        confidence=review.confidence,
+        reason=review.reason,
+        source=review.source,
+        status=review.status,
+        decided_canonical=review.decided_canonical,
+        merged_names=[str(name) for name in sources] if review.status is not FacetDedupStatus.PENDING else [],
+        created_at=review.created_at,
+        decided_at=review.decided_at,
+    )
+
+
+@router.get("")
+async def list_facet_dedup_reviews(
+    repo: RepoDep,
+    status: Annotated[list[FacetDedupStatus] | None, Query()] = None,
+    kind: FacetKind | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> FacetDedupReviewListResponse:
+    """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并."""
+    rows, total = await repo.list_facet_dedup_reviews(statuses=status, kind=kind, offset=offset, limit=limit)
+    return FacetDedupReviewListResponse(items=[_item(row) for row in rows], total=total)
+
+
+@router.post("/{review_id}/merge")
+async def merge_facet_dedup_review(
+    review_id: int, req: FacetDedupMergeRequest, repo: RepoDep, config: ConfigDep
+) -> FacetDedupActionResponse:
+    """把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.
+
+    ``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.
+    已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
+    """
+    review = await repo.get_facet_dedup_review(review_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    if review.status is not FacetDedupStatus.PENDING:
+        raise HTTPException(status_code=409, detail="该项已处理")
+    canonical = req.canonical.strip()
+    if not canonical:
+        raise HTTPException(status_code=422, detail="标准名不能为空")
+    names = list(dict.fromkeys(req.names)) if req.names is not None else list(review.names)
+    if not set(names) <= set(review.names) or len(names) < 2:
+        raise HTTPException(status_code=422, detail="要合并的写法必须是这一组里的至少两个")
+    merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
+    if merged is None:
+        raise HTTPException(status_code=409, detail="这一组的名字已经变了, 请重新查找重复")
+    task_ids = await submit_change_sync(repo, config, review.kind, merged.change, reorganize=req.reorganize)
+    logger.info("facet dedup merged", review_id=review_id, kind=review.kind, canonical=canonical, sync_tasks=task_ids)
+    return FacetDedupActionResponse(review=_item(merged.review), sync_task_ids=task_ids)
+
+
+@router.post("/{review_id}/reject")
+async def reject_facet_dedup_review(review_id: int, repo: RepoDep) -> FacetDedupActionResponse:
+    """记为「不是同一个」: 以后查重不再提出这一组 (及其子集). 已处理的项返回 409."""
+    try:
+        review = await repo.reject_facet_dedup(review_id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if review is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    return FacetDedupActionResponse(review=_item(review), sync_task_ids=[])
+
+
+@router.post("/{review_id}/undo")
+async def undo_facet_dedup_review(review_id: int, repo: RepoDep, config: ConfigDep) -> FacetDedupActionResponse:
+    """撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名一并删除, 并同步改回 NFO.
+
+    收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销, 否则 409.
+    """
+    existing = await repo.get_facet_dedup_review(review_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    try:
+        undone = await repo.undo_facet_group(review_id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if undone is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    task_ids = await submit_nfo_sync(repo, config, reverse_sync_payloads(existing.kind, undone.restored))
+    logger.info("facet dedup undone", review_id=review_id, restored=len(undone.restored), sync_tasks=task_ids)
+    return FacetDedupActionResponse(review=_item(undone.review), sync_task_ids=task_ids, skipped=undone.skipped)
