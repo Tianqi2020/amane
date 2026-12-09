@@ -33,6 +33,7 @@ from amane.handlers.models import (
     SemanticBenchmarkResult,
     SemanticIndexResult,
     SeriesRefreshResult,
+    TagTranslateLeftoverResult,
     TagTranslationRepairResult,
     TestModeUndoResult,
     UndoReportItem,
@@ -157,6 +158,7 @@ RESULT_CASES = [
     ),
     pytest.param(NfoFieldSyncResult(patched=3, unchanged=1, not_found=2, reorganize_tasks=1), id="nfo_field_sync"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
+    pytest.param(TagTranslateLeftoverResult(candidates=2, translated=1, failed=1), id="tag_translate_leftover"),
     pytest.param(
         SemanticBenchmarkResult(
             backend="Core ML",

@@ -7289,6 +7289,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/TagTranslationRepairSubmission"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TagTranslateLeftoverSubmission"
                   }
                 ],
                 "discriminator": {
@@ -7310,7 +7313,8 @@
                     "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
                     "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                     "facet_dedup": "#/components/schemas/FacetDedupSubmission",
-                    "tag_translation_repair": "#/components/schemas/TagTranslationRepairSubmission"
+                    "tag_translation_repair": "#/components/schemas/TagTranslationRepairSubmission",
+                    "tag_translate_leftover": "#/components/schemas/TagTranslateLeftoverSubmission"
                   }
                 },
                 "title": "Req"
@@ -14251,6 +14255,14 @@
                   "javdb",
                   "javbus",
                   "official",
+                  "faleno",
+                  "dahlia",
+                  "deeps",
+                  "gloryquest",
+                  "nagae",
+                  "waap",
+                  "mousouzoku",
+                  "aurora",
                   "wayback_dmm",
                   "wayback_official"
                 ],
@@ -14351,6 +14363,21 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "aurora": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
                 "avbase": {
                   "browser_backend": [],
                   "cookie": {},
@@ -14412,6 +14439,21 @@
                   "use_proxy": true
                 },
                 "dahlia": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "deeps": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -14547,6 +14589,21 @@
                   "use_proxy": true
                 },
                 "giga": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "gloryquest": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -14741,7 +14798,37 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "mousouzoku": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
                 "muramura": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "nagae": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -14817,6 +14904,21 @@
                   "use_proxy": true
                 },
                 "theporndb": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "waap": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -22923,11 +23025,13 @@
                   "10musume",
                   "1pondo",
                   "airav",
+                  "aurora",
                   "avbase",
                   "avsox",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22936,6 +23040,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -22947,12 +23052,15 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "mousouzoku",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "waap",
                   "wayback_dmm",
                   "wayback_official",
                   "xcity"
@@ -22976,11 +23084,13 @@
                   "10musume",
                   "1pondo",
                   "airav",
+                  "aurora",
                   "avbase",
                   "avsox",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22989,6 +23099,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -23000,12 +23111,15 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "mousouzoku",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "waap",
                   "wayback_dmm",
                   "wayback_official",
                   "xcity"
@@ -23029,11 +23143,13 @@
                   "10musume",
                   "1pondo",
                   "airav",
+                  "aurora",
                   "avbase",
                   "avsox",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -23042,6 +23158,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -23053,12 +23170,15 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "mousouzoku",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "waap",
                   "wayback_dmm",
                   "wayback_official",
                   "xcity"
@@ -24601,7 +24721,15 @@
             "x-visible-keys": [
               "giga",
               "prestige",
-              "mgstage"
+              "mgstage",
+              "faleno",
+              "dahlia",
+              "deeps",
+              "gloryquest",
+              "nagae",
+              "waap",
+              "mousouzoku",
+              "aurora"
             ]
           },
           "extra_number_prefixes": {
@@ -24614,7 +24742,15 @@
             "x-visible-keys": [
               "giga",
               "prestige",
-              "mgstage"
+              "mgstage",
+              "faleno",
+              "dahlia",
+              "deeps",
+              "gloryquest",
+              "nagae",
+              "waap",
+              "mousouzoku",
+              "aurora"
             ]
           },
           "rate_limit": {
@@ -24659,11 +24795,13 @@
           "10musume",
           "1pondo",
           "airav",
+          "aurora",
           "avbase",
           "avsox",
           "c0930",
           "caribbeancom",
           "dahlia",
+          "deeps",
           "dmm",
           "faleno",
           "fc2",
@@ -24673,6 +24811,7 @@
           "getchu",
           "gfriends",
           "giga",
+          "gloryquest",
           "h0930",
           "h4610",
           "heyzo",
@@ -24685,12 +24824,15 @@
           "local_nfo",
           "mgstage",
           "minnano",
+          "mousouzoku",
           "muramura",
+          "nagae",
           "official",
           "pacopacomama",
           "prestige",
           "r18dev",
           "theporndb",
+          "waap",
           "wayback_dmm",
           "wayback_official",
           "wikipedia",
@@ -25205,6 +25347,175 @@
         "title": "StereoFormat",
         "description": "3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体."
       },
+      "TagTranslateLeftoverItem": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "translated": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translated"
+          },
+          "new_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Name"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films",
+            "default": 0
+          },
+          "merged": {
+            "type": "boolean",
+            "title": "Merged",
+            "default": false
+          },
+          "status": {
+            "$ref": "#/components/schemas/TagTranslateLeftoverStatus"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "status"
+        ],
+        "title": "TagTranslateLeftoverItem"
+      },
+      "TagTranslateLeftoverResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tag_translate_leftover",
+            "title": "Type",
+            "default": "tag_translate_leftover"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "backup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backup"
+          },
+          "candidates": {
+            "type": "integer",
+            "title": "Candidates",
+            "default": 0
+          },
+          "translated": {
+            "type": "integer",
+            "title": "Translated",
+            "default": 0
+          },
+          "merged": {
+            "type": "integer",
+            "title": "Merged",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "tags_changed": {
+            "type": "integer",
+            "title": "Tags Changed",
+            "default": 0
+          },
+          "metadata_affected": {
+            "type": "integer",
+            "title": "Metadata Affected",
+            "default": 0
+          },
+          "nfo_sync_tasks": {
+            "type": "integer",
+            "title": "Nfo Sync Tasks",
+            "default": 0
+          },
+          "nfo_sync_disabled": {
+            "type": "boolean",
+            "title": "Nfo Sync Disabled",
+            "default": false
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TagTranslateLeftoverItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "title": "TagTranslateLeftoverResult"
+      },
+      "TagTranslateLeftoverStatus": {
+        "type": "string",
+        "enum": [
+          "planned",
+          "changed",
+          "failed",
+          "skipped"
+        ],
+        "title": "TagTranslateLeftoverStatus"
+      },
+      "TagTranslateLeftoverSubmission": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "type": {
+            "type": "string",
+            "const": "tag_translate_leftover",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "TagTranslateLeftoverSubmission"
+      },
       "TagTranslationItem": {
         "properties": {
           "id": {
@@ -25563,6 +25874,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/TagTranslationRepairSubmission"
+                },
+                {
+                  "$ref": "#/components/schemas/TagTranslateLeftoverSubmission"
                 }
               ],
               "discriminator": {
@@ -25583,6 +25897,7 @@
                   "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
                   "semantic_index": "#/components/schemas/SemanticIndexSubmission",
                   "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
+                  "tag_translate_leftover": "#/components/schemas/TagTranslateLeftoverSubmission",
                   "tag_translation_repair": "#/components/schemas/TagTranslationRepairSubmission",
                   "upscale": "#/components/schemas/UpscaleSubmission"
                 }
@@ -26551,6 +26866,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/TagTranslationRepairResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TagTranslateLeftoverResult"
                   }
                 ],
                 "discriminator": {
@@ -26574,6 +26892,7 @@
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkResult",
                     "semantic_index": "#/components/schemas/SemanticIndexResult",
                     "series_refresh": "#/components/schemas/SeriesRefreshResult",
+                    "tag_translate_leftover": "#/components/schemas/TagTranslateLeftoverResult",
                     "tag_translation_repair": "#/components/schemas/TagTranslationRepairResult",
                     "test_mode_undo": "#/components/schemas/TestModeUndoResult",
                     "upscale": "#/components/schemas/UpscaleResult"
@@ -26747,7 +27066,8 @@
           "facet_dedup",
           "nfo_field_sync",
           "poster_upscale",
-          "tag_translation_repair"
+          "tag_translation_repair",
+          "tag_translate_leftover"
         ],
         "title": "TaskType"
       },

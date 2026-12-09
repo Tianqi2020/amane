@@ -158,3 +158,11 @@ def snapshots(
 def changed_keys(recorded: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
     """两份设置值中取值不同 (含一侧缺失) 的叶子路径, 升序."""
     return sorted(key for key in recorded.keys() | current.keys() if recorded.get(key) != current.get(key))
+
+
+def changed_paths(old: HotSettings, new: HotSettings, scopes: Iterable[str]) -> list[str]:
+    """两份设置在 ``scopes`` 路径 (写法同 ``STAGE_RULES``) 下取值不同的叶子路径, 升序; 先脱敏, 所以只反映是否已配置."""
+    old_dump = redact_hot(old.model_dump(mode="json"))
+    new_dump = redact_hot(new.model_dump(mode="json"))
+    rules = tuple(scopes)
+    return changed_keys(_extract(old_dump, rules), _extract(new_dump, rules))
