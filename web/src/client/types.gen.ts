@@ -7937,6 +7937,10 @@ export type ScrapeResult = {
      * Fallback Sites
      */
     fallback_sites?: Array<string>;
+    /**
+     * Fallback Hits
+     */
+    fallback_hits?: Array<string>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -9006,6 +9010,12 @@ export type SiteConfig = {
      * 按番号前缀路由: 只有番号前缀落在内置前缀表或下方补充前缀内才查该专属站; 关闭则每部片都查
      */
     route_by_number?: boolean;
+    /**
+     * Fallback Route
+     *
+     * 兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)
+     */
+    fallback_route?: boolean;
     /**
      * Extra Number Prefixes
      *

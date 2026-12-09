@@ -340,6 +340,7 @@ class TestTaskResult:
                     "failed_sites": ["javdb"],
                     "skipped_by_prefix": [],
                     "fallback_sites": [],
+                    "fallback_hits": [],
                     "outcomes": [
                         {
                             "site": "dmm",
@@ -391,6 +392,7 @@ class TestTaskResult:
                     "failed_sites": ["javdb"],
                     "skipped_by_prefix": [],
                     "fallback_sites": [],
+                    "fallback_hits": [],
                     "outcomes": [],
                 },
             ),
