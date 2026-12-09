@@ -4825,7 +4825,10 @@ export const HotSettingsSchema = {
                         'dahlia',
                         'deeps',
                         'gloryquest',
-                        'nagae'
+                        'nagae',
+                        'waap',
+                        'mousouzoku',
+                        'aurora'
                     ],
                     chinese: [
                         'iqqtv',
@@ -4910,6 +4913,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     airav: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    aurora: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5344,6 +5362,21 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    mousouzoku: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     muramura: {
                         browser_backend: [],
                         cookie: {},
@@ -5435,6 +5468,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     theporndb: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    waap: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -13557,6 +13605,7 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
@@ -13583,6 +13632,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
                         'nagae',
                         'official',
@@ -13590,6 +13640,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -13611,6 +13662,7 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
@@ -13637,6 +13689,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
                         'nagae',
                         'official',
@@ -13644,6 +13697,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -13665,6 +13719,7 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
@@ -13691,6 +13746,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
                         'nagae',
                         'official',
@@ -13698,6 +13754,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'xcity'
                     ]
                 },
@@ -15282,7 +15339,10 @@ export const SiteConfigSchema = {
                 'dahlia',
                 'deeps',
                 'gloryquest',
-                'nagae'
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         extra_number_prefixes: {
@@ -15300,7 +15360,10 @@ export const SiteConfigSchema = {
                 'dahlia',
                 'deeps',
                 'gloryquest',
-                'nagae'
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         rate_limit: {
@@ -15346,6 +15409,7 @@ export const SiteNameSchema = {
         '10musume',
         '1pondo',
         'airav',
+        'aurora',
         'avbase',
         'avsox',
         'c0930',
@@ -15374,6 +15438,7 @@ export const SiteNameSchema = {
         'local_nfo',
         'mgstage',
         'minnano',
+        'mousouzoku',
         'muramura',
         'nagae',
         'official',
@@ -15381,6 +15446,7 @@ export const SiteNameSchema = {
         'prestige',
         'r18dev',
         'theporndb',
+        'waap',
         'wikipedia',
         'xcity'
     ],

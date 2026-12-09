@@ -35,9 +35,9 @@ CrawlerFactory (缓存实例)
 
 ## 番号路由
 
-片商专属站 (giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae) 只卖自家厂牌, 对每部片都查只会换来 404 或检索落空 (90 分钟日志里 8000+ 次白发请求). 机制三层:
+片商专属站 (giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora) 只卖自家厂牌, 对每部片都查只会换来 404 或检索落空 (90 分钟日志里 8000+ 次白发请求). 机制三层:
 
-- **前缀表**: `CrawlerProfile.number_prefixes` 是内置表 (`None` = 通用站, 不路由); 数据在 `crawlers/number_prefix_data.py`, 是离线导出的数据文件, 不手改. 来源: mgstage = 站点商品目录三份 sitemap (去掉开头数字段 `200GANA-` 后取字母部分); prestige = `/api/sku/sitemap` 的 `deliveryItemId` (剥离同捆特典前缀后); giga = 本机 r18dev 库里 maker=GIGA 的 dvd_id / content_id 前缀; faleno / dahlia / deeps / gloryquest / nagae = 同一份 r18dev 库 (导出日期 2026-12-09) 里片商归属该站的 dvd_id 字母前缀, 只收「该前缀 80% 以上属于该片商且不少于 3 部」的前缀, 多片商共用的前缀 (KK / SS / MAD 等) 不收; 前三者另并入开发库历史上实际返回过有效结果的前缀. 更新表要重新导出整份, 并用开发库任务结果与日志回放核对「历史成功番号仍被路由到该站」(漏掉数须为 0).
+- **前缀表**: `CrawlerProfile.number_prefixes` 是内置表 (`None` = 通用站, 不路由); 数据在 `crawlers/number_prefix_data.py`, 是离线导出的数据文件, 不手改. 来源: mgstage = 站点商品目录三份 sitemap (去掉开头数字段 `200GANA-` 后取字母部分); prestige = `/api/sku/sitemap` 的 `deliveryItemId` (剥离同捆特典前缀后); giga = 本机 r18dev 库里 maker=GIGA 的 dvd_id / content_id 前缀; faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora = 同一份 r18dev 库 (导出日期 2026-12-09) 里片商归属该站的 dvd_id 字母前缀, 只收「该前缀 80% 以上属于该片商且不少于 3 部」的前缀, 多片商共用的前缀 (KK / SS / MAD / AVOP 等) 不收; waap = ワープエンタテインメント / ドリームチケット / NON / 光夜蝶 / WAAPサロン 五个片商, mousouzoku = 片商名含「/妄想族」「/エマニエル」及 AVS collector’s、素人ホイホイ 系的片商, aurora = オーロラプロジェクト・アネックス; 前三者另并入开发库历史上实际返回过有效结果的前缀. 更新表要重新导出整份, 并用开发库任务结果与日志回放核对「历史成功番号仍被路由到该站」(漏掉数须为 0).
 - **判定**: `Crawler.accepts(query)` (默认恒真). 前缀 = 番号去掉开头数字段后的整段字母 (`MI` 不匹配 `MIDE`), 在内置表 ∪ 站点设置 `extra_number_prefixes` 内为真; `extra_number_prefixes` 的 `re:` 项对整个大写番号 `re.search`. 站点设置 `route_by_number=False` 恒真 (旧行为). prestige 先剥离同捆特典前缀 (`TKTABW-125` 按 `ABW`). official 本就按系列前缀 / 前序 studio 路由, 其 `accepts` = 能解析出厂商官网, 只为在引擎处跳过时省掉每部一条的 search miss 日志.
 - **执行**: 引擎在每段发请求前 (`_drop_unrouted`) 对有 `accepts` 的来源判定, 返回假的节点记成已处理的空结果, 与「来源不可用」同一语义: 不进 `failed` / `sites_queried`, 不调用 `invoke_source`, 不写站点结果. 已有该来源快照的节点照常复用, 不受路由影响. 插件来源没有 `accepts` 时一律参与. 没有「手动指定单站」的入口 (来源只由类型路由决定), 要无视路由就关掉该站的 `route_by_number`.
 
