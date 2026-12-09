@@ -137,3 +137,74 @@ async def test_later_unfinished_scrape_does_not_clear(client: AsyncClient, repo:
     first = await _done_scrape(repo, "BBB-004", {**_FAILED_RESULT, "metadata_id": 504})
     await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "BBB-004"})  # 排队中, 还没结果
     assert await _group_count(client, await _group_of(repo, first)) == 1
+
+
+async def test_later_scrape_without_translation_does_not_clear(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    first = await _done_scrape(repo, "BBB-005", {**_FAILED_RESULT, "metadata_id": 505})
+    gid = await _group_of(repo, first)
+    # 翻译器未启用的刮削没跑翻译, 不算补译
+    await _done_scrape(repo, "BBB-005", {**_CLEAN_RESULT, "metadata_id": 505, "translation_ran": False})
+    assert await _group_count(client, gid) == 1
+    # 之后跑了翻译且成功的才清掉
+    await _done_scrape(repo, "BBB-005", {**_CLEAN_RESULT, "metadata_id": 505, "translation_ran": True})
+    assert await _group_count(client, gid) == 0
+
+
+async def test_result_without_metadata_id_still_counts(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    first = await _done_scrape(repo, "BBB-006", _FAILED_RESULT)
+    await _done_scrape(repo, "BBB-006", _CLEAN_RESULT)  # 没有 metadata_id, 无法判定覆盖
+    assert await _group_count(client, await _group_of(repo, first)) == 1
+
+
+async def test_only_done_tasks_count(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    done = await _done_scrape(repo, "BBB-007", {**_FAILED_RESULT, "metadata_id": 507})
+    failed = await _done_scrape(repo, "BBB-008", {**_FAILED_RESULT, "metadata_id": 508})
+    async with repo._write_session() as session:
+        await session.exec(update(Task).where(col(Task.id) == failed).values(status=TaskStatus.FAILED))  # type: ignore[arg-type]
+        await session.commit()
+    assert await _group_count(client, await _group_of(repo, done)) == 1
+
+
+async def test_row_flag_matches_group_count(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    old = await _done_scrape(repo, "BBB-009", {**_FAILED_RESULT, "metadata_id": 509})
+    new = await _done_scrape(repo, "BBB-009", {**_CLEAN_RESULT, "metadata_id": 509})
+    items = {item["id"]: item for item in (await client.get("tasks")).json()["items"]}
+    assert items[old]["translation_failed"] is False  # 已被后来的补译覆盖, 与组徽标同口径
+    assert items[new]["translation_failed"] is False
+    assert (await client.get(f"tasks/{old}")).json()["translation_failed"] is False
+
+
+async def test_clause_uses_uncorrelated_subquery(repo: Repository) -> None:
+    """子查询必须是不相关的 (整条语句只算一次); 相关子查询在大库上按行重算, 6 万任务时要几分钟."""
+    from sqlalchemy import text
+    from sqlmodel import select
+
+    from amane.db.repos.tasks import translation_failed_clause
+
+    stmt = select(Task.id).where(translation_failed_clause())
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    async with repo._session() as session:
+        rows = (await session.exec(text("EXPLAIN QUERY PLAN " + compiled))).all()  # type: ignore[call-overload]
+    plan = " | ".join(str(r) for r in rows)
+    assert "CORRELATED" not in plan.upper(), plan
+
+
+async def test_many_tasks_count_is_fast(repo: Repository) -> None:
+    import time
+
+    async with repo._write_session() as session:
+        for i in range(3000):
+            base = {"type": "scrape", "field_sources": {}, "failed_sites": [], "metadata_id": i % 1000}
+            if i % 3 == 0:
+                base["translation_failed"] = ["plot"]  # type: ignore[assignment]
+            session.add(Task(type=TaskType.SCRAPE, status=TaskStatus.DONE, payload={}, result=base))
+        await session.commit()
+    t0 = time.monotonic()
+    counts = await repo.translation_failed_counts_by_group([1])
+    elapsed = time.monotonic() - t0
+    assert elapsed < 5, elapsed
+    assert isinstance(counts, dict)

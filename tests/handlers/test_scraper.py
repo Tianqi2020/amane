@@ -875,6 +875,8 @@ class TestScrapeTranslation:
         assert result.result.translation_failures == []
         payload = result.result.model_dump(mode="json")
         assert "translation_failed" not in payload and "translation_failures" not in payload
+        # 翻译器未启用: 载荷里记 translation_ran=false, 这次刮削不算补译
+        assert result.result.translation_ran is False and payload["translation_ran"] is False
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_unavailable_service_logs_one_summary_error(self, repo: Repository, factory, resource_store):
