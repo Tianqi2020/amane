@@ -35,6 +35,7 @@ from ..models.tasks import (
     TaskResumeRequest,
     TaskResumeResponse,
     TaskResumeStatus,
+    TaskWorkerHoldRequest,
     TaskWorkerResponse,
 )
 from ..support.task_batch import execute_task_batch
@@ -254,23 +255,53 @@ async def get_task_schema() -> dict:
 
 
 @router.get("/worker")
-async def get_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
-    return TaskWorkerResponse(paused=runtime.worker.is_paused)
+async def get_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
+    return _worker_state(runtime, config)
+
+
+def _worker_state(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
+    return TaskWorkerResponse(paused=runtime.worker.is_paused, held_types=list(config.hot.worker.held_types))
+
+
+async def _set_held_types(config: ConfigDep, types: list[TaskType], *, hold: bool) -> None:
+    current = list(config.hot.worker.held_types)
+    wanted = set(types)
+    held = list(dict.fromkeys([*current, *types])) if hold else [t for t in current if t not in wanted]
+    if held != current:
+        config.update({"worker": {"held_types": [str(t) for t in held]}})
+
+
+@router.post("/worker/hold")
+async def hold_task_types(
+    req: Annotated[TaskWorkerHoldRequest, Body(...)], runtime: RuntimeDep, config: ConfigDep
+) -> TaskWorkerResponse:
+    """挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致."""
+    await _set_held_types(config, req.types, hold=True)
+    return _worker_state(runtime, config)
+
+
+@router.post("/worker/release")
+async def release_task_types(
+    req: Annotated[TaskWorkerHoldRequest, Body(...)], runtime: RuntimeDep, config: ConfigDep
+) -> TaskWorkerResponse:
+    """放行这些类型."""
+    await _set_held_types(config, req.types, hold=False)
+    return _worker_state(runtime, config)
 
 
 @router.post("/worker/pause")
-async def pause_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
+async def pause_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
     runtime.worker.set_paused(True)
-    return TaskWorkerResponse(paused=True)
+    return _worker_state(runtime, config)
 
 
 @router.post("/worker/resume")
-async def resume_task_worker(runtime: RuntimeDep) -> TaskWorkerResponse:
+async def resume_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
     # 启动时等待决定的暂停: 直接恢复等同选「继续」, 待决定状态一并清掉.
     async with runtime.resume_lock:
         runtime.resume_pending = False
         runtime.worker.set_paused(False)
-    return TaskWorkerResponse(paused=False)
+    return _worker_state(runtime, config)
 
 
 @router.get("/resume")
