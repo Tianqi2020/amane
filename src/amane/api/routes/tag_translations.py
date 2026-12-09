@@ -1,0 +1,64 @@
+"""标签译名表: 查看原文与译名, 改译名时库里的影片与 NFO 跟着改."""
+
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+
+from ...db.models import FacetKind, TagTranslation
+from ..deps import ConfigDep, RepoDep
+from ..models.tag_translations import (
+    TagTranslationItem,
+    TagTranslationListResponse,
+    TagTranslationUpdateRequest,
+    TagTranslationUpdateResponse,
+)
+from ..support.facet_sync import submit_change_sync
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/tag-translations", tags=["tag-translations"])
+
+
+def _item(row: TagTranslation) -> TagTranslationItem:
+    assert row.id is not None
+    return TagTranslationItem(
+        id=row.id,
+        source=row.source,
+        translated=row.translated,
+        target_lang=row.target_lang,
+        manual=row.manual,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get("")
+async def list_tag_translations(
+    repo: RepoDep,
+    search: Annotated[str | None, Query(description="按原文或译名搜索")] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+) -> TagTranslationListResponse:
+    rows, total = await repo.list_tag_translations(search=search, offset=offset, limit=limit)
+    return TagTranslationListResponse(items=[_item(row) for row in rows], total=total)
+
+
+@router.patch("/{translation_id}")
+async def update_tag_translation(
+    translation_id: int, req: TagTranslationUpdateRequest, repo: RepoDep, config: ConfigDep
+) -> TagTranslationUpdateResponse:
+    """改译名并置为手动. 库里用旧译名的标签换成新译名 (新译名已存在则合并), 并同步受影响影片的 NFO."""
+    try:
+        change = await repo.set_tag_translation(translation_id, req.translated)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if change is None:
+        raise HTTPException(status_code=404, detail="译名不存在")
+    sync: list[int] = []
+    changed = 0
+    if change.facet is not None:
+        changed = len(change.facet.changes)
+        sync = await submit_change_sync(repo, config, FacetKind.TAG, change.facet)
+    logger.info("tag translation updated", translation_id=translation_id, changed_metadata=changed, nfo_sync_tasks=sync)
+    return TagTranslationUpdateResponse(item=_item(change.item), changed_metadata=changed, sync_task_ids=sync)
