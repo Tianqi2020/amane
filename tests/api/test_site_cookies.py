@@ -145,6 +145,8 @@ async def test_manual_cookie_value_edit_drops_stale_expiry(
 
     entry = site_entry()
     entry["cookie"] = {**entry["cookie"], "dm": "NEW-VALUE"}  # dm 改值; tmp 值与过期记录原样带回
+    # 只有登录 cookie、没有 cf_clearance 时 javlibrary 会预切换过盾 (Q78); 这里要验证直连发出的 cookie
+    entry["use_browser"] = "off"
     patched = await client.patch("config", json={"scraping": {"site_config": {"javlibrary": entry}}})
     assert patched.status_code == 200, patched.text
 
