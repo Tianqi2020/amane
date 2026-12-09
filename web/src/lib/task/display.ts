@@ -18,6 +18,7 @@ import {
   IconSearch,
   IconSparkles,
   IconTagOff,
+  IconTags,
   IconTrashX,
   IconUser,
   IconZoomExclamation,
@@ -56,6 +57,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   facet_dedup: IconArrowMerge,
   nfo_field_sync: IconFileText,
   nfo_tag_repair: IconTagOff,
+  genre_canonicalize: IconTags,
   tag_translation_repair: IconLanguage,
 });
 

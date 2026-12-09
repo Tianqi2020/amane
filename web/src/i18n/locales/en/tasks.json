@@ -96,6 +96,7 @@
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
+    "genre_canonicalize": "Canonicalize tags to genre table",
     "nfo_tag_repair": "Clean legacy NFO tags",
     "tag_translation_repair": "Repair tag translations"
   },
@@ -234,6 +235,19 @@
       "reorganize": "Reorganize queued {{value}}",
       "skippedUnorganized": "Skipped (staging library) {{value}}"
     },
+    "genreCanonicalize": {
+      "filmsChanged": "Films changed {{value}}",
+      "tagsBefore": "Tags in use {{value}}",
+      "tagsAfter": "After {{value}}",
+      "mapped": "Renamed to genre {{value}}",
+      "attrDropped": "Attributes dropped {{value}}",
+      "kept": "Renamed to canonical {{value}}",
+      "pendingReview": "Pending review {{value}}",
+      "llmDecided": "Decided by LLM {{value}}",
+      "seeded": "Seeded {{value}}",
+      "translationFailed": "Translation failed {{value}}",
+      "preview": "Preview (nothing written)"
+    },
     "nfoTagRepair": {
       "filmsChanged": "Films changed {{value}}",
       "marksRemoved": "File marks and label tags removed {{value}}",
@@ -296,6 +310,7 @@
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
+      "genre_canonicalize": "Canonicalize tags to genre table",
       "nfo_tag_repair": "Clean legacy NFO tags",
       "tag_translation_repair": "Repair tag translations"
     },
@@ -577,6 +592,20 @@
       "subscribe": {
         "label": "Subscribe after refresh",
         "description": "Subscribe this series' catalog; only valid together with a series"
+      }
+    },
+    "genre_canonicalize": {
+      "dry_run": {
+        "label": "Preview only",
+        "description": "Compute the same numbers without writing the library or using the network"
+      },
+      "use_llm": {
+        "label": "LLM judges unknown tags",
+        "description": "Let the LLM judge tags missing from the genre table and seed (needs the NFO import LLM enabled)"
+      },
+      "tags": {
+        "label": "Tags",
+        "description": "Only films carrying these tags; empty means the whole library"
       }
     },
     "facet_dedup": {

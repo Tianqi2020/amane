@@ -98,6 +98,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <NfoFieldSyncCounts result={result} />;
     case "nfo_tag_repair":
       return <NfoTagRepairCounts result={result} />;
+    case "genre_canonicalize":
+      return <GenreCanonicalizeCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "test_mode_undo":
@@ -251,6 +253,61 @@ function NfoFieldSyncCounts({
       {reorganize > 0 && (
         <Badge variant="light" color="blue">
           {t("result.nfoSync.reorganize", { value: reorganize })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+export function GenreCanonicalizeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "genre_canonicalize" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Group gap="xs">
+      {result.dry_run && (
+        <Badge variant="filled" color="yellow">
+          {t("result.genreCanonicalize.preview")}
+        </Badge>
+      )}
+      <Badge variant="light" color="blue">
+        {t("result.genreCanonicalize.filmsChanged", { value: result.films_changed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.genreCanonicalize.tagsBefore", { value: result.tags_before ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.genreCanonicalize.tagsAfter", { value: result.tags_after ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.genreCanonicalize.mapped", { value: result.mapped ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.genreCanonicalize.attrDropped", { value: result.attr_dropped ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.genreCanonicalize.kept", { value: result.kept ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="yellow">
+        {t("result.genreCanonicalize.pendingReview", { value: result.pending_review ?? 0 })}
+      </Badge>
+      {(result.llm_decided ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.genreCanonicalize.llmDecided", { value: result.llm_decided ?? 0 })}
+        </Badge>
+      )}
+      {(result.seeded ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.genreCanonicalize.seeded", { value: result.seeded ?? 0 })}
+        </Badge>
+      )}
+      {(result.translation_failed ?? 0) > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.genreCanonicalize.translationFailed", {
+            value: result.translation_failed ?? 0,
+          })}
         </Badge>
       )}
     </Group>

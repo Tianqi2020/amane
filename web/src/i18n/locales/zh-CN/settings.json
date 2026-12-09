@@ -827,6 +827,7 @@
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
           "nfo_tag_repair": "清理旧 NFO 标签"
         },
         "$": {
@@ -851,6 +852,7 @@
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
             "tag_translation_repair": "修复译名与标签",
+            "genre_canonicalize": "收敛标签",
             "nfo_tag_repair": "清理旧 NFO 标签"
           }
         }
