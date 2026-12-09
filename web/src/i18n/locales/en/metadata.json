@@ -522,6 +522,10 @@
     "auto": "Automatic",
     "manual": "Manual",
     "retranslateNote": "Films already in the library are not re-translated automatically. To re-translate their tags from this table, select them in the film list and use \"Scrape\" (does not re-fetch cached data), not \"Force Scrape\".",
-    "openMetadata": "Open film list"
+    "openMetadata": "Open film list",
+    "repair": "Repair translations and tags",
+    "repairTitle": "Repair tag translations and tag glyphs",
+    "repairBody": "This will: 1. delete automatic translations whose original has no kana and no letters (such tags are only glyph-converted and never stored), together with the Chinese-to-Japanese alias rules they produced; 2. rename library tags to the target glyphs (kanji-only tags are converted, tags with kana follow the table, same-key tags are merged); 3. rename library tags named after a deleted translation back to the target glyphs of their original; 4. rewrite NFO files of affected films (controlled by the NFO rewrite setting; staging libraries are not touched). Requires tag translation on with a Chinese target; safe to run again.",
+    "repairSubmitted": "Repair task submitted; see the task page for the result."
   }
 }
