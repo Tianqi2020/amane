@@ -5294,6 +5294,11 @@ export const GenreCanonicalizeResultSchema = {
             title: 'Translation Failed',
             default: 0
         },
+        blocked: {
+            type: 'integer',
+            title: 'Blocked',
+            default: 0
+        },
         split: {
             type: 'integer',
             title: 'Split',
