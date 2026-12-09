@@ -4,9 +4,12 @@ import asyncio
 import random
 import tracemalloc
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from curl_cffi.const import CurlECode
+from curl_cffi.requests.exceptions import IncompleteRead
 
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings, SiteConfig
@@ -84,7 +87,7 @@ class _StubResponse:
         headers: dict[str, str] | None = None,
         chunks: Iterable[bytes] | None = None,
         stream: bool = False,
-        fail_at_end: bool = False,
+        fail_at_end: Exception | None = None,
     ) -> None:
         self.url = url
         self.content = content
@@ -98,8 +101,8 @@ class _StubResponse:
     async def aiter_content(self) -> AsyncIterator[bytes]:
         for chunk in self._chunks:
             yield chunk
-        if self._fail_at_end:
-            raise ConnectionResetError("stream cut")
+        if self._fail_at_end is not None:
+            raise self._fail_at_end
 
     async def aclose(self) -> None:
         return
@@ -133,30 +136,44 @@ class _RangeStubSession:
         honor_range: bool = True,
         declare_length: int | None = None,
         piece: int = 64 * 1024,
+        extra_headers: dict[str, str] | None = None,
+        cut_error: Exception | None = None,
+        total_on_resume: int | None = None,
     ) -> None:
         self._body = body
         self._cut_after = list(cut_after or [])
         self._honor_range = honor_range
         self._declare_length = declare_length
         self._piece = piece
+        self._extra_headers = extra_headers or {}
+        self._cut_error = cut_error
+        self._total_on_resume = total_on_resume
         self.calls: list[tuple[str, str | None]] = []
+        self.if_range: list[str | None] = []
 
     async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
         rng = (kwargs.get("headers") or {}).get("Range")
         self.calls.append((method, rng))
+        self.if_range.append((kwargs.get("headers") or {}).get("If-Range"))
         offset = int(rng.removeprefix("bytes=").removesuffix("-")) if rng and self._honor_range else 0
         payload = self._body[offset:]
         length = self._declare_length if self._declare_length is not None and offset == 0 else len(payload)
-        headers = {"Content-Length": str(length)}
+        headers = {"Content-Length": str(length), **self._extra_headers}
         status = 200
         if offset:
             status = 206
-            headers["Content-Range"] = f"bytes {offset}-{len(self._body) - 1}/{len(self._body)}"
+            total = self._total_on_resume if self._total_on_resume is not None else len(self._body)
+            headers["Content-Range"] = f"bytes {offset}-{len(self._body) - 1}/{total}"
         cut = self._cut_after.pop(0) if self._cut_after else None
         sent = payload if cut is None else payload[:cut]
         chunks = (sent[i : i + self._piece] for i in range(0, len(sent), self._piece))
         return _StubResponse(
-            url=url, status=status, headers=headers, chunks=chunks, stream=True, fail_at_end=cut is not None
+            url=url,
+            status=status,
+            headers=headers,
+            chunks=chunks,
+            stream=True,
+            fail_at_end=(self._cut_error or IncompleteRead("cut", CurlECode.PARTIAL_FILE)) if cut is not None else None,
         )
 
 
@@ -579,6 +596,136 @@ class TestStreamingDownload:
         assert ok is True
         assert (tmp_path / "big.mp4").stat().st_size == size
         assert peak < size // 4
+
+    @pytest.mark.asyncio
+    async def test_content_encoding_restarts_without_range(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """带 Content-Encoding 的应答断流后不发 Range (已写的是解码后的字节): 从头重下, 内容不重复."""
+        session = _RangeStubSession(
+            _STREAM_BODY, cut_after=[300_000], extra_headers={"Content-Encoding": "gzip"}, declare_length=None
+        )
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls == [("GET", None), ("GET", None)]
+        assert (tmp_path / "a.mp4").read_bytes() == _STREAM_BODY
+
+    @pytest.mark.asyncio
+    async def test_resume_sends_if_range(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """续传带 If-Range: 强 ETag 优先, 弱 ETag 不用, 退到 Last-Modified."""
+        strong = _RangeStubSession(_STREAM_BODY, cut_after=[300_000], extra_headers={"ETag": '"abc"'})
+        assert await _stream_client(monkeypatch, strong).download("https://pics.example/a", tmp_path / "a") is True
+        assert strong.if_range == [None, '"abc"']
+
+        weak = _RangeStubSession(
+            _STREAM_BODY,
+            cut_after=[300_000],
+            extra_headers={"ETag": 'W/"x"', "Last-Modified": "Mon, 01 Jan 2024 00:00:00 GMT"},
+        )
+        assert await _stream_client(monkeypatch, weak).download("https://pics.example/b", tmp_path / "b") is True
+        assert weak.if_range == [None, "Mon, 01 Jan 2024 00:00:00 GMT"]
+
+    @pytest.mark.asyncio
+    async def test_resume_total_change_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """续传应答的总长与首次不同: 资源中途变了, 判失败而不是拼出混合文件."""
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000], total_on_resume=len(_STREAM_BODY) + 5)
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_non_curl_error_is_not_resumed(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """读流中的程序错误不是断流: 记日志并失败, 不重发请求."""
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[100_000], cut_error=ValueError("bug"))
+        client = _stream_client(monkeypatch, session)
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_replace_retries_permission_error(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """目标被短暂占用时改名重试."""
+        session = _RangeStubSession(_STREAM_BODY[:1000])
+        client = _stream_client(monkeypatch, session)
+        real_replace = Path.replace
+        failures = 2
+
+        def flaky(self: Path, target: Any) -> Path:
+            nonlocal failures
+            if failures:
+                failures -= 1
+                raise PermissionError("busy")
+            return real_replace(self, target)
+
+        monkeypatch.setattr(Path, "replace", flaky)
+
+        assert await client.download("https://pics.example/a.bin", tmp_path / "a.bin") is True
+        assert (tmp_path / "a.bin").read_bytes() == _STREAM_BODY[:1000]
+
+    @pytest.mark.asyncio
+    async def test_real_socket_cut_resumes_with_range(self, tmp_path):
+        """真实上游: 第一次只发一半就断连, Range 请求回 206 补齐; 共 2 次 GET, 内容一致.
+
+        curl 的读流异常是 OSError 子类, 判成写盘失败就不会续传, 只有真实连接才能暴露.
+        """
+        body = bytes(range(256)) * 4096
+        half = len(body) // 2
+        requests: list[str | None] = []
+
+        async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            raw = await reader.readuntil(b"\r\n\r\n")
+            rng = next(
+                (
+                    line.split(b":", 1)[1].strip().decode()
+                    for line in raw.split(b"\r\n")
+                    if line.lower().startswith(b"range:")
+                ),
+                None,
+            )
+            requests.append(rng)
+            try:
+                if rng is None:
+                    writer.write(
+                        f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                    )
+                    writer.write(body[:half])
+                    await writer.drain()
+                    writer.transport.abort()  # 声明了整份却只发一半就断
+                    return
+                offset = int(rng.removeprefix("bytes=").removesuffix("-"))
+                payload = body[offset:]
+                writer.write(
+                    (
+                        f"HTTP/1.1 206 Partial Content\r\nContent-Length: {len(payload)}\r\n"
+                        f"Content-Range: bytes {offset}-{len(body) - 1}/{len(body)}\r\nConnection: close\r\n\r\n"
+                    ).encode()
+                )
+                writer.write(payload)
+                await writer.drain()
+            finally:
+                writer.close()
+                with suppress(Exception):
+                    await writer.wait_closed()
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        try:
+            ok = await asyncio.wait_for(
+                client.download(f"http://127.0.0.1:{port}/a.mp4", tmp_path / "a.mp4"), timeout=30
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+            await client.close()
+
+        assert ok is True
+        assert len(requests) == 2
+        assert requests[0] is None and requests[1] is not None and requests[1].startswith("bytes=")
+        assert (tmp_path / "a.mp4").read_bytes() == body
 
     @pytest.mark.asyncio
     async def test_reject_final_url_skips_body(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
