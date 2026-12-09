@@ -209,3 +209,6 @@ androidapp/*.keystore
 
 # parley discussion workspaces created by tooling — never track
 .parley/
+
+# 打包前由 scripts/write_build_info.py 生成
+src/amane/_build_commit.py
