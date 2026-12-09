@@ -6,7 +6,7 @@ import structlog
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...config import NfoConfig
-from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskType
+from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind, TaskType
 from ...db.repos import NfoReviewRow
 from ...enums import MetadataField
 from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
@@ -150,7 +150,10 @@ async def readjudicate_nfo_reviews(
         )
         for f in files
     ]
-    created = await repo.submit_scrape_tasks(payloads)
+    group = await repo.create_task_group(
+        TaskGroupKind.READJUDICATE, "", {"library_id": req.library_id, "matched": len(files)}
+    )
+    created = await repo.submit_scrape_tasks(payloads, group_id=group.id)
     task_ids = [task.id for task, _ in created if task.id is not None]
     overwritten = sum(1 for _, was in created if was)
     logger.info("nfo readjudicate submitted", matched=len(files), submitted=len(task_ids), overwritten=overwritten)

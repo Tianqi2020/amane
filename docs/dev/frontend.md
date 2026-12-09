@@ -94,7 +94,7 @@ Settings、任务提交、定时创建、metadata 编辑共用 `components/schem
 
 ## 实时与状态
 
-`lib/connection.ts` 是模块级 WS 单例 (指数退避 + 断连轮询降级), 入站经 `parseWSEvent` 窄化. 任务查询的失效必须用同形对象前缀 (`[{ _id: "getTaskChildren" }]`), hey-api 生成的 query key 不是字符串前缀.
+`lib/connection.ts` 是模块级 WS 单例 (指数退避 + 断连轮询降级), 入站经 `parseWSEvent` 窄化. 任务查询的失效必须用同形对象前缀 (`[{ _id: "getTaskChildren" }]`), hey-api 生成的 query key 不是字符串前缀. 任务页默认是分组视图 (`components/task/task-group-panel.tsx`: 顶部总览、一次请求一行、展开后行内分页的单任务树复用 `TaskTree`; 搜索参数 `view=tasks` 回到旧的全部任务树). 分组查询 (`listTaskGroups` / `getTaskOverview` / `listTaskGroupTasks`) 只在服务端合并节流后的 `task_group.updated` 与断线轮询时失效 (`invalidateTaskGroupQueries`), 不随逐条 `task.*` 事件失效.
 
 | 数据 | 存储位置 |
 |------|--------|

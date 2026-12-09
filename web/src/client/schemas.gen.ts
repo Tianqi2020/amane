@@ -11126,6 +11126,11 @@ export const OrganizeResultSchema = {
             type: 'integer',
             title: 'Skipped'
         },
+        already_organized: {
+            type: 'integer',
+            title: 'Already Organized',
+            default: 0
+        },
         conflicted: {
             type: 'integer',
             title: 'Conflicted'
@@ -11215,6 +11220,12 @@ export const OrganizeSubmissionSchema = {
             ],
             title: 'Media File Ids',
             description: '勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引'
+        },
+        skip_organized: {
+            type: 'boolean',
+            title: 'Skip Organized',
+            description: '自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized',
+            default: false
         },
         prune_empty_dirs: {
             type: 'boolean',
@@ -14980,6 +14991,7 @@ export const SiteConfigSchema = {
         use_proxy: {
             type: 'boolean',
             title: 'Use Proxy',
+            description: '关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)',
             default: true
         },
         proxy: {
@@ -14991,7 +15003,8 @@ export const SiteConfigSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Proxy'
+            title: 'Proxy',
+            description: '该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理'
         },
         use_browser: {
             $ref: '#/components/schemas/BrowserMode',
@@ -16106,6 +16119,335 @@ export const TaskChildStatusCountsSchema = {
     description: '直接后继按状态计数. 四字段之和等于 child_count.'
 } as const;
 
+export const TaskGroupClearGroupSchema = {
+    properties: {
+        group_id: {
+            type: 'integer',
+            title: 'Group Id'
+        },
+        deleted: {
+            type: 'integer',
+            title: 'Deleted',
+            default: 0
+        },
+        skipped_status: {
+            type: 'integer',
+            title: 'Skipped Status',
+            default: 0
+        },
+        skipped_pending_descendants: {
+            type: 'integer',
+            title: 'Skipped Pending Descendants',
+            default: 0
+        },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
+        skipped_other_group_descendants: {
+            type: 'integer',
+            title: 'Skipped Other Group Descendants',
+            default: 0
+        },
+        removed: {
+            type: 'boolean',
+            title: 'Removed',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'group_id'
+    ],
+    title: 'TaskGroupClearGroup',
+    description: '一个组的清除结果 (任务数).'
+} as const;
+
+export const TaskGroupClearRequestSchema = {
+    properties: {
+        group_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Group Ids',
+            description: 'None = 全部分组'
+        },
+        include_failed: {
+            type: 'boolean',
+            title: 'Include Failed',
+            description: '同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupClearRequest'
+} as const;
+
+export const TaskGroupClearResponseSchema = {
+    properties: {
+        cleared: {
+            type: 'integer',
+            title: 'Cleared',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        deleted_tasks: {
+            type: 'integer',
+            title: 'Deleted Tasks',
+            default: 0
+        },
+        skipped_status: {
+            type: 'integer',
+            title: 'Skipped Status',
+            default: 0
+        },
+        skipped_pending_descendants: {
+            type: 'integer',
+            title: 'Skipped Pending Descendants',
+            default: 0
+        },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
+        skipped_other_group_descendants: {
+            type: 'integer',
+            title: 'Skipped Other Group Descendants',
+            default: 0
+        },
+        groups: {
+            items: {
+                $ref: '#/components/schemas/TaskGroupClearGroup'
+            },
+            type: 'array',
+            title: 'Groups'
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupClearResponse'
+} as const;
+
+export const TaskGroupCountsSchema = {
+    properties: {
+        queued: {
+            type: 'integer',
+            title: 'Queued',
+            default: 0
+        },
+        running: {
+            type: 'integer',
+            title: 'Running',
+            default: 0
+        },
+        done: {
+            type: 'integer',
+            title: 'Done',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        cancelled: {
+            type: 'integer',
+            title: 'Cancelled',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupCounts',
+    description: '按状态的任务数.'
+} as const;
+
+export const TaskGroupItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            $ref: '#/components/schemas/TaskGroupKind'
+        },
+        title: {
+            type: 'string',
+            title: 'Title',
+            default: ''
+        },
+        params: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Params'
+        },
+        status: {
+            $ref: '#/components/schemas/TaskGroupStatus'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        counts: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        percent: {
+            type: 'integer',
+            title: 'Percent'
+        },
+        phases: {
+            $ref: '#/components/schemas/TaskGroupPhases'
+        },
+        eta_seconds: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Eta Seconds'
+        },
+        organize_waiting: {
+            type: 'boolean',
+            title: 'Organize Waiting',
+            default: false
+        },
+        awaiting_review: {
+            type: 'integer',
+            title: 'Awaiting Review',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'status',
+        'created_at',
+        'total',
+        'counts',
+        'percent',
+        'phases'
+    ],
+    title: 'TaskGroupItem'
+} as const;
+
+export const TaskGroupKindSchema = {
+    type: 'string',
+    enum: [
+        'scan',
+        'submit',
+        'batch_submit',
+        'resume',
+        'retry',
+        'readjudicate',
+        'retranslate',
+        'schedule',
+        'loose',
+        'history'
+    ],
+    title: 'TaskGroupKind',
+    description: '请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组.'
+} as const;
+
+export const TaskGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/TaskGroupItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        worker_paused: {
+            type: 'boolean',
+            title: 'Worker Paused',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'TaskGroupListResponse'
+} as const;
+
+export const TaskGroupPhasesSchema = {
+    properties: {
+        scrape: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        organize: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        actor: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        },
+        other: {
+            $ref: '#/components/schemas/TaskGroupCounts'
+        }
+    },
+    type: 'object',
+    title: 'TaskGroupPhases',
+    description: '分阶段计数: 刮削 / 整理 / 演员资料 / 其余 (扫描、清理等).'
+} as const;
+
+export const TaskGroupStatusSchema = {
+    type: 'string',
+    enum: [
+        'active',
+        'finished'
+    ],
+    title: 'TaskGroupStatus',
+    description: '组内仍有排队 / 运行中的任务为 ACTIVE, 否则 FINISHED. 缓存值, 以组内任务实际状态为准.'
+} as const;
+
+export const TaskGroupTaskListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/TaskListItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'TaskGroupTaskListResponse'
+} as const;
+
 export const TaskListItemSchema = {
     properties: {
         id: {
@@ -16309,6 +16651,51 @@ export const TaskLogPageSchema = {
     },
     type: 'object',
     title: 'TaskLogPage'
+} as const;
+
+export const TaskOverviewResponseSchema = {
+    properties: {
+        scrape: {
+            type: 'integer',
+            title: 'Scrape',
+            default: 0
+        },
+        organize: {
+            type: 'integer',
+            title: 'Organize',
+            default: 0
+        },
+        actor: {
+            type: 'integer',
+            title: 'Actor',
+            default: 0
+        },
+        active_groups: {
+            type: 'integer',
+            title: 'Active Groups',
+            default: 0
+        },
+        worker_paused: {
+            type: 'boolean',
+            title: 'Worker Paused',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'TaskOverviewResponse',
+    description: '全局还剩多少 (排队 + 运行中).'
+} as const;
+
+export const TaskPhaseSchema = {
+    type: 'string',
+    enum: [
+        'scrape',
+        'organize',
+        'actor',
+        'other'
+    ],
+    title: 'TaskPhase',
+    description: '分阶段计数的阶段; 同一影片的刮削 → 整理 → 演员资料各算一个阶段.'
 } as const;
 
 export const TaskResponseSchema = {

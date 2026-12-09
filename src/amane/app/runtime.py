@@ -404,6 +404,8 @@ class AppRuntime:
             get_hot=lambda: self.config.hot,
         )
         self.worker.set_paused(paused)
+        # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.
+        self.repo.set_group_notifier(self.worker.notify_groups)
 
         if self.agent_service is not None:
             self.agent_service.rebuild(hot.agent)
