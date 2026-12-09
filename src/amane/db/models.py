@@ -57,6 +57,8 @@ class TaskType(StrEnum):
     ACTOR_PUSH = "actor_push"
     TEST_MODE_UNDO = "test_mode_undo"
     SERIES_REFRESH = "series_refresh"
+    DISCARD = "discard"
+    DISCARD_RESTORE = "discard_restore"
 
 
 class RoutineType(StrEnum):
@@ -315,6 +317,12 @@ class Metadata(SQLModel, table=True):
     locked_fields: list[str] = Field(
         default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
     )
+
+    #: 弃置时刻; 非空即「弃置」状态 (视频已打成 rar 移出媒体库), 列单独存是为了筛选. 只经弃置 / 撤销任务写入,
+    #: 不进对外 PATCH, 重新刮削也不碰它.
+    discarded_at: datetime | None = Field(default=None, index=True)
+    #: 弃置的原因、评价与压缩包位置, 形状见 ``db/discard.py::DiscardRecord``; 与 ``discarded_at`` 同生同灭.
+    discard: dict | None = Field(default=None, sa_column=Column(JSON))
 
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)

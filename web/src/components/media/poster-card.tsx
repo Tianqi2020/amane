@@ -1,5 +1,5 @@
 import { AspectRatio, Box, Card, Center, Group, Stack, Text } from "@mantine/core";
-import { IconCalendar, IconStar, IconUser } from "@tabler/icons-react";
+import { IconArchive, IconCalendar, IconStar, IconUser } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -86,8 +86,14 @@ export const PosterCard = memo(function PosterCard({
               ) : undefined
             }
             topRight={
-              item.vr || item.score != null ? (
+              item.vr || item.score != null || item.discarded_at ? (
                 <>
+                  {item.discarded_at && (
+                    <OverlayChip>
+                      <IconArchive size={11} color="var(--mantine-color-orange-4)" />
+                      <OverlayChipLabel>{t("discard.badge")}</OverlayChipLabel>
+                    </OverlayChip>
+                  )}
                   {item.vr && <VrOverlayChip />}
                   {item.score != null && (
                     <OverlayChip>

@@ -2,8 +2,11 @@
 
 import io
 import os
+import stat
+import sys
 from contextlib import contextmanager
 from ipaddress import ip_address
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -23,7 +26,6 @@ from tests.schema_template import copy_schema
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
-    from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -36,6 +38,22 @@ def test_mode_journal(tmp_path: Path) -> Iterator[ChangeJournal]:
     previous = set_journal(journal)
     yield journal
     set_journal(previous)
+
+
+@pytest.fixture
+def fake_rar(tmp_path: Path) -> str:
+    """rar 命令行的替身 (``tests/fake_rar.py``) 的可执行入口路径; 行为由 ``FAKE_RAR_*`` 环境变量控制."""
+    script = Path(__file__).with_name("fake_rar.py")
+    folder = tmp_path / "_fake_rar"
+    folder.mkdir()
+    if sys.platform == "win32":
+        entry = folder / "rar.cmd"
+        entry.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        entry = folder / "rar"
+        entry.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        entry.chmod(entry.stat().st_mode | stat.S_IXUSR)
+    return str(entry)
 
 
 @pytest.fixture

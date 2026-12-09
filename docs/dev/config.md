@@ -112,6 +112,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 模型身份是代码常量 (`src/amane/semantic/models.py` 的 `DEFAULT_SPEC`), 不进配置: 换模型 = 换清单, 旧模型的向量按清单的 `(name, version)` 保留. 两个塔分别判断就绪 — 检索要 tokenizer + 文本塔, 索引要视觉塔, `/semantic/diagnostics` 的 `search_ready` / `index_ready` 各对应一个; 检索未就绪时 503. 只有 `SEMANTIC_INDEX` 任务会下载缺失文件到 `{data_dir}/models/` (断点续传 + SHA256 校验), 检索与增量维护只认本地文件. 后端按平台决定 (macOS Core ML, 其余 ONNX Runtime); 分发精度: 视觉塔只发 fp16 (量化后余弦明显掉点), 文本塔 Core ML 用 8bit palettization (p8)、ONNX 用 fp16. 文本塔空闲超时后释放.
 
+## `discard` (Hot)
+
+`rar_path` (Rar.exe, 默认到常见安装位置与 PATH 里找)、`archive_root` (等待上传文件夹, 空则功能不可用)、`password`、`recovery_percent` (0 到 10)、`preset_reasons` (新原因由弃置接口自动并入). `archive_root` 必须是绝对路径, `PATCH /config` 另校验它不在任何媒体库之内也不包住任何库 (422); `password` 属密钥, 进 secrets 文件并在任务记录导出里脱敏. 流程见 [task-system.md](task-system.md) 弃置.
+
 ## `test_mode` (Hot)
 
 `enabled` 的默认值读环境变量 `AMANE_DEV` (`default_factory`), 显式配置优先. runtime 启动与每次 rebuild 都按它设置账本的 active; 语义见 [task-system.md](task-system.md) 测试模式.

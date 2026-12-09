@@ -115,6 +115,7 @@ function MetaIndexPage() {
 
   const hasFiles = parseHasFiles(search.has_files);
   const vr = parseHasFiles(search.vr);
+  const discarded = parseHasFiles(search.discarded);
   const libraryIds = search.library_id ?? [];
   const { data: librariesData } = useQuery(listLibrariesOptions());
   const libraries = librariesData?.items ?? [];
@@ -142,6 +143,7 @@ function MetaIndexPage() {
   const [initialAdvancedOpen] = useState(
     hasFiles !== null ||
       vr !== null ||
+      discarded !== null ||
       phaseActive ||
       libraryIds.length > 0 ||
       search.match_any != null,
@@ -165,6 +167,7 @@ function MetaIndexPage() {
     library_id: libraryIds.length > 0 ? libraryIds : undefined,
     has_files: hasFiles === null ? undefined : hasFiles,
     vr: vr === null ? undefined : vr,
+    discarded: discarded === null ? undefined : discarded,
     has_subtitle: filePhase.has_subtitle === null ? undefined : filePhase.has_subtitle,
     uncensored: filePhase.uncensored === null ? undefined : filePhase.uncensored,
     mosaic: filePhase.mosaic ?? undefined,
@@ -353,6 +356,16 @@ function MetaIndexPage() {
     });
   }
 
+  function setDiscardedFilter(value: HasFilesFilter) {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        discarded: triToSearch(value),
+        page: 1,
+      }),
+    });
+  }
+
   function setVrFilter(value: HasFilesFilter) {
     void navigate({
       search: (prev) => ({
@@ -394,6 +407,7 @@ function MetaIndexPage() {
     activeKinds.length > 0 ||
     hasFiles !== null ||
     vr !== null ||
+    discarded !== null ||
     phaseActive ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
@@ -587,6 +601,8 @@ function MetaIndexPage() {
           onHasFilesChange={setHasFilesFilter}
           vr={vr}
           onVrChange={setVrFilter}
+          discarded={discarded}
+          onDiscardedChange={setDiscardedFilter}
           filePhase={filePhase}
           onFilePhaseChange={setFilePhaseFilter}
         />
@@ -676,6 +692,13 @@ function MetaIndexPage() {
               color="blue"
               label={`${t("search.vr")}: ${vr ? t("search.yes") : t("search.no")}`}
               onRemove={() => setVrFilter(null)}
+            />
+          )}
+          {discarded !== null && (
+            <BrowseFilterChip
+              color="orange"
+              label={`${t("search.discarded")}: ${discarded ? t("search.yes") : t("search.no")}`}
+              onRemove={() => setDiscardedFilter(null)}
             />
           )}
           {filePhase.has_subtitle !== null && (

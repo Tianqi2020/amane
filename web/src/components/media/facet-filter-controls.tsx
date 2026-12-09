@@ -46,6 +46,9 @@ interface FacetFilterControlsProps {
   /** 片库级 VR 判定 (来自标签), 与文件相位无关. */
   vr: HasFilesFilter;
   onVrChange: (value: HasFilesFilter) => void;
+  /** 弃置状态; null = 不限. */
+  discarded: HasFilesFilter;
+  onDiscardedChange: (value: HasFilesFilter) => void;
   filePhase: FilePhaseFilters;
   onFilePhaseChange: (value: FilePhaseFilters) => void;
 }
@@ -112,6 +115,8 @@ export function FacetFilterControls({
   onHasFilesChange,
   vr,
   onVrChange,
+  discarded,
+  onDiscardedChange,
   filePhase,
   onFilePhaseChange,
 }: FacetFilterControlsProps) {
@@ -156,6 +161,11 @@ export function FacetFilterControls({
             onChange={onHasFilesChange}
           />
           <BooleanFilter label={t("search.vr")} value={vr} onChange={onVrChange} />
+          <BooleanFilter
+            label={t("search.discarded")}
+            value={discarded}
+            onChange={onDiscardedChange}
+          />
           <BooleanFilter
             label={t("search.hasSubtitle")}
             value={filePhase.has_subtitle}

@@ -125,6 +125,8 @@ class OrphanScan:
     trailer_pattern: str | None = None
     patterns: Sequence[str] = ()
     media_extensions: frozenset[str] = MEDIA_EXTENSIONS
+    protected_dirs: tuple[Path, ...] = ()
+    """弃置影片原视频所在的目录: 这些目录及其上级永不判为残留 (只剩 NFO 与图片是有意保留的)."""
 
     @classmethod
     def from_library(
@@ -136,6 +138,7 @@ class OrphanScan:
         trailer_pattern: str | None,
         patterns: Sequence[str],
         media_extensions: frozenset[str] | None,
+        protected_dirs: Sequence[Path] = (),
     ) -> OrphanScan:
         """字幕取库设置与默认值的并集: 清空它表示关闭字幕发现, 不代表 `.srt` 不再是附属文件."""
         merged = tuple(dict.fromkeys([*subtitle_extensions, *DEFAULT_SUBTITLE_EXTENSIONS]))
@@ -146,6 +149,7 @@ class OrphanScan:
             trailer_pattern=trailer_pattern,
             patterns=tuple(patterns),
             media_extensions=media_extensions or MEDIA_EXTENSIONS,
+            protected_dirs=tuple(protected_dirs),
         )
 
     @property
@@ -200,6 +204,8 @@ class OrphanScan:
         if directory == self.library_root or directory == self.scope_dir:
             return None
         if ancestor_has_media or subtree_has_media:
+            return None
+        if any(directory == kept or directory in kept.parents for kept in self.protected_dirs):
             return None
         if subtree_undeletable:
             # 有不可删除的子项 (回收目录、版本库、下载进度): 整个目录不碰.

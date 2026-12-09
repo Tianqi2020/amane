@@ -89,6 +89,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "rescrape":
     case "scan_invalid":
     case "delete":
+    case "discard":
+    case "discard_restore":
       return <EmptyHint visible={!failed} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;

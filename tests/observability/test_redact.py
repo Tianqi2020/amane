@@ -76,6 +76,8 @@ def secret_hot() -> HotSettings:
         pytest.param({"network": {"proxy": "http://u:p@h:1"}}, True, id="代理带凭据"),
         pytest.param({"network": {"proxy": "http://h:1"}}, False, id="代理不带凭据"),
         pytest.param({"agent": {"api_key": "a"}}, True, id="助手密钥"),
+        pytest.param({"discard": {"password": "p"}}, True, id="弃置 rar 密码"),
+        pytest.param({"discard": {"password": ""}}, False, id="弃置 rar 密码为空"),
         pytest.param({"plugins": {"acme.fake": {"config": {"api_token": "secret"}}}}, True, id="插件密钥"),
     ],
 )
@@ -189,6 +191,10 @@ def test_hot_slice_drops_noise(task_type: str, expected: set[str]):
         ),
         pytest.param(
             {"r18": {"read_password": "ro_pass"}}, "r18.read_password", REDACTION_PLACEHOLDER, id="r18 读密码"
+        ),
+        pytest.param({"discard": {"password": "pw"}}, "discard.password", REDACTION_PLACEHOLDER, id="弃置 rar 密码"),
+        pytest.param(
+            {"discard": {"password": "", "archive_root": "D:/up"}}, "discard.archive_root", "D:/up", id="弃置其它项不动"
         ),
         pytest.param(
             {"plugins": {"acmefake": {"config": {"api_token": "secret"}}}},

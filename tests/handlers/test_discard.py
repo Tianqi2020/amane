@@ -1,0 +1,490 @@
+"""DISCARD / DISCARD_RESTORE: 打成 rar 校验后才动原文件; 任何一步失败原文件原样, 数据库不写."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import DiscardConfig, HotSettings
+from amane.db.discard import DiscardRecord
+from amane.db.models import Library, MediaFileStatus, Metadata
+from amane.handlers import (
+    DiscardHandler,
+    DiscardPayload,
+    DiscardRestoreHandler,
+    DiscardRestorePayload,
+    ScanInvalidHandler,
+    ScanInvalidPayload,
+)
+from amane.library import InventoryStore
+from amane.library.journal import ChangeJournal
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+VIDEO = b"video-bytes" * 100
+SUB = b"1\n00:00:01,000 --> 00:00:02,000\nhi\n"
+
+
+@dataclass
+class _Case:
+    repo: Repository
+    hot: HotSettings
+    library: Library
+    metadata: Metadata
+    folder: Path
+    root: Path
+    library_root: Path
+    videos: list[Path]
+    subs: list[Path]
+
+    def discard(self) -> DiscardHandler:
+        return DiscardHandler(self.repo, self.hot)
+
+    def payload(self) -> DiscardPayload:
+        assert self.metadata.id is not None
+        return DiscardPayload(metadata_id=self.metadata.id, reasons=["画质差"], comment="不要了")
+
+    def restore(self) -> DiscardRestoreHandler:
+        return DiscardRestoreHandler(self.repo, self.hot)
+
+    def untouched(self) -> None:
+        for video in self.videos:
+            assert video.read_bytes() == VIDEO
+        for sub in self.subs:
+            assert sub.read_bytes() == SUB
+        assert not [p for p in self.folder.iterdir() if ".amane-discard-" in p.name]
+
+    async def refreshed(self) -> Metadata:
+        assert self.metadata.id is not None
+        fresh = await self.repo.get_metadata(self.metadata.id)
+        assert fresh is not None
+        return fresh
+
+    def archives(self) -> list[Path]:
+        return sorted(self.root.rglob("*.rar"))
+
+
+async def _make(
+    repo: Repository, tmp_path: Path, rar: str, *, stems: tuple[str, ...] = ("ABC-123",), nfo: bool = True
+) -> _Case:
+    lib_root = tmp_path / "lib"
+    folder = lib_root / "ABC-123"
+    folder.mkdir(parents=True)
+    root = tmp_path / "upload"
+    root.mkdir()
+    library = await repo.create_library(name="t", path=str(lib_root), write_nfo=True)
+    assert library.id is not None
+    metadata = await repo.upsert_metadata(number="ABC-123", title="T")
+    assert metadata.id is not None
+    videos: list[Path] = []
+    subs: list[Path] = []
+    for stem in stems:
+        video = folder / f"{stem}.mp4"
+        video.write_bytes(VIDEO)
+        sub = folder / f"{stem}.srt"
+        sub.write_bytes(SUB)
+        videos.append(video)
+        subs.append(sub)
+        await repo.create_media_file(
+            library.id, path=str(video), number="ABC-123", status=MediaFileStatus.SCRAPED, metadata_id=metadata.id
+        )
+    if nfo:
+        (folder / f"{stems[0]}.nfo").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n<movie><title>T</title></movie>\n', encoding="utf-8"
+        )
+    hot = HotSettings(discard=DiscardConfig(rar_path=rar, archive_root=str(root), recovery_percent=0))
+    return _Case(repo, hot, library, metadata, folder, root, lib_root, videos, subs)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_success(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None
+    assert result.result.moved_files == 2
+    assert result.result.leftovers == []
+    assert [Path(p) for p in result.result.archives] == case.archives()
+    assert not case.videos[0].exists() and not case.subs[0].exists()
+    assert not [p for p in case.folder.iterdir() if ".amane-discard-" in p.name]
+    assert [p.name for p in case.archives()] == ["ABC-123.rar"]
+    assert not [p for p in case.root.rglob("*") if p.name.endswith(".partial.rar")]
+    fresh = await case.refreshed()
+    assert fresh.discarded_at is not None
+    record = DiscardRecord.model_validate(fresh.discard)
+    assert record.reasons == ["画质差"] and record.comment == "不要了"
+    assert record.archives[0].video.path == str(case.videos[0])
+    assert await repo.get_media_file_by_path(str(case.videos[0])) is None
+    assert "弃置" in (case.folder / "ABC-123.nfo").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_multi_video_packs_each_once(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar, stems=("ABC-123.cd1", "ABC-123.cd2"))
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert [p.name for p in case.archives()] == ["ABC-123.cd1.rar", "ABC-123.cd2.rar"]
+    assert all(not v.exists() for v in case.videos)
+    record = DiscardRecord.model_validate((await case.refreshed()).discard)
+    assert [len(a.members) for a in record.archives] == [2, 2]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "mode", ["pack_fails", "test_fails", "list_wrong_size", "list_extra", "list_missing", "list_garbage"]
+)
+async def test_discard_rar_trouble_leaves_everything_alone(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    monkeypatch.setenv("FAKE_RAR_MODE", mode)
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False
+    case.untouched()
+    assert case.archives() == []
+    assert not list(case.root.iterdir())  # 本次新建的目录也撤掉了
+    assert (await case.refreshed()).discarded_at is None
+    assert await repo.get_media_file_by_path(str(case.videos[0])) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_second_video_failure_leaves_first_untouched(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar, stems=("ABC-123.cd1", "ABC-123.cd2"))
+    monkeypatch.setenv("FAKE_RAR_MODE", "pack_fails")
+    monkeypatch.setenv("FAKE_RAR_MATCH", "cd2")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False
+    case.untouched()
+    assert case.archives() == []  # 第一个已打好的包也撤掉了
+    assert (await case.refreshed()).discarded_at is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_source_changed_while_packing(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    monkeypatch.setenv("FAKE_RAR_MODE", "mutate_source")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False
+    assert case.archives() == []
+    assert (await case.refreshed()).discarded_at is None
+    assert case.videos[0].exists()  # 原文件还在 (替身给它追加了几个字节, 内容以现状为准)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_refuses_existing_archive(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    target = case.root / "lib" / "ABC-123" / "ABC-123.rar"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"older archive")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False
+    assert str(target) in (result.error or "") and "移走或删除" in (result.error or "")
+    case.untouched()
+    assert target.read_bytes() == b"older archive"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_refuses_when_space_short(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    monkeypatch.setattr("shutil.disk_usage", lambda _p: type("U", (), {"total": 10, "used": 10, "free": 1})())
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False and "空间不足" in (result.error or "")
+    case.untouched()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("archive_root", ["", "MISSING", "INSIDE_LIBRARY"])
+async def test_discard_refuses_bad_archive_root(
+    repo: Repository, tmp_path: Path, fake_rar: str, archive_root: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    value = {"MISSING": str(tmp_path / "nope"), "INSIDE_LIBRARY": str(case.folder)}.get(archive_root, archive_root)
+    case.hot = HotSettings(discard=DiscardConfig(rar_path=fake_rar, archive_root=value))
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False
+    case.untouched()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_refuses_missing_rar_program(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    case.hot = HotSettings(
+        discard=DiscardConfig(rar_path=str(tmp_path / "no-such-rar.exe"), archive_root=str(case.root))
+    )
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False
+    case.untouched()
+    assert (await case.refreshed()).discarded_at is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_refuses_strm_and_missing_video(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert case.library.id is not None
+    pointer = case.folder / "p.strm"
+    pointer.write_text("http://example.invalid/x")
+    await repo.create_media_file(
+        case.library.id,
+        path=str(pointer),
+        number="ABC-123",
+        status=MediaFileStatus.SCRAPED,
+        metadata_id=case.metadata.id,
+    )
+
+    result = await case.discard().handle(case.payload())
+    assert result.success is False and ".strm" in (result.error or "")
+    case.untouched()
+    assert pointer.read_text() == "http://example.invalid/x"
+
+    pointer.unlink()
+    case.videos[0].unlink()
+    result = await case.discard().handle(case.payload())
+    assert result.success is False and "不在磁盘上" in (result.error or "")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_refuses_no_media_unknown_and_already_discarded(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    other = await repo.upsert_metadata(number="ZZZ-001", title="none")
+    assert other.id is not None
+    handler = case.discard()
+
+    assert (await handler.handle(DiscardPayload(metadata_id=other.id))).success is False
+    assert (await handler.handle(DiscardPayload(metadata_id=99999))).success is False
+
+    first = await handler.handle(case.payload())
+    assert first.success is True, first.error
+    again = await handler.handle(case.payload())
+    assert again.success is False and "已是弃置" in (again.error or "")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_db_failure_puts_originals_back(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+
+    async def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("db is gone")
+
+    monkeypatch.setattr(repo, "apply_metadata_discard", boom)
+
+    with pytest.raises(RuntimeError, match="db is gone"):
+        await case.discard().handle(case.payload())
+
+    case.untouched()
+    assert case.archives() == []
+    assert (await case.refreshed()).discarded_at is None
+    assert await repo.get_media_file_by_path(str(case.videos[0])) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_db_returns_none_puts_originals_back(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+
+    async def lost(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(repo, "apply_metadata_discard", lost)
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False and "放回" in (result.error or "")
+    case.untouched()
+    assert case.archives() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_cancel_while_packing_leaves_originals(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    monkeypatch.setenv("FAKE_RAR_MODE", "slow")
+    task = asyncio.create_task(case.discard().handle(case.payload()))
+    await asyncio.sleep(1.5)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    case.untouched()
+    assert case.archives() == []
+    assert not list(case.root.iterdir())
+    assert (await case.refreshed()).discarded_at is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_password_never_in_error(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    case.hot = HotSettings(
+        discard=DiscardConfig(rar_path=fake_rar, archive_root=str(case.root), password="s3cret-pw", recovery_percent=0)
+    )
+    monkeypatch.setenv("FAKE_RAR_MODE", "pack_fails")
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is False
+    assert "s3cret-pw" not in (result.error or "")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_test_mode_keeps_originals_recoverable(
+    repo: Repository, tmp_path: Path, fake_rar: str, test_mode_journal: ChangeJournal
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert not case.videos[0].exists()
+    stored = list((tmp_path / "lib").rglob(".amane_undo/**/*.amane-discard-*"))
+    assert len(stored) == 2  # 测试模式: 原件进存放处而不是真删
+    assert test_mode_journal.effective_entries()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_round_trip(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.cleared_only is False
+    case.untouched()
+    assert case.archives() != []  # rar 保留
+    assert not [p for p in case.root.rglob("*") if p.name.startswith(".amane-restore-")]
+    fresh = await case.refreshed()
+    assert fresh.discarded_at is None and fresh.discard is None
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.metadata_id == case.metadata.id
+    assert "弃置" not in (case.folder / "ABC-123.nfo").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_refuses_when_original_spot_taken(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None
+    case.videos[0].write_bytes(b"someone else")
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+
+    assert result.success is False
+    assert case.videos[0].read_bytes() == b"someone else"
+    assert (await case.refreshed()).discarded_at is not None
+    assert not [p for p in case.root.rglob("*") if p.name.startswith(".amane-restore-")]
+    assert case.archives() != []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_with_missing_archive_requires_clear_only(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None
+    for archive in case.archives():
+        archive.unlink()
+
+    refused = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+    assert refused.success is False and "压缩包不存在" in (refused.error or "")
+    assert (await case.refreshed()).discarded_at is not None
+
+    cleared = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id, clear_only=True))
+    assert cleared.success is True and cleared.result is not None and cleared.result.cleared_only is True
+    assert (await case.refreshed()).discarded_at is None
+    assert not case.videos[0].exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("mode", ["test_fails", "extract_extra", "extract_short"])
+async def test_restore_bad_archive_changes_nothing(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None
+    monkeypatch.setenv("FAKE_RAR_MODE", mode)
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+
+    assert result.success is False
+    assert not case.videos[0].exists()
+    assert (await case.refreshed()).discarded_at is not None
+    assert not [p for p in case.root.rglob("*") if p.name.startswith(".amane-restore-")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_not_discarded_or_unknown(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert case.metadata.id is not None
+
+    not_discarded = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+    unknown = await case.restore().handle(DiscardRestorePayload(metadata_id=424242))
+
+    assert not_discarded.success is False and "不是弃置" in (not_discarded.error or "")
+    assert unknown.success is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discarded_folder_is_not_reported_as_orphan(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """弃置后番号文件夹只剩 NFO: 清理清单不把它当残留, 没有视频的普通文件夹照旧进清单."""
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    plain = case.library_root / "OLD-001"
+    plain.mkdir()
+    (plain / "OLD-001.nfo").write_text("<movie/>")
+    for folder in (case.folder, plain):
+        for item in (*folder.iterdir(), folder):
+            os.utime(item, (1_000_000_000, 1_000_000_000))
+    store = InventoryStore()
+    assert case.library.id is not None
+
+    payload = ScanInvalidPayload(library_id=case.library.id)
+    await payload.resolve(repo)
+    result = await ScanInvalidHandler(repo, case.hot, store).handle(payload)
+
+    assert result.success is True and result.result is not None
+    inventory = store.get(result.result.inventory_id)
+    assert inventory is not None
+    paths = {entry.path.name for entry in inventory.entries}
+    assert "OLD-001" in paths
+    assert "ABC-123" not in paths and "ABC-123.nfo" not in paths
