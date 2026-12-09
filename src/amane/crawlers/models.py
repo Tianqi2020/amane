@@ -6,12 +6,31 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
+from ..parsing.duration import judge_duration_group
 from ..utils.dates import normalize_calendar_date
 
 if TYPE_CHECKING:
     from ..aggregate import AggregatedMetadata
     from ..enums import Language
     from ..parsing.file_info import ContentType
+
+
+@dataclass(frozen=True)
+class FileDuration:
+    """本地文件 (多段 CD 取合计) 的实际总时长与片长核对容差; 来源据此在同号的多部片里挑片长吻合的那部."""
+
+    seconds: float
+    tolerance_percent: float
+    tolerance_minutes: float
+
+    def matches(self, runtime_minutes: int | None) -> bool | None:
+        """标称片长与文件时长在容差内为 True, 超出为 False; 标称缺失 / 为 0 或文件时长无效时为 None (不判)."""
+        if runtime_minutes is None or runtime_minutes <= 0 or self.seconds <= 0:
+            return None
+        verdict = judge_duration_group(
+            runtime_minutes, [self.seconds], percent=self.tolerance_percent, minutes=self.tolerance_minutes
+        )
+        return verdict is None
 
 
 @dataclass
@@ -23,6 +42,8 @@ class SearchQuery:
     # 前序聚合结果 (已定值单源标量 + 第一段已抓到的图片地址), 只读; 仅 ``SourceTrait.NEEDS_PARTIAL`` 来源非空.
     # 为 ``None`` 当且仅当本次来源不在第二段; 单源路由下是空对象而非 ``None``.
     partial_result: AggregatedMetadata | None = None
+    # 文件实际片长 (拿不到为 ``None``): 同一番号在来源里有片长不同的多部片时, 用来挑与文件吻合的那部.
+    file_duration: FileDuration | None = None
 
 
 @dataclass
