@@ -5596,6 +5596,58 @@ export type NfoTagCategory = 'genres' | 'studio' | 'publisher' | 'definition' | 
 export type NfoTagElement = 'both' | 'genre' | 'tag' | 'none';
 
 /**
+ * NfoTagRepairResult
+ */
+export type NfoTagRepairResult = {
+    /**
+     * Type
+     */
+    type?: 'nfo_tag_repair';
+    /**
+     * Films Changed
+     */
+    films_changed?: number;
+    /**
+     * Marks Removed
+     */
+    marks_removed?: number;
+    /**
+     * Prefixes Removed
+     */
+    prefixes_removed?: number;
+    /**
+     * Promos Removed
+     */
+    promos_removed?: number;
+    /**
+     * Glued Split
+     */
+    glued_split?: number;
+    /**
+     * Glued Unknown Skipped
+     */
+    glued_unknown_skipped?: number;
+    /**
+     * Tags Deleted
+     */
+    tags_deleted?: number;
+    /**
+     * Nfo Sync Tasks
+     */
+    nfo_sync_tasks?: number;
+};
+
+/**
+ * NfoTagRepairSubmission
+ */
+export type NfoTagRepairSubmission = {
+    /**
+     * Type
+     */
+    type: 'nfo_tag_repair';
+};
+
+/**
  * NfoTagRule
  *
  * 一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).
@@ -8317,6 +8369,10 @@ export type TagTranslationRepairResult = {
      * Move Failed
      */
     move_failed?: number;
+    /**
+     * Films Deduped
+     */
+    films_deduped?: number;
 };
 
 /**
@@ -8427,7 +8483,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission | TagTranslationRepairSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission | NfoTagRepairSubmission | TagTranslationRepairSubmission>;
 };
 
 /**
@@ -8779,6 +8835,8 @@ export type TaskResponse = {
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
+        type: 'nfo_tag_repair';
+    } & NfoTagRepairResult) | ({
         type: 'tag_translation_repair';
     } & TagTranslationRepairResult) | null;
 };
@@ -8876,7 +8934,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'tag_translation_repair';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'tag_translation_repair' | 'nfo_tag_repair';
 
 /**
  * TaskWorkerHoldRequest
@@ -13480,6 +13538,8 @@ export type SubmitTaskData = {
     } & SeriesRefreshSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
+        type: 'nfo_tag_repair';
+    } & NfoTagRepairSubmission) | ({
         type: 'tag_translation_repair';
     } & TagTranslationRepairSubmission);
     path?: never;
