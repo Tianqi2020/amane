@@ -130,8 +130,15 @@ class WSEventLogHandler(logging.Handler):
             pass
 
 
-def setup_logging(level: str, event_bus: EventBus | None = None, log_dir: Path | None = None) -> None:
-    """幂等. 已有 handler 时直接返回."""
+def setup_logging(
+    level: str,
+    event_bus: EventBus | None = None,
+    log_dir: Path | None = None,
+    *,
+    max_mb: int = 10,
+    backups: int = 5,
+) -> None:
+    """幂等. 已有 handler 时直接返回. ``max_mb`` / ``backups``: 文件日志的单文件大小与保留个数."""
     root = logging.getLogger("amane")
     if root.handlers:
         return
@@ -171,8 +178,8 @@ def setup_logging(level: str, event_bus: EventBus | None = None, log_dir: Path |
         )
         file_handler = RotatingFileHandler(
             log_dir / "app.log",
-            maxBytes=10 * MB,
-            backupCount=5,
+            maxBytes=max_mb * MB,
+            backupCount=backups,
             encoding="utf-8",
         )
         file_handler.setFormatter(json_formatter)
@@ -198,8 +205,8 @@ def setup_logging(level: str, event_bus: EventBus | None = None, log_dir: Path |
 
         req_file_handler = RotatingFileHandler(
             log_dir / "request.log",
-            maxBytes=10 * MB,
-            backupCount=5,
+            maxBytes=max_mb * MB,
+            backupCount=backups,
             encoding="utf-8",
         )
         req_file_handler.setFormatter(req_json_formatter)

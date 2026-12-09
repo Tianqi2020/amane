@@ -113,7 +113,13 @@ from .playback import (
     PlaybackSubtitleItem,
 )
 from .plugins import PluginConfigUpdate, PluginListResponse, PluginResponse
-from .schedules import ScheduleCreateRequest, ScheduleListResponse, ScheduleResponse, ScheduleUpdateRequest
+from .schedules import (
+    ScheduleCreateRequest,
+    ScheduleListResponse,
+    ScheduleResponse,
+    ScheduleUpdateFields,
+    ScheduleUpdateRequest,
+)
 from .semantic import SemanticDiagnosticsResponse, SemanticModelCounts, SemanticStatusResponse
 from .system import DesktopResponse, ReleaseResponse
 from .tasks import (
@@ -148,6 +154,7 @@ from .tasks import (
     TaskListResponse,
     TaskResponse,
     TaskSubmission,
+    TaskWorkerHoldRequest,
     TaskWorkerResponse,
     UpscaleSubmission,
     VideoInfoBackfillSubmission,
@@ -275,6 +282,7 @@ __all__ = [
     "ScheduleCreateRequest",
     "ScheduleListResponse",
     "ScheduleResponse",
+    "ScheduleUpdateFields",
     "ScheduleUpdateRequest",
     "ScrapeRequest",
     "ScrapeSubmission",
@@ -298,6 +306,7 @@ __all__ = [
     "TaskListResponse",
     "TaskResponse",
     "TaskSubmission",
+    "TaskWorkerHoldRequest",
     "TaskWorkerResponse",
     "TestModeClearResiduesResponse",
     "TestModeCommitResponse",

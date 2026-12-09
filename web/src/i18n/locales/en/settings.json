@@ -821,6 +821,56 @@
         "label": "Start interval",
         "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait"
       },
+      "held_types": {
+        "label": "Held task types",
+        "description": "Task types listed here are not picked up (queued ones stay queued; running ones are unaffected); takes effect immediately. Also releasable from the Tasks page",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "tag_translation_repair": "Tag translation repair"
+        },
+        "$": {
+          "options": {
+            "scrape": "Scrape",
+            "organize": "Organize",
+            "refresh": "Refresh",
+            "cleanup": "Cleanup",
+            "upscale": "Upscale",
+            "r18_import": "R18 import",
+            "actor_scrape": "Actor profile",
+            "rescrape": "Rescrape",
+            "scan_invalid": "Scan invalid",
+            "delete": "Delete",
+            "semantic_index": "Semantic index",
+            "semantic_benchmark": "Semantic benchmark",
+            "actor_push": "Actor push",
+            "test_mode_undo": "Undo test mode",
+            "series_refresh": "Series refresh",
+            "discard": "Discard",
+            "discard_restore": "Discard restore",
+            "facet_dedup": "Facet dedup",
+            "nfo_field_sync": "NFO field sync",
+            "tag_translation_repair": "Tag translation repair"
+          }
+        }
+      },
       "shutdown_timeout": {
         "label": "Shutdown Timeout",
         "description": "Maximum time to wait for active tasks on shutdown (seconds)"
@@ -1263,7 +1313,11 @@
       },
       "password": {
         "label": "rar password",
-        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records"
+        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records. After a change, the old password is kept automatically to open earlier archives."
+      },
+      "previous_passwords": {
+        "label": "Previous rar passwords",
+        "description": "Old passwords kept after a password change, used to open earlier archives when restoring; maintained automatically on save"
       },
       "recovery_percent": {
         "label": "Recovery record (%)",
