@@ -5,15 +5,17 @@ import re
 import sys
 import tempfile
 import tomllib
-from copy import copy
+from copy import copy, deepcopy
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from urllib.parse import urlsplit
 
+import structlog
 import tomli_w
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -47,7 +49,39 @@ from ..plugins.models import PluginConfig
 from ..sr import SrPreset
 from ..utils.model import kv
 
+logger = structlog.get_logger()
+
 SAFE_DIRS_ALLOW_ALL: Literal["ALLOW_ALL"] = "ALLOW_ALL"
+
+
+class SettingsModel(BaseModel):
+    """所有热配置子模型的基类: 未知键一律校验失败, 避免 PATCH 里写错的键返回 200 却无效.
+
+    从磁盘加载时由 ``HotSettings.load_lenient`` 先行剔除未知键, 不在此处放宽.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ApplyTiming(StrEnum):
+    """设置改动的生效时机, 经 schema 扩展键 ``x-apply`` 交给前端标注; 取值与前端 ``AmaneBaseExtensions`` 一致."""
+
+    RESTART = "restart"
+    """观察器等只在启动时构造一次的对象读取: 改后须重启 Amane."""
+    NEXT_IMPORT = "next_import"
+    """只在下一次 r18 导入时写入数据库角色, 改后不立即生效."""
+    NEW_ITEMS = "new_items"
+    """只影响之后新处理的影片, 已整理、已刮削、已缓存的结果不会重做."""
+
+
+def _apply(timing: ApplyTiming) -> dict[str, Any]:
+    return {"x-apply": timing.value}
+
+
+def _visible_when(field: str, values: list[Any]) -> dict[str, Any]:
+    """同一对象内兄弟字段 ``field`` 的取值属于 ``values`` 时才显示本字段 (schema 扩展键 ``x-visible-when``)."""
+    return {"x-visible-when": {"field": field, "in": [str(v) for v in values]}}
+
 
 LANG_METADATA_FIELD_SET: frozenset[MetadataField] = frozenset(
     {
@@ -132,7 +166,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
 }
 
 
-class R18Config(BaseModel):
+class R18Config(SettingsModel):
     """放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
     定时导入不在此节, 须经 Schedule API 创建 r18_import.
     """
@@ -143,17 +177,17 @@ class R18Config(BaseModel):
     db_name: str = "r18dev"
     """导入先灌临时库, 校验通过后原子换名为此名."""
 
-    read_user: str = "r18dev_readonly"
-    """运行时查询使用的只读角色; 导入器自动创建并授权."""
+    read_user: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    """运行时查询使用的只读角色; 导入器自动创建并授权. 只在导入时写入数据库, 改名后须再导入一次."""
 
-    read_password: str = "r18dev_readonly"
-    """仅本机连接, 仍不应留默认值用于公网暴露的 PG."""
+    read_password: str = Field(default="r18dev_readonly", json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 导入不会修改已存在角色的密码: 只改这里会让读库连接失败, 直到数据库里的角色同步更新."""
 
-    read_timeout: int = Field(default=30, ge=1, le=600)
-    """只读角色 statement_timeout (秒)."""
+    read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
+    """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
 
     download_url: str | None = None
-    """dump 归档下载地址. 为空 = 不自动导入."""
+    """dump 归档下载地址. 为空 = 不自动导入: 导入任务直接成功并跳过."""
 
     psql_path: str = "psql"
     """导入 dump 经由子进程 ``psql -f``; 容器须带 postgresql-client."""
@@ -315,6 +349,21 @@ def _validate_proxy_url(value: str | None) -> str | None:
     return value
 
 
+def _normalize_host(raw: object) -> str:
+    """``https://Example.COM:8443/path`` → ``example.com``; 无法得到主机名时抛 ``ValueError``."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("主机名不能为空")
+    text = raw.strip()
+    parsed = urlsplit(text if "://" in text or text.startswith("//") else f"//{text}")
+    try:
+        host = parsed.hostname
+    except ValueError as exc:
+        raise ValueError(f"无效的主机名: {raw}") from exc
+    if not host:
+        raise ValueError(f"无效的主机名: {raw}")
+    return host
+
+
 def _backend_chain_schema(schema: dict[str, Any]) -> None:
     """有顺序的后端列表: 可选项不含 ``off`` (空列表即不使用浏览器)."""
     schema["items"] = {
@@ -324,7 +373,7 @@ def _backend_chain_schema(schema: dict[str, Any]) -> None:
     schema["x-ordered"] = True
 
 
-class SiteConfig(BaseModel):
+class SiteConfig(SettingsModel):
     base_url: str | None = None
     use_proxy: bool = True
     """``False`` 表示该站点的域名直连: 站点代理与全局代理都不使用."""
@@ -441,7 +490,7 @@ class SiteConfig(BaseModel):
         return languages
 
 
-class ScrapingConfig(BaseModel):
+class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
         description="刮削时自动下载到 Resource 目录的资源类型",
@@ -464,7 +513,9 @@ class ScrapingConfig(BaseModel):
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
     (裁剪有错位风险, 非必要不做). 默认 0.9."""
 
-    jpeg_quality: int = Field(default=95, ge=50, le=100, json_schema_extra={"x-hidden": True})
+    jpeg_quality: int = Field(
+        default=95, ge=50, le=100, json_schema_extra={"x-hidden": True, **_apply(ApplyTiming.NEW_ITEMS)}
+    )
 
     content_routes: dict[ContentType, list[str]] = Field(
         default_factory=lambda: {ct: [str(site) for site in _DEFAULT_CONTENT_ROUTES.get(ct, [])] for ct in ContentType},
@@ -637,7 +688,7 @@ def _reorder_route(eligible: list[Any], order: list[str]) -> list[str]:
     return ordered + leftover
 
 
-class WatermarkConfig(BaseModel):
+class WatermarkConfig(SettingsModel):
     enabled: bool = False
     scale: float = Field(default=0.08, ge=0.03, le=0.25)
     """角标高度 = 图高 × scale."""
@@ -677,7 +728,7 @@ def _require_browser_engine(
     return backend
 
 
-class BrowserConfig(BaseModel):
+class BrowserConfig(SettingsModel):
     backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
     """按顺序尝试的渲染后端: 前一个失败 (超时、挑战未过、引擎出错) 换下一个.
     填了则所有网站按此顺序; 留空则按各网站自己的 ``browser_backend``, 网站也没设时按内置默认顺序 solver → patchright → camoufox.
@@ -722,7 +773,7 @@ class BrowserConfig(BaseModel):
         return self
 
 
-class NetworkConfig(BaseModel):
+class NetworkConfig(SettingsModel):
     proxy: str | None = None
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
@@ -730,24 +781,22 @@ class NetworkConfig(BaseModel):
     max_clients: int = Field(default=50, ge=5, le=500, json_schema_extra={"x-hidden": True})
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
 
-    chunked_threshold: int = Field(
-        default=2 * 1024**2, ge=512 * 1024, le=100 * 1024**2, json_schema_extra={"x-hidden": True}
-    )
-    """已弃用, 仅为旧配置可加载而保留: 下载一律单连接流式, 不再分块."""
-
-    chunk_size: int = Field(default=1 * 1024**2, ge=256 * 1024, le=50 * 1024**2, json_schema_extra={"x-hidden": True})
-    """已弃用, 仅为旧配置可加载而保留: 下载一律单连接流式, 不再分块."""
-
-    concurrency: int = Field(default=10, ge=1, le=50, json_schema_extra={"x-hidden": True})
-    """已弃用, 仅为旧配置可加载而保留: 下载一律单连接流式, 不再分块."""
-    rate_limits: dict[str, float] = Field(default_factory=dict)
-    """优先级高于站点配置."""
+    rate_limits: dict[str, Annotated[float, Field(gt=0, le=100)]] = Field(default_factory=dict)
+    """主机名 → 每秒请求数. 优先级高于站点配置; 键规范化为小写主机名 (去掉协议、路径与端口), 与出站请求的限速查找同一写法."""
 
     default_rate_limit: float = Field(default=5, ge=0.1, le=100)
-    """优先级低于 network.rate_limits 与站点配置."""
+    """只对没有出现在 network.rate_limits 与站点设置里的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受它影响."""
+
+    @field_validator("rate_limits", mode="before")
+    @classmethod
+    def _normalize_rate_limit_hosts(cls, value: object) -> object:
+        """键规范化为 ``httpx.URL(url).host`` 的写法, 否则限速查找命中不了; 规范化后重复的键以后者为准."""
+        if not isinstance(value, dict):
+            return value
+        return {_normalize_host(key): rate for key, rate in value.items()}
 
 
-class WorkerConfig(BaseModel):
+class WorkerConfig(SettingsModel):
     resume_on_start: Literal["ask", "continue", "restart"] = "ask"
     """启动时队列里还有上次没做完的刮削 / 整理任务怎么办. ask: worker 先暂停, 在任务页问你; continue: 直接接着跑;
     restart: 取消它们, 把还没整理落盘的影片重新刮削 (不复用网页缓存, 译文缓存保留)."""
@@ -764,19 +813,35 @@ class WorkerConfig(BaseModel):
     用于只放行一部分任务 (例如只让刮削跑, 挡住整理与演员资料). 也可经 ``POST /tasks/worker/hold|release`` 修改."""
 
 
-class WatcherConfig(BaseModel):
-    use_polling: bool = False
+class WatcherConfig(SettingsModel):
+    use_polling: bool = Field(default=False, json_schema_extra=_apply(ApplyTiming.RESTART))
     """轮询观察器代替原生 OS 事件. NAS/NFS、Docker Desktop (macOS)、WSL2 等 inotify 不可靠时启用."""
 
-    debounce_seconds: float = Field(default=3.0, ge=0.5, le=30.0)
+    debounce_seconds: float = Field(default=3.0, ge=0.5, le=30.0, json_schema_extra=_apply(ApplyTiming.RESTART))
     """文件变动后等待此时间再处理, 避免重复触发."""
 
     media_extensions: list[str] = Field(
-        default_factory=lambda: [".mp4", ".mkv", ".avi", ".wmv", ".flv", ".mov", ".ts", ".iso", ".strm"]
+        default_factory=lambda: [".mp4", ".mkv", ".avi", ".wmv", ".flv", ".mov", ".ts", ".iso", ".strm"],
+        json_schema_extra=_apply(ApplyTiming.RESTART),
     )
+    """视频扩展名. 观察器只在启动时读取, 须重启; 扫描、刷新与整理在重建后即用新值. 规范化为小写、带前导点、去重."""
+
+    @field_validator("media_extensions")
+    @classmethod
+    def _normalize_extensions(cls, value: list[str]) -> list[str]:
+        """扫描按 ``path.suffix.lower()`` 匹配, 写成 ``mp4`` 或 ``MP4`` 会让所有视频匹配不到而无报错."""
+        normalized: list[str] = []
+        for raw in value:
+            ext = raw.strip().lower()
+            if not ext.lstrip("."):
+                raise ValueError("扩展名不能为空")
+            if "/" in ext or "\\" in ext:
+                raise ValueError(f"扩展名不能含路径分隔符: {raw!r}")
+            normalized.append(ext if ext.startswith(".") else f".{ext}")
+        return list(dict.fromkeys(normalized))
 
 
-class LoggingConfig(BaseModel):
+class LoggingConfig(SettingsModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(default="INFO")
     debug_capture: bool = False
     """打开时每个任务始终落盘 HTTP 请求/响应日志与文本类正文; 关闭时仅任务失败才落盘.
@@ -797,7 +862,7 @@ def _test_mode_default() -> bool:
     return os.environ.get("AMANE_DEV") == "1"
 
 
-class TestModeConfig(BaseModel):
+class TestModeConfig(SettingsModel):
     __test__ = False
 
     enabled: bool = Field(
@@ -815,7 +880,7 @@ def _default_preset_reasons() -> list[str]:
     return ["不好看", "画质差", "有更好的版本", "不喜欢演员"]
 
 
-class DiscardConfig(BaseModel):
+class DiscardConfig(SettingsModel):
     """弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走."""
 
     rar_path: str = Field(
@@ -885,7 +950,7 @@ class DiscardConfig(BaseModel):
         return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
-class SrConfig(BaseModel):
+class SrConfig(SettingsModel):
     enabled: bool = False
 
     max_dim_threshold: int = Field(default=1200, ge=64, le=8192)
@@ -910,21 +975,19 @@ PromptText = Annotated[str, Field(max_length=PROMPT_MAX_LENGTH, json_schema_extr
 type TranslatableField = Literal[MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS]
 """翻译功能支持的字段. 系列不翻译: 文件夹名与 NFO 合集都用原文."""
 
-TRANSLATABLE_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS)
-
 
 def _default_translate_fields() -> list[TranslatableField]:
     return [MetadataField.TITLE, MetadataField.PLOT]
 
 
-class LLMConfig(BaseModel):
+class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
     enabled: bool = False
-    """关闭时刮削管线跳过翻译步骤."""
+    """关闭时刮削管线跳过翻译步骤. 须同时配置 ``api_key`` 才会翻译, 缺密钥与关闭等效."""
 
     translate_fields: list[TranslatableField] = Field(default_factory=_default_translate_fields)
-    """支持标题、简介与标签. 标签按译名表翻译 (``handlers/tag_translation.py``); 其余取值在加载时丢弃."""
+    """支持标题、简介与标签. 标签按译名表翻译 (``handlers/tag_translation.py``); 其余取值校验失败, 从磁盘加载时剔除."""
 
     system_prompt: str | None = Field(default=None, max_length=PROMPT_MAX_LENGTH, json_schema_extra={"x-long": True})
     """自定义 system 提示词的指令部分; 空白等价于未配置, 使用内置.
@@ -932,8 +995,8 @@ class LLMConfig(BaseModel):
     可用 ``{target_lang}`` 引用目标语言名; 字段说明与输出约束由 Amane 追加, 不受此值影响.
     """
 
-    field_prompts: dict[MetadataField, PromptText] = Field(default_factory=dict)
-    """逐字段覆盖内置字段说明; 值为空白的条目等价于未配置.
+    field_prompts: dict[TranslatableField, PromptText] = Field(default_factory=dict)
+    """逐字段覆盖内置字段说明, 键只能是标题、简介与标签; 值为空白的条目等价于未配置.
 
     可用 ``{target_lang}`` 引用目标语言名. 未列出的字段使用内置说明.
     """
@@ -956,14 +1019,10 @@ class LLMConfig(BaseModel):
     本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
     """
 
-    @field_validator("translate_fields", mode="before")
+    @field_validator("translate_fields")
     @classmethod
-    def _drop_unsupported_fields(cls, value: object) -> object:
-        """丢弃不支持的字段 (旧配置里可能勾过系列等); 重复项只留第一个."""
-        if not isinstance(value, list):
-            return value
-        supported = {str(field) for field in TRANSLATABLE_FIELDS}
-        return list(dict.fromkeys(item for item in value if str(item) in supported))
+    def _dedupe_fields(cls, value: list[TranslatableField]) -> list[TranslatableField]:
+        return list(dict.fromkeys(value))
 
     @field_validator("system_prompt")
     @classmethod
@@ -975,7 +1034,7 @@ class LLMConfig(BaseModel):
 
     @field_validator("field_prompts")
     @classmethod
-    def _blank_field_prompts_are_unset(cls, value: dict[MetadataField, str]) -> dict[MetadataField, str]:
+    def _blank_field_prompts_are_unset(cls, value: dict[TranslatableField, str]) -> dict[TranslatableField, str]:
         """空白条目与缺席等价, 与可增减 key 的 dict 编码语义一致."""
         return {field: text.strip() for field, text in value.items() if text.strip()}
 
@@ -991,7 +1050,7 @@ class AgentThinkingMode(StrEnum):
     XHIGH = "xhigh"
 
 
-class AgentConfig(BaseModel):
+class AgentConfig(SettingsModel):
     """与 llm 翻译 section 分离: 凭据/模型/限速各自独立."""
 
     api_type: ApiType = ApiType.RESPONSE
@@ -1005,8 +1064,6 @@ class AgentConfig(BaseModel):
 
     max_tokens: int = Field(default=128_000, ge=1)
     """单次回复的输出上限. 超过模型上限时上游拒绝请求."""
-
-    rate_limit: float = Field(default=2.0, ge=0.1, le=100)
 
     retry_initial_s: float = Field(default=1.0, ge=0.1, le=60.0)
     """请求失败后的首次退避; 此后按固定倍数递增, 且不超过 ``retry_max_s``."""
@@ -1047,7 +1104,7 @@ _FILE_VALUE_CATEGORIES = frozenset({NfoTagCategory.DEFINITION, NfoTagCategory.FR
 """补丁要按写法认出自己写的标签, 因此写法不能只是 ``{value}``."""
 
 
-class NfoTagRule(BaseModel):
+class NfoTagRule(SettingsModel):
     """一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).
 
     元素为 ``none`` 或模板为空都表示该类不写.
@@ -1083,7 +1140,7 @@ def _default_nfo_tags() -> dict[NfoTagCategory, NfoTagRule]:
     }
 
 
-class NfoConfig(BaseModel):
+class NfoConfig(SettingsModel):
     """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
 
     tags: dict[NfoTagCategory, NfoTagRule] = Field(
@@ -1092,13 +1149,18 @@ class NfoConfig(BaseModel):
             "各类标签写入的元素与写法. Emby 把 <genre> 显示为类型、<tag> 显示为标签, 两者都写会出现两份; "
             "写法里 {value} 代表该类的值 (中文字幕没有值, 写法原样写入); 留空或不写入则该类不写"
         ),
-        json_schema_extra={"x-frozen-keys": True},
+        json_schema_extra={"x-frozen-keys": True, **_apply(ApplyTiming.NEW_ITEMS)},
     )
     """缺类别补默认; 未知类别丢弃."""
-    write_set: bool = Field(default=True, description="系列同时写为 <set>; Emby 会据此自动创建合集")
+    write_set: bool = Field(
+        default=True,
+        description="系列同时写为 <set>; Emby 会据此自动创建合集",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
     male_actors: bool = Field(
         default=False,
         description="NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     series_folder_check: bool = Field(
         default=False,
@@ -1114,8 +1176,14 @@ class NfoConfig(BaseModel):
             "有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留"
         ),
     )
-    lockdata: bool = Field(default=False, description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖")
-    mpaa: str = Field(default="JP-18+", description="分级 <mpaa> 的取值; 留空不写")
+    lockdata: bool = Field(
+        default=False,
+        description="写入 <lockdata>true</lockdata>, 防止 Emby 刷新时联网覆盖",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    mpaa: str = Field(
+        default="JP-18+", description="分级 <mpaa> 的取值; 留空不写", json_schema_extra=_apply(ApplyTiming.NEW_ITEMS)
+    )
     backup_existing: bool = Field(
         default=True, description="覆盖已有 NFO 前改名为 .nfo.bak 保存原件 (只备份一次), 可在媒体列表一键还原"
     )
@@ -1172,7 +1240,7 @@ class NfoLlmProvider(StrEnum):
     """调用本机已登录订阅的 Claude Code 无界面模式 (``claude -p``), 不需要 api_key."""
 
 
-class NfoImportConfig(BaseModel):
+class NfoImportConfig(SettingsModel):
     """旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
 
     未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
@@ -1194,11 +1262,29 @@ class NfoImportConfig(BaseModel):
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
     """大模型给出的把握程度低于此值时转人工审核."""
-    cli_path: str | None = Field(default=None, description="claude 可执行文件路径; 留空则在 PATH 中查找")
-    cli_max_concurrency: int = Field(default=5, ge=1, le=16, description="同时运行的 claude 进程数")
-    cli_timeout: float = Field(default=180.0, ge=10, le=1800, description="单次 claude 调用的超时 (秒)")
+    cli_path: str | None = Field(
+        default=None,
+        description="claude 可执行文件路径; 留空则在 PATH 中查找",
+        json_schema_extra=_visible_when("provider", [NfoLlmProvider.CLAUDE_CLI]),
+    )
+    cli_max_concurrency: int = Field(
+        default=5,
+        ge=1,
+        le=16,
+        description="同时运行的 claude 进程数",
+        json_schema_extra=_visible_when("provider", [NfoLlmProvider.CLAUDE_CLI]),
+    )
+    cli_timeout: float = Field(
+        default=180.0,
+        ge=10,
+        le=1800,
+        description="单次 claude 调用的超时 (秒)",
+        json_schema_extra=_visible_when("provider", [NfoLlmProvider.CLAUDE_CLI]),
+    )
     cli_workdir: str | None = Field(
-        default=None, description="claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli"
+        default=None,
+        description="claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli",
+        json_schema_extra=_visible_when("provider", [NfoLlmProvider.CLAUDE_CLI]),
     )
 
     @field_validator("cli_path", "cli_workdir")
@@ -1213,7 +1299,7 @@ type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
-class FacetDedupConfig(BaseModel):
+class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
     min_confidence: float = Field(
@@ -1229,10 +1315,9 @@ class FacetDedupConfig(BaseModel):
     )
 
 
-class MediaServerConfig(BaseModel):
+class MediaServerConfig(SettingsModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
-    kind: Literal["emby", "jellyfin"] = Field(default="jellyfin", description="媒体服务器类型")
     url: str | None = Field(default=None, description="服务器地址, 含协议、端口与可选子路径")
     api_key: str | None = Field(default=None, description="管理员 API Key")
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
@@ -1259,7 +1344,7 @@ class MediaServerConfig(BaseModel):
         return bool(self.url and self.api_key)
 
 
-class ActorScrapingConfig(BaseModel):
+class ActorScrapingConfig(SettingsModel):
     """资料来源顺序填空, 头像来源优先."""
 
     profile_sites: list[SiteName] = Field(
@@ -1292,7 +1377,7 @@ class ActorScrapingConfig(BaseModel):
         return assert_sites_allowed(v, frozenset(ACTOR_IMAGE_SITES), field="image_sites")
 
 
-class SemanticConfig(BaseModel):
+class SemanticConfig(SettingsModel):
     """封面与剧照语义检索. 模型身份由 ``semantic/models.py`` 的清单决定, 不随配置变化."""
 
     auto_maintain: bool = Field(default=False, description="条目图片变化后立即增量索引; 打开时视觉模型常驻")
@@ -1305,7 +1390,7 @@ class RatingMode(StrEnum):
     PRIORITY = "priority"
 
 
-class RatingConfig(BaseModel):
+class RatingConfig(SettingsModel):
     """影片综合评分. 派生值只在写入元数据与本 section 变化时重算, 契约见 docs/dev/data-model.md."""
 
     mode: RatingMode = Field(
@@ -1320,7 +1405,7 @@ class RatingConfig(BaseModel):
     )
 
 
-class FeatureTagsConfig(BaseModel):
+class FeatureTagsConfig(SettingsModel):
     """功能标签: 某项功能按名称占用的用户标签, 键是功能标识, 值是标签名.
 
     名称只是锚点: 改名不重命名既有标签, 也不迁移已有标记, 之后的操作落在新名上.
@@ -1338,7 +1423,7 @@ class FeatureTagsConfig(BaseModel):
         return name
 
 
-class LibraryDefaultsConfig(BaseModel):
+class LibraryDefaultsConfig(SettingsModel):
     """新建媒体库表单的默认路径模板. None 表示沿用内置默认; 只影响表单预填, 不改既有媒体库."""
 
     video_template: str | None = Field(default=None, description="视频路径模板")
@@ -1364,10 +1449,8 @@ class LibraryDefaultsConfig(BaseModel):
         return data
 
 
-class HotSettings(BaseModel):
-    """运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败."""
-
-    model_config = {"extra": "forbid"}
+class HotSettings(SettingsModel):
+    """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
     @model_validator(mode="before")
     @classmethod
@@ -1434,6 +1517,23 @@ class HotSettings(BaseModel):
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
+    @classmethod
+    def load_lenient(cls, data: dict[str, Any]) -> HotSettings:
+        """加载磁盘上的配置 (config.toml、任务记录的 config.hot.json): 旧版遗留的未知键与不再支持的取值剔除并记 warning.
+
+        校验的严格程度与 PATCH 相同, 只是把「未知键」「不在枚举内的字典键」与 ``_LENIENT_LIST_PATHS`` 里的
+        列表项这三类错误改为剔除后重试, 其余校验错误照常抛出. 旧文件因此不会让应用起不来;
+        被剔除的键在下次保存时自然从文件消失.
+        """
+        working = deepcopy(data)
+        for _ in range(_MAX_LENIENT_ROUNDS):
+            try:
+                return cls.model_validate(deepcopy(working))
+            except ValidationError as exc:
+                if not _strip_invalid(working, exc):
+                    raise
+        return cls.model_validate(working)
+
     def tag_glyph_target(self) -> Language | None:
         """标签翻译已开启且标签的目标语言是中文时返回该语言, 否则 ``None``.
 
@@ -1444,6 +1544,61 @@ class HotSettings(BaseModel):
             return None
         target = self.scraping.field_language.get(MetadataField.TAGS)
         return target if target in (Language.ZH_CN, Language.ZH_TW) else None
+
+
+_MAX_LENIENT_ROUNDS = 20
+
+_LENIENT_LIST_PATHS: frozenset[tuple[str, ...]] = frozenset({("llm", "translate_fields")})
+"""加载时允许按项剔除非法取值的列表字段 (路径为该字段在 ``HotSettings`` 里的位置)."""
+
+
+def _strip_invalid(data: dict[str, Any], exc: ValidationError) -> bool:
+    """按校验错误剔除 ``data`` 里的未知键等项并记 warning; 返回是否剔除了东西."""
+    list_removals: dict[tuple[Any, ...], list[int]] = {}
+    removed = False
+    for error in exc.errors():
+        loc = tuple(error["loc"])
+        if error["type"] == "extra_forbidden":
+            target, reason = loc, "unknown key"
+        elif loc and loc[-1] == "[key]":
+            target, reason = loc[:-1], "unsupported key"
+        elif loc and isinstance(loc[-1], int) and tuple(str(p) for p in loc[:-1]) in _LENIENT_LIST_PATHS:
+            list_removals.setdefault(loc[:-1], []).append(loc[-1])
+            continue
+        else:
+            continue
+        container = _locate(data, target[:-1])
+        if isinstance(container, dict) and target[-1] in container:
+            del container[target[-1]]
+            logger.warning("config key removed on load", key=".".join(str(p) for p in target), reason=reason)
+            removed = True
+    for path, indexes in list_removals.items():
+        items = _locate(data, path)
+        if not isinstance(items, list):
+            continue
+        for index in sorted(set(indexes), reverse=True):
+            if index < len(items):
+                value = items.pop(index)
+                logger.warning(
+                    "config key removed on load",
+                    key=".".join(str(p) for p in path),
+                    value=str(value),
+                    reason="unsupported value",
+                )
+                removed = True
+    return removed
+
+
+def _locate(data: Any, path: tuple[Any, ...]) -> Any:
+    """沿 ``path`` 取出嵌套容器; 路径不存在 (校验前的迁移改写过结构) 时返回 ``None``."""
+    node = data
+    for part in path:
+        in_dict = isinstance(node, dict) and part in node
+        in_list = isinstance(node, list) and isinstance(part, int) and 0 <= part < len(node)
+        if not (in_dict or in_list):
+            return None
+        node = node[part]
+    return node
 
 
 def _unwrap(annotation: Any) -> Any:
@@ -1505,6 +1660,12 @@ def _remember_replaced_password(current: dict[str, Any], merged: dict[str, Any])
     section["previous_passwords"] = list(dict.fromkeys([*previous, old]))
 
 
+@dataclass(frozen=True)
+class ConfigSnapshot:
+    hot: HotSettings
+    file_bytes: bytes | None
+
+
 class ConfigManager:
     """热重载配置. 加载优先级: TOML 文件值 > 代码默认值."""
 
@@ -1537,7 +1698,7 @@ class ConfigManager:
             default_content = HotSettings().model_dump(mode="json", exclude_none=True, exclude_defaults=True)
             cls._write_toml(config_path, default_content)
 
-        hot = HotSettings(**toml_data)
+        hot = HotSettings.load_lenient(toml_data)
 
         return cls(cold=cold, hot=hot)
 
@@ -1552,6 +1713,23 @@ class ConfigManager:
 
         self._persist(new_hot)
         self._hot = new_hot
+
+    def snapshot(self) -> ConfigSnapshot:
+        """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
+        path = self._cold.config_path
+        return ConfigSnapshot(hot=self._hot, file_bytes=path.read_bytes() if path.exists() else None)
+
+    def restore(self, snapshot: ConfigSnapshot) -> None:
+        """把内存配置与 config.toml 恢复到 ``snapshot`` 记下的状态; 文件按原字节写回."""
+        path = self._cold.config_path
+        if snapshot.file_bytes is None:
+            path.unlink(missing_ok=True)
+        else:
+            fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".config_", suffix=".toml.tmp")
+            with os.fdopen(fd, "wb") as f:
+                f.write(snapshot.file_bytes)
+            Path(tmp_path).replace(path)
+        self._hot = snapshot.hot
 
     def preview(self, patch: HotSettings | dict) -> HotSettings:
         """校验补丁但不持久化, 也不改动当前配置."""
