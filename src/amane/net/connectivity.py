@@ -118,6 +118,7 @@ async def probe_get(
     *,
     cookies: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
+    challenge_fails_fast: bool = False,
 ) -> ConnectivityOutcome:
     """GET 探测一个地址.
 
@@ -125,7 +126,9 @@ async def probe_get(
     失败分类直接取 ``RequestError`` 上已有的 ``reason`` / ``http_status``.
     """
     try:
-        resp = await web.request("GET", url, cookies=cookies, headers=headers, max_attempts=1)
+        resp = await web.request(
+            "GET", url, cookies=cookies, headers=headers, max_attempts=1, challenge_fails_fast=challenge_fails_fast
+        )
     except RequestError as exc:
         return ConnectivityOutcome.failed(exc.reason, url=url, http_status=exc.http_status)
     return assess_response(url, resp)
