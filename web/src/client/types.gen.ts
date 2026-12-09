@@ -8649,6 +8649,114 @@ export type StaleProvenanceResponse = {
 export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
 
 /**
+ * TagTranslateLeftoverItem
+ */
+export type TagTranslateLeftoverItem = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Translated
+     */
+    translated?: string | null;
+    /**
+     * New Name
+     */
+    new_name?: string | null;
+    /**
+     * Films
+     */
+    films?: number;
+    /**
+     * Merged
+     */
+    merged?: boolean;
+    status: TagTranslateLeftoverStatus;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+};
+
+/**
+ * TagTranslateLeftoverResult
+ */
+export type TagTranslateLeftoverResult = {
+    /**
+     * Type
+     */
+    type?: 'tag_translate_leftover';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Backup
+     */
+    backup?: string | null;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Translated
+     */
+    translated?: number;
+    /**
+     * Merged
+     */
+    merged?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Tags Changed
+     */
+    tags_changed?: number;
+    /**
+     * Metadata Affected
+     */
+    metadata_affected?: number;
+    /**
+     * Nfo Sync Tasks
+     */
+    nfo_sync_tasks?: number;
+    /**
+     * Nfo Sync Disabled
+     */
+    nfo_sync_disabled?: boolean;
+    /**
+     * Items
+     */
+    items?: Array<TagTranslateLeftoverItem>;
+};
+
+/**
+ * TagTranslateLeftoverStatus
+ */
+export type TagTranslateLeftoverStatus = 'planned' | 'changed' | 'failed' | 'skipped';
+
+/**
+ * TagTranslateLeftoverSubmission
+ */
+export type TagTranslateLeftoverSubmission = {
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Type
+     */
+    type: 'tag_translate_leftover';
+};
+
+/**
  * TagTranslationItem
  */
 export type TagTranslationItem = {
@@ -8855,7 +8963,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | TagTranslationRepairSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -9471,7 +9579,9 @@ export type TaskResponse = {
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
         type: 'tag_translation_repair';
-    } & TagTranslationRepairResult) | null;
+    } & TagTranslationRepairResult) | ({
+        type: 'tag_translate_leftover';
+    } & TagTranslateLeftoverResult) | null;
 };
 
 /**
@@ -9567,7 +9677,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'poster_upscale' | 'tag_translation_repair';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'poster_upscale' | 'tag_translation_repair' | 'tag_translate_leftover';
 
 /**
  * TaskWorkerHoldRequest
@@ -14439,7 +14549,9 @@ export type SubmitTaskData = {
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
         type: 'tag_translation_repair';
-    } & TagTranslationRepairSubmission);
+    } & TagTranslationRepairSubmission) | ({
+        type: 'tag_translate_leftover';
+    } & TagTranslateLeftoverSubmission);
     path?: never;
     query?: never;
     url: '/api/tasks';

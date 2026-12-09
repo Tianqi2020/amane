@@ -869,7 +869,8 @@
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
-          "tag_translation_repair": "Tag translation repair"
+          "tag_translation_repair": "Tag translation repair",
+          "tag_translate_leftover": "Translate leftover tags"
         },
         "$": {
           "options": {
@@ -893,7 +894,8 @@
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
-            "tag_translation_repair": "Tag translation repair"
+            "tag_translation_repair": "Tag translation repair",
+            "tag_translate_leftover": "Translate leftover tags"
           }
         }
       },

@@ -1,4 +1,4 @@
-import { Alert, Badge, Group, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Alert, Badge, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -105,6 +105,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <NfoFieldSyncCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
+    case "tag_translate_leftover":
+      return <TagTranslateLeftoverCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
@@ -310,6 +312,66 @@ function TagTranslationRepairCounts({
           ),
       )}
     </Group>
+  );
+}
+
+function TagTranslateLeftoverCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "tag_translate_leftover" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const items = result.items ?? [];
+  const badges = [
+    ["candidates", result.candidates ?? 0, "gray"],
+    ["translated", result.translated ?? 0, "teal"],
+    ["merged", result.merged ?? 0, "teal"],
+    ["tagsChanged", result.tags_changed ?? 0, "blue"],
+    ["metadataAffected", result.metadata_affected ?? 0, "blue"],
+    ["nfoSyncTasks", result.nfo_sync_tasks ?? 0, "gray"],
+    ["failed", result.failed ?? 0, "yellow"],
+    ["skipped", result.skipped ?? 0, "yellow"],
+  ] as const;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        {result.dry_run && (
+          <Badge variant="light" color="yellow">
+            {t("result.tagLeftover.dryRun")}
+          </Badge>
+        )}
+        {badges.map(([key, value, color]) => (
+          <Badge key={key} variant="light" color={color}>
+            {t(`result.tagLeftover.${key}`, { value })}
+          </Badge>
+        ))}
+      </Group>
+      {result.nfo_sync_disabled && (
+        <Text size="xs" c="yellow">
+          {t("result.tagLeftover.nfoSyncDisabled")}
+        </Text>
+      )}
+      {result.backup && (
+        <Text size="xs" c="dimmed">
+          {t("result.tagLeftover.backup", { value: result.backup })}
+        </Text>
+      )}
+      {items.length > 0 && (
+        <ScrollArea.Autosize mah={240}>
+          <Stack gap={2}>
+            {items.map((item) => (
+              <Text key={item.source} size="xs">
+                {item.source} → {item.new_name ?? item.translated ?? "?"} (
+                {t("result.tagLeftover.films", { count: item.films ?? 0 })}
+                {item.merged ? `, ${t("result.tagLeftover.merge")}` : ""}) ·{" "}
+                {t(`result.tagLeftover.status.${item.status}`)}
+                {item.reason ? `: ${item.reason}` : ""}
+              </Text>
+            ))}
+          </Stack>
+        </ScrollArea.Autosize>
+      )}
+    </Stack>
   );
 }
 

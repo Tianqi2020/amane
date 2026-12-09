@@ -263,3 +263,4 @@ class TaskType(StrEnum):
     NFO_FIELD_SYNC = "nfo_field_sync"
     POSTER_UPSCALE = "poster_upscale"
     TAG_TRANSLATION_REPAIR = "tag_translation_repair"
+    TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"
