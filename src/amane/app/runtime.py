@@ -27,6 +27,7 @@ from ..handlers import (
     DiscardHandler,
     DiscardRestoreHandler,
     FacetDedupHandler,
+    GenreCanonicalizeHandler,
     LibraryTaskLocks,
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
@@ -49,6 +50,7 @@ from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import build_adjudicator
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
+from ..llm.genre_judge import build_genre_judge
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
@@ -719,6 +721,12 @@ def build_handlers(
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
+        TaskType.GENRE_CANONICALIZE: GenreCanonicalizeHandler(
+            repo,
+            hot,
+            translator=translator,
+            judge=build_genre_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+        ),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
