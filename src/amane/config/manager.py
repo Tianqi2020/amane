@@ -37,6 +37,7 @@ from ..enums import (
     NfoTagCategory,
     NfoTagElement,
     SiteName,
+    TaskType,
     WatermarkCorner,
     WatermarkKind,
 )
@@ -201,6 +202,12 @@ class ColdSettings(BaseSettings):
     data_dir: Path = Path("./data")
 
     log_dir: Path = Path("./logs")
+
+    log_max_mb: int = Field(default=10, ge=1, le=10240)
+    """app.log / request.log 单个文件的轮转大小 (AMANE_LOG_MAX_MB, MB)."""
+
+    log_backups: int = Field(default=5, ge=0, le=1000)
+    """app.log / request.log 保留的历史文件个数 (AMANE_LOG_BACKUPS); 超出的最早日志被丢弃."""
 
     safe_dirs: list[Path] | Literal["ALLOW_ALL"] | None = None
     """逗号分隔路径. 整值 ``ALLOW_ALL`` 关闭边界; 未设置时从 library 路径推导."""
@@ -751,6 +758,10 @@ class WorkerConfig(BaseModel):
     """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值."""
 
     shutdown_timeout: float = Field(default=0, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
+
+    held_types: list[TaskType] = Field(default_factory=list)
+    """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
+    用于只放行一部分任务 (例如只让刮削跑, 挡住整理与演员资料). 也可经 ``POST /tasks/worker/hold|release`` 修改."""
 
 
 class WatcherConfig(BaseModel):

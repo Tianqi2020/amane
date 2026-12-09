@@ -649,5 +649,13 @@
   "worker": {
     "pause": "Pause",
     "resume": "Resume"
+  },
+  "held": {
+    "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
+    "release": "Release",
+    "confirmTitle": "Release held tasks?",
+    "confirmCounts": "Queued tasks: {{lines}}.",
+    "confirmOrganize_one": "This will start organizing {{count}} queued task, which moves/renames files in your libraries.",
+    "confirmOrganize_other": "This will start organizing {{count}} queued tasks, which moves/renames files in your libraries."
   }
 }

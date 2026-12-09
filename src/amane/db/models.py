@@ -18,6 +18,7 @@ from ..enums import (
     LinkMode,
     MetadataField,
     MoveMode,
+    TaskType,
 )
 from ..library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
@@ -42,30 +43,6 @@ class MediaFileStatus(StrEnum):
     SCRAPED = "scraped"
     FAILED = "failed"
     SKIP = "skip"
-
-
-class TaskType(StrEnum):
-    SCRAPE = "scrape"
-    ORGANIZE = "organize"
-    REFRESH = "refresh"
-    CLEANUP = "cleanup"
-    UPSCALE = "upscale"
-    R18_IMPORT = "r18_import"
-    ACTOR_SCRAPE = "actor_scrape"
-    RESCRAPE = "rescrape"
-    SCAN_INVALID = "scan_invalid"
-    DELETE = "delete"
-    SEMANTIC_INDEX = "semantic_index"
-    SEMANTIC_BENCHMARK = "semantic_benchmark"
-    ACTOR_PUSH = "actor_push"
-    TEST_MODE_UNDO = "test_mode_undo"
-    SERIES_REFRESH = "series_refresh"
-    DISCARD = "discard"
-    DISCARD_RESTORE = "discard_restore"
-    FACET_DEDUP = "facet_dedup"
-    NFO_FIELD_SYNC = "nfo_field_sync"
-    POSTER_UPSCALE = "poster_upscale"
-    TAG_TRANSLATION_REPAIR = "tag_translation_repair"
 
 
 class RoutineType(StrEnum):
