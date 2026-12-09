@@ -348,7 +348,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
                 dropped = await self._drop_tag([e.name for e in item.entities])
                 applied.metadata_ids.update(dropped)
                 if not dropped:
-                    return self._canonical_item(item, Status.SKIPPED, "没有可改的影片 (标签字段已上锁或标签已不存在)")
+                    return self._canonical_item(item, Status.SKIPPED, "没有可改的影片 (标签已不存在)")
                 return self._canonical_item(item, Status.CHANGED)
             change = await self._repo.move_library_tag(item.source, item.name, keep_vr=True, keep_rules=False)
         except Exception as e:
@@ -360,7 +360,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         return self._canonical_item(item, Status.CHANGED)
 
     async def _drop_tag(self, names: Sequence[str]) -> set[int]:
-        """把这些标签从影片上摘掉 (标签字段已上锁的影片不动); 返回改了的影片."""
+        """把这些标签从影片上摘掉; 返回改了的影片."""
         wanted = set(names)
         films = await self._repo.list_tag_films_by_keys({match_key(n) for n in names})
         changes = [
@@ -368,7 +368,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
                 metadata_id=film.metadata_id, before=[t for t in film.tags if t not in wanted], after=film.tags
             )
             for film in films
-            if not film.tags_locked and wanted & set(film.tags)
+            if wanted & set(film.tags)
         ]
         return {change.metadata_id for change in await self._repo.set_film_tags(changes)} if changes else set()
 

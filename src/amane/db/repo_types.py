@@ -295,8 +295,6 @@ class TagFilmRaw:
     tags: list[str]
     raw_tags: list[str]
     number: str = ""
-    tags_locked: bool = False
-    """标签字段已上锁 (``locked_fields`` 含 tags): 批量补救不改它."""
 
 
 @dataclass(frozen=True)

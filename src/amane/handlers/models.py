@@ -867,8 +867,6 @@ class GenreCanonicalizeResult(BaseModel):
     """翻译器没有拿到译名的标签数."""
     split: int = 0
     """拼坏的 ``X·4P`` 拆开的标签数 (关联数): 不算丢弃, 拆出的 ``X`` 与 ``3P・4P`` 照常判定."""
-    skipped_locked: int = 0
-    """标签字段已上锁、因此没有改的影片数."""
 
 
 # --- TAG TRANSLATION REPAIR ---
