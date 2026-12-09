@@ -165,13 +165,11 @@ def judge_fallback(site: str, meta: MediaMetadata, references: Sequence[SiteView
     pairs = [(ref, compare_views(ref, view)) for ref in references]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
     conflict = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.conflict))
-    common = {
-        "references": tuple(ref.site for ref in references),
-        "comparisons": {
-            ref.site: {"agree": [str(d) for d in pair.agree], "conflict": [str(d) for d in pair.conflict]}
-            for ref, pair in pairs
-            if pair.agree or pair.conflict
-        },
+    ref_sites = tuple(ref.site for ref in references)
+    comparisons: dict[str, dict[str, list[str]]] = {
+        ref.site: {"agree": [str(d) for d in pair.agree], "conflict": [str(d) for d in pair.conflict]}
+        for ref, pair in pairs
+        if pair.agree or pair.conflict
     }
     if conflict:
         return FallbackVerdict(
@@ -181,9 +179,12 @@ def judge_fallback(site: str, meta: MediaMetadata, references: Sequence[SiteView
             agree=agree,
             conflict=conflict,
             conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
-            **common,
+            references=ref_sites,
+            comparisons=comparisons,
         )
     if len(agree) < MIN_AGREE_DIMENSIONS:
-        reason = FallbackReason.UNSURE if common["comparisons"] else FallbackReason.NO_REFERENCE
-        return FallbackVerdict(site, accepted=False, reason=reason, agree=agree, **common)
-    return FallbackVerdict(site, accepted=True, reason=None, agree=agree, **common)
+        reason = FallbackReason.UNSURE if comparisons else FallbackReason.NO_REFERENCE
+        return FallbackVerdict(
+            site, accepted=False, reason=reason, agree=agree, references=ref_sites, comparisons=comparisons
+        )
+    return FallbackVerdict(site, accepted=True, reason=None, agree=agree, references=ref_sites, comparisons=comparisons)
