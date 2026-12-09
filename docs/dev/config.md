@@ -84,6 +84,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 1. 需要 UI 展示时添加 `json_schema_extra` 的 `x-*` 扩展 (`x-*` 清单见 `web/src/components/schema-form/schema/types.ts`). 站点列表字段必须用 `site_roles` 的 schema 收窄 `items.enum`, 不允许直接暴露完整 `SiteName`; 站点级字段的 `x-visible-keys` 只列消费该字段的站点.
 2. 若新字段影响限速 / HTTP / 爬虫 / LLM / handler 行为, 确认 `_rebuild()` 链能传播变更; 若影响 WatcherService 构造参数, 须标 `x-apply: restart`; 界面可改的字段必须有代码读取点, 不允许留下无效字段.
 3. `just generate` 同步前端 schema, 并补 `web/src/i18n/` 翻译, 否则构建失败.
+4. 设置字段 (`HotSettings` 叶子、`Library` 设置列、定时任务参数) 必须登记在 `tests/config/settings_coverage.py` 的 `BEHAVIOR` (配改值后行为变化的测试节点) 或 `EXEMPT` (写明无行为分支的理由); 总表测试 `tests/config/test_settings_coverage.py` 遍历全部字段, 未登记即失败. `PENDING` 是存量, 条数上限只许调低, 不得用于新字段.
 
 `x-frozen-keys` 全量 dict (`site_config` / `content_routes` / `field_language`): `default_factory` 只在整段缺席时生效; 文件里已有该字段但缺 key 时, 校验按代码枚举补默认并丢弃未知 key. UI 不能加 key, 不补则新项无法配置. `GET /api/config` 始终返回全集.
 
