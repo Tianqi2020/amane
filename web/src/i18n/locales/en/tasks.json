@@ -210,7 +210,19 @@
     "seriesNewWorks": "New works {{value}}",
     "seriesResolved": "Series linked {{value}}",
     "seriesUnresolved": "No series ID {{value}}",
-    "seriesFailed": "Failed {{value}}"
+    "seriesFailed": "Failed {{value}}",
+    "facetDedup": {
+      "autoMerged": "Merged automatically: {{value}}",
+      "pending": "To review: {{value}}",
+      "skipped": "Skipped: {{value}}"
+    },
+    "nfoSync": {
+      "patched": "Rewritten {{value}}",
+      "unchanged": "Unchanged {{value}}",
+      "notFound": "No NFO {{value}}",
+      "failed": "Failed {{value}}",
+      "reorganize": "Reorganize queued {{value}}"
+    }
   },
   "status": {
     "queued": "Queued",
