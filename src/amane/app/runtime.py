@@ -180,7 +180,12 @@ def build_network_stack(
         )
     else:
         browser.rebind_web_client(web_client)
-    http_client = HttpClient(web=web_client, browser=browser, browser_timeout=hot.network.browser.timeout)
+    http_client = HttpClient(
+        web=web_client,
+        browser=browser,
+        browser_timeout=hot.network.browser.timeout,
+        browser_required=browser.challenged_scopes,
+    )
     factory = CrawlerFactory(
         http_client,
         site_configs=hot.scraping.site_config,

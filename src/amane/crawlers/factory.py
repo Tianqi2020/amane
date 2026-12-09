@@ -113,7 +113,10 @@ class CrawlerFactory:
         cls = registry.get(name)
         if cls is not None:
             site_config = self._site_configs.get(name)
-            client = self._http.for_source(name, site_config, _profile_urls(cls), cls.profile().login_probe)
+            profile = cls.profile()
+            client = self._http.for_source(
+                name, site_config, _profile_urls(cls), profile.login_probe, needs_browser=profile.needs_browser
+            )
             # R18DevCrawler 额外注入只读 DB.
             if cls is R18DevCrawler:
                 instance: Crawler = R18DevCrawler(client=client, config=site_config, db=self._r18_db)
