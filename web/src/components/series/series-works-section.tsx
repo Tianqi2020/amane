@@ -13,7 +13,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconCheck, IconDownload, IconRefresh } from "@tabler/icons-react";
+import { IconBell, IconBellCheck, IconCheck, IconDownload, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
@@ -21,8 +21,8 @@ import { useTranslation } from "react-i18next";
 import {
   batchSubmitTasksMutation,
   getSeriesCatalogBySeriesOptions,
-  listSeriesCatalogsQueryKey,
   markSeriesWorksSeenMutation,
+  setSeriesSubscriptionMutation,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesWorkItem, SeriesWorkStatus } from "@/client/types.gen";
@@ -30,6 +30,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatReleaseYearMonth } from "@/lib/format-release";
 import { SeriesCounts } from "./series-counts";
+import { invalidateSeriesQueries } from "./series-queries";
 
 const STATUS_COLOR = exhaustiveRecord<SeriesWorkStatus>()({
   owned: "teal",
@@ -165,9 +166,24 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
   const markSeen = useMutation({
     ...markSeriesWorksSeenMutation(),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: query.queryKey });
-      void queryClient.invalidateQueries({ queryKey: listSeriesCatalogsQueryKey() });
+      invalidateSeriesQueries(queryClient);
       notifications.show({ message: t("markSeenDone"), color: "teal" });
+    },
+    onError,
+  });
+  const subscription = useMutation({
+    ...setSeriesSubscriptionMutation(),
+    onSuccess: (res, vars) => {
+      invalidateSeriesQueries(queryClient);
+      notifications.show({
+        message:
+          res.task_id != null
+            ? t("section.subscribeSearching")
+            : vars.body.subscribed
+              ? t("subscriptions.subscribedDone")
+              : t("subscriptions.unsubscribedDone"),
+        color: "teal",
+      });
     },
     onError,
   });
@@ -222,6 +238,21 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
               {t("section.scrapeAll", { count: scrapable.length })}
             </Button>
           )}
+          <Button
+            size="xs"
+            variant={catalog?.subscribed ? "filled" : "light"}
+            color={catalog?.subscribed ? "orange" : undefined}
+            leftSection={catalog?.subscribed ? <IconBellCheck size={14} /> : <IconBell size={14} />}
+            loading={subscription.isPending}
+            onClick={() =>
+              subscription.mutate({
+                path: { series_id: seriesId },
+                body: { subscribed: !catalog?.subscribed },
+              })
+            }
+          >
+            {catalog?.subscribed ? t("section.subscribed") : t("section.subscribe")}
+          </Button>
           <Button
             size="xs"
             variant="light"

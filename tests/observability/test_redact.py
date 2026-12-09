@@ -20,6 +20,7 @@ MARKERS: tuple[str, ...] = (
     "READ-PW-MARKER",
     "GLOBAL-PROXY-MARKER",
     "NFO-IMPORT-MARKER",
+    "OLD-RAR-PW-MARKER",
 )
 
 
@@ -56,6 +57,7 @@ def secret_hot() -> HotSettings:
     hot.r18.read_password = MARKERS[7]
     hot.network.proxy = f"http://u:{MARKERS[8]}@host:1"
     hot.nfo_import.api_key = MARKERS[9]
+    hot.discard.previous_passwords = [MARKERS[10]]
     return hot
 
 
@@ -78,6 +80,7 @@ def secret_hot() -> HotSettings:
         pytest.param({"agent": {"api_key": "a"}}, True, id="助手密钥"),
         pytest.param({"discard": {"password": "p"}}, True, id="弃置 rar 密码"),
         pytest.param({"discard": {"password": ""}}, False, id="弃置 rar 密码为空"),
+        pytest.param({"discard": {"password": "", "previous_passwords": ["old"]}}, True, id="弃置 rar 历史密码"),
         pytest.param({"plugins": {"acme.fake": {"config": {"api_token": "secret"}}}}, True, id="插件密钥"),
     ],
 )
@@ -193,6 +196,12 @@ def test_hot_slice_drops_noise(task_type: str, expected: set[str]):
             {"r18": {"read_password": "ro_pass"}}, "r18.read_password", REDACTION_PLACEHOLDER, id="r18 读密码"
         ),
         pytest.param({"discard": {"password": "pw"}}, "discard.password", REDACTION_PLACEHOLDER, id="弃置 rar 密码"),
+        pytest.param(
+            {"discard": {"password": "", "previous_passwords": ["a", "b"]}},
+            "discard.previous_passwords",
+            [REDACTION_PLACEHOLDER, REDACTION_PLACEHOLDER],
+            id="弃置 rar 历史密码",
+        ),
         pytest.param(
             {"discard": {"password": "", "archive_root": "D:/up"}}, "discard.archive_root", "D:/up", id="弃置其它项不动"
         ),

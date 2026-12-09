@@ -509,6 +509,14 @@
       "catalog_id": {
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
+      },
+      "subscribed_only": {
+        "label": "只刷新订阅的系列",
+        "description": "只刷新已订阅的系列清单, 不查找未解析的系列; 不能与系列 / 清单同用"
+      },
+      "subscribe": {
+        "label": "刷新后订阅",
+        "description": "把该系列的清单设为已订阅; 只能与系列同用"
       }
     },
     "video_info_backfill": {
@@ -568,5 +576,12 @@
   "worker": {
     "pause": "暂停",
     "resume": "恢复"
+  },
+  "held": {
+    "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
+    "release": "放行",
+    "confirmTitle": "放行被挡住的任务？",
+    "confirmOrganize": "将开始整理 {{count}} 个排队任务，会移动/改名库内的文件。",
+    "confirmCounts": "排队任务数：{{lines}}。"
   }
 }
