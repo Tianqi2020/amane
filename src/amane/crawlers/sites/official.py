@@ -330,6 +330,14 @@ class OfficialCrawler(Crawler):
         domain = MANUFACTURER_DOMAINS[configured] if configured else next(iter(MANUFACTURER_DOMAINS.values()))
         return await probe_get(self.client.web_client, f"https://{domain}", cookies=self.cookies, headers=self.headers)
 
+    @override
+    def accepts(self, query: SearchQuery) -> bool:
+        """能解析出制作商官网才查; 解析不出本来就不发请求, 在引擎处跳过省掉每部一条的 search miss 日志.
+
+        解析依据含前序来源的制作商名, 所以官网在第二段 (``NEEDS_PARTIAL``) 判定, 第一段没有的信息不会误杀.
+        """
+        return self._resolve_domain(query, self.config) is not None
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         domain = self._resolve_domain(query, self.config)
         if not domain:

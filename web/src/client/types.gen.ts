@@ -7842,6 +7842,18 @@ export type SiteConfig = {
         [key: string]: Manufacturer;
     };
     /**
+     * Route By Number
+     *
+     * 按番号前缀路由: 只有番号前缀落在内置前缀表或下方补充前缀内才查该专属站; 关闭则每部片都查
+     */
+    route_by_number?: boolean;
+    /**
+     * Extra Number Prefixes
+     *
+     * 补充前缀, 并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号
+     */
+    extra_number_prefixes?: Array<string>;
+    /**
      * Rate Limit
      */
     rate_limit?: number | null;
