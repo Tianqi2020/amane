@@ -644,4 +644,12 @@ class TagTranslationRepairResult(BaseModel):
     nfo_sync_tasks: int = 0
     """提交的 NFO 同步任务数."""
     ambiguous_skipped: int = 0
-    """被删译名的译名对应多个原文、无法确定改回哪个而跳过的标签数."""
+    """译名对应多个原文、无法确定改回哪个而跳过的标签数 (按标签或影片计)."""
+    films_reverted: int = 0
+    """按片改回原文字形的影片数."""
+    unverifiable_skipped: int = 0
+    """影片没有刮削原文、无法核对是否被误译而不动的标签数."""
+    rule_skipped: int = 0
+    """新名会被别名规则改走而跳过的改名数."""
+    move_failed: int = 0
+    """改名中途出错、已回滚并跳过的数目."""
