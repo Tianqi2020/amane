@@ -5,14 +5,16 @@
 网上取值以聚合结果为准 (字段链首个非空值, 分类字段已按治理规则折叠); 各站原值只作为判定证据.
 """
 
+import dataclasses
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField
+from ..utils.name_key import match_key
 from .models import AggregatedMetadata
 
 type FieldValue = str | int | list[str]
@@ -55,10 +57,17 @@ class FieldComparison:
     nfo: FieldValue | None
     online: FieldValue | None
     # 网上各站给出的非空原值, 按站点名; 只作判定证据, 不参与 verdict.
-    evidence: dict[str, FieldValue] = field(default_factory=dict)
+    evidence: dict[str, FieldValue] = dataclasses.field(default_factory=dict)
     # 仅 ``Verdict.RULED``: 规则定下的值与依据 (写进判定记录的说明).
     decided: FieldValue | None = None
     rule: str = ""
+
+    @property
+    def majority(self) -> str | None:
+        """多数站点一致给出、且既不同于 NFO 也不同于聚合取值的单值; 没有则 None. 见 ``majority_value``."""
+        if self.nfo is None or self.online is None:
+            return None
+        return majority_value(self.field, self.nfo, self.online, self.evidence)
 
     @property
     def resolved(self) -> FieldValue | None:
@@ -113,6 +122,55 @@ def _field_value(meta: MediaMetadata | AggregatedMetadata, name: MetadataField) 
         items = [item for item in value if item.strip()]
         return items or None
     return value
+
+
+MAJORITY_FIELDS: frozenset[MetadataField] = frozenset(
+    {MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES}
+)
+"""可以提供「多数站的值」选项的字段: 片商 / 发行商 / 系列这类各站写法应当一致的单值文本字段."""
+
+MAJORITY_MIN_SITES = 2
+
+
+def base_site(source: str) -> str:
+    """快照键去掉语言后缀 (``r18dev:zh_cn`` 与 ``r18dev:jp`` 是同一个站点)."""
+    return source.split(":", 1)[0]
+
+
+def majority_value(
+    name: MetadataField, nfo: FieldValue, online: FieldValue, evidence: Mapping[str, FieldValue]
+) -> str | None:
+    """各站原值里被最多 (至少 ``MAJORITY_MIN_SITES`` 个、且严格多于第二名) 站点给出的写法.
+
+    同一站点的多个语言快照只算一票. 与 NFO 或聚合取值一致时返回 None (那两个选项已经覆盖).
+    """
+    if name not in MAJORITY_FIELDS:
+        return None
+    votes: dict[str, set[str]] = {}
+    shown: dict[str, str] = {}
+    for source, value in evidence.items():
+        if not isinstance(value, str) or not _norm_text(value):
+            continue
+        key = _norm_text(value)
+        votes.setdefault(key, set()).add(base_site(source))
+        shown.setdefault(key, value)
+    ranked = sorted(votes.items(), key=lambda item: len(item[1]), reverse=True)
+    if not ranked or len(ranked[0][1]) < MAJORITY_MIN_SITES:
+        return None
+    if len(ranked) > 1 and len(ranked[1][1]) >= len(ranked[0][1]):
+        return None
+    top = shown[ranked[0][0]]
+    if values_agree(name, top, nfo) or values_agree(name, top, online):
+        return None
+    return top
+
+
+def majority_site(evidence: Mapping[str, FieldValue], value: FieldValue) -> str | None:
+    """给出 ``value`` 的第一个站点 (快照键去掉语言后缀)."""
+    for source, item in evidence.items():
+        if isinstance(item, str) and isinstance(value, str) and _norm_text(item) == _norm_text(value):
+            return base_site(source)
+    return None
 
 
 def values_agree(name: MetadataField, a: FieldValue, b: FieldValue) -> bool:
@@ -328,3 +386,71 @@ def assess_difference(
             reasons.append(DifferenceReason.FILE_RUNTIME)
 
     return DifferenceAssessment(reasons=tuple(reasons), conflicting_fields=tuple(fields))
+
+
+# --- 差别很大且判定「不是这部片」时: 找出仍与 NFO 一致的站点, 改用它们的数据 ---
+
+CONSISTENT_MIN_SIGNALS = 2
+"""站点快照与 NFO 在标题 / 演员 / 时长三项里至少有这么多项吻合, 才算与 NFO 同一部片."""
+
+CONSISTENT_RUNTIME_GAP_MINUTES = 12
+"""时长吻合的容差 (各站对同一部片常差几分钟, 旧 NFO 的时长又常是整理过的)."""
+
+CONSISTENT_MIN_SITES = 2
+"""改用「与 NFO 一致的站点」至少要有这么多个站点站在 NFO 一边, 单个站点的一致不足为凭."""
+
+_CONSISTENT_MIN_TITLE_LEN = 6
+
+
+def _title_consistent(nfo_title: str | None, site_title: str | None) -> bool:
+    if not nfo_title or not site_title:
+        return False
+    a, b = _norm_text(nfo_title), _norm_text(site_title)
+    if min(len(a), len(b)) < _CONSISTENT_MIN_TITLE_LEN:
+        return False
+    return a in b or b in a
+
+
+def snapshot_consistent_with_nfo(nfo: Mapping[str, object], snapshot: Mapping[str, object]) -> bool:
+    """网上一个站点的快照 (``MediaMetadata.model_dump()``) 是否与旧 NFO 快照是同一部片: 三项信号里吻合至少两项.
+
+    信号: 标题互相包含 (去标点与大小写后); 演员有交集 (按比对键, 简繁与全半角不算差别); 时长相差不超过 ``CONSISTENT_RUNTIME_GAP_MINUTES``.
+    """
+
+    def names(meta: Mapping[str, object]) -> set[str]:
+        actors = meta.get("actors")
+        out: set[str] = set()
+        for actor in actors if isinstance(actors, list) else []:
+            name = actor.get("name") if isinstance(actor, dict) else actor
+            if isinstance(name, str) and name:
+                out.add(match_key(name))
+        return out
+
+    def text(meta: Mapping[str, object], key: str) -> str | None:
+        value = meta.get(key)
+        return value if isinstance(value, str) else None
+
+    signals = 0
+    signals += _title_consistent(text(nfo, "title"), text(snapshot, "title"))
+    signals += bool(names(nfo) & names(snapshot))
+    nfo_rt, site_rt = nfo.get("runtime"), snapshot.get("runtime")
+    if (
+        isinstance(nfo_rt, int)
+        and isinstance(site_rt, int)
+        and not isinstance(nfo_rt, bool)
+        and not isinstance(site_rt, bool)
+    ):
+        signals += abs(nfo_rt - site_rt) <= CONSISTENT_RUNTIME_GAP_MINUTES
+    return signals >= CONSISTENT_MIN_SIGNALS
+
+
+def split_sites_by_nfo(nfo: Mapping[str, object], raw: Mapping[str, Mapping[str, object]]) -> tuple[set[str], set[str]]:
+    """把网上各站点 (快照键去掉语言后缀) 分成 (与 NFO 一致的, 其余的); 一个站点任一语言快照一致即算一致."""
+    consistent: set[str] = set()
+    sites: set[str] = set()
+    for source, snapshot in raw.items():
+        site = base_site(source)
+        sites.add(site)
+        if snapshot_consistent_with_nfo(nfo, snapshot):
+            consistent.add(site)
+    return consistent, sites - consistent
