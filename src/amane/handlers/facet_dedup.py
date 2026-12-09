@@ -28,8 +28,6 @@ _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
 """规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
-_NO_LLM_NOTE = "未配置大模型，只做了确定性合并"
-_LLM_FAILED_NOTE = "大模型没有返回可用结果，部分候选只能交给人工确认"
 
 
 def _ranked(entities: Sequence[FacetDedupEntity], hint: str | None = None) -> list[FacetDedupEntity]:
@@ -167,7 +165,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         evaluated: set[frozenset[str]] = set()
         consumed: set[str] = set()
         if self._grouper is None:
-            run.result.note = _NO_LLM_NOTE
+            run.result.llm_unconfigured = True
         else:
             ordered = sorted(entities, key=lambda e: (e.match_key, e.id))
             for start in range(0, len(ordered), _BATCH):
@@ -180,7 +178,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     [sorted(group) for group in hints],
                 )
                 if answer is None:
-                    run.result.note = _LLM_FAILED_NOTE
+                    run.result.llm_failed = True
                     continue
                 run.result.llm_used = True
                 evaluated.update(hints)

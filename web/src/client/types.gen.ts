@@ -1988,9 +1988,13 @@ export type FacetDedupResult = {
      */
     llm_used?: boolean;
     /**
-     * Note
+     * Llm Unconfigured
      */
-    note?: string | null;
+    llm_unconfigured?: boolean;
+    /**
+     * Llm Failed
+     */
+    llm_failed?: boolean;
 };
 
 /**
