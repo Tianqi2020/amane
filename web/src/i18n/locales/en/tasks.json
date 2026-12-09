@@ -280,8 +280,8 @@
         "skipped": "skipped"
       },
       "merge": "merged",
-      "films_one": "result.tagLeftover.films",
-      "films_other": "result.tagLeftover.films"
+      "films_one": "{{count}} film",
+      "films_other": "{{count}} films"
     },
     "tagRepair": {
       "translationsDeleted": "Translations removed {{value}}",
