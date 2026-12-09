@@ -8,7 +8,7 @@ from fastapi import APIRouter, Body, HTTPException
 
 from ...db.models import FacetKind
 from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
-from ...db.sqlite_migrate import backup_sqlite_database
+from ...db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..deps import ConfigDep, RepoDep
 from ..models.maintenance import OrphanCleanupRequest, OrphanCleanupResponse, OrphanItem, OrphanKindReport
 
@@ -18,7 +18,6 @@ router = APIRouter(prefix="/maintenance", tags=["maintenance"])
 
 _LIST_LIMIT = 200
 _BACKUP_KEEP = 5
-BACKUP_DIRNAME = "backups"
 BUSY_DETAIL = "还有排队或运行中的任务, 等队列空了再清理"
 
 
