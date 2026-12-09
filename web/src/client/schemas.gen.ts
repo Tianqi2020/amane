@@ -12801,7 +12801,8 @@ export const ScheduleCreateRequestSchema = {
         },
         cron: {
             type: 'string',
-            title: 'Cron'
+            title: 'Cron',
+            description: '5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.'
         },
         enabled: {
             type: 'boolean',
@@ -12892,7 +12893,13 @@ export const ScheduleResponseSchema = {
         },
         cron: {
             type: 'string',
-            title: 'Cron'
+            title: 'Cron',
+            description: '5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.'
+        },
+        cron_local: {
+            type: 'boolean',
+            title: 'Cron Local',
+            description: '假表示旧计划的 cron 按 UTC 解释, 首次修改 cron 后变为本机时间.'
         },
         task_type: {
             $ref: '#/components/schemas/RoutineType'
@@ -12964,6 +12971,7 @@ export const ScheduleResponseSchema = {
     required: [
         'id',
         'cron',
+        'cron_local',
         'task_type',
         'payload',
         'enabled'
@@ -12993,7 +13001,8 @@ export const ScheduleUpdateRequestSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Cron'
+            title: 'Cron',
+            description: '5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.'
         },
         enabled: {
             anyOf: [
@@ -13005,10 +13014,53 @@ export const ScheduleUpdateRequestSchema = {
                 }
             ],
             title: 'Enabled'
+        },
+        submission: {
+            anyOf: [
+                {
+                    oneOf: [
+                        {
+                            $ref: '#/components/schemas/CleanupSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/UpscaleSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/R18ImportSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/RescrapeSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/SemanticIndexSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/SeriesRefreshSubmission'
+                        }
+                    ],
+                    discriminator: {
+                        propertyName: 'type',
+                        mapping: {
+                            cleanup: '#/components/schemas/CleanupSubmission',
+                            r18_import: '#/components/schemas/R18ImportSubmission',
+                            rescrape: '#/components/schemas/RescrapeSubmission',
+                            semantic_index: '#/components/schemas/SemanticIndexSubmission',
+                            series_refresh: '#/components/schemas/SeriesRefreshSubmission',
+                            upscale: '#/components/schemas/UpscaleSubmission'
+                        }
+                    }
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Submission',
+            description: '新的任务参数; type 须与原任务类型一致'
         }
     },
     type: 'object',
-    title: 'ScheduleUpdateRequest'
+    title: 'ScheduleUpdateRequest',
+    description: 'PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;\n修改 task_type 须删除后重建.'
 } as const;
 
 export const ScrapeResultSchema = {
