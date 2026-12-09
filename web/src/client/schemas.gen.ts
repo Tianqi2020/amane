@@ -2430,6 +2430,41 @@ export const DesktopResponseSchema = {
     title: 'DesktopResponse'
 } as const;
 
+export const DisagreementMajoritySchema = {
+    properties: {
+        value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Value'
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        }
+    },
+    type: 'object',
+    required: [
+        'value',
+        'sites'
+    ],
+    title: 'DisagreementMajority'
+} as const;
+
 export const DiscardArchiveStatusSchema = {
     properties: {
         archive_path: {
@@ -3107,6 +3142,40 @@ export const ErrorRowSchema = {
     ],
     title: 'ErrorRow',
     description: '回合异常; 文案直接进助手气泡.'
+} as const;
+
+export const ExcludedSourceSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        conflicts_with: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Conflicts With'
+        },
+        dimensions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Dimensions'
+        },
+        needs_review: {
+            type: 'boolean',
+            title: 'Needs Review',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'ExcludedSource',
+    description: '站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.'
 } as const;
 
 export const FacetBatchActionSchema = {
@@ -4400,6 +4469,69 @@ export const FeedUpdateRequestSchema = {
     },
     type: 'object',
     title: 'FeedUpdateRequest'
+} as const;
+
+export const FieldDisagreementSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        chosen_site: {
+            type: 'string',
+            title: 'Chosen Site'
+        },
+        chosen: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Chosen'
+        },
+        majority: {
+            $ref: '#/components/schemas/DisagreementMajority'
+        },
+        values: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Values'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'chosen_site',
+        'chosen',
+        'majority',
+        'values'
+    ],
+    title: 'FieldDisagreement',
+    description: '取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.'
 } as const;
 
 export const FileItemSchema = {
@@ -5755,6 +5887,17 @@ export const IdentityDifferenceSchema = {
                 }
             ],
             title: 'Online'
+        },
+        site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Site'
         }
     },
     type: 'object',
@@ -5764,7 +5907,7 @@ export const IdentityDifferenceSchema = {
         'online'
     ],
     title: 'IdentityDifference',
-    description: '旧 NFO 与网上不一致的一项 (标题仅供参考).'
+    description: '旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.'
 } as const;
 
 export const IdentityResolutionSchema = {
@@ -11867,6 +12010,95 @@ export const PosterUpscaleSubmissionSchema = {
     title: 'PosterUpscaleSubmission'
 } as const;
 
+export const ProvenanceStageSchema = {
+    type: 'string',
+    enum: [
+        'aggregate',
+        'translate',
+        'images',
+        'legacy_nfo',
+        'nfo_write'
+    ],
+    title: 'ProvenanceStage'
+} as const;
+
+export const ProvenanceStageSummarySchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        fingerprint: {
+            type: 'string',
+            title: 'Fingerprint',
+            description: '当前设置下该步骤的指纹'
+        },
+        recorded: {
+            type: 'integer',
+            title: 'Recorded',
+            description: '该步骤有记录的影片数'
+        },
+        unrecorded: {
+            type: 'integer',
+            title: 'Unrecorded',
+            description: '该步骤没有记录的影片数; 可选步骤未执行过的影片同样计入'
+        },
+        stale_settings: {
+            type: 'integer',
+            title: 'Stale Settings',
+            description: '记录的指纹与当前不同的影片数'
+        },
+        stale_code: {
+            type: 'integer',
+            title: 'Stale Code',
+            description: '记录的代码版本与当前不同的影片数'
+        }
+    },
+    type: 'object',
+    required: [
+        'stage',
+        'fingerprint',
+        'recorded',
+        'unrecorded',
+        'stale_settings',
+        'stale_code'
+    ],
+    title: 'ProvenanceStageSummary'
+} as const;
+
+export const ProvenanceSummaryResponseSchema = {
+    properties: {
+        code_version: {
+            type: 'string',
+            title: 'Code Version'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '影片总数'
+        },
+        without_record: {
+            type: 'integer',
+            title: 'Without Record',
+            description: '没有任何来历记录的影片数'
+        },
+        stages: {
+            items: {
+                $ref: '#/components/schemas/ProvenanceStageSummary'
+            },
+            type: 'array',
+            title: 'Stages'
+        }
+    },
+    type: 'object',
+    required: [
+        'code_version',
+        'total',
+        'without_record',
+        'stages'
+    ],
+    title: 'ProvenanceSummaryResponse'
+} as const;
+
 export const R18ConfigSchema = {
     properties: {
         dsn: {
@@ -13376,6 +13608,27 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Translation Failed'
+        },
+        excluded_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Excluded Sources'
+        },
+        disputed_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Disputed Sources'
+        },
+        field_disagreements: {
+            items: {
+                $ref: '#/components/schemas/FieldDisagreement'
+            },
+            type: 'array',
+            title: 'Field Disagreements'
         }
     },
     type: 'object',
@@ -15717,6 +15970,108 @@ export const SrPresetSchema = {
         'waifu-photo-2x'
     ],
     title: 'SrPreset'
+} as const;
+
+export const StaleProvenanceItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        recorded_fingerprint: {
+            type: 'string',
+            title: 'Recorded Fingerprint'
+        },
+        recorded_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Recorded At'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        },
+        code_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Code Version'
+        },
+        changed_keys: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Keys',
+            description: '记录时与当前取值不同的设置路径, 升序'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'recorded_fingerprint',
+        'recorded_at',
+        'task_id',
+        'code_version',
+        'changed_keys'
+    ],
+    title: 'StaleProvenanceItem'
+} as const;
+
+export const StaleProvenanceResponseSchema = {
+    properties: {
+        stage: {
+            $ref: '#/components/schemas/ProvenanceStage'
+        },
+        fingerprint: {
+            type: 'string',
+            title: 'Fingerprint',
+            description: '当前设置下该步骤的指纹'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/StaleProvenanceItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'stage',
+        'fingerprint',
+        'items',
+        'total'
+    ],
+    title: 'StaleProvenanceResponse'
 } as const;
 
 export const StereoFormatSchema = {
