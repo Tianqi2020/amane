@@ -1,0 +1,222 @@
+"""分类重名查重: 比对键相同的自动合并, 其余按规则候选与大模型分组, 把握高的自动合并, 其余进审核.
+
+大模型只做「哪些名字是同一个」的判断, 不改名字; 没有配置大模型时只做确定性合并, 规则候选全部进审核.
+合并后的 NFO 同步经后继任务提交, 不在这里直接动文件.
+"""
+
+import re
+from collections.abc import Sequence
+
+import structlog
+
+from ..config import HotSettings
+from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ..db.repo_types import FacetDedupEntity, FacetGroupDraft, FacetRename
+from ..db.repository import Repository
+from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
+from .models import FacetDedupPayload, FacetDedupResult
+from .nfo_field_sync import nfo_sync_payload
+from .protocol import FollowupTask, TaskHandler, TaskResult
+
+logger = structlog.get_logger()
+
+__all__ = ["FacetDedupHandler", "rule_candidates"]
+
+_BATCH = 300
+_MIN_AFFIX = 3
+_MAX_CANDIDATE = 8
+"""规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
+_PAREN = re.compile(r"^(.+)\((.+)\)$")
+_NO_LLM_NOTE = "未配置大模型，只做了确定性合并"
+_LLM_FAILED_NOTE = "大模型没有返回可用结果，部分候选只能交给人工确认"
+
+
+def _ranked(entities: Sequence[FacetDedupEntity], hint: str | None = None) -> list[FacetDedupEntity]:
+    """影片数多的在前, 打平先看 ``hint`` (大模型建议的标准名), 再看 id."""
+    return sorted(entities, key=lambda e: (-e.count, e.name != hint, e.id))
+
+
+def rule_candidates(entities: Sequence[FacetDedupEntity]) -> list[frozenset[str]]:
+    """规则候选: ``A(B)`` 拆开后与别的实体键相等的, 以及短键是长键前缀或后缀的 (短键至少 3 个字符)."""
+    by_key: dict[str, list[FacetDedupEntity]] = {}
+    for entity in entities:
+        if entity.match_key:
+            by_key.setdefault(entity.match_key, []).append(entity)
+    found: set[frozenset[str]] = set()
+    for entity in entities:
+        parsed = _PAREN.match(entity.match_key)
+        if parsed is None:
+            continue
+        group = {entity.name}
+        for part in parsed.groups():
+            group.update(other.name for other in by_key.get(part, []) if other.id != entity.id)
+        if len(group) >= 2:
+            found.add(frozenset(group))
+    keys = sorted(by_key, key=len)
+    for index, short in enumerate(keys):
+        if len(short) < _MIN_AFFIX:
+            continue
+        group = {entity.name for entity in by_key[short]}
+        for long in keys[index + 1 :]:
+            if len(long) > len(short) and (long.startswith(short) or long.endswith(short)):
+                group.update(entity.name for entity in by_key[long])
+        if 2 <= len(group) <= _MAX_CANDIDATE:
+            found.add(frozenset(group))
+    return sorted(found, key=sorted)
+
+
+class _Run:
+    """一次查重的累计: 结果计数、待审草稿与要同步 NFO 的改名."""
+
+    def __init__(self, kind: FacetKind) -> None:
+        self.kind = kind
+        self.result = FacetDedupResult(kind=kind)
+        self.pending: list[tuple[FacetGroupDraft, dict[str, int]]] = []
+        self.renames: list[FacetRename] = []
+        self.metadata_ids: list[int] = []
+
+
+class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
+    def __init__(self, repo: Repository, hot: HotSettings, *, grouper: FacetGrouper | None = None) -> None:
+        super().__init__(payload_t=FacetDedupPayload, result_t=FacetDedupResult)
+        self._repo = repo
+        self._config = hot.facet_dedup
+        self._grouper = grouper
+
+    async def handle(self, payload: FacetDedupPayload) -> TaskResult[FacetDedupResult]:
+        run = _Run(payload.kind)
+        declined = await self._repo.list_facet_dedup_declined(payload.kind)
+        entities = await self._repo.list_facet_dedup_entities(payload.kind)
+        await self.report_progress(0, 3, "按比对键合并")
+        await self._merge_same_key(run, entities, declined)
+        if payload.kind != FacetKind.ACTOR:
+            await self.report_progress(1, 3, "查找相近的写法")
+            remaining = await self._repo.list_facet_dedup_entities(payload.kind)
+            await self._merge_similar(run, remaining, declined)
+        await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
+        run.result.pending = len(run.pending)
+        await self.report_progress(3, 3, "完成")
+        return TaskResult(success=True, result=run.result, followups=self._sync_followups(run))
+
+    @staticmethod
+    def _declined(names: Sequence[str], declined: Sequence[frozenset[str]]) -> bool:
+        return any(frozenset(names) <= known for known in declined)
+
+    async def _merge_same_key(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        by_key: dict[str, list[FacetDedupEntity]] = {}
+        for entity in entities:
+            if entity.match_key:
+                by_key.setdefault(entity.match_key, []).append(entity)
+        for key in sorted(by_key):
+            group = _ranked(by_key[key])
+            if len(group) < 2:
+                continue
+            names = [entity.name for entity in group]
+            if self._declined(names, declined):
+                run.result.skipped += 1
+                continue
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=names,
+                suggested_canonical=names[0],
+                reason="写法只差空格、全半角、大小写或标点",
+                source=FacetDedupSource.KEY,
+            )
+            await self._auto_merge(run, draft, names[0])
+
+    async def _auto_merge(self, run: _Run, draft: FacetGroupDraft, canonical: str) -> bool:
+        merged = await self._repo.merge_facet_group(
+            run.kind, draft.names, canonical, review=(draft, FacetDedupStatus.AUTO_MERGED)
+        )
+        if merged is None:
+            run.result.skipped += 1
+            return False
+        run.result.auto_merged += 1
+        run.renames.extend(merged.change.renames)
+        run.metadata_ids.extend(merged.change.metadata_ids)
+        return True
+
+    async def _merge_similar(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        by_name = {entity.name: entity for entity in entities}
+        candidates = [group for group in rule_candidates(entities) if not self._declined(sorted(group), declined)]
+        evaluated: set[frozenset[str]] = set()
+        consumed: set[str] = set()
+        if self._grouper is None:
+            run.result.note = _NO_LLM_NOTE
+        else:
+            ordered = sorted(entities, key=lambda e: (e.match_key, e.id))
+            for start in range(0, len(ordered), _BATCH):
+                batch = ordered[start : start + _BATCH]
+                names = {entity.name for entity in batch}
+                hints = [group for group in candidates if group <= names]
+                answer = await self._grouper.group(
+                    run.kind,
+                    [DedupItem(name=e.name, count=e.count, prefixes=tuple(e.prefixes)) for e in batch],
+                    [sorted(group) for group in hints],
+                )
+                if answer is None:
+                    run.result.note = _LLM_FAILED_NOTE
+                    continue
+                run.result.llm_used = True
+                evaluated.update(hints)
+                for group in answer:
+                    await self._handle_llm_group(run, group, by_name, declined, consumed)
+        for group in candidates:
+            if group in evaluated or group & consumed:
+                continue
+            members = _ranked([by_name[name] for name in group])
+            counts = {e.name: e.count for e in members}
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[e.name for e in members],
+                suggested_canonical=members[0].name,
+                reason="名字相近, 需要人工确认",
+                source=FacetDedupSource.RULE,
+            )
+            run.pending.append((draft, counts))
+
+    async def _handle_llm_group(
+        self,
+        run: _Run,
+        group: FacetGroup,
+        by_name: dict[str, FacetDedupEntity],
+        declined: Sequence[frozenset[str]],
+        consumed: set[str],
+    ) -> None:
+        names = [name for name in dict.fromkeys(group.names) if name in by_name]
+        if len(names) < 2 or consumed.intersection(names) or self._declined(names, declined):
+            run.result.skipped += 1
+            return
+        members = _ranked([by_name[name] for name in names], group.canonical)
+        draft = FacetGroupDraft(
+            kind=run.kind,
+            names=[e.name for e in members],
+            suggested_canonical=members[0].name,
+            confidence=group.confidence,
+            reason=group.reason,
+            source=FacetDedupSource.LLM,
+        )
+        consumed.update(draft.names)
+        if self._config.auto_merge and group.confidence >= self._config.min_confidence:
+            await self._auto_merge(run, draft, members[0].name)
+        else:
+            run.pending.append((draft, {e.name: e.count for e in members}))
+
+    def _sync_followups(self, run: _Run) -> list[FollowupTask]:
+        if not self._config.sync_nfo:
+            return []
+        sync = nfo_sync_payload(run.renames, run.metadata_ids)
+        if sync is None:
+            return []
+        return [
+            FollowupTask(
+                key="nfo_field_sync",
+                task_type=TaskType.NFO_FIELD_SYNC,
+                payload=sync.model_dump(mode="json"),
+                priority=-1,
+            )
+        ]
