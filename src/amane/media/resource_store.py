@@ -544,13 +544,19 @@ class ResourceStore:
                 return "资源记录已不存在"
             if not self.is_legacy_upscaled(record):
                 return None
-            if _is_placeholder_url(await client.resolve_final_url(url)):
-                return "上游已把该图换成占位图"
             dest = self.full_path(record)
             part = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
+            placeholder: list[str] = []
+
+            def reject_placeholder(final_url: str) -> bool:
+                if _is_placeholder_url(final_url):
+                    placeholder.append(final_url)
+                    return True
+                return False
+
             try:
-                if not await client.download(url, part):
-                    return "重新下载失败"
+                if not await client.download(url, part, reject_final_url=reject_placeholder):
+                    return "上游已把该图换成占位图" if placeholder else "重新下载失败"
                 mime = detect_media_type(part)
                 if not is_image_mime(mime):
                     return "下载到的不是图片"
