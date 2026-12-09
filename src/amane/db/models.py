@@ -1035,7 +1035,7 @@ class FacetDedupReview(SQLModel, table=True):
     decided_canonical: str | None = None
     """实际合并成的标准名; 待审与已驳回为 None."""
     affected: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
-    """合并时被改写的影片与旧值 / 新值, 以及写下的别名来源, 供撤销; 形状见 ``db/facet_dedup.py::MergeRecord``."""
+    """合并时被改写的影片与旧值 / 新值, 以及写下的别名来源, 供撤销; 形状见 ``db/repo_types.py::MergeRecord``."""
     created_at: datetime = Field(default_factory=_utcnow)
     decided_at: datetime | None = None
 

@@ -197,9 +197,14 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
           </Badge>
         )}
       </Group>
-      {result.note != null && result.note !== "" && (
+      {result.llm_unconfigured === true && (
         <Text size="xs" c="dimmed">
-          {result.note}
+          {t("result.facetDedup.llmUnconfigured")}
+        </Text>
+      )}
+      {result.llm_failed === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.llmFailed")}
         </Text>
       )}
     </Stack>

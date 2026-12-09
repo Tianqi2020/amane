@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, text
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "ce11ed57f4a7"
+_PREVIOUS = "f3a91c7d2b46"
 _TARGET = "c5357be46fb2"
 
 _TABLES = ("actors", "studios", "publishers", "series")
