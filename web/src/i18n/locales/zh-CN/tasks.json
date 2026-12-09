@@ -83,7 +83,8 @@
     "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
     "tag_translation_repair": "修复标签译名",
-    "tag_translate_leftover": "翻译残留标签"
+    "tag_translate_leftover": "翻译残留标签",
+    "nfo_tag_repair": "清理旧 NFO 标签"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -227,7 +228,8 @@
       "filmsReverted": "按片改回影片 {{value}}",
       "unverifiable": "没有刮削原文、未动 {{value}}",
       "ruleSkipped": "别名规则改走、跳过 {{value}}",
-      "moveFailed": "改名失败 {{value}}"
+      "moveFailed": "改名失败 {{value}}",
+      "filmsDeduped": "同片去掉原词影片 {{value}}"
     },
     "videoInfo": {
       "probed": "已读取 {{value}}",
@@ -256,6 +258,19 @@
       },
       "merge": "并入",
       "films": "{{count}} 部"
+    },
+    "nfoTagRepair": {
+      "filmsChanged": "改动影片 {{value}}",
+      "marksRemoved": "去掉文件属性与伪标签 {{value}}",
+      "prefixesRemoved": "去掉番号前缀 {{value}}",
+      "promosRemoved": "去掉促销标签 {{value}}",
+      "gluedSplit": "拆开拼坏标签 {{value}}",
+      "tagsDeleted": "删除标签 {{value}}",
+      "translationsDeleted": "删除译名 {{value}}",
+      "nfoSyncTasks": "NFO 同步任务 {{value}}",
+      "reviewsCleaned": "清洗审核记录 {{value}}",
+      "gluedBlocked": "拆出名被规则屏蔽 {{value}}",
+      "gluedUnknownSkipped": "无依据未拆 {{value}}"
     }
   },
   "status": {
@@ -291,7 +306,8 @@
       "video_info_backfill": "补读视频信息",
       "poster_upscale": "补做海报超分",
       "tag_translation_repair": "修复标签译名",
-      "tag_translate_leftover": "翻译残留标签"
+      "tag_translate_leftover": "翻译残留标签",
+      "nfo_tag_repair": "清理旧 NFO 标签"
     },
     "cleanup": {
       "remove_missing_files": {

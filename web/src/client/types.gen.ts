@@ -5877,6 +5877,70 @@ export type NfoTagCategory = 'genres' | 'studio' | 'publisher' | 'definition' | 
 export type NfoTagElement = 'both' | 'genre' | 'tag' | 'none';
 
 /**
+ * NfoTagRepairResult
+ */
+export type NfoTagRepairResult = {
+    /**
+     * Type
+     */
+    type?: 'nfo_tag_repair';
+    /**
+     * Films Changed
+     */
+    films_changed?: number;
+    /**
+     * Marks Removed
+     */
+    marks_removed?: number;
+    /**
+     * Prefixes Removed
+     */
+    prefixes_removed?: number;
+    /**
+     * Promos Removed
+     */
+    promos_removed?: number;
+    /**
+     * Glued Split
+     */
+    glued_split?: number;
+    /**
+     * Glued Unknown Skipped
+     */
+    glued_unknown_skipped?: number;
+    /**
+     * Tags Deleted
+     */
+    tags_deleted?: number;
+    /**
+     * Glued Blocked
+     */
+    glued_blocked?: number;
+    /**
+     * Reviews Cleaned
+     */
+    reviews_cleaned?: number;
+    /**
+     * Translations Deleted
+     */
+    translations_deleted?: number;
+    /**
+     * Nfo Sync Tasks
+     */
+    nfo_sync_tasks?: number;
+};
+
+/**
+ * NfoTagRepairSubmission
+ */
+export type NfoTagRepairSubmission = {
+    /**
+     * Type
+     */
+    type: 'nfo_tag_repair';
+};
+
+/**
  * NfoTagRule
  *
  * 一类标签的写法: 写进哪个元素, 以及标签文本的模板 (``{value}`` 代表该类的值).
@@ -6511,6 +6575,68 @@ export type PosterUpscaleSubmission = {
      * Type
      */
     type: 'poster_upscale';
+};
+
+/**
+ * ProvenanceRedoRequest
+ */
+export type ProvenanceRedoRequest = {
+    stage: ProvenanceStage;
+    /**
+     * Metadata Ids
+     *
+     * 要重做该步骤的影片; 与 all_stale 二选一
+     */
+    metadata_ids?: Array<number>;
+    /**
+     * All Stale
+     *
+     * 该步骤当前设置已过期的全部影片
+     */
+    all_stale?: boolean;
+};
+
+/**
+ * ProvenanceRedoResponse
+ */
+export type ProvenanceRedoResponse = {
+    stage: ProvenanceStage;
+    /**
+     * Requested
+     *
+     * 本次选中的影片数 (all_stale 为当时过期的影片数)
+     */
+    requested: number;
+    /**
+     * Dispatched
+     *
+     * 新派发了任务的影片数
+     */
+    dispatched: number;
+    /**
+     * Already Queued
+     *
+     * 已有排队或在跑的同类任务、没有重复派发的影片数
+     */
+    already_queued: number;
+    /**
+     * No File
+     *
+     * 该步骤需要挂载文件 (旧 NFO 导入读视频旁的 NFO; 写 NFO 对库里的文件整理) 而没有可用文件的影片数
+     */
+    no_file: number;
+    /**
+     * Missing
+     *
+     * 影片已不存在的数
+     */
+    missing: number;
+    /**
+     * Task Ids
+     *
+     * 新派发的任务 id
+     */
+    task_ids: Array<number>;
 };
 
 /**
@@ -9085,6 +9211,10 @@ export type TagTranslationRepairResult = {
      * Move Failed
      */
     move_failed?: number;
+    /**
+     * Films Deduped
+     */
+    films_deduped?: number;
 };
 
 /**
@@ -9195,7 +9325,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -9810,6 +9940,8 @@ export type TaskResponse = {
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
+        type: 'nfo_tag_repair';
+    } & NfoTagRepairResult) | ({
         type: 'video_info_backfill';
     } & VideoInfoBackfillResult) | ({
         type: 'tag_translation_repair';
@@ -9911,7 +10043,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'tag_translate_leftover';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'tag_translate_leftover';
 
 /**
  * TaskWorkerHoldRequest
@@ -12413,6 +12545,31 @@ export type StaleProvenanceResponses = {
 };
 
 export type StaleProvenanceResponse2 = StaleProvenanceResponses[keyof StaleProvenanceResponses];
+
+export type RedoProvenanceStageData = {
+    body: ProvenanceRedoRequest;
+    path?: never;
+    query?: never;
+    url: '/api/provenance/redo';
+};
+
+export type RedoProvenanceStageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RedoProvenanceStageError = RedoProvenanceStageErrors[keyof RedoProvenanceStageErrors];
+
+export type RedoProvenanceStageResponses = {
+    /**
+     * Successful Response
+     */
+    202: ProvenanceRedoResponse;
+};
+
+export type RedoProvenanceStageResponse = RedoProvenanceStageResponses[keyof RedoProvenanceStageResponses];
 
 export type ListSeriesFolderReviewsData = {
     body?: never;
@@ -14986,6 +15143,8 @@ export type SubmitTaskData = {
     } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
+        type: 'nfo_tag_repair';
+    } & NfoTagRepairSubmission) | ({
         type: 'video_info_backfill';
     } & VideoInfoBackfillSubmission) | ({
         type: 'tag_translation_repair';
