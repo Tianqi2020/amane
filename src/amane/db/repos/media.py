@@ -26,19 +26,21 @@ from ..repo_types import _MEDIA_SORT_COLUMNS, MediaFileUpdates, _apply_media_pha
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
-def _apply_path_phase(media: MediaFile, *, keep_mosaic: bool = False) -> None:
+def _apply_path_phase(media: MediaFile, *, keep_file_marks: bool = False) -> None:
     """path 是真值, 相位列是投影; 创建与改 path 时必须回填.
 
     只回填 path 能推出的相位 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
     由调用方另经 ``handlers._common.refresh_external_subtitle`` 写入.
 
-    ``keep_mosaic``: 新 path 里没有版本标记时保留原值. 整理 / 还原改名按模板, 文件名不再带 流出 / 破解 / 无码,
-    版本 (查重依据) 是文件的属性, 不能因为改名被清成普通版.
+    ``keep_file_marks``: 新 path 里没有版本 / 中字标记时保留原值. 整理 / 还原改名按模板
+    (``{number}[-CD{cd?}].{ext}``), 文件名不再带 流出 / 破解 / 无码 / -C / -UC / 中字,
+    但版本 (查重依据) 与内嵌字幕是文件的属性, 改名不得清掉. 新 path 带标记时以路径为准.
     """
     phase = file_phase_from_path(media.path)
-    if phase["mosaic"] is not None or not keep_mosaic:
+    if phase["mosaic"] is not None or not keep_file_marks:
         media.mosaic = phase["mosaic"]
-    media.has_subtitle_in_name = phase["has_subtitle"]
+    if phase["has_subtitle"] or not keep_file_marks:
+        media.has_subtitle_in_name = phase["has_subtitle"]
 
 
 async def sync_definition(session: AsyncSession, media: MediaFile) -> None:
@@ -247,8 +249,8 @@ class MediaRepoMixin(RepositoryMixinBase):
             # 显式赋值, 禁止 setattr; 字段集由 MediaFileUpdates 与 MediaFile 静态对齐.
             if "path" in updates:
                 media.path = nfc_path(updates["path"])
-                # 监控发现的改名 / CloudDrive 改前缀同样不能把版本清成普通版.
-                _apply_path_phase(media, keep_mosaic=True)
+                # 监控发现的改名 / CloudDrive 改前缀同样不能把版本与中字标记清掉.
+                _apply_path_phase(media, keep_file_marks=True)
             if "number" in updates:
                 media.number = updates["number"]
             if "oshash" in updates:
@@ -308,7 +310,7 @@ class MediaRepoMixin(RepositoryMixinBase):
             media.path = target
             if library_id is not None:
                 media.library_id = library_id
-            _apply_path_phase(media, keep_mosaic=True)
+            _apply_path_phase(media, keep_file_marks=True)
             await sync_definition(session, media)
             media.updated_at = _utcnow()
             session.add(media)
