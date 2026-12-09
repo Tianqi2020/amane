@@ -6,6 +6,7 @@
 """
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -30,6 +31,9 @@ __all__ = [
     "load_genres",
     "load_seed",
 ]
+
+
+_NAME_PARTS = re.compile(r"[、・･·]")
 
 
 class GenreKind(StrEnum):
@@ -158,12 +162,40 @@ class GenreCanonicalizer:
                 # 规范名本身再次出现时认得它 (重跑不把它当未知标签).
                 self._seed.setdefault(genre_key(row.keep_name), MappingRef(row.action, keep_name=row.keep_name))
         self._by_name: dict[str, str] = {}
+        self.ambiguous_parts: set[str] = set()
+        """拆出的复合名部分里, 因与完整名同键或被多个类别共有而没有加入索引的比对键."""
         for genre in load_genres():
             names = [genre.ja, genre.zh, genre.zh_tw, genre.en, genre.zh_cn_name, genre.zh_tw_name]
             names.extend(self._zh_name(genre, language) for language in (Language.ZH_CN, Language.ZH_TW))
             names.append(self.display_name(genre.code))
             for name in names:
                 self._by_name.setdefault(genre_key(name), genre.code)
+        self._add_name_parts()
+
+    def _add_name_parts(self) -> None:
+        """复合类别名 (``寝取り、寝取られ`` 等) 按「、」「・」拆出的各部分也能命中该类别.
+
+        拆出的部分与某类别的完整名同键, 或被不同类别拆出同一个部分 (有歧义) 时都不加, 记进 ``ambiguous_parts``;
+        只有一个字的部分太泛, 不加.
+        """
+        owners: dict[str, set[str]] = {}
+        for genre in load_genres():
+            names = [genre.ja, genre.zh, genre.zh_tw, genre.zh_cn_name, genre.zh_tw_name]
+            names.extend(self._zh_name(genre, language) for language in (Language.ZH_CN, Language.ZH_TW))
+            names.append(self.display_name(genre.code))
+            for name in names:
+                parts = _NAME_PARTS.split(name)
+                if len(parts) < 2:
+                    continue
+                for part in parts:
+                    key = genre_key(part)
+                    if len(key) >= 2:
+                        owners.setdefault(key, set()).add(genre.code)
+        for key, codes in owners.items():
+            if key in self._by_name or len(codes) > 1:
+                self.ambiguous_parts.add(key)
+            else:
+                self._by_name[key] = next(iter(codes))
 
     def _zh_name(self, genre: Genre, language: Language) -> str:
         override = self._overrides.get(genre.code, (None, None))
