@@ -50,6 +50,12 @@ class AggregateResult:
     sites_queried: list[str]
     raw: dict[str, dict]
     log: str
+    warnings: list[str] = field(default_factory=list)
+    """聚合期发现的数据质量提示 (如演员可能不全); 随刮削任务结果返回与写日志, 不入库."""
+    primary_actors: list[str] = field(default_factory=list)
+    """演员合并前主选来源的原始名单; 旧 NFO 身份审核用它判断「演员有没有交集」."""
+    actor_sources: dict[str, list[str]] = field(default_factory=dict)
+    """合并时补入的演员 → 给出他的来源 (不入库, 随返回值与 debug 日志)."""
     excluded_sources: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对排除的站 (JSON 可序列化): ``site`` / ``conflicts_with`` / ``dimensions`` / ``differences`` / ``needs_review`` 等."""
     identity_disputes: list[dict[str, Any]] = field(default_factory=list)

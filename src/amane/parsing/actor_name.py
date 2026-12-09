@@ -5,6 +5,7 @@
 
 import itertools
 import re
+from collections.abc import Sequence
 
 from ..utils.language import LETTER
 
@@ -109,3 +110,16 @@ def split_actor_aliases(name: str) -> tuple[str, list[str]]:
             if alias not in aliases:
                 aliases.append(alias)
     return canonical, [a for a in aliases if a != canonical]
+
+
+# 演员栏折叠按钮的文字 (「▼すべて表示する」「▲閉じる」), 旧版 DMM 页与旧 NFO 里都会夹带, 不是演员名.
+_ACTOR_UI_LABELS = ("すべて表示", "全て表示", "閉じる", "表示する")
+
+
+def drop_ui_labels(names: Sequence[str]) -> list[str]:
+    """去掉演员栏里夹带的按钮文字 (以 ▼ ▲ 开头, 或含「表示する / 閉じる」)."""
+    return [
+        name
+        for name in names
+        if not name.lstrip().startswith(("▼", "▲", "▽", "△")) and not any(label in name for label in _ACTOR_UI_LABELS)
+    ]

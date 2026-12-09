@@ -126,6 +126,8 @@
       "ok": "成功",
       "cache_hit": "缓存"
     },
+    "warningsTitle": "提示",
+    "actorAdded": "演员由多个来源合并补入: {{name}} (来自 {{sources}})",
     "excludedSeparator": "、",
     "disputed": "存疑 (未排除, 已记身份待审): {{site}} 与 {{main}} 等不是同一部 ({{dimensions}})",
     "excluded": "已排除: {{site}} (与 {{main}} 等不是同一部: {{dimensions}})",
