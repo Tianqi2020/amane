@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..config import HotSettings, NfoConfig
+from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import Library, MediaFile, OrganizeIntent, TaskType
 from ..db.repo_types import MediaFileUpdates
 from ..enums import ActorGender, DownloadableResource, LinkMode
@@ -72,6 +72,7 @@ from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
 from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle, sync_effective_definition
 from .duplicates import duplicate_gate
+from .duration_review import recheck_after_removal
 from .identity import identity_gate
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
@@ -1189,6 +1190,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 Path((organize_target or library).path), self._safe_dirs, library.name, library.path
             )
         live: list[MediaFile] = []
+        removed_metadata: set[int | None] = set()  # 删了行的文件所属影片: 删完重判片长 (副本少了一份)
         prune_total = len(indexed)
         if prune_total:
             await self.report_progress(0, prune_total, "prune")
@@ -1198,7 +1200,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
                     if missing or not is_descendant(mf_path, library_root) or is_in_reserved_dir(mf_path):
                         # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
-                        if not await self._repo.delete_missing_media_file(mf.id, mf.path):
+                        if await self._repo.delete_missing_media_file(mf.id, mf.path):
+                            removed_metadata.add(mf.metadata_id)
+                        else:
                             intent = await self._repo.get_organize_intent(mf.id)
                             if intent is not None:
                                 await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs)
@@ -1213,6 +1217,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             # 例如库曾用 patterns 收过 .txt). 仍按索引落盘, 不按扫描 glob 再裁一次.
                             live.append(mf)
                 await self.report_progress(i, prune_total, "prune")
+            await recheck_after_removal(self._repo, self._config.video_info, removed_metadata)
         else:
             live = indexed
 
@@ -1701,9 +1706,10 @@ def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[tuple[int, str]]
 class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
     """不因缺少 MediaFile 而删除 Metadata."""
 
-    def __init__(self, repo: Repository, resource_store: ResourceStore):
+    def __init__(self, repo: Repository, resource_store: ResourceStore, video_info: VideoInfoConfig | None = None):
         super().__init__(payload_t=CleanupPayload, result_t=CleanupResult)
         self._repo = repo
+        self._video_info = video_info
         self._resource_store = resource_store
 
     async def handle(self, payload: CleanupPayload) -> TaskResult[CleanupResult]:
@@ -1713,20 +1719,27 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         # 删除磁盘上不存在的 MediaFile 记录.
         if payload.remove_missing_files:
             missing_ids: list[tuple[int, str]] = []
+            metadata_of: dict[int | None, int | None] = {}
             offset = 0
             page = 500
             while True:
                 batch = await self._repo.list_media_files(limit=page, offset=offset)
                 if not batch:
                     break
-                missing_ids.extend(await _missing_media_ids([(mf.id, mf.path) for mf in batch if mf.id is not None]))
+                found = await _missing_media_ids([(mf.id, mf.path) for mf in batch if mf.id is not None])
+                missing_ids.extend(found)
+                gone = {media_id for media_id, _ in found}
+                metadata_of.update({mf.id: mf.metadata_id for mf in batch if mf.id in gone})
                 offset += len(batch)
                 if len(batch) < page:
                     break
+            removed_metadata: set[int | None] = set()
             for media_id, media_path in missing_ids:
                 # 路径已被整理改走或有未收尾的整理意图的行不删.
                 if await self._repo.delete_missing_media_file(media_id, media_path):
                     files_removed += 1
+                    removed_metadata.add(metadata_of.get(media_id))
+            await recheck_after_removal(self._repo, self._video_info, removed_metadata)
 
         # 删除不被 Metadata / Actor URL 引用的 Resource.
         if payload.remove_unreferenced_resources:

@@ -145,6 +145,8 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    duration_check_failed: bool = Field(default=False, exclude_if=lambda v: not v)
+    """片长核对出错, 这次没排自动整理 (片长不符的文件不能在审核记录建出来之前被整理走); 无此情况时不出现在载荷里. 重刮或下次核对会补上."""
 
 
 class LegacyNfoSummary(BaseModel):

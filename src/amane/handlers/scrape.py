@@ -332,6 +332,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                duration_check_failed=not duration_checked,
             ),
             followups=[*actor_followups, *organize_followups],
         )

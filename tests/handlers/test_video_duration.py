@@ -566,14 +566,13 @@ async def test_cleared_group_gets_organize_for_unorganized_files(repo: Repositor
     assert len(summary.organize_tasks) == 1
     tasks = await repo.list_tasks(task_types=[TaskType.ORGANIZE])
     assert len(tasks) == 1 and tasks[0].payload["media_file_ids"] == sorted(ids)
-    # 排除某个文件 (刮削自己已为它排了整理).
+    # 已有排队中的整理任务的文件不再重复排.
     await repo.update_media_file(ids[1], duration=30 * 60.0)
     await check_durations(repo, DEFAULT)
     await repo.update_media_file(ids[1], duration=90 * 60.0)
-    again = await check_durations(repo, DEFAULT, exclude_organize=[ids[0]])
-    assert len(again.organize_tasks) == 1
-    last = (await repo.list_tasks(task_types=[TaskType.ORGANIZE]))[0]
-    assert last.payload["media_file_ids"] == [ids[1]]
+    again = await check_durations(repo, DEFAULT)
+    assert sorted(again.cleared_files) == sorted(ids) and again.organize_tasks == []
+    assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
 
 
 # --- 补读任务 ---
@@ -845,6 +844,8 @@ async def test_scrape_does_not_fail_open_when_check_breaks(
 
     ok = await handler.handle(ScrapePayload(number="PPP-001", media_file_id=media.id, use_cache=set()))
     assert ok.success and [f.task_type for f in ok.followups if f.task_type is TaskType.ORGANIZE]
+    assert ok.result is not None and ok.result.duration_check_failed is False
+    assert "duration_check_failed" not in ok.result.model_dump(mode="json", exclude_none=True)  # 没出错时载荷里不出现
 
     async def boom(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("db down")
@@ -853,6 +854,10 @@ async def test_scrape_does_not_fail_open_when_check_breaks(
     broken = await handler.handle(ScrapePayload(number="PPP-001", media_file_id=media.id, use_cache=set()))
     assert broken.success
     assert not [f for f in broken.followups if f.task_type is TaskType.ORGANIZE]
+    assert (
+        broken.result is not None and broken.result.duration_check_failed is True
+    )  # 结果里体现: 片长核对出错, 未排整理
+    assert broken.result.model_dump(mode="json")["duration_check_failed"] is True
 
 
 def _fake_media_info(monkeypatch: pytest.MonkeyPatch, *, fmt: str | None, general: object, video: object) -> None:

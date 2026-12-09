@@ -39,6 +39,7 @@ def test_kind_migration_keeps_rows_and_allows_two_kinds_per_file(alembic_cfg: Co
     with engine.begin() as conn:
         conn.execute(text(_INSERT), {"media": 1, "verdict": "NO"})
         conn.execute(text(_INSERT), {"media": 2, "verdict": "UNAVAILABLE"})
+        conn.execute(text(_INSERT), {"media": 3, "verdict": "DURATION"})  # 此前混在旧表里的「片长不符」
 
     command.upgrade(alembic_cfg, _TARGET)
 
@@ -46,9 +47,14 @@ def test_kind_migration_keeps_rows_and_allows_two_kinds_per_file(alembic_cfg: Co
         assert conn.execute(text("SELECT media_file_id, kind, verdict FROM identity_reviews ORDER BY id")).all() == [
             (1, "NFO", "NO"),
             (2, "NFO", "UNAVAILABLE"),
+            (3, "DURATION", "DURATION"),  # 回填: 片长不符归 kind=DURATION
         ]
+        # 重建表后外键 (级联删除) 与索引都还在.
+        foreign_keys = {(row[2], row[6]) for row in conn.execute(text("PRAGMA foreign_key_list(identity_reviews)"))}
+        assert foreign_keys == {("media_files", "CASCADE"), ("metadata", "CASCADE")}
         # 同一个文件可以再有一条片长审核, 同种来源仍只能一条.
         conn.execute(text(_INSERT_KIND), {"media": 1, "kind": "DURATION", "verdict": "DURATION"})
+        assert conn.execute(text("SELECT count(*) FROM identity_reviews WHERE media_file_id = 1")).scalar() == 2
         indexes = {row[1] for row in conn.execute(text("PRAGMA index_list(identity_reviews)"))}
         assert {"ix_identity_reviews_status", "ix_identity_reviews_metadata_id"} <= indexes
     with pytest.raises(IntegrityError), engine.begin() as conn:
@@ -61,4 +67,8 @@ def test_kind_migration_keeps_rows_and_allows_two_kinds_per_file(alembic_cfg: Co
             (1, "NO"),
             (2, "UNAVAILABLE"),
         ]
+        foreign_keys = {(row[2], row[6]) for row in conn.execute(text("PRAGMA foreign_key_list(identity_reviews)"))}
+        assert foreign_keys == {("media_files", "CASCADE"), ("metadata", "CASCADE")}
+        indexes = {row[1] for row in conn.execute(text("PRAGMA index_list(identity_reviews)"))}
+        assert {"ix_identity_reviews_status", "ix_identity_reviews_metadata_id"} <= indexes
     engine.dispose()

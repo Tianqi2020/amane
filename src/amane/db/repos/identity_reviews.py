@@ -2,12 +2,12 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Protocol
 
+from sqlalchemy import select as sa_select
 from sqlmodel import col, func, select
 
-from ...parsing import CopyFile, DurationMismatch, copy_groups, detect_cd, judge_duration_group
+from ...parsing import CopyFile, CopyGroup, DurationMismatch, copy_group_key, copy_groups, judge_duration_group
 from ..models import (
     IdentityResolution,
     IdentityReview,
@@ -227,38 +227,68 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             ], total
 
     async def duration_facts(self, metadata_ids: Sequence[int] | None = None) -> dict[int, DurationFacts]:
-        """片长核对的只读素材 (供批量核对先筛一遍); 判定与写入以 ``sync_duration_review`` 写事务里读到的为准."""
-        stmt = select(MediaFile, Metadata.runtime).join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
-        rows: list[tuple[MediaFile, int | None]] = []
+        """片长核对的只读素材 (供批量核对先筛一遍): 只取需要的列; 判定与写入以 ``sync_duration_review`` 写事务里读到的为准."""
+        stmt = sa_select(
+            col(MediaFile.id),
+            col(MediaFile.library_id),
+            col(MediaFile.path),
+            col(MediaFile.duration),
+            col(MediaFile.metadata_id),
+            col(Metadata.runtime),
+        ).join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+        rows: list[Any] = []
         async with self._session() as session:
+            conn = await session.connection()
             if metadata_ids is None:
-                rows.extend((await session.exec(stmt)).all())
+                rows.extend((await conn.execute(stmt)).all())
             else:
                 for chunk in chunks(list(metadata_ids)):
-                    rows.extend((await session.exec(stmt.where(col(MediaFile.metadata_id).in_(chunk)))).all())
+                    rows.extend((await conn.execute(stmt.where(col(MediaFile.metadata_id).in_(chunk)))).all())
         grouped: dict[int, tuple[int | None, list[CopyFile]]] = {}
-        for media, runtime in rows:
-            if media.id is None or media.metadata_id is None:
+        for media_id, library_id, path, duration, metadata_id, runtime in rows:
+            if media_id is None or metadata_id is None:
                 continue
-            grouped.setdefault(media.metadata_id, (runtime, []))[1].append(
-                CopyFile(media.id, media.library_id, media.path, media.duration)
-            )
+            grouped.setdefault(metadata_id, (runtime, []))[1].append(CopyFile(media_id, library_id, path, duration))
         return {key: DurationFacts(runtime=runtime, files=files) for key, (runtime, files) in grouped.items()}
 
     async def pending_duration_metadata_ids(self) -> set[int]:
-        """有待确认的片长不符审核的影片."""
-        stmt = select(col(IdentityReview.metadata_id)).where(
-            col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+        """要重判的影片: 有待确认的片长不符审核的 (审核行记的影片 ∪ 审核所挂文件当前挂的影片).
+
+        两个都要: 文件改番号重刮后挂到了另一部, 旧影片那边要撤掉旧记录, 新影片那边要按新标称重判.
+        """
+        stmt = (
+            select(col(IdentityReview.metadata_id), col(MediaFile.metadata_id))
+            .join(
+                MediaFile, col(MediaFile.id) == col(IdentityReview.media_file_id), isouter=True
+            )  # 文件行已删 (外键关着时) 也要算
+            .where(
+                col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+                col(IdentityReview.kind) == IdentityReviewKind.DURATION,
+            )
+        )
+        async with self._session() as session:
+            ids: set[int] = set()
+            for recorded, current in (await session.exec(stmt)).all():
+                ids.add(recorded)
+                if current is not None:
+                    ids.add(current)
+            return ids
+
+    async def confirmed_duration_snapshots(self) -> dict[int, tuple[int, list[dict[str, Any]]]]:
+        """人工确认过的「片长不符」: 挂的文件 id → (确认时的影片 id, 确认时的标称 / 实际快照); 供预筛时排除没变的."""
+        stmt = select(IdentityReview).where(
+            col(IdentityReview.status) == IdentityReviewStatus.RESOLVED,
+            col(IdentityReview.resolution) == IdentityResolution.CONFIRMED,
             col(IdentityReview.kind) == IdentityReviewKind.DURATION,
         )
         async with self._session() as session:
-            return set((await session.exec(stmt)).all())
+            return {r.media_file_id: (r.metadata_id, r.differences) for r in (await session.exec(stmt)).all()}
 
-    async def _duration_group_of(self, session: Any, media_file_id: int) -> list[CopyFile]:
+    async def _duration_group_of(self, session: Any, media_file_id: int) -> CopyGroup:
         """这个文件所在的「一份副本」; 文件不存在或没绑定影片时为空."""
         media = await session.get(MediaFile, media_file_id)
         if media is None or media.metadata_id is None:
-            return []
+            return CopyGroup()
         stmt = select(MediaFile).where(col(MediaFile.metadata_id) == media.metadata_id)
         files = [
             CopyFile(m.id, m.library_id, m.path, m.duration)
@@ -268,7 +298,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         for group in copy_groups(files):
             if any(f.id == media_file_id for f in group):
                 return group
-        return []
+        return CopyGroup()
 
     async def duration_group_files(self, media_file_id: int) -> list[int]:
         """这个文件所在「一份副本」的全部文件 id (按 id 升序); 没有绑定影片时只有它自己."""
@@ -277,9 +307,9 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         return [f.id for f in group] or [media_file_id]
 
     async def copy_duration(self, media_file_id: int) -> float | None:
-        """这个文件所在「一份副本」的实际总时长 (秒): 多段 CD 各段相加; 任一段时长缺失、或带 cd 编号却还没绑定影片 (同伴未知) 时为 None.
+        """这个文件所在「一份副本」的实际总时长 (秒): 多段各段相加; 任一段时长缺失、分集号对不上, 或带分集号却还没绑定影片 (同伴未知) 时为 None.
 
-        旧 NFO 的「文件时长」判据 (``assess_difference``) 用它, 避免多段影片拿单段对照整片标称.
+        旧 NFO 的「文件时长」判据 (``assess_difference``) 用它, 与片长核对同一套分组, 避免多段影片拿单段对照整片标称.
         """
         async with self._session() as session:
             media = await session.get(MediaFile, media_file_id)
@@ -287,33 +317,56 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 return None
             group = await self._duration_group_of(session, media_file_id)
         if not group:
-            return None if detect_cd(Path(media.path).name) is not None else media.duration
+            unbound = CopyFile(media_file_id, media.library_id, media.path, media.duration)
+            return None if copy_group_key(unbound) is not None else media.duration
         durations = [f.duration for f in group]
-        return None if any(d is None for d in durations) else sum(d for d in durations if d is not None)
+        if group.ambiguous or any(d is None for d in durations):
+            return None
+        return sum(d for d in durations if d is not None)
 
     async def get_pending_duration_review_for_file(self, media_file_id: int) -> IdentityReview | None:
-        """这个文件所在副本待确认的「片长不符」审核 (挂在副本里编号最小的文件上); 没有返回 None."""
+        """这个文件所在副本待确认的「片长不符」审核; 没有返回 None.
+
+        审核挂在副本里编号最小的文件上, 但查的是本组全部文件 id 的待审 (副本组成变了时记录可能挂在别的成员上).
+        """
         async with self._session() as session:
             group = await self._duration_group_of(session, media_file_id)
             if not group:
                 return None
             stmt = select(IdentityReview).where(
-                col(IdentityReview.media_file_id) == group[0].id,
+                col(IdentityReview.media_file_id).in_([f.id for f in group]),
                 col(IdentityReview.kind) == IdentityReviewKind.DURATION,
                 col(IdentityReview.status) == IdentityReviewStatus.PENDING,
             )
             return (await session.exec(stmt)).first()
+
+    async def _has_unbound_siblings(self, session: Any, group: CopyGroup) -> bool:
+        """同目录里有还没挂上影片的同组分段 (它们刮削完才凑得齐一份副本)."""
+        key = copy_group_key(group[0])
+        if key is None:
+            return False
+        library_id, root, _ = key
+        stmt = select(MediaFile).where(
+            col(MediaFile.library_id) == library_id,
+            col(MediaFile.metadata_id).is_(None),
+            col(MediaFile.path).startswith(root, autoescape=True),
+        )
+        for other in (await session.exec(stmt)).all():
+            if other.id is not None and copy_group_key(CopyFile(other.id, other.library_id, other.path, None)) == key:
+                return True
+        return False
 
     async def sync_duration_review(
         self, metadata_id: int, *, tolerance_percent: float, tolerance_minutes: float
     ) -> DurationSyncResult:
         """按片长核对的结论更新这部影片的「片长不符」审核. 标称片长与各文件时长在写锁内读取并判定, 与写入同一事务.
 
-        每份副本 (``copy_groups``: 无 cd 编号的文件各算一份, 带 cd 编号的按 库 + 目录 合成一份) 分别判、各挂一条审核
-        (``kind=DURATION``, 挂在副本里编号最小的文件上):
-        - 不符: 没有记录就新建; 已有待确认的只在数字变了时刷新; 此前被撤掉的重新转待审; 人工确认过的不动.
+        每份副本 (``copy_groups``) 分别判、各挂一条审核 (``kind=DURATION``, 挂在副本里编号最小的文件上):
+        - 不符: 没有记录就新建; 已有待确认的只在数字变了时刷新; 此前被撤掉的重新转待审;
+          人工确认过的只在「同一部影片、标称与实际都与确认时一致」时保持确认, 否则转回待审 (照 ``_stays_confirmed`` 的做法).
         - 相符 (或标称 / 实际缺失不判): 仍待确认的记为重新核对通过, 该副本的文件记入 ``cleared_files``.
-        副本的组成变了 (文件增删、改名) 而留下的待审记录也在这里撤掉.
+        - 分集号对不上 (``ambiguous``), 或同目录还有没挂上影片的同组分段: 不判, 现状不动.
+        审核行的 ``metadata_id`` 在重判时更新为当前影片. 副本的组成变了、或文件已改挂别的影片 (改番号重刮) / 已无影片而留下的待审也在这里撤掉.
         """
         result = DurationSyncResult()
         async with self._write_session() as session:
@@ -328,32 +381,43 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             ]
             groups = copy_groups(files)
             file_ids = [f.id for f in files]
-            reviews: dict[int, IdentityReview] = {}
-            if file_ids:
-                stmt2 = select(IdentityReview).where(
-                    col(IdentityReview.media_file_id).in_(file_ids),
-                    col(IdentityReview.kind) == IdentityReviewKind.DURATION,
-                )
-                reviews = {r.media_file_id: r for r in (await session.exec(stmt2)).all()}
+            stmt2 = select(IdentityReview).where(
+                col(IdentityReview.kind) == IdentityReviewKind.DURATION,
+                (col(IdentityReview.media_file_id).in_(file_ids)) | (col(IdentityReview.metadata_id) == metadata_id)
+                if file_ids
+                else col(IdentityReview.metadata_id) == metadata_id,
+            )
+            reviews = {r.media_file_id: r for r in (await session.exec(stmt2)).all()}
             now = _utcnow()
             primaries = {group[0].id for group in groups}
 
             def withdraw(review: IdentityReview) -> None:
+                review.metadata_id = metadata_id
                 review.status = IdentityReviewStatus.RESOLVED
                 review.resolution = IdentityResolution.RECHECKED
                 review.updated_at = now
                 session.add(review)
 
             for media_id, review in reviews.items():
-                if media_id not in primaries and review.status is IdentityReviewStatus.PENDING:
+                if media_id in primaries or review.status is not IdentityReviewStatus.PENDING:
+                    continue
+                if media_id in file_ids:
                     withdraw(review)  # 副本的组成变了: 原来挂记录的文件不再是某份副本的第一个文件
                     result.cleared_files.append(media_id)
+                    continue
+                moved = await session.get(MediaFile, media_id)
+                if moved is not None and moved.metadata_id is not None and moved.metadata_id != metadata_id:
+                    continue  # 已改挂别的影片: 由那部影片的核对接手
+                withdraw(review)  # 文件没了, 或不再挂影片 (撤销绑定)
+                result.cleared_files.append(media_id)
             for group in groups:
                 primary = group[0].id
+                review = reviews.get(primary)
+                if group.ambiguous or await self._has_unbound_siblings(session, group):
+                    continue
                 mismatch = judge_duration_group(
                     runtime, [f.duration for f in group], percent=tolerance_percent, minutes=tolerance_minutes
                 )
-                review = reviews.get(primary)
                 if mismatch is None:
                     if review is not None and review.status is IdentityReviewStatus.PENDING:
                         withdraw(review)
@@ -372,10 +436,12 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                     if self._duration_review_same(review, metadata_id, mismatch):
                         continue
                     result.refreshed += 1
-                elif review.resolution is IdentityResolution.CONFIRMED:
-                    continue
+                elif review.resolution is IdentityResolution.CONFIRMED and self._duration_review_same(
+                    review, metadata_id, mismatch
+                ):
+                    continue  # 同一部影片、同样的标称与实际: 确认过的不再回到待审
                 else:
-                    result.created += 1
+                    result.created += 1  # 撤掉过的重新转待审; 确认过但影片或数字变了的也回到待审
                 review.metadata_id = metadata_id
                 review.verdict = IdentityVerdict.DURATION
                 review.confidence = None

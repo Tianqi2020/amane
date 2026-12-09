@@ -144,6 +144,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         # 路径已被整理改走、或有未收尾整理意图的行不删 (同一写事务里核对).
                         if await self._repo.delete_missing_media_file(media.id, media.path):
                             removed += 1
+                            if media.metadata_id is not None:
+                                duration_changed.add(media.metadata_id)  # 副本少了一份: 剩下的分段重新判
 
         if duration_changed and self._video_info is not None:
             # 时长变了 (补读到 / 内容换了作废) 的影片重新核对片长.
