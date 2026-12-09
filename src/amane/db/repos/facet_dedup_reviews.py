@@ -1,0 +1,361 @@
+"""分类重名查重: 实体清单、审核行、合并一组重名、撤销."""
+
+import re
+from collections import Counter
+from collections.abc import Sequence
+
+from sqlalchemy import delete as sqla_delete
+from sqlalchemy.sql.functions import count
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..models import (
+    Actor,
+    ActorAlias,
+    FacetDedupReview,
+    FacetDedupStatus,
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
+    Metadata,
+    MetadataActor,
+    Publisher,
+    Series,
+    Studio,
+)
+from ..repo_types import (
+    FacetChange,
+    FacetDedupEntity,
+    FacetGroupDraft,
+    FacetGroupMerge,
+    FacetUndo,
+    MergeRecord,
+    MetadataFacetChange,
+    _utcnow,
+)
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .facet_helpers import (
+    LINK_FACETS,
+    SCALAR_FACETS,
+    get_facet,
+    merge_link_facets,
+    merge_scalar_facets,
+    rename_link_facet,
+    rename_scalar_facet,
+    restore_facet_values,
+)
+
+DEDUP_KINDS: tuple[FacetKind, ...] = (FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR)
+_UNDOABLE = (FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.MERGED)
+_PREFIX_RE = re.compile(r"[A-Za-z]+")
+_PREFIX_LIMIT = 3
+
+type _Entity = Actor | Studio | Publisher | Series
+
+
+def _number_prefix(number: str) -> str:
+    """番号的字母前缀 (``IPX-123`` 取 ``IPX``); 没有字母时取 ``-`` 之前的部分."""
+    found = _PREFIX_RE.match(number.strip())
+    return found.group().upper() if found else number.strip().split("-")[0]
+
+
+def _entity_model(kind: FacetKind) -> type[Actor] | type[Studio] | type[Publisher] | type[Series]:
+    if kind == FacetKind.ACTOR:
+        return Actor
+    if kind in SCALAR_FACETS:
+        return SCALAR_FACETS[kind].entity
+    raise ValueError(f"分类 {kind} 不支持重名查重")
+
+
+async def _entities_by_name(session: AsyncSession, kind: FacetKind, names: Sequence[str]) -> dict[str, _Entity]:
+    model = _entity_model(kind)
+    found: dict[str, _Entity] = {}
+    for chunk in chunks(sorted(set(names))):
+        for entity in (await session.exec(select(model).where(col(model.name).in_(chunk)))).all():
+            found[entity.name] = entity
+    return found
+
+
+async def _rename(session: AsyncSession, kind: FacetKind, entity_id: int, name: str) -> FacetChange:
+    if kind in LINK_FACETS:
+        return await rename_link_facet(session, LINK_FACETS[kind], entity_id, name)
+    return await rename_scalar_facet(session, SCALAR_FACETS[kind], entity_id, name)
+
+
+async def _merge(session: AsyncSession, kind: FacetKind, target_id: int, source_ids: set[int]) -> FacetChange:
+    if kind in LINK_FACETS:
+        return await merge_link_facets(session, LINK_FACETS[kind], target_id, source_ids)
+    return await merge_scalar_facets(session, SCALAR_FACETS[kind], target_id, source_ids)
+
+
+def _combine_changes(
+    first: Sequence[MetadataFacetChange], second: Sequence[MetadataFacetChange]
+) -> list[MetadataFacetChange]:
+    """同一部影片在两步里都变时, 取第一步之前与第二步之后的值."""
+    merged = {change.metadata_id: change for change in first}
+    for change in second:
+        earlier = merged.get(change.metadata_id)
+        merged[change.metadata_id] = (
+            change
+            if earlier is None
+            else MetadataFacetChange(metadata_id=change.metadata_id, before=earlier.before, after=change.after)
+        )
+    return [merged[metadata_id] for metadata_id in sorted(merged)]
+
+
+class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
+    async def list_facet_dedup_entities(self, kind: FacetKind) -> list[FacetDedupEntity]:
+        """该分类全部实体: 影片数与常见番号前缀 (演员不取前缀)."""
+        model = _entity_model(kind)
+        async with self._session() as session:
+            rows = (await session.exec(select(col(model.id), col(model.name), col(model.match_key)))).all()
+            counts: dict[object, int] = {}
+            prefixes: dict[str, Counter[str]] = {}
+            if kind == FacetKind.ACTOR:
+                link_rows = (
+                    await session.exec(
+                        select(col(MetadataActor.actor_id), count()).group_by(col(MetadataActor.actor_id))
+                    )
+                ).all()
+                counts = {actor_id: int(total) for actor_id, total in link_rows}
+            else:
+                meta_col = SCALAR_FACETS[kind].meta_col
+                for name, number in (
+                    await session.exec(select(meta_col, col(Metadata.number)).where(col(meta_col).is_not(None)))
+                ).all():
+                    counts[name] = counts.get(name, 0) + 1
+                    prefixes.setdefault(name, Counter())[_number_prefix(number)] += 1
+        entities: list[FacetDedupEntity] = []
+        for entity_id, name, key in rows:
+            assert entity_id is not None
+            lookup: object = entity_id if kind == FacetKind.ACTOR else name
+            top = [prefix for prefix, _ in prefixes.get(name, Counter()).most_common(_PREFIX_LIMIT)]
+            entities.append(
+                FacetDedupEntity(id=int(entity_id), name=name, match_key=key, count=counts.get(lookup, 0), prefixes=top)
+            )
+        return entities
+
+    async def get_facet_dedup_review(self, review_id: int) -> FacetDedupReview | None:
+        async with self._session() as session:
+            return await session.get(FacetDedupReview, review_id)
+
+    async def list_facet_dedup_reviews(
+        self,
+        *,
+        statuses: Sequence[FacetDedupStatus] | None = None,
+        kind: FacetKind | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[FacetDedupReview], int]:
+        """按创建时间倒序; 返回本页与总数."""
+        async with self._session() as session:
+            stmt = select(FacetDedupReview)
+            total_stmt = select(count()).select_from(FacetDedupReview)
+            if statuses:
+                stmt = stmt.where(col(FacetDedupReview.status).in_(list(statuses)))
+                total_stmt = total_stmt.where(col(FacetDedupReview.status).in_(list(statuses)))
+            if kind is not None:
+                stmt = stmt.where(col(FacetDedupReview.kind) == kind)
+                total_stmt = total_stmt.where(col(FacetDedupReview.kind) == kind)
+            stmt = stmt.order_by(col(FacetDedupReview.created_at).desc(), col(FacetDedupReview.id).desc())
+            rows = (await session.exec(stmt.offset(offset).limit(limit))).all()
+            total = (await session.exec(total_stmt)).one()
+            return list(rows), int(total)
+
+    async def list_facet_dedup_declined(self, kind: FacetKind) -> list[frozenset[str]]:
+        """用户判过不是同一个 (或合并后又撤销) 的名字集合; 查重不再提出它们."""
+        async with self._session() as session:
+            stmt = select(FacetDedupReview.names).where(
+                col(FacetDedupReview.kind) == kind,
+                col(FacetDedupReview.status).in_([FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE]),
+            )
+            return [frozenset(names) for names in (await session.exec(stmt)).all()]
+
+    async def replace_pending_facet_dedup(
+        self, kind: FacetKind, drafts: Sequence[tuple[FacetGroupDraft, dict[str, int]]]
+    ) -> list[FacetDedupReview]:
+        """一次查重的待审结果整体替换该分类原有的待审行 (每次查重都重新算, 旧的待审不留)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(
+                sqla_delete(FacetDedupReview).where(
+                    col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+                )
+            )
+            rows = [
+                FacetDedupReview(
+                    kind=draft.kind,
+                    names=list(draft.names),
+                    counts=counts,
+                    suggested_canonical=draft.suggested_canonical,
+                    confidence=draft.confidence,
+                    reason=draft.reason,
+                    source=draft.source,
+                    status=FacetDedupStatus.PENDING,
+                )
+                for draft, counts in drafts
+            ]
+            session.add_all(rows)
+            await session.commit()
+            for row in rows:
+                await session.refresh(row)
+            return rows
+
+    async def reject_facet_dedup(self, review_id: int) -> FacetDedupReview | None:
+        """记为「不是同一个」. 不存在返回 None; 不是待审抛 ``ValueError``."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(FacetDedupReview, review_id)
+            if review is None:
+                return None
+            if review.status is not FacetDedupStatus.PENDING:
+                raise ValueError("该项已处理")
+            review.status = FacetDedupStatus.REJECTED
+            review.decided_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return review
+
+    async def merge_facet_group(
+        self,
+        kind: FacetKind,
+        names: Sequence[str],
+        canonical: str,
+        *,
+        review: int | tuple[FacetGroupDraft, FacetDedupStatus],
+    ) -> FacetGroupMerge | None:
+        """把一组重名并成 ``canonical``, 在同一个事务里记下审核行 (已有行改状态, 或按草稿新建).
+
+        ``canonical`` 是现有实体 (不论在不在 ``names`` 里) 时并入它; 是新名字时, 组内影片最多 (打平取 id 最小)
+        的实体改成这个名字, 其余并入. 不存在的名字跳过; 组里现存的实体不足以合并 (已被别处合并掉) 或审核行
+        不存在时返回 ``None``, 什么都不写.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            existing: FacetDedupReview | None = None
+            if isinstance(review, int):
+                existing = await session.get(FacetDedupReview, review)
+                if existing is None:
+                    return None
+            found = await _entities_by_name(session, kind, [*names, canonical])
+            members = [found[name] for name in dict.fromkeys(names) if name in found]
+            counts: dict[str, int] = {}
+            for name, entity in found.items():
+                assert entity.id is not None
+                item = await get_facet(session, kind, entity.id)
+                counts[name] = item.count if item is not None else 0
+            target = found.get(canonical)
+            renamed_from: str | None = None
+            change = FacetChange()
+            if target is None:
+                if len(members) < 2:
+                    return None
+                target = min(members, key=lambda e: (-counts[e.name], e.id or 0))
+                assert target.id is not None
+                renamed_from = target.name
+                change = await _rename(session, kind, target.id, canonical)
+                sources = [e for e in members if e.id != target.id]
+            else:
+                sources = [e for e in members if e.id != target.id]
+                if not sources:
+                    return None
+            assert target.id is not None
+            source_ids = {e.id for e in sources if e.id is not None}
+            merged = await _merge(session, kind, target.id, source_ids)
+            combined = FacetChange(
+                item=merged.item,
+                renames=[*change.renames, *merged.renames],
+                changes=_combine_changes(change.changes, merged.changes),
+                aliased=sorted(
+                    {*merged.aliased, *([renamed_from] if renamed_from and kind != FacetKind.ACTOR else [])}
+                ),
+                added_aliases=merged.added_aliases,
+            )
+            record = MergeRecord(
+                canonical=canonical,
+                sources=[e.name for e in sources] + ([renamed_from] if renamed_from else []),
+                renamed_from=renamed_from,
+                changes=combined.changes,
+                aliased=combined.aliased,
+                added_aliases=combined.added_aliases,
+            )
+            now = _utcnow()
+            if existing is not None:
+                row = existing
+                row.status = FacetDedupStatus.MERGED
+            else:
+                assert not isinstance(review, int)
+                draft, status = review
+                row = FacetDedupReview(
+                    kind=draft.kind,
+                    names=list(draft.names),
+                    counts={name: counts.get(name, 0) for name in draft.names},
+                    suggested_canonical=draft.suggested_canonical,
+                    confidence=draft.confidence,
+                    reason=draft.reason,
+                    source=draft.source,
+                    status=status,
+                )
+            row.decided_canonical = canonical
+            row.affected = record.model_dump(mode="json")
+            row.decided_at = now
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return FacetGroupMerge(review=row, change=combined)
+
+    async def undo_facet_group(self, review_id: int) -> FacetUndo | None:
+        """撤销一次合并: 删掉合并写下的别名, 把名字仍是标准名的影片改回旧值. 不存在返回 None; 不是已合并抛 ``ValueError``.
+
+        实体的收藏、演员的人物资料没有记录, 不还原: 并掉的实体按名字重新建出来.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(FacetDedupReview, review_id)
+            if review is None:
+                return None
+            if review.status not in _UNDOABLE:
+                raise ValueError("只有已合并的项可以撤销")
+            record = MergeRecord.model_validate(review.affected)
+            kind = review.kind
+            entities = await _entities_by_name(session, kind, [record.canonical])
+            canonical_entity = entities.get(record.canonical)
+            if kind == FacetKind.ACTOR:
+                if canonical_entity is not None and record.added_aliases:
+                    await session.exec(
+                        sqla_delete(ActorAlias).where(
+                            col(ActorAlias.actor_id) == canonical_entity.id,
+                            col(ActorAlias.name).in_(record.added_aliases),
+                        )
+                    )
+            elif record.aliased:
+                await session.exec(
+                    sqla_delete(FacetRule).where(
+                        col(FacetRule.kind) == kind,
+                        col(FacetRule.action) == FacetRuleAction.ALIAS,
+                        col(FacetRule.target_name) == record.canonical,
+                        col(FacetRule.source_name).in_(record.aliased),
+                    )
+                )
+            if record.renamed_from and canonical_entity is not None:
+                taken = await _entities_by_name(session, kind, [record.renamed_from])
+                if record.renamed_from not in taken:
+                    if kind == FacetKind.ACTOR:
+                        await session.exec(
+                            sqla_delete(ActorAlias).where(
+                                col(ActorAlias.actor_id) == canonical_entity.id,
+                                col(ActorAlias.name) == record.renamed_from,
+                            )
+                        )
+                    canonical_entity.name = record.renamed_from
+                    canonical_entity.updated_at = _utcnow()
+                    session.add(canonical_entity)
+                    await session.flush()
+            restored = await restore_facet_values(session, kind, record.changes)
+            review.status = FacetDedupStatus.UNDONE
+            review.decided_at = _utcnow()
+            session.add(review)
+            await session.commit()
+            await session.refresh(review)
+            return FacetUndo(review=review, restored=restored, skipped=len(record.changes) - len(restored))
