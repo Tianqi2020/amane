@@ -7939,6 +7939,10 @@ export type ScrapeResult = {
      */
     translation_failed?: Array<string>;
     /**
+     * Translation Ran
+     */
+    translation_ran?: boolean;
+    /**
      * Translation Failures
      */
     translation_failures?: Array<TranslationFailure>;
