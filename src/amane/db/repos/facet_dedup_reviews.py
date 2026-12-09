@@ -16,10 +16,10 @@ from ..models import (
     FacetDedupStatus,
     FacetKind,
     Metadata,
-    MetadataActor,
     Publisher,
     Series,
     Studio,
+    Tag,
 )
 from ..repo_types import (
     FacetChange,
@@ -45,12 +45,18 @@ from .facet_helpers import (
     revert_rule_changes,
 )
 
-DEDUP_KINDS: tuple[FacetKind, ...] = (FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR)
+DEDUP_KINDS: tuple[FacetKind, ...] = (
+    FacetKind.STUDIO,
+    FacetKind.PUBLISHER,
+    FacetKind.SERIES,
+    FacetKind.ACTOR,
+    FacetKind.TAG,
+)
 _UNDOABLE = (FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.MERGED)
 _PREFIX_RE = re.compile(r"[A-Za-z]+")
 _PREFIX_LIMIT = 3
 
-type _Entity = Actor | Studio | Publisher | Series
+type _Entity = Actor | Tag | Studio | Publisher | Series
 
 
 def _number_prefix(number: str) -> str:
@@ -59,9 +65,11 @@ def _number_prefix(number: str) -> str:
     return found.group().upper() if found else number.strip().split("-")[0]
 
 
-def _entity_model(kind: FacetKind) -> type[Actor] | type[Studio] | type[Publisher] | type[Series]:
+def _entity_model(kind: FacetKind) -> type[Actor] | type[Tag] | type[Studio] | type[Publisher] | type[Series]:
     if kind == FacetKind.ACTOR:
         return Actor
+    if kind == FacetKind.TAG:
+        return Tag
     if kind in SCALAR_FACETS:
         return SCALAR_FACETS[kind].entity
     raise ValueError(f"分类 {kind} 不支持重名查重")
@@ -141,19 +149,16 @@ def _combine_changes(
 
 class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
     async def list_facet_dedup_entities(self, kind: FacetKind) -> list[FacetDedupEntity]:
-        """该分类全部实体: 影片数与常见番号前缀 (演员不取前缀)."""
+        """该分类全部实体: 影片数与常见番号前缀 (演员与标签不取前缀)."""
         model = _entity_model(kind)
         async with self._session() as session:
             rows = (await session.exec(select(col(model.id), col(model.name), col(model.match_key)))).all()
             counts: dict[object, int] = {}
             prefixes: dict[str, Counter[str]] = {}
-            if kind == FacetKind.ACTOR:
-                link_rows = (
-                    await session.exec(
-                        select(col(MetadataActor.actor_id), count()).group_by(col(MetadataActor.actor_id))
-                    )
-                ).all()
-                counts = {actor_id: int(total) for actor_id, total in link_rows}
+            if kind in LINK_FACETS:
+                spec = LINK_FACETS[kind]
+                link_rows = (await session.exec(select(col(spec.link_fk), count()).group_by(col(spec.link_fk)))).all()
+                counts = {entity_id: int(total) for entity_id, total in link_rows}
             else:
                 meta_col = SCALAR_FACETS[kind].meta_col
                 for name, number in (
@@ -164,7 +169,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         entities: list[FacetDedupEntity] = []
         for entity_id, name, key in rows:
             assert entity_id is not None
-            lookup: object = entity_id if kind == FacetKind.ACTOR else name
+            lookup: object = entity_id if kind in LINK_FACETS else name
             top = [prefix for prefix, _ in prefixes.get(name, Counter()).most_common(_PREFIX_LIMIT)]
             entities.append(
                 FacetDedupEntity(id=int(entity_id), name=name, match_key=key, count=counts.get(lookup, 0), prefixes=top)

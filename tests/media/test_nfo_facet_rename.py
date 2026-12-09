@@ -176,6 +176,33 @@ def test_tag_template_follows_config_and_empty_template_skips_tags() -> None:
     assert _patch(nfo, _rename(FacetKind.STUDIO, "旧", "新"), options=off) == nfo
 
 
+def test_genre_tags_are_renamed_by_key_and_collapse_per_element() -> None:
+    """影片类型标签: 默认写法 ``{value}`` 同时写 genre 与 tag; 写法只差标点或繁简的命中, 同元素重复只留第一个."""
+    nfo = (
+        "<movie>\n"
+        "  <genre>3P、4P</genre>\n  <genre>剧情</genre>\n  <genre>3P・4P</genre>\n"
+        "  <tag>3P、4P</tag>\n  <tag>4時間以上作品</tag>\n  <tag>片商:3P、4P</tag>\n"
+        "</movie>\n"
+    )
+    result = _patch(nfo, _rename(FacetKind.TAG, "3P、4P", "3P・4P"), _rename(FacetKind.TAG, "4时间以上作品", "长时间"))
+    assert result == (
+        "<movie>\n"
+        "  <genre>3P・4P</genre>\n  <genre>剧情</genre>\n"
+        "  <tag>3P・4P</tag>\n  <tag>长时间</tag>\n  <tag>片商:3P、4P</tag>\n"
+        "</movie>\n"
+    )
+
+
+def test_genre_tag_template_follows_config() -> None:
+    nfo = "<movie>\n  <genre>类型=旧</genre>\n  <genre>旧</genre>\n</movie>\n"
+    custom = _cfg(tags={"genres": {"element": "genre", "template": "类型={value}"}})
+    assert _patch(nfo, _rename(FacetKind.TAG, "旧", "新"), options=custom) == (
+        "<movie>\n  <genre>类型=新</genre>\n  <genre>旧</genre>\n</movie>\n"
+    )
+    off = _cfg(tags={"genres": {"element": "none", "template": ""}})
+    assert _patch(nfo, _rename(FacetKind.TAG, "旧", "新"), options=off) == nfo
+
+
 def test_renames_apply_in_order() -> None:
     nfo = "<movie>\n  <studio>甲</studio>\n</movie>\n"
     result = _patch(nfo, _rename(FacetKind.STUDIO, "甲", "乙"), _rename(FacetKind.STUDIO, "乙", "丙"))

@@ -29,7 +29,10 @@ async def submit_nfo_sync(
 async def submit_change_sync(
     repo: Repository, config: ConfigManager, kind: FacetKind, change: FacetChange, *, reorganize: bool = False
 ) -> list[int]:
-    """改名或合并后同步受影响影片的 NFO; NFO 里没有名字文本的分类 (标签、导演) 不提交."""
+    """改名或合并后同步受影响影片的 NFO; NFO 里没有名字文本的分类 (导演) 不提交."""
+    # 目录模板里没有影片类型标签的占位符, 标签改名不涉及整理.
     return await submit_nfo_sync(
-        repo, config, [nfo_sync_payload(change.renames, change.metadata_ids, reorganize=reorganize)]
+        repo,
+        config,
+        [nfo_sync_payload(change.renames, change.metadata_ids, reorganize=reorganize and kind != FacetKind.TAG)],
     )
