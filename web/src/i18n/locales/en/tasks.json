@@ -260,6 +260,13 @@
       "metadataAffected": "Films {{value}}",
       "nfoSyncTasks": "NFO sync tasks {{value}}",
       "backup": "Backup: {{value}}",
+      "nfoSyncDisabled": "NFO sync is off; these renames will not be written to NFO files",
+      "status": {
+        "planned": "planned",
+        "changed": "changed",
+        "failed": "failed",
+        "skipped": "skipped"
+      },
       "merge": "merged",
       "films_one": "{{count}} film",
       "films_other": "{{count}} films",

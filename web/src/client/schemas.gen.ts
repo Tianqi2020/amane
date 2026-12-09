@@ -15858,6 +15858,11 @@ export const TagTranslateLeftoverResultSchema = {
             title: 'Nfo Sync Tasks',
             default: 0
         },
+        nfo_sync_disabled: {
+            type: 'boolean',
+            title: 'Nfo Sync Disabled',
+            default: false
+        },
         items: {
             items: {
                 $ref: '#/components/schemas/TagTranslateLeftoverItem'

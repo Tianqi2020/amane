@@ -818,4 +818,6 @@ class TagTranslateLeftoverResult(BaseModel):
     tags_changed: int = 0
     metadata_affected: int = 0
     nfo_sync_tasks: int = 0
+    nfo_sync_disabled: bool = False
+    """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
     items: list[TagTranslateLeftoverItem] = Field(default_factory=list)

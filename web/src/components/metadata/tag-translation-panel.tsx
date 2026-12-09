@@ -163,15 +163,22 @@ function RepairButton() {
 
 function LeftoverButtons() {
   const { t } = useTranslation(["metadata", "common"]);
+  const onError = (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: "red",
+    });
+  const dryRun = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ color: "blue", message: t("tagTranslation.leftoverDryRunSubmitted") }),
+    onError,
+  });
   const submit = useMutation({
     ...submitTaskMutation(),
     onSuccess: () =>
       notifications.show({ color: "blue", message: t("tagTranslation.leftoverSubmitted") }),
-    onError: (err) =>
-      notifications.show({
-        message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
-      }),
+    onError,
   });
   const run = async () => {
     const ok = await confirm({
@@ -186,8 +193,8 @@ function LeftoverButtons() {
       <Button
         variant="default"
         size="xs"
-        loading={submit.isPending}
-        onClick={() => submit.mutate({ body: { type: "tag_translate_leftover", dry_run: true } })}
+        loading={dryRun.isPending}
+        onClick={() => dryRun.mutate({ body: { type: "tag_translate_leftover", dry_run: true } })}
       >
         {t("tagTranslation.leftoverDryRun")}
       </Button>

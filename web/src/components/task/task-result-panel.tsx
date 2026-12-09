@@ -339,6 +339,11 @@ function TagTranslateLeftoverCounts({
           </Badge>
         ))}
       </Group>
+      {result.nfo_sync_disabled && (
+        <Text size="xs" c="yellow">
+          {t("result.tagLeftover.nfoSyncDisabled")}
+        </Text>
+      )}
       {result.backup && (
         <Text size="xs" c="dimmed">
           {t("result.tagLeftover.backup", { value: result.backup })}
@@ -351,7 +356,8 @@ function TagTranslateLeftoverCounts({
               <Text key={item.source} size="xs">
                 {item.source} → {item.new_name ?? item.translated ?? "?"} (
                 {t("result.tagLeftover.films", { count: item.films ?? 0 })}
-                {item.merged ? `, ${t("result.tagLeftover.merge")}` : ""}) · {item.status}
+                {item.merged ? `, ${t("result.tagLeftover.merge")}` : ""}) ·{" "}
+                {t(`result.tagLeftover.status.${item.status}`)}
                 {item.reason ? `: ${item.reason}` : ""}
               </Text>
             ))}

@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import select
 
 from amane.config import HotSettings
-from amane.db.models import FacetKind, Metadata, MetadataTag, Tag, TagTranslation, TaskType
+from amane.db.models import FacetKind, FacetRule, FacetRuleAction, Metadata, MetadataTag, Tag, TagTranslation, TaskType
 from amane.enums import Language, MetadataField
 from amane.handlers import TagTranslateLeftoverHandler, TagTranslateLeftoverPayload
 from amane.handlers.models import TagTranslateLeftoverStatus as Status
@@ -190,3 +191,171 @@ async def test_unavailable_translator_or_disabled_tag_translation_fails(repo: Re
     )
     assert not disabled.success and disabled.error is not None and "未开启" in disabled.error
     assert set(await _names(repo)) == {"お姉さん"}
+
+
+async def _run(repo: Repository, fake: FakeTranslator, hot: HotSettings | None = None, *, dry_run: bool = False):  # type: ignore[no-untyped-def]
+    handler = TagTranslateLeftoverHandler(repo, hot or _hot(), fake, data_dir=Path("data"))
+    done = await handler.handle(TagTranslateLeftoverPayload(dry_run=dry_run))
+    assert done.success and done.result is not None, done.error
+    return done.result
+
+
+async def test_two_sources_with_the_same_translation_end_up_as_one_tag(repo: Repository, backups: list[Path]) -> None:
+    await _seed(repo, {"お姉さん": 2, "おねえさん": 1})
+    result = await _run(repo, FakeTranslator({"お姉さん": "姐姐", "おねえさん": "姐姐"}))
+    assert await _names(repo) == {"姐姐": 3}
+    assert result.tags_changed == 2 and result.merged == 1
+
+
+async def test_new_name_blocked_by_alias_or_block_rule_is_skipped(repo: Repository, backups: list[Path]) -> None:
+    await _seed(repo, {"お姉さん": 1, "ツンデレ": 1, "ロリ": 1})
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="姐姐", action=FacetRuleAction.ALIAS, target_name="大姐"))
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="傲娇", action=FacetRuleAction.BLOCK, target_name=None))
+        await session.commit()
+    result = await _run(repo, FakeTranslator({"お姉さん": "姐姐", "ツンデレ": "傲娇", "ロリ": "萝莉"}))
+    by_source = {i.source: i for i in result.items}
+    assert by_source["お姉さん"].status is Status.SKIPPED and "别名规则" in (by_source["お姉さん"].reason or "")
+    assert by_source["ツンデレ"].status is Status.SKIPPED and "屏蔽" in (by_source["ツンデレ"].reason or "")
+    assert set(await _names(repo)) == {"お姉さん", "ツンデレ", "萝莉"}
+
+
+async def test_move_error_is_recorded_and_others_continue(
+    repo: Repository, backups: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed(repo, {"お姉さん": 2, "ツンデレ": 1})
+    real = repo.move_library_tag
+
+    async def flaky(old: str, new: str, **kwargs: bool):  # type: ignore[no-untyped-def]
+        if old == "お姉さん":
+            raise RuntimeError("db locked")
+        return await real(old, new, **kwargs)
+
+    monkeypatch.setattr(repo, "move_library_tag", flaky)
+    result = await _run(repo, FakeTranslator({"お姉さん": "姐姐", "ツンデレ": "傲娇"}))
+    by_source = {i.source: i for i in result.items}
+    assert by_source["お姉さん"].status is Status.FAILED and "db locked" in (by_source["お姉さん"].reason or "")
+    assert by_source["ツンデレ"].status is Status.CHANGED
+    assert result.failed == 1 and set(await _names(repo)) == {"お姉さん", "傲娇"}
+    assert "お姉さん" not in await _rows(repo)  # 改名没成功就不写表
+
+
+async def test_table_write_error_keeps_the_rename_and_still_syncs_nfo(
+    repo: Repository, backups: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed(repo, {"お姉さん": 2})
+
+    async def boom(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        raise RuntimeError("table locked")
+
+    monkeypatch.setattr(repo, "add_tag_translation", boom)
+    result = await _run(repo, FakeTranslator({"お姉さん": "姐姐"}))
+    assert result.items[0].status is Status.CHANGED and result.items[0].reason == "译名表未写入"
+    assert result.tags_changed == 1 and result.metadata_affected == 2 and result.nfo_sync_tasks >= 1
+    assert await _names(repo) == {"姐姐": 2}
+
+
+async def test_nfo_sync_off_submits_nothing_and_says_so(repo: Repository, backups: list[Path]) -> None:
+    await _seed(repo, {"お姉さん": 2})
+    hot = HotSettings.model_validate(
+        {
+            "llm": {"enabled": True, "api_key": "k", "translate_fields": ["tags"]},
+            "scraping": {"field_language": {"tags": "zh_cn"}},
+            "facet_dedup": {"sync_nfo": False},
+        }
+    )
+    result = await _run(repo, FakeTranslator({"お姉さん": "姐姐"}), hot)
+    assert result.nfo_sync_disabled and result.nfo_sync_tasks == 0 and result.tags_changed == 1
+    assert await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC]) == []
+
+
+async def test_traditional_translation_is_converted_to_target_glyphs(repo: Repository, backups: list[Path]) -> None:
+    await _seed(repo, {"お姉さん": 1})
+    await _run(repo, FakeTranslator({"お姉さん": "學園姐姐"}))
+    assert await _names(repo) == {"学园姐姐": 1}
+    assert (await _rows(repo))["お姉さん"].translated == "學園姐姐"  # 译名表存翻译器给的原样
+
+
+async def test_film_with_kana_and_existing_chinese_tag_has_no_duplicate(repo: Repository, backups: list[Path]) -> None:
+    await _seed(repo, {"お姉さん": 1, "姐姐": 1})
+    async with repo._write_session() as session:
+        kana = (await session.exec(select(Tag).where(Tag.name == "お姉さん"))).one()
+        zh = (await session.exec(select(Tag).where(Tag.name == "姐姐"))).one()
+        film = (await session.exec(select(MetadataTag).where(MetadataTag.tag_id == kana.id))).one()
+        assert zh.id is not None
+        session.add(MetadataTag(metadata_id=film.metadata_id, tag_id=zh.id, position=1))
+        meta = await session.get(Metadata, film.metadata_id)
+        assert meta is not None
+        meta.tags = ["お姉さん", "姐姐"]
+        session.add(meta)
+        await session.commit()
+        film_id = film.metadata_id
+    await _run(repo, FakeTranslator({"お姉さん": "姐姐"}))
+    assert await _names(repo) == {"姐姐": 2}
+    async with repo._session() as session:
+        assert (await session.get(Metadata, film_id)).tags == ["姐姐"]  # type: ignore[union-attr]
+
+
+async def test_promo_attribute_and_filmless_tags_are_not_translated(repo: Repository, backups: list[Path]) -> None:
+    promo = ["50％OFFセール第7弾", "MGSだけのおまけ映像", "★ハーレム☆", "ハーレム・4P", "キャンペーン対象"]
+    await _seed(repo, {**dict.fromkeys(promo, 1), "ブルーレイ": 1, "フルハイビジョン": 1, "お姉さん": 1, "無影片": 0})
+    fake = FakeTranslator({"お姉さん": "姐姐"})
+    result = await _run(repo, fake)
+    assert fake.calls == ["お姉さん"]
+    reasons = {i.source: i.reason for i in result.items if i.status is Status.SKIPPED}
+    assert {reasons[p] for p in promo} == {"疑似促销或拼接"}
+    assert reasons["ブルーレイ"] == "属性类" and reasons["フルハイビジョン"] == "属性类"
+    assert "無影片" not in reasons and result.candidates == 8
+    assert (await _names(repo))["50％OFFセール第7弾"] == 1
+
+
+async def test_same_key_spellings_move_together_and_follow_the_existing_spelling(
+    repo: Repository, backups: list[Path]
+) -> None:
+    await _seed(repo, {"ﾂﾝﾃﾞﾚ": 1, "ツンデレ": 2, "Ａ片": 1, "ゲーム": 1})
+    result = await _run(repo, FakeTranslator({"ツンデレ": "傲娇", "ﾂﾝﾃﾞﾚ": "傲娇", "ゲーム": "A片"}))
+    names = await _names(repo)
+    assert names == {"傲娇": 3, "Ａ片": 2}  # 同键不同写法一起改; 新名并入库里已有的写法
+    assert result.candidates == 2 and result.merged == 1
+
+
+async def test_manual_table_rows_are_not_rewritten_by_following(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        session.add(
+            TagTranslation(source="姉", source_key="姉", translated="旧名", target_lang=Language.ZH_CN, manual=True)
+        )
+        session.add(TagTranslation(source="姐", source_key="姐", translated="旧名", target_lang=Language.ZH_CN))
+        await session.commit()
+    await repo.follow_tag_translation_rename("旧名", "新名", mark_manual=False, skip_manual=True)
+    rows = await _rows(repo)
+    assert rows["姉"].translated == "旧名" and rows["姉"].manual is True
+    assert rows["姐"].translated == "新名" and rows["姐"].manual is False
+
+
+async def test_defined_translation_name_is_not_a_leftover_to_rename(repo: Repository, backups: list[Path]) -> None:
+    """表里某行的译名本身含假名 (手动设的定名): 它对应的库内标签属于补救任务, 这里记跳过."""
+    await _seed(repo, {"お姉さん": 1})
+    async with repo._write_session() as session:
+        session.add(
+            TagTranslation(source="姉", source_key="姉", translated="お姉さん", target_lang=Language.ZH_CN, manual=True)
+        )
+        await session.commit()
+    result = await _run(repo, FakeTranslator({}))
+    assert result.items[0].status is Status.SKIPPED and (await _rows(repo))["姉"].manual is True
+    assert await _names(repo) == {"お姉さん": 1}
+
+
+async def test_table_row_written_concurrently_with_another_translation_wins(
+    repo: Repository, backups: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed(repo, {"お姉さん": 2})
+    real = repo.add_tag_translation
+
+    async def other(source: str, translated: str, target: Language) -> TagTranslation:
+        await real(source, "大姐", target)
+        return await real(source, translated, target)
+
+    monkeypatch.setattr(repo, "add_tag_translation", other)
+    result = await _run(repo, FakeTranslator({"お姉さん": "姐姐"}))
+    assert await _names(repo) == {"大姐": 2}
+    assert result.items[0].new_name == "大姐" and "已改到它" in (result.items[0].reason or "")
