@@ -38,12 +38,14 @@ from ..llm.adjudicator import (
     Ruling,
 )
 from ..parsing import ContentType
+from ..parsing.generated_tags import NfoTagRules
 from .identity import merge_identity_findings, site_part_of
 from .legacy_nfo import (
     IDENTITY_QUESTION_FIELDS,
     NFO_SOURCE,
     apply_import,
     chosen_value,
+    clean_chosen_tags,
     judge_identity,
     metadata_update,
 )
@@ -202,10 +204,12 @@ class ReviewRetryService:
         get_min_confidence: Callable[[], float],
         translate: Callable[[MetadataField, FieldValue], Awaitable[tuple[FieldValue, bool]]] | None = None,
         *,
+        get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
         concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._repo = repo
         self._translate = translate
+        self._get_tag_rules = get_tag_rules
         self._get_adjudicator = get_adjudicator
         self._get_min_confidence = get_min_confidence
         self._semaphore = asyncio.Semaphore(concurrency)
@@ -448,6 +452,7 @@ class ReviewRetryService:
                 assert new.choice is not None
                 assert review.nfo_value is not None and review.online_value is not None
                 value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value)
+                value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
                     value, translation_failed = await self._translate(review.field, value)

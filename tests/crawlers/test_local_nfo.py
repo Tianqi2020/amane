@@ -4,9 +4,11 @@ from pathlib import Path
 
 import pytest
 
+from amane.config import NfoConfig, NfoTagRule
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.local_nfo import LocalNfoCrawler, find_legacy_nfo, parse_nfo
+from amane.enums import NfoTagCategory, NfoTagElement
 
 MDCX_NFO = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <movie>
@@ -46,7 +48,8 @@ def test_parse_mdcx_nfo() -> None:
     assert meta.release == "2021-03-05"
     assert meta.runtime == 120
     assert [a.name for a in meta.actors] == ["演员甲", "演员乙"]
-    assert meta.tags == ["中文字幕", "巨乳", "单体作品"]
+    # 文件属性标记 (中文字幕) 由整理按实际文件生成, 不从旧 NFO 导回.
+    assert meta.tags == ["巨乳", "单体作品"]
     assert meta.series == "系列名"
     assert meta.studio == "片商"
     assert meta.publisher == "厂牌"
@@ -55,6 +58,52 @@ def test_parse_mdcx_nfo() -> None:
     assert meta.source_url == "https://example.com/abc-123"
     # 图片由整理时只补缺保留在原处, 来源不输出本地文件名.
     assert meta.poster_urls == []
+
+
+_GENERATED_BODY = (
+    "<genre>MIDE</genre><genre>ハイビジョン</genre><genre>OL·4P</genre><genre>单体作品</genre>"
+    "<genre>片商: MOODYZ</genre><genre>发行商: MOODYZ DIVA</genre>"
+    "<tag>中文字幕</tag><tag>分辨率:1080P</tag><tag>帧率:60FPS</tag><tag>4K</tag>"
+    "<tag>50％OFFセール第7弾</tag><tag>淫乱·ハード系·4P</tag><tag>3P・4P</tag>"
+)
+
+
+def test_parse_drops_generated_tags_and_splits_glued_ones() -> None:
+    meta = parse_nfo(f"<movie>{_GENERATED_BODY}</movie>".encode(), "MIDE-907")
+    assert meta is not None
+    # 4K 是 DMM 的分类, 不是我们写的 (分辨率:{value}); 拼坏的 X·4P 拆回 X 与 3P・4P.
+    assert meta.tags == ["4K", "淫乱·ハード系", "3P・4P", "ハイビジョン", "OL", "单体作品"]
+    assert meta.studio == "MOODYZ"
+    assert meta.publisher == "MOODYZ DIVA"
+
+
+def test_parse_drops_number_prefix_with_digits() -> None:
+    body = "<genre>116SHN</genre><genre>美腿</genre><genre>T28</genre>"
+    meta = parse_nfo(f"<movie>{body}</movie>".encode(), "116SHN-040")
+    assert meta is not None
+    assert meta.tags == ["美腿", "T28"]
+    meta = parse_nfo(f"<movie>{body}</movie>".encode(), "T28-595")
+    assert meta is not None
+    assert meta.tags == ["116SHN", "美腿"]
+
+
+@pytest.mark.parametrize(
+    ("template", "tag", "kept"),
+    [
+        ("[制作]{value}", "[制作]某片商", False),
+        ("[制作]{value}", "片商:某片商", False),
+        ("[制作]{value}", "巨乳", True),
+    ],
+)
+def test_parse_uses_configured_templates(template: str, tag: str, kept: bool) -> None:
+    rules = {
+        NfoTagCategory.STUDIO: NfoTagRule(element=NfoTagElement.TAG, template=template),
+        NfoTagCategory.GENRES: NfoTagRule(element=NfoTagElement.BOTH, template="{value}"),
+    }
+    # 当前设置里片商写法是 [制作]{value}; 旧 NFO 按默认写法 片商:{value} 的也要认.
+    meta = parse_nfo(f"<movie><tag>{tag}</tag></movie>".encode(), "ABC-123", tag_rules=[rules, NfoConfig().tags])
+    assert meta is not None
+    assert (meta.tags == [tag]) is kept
 
 
 @pytest.mark.parametrize(
@@ -300,3 +349,23 @@ def test_clean_plot_drops_standalone_headword_paragraphs() -> None:
     assert meta is not None and meta.plot == "中文译文。"
     only = parse_nfo("<movie><plot><![CDATA[特集]]></plot></movie>".encode(), "ABC-123")
     assert only is not None and only.plot == "特集"
+
+
+@pytest.mark.asyncio
+async def test_crawler_fetch_applies_configured_tag_rules(tmp_path: Path, http_client: HttpClient) -> None:
+    """经爬虫来源读旧 NFO 时, 标签同样按当前与默认写法过滤."""
+    custom = {
+        NfoTagCategory.STUDIO: NfoTagRule(element=NfoTagElement.TAG, template="[制作]{value}"),
+        NfoTagCategory.GENRES: NfoTagRule(element=NfoTagElement.BOTH, template="{value}"),
+    }
+    crawler = LocalNfoCrawler(client=http_client, tag_rules=[custom, NfoConfig().tags])
+    video = tmp_path / "ABC-123.mp4"
+    video.write_bytes(b"")
+    (tmp_path / "ABC-123.nfo").write_text(
+        "<movie><tag>[制作]某片商</tag><tag>中文字幕</tag><tag>巨乳</tag><tag>OL·4P</tag></movie>", encoding="utf-8"
+    )
+
+    meta = await crawler.fetch(SearchQuery("ABC-123", str(video)))
+
+    assert meta is not None
+    assert meta.tags == ["巨乳", "OL", "3P・4P"]
