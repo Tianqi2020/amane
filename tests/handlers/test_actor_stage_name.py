@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -499,16 +500,16 @@ async def test_name_conflict_does_not_fail_the_scrape(repo: Repository, monkeypa
 
 
 class _ScriptedCrawler:
-    """按查找名给结果: ``ActorMetadata`` 命中, ``None`` 未命中, 异常则抛出."""
+    """按查找名给结果: ``ActorMetadata`` 命中, ``None`` 未命中, 异常 (含取消) 则抛出."""
 
-    def __init__(self, answers: dict[str, ActorMetadata | Exception | None]) -> None:
+    def __init__(self, answers: dict[str, ActorMetadata | BaseException | None]) -> None:
         self._answers = answers
         self.calls: list[str] = []
 
     async def fetch(self, name: str) -> ActorMetadata | None:
         self.calls.append(name)
         answer = self._answers.get(name)
-        if isinstance(answer, Exception):
+        if isinstance(answer, BaseException):
             raise answer
         return answer
 
@@ -643,6 +644,20 @@ async def test_name_check_stops_after_consecutive_failures(repo: Repository) -> 
     assert len(crawler.calls) == 5
     # 失败的不写快照, 下次还会核对.
     assert len(await repo.list_actors_for_name_check(stale_before=datetime.now(UTC), site="sougouwiki")) == 7
+
+
+@pytest.mark.asyncio
+async def test_pending_rows_are_written_before_the_name_check_so_cancelling_keeps_them(repo: Repository) -> None:
+    # 纯拉丁字母的写法只差大小写: 第一步交人工, 进待审.
+    await repo.upsert_metadata("MY-1", actors=["AIKA"])
+    await repo.upsert_metadata("MY-2", actors=["Aika"])
+    crawler = _ScriptedCrawler({"AIKA": asyncio.CancelledError()})
+
+    with pytest.raises(asyncio.CancelledError):
+        await _check(_dedup(repo, crawler))
+
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [(r.source, sorted(r.names)) for r in rows] == [(FacetDedupSource.KEY, ["AIKA", "Aika"])]
 
 
 @pytest.mark.parametrize(
