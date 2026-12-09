@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Sequence
 
+from sqlalchemy import bindparam, func, text
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
@@ -16,6 +17,8 @@ from ..models import (
     FacetDedupSource,
     FacetDedupStatus,
     FacetKind,
+    FacetRule,
+    FacetRuleAction,
     Metadata,
     Publisher,
     Series,
@@ -28,6 +31,8 @@ from ..repo_types import (
     FacetDedupEntity,
     FacetGroupDraft,
     FacetGroupMerge,
+    FacetNameFilm,
+    FacetNameSources,
     FacetUndo,
     MergeRecord,
     MetadataFacetChange,
@@ -36,6 +41,7 @@ from ..repo_types import (
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
+    _FACET_COLUMNS,
     LINK_FACETS,
     SCALAR_FACETS,
     add_actor_aliases,
@@ -48,6 +54,27 @@ from .facet_helpers import (
     revert_rule_changes,
     swap_actor_display_name,
 )
+
+_SOURCE_FIELD: dict[FacetKind, str] = {kind: column for kind, column, _ in _FACET_COLUMNS}
+FILM_LIST_LIMIT = 20
+"""每个写法返回的影片明细上限; 来源计数覆盖全部影片."""
+_LIST_FIELDS = frozenset({"actors", "directors", "tags"})
+
+
+def _snapshot_match_sql(field: str) -> str:
+    """``json_each(metadata.raw)`` 的一行 (别名 je, 一个站点的快照) 里, 该字段含 ``:names`` 中任一写法的条件.
+
+    只在 SQL 里取这一个字段, 不把整份 raw 读进 Python. 演员元素是 ``{name: ...}`` 或字符串.
+    """
+    if field == "actors":
+        return (
+            "EXISTS (SELECT 1 FROM json_each(je.value, '$.actors') t WHERE "
+            "CASE t.type WHEN 'object' THEN json_extract(t.value, '$.name') WHEN 'text' THEN t.value END IN :names)"
+        )
+    if field in _LIST_FIELDS:
+        return f"EXISTS (SELECT 1 FROM json_each(je.value, '$.{field}') t WHERE t.value IN :names)"
+    return f"json_extract(je.value, '$.{field}') IN :names"
+
 
 DEDUP_KINDS: tuple[FacetKind, ...] = (
     FacetKind.STUDIO,
@@ -210,6 +237,77 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 FacetDedupEntity(id=int(entity_id), name=name, match_key=key, count=counts.get(lookup, 0), prefixes=top)
             )
         return entities
+
+    async def _name_origins(self, session: AsyncSession, kind: FacetKind, name: str) -> list[str]:
+        """会被规则 (别名) 或标签译名改写成 ``name`` 的原文写法, 含 ``name`` 自己; 供到快照里逐字反查."""
+        origins = {name}
+        rows = await session.exec(
+            select(col(FacetRule.source_name)).where(
+                col(FacetRule.kind) == kind,
+                col(FacetRule.action) == FacetRuleAction.ALIAS,
+                col(FacetRule.target_name) == name,
+            )
+        )
+        origins.update(rows.all())
+        if kind == FacetKind.TAG:
+            origins.update(
+                (
+                    await session.exec(select(col(TagTranslation.source)).where(col(TagTranslation.translated) == name))
+                ).all()
+            )
+        return sorted(origins)
+
+    async def facet_name_sources(self, kind: FacetKind, name: str, *, limit: int = FILM_LIST_LIMIT) -> FacetNameSources:
+        """一个写法的信息来源: 用到它的影片按番号排序, 逐片算出给出该写法的站点, 汇总成站点 → 影片数.
+
+        精确来源: 站点快照里该字段逐字含有这个写法, 或含有会被别名规则 / 标签译名改写成它的原文 (SQL 里 ``json_each``
+        只取这一个字段). 都找不到的影片退回 ``field_sources`` 里该字段的主取值站, 记入 ``inferred_sources``.
+        """
+        field = _SOURCE_FIELD.get(kind)
+        if field is None or (kind not in LINK_FACETS and kind not in SCALAR_FACETS):
+            return FacetNameSources(total=0, sources={}, inferred_sources={}, films=[])
+        async with self._session() as session:
+            stmt = select(
+                col(Metadata.id), col(Metadata.number), func.json_extract(col(Metadata.field_sources), f"$.{field}")
+            ).order_by(col(Metadata.number))
+            if kind in LINK_FACETS:
+                spec = LINK_FACETS[kind]
+                stmt = stmt.where(
+                    col(Metadata.id).in_(
+                        select(col(spec.link.metadata_id))
+                        .join(spec.entity, col(spec.entity.id) == spec.link_fk)
+                        .where(col(spec.entity.name) == name)
+                    )
+                )
+            else:
+                stmt = stmt.where(SCALAR_FACETS[kind].meta_col == name)
+            rows = (await session.exec(stmt)).all()
+            origins = await self._name_origins(session, kind, name)
+            matched: dict[int, set[str]] = {}
+            query = text(
+                f"SELECT m.id, je.key FROM metadata m, json_each(m.raw) je "
+                f"WHERE m.id IN :ids AND je.type = 'object' AND {_snapshot_match_sql(field)}"
+            ).bindparams(bindparam("ids", expanding=True), bindparam("names", value=origins, expanding=True))
+            connection = await session.connection()
+            for ids in chunks([row[0] for row in rows]):
+                for metadata_id, site in (await connection.execute(query, {"ids": ids, "names": origins})).all():
+                    matched.setdefault(int(metadata_id), set()).add(str(site).split(":", 1)[0])
+        sources: Counter[str] = Counter()
+        inferred: Counter[str] = Counter()
+        films: list[FacetNameFilm] = []
+        for metadata_id, number, primary in rows:
+            assert metadata_id is not None
+            exact = metadata_id in matched
+            found = sorted(matched[metadata_id]) if exact else ([str(primary).split(":", 1)[0]] if primary else [])
+            (sources if exact else inferred).update(found)
+            if len(films) < limit:
+                films.append(FacetNameFilm(id=metadata_id, number=number, sources=found, exact=exact))
+        return FacetNameSources(
+            total=len(rows),
+            sources=dict(sources.most_common()),
+            inferred_sources=dict(inferred.most_common()),
+            films=films,
+        )
 
     async def get_facet_dedup_review(self, review_id: int) -> FacetDedupReview | None:
         async with self._session() as session:
