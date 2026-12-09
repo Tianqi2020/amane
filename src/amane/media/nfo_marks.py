@@ -828,8 +828,26 @@ def _slots_for(text: str, kind: FacetKind, options: NfoConfig) -> list[_NameSlot
             return []
 
 
-def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoConfig) -> str:
-    """名字的比对键等于 ``old`` 的文本换成 ``new``; 替换后同组重复值只留第一个."""
+def _clone_after(text: str, slot: _NameSlot, value: str) -> str:
+    """紧跟 ``slot`` 所在元素写一个同样包装、值为 ``value`` 的元素 (元素独占一行时另起一行, 否则就地写)."""
+    start, end = slot.element
+    inner_start, inner_end = slot.text
+    content = text[inner_start:inner_end]
+    lead = content[: len(content) - len(content.lstrip())]
+    trail = content[len(content.rstrip()) :]
+    element = text[start:inner_start] + lead + escape(slot.prefix + value + slot.suffix) + trail + text[inner_end:end]
+    if _on_own_line(text, start, end):
+        newline = "\r\n" if "\r\n" in text else "\n"
+        indent = text[_line_start(text, start) : start]
+        return text[:end] + newline + indent + element + text[end:]
+    return text[:end] + element + text[end:]
+
+
+def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoConfig, extra: Sequence[str] = ()) -> str:
+    """名字的比对键等于 ``old`` 的文本换成 ``new``; 替换后同组重复值只留第一个.
+
+    ``new`` 为空表示删除 (整个元素); ``extra`` 是拆成多个名字时紧随新名写入的其余名字, 同组里已有的不重复写.
+    """
     key = match_key(old)
     # VR 标签是固定写法, 改名与字形转换都不动它 (除非新名本身也是 VR 写法).
     protect_vr = kind == FacetKind.TAG and not is_protected_vr_spelling(new)
@@ -840,12 +858,31 @@ def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoCo
     ]
     if not slots:
         return text
+    if not new:
+        for slot in sorted(slots, key=lambda s: s.element[0], reverse=True):
+            start, end = _span_to_delete(text, *slot.element)
+            text = text[:start] + text[end:]
+        return text
+    present = {(slot.group, match_key(slot.name)) for slot in _slots_for(text, kind, options)}
     for slot in sorted(slots, key=lambda s: s.text[0], reverse=True):
         start, end = slot.text
         content = text[start:end]
         lead = content[: len(content) - len(content.lstrip())]
         trail = content[len(content.rstrip()) :]
-        text = text[:start] + lead + escape(slot.prefix + new + slot.suffix) + trail + text[end:]
+        replaced = lead + escape(slot.prefix + new + slot.suffix) + trail
+        text = text[:start] + replaced + text[end:]
+        moved = _NameSlot(
+            slot.group,
+            (slot.element[0], slot.element[1] + len(replaced) - (end - start)),
+            (start, start + len(replaced)),
+            slot.prefix + new + slot.suffix,
+            slot.prefix,
+            slot.suffix,
+        )
+        for name in reversed(extra):
+            if (slot.group, match_key(name)) not in present:
+                text = _clone_after(text, moved, name)
+                present.add((slot.group, match_key(name)))
     seen: set[tuple[str, str]] = set()
     duplicates: list[tuple[int, int]] = []
     for slot in sorted(_slots_for(text, kind, options), key=lambda s: s.text[0]):
@@ -865,13 +902,13 @@ def rename_facets_in_text(text: str, renames: Sequence[FacetRename], options: Nf
     result = text
     for rename in renames:
         if rename.old != rename.new:
-            result = _rename_slots(result, rename.kind, rename.old, rename.new, options)
+            result = _rename_slots(result, rename.kind, rename.old, rename.new, options, rename.extra)
     if result == text:
         return TextPatch(outcome=PatchOutcome.UNCHANGED, text=text)
     return TextPatch(
         outcome=PatchOutcome.CHANGED,
         text=result,
-        added=list(dict.fromkeys(r.new for r in renames)),
+        added=list(dict.fromkeys(name for r in renames for name in (r.new, *r.extra) if name)),
         removed=list(dict.fromkeys(r.old for r in renames)),
     )
 

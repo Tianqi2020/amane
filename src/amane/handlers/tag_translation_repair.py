@@ -76,29 +76,33 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             await self._flush_sync(run)
         run.result.tags_changed = len(run.changed_tags)
         run.result.metadata_affected = len(run.metadata_ids)
-        await self.report_progress(5, 5, "完成")
+        await self.report_progress(6, 6, "完成")
         return TaskResult(success=True, result=run.result)
 
     async def _run(self, run: _Run, target: Language) -> None:
         # 先改库里的标签, 最后才删译名行: 中途失败重跑时, 要改回的清单仍在表里.
-        await self.report_progress(0, 5, "清理别名规则")
+        await self.report_progress(0, 6, "清理别名规则")
         for source, rule_target in await self._repo.delete_non_target_tag_alias_rules(target):
             run.result.deleted_alias_rules.append(f"{source} → {rule_target}")
             logger.warning("tag repair deleted alias rule", source=source, target=rule_target)
         run.result.alias_rules_deleted = len(run.result.deleted_alias_rules)
         rows = await self._repo.list_mechanical_tag_translations()
 
-        await self.report_progress(1, 5, "改回被误译的标签")
+        await self.report_progress(1, 6, "改回被误译的标签")
         await self._revert_wrong_translations(run, target, rows)
         await self._flush_sync(run)
-        await self.report_progress(2, 5, "标签改到目标字形")
+        await self.report_progress(2, 6, "标签改到目标字形")
         await self._normalize(run, target)
         await self._flush_sync(run)
-        await self.report_progress(3, 5, "合并同键标签")
+        await self.report_progress(3, 6, "合并同键标签")
         await self._merge_same_key(run, target)
         await self._flush_sync(run)
 
-        await self.report_progress(4, 5, "清理译名表")
+        await self.report_progress(4, 6, "同片原词与译词并存只留译词")
+        await self._dedupe_films(run, target)
+        await self._flush_sync(run)
+
+        await self.report_progress(5, 6, "清理译名表")
         run.result.translations_deleted = await self._repo.delete_tag_translations([row.id for row in rows])
 
     async def _move(self, run: _Run, old: str, new: str) -> None:
@@ -234,6 +238,50 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             if len(groups[key]) > 1:
                 canonical = self._canonical(groups[key], target)
                 await self._move(run, canonical, canonical)
+
+    async def _dedupe_films(self, run: _Run, target: Language) -> None:
+        """同一部片里含假名的原词与译名表里它的译词并存时, 去掉原词 (台账 Q27).
+
+        全局改名没成 (别名规则挡住、中途出错) 或影片的标签是后来并进来的, 这一步仍按片收尾; 只改影片真值, 不写别名规则.
+        同键的两个写法已在上一步合并.
+        """
+        table = await self._repo.tag_translation_map(target)
+        wanted: dict[str, str] = {}  # 原词 → 译词的目标字形
+        for entity in await self._repo.list_facet_dedup_entities(FacetKind.TAG):
+            translated = table.get(match_key(entity.name))
+            if (
+                translated is None
+                or not has_kana(entity.name)
+                or is_protected_vr_spelling(entity.name)
+                or has_kana(translated)
+            ):
+                continue
+            glyph = to_target_glyphs(translated, target)
+            if match_key(glyph) != match_key(entity.name):
+                wanted[entity.name] = glyph
+        if not wanted:
+            return
+        values: list[MetadataFacetChange] = []
+        dropped: dict[str, list[int]] = defaultdict(list)
+        for film in await self._repo.list_tag_films_by_keys({match_key(name) for name in wanted}):
+            keys = {match_key(tag) for tag in film.tags}
+            gone = [tag for tag in film.tags if tag in wanted and match_key(wanted[tag]) in keys]
+            if not gone:
+                continue
+            values.append(
+                MetadataFacetChange(
+                    metadata_id=film.metadata_id, before=[t for t in film.tags if t not in gone], after=film.tags
+                )
+            )
+            for tag in gone:
+                dropped[tag].append(film.metadata_id)
+        applied = {change.metadata_id for change in await self._repo.set_film_tags(values)}
+        for tag, metadata_ids in sorted(dropped.items()):
+            run.add(
+                [FacetRename(kind=FacetKind.TAG, old=tag, new=wanted[tag])],
+                [metadata_id for metadata_id in metadata_ids if metadata_id in applied],
+            )
+        run.result.films_deduped = len(applied)
 
     async def _flush_sync(self, run: _Run) -> None:
         """把攒下的改名提交成 NFO 同步任务, 见 ``submit_rename_sync``."""
