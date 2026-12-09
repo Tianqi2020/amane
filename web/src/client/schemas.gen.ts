@@ -3956,6 +3956,23 @@ export const FacetDedupSourceSchema = {
     title: 'FacetDedupSource'
 } as const;
 
+export const FacetDedupSourcesResponseSchema = {
+    properties: {
+        names: {
+            additionalProperties: {
+                $ref: '#/components/schemas/FacetNameSourcesItem'
+            },
+            type: 'object',
+            title: 'Names'
+        }
+    },
+    type: 'object',
+    required: [
+        'names'
+    ],
+    title: 'FacetDedupSourcesResponse'
+} as const;
+
 export const FacetDedupStatusSchema = {
     type: 'string',
     enum: [
@@ -4054,6 +4071,68 @@ export const FacetMergeRequestSchema = {
         'source_ids'
     ],
     title: 'FacetMergeRequest'
+} as const;
+
+export const FacetNameFilmItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        sources: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sources'
+        },
+        exact: {
+            type: 'boolean',
+            title: 'Exact'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'number',
+        'sources',
+        'exact'
+    ],
+    title: 'FacetNameFilmItem'
+} as const;
+
+export const FacetNameSourcesItemSchema = {
+    properties: {
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Sources'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/FacetNameFilmItem'
+            },
+            type: 'array',
+            title: 'Films'
+        }
+    },
+    type: 'object',
+    required: [
+        'total',
+        'sources',
+        'films'
+    ],
+    title: 'FacetNameSourcesItem'
 } as const;
 
 export const FacetRenameRequestSchema = {
