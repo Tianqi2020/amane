@@ -110,6 +110,9 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     """
     titles = await _task_titles(repo, tasks)
     status_map = await repo.child_status_counts([t.id for t in tasks if t.id is not None])
+    descendant_map = await repo.descendant_counts(
+        [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
+    )
     items: list[T] = []
     for t in tasks:
         child_status = _child_status(status_map.get(t.id) if t.id is not None else None)
@@ -119,6 +122,8 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "title": titles.get(t.id) if t.id is not None else None,
                     "child_count": child_status.queued + child_status.running + child_status.done + child_status.failed,
                     "child_status": child_status,
+                    "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
+                    "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
                 }
             )
         )
