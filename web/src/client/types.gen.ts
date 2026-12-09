@@ -7482,6 +7482,86 @@ export type TaskResponse = {
 };
 
 /**
+ * TaskResumeRequest
+ */
+export type TaskResumeRequest = {
+    /**
+     * Action
+     *
+     * continue: 接着跑; restart: 取消未完成任务, 未整理落盘的影片重新刮削; discard: 全部取消
+     */
+    action: 'continue' | 'restart' | 'discard';
+};
+
+/**
+ * TaskResumeResponse
+ */
+export type TaskResumeResponse = {
+    /**
+     * Action
+     */
+    action: 'continue' | 'restart' | 'discard';
+    /**
+     * Cancelled
+     */
+    cancelled?: number;
+    /**
+     * Resubmitted Scrapes
+     */
+    resubmitted_scrapes?: number;
+    /**
+     * Resubmitted Refreshes
+     */
+    resubmitted_refreshes?: number;
+    /**
+     * Resubmitted Organizes
+     *
+     * 无法改成重刮的整理 (审核页 / 手动提交、按目录或整库) 原样重提的条数
+     */
+    resubmitted_organizes?: number;
+    /**
+     * Kept Organized
+     *
+     * 已整理落盘而没有重刮的影片数
+     */
+    kept_organized?: number;
+};
+
+/**
+ * TaskResumeStatus
+ *
+ * 启动时发现上次没做完的任务, worker 暂停等用户决定; ``pending`` 为假时其余字段为 0.
+ */
+export type TaskResumeStatus = {
+    /**
+     * Pending
+     */
+    pending: boolean;
+    /**
+     * Scrape
+     */
+    scrape?: number;
+    /**
+     * Organize
+     */
+    organize?: number;
+    /**
+     * Actor Scrape
+     */
+    actor_scrape?: number;
+    /**
+     * Refresh
+     */
+    refresh?: number;
+    /**
+     * Root Task Ids
+     *
+     * 涉及的根任务 id (升序)
+     */
+    root_task_ids?: Array<number>;
+};
+
+/**
  * TaskSortField
  */
 export type TaskSortField = 'type' | 'status' | 'priority' | 'created_at' | 'started_at' | 'finished_at';
@@ -8229,6 +8309,10 @@ export type WatermarkKind = 'subtitle' | 'uncensored' | 'cracked' | 'leaked' | '
  * WorkerConfig
  */
 export type WorkerConfig = {
+    /**
+     * Resume On Start
+     */
+    resume_on_start?: 'ask' | 'continue' | 'restart';
     /**
      * Concurrency
      */
@@ -11803,6 +11887,47 @@ export type ResumeTaskWorkerResponses = {
 };
 
 export type ResumeTaskWorkerResponse = ResumeTaskWorkerResponses[keyof ResumeTaskWorkerResponses];
+
+export type GetTaskResumeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/tasks/resume';
+};
+
+export type GetTaskResumeResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskResumeStatus;
+};
+
+export type GetTaskResumeResponse = GetTaskResumeResponses[keyof GetTaskResumeResponses];
+
+export type DecideTaskResumeData = {
+    body: TaskResumeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/tasks/resume';
+};
+
+export type DecideTaskResumeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DecideTaskResumeError = DecideTaskResumeErrors[keyof DecideTaskResumeErrors];
+
+export type DecideTaskResumeResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskResumeResponse;
+};
+
+export type DecideTaskResumeResponse = DecideTaskResumeResponses[keyof DecideTaskResumeResponses];
 
 export type BatchTasksData = {
     body: TaskBatchRequest;

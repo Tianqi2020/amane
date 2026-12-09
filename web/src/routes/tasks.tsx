@@ -38,6 +38,7 @@ import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import {
   batchTasksMutation,
+  getTaskResumeQueryKey,
   getTaskWorkerOptions,
   getTaskWorkerQueryKey,
   listTasksOptions,
@@ -50,6 +51,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
 import { TaskTree } from "@/components/task/task-tree";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -322,6 +324,8 @@ function TasksPage() {
     ...resumeTaskWorkerMutation(),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
+      // 普通恢复等同「继续」, 启动时的待决定状态随之清掉.
+      void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
     },
   });
 
@@ -584,6 +588,7 @@ function TasksPage() {
 
   return (
     <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
+      <ResumeBanner />
       {narrow ? (
         // 窄屏: 标题行只留必需的图标按钮, 筛选与批量操作分别移入 Drawer 与 Menu.
         // 钉高容器内不再展开图表面板, 表体因此保持可视高度.

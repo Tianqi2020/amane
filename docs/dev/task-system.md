@@ -151,6 +151,10 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 进程内 `_paused`, 不写入 HotSettings. 暂停只停 `claim_next_task`, 循环仍在, 已认领的继续运行, 入队不受影响. `_rebuild()` 把 pause 复制到新 worker, 避免 PATCH 配置时意外恢复领队. 与退役不同: 退役不可逆且主循环退出.
 
+### 启动时恢复询问
+
+`worker.resume_on_start` (`ask` 默认 / `continue` / `restart`) 决定启动清扫 (`recover_interrupted_tasks`) 之后, 队列里仍排队的刮削 / 整理 / 演员刮削 / 刷新 (`app/resume.py::RESUME_TYPES`) 怎么办. `ask`: worker 以暂停状态启动, `AppRuntime.resume_pending` 置位, `GET /tasks/resume` 返回各类型数量, `POST /tasks/resume {action}` 决定; 普通的 `POST /tasks/worker/resume` 等同 `continue` 并清状态. `restart`: 只处理启动快照 (`resume_scope`, 启动清扫后排队任务的 id 集合) 内排队的刮削 / 整理 / 刷新; 同一文件多条刮削合一 (载荷取 id 最大者, 优先级取最大), 由刮削派生的整理 (TaskLink 上有 SCRAPE 父任务) 按父刮削的载荷重刮, `use_cache` 只含 `trans`; 没有父刮削的整理与按目录 / 整库的整理原样重提 (后者优先级 -1, 尽量排在重刮之后); 刷新原样重提, 其范围已覆盖的文件不再单独重刮; 演员刮削不取消. 「整理落盘」的依据是 DONE 的 ORGANIZE 记录 (`organized_media_file_ids`: 结果里 `organized + misfit` 计数, 单文件范围 ≥ 1, 多文件快照须 ≥ 文件数; 完成时间须晚于文件行创建时间、最近一次 DONE 的测试模式撤回, 以及该文件最近一次 DONE 的刮削; 排队中的刮削一律重提). `discard`: 取消快照内排队的上述四类任务, 其他类型不动. `POST /tasks/resume` 串行执行 (`resume_lock`); 启动时 restart 出错退回 ask.
+
 ### 取消
 
 `AsyncWorker.cancel_task(task_id)` 通过给运行中的 asyncio task 注入 `CancelledError`; `AppRuntime.cancel_task` 依次尝试当前与退役 worker, 批量接口与助理 bridge 都经由它.

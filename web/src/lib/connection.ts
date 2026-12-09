@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import {
+  getTaskResumeQueryKey,
   listMediaQueryKey,
   listSeriesCatalogsQueryKey,
   listTasksQueryKey,
@@ -246,6 +247,8 @@ function setupFallbackPolling(queryClient: QueryClient): () => void {
     if (state.status === prevState.status) return;
     if (state.status === "connected") {
       stop();
+      // 重连后别处 (别的标签页 / 重启) 可能已处理过启动时的恢复询问.
+      void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
     } else {
       start();
     }
