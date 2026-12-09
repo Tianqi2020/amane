@@ -1347,6 +1347,10 @@ type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
+def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
+    return ["studio", "publisher", "actor"]
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1360,7 +1364,7 @@ class FacetDedupConfig(SettingsModel):
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
-        default_factory=lambda: ["studio", "publisher", "actor"],
+        default_factory=_default_llm_auto_merge_kinds,
         description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
     )
 

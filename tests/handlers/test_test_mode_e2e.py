@@ -1,7 +1,7 @@
 """测试模式端到端: 真实 handler 跑完 ORGANIZE / DELETE / 回收站还原 / NFO 还原后, 撤回让目录树逐字节回到改动前."""
 
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from PIL import Image
@@ -30,7 +30,7 @@ from tests.helpers import tree_snapshot
 if TYPE_CHECKING:
     from amane.db.models import Library
     from amane.db.repository import Repository
-    from amane.handlers.models import TestModeUndoResult
+    from amane.handlers.models import OrganizeResult, TestModeUndoResult
     from amane.media import ResourceStore
     from amane.net.http import WebClient
 
@@ -91,7 +91,7 @@ class _World:
         _red(base / "fanart.jpg")
         if linked:
             (base / "MIDV-123.strm").write_text("stale pointer\n", encoding="utf-8")
-        kwargs: dict[str, object] = {"video_template": "{studio}/{number}/{number}.{ext}"}
+        kwargs: dict[str, Any] = {"video_template": "{studio}/{number}/{number}.{ext}"}
         if linked:
             kwargs["link_template"] = str(self.links / "{studio}" / "{number}" / "{number}.{ext}")
             kwargs["link_mode"] = LinkMode.STRM
@@ -121,7 +121,7 @@ class _World:
             out["emby"] = tree_snapshot(self.links)
         return out
 
-    async def organize(self) -> TaskResult[object]:
+    async def organize(self) -> TaskResult[OrganizeResult]:
         assert self.library is not None and self.library.id is not None
         config = HotSettings(scraping=ScrapingConfig(keep_existing_images=False))
         handler = OrganizeHandler(
