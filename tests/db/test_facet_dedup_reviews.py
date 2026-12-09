@@ -392,7 +392,13 @@ async def test_undo_keeps_a_new_name_that_other_films_now_use(repo: Repository, 
         kind, ["Foo Bar", "FooBar"], "Brand New", review=(_draft(kind, ["Foo Bar", "FooBar"]), FacetDedupStatus.MERGED)
     )
     assert merged is not None and merged.review.id is not None
-    await repo.update_metadata(ids["M-4"], **{kind.value: "Brand New"})
+    match kind:
+        case FacetKind.STUDIO:
+            await repo.update_metadata(ids["M-4"], studio="Brand New")
+        case FacetKind.PUBLISHER:
+            await repo.update_metadata(ids["M-4"], publisher="Brand New")
+        case _:
+            await repo.update_metadata(ids["M-4"], series="Brand New")
 
     await repo.undo_facet_group(merged.review.id)
 
