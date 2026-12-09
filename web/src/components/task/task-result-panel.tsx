@@ -673,7 +673,20 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
   );
 }
 
-/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
+function excludedKey(item: ExcludedSource, disputed: boolean) {
+  switch (item.reason) {
+    case "fallback_conflict":
+      return "result.fallback.fallback_conflict";
+    case "fallback_unsure":
+      return "result.fallback.fallback_unsure";
+    case "fallback_no_reference":
+      return "result.fallback.fallback_no_reference";
+    default:
+      return disputed ? "result.disputed" : "result.excluded";
+  }
+}
+
+/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它; 带 `reason` 的是被丢弃的兜底来源结果 (比不出或不同片). */
 function ExcludedSources({
   items,
   disputed = false,
@@ -687,7 +700,7 @@ function ExcludedSources({
     <Stack gap={4}>
       {items.map((item) => (
         <Text key={item.site} size="sm" c="orange">
-          {t(disputed ? "result.disputed" : "result.excluded", {
+          {t(excludedKey(item, disputed), {
             site: item.site,
             main: (item.conflicts_with ?? []).join(", "),
             dimensions: (item.dimensions ?? [])

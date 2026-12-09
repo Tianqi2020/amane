@@ -12505,6 +12505,17 @@
             "type": "boolean",
             "title": "Needs Review",
             "default": false
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "type": "object",
@@ -14239,7 +14250,9 @@
                   "dmm",
                   "javdb",
                   "javbus",
-                  "official"
+                  "official",
+                  "wayback_dmm",
+                  "wayback_official"
                 ],
                 "chinese": [
                   "iqqtv",
@@ -14817,6 +14830,36 @@
                   "route_by_number": true,
                   "use_browser": "auto",
                   "use_proxy": true
+                },
+                "wayback_dmm": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 0.25,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": false
+                },
+                "wayback_official": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 0.25,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": false
                 },
                 "wikipedia": {
                   "browser_backend": [],
@@ -22910,6 +22953,8 @@
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "wayback_dmm",
+                  "wayback_official",
                   "xcity"
                 ]
               },
@@ -22961,6 +23006,8 @@
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "wayback_dmm",
+                  "wayback_official",
                   "xcity"
                 ]
               },
@@ -23012,6 +23059,8 @@
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "wayback_dmm",
+                  "wayback_official",
                   "xcity"
                 ]
               },
@@ -24642,6 +24691,8 @@
           "prestige",
           "r18dev",
           "theporndb",
+          "wayback_dmm",
+          "wayback_official",
           "wikipedia",
           "xcity"
         ],
