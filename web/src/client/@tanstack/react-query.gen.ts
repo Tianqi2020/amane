@@ -1438,8 +1438,9 @@ export const getFacetDedupReviewSourcesQueryKey = (options: Options<GetFacetDedu
  *
  * 这一组里每个写法的信息来源: 各站点涉及的影片数, 以及前 20 部影片 (番号、给出该写法的站点).
  *
- * 来源按影片各站原始快照现算, 写法逐字出现在哪几个站的快照里就算哪几个站 (旧 NFO 为 ``local_nfo``); 快照里都找不到
- * (写法被分类规则改写过) 的影片退回字段的取值来源, 其 ``exact`` 为 false. 不需要重新刮削.
+ * 来源按影片各站原始快照现算 (SQL 里只取这一个字段), 写法或会被别名规则 / 标签译名改写成它的原文逐字出现在哪几个站的
+ * 快照里就算哪几个站 (旧 NFO 为 ``local_nfo``); 都找不到的影片退回字段的主取值站, 记入 ``inferred_sources``,
+ * 其 ``exact`` 为 false. 不需要重新刮削. 只对待审项有意义, 已处理的项返回 409.
  */
 export const getFacetDedupReviewSourcesOptions = (options: Options<GetFacetDedupReviewSourcesData>) => queryOptions<GetFacetDedupReviewSourcesResponse, GetFacetDedupReviewSourcesError, GetFacetDedupReviewSourcesResponse, ReturnType<typeof getFacetDedupReviewSourcesQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
