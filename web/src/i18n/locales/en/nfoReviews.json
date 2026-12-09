@@ -249,7 +249,16 @@
     "count_other": "facetDedup.count",
     "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
     "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
-    "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?"
+    "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?",
+    "sources": {
+      "show": "Sources",
+      "hide": "Hide sources",
+      "legacyNfo": "Legacy NFO",
+      "more": "{{num}} more not listed",
+      "inferred": "Inferred (the field's primary site):",
+      "inferredHint": "No site snapshot contains this spelling (nor an original rewritten into it by an alias rule or translation); only the site the field was mainly taken from is known",
+      "loadFailed": "Failed to load sources"
+    }
   },
   "retry": {
     "button": "Retry",
