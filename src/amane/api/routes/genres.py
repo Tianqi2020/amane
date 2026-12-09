@@ -7,7 +7,7 @@ from ...db.models import FacetKind, GenreMapping
 from ...db.repo_types import MetadataFacetChange
 from ...enums import GenreMappingAction, GenreMappingOrigin, Language
 from ...handlers.genre_canon import GenreCanonService, genre_display_name, tag_target
-from ...parsing.genre_canon import Genre, GenreKind, Outcome, genre_key, load_genres, load_seed
+from ...parsing.genre_canon import Genre, GenreKind, Outcome, genre_key, learned_genre, load_genres, load_seed
 from ...utils.name_key import match_key
 from ..deps import ConfigDep, RepoDep
 from ..models.genres import (
@@ -27,10 +27,17 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/genres", tags=["genres"])
 
 
-def _genre(code: str) -> Genre:
+async def _genre(repo: RepoDep, code: str) -> Genre:
+    """内置类别, 或从 JavLibrary 作品页学到的类别 (可作人工映射目标、可改显示名)."""
     for genre in load_genres():
         if genre.code == code:
             return genre
+    for row in await repo.list_learned_genres():
+        if row.code == code:
+            try:
+                return learned_genre(row.code, row.name, GenreKind(row.kind))
+            except ValueError:
+                break
     raise HTTPException(status_code=404, detail="类别不存在")
 
 
@@ -140,7 +147,7 @@ async def _remember_old_names(repo: RepoDep, code: str, old_pair: tuple[str | No
 async def _rename(
     repo: RepoDep, config: ConfigDep, code: str, zh_cn: str | None, zh_tw: str | None
 ) -> GenreNameResponse:
-    genre = _genre(code)
+    genre = await _genre(repo, code)
     if genre.kind is GenreKind.ATTR:
         raise HTTPException(status_code=400, detail="属性类不是分类, 没有显示名")
     target = tag_target(config.hot)
@@ -194,6 +201,7 @@ async def list_learned_genres(repo: RepoDep) -> LearnedGenreListResponse:
             created_at=row.created_at,
         )
         for row in rows
+        if row.kind in {k.value for k in GenreKind}
     ]
     return LearnedGenreListResponse(items=items, total=len(items))
 
@@ -279,7 +287,7 @@ async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep) -> None:
     if req.action is GenreMappingAction.MAP:
         if req.code is None:
             raise HTTPException(status_code=400, detail="映射到类别需要给出类别代码")
-        genre = _genre(req.code)
+        genre = await _genre(repo, req.code)
         if genre.kind is GenreKind.ATTR:
             raise HTTPException(status_code=400, detail="属性类不是分类, 请选「属性丢弃」")
         code = genre.code

@@ -7,6 +7,7 @@
 
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -115,25 +116,37 @@ class Decision:
     """命中的来源; 未知 / 待判为 ``None``."""
 
 
-_ATTR_NAME = re.compile(
-    r"(?<![a-z0-9])(?:ai|vr|4k|8k|hd|uhd|3d|dvd|vhs|umd|blu-?ray|r-?1[58])(?![a-z0-9])|生成|ＡＩ|ＶＲ",
-    re.IGNORECASE,
-)
+@lru_cache(maxsize=1)
+def _builtin_attr_keys() -> frozenset[str]:
+    """内置表里属性类的名字与种子里判属性的别名 (比对键, 先 NFKC): 学到的类别只有写法与它们相同才算属性."""
+    keys: set[str] = set()
+    for genre in load_genres():
+        if genre.kind is GenreKind.ATTR:
+            for name in (genre.ja, genre.zh, genre.zh_tw, genre.en, genre.zh_cn_name, genre.zh_tw_name):
+                keys.add(genre_key(unicodedata.normalize("NFKC", name)))
+    keys.update(
+        genre_key(unicodedata.normalize("NFKC", row.alias))
+        for row in load_seed()
+        if row.action is GenreMappingAction.ATTR
+    )
+    return frozenset(keys)
 
 
 def learned_kind(name: str) -> GenreKind:
-    """学到的类别按名字判属性类: AI 生成、媒体格式 (VR / 4K / HD / Blu-ray 等)、R-15 / R-18 当属性, 其余是内容类."""
-    return GenreKind.ATTR if _ATTR_NAME.search(name) else GenreKind.CONTENT
+    """学到的类别默认内容类; 只有写法 (NFKC 后的比对键) 与内置表里的属性类名字 / 属性别名相同才算属性类."""
+    return (
+        GenreKind.ATTR if genre_key(unicodedata.normalize("NFKC", name)) in _builtin_attr_keys() else GenreKind.CONTENT
+    )
 
 
 def learned_genre(code: str, name: str, kind: GenreKind) -> Genre:
-    """学到的类别 → 同一结构的类别: 日 / 英 / 简中显示名都用作品页给的名字, 繁中按字形转换."""
+    """学到的类别 → 同一结构的类别: 简中显示名用作品页给的名字, 繁中按字形转换; 日 / 英没有 (留空, 显示时回退原标签交翻译)."""
     return Genre(
         code=code,
-        ja=name,
+        ja="",
         zh=name,
         zh_tw=name,
-        en=name,
+        en="",
         group="learned",
         kind=kind,
         zh_cn_name=name,
@@ -201,6 +214,8 @@ class GenreCanonicalizer:
         self._manual = manual_names or {}
         self._genres = {genre.code: genre for genre in load_genres()}
         self._learned: set[str] = set()
+        self._aliased: set[str] = set()
+        """作品页给出的别名比对键 (指向表内或学到的类别)."""
         self._seed = {genre_key(row.alias): MappingRef(row.action, row.code, row.keep_name) for row in load_seed()}
         for row in load_seed():
             if row.action is GenreMappingAction.KEEP and row.keep_name:
@@ -236,7 +251,10 @@ class GenreCanonicalizer:
     def add_alias(self, name: str, code: str) -> None:
         """作品页上表内类别的写法 (类别表里没有收录的名字) 也认作该类别; 名字已有归属时不动."""
         if code in self._genres:
-            self._by_name.setdefault(genre_key(name), code)
+            key = genre_key(name)
+            self._by_name.setdefault(key, code)
+            if self._by_name[key] == code:
+                self._aliased.add(key)
 
     def is_learned(self, code: str) -> bool:
         return code in self._learned
@@ -281,9 +299,9 @@ class GenreCanonicalizer:
             return manual
         match self._target:
             case Language.JP:
-                return genre.ja
+                return genre.ja or self._zh_name(genre, Language.ZH_CN)
             case Language.EN:
-                return genre.en
+                return genre.en or self._zh_name(genre, Language.ZH_CN)
             case _:
                 return self._zh_name(genre, self._target)
 
@@ -329,9 +347,16 @@ class GenreCanonicalizer:
     def decide(self, tag: str) -> Decision:
         key = genre_key(tag)
         ref = self._lookup(key)
+        if ref is not None and ref.action is GenreMappingAction.REVIEW and ref.origin is not GenreMappingOrigin.MANUAL:
+            # 待审行 (规则占位或大模型待审) 挡不住作品页认出的类别: 学到的类别 / 作品页别名按类别判.
+            known = self._by_name.get(key)
+            if known is not None and (known in self._learned or key in self._aliased):
+                ref = None
         source = self._ref_source(key, ref) if ref is not None else None
         if ref is None:
             code = self._by_name.get(key)
+            if code is not None and code in self._learned and is_protected_vr_spelling(tag):
+                return Decision(Outcome.PLAIN, tag)
             if code is None:
                 if is_protected_vr_spelling(tag):
                     return Decision(Outcome.PLAIN, tag)
@@ -347,7 +372,12 @@ class GenreCanonicalizer:
                 if self._genres[ref.code].kind is GenreKind.ATTR:
                     return Decision(Outcome.ATTR, None, ref.code, source=source)
                 if ref.code in self._learned:
+                    if is_protected_vr_spelling(tag):
+                        return Decision(Outcome.PLAIN, tag)
                     source = HitSource.LEARNED
+                    if self._target in (Language.JP, Language.EN):
+                        # 学到的类别只有中文名: 非中文目标语言回退原标签, 交上层翻译 (失败就留原标签).
+                        return Decision(Outcome.KEPT, tag, ref.code, translate=True, source=source)
                 return Decision(Outcome.MAPPED, self.display_name(ref.code), ref.code, source=source)
             case GenreMappingAction.KEEP:
                 name = self.keep_name(ref.keep_name, tag) if ref.keep_name else tag

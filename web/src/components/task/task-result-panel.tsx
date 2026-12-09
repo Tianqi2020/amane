@@ -384,25 +384,28 @@ export function GenreCanonicalizeCounts({
       <Badge variant="light" color="yellow">
         {t("result.genreCanonicalize.pendingReview", { value: result.pending_review ?? 0 })}
       </Badge>
-      {(
-        [
-          ["hitTable", result.hit_table],
-          ["hitSeed", result.hit_seed],
-          ["hitManual", result.hit_manual],
-          ["hitLlm", result.hit_llm],
-          ["hitLearned", result.hit_learned],
-          ["newLlm", result.new_llm],
-        ] as const
-      ).map(([key, value]) => (
-        <Badge key={key} variant="light" color="indigo">
-          {t(`result.genreCanonicalize.${key}`, { value: value ?? 0 })}
+      {result.miss_rate != null &&
+        (
+          [
+            ["hitTable", result.hit_table],
+            ["hitSeed", result.hit_seed],
+            ["hitManual", result.hit_manual],
+            ["hitLlm", result.hit_llm],
+            ["hitLearned", result.hit_learned],
+            ["newLlm", result.new_llm],
+          ] as const
+        ).map(([key, value]) => (
+          <Badge key={key} variant="light" color="indigo">
+            {t(`result.genreCanonicalize.${key}`, { value: value ?? 0 })}
+          </Badge>
+        ))}
+      {result.miss_rate != null && (
+        <Badge variant="light" color="orange">
+          {t("result.genreCanonicalize.missRate", {
+            value: Math.round(result.miss_rate * 1000) / 10,
+          })}
         </Badge>
-      ))}
-      <Badge variant="light" color="orange">
-        {t("result.genreCanonicalize.missRate", {
-          value: Math.round((result.miss_rate ?? 0) * 1000) / 10,
-        })}
-      </Badge>
+      )}
       {(result.llm_decided ?? 0) > 0 && (
         <Badge variant="light" color="grape">
           {t("result.genreCanonicalize.llmDecided", { value: result.llm_decided ?? 0 })}
