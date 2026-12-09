@@ -549,6 +549,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     if record.renamed_from not in taken:
                         if review.source is FacetDedupSource.SOUGOUWIKI and record.sources == [record.renamed_from]:
                             # sougouwiki 的改名是展示名与别名互换; 撤销换回去, 新名仍挂在别名里 (改名前的状态).
+                            assert isinstance(canonical_entity, Actor)
                             await swap_actor_display_name(
                                 session, canonical_entity, record.canonical, record.renamed_from
                             )
