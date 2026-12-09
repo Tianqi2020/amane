@@ -39,6 +39,7 @@ from .models import (
     ScrapeResult,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .tag_translation import TagTranslator
 
 if TYPE_CHECKING:
     from ..aggregate import AggregateResult
@@ -480,7 +481,31 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata.plot = translated
             elif self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
                 failed.append(str(MetadataField.PLOT))
+        if (
+            MetadataField.TAGS in fields
+            and metadata.tags
+            and await self._translate_tags(metadata, field_language, use_cache)
+        ):
+            failed.append(str(MetadataField.TAGS))
         return failed
+
+    async def _translate_tags(
+        self, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
+    ) -> bool:
+        """标签按译名表翻译 (见 ``handlers/tag_translation.py``); 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
+        assert self._translator is not None
+        target = field_language.get(MetadataField.TAGS)
+        if target is None:
+            return False
+        try:
+            outcome = await TagTranslator(self._repo, self._translator).translate(
+                metadata.tags, target, use_cache=use_cache
+            )
+        except Exception as e:
+            current().warning("tag translation failed, keeping original", error=str(e))
+            return True
+        metadata.tags = outcome.tags
+        return outcome.failed
 
     @staticmethod
     def _translation_missed(value: str, field_language: FieldLanguage, field: MetadataField) -> bool:

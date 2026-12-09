@@ -24,6 +24,7 @@ import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
+import { TagTranslationButton } from "@/components/metadata/tag-translation-panel";
 import { CatalogFacetTable } from "@/components/media/catalog-facet-table";
 import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
 import { isOneOf } from "@/lib/exhaustive";
@@ -259,6 +260,7 @@ function CatalogKindPage() {
       extras={
         <Group gap="xs" wrap="nowrap">
           {isOneOf(FACET_DEDUP_KINDS, kind) && <FacetDedupButton kind={kind} />}
+          {kind === "tag" && <TagTranslationButton />}
           {/* 窄屏的筛选在底部面板里常驻展开, 该开关只在宽屏有意义. */}
           {narrow || !supportsFavorite ? null : (
             <HintedActionIcon

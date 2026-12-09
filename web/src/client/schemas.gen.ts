@@ -6274,7 +6274,7 @@ export const LLMConfigSchema = {
         },
         translate_fields: {
             items: {
-                $ref: '#/components/schemas/MetadataField'
+                $ref: '#/components/schemas/TranslatableField'
             },
             type: 'array',
             title: 'Translate Fields'
@@ -14800,6 +14800,115 @@ export const StereoFormatSchema = {
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
 } as const;
 
+export const TagTranslationItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        translated: {
+            type: 'string',
+            title: 'Translated'
+        },
+        target_lang: {
+            $ref: '#/components/schemas/Language'
+        },
+        manual: {
+            type: 'boolean',
+            title: 'Manual'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'source',
+        'translated',
+        'target_lang',
+        'manual',
+        'created_at',
+        'updated_at'
+    ],
+    title: 'TagTranslationItem'
+} as const;
+
+export const TagTranslationListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/TagTranslationItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'TagTranslationListResponse'
+} as const;
+
+export const TagTranslationUpdateRequestSchema = {
+    properties: {
+        translated: {
+            type: 'string',
+            minLength: 1,
+            title: 'Translated',
+            description: '新译名; 库里用旧译名的影片会一并改成它'
+        }
+    },
+    type: 'object',
+    required: [
+        'translated'
+    ],
+    title: 'TagTranslationUpdateRequest'
+} as const;
+
+export const TagTranslationUpdateResponseSchema = {
+    properties: {
+        item: {
+            $ref: '#/components/schemas/TagTranslationItem'
+        },
+        changed_metadata: {
+            type: 'integer',
+            title: 'Changed Metadata'
+        },
+        sync_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Sync Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'item',
+        'changed_metadata',
+        'sync_task_ids'
+    ],
+    title: 'TagTranslationUpdateResponse'
+} as const;
+
 export const TaskBatchActionSchema = {
     type: 'string',
     enum: [
@@ -16208,6 +16317,15 @@ export const ToolSummarySchema = {
     ],
     title: 'ToolSummary',
     description: '目录索引里的一条: 够选工具, 不够直接构造复杂入参.'
+} as const;
+
+export const TranslatableFieldSchema = {
+    type: 'string',
+    enum: [
+        'title',
+        'plot',
+        'tags'
+    ]
 } as const;
 
 export const TrashBatchKindSchema = {
