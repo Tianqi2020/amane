@@ -173,7 +173,9 @@
     "facetDedup": {
       "autoMerged": "自动合并 {{value}} 组",
       "pending": "待审 {{value}} 组",
-      "skipped": "跳过 {{value}} 组"
+      "skipped": "跳过 {{value}} 组",
+      "llmUnconfigured": "未配置大模型, 只做了确定性合并",
+      "llmFailed": "大模型没有返回可用结果, 部分候选只能交给人工确认"
     },
     "nfoSync": {
       "patched": "已改写 {{value}}",
