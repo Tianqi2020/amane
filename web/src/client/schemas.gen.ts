@@ -5650,7 +5650,8 @@ export const HotSettingsSchema = {
                 concurrency: 10,
                 poll_interval: 2,
                 start_interval: 0,
-                shutdown_timeout: 0
+                shutdown_timeout: 0,
+                held_types: []
             }
         },
         logging: {
@@ -16277,11 +16278,38 @@ export const TaskTypeSchema = {
     title: 'TaskType'
 } as const;
 
+export const TaskWorkerHoldRequestSchema = {
+    properties: {
+        types: {
+            items: {
+                $ref: '#/components/schemas/TaskType'
+            },
+            type: 'array',
+            minItems: 1,
+            title: 'Types',
+            description: '要挡住 / 放行的任务类型'
+        }
+    },
+    type: 'object',
+    required: [
+        'types'
+    ],
+    title: 'TaskWorkerHoldRequest'
+} as const;
+
 export const TaskWorkerResponseSchema = {
     properties: {
         paused: {
             type: 'boolean',
             title: 'Paused'
+        },
+        held_types: {
+            items: {
+                $ref: '#/components/schemas/TaskType'
+            },
+            type: 'array',
+            title: 'Held Types',
+            description: '被挡住 (不认领) 的任务类型'
         }
     },
     type: 'object',
@@ -17413,6 +17441,13 @@ export const WorkerConfigSchema = {
             title: 'Shutdown Timeout',
             default: 0,
             'x-hidden': true
+        },
+        held_types: {
+            items: {
+                $ref: '#/components/schemas/TaskType'
+            },
+            type: 'array',
+            title: 'Held Types'
         }
     },
     type: 'object',

@@ -422,3 +422,26 @@ class TestOrganizedRecord:
     async def test_unknown_action_rejected(self, tmp_path: Path):
         async with _restarted(tmp_path, "ask") as (_, client, _):
             assert (await client.post("tasks/resume", json={"action": "nope"})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hold_release_endpoints_persist(tmp_path: Path):
+    """hold / release 改的就是 config.worker.held_types: 落盘, 与 PATCH /config 一致, 重启后仍在."""
+    first = make_app(_hot("ask"), tmp_path / "data", tmp_path / "logs", tmp_path / "files")
+    async with _lifespan(first) as (_, client):
+        assert (await client.get("tasks/worker")).json()["held_types"] == []
+        resp = await client.post("tasks/worker/hold", json={"types": ["organize", "actor_scrape"]})
+        assert resp.json()["held_types"] == ["organize", "actor_scrape"]
+        resp = await client.post("tasks/worker/hold", json={"types": ["organize"]})  # 幂等
+        assert resp.json()["held_types"] == ["organize", "actor_scrape"]
+        assert (await client.get("config")).json()["worker"]["held_types"] == ["organize", "actor_scrape"]
+        assert (await client.post("tasks/worker/hold", json={"types": []})).status_code == 422
+    async with _lifespan(create_app()) as (_, client):  # 重启
+        assert (await client.get("tasks/worker")).json()["held_types"] == ["organize", "actor_scrape"]
+        resp = await client.post("tasks/worker/release", json={"types": ["organize"]})
+        assert resp.json()["held_types"] == ["actor_scrape"]
+        patched = await client.patch("config", json={"worker": {"held_types": []}})
+        assert patched.json()["worker"]["held_types"] == []
+        assert (await client.get("tasks/worker")).json()["held_types"] == []
+    async with _lifespan(create_app()) as (_, client):
+        assert (await client.get("tasks/worker")).json()["held_types"] == []

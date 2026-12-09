@@ -17,6 +17,8 @@
 | `AMANE_PORT` | `8000` | `18000` | `8000` | 监听端口 |
 | `AMANE_DATA_DIR` | `/data` | macOS `~/Library/Application Support/Amane`<br>Windows `%LOCALAPPDATA%\Amane` | `./data` | 数据目录, 见 [数据目录](#data-dir). 修改后不会迁移已有数据 |
 | `AMANE_LOG_DIR` | `/data/logs` | 数据目录下的 `logs` | `./logs` | 日志目录 |
+| `AMANE_LOG_MAX_MB` | `10` | `10` | `10` | `app.log` / `request.log` 单个文件的轮转大小 (MB) |
+| `AMANE_LOG_BACKUPS` | `5` | `5` | `5` | `app.log` / `request.log` 保留的历史文件个数; 长时间运行想留住更早的日志就调大 |
 | `AMANE_TOKEN` | 自动生成 | 自动生成 | 自动生成 (`.env.dev` 中为 `off`) | API Token, 见 [Token](#token) |
 | `AMANE_IMAGE_TOKEN` | 自动生成 | 自动生成 | 自动生成 | 图片 Token, 见 [图片 Token](#image-token) |
 | `AMANE_SAFE_DIRS` | compose 模板中为 `/media` | `ALLOW_ALL` | `.env.dev` 中为 `ALLOW_ALL` | 路径边界, 见 [路径边界](#safe-dirs) |
@@ -110,7 +112,7 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 
 | 文件 | 内容 |
 |------|------|
-| `app.log` | 服务日志 (JSON 行), 单个文件 10 MB, 轮转保留 5 份 |
+| `app.log` | 服务日志 (JSON 行), 单个文件默认 10 MB, 轮转保留 5 份 (`AMANE_LOG_MAX_MB` / `AMANE_LOG_BACKUPS` 可调) |
 | `request.log` | HTTP 请求日志, 轮转规则相同 |
 | `tasks/task-<id>/` | 单个任务的日志、配置快照与站点请求记录, 随任务删除 |
 
@@ -159,6 +161,7 @@ Docker 中填写容器内路径, 并覆盖所有挂载的媒体目录, 如 `/med
 | 设置项 | 默认值 | 范围 | 说明 |
 |--------|-------|------|------|
 | 并发数 | 10 | 1–64 | 同时执行的最大任务数 |
+| 挡住的任务类型 | 空 | 任务类型多选 | 列出的类型不被认领 (排队的留在队列里, 运行中的不受影响), 即时生效, 重启后仍然有效. 也可在任务页放行, 见 [挡住某些类型的任务](tasks.md#held) |
 
 保存后立即生效, 进行中的任务不会被中断. 并发数影响同时刮削的影片数量; 单个站点的请求频率仍受 [网络](network.md) 分区的速率限制约束, 提高并发数不会突破站点限速. 任务队列与任务类型见 [任务与定时任务](tasks.md).
 
