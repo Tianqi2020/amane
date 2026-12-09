@@ -11,12 +11,15 @@ if TYPE_CHECKING:
 
 
 async def identity_gate(repo: Repository, media_file: MediaFile) -> IdentityReview | None:
-    """文件有待确认的身份审核时返回它 (不可整理), 否则 None."""
+    """文件有待确认的身份审核、或所属影片有待确认的片长不符审核时返回它 (不可整理), 否则 None."""
     if media_file.id is None:
         return None
     review = await repo.get_identity_review_by_media(media_file.id)
     if review is not None and review.status is IdentityReviewStatus.PENDING:
         return review
+    if media_file.metadata_id is not None:
+        # 片长不符是整部影片的问题 (审核只挂在第一个文件上): 同一影片的其余分段一并拦下, 确认后一起放行.
+        return await repo.get_pending_duration_review_for_metadata(media_file.metadata_id)
     return None
 
 
