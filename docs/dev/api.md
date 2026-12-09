@@ -28,6 +28,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `metadata` | `/metadata` | 番号条目 + 字段 merge / 条目 merge / crop / facet 筛选 / user-tag / batch / schema |
 | `actors` | `/actors` | 演员浏览 (含用户标签筛选)、人物 PATCH / 锁、批量性别与批量清空、用户标签挂载; 单条刮削与单条清空已弃用; 身份治理经由 facets |
 | `facets` | `/facets` | 分类目录与规则; 片商 / 发行商 / 系列 / 演员 / 标签的改名与合并 (标签的 `reorganize` 无效) 带 `reorganize`, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC` |
+| `tag-translations` | `/tag-translations` | 标签译名表: 列表 (`search` 匹配原文或译名、分页)、`PATCH /{id}` 改译名 (置手动; 库里用旧译名的标签改名或并入已有译名, 并在 `facet_dedup.sync_nfo` 开启时提交 `NFO_FIELD_SYNC`) |
 | `comments` | `/comments` | 评论修改与删除; 新建经由 metadata |
 | `tasks` | `/tasks` | 队列 + `POST /batch`(操作既有) + `POST /batch/submit`(批量入队) + worker 暂停领队 + 终态 `record` + 日志尾部 |
 | `schedules` | `/schedules` | cron CRUD + trigger |
