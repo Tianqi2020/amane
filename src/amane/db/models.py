@@ -2,8 +2,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NoReturn
 
-from sqlalchemy import Boolean, Column, Index, String, Text, UniqueConstraint, exists, func, or_, text
-from sqlalchemy.orm import Mapped
+from sqlalchemy import Boolean, Column, Index, String, Text, UniqueConstraint, event, exists, func, or_, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Mapped, Mapper
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import JSON, Field, SQLModel, col, select
 
@@ -28,6 +29,7 @@ from ..library import (
 from ..organize.path_templates import VIDEO_TEMPLATE_DEFAULT, ExtrafanartNameTemplate, PathTemplate
 from ..organize.strm_content import StrmContentTemplate
 from ..parsing import VR_TAGS, ContentType, Mosaic, StereoFormat, is_vr
+from ..utils.name_key import match_key as compute_match_key
 
 
 def _utcnow() -> datetime:
@@ -59,6 +61,8 @@ class TaskType(StrEnum):
     SERIES_REFRESH = "series_refresh"
     DISCARD = "discard"
     DISCARD_RESTORE = "discard_restore"
+    FACET_DEDUP = "facet_dedup"
+    NFO_FIELD_SYNC = "nfo_field_sync"
 
 
 class RoutineType(StrEnum):
@@ -596,6 +600,8 @@ class Actor(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
 
     gender: ActorGender = Field(default=ActorGender.UNKNOWN, index=True)
     birthday: str | None = None
@@ -632,6 +638,8 @@ class ActorAlias(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", nullable=False, index=True)
     name: str = Field(nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     position: int = Field(default=0)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -667,6 +675,8 @@ class Studio(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -677,6 +687,8 @@ class Publisher(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -687,6 +699,8 @@ class Series(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -985,6 +999,47 @@ class OrganizeIntent(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+class FacetDedupStatus(StrEnum):
+    PENDING = "pending"
+    MERGED = "merged"
+    """人工确认合并."""
+    REJECTED = "rejected"
+    """人工判定不是同一个."""
+    AUTO_MERGED = "auto_merged"
+    UNDONE = "undone"
+
+
+class FacetDedupSource(StrEnum):
+    KEY = "key"
+    """比对键相同, 确定性合并."""
+    RULE = "rule"
+    """规则候选 (括号拆分、前后缀), 没有大模型判定."""
+    LLM = "llm"
+
+
+class FacetDedupReview(SQLModel, table=True):
+    """分类重名查重发现的一组「写法不同的同一个实体」; 自动合并与待人工确认的都在这里留一行."""
+
+    __tablename__ = "facet_dedup_reviews"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: FacetKind = Field(index=True)
+    names: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    counts: dict[str, int] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """名字 → 提出时的影片数快照."""
+    suggested_canonical: str | None = None
+    confidence: float | None = None
+    reason: str = ""
+    source: FacetDedupSource
+    status: FacetDedupStatus = Field(index=True)
+    decided_canonical: str | None = None
+    """实际合并成的标准名; 待审与已驳回为 None."""
+    affected: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """合并时被改写的影片与旧值 / 新值, 以及写下的别名来源, 供撤销; 形状见 ``db/facet_dedup.py::MergeRecord``."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    decided_at: datetime | None = None
+
+
 class AgentSessionStatus(StrEnum):
     ACTIVE = "active"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -1091,3 +1146,15 @@ class SeriesCatalogWork(SQLModel, table=True):
     first_seen_at: datetime = Field(default_factory=_utcnow)
     is_new: bool = Field(default=False, nullable=False)
     in_source: bool = Field(default=True, nullable=False)
+
+
+def _sync_match_key(
+    _mapper: Mapper[Any], _connection: Connection, target: Actor | ActorAlias | Studio | Publisher | Series
+) -> None:
+    target.match_key = compute_match_key(target.name)
+
+
+# 比对键随名字写入 / 改名自动维护: 所有经 ORM 的创建与改名路径 (含批量 ``add_all``) 都不必各自记得写它.
+for _keyed in (Actor, ActorAlias, Studio, Publisher, Series):
+    event.listen(_keyed, "before_insert", _sync_match_key)
+    event.listen(_keyed, "before_update", _sync_match_key)
