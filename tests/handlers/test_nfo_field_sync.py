@@ -173,3 +173,47 @@ def test_reverse_sync_payloads(
 ) -> None:
     got = [(p.renames[0].old, p.renames[0].new, p.metadata_ids) for p in reverse_sync_payloads(kind, changes)]
     assert got == expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_staging_library_is_skipped_without_touching_any_nfo(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """设了整理去向的源库: 不改 NFO (模板路径与视频旁都不), 不写任何文件, 只计入「跳过: 源库未整理」."""
+    from amane.handlers import nfo_field_sync
+
+    calls: list[Path] = []
+
+    async def spy(video: Path, **_: object) -> None:
+        calls.append(video)
+        raise AssertionError("源库不应改写 NFO")
+
+    monkeypatch.setattr(nfo_field_sync, "patch_nfo_facet_renames", spy)
+    target = await repo.create_library(name="dst", path=str(tmp_path / "dst"))
+    staging_root = tmp_path / "staging"
+    staging = await repo.create_library(name="src", path=str(staging_root), organize_target_id=target.id)
+    plain_root = tmp_path / "plain"
+    plain = await repo.create_library(name="plain", path=str(plain_root))
+    assert staging.id is not None and plain.id is not None
+    staged_meta, _, staged_nfo = await _film(repo, staging.id, staging_root, "NFS-030", nfo=NFO)
+    plain_meta, _, plain_nfo = await _film(repo, plain.id, plain_root, "NFS-031", nfo=NFO)
+    before = staged_nfo.stat().st_mtime_ns
+
+    result = await NfoFieldSyncHandler(repo, HotSettings()).handle(
+        NfoFieldSyncPayload(renames=[_rename(FacetKind.STUDIO, OLD, NEW)], metadata_ids=[staged_meta])
+    )
+
+    assert result.result is not None
+    assert (result.result.skipped_unorganized, result.result.patched, result.result.not_found) == (1, 0, 0)
+    assert calls == [] and staged_nfo.read_text(encoding="utf-8") == NFO and staged_nfo.stat().st_mtime_ns == before
+    assert sorted(p.name for p in staged_nfo.parent.iterdir()) == ["NFS-030.mp4", "NFS-030.nfo"]
+
+    monkeypatch.undo()
+    mixed = await NfoFieldSyncHandler(repo, HotSettings()).handle(
+        NfoFieldSyncPayload(renames=[_rename(FacetKind.STUDIO, OLD, NEW)], metadata_ids=[staged_meta, plain_meta])
+    )
+    assert mixed.result is not None
+    assert (mixed.result.skipped_unorganized, mixed.result.patched) == (1, 1)
+    assert staged_nfo.read_text(encoding="utf-8") == NFO and plain_nfo.read_text(encoding="utf-8") == NFO.replace(
+        OLD, NEW
+    )
