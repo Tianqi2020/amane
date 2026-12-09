@@ -2466,6 +2466,48 @@
         }
       }
     },
+    "/api/nfo-reviews/readjudicate": {
+      "post": {
+        "tags": [
+          "nfo-reviews"
+        ],
+        "summary": "Readjudicate Nfo Reviews",
+        "description": "把没经过大模型就转了人工的待审条目重新交给大模型裁决.\n\n挑出字段审核 / 身份审核里「未启用大模型或请求失败」的待审记录 (判定依据见 ``list_unadjudicated_files``),\n对其关联文件提交带旧 NFO 的刮削 (复用各站快照与译文缓存). 重刮时重新裁决, 字段审核整体替换、身份审核刷新或清除.\n大模型已给出结论 (含把握低) 的与人工处理过的不会被选中.",
+        "operationId": "readjudicate_nfo_reviews",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NfoReadjudicateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NfoReadjudicateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/series-folder-reviews": {
       "get": {
         "tags": [
@@ -13065,11 +13107,14 @@
             "default": {
               "auto_on_scrape": false,
               "llm_enabled": false,
+              "provider": "api",
               "api_type": "anthropic",
               "base_url": "https://api.anthropic.com",
               "model": "claude-opus-5-5",
               "rate_limit": 2.0,
-              "min_confidence": 0.8
+              "min_confidence": 0.8,
+              "cli_max_concurrency": 5,
+              "cli_timeout": 180.0
             }
           },
           "actor_scraping": {
@@ -17502,6 +17547,11 @@
             "title": "Llm Enabled",
             "default": false
           },
+          "provider": {
+            "$ref": "#/components/schemas/NfoLlmProvider",
+            "description": "裁决请求方式: api 为 HTTP 接口 (需密钥); claude_cli 为本机 Claude Code",
+            "default": "api"
+          },
           "api_key": {
             "anyOf": [
               {
@@ -17540,11 +17590,60 @@
             "minimum": 0.0,
             "title": "Min Confidence",
             "default": 0.8
+          },
+          "cli_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cli Path",
+            "description": "claude 可执行文件路径; 留空则在 PATH 中查找"
+          },
+          "cli_max_concurrency": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 1.0,
+            "title": "Cli Max Concurrency",
+            "description": "同时运行的 claude 进程数",
+            "default": 5
+          },
+          "cli_timeout": {
+            "type": "number",
+            "maximum": 1800.0,
+            "minimum": 10.0,
+            "title": "Cli Timeout",
+            "description": "单次 claude 调用的超时 (秒)",
+            "default": 180.0
+          },
+          "cli_workdir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cli Workdir",
+            "description": "claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli"
           }
         },
         "type": "object",
         "title": "NfoImportConfig",
-        "description": "旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用或缺密钥时不调用大模型, 冲突字段全部转人工审核."
+        "description": "旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核."
+      },
+      "NfoLlmProvider": {
+        "type": "string",
+        "enum": [
+          "api",
+          "claude_cli"
+        ],
+        "title": "NfoLlmProvider",
+        "description": "旧 NFO 裁决器的请求方式."
       },
       "NfoRatingCounts": {
         "properties": {
@@ -17669,6 +17768,69 @@
           "failed"
         ],
         "title": "NfoRatingOutcome"
+      },
+      "NfoReadjudicateRequest": {
+        "properties": {
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id",
+            "description": "只处理该库; 缺省为全部库"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "只统计并列出番号, 不建任务",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "NfoReadjudicateRequest"
+      },
+      "NfoReadjudicateResponse": {
+        "properties": {
+          "matched": {
+            "type": "integer",
+            "title": "Matched"
+          },
+          "numbers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "submitted": {
+            "type": "integer",
+            "title": "Submitted",
+            "default": 0
+          },
+          "overwritten": {
+            "type": "integer",
+            "title": "Overwritten",
+            "default": 0
+          },
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "matched",
+          "numbers"
+        ],
+        "title": "NfoReadjudicateResponse",
+        "description": "没有经过大模型 (未启用、请求失败或答复无法解析) 而转了人工的待审条目, 以及重新刮削的提交结果."
       },
       "NfoReviewChoice": {
         "type": "string",
