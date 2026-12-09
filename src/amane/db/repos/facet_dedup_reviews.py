@@ -286,7 +286,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             matched: dict[int, set[str]] = {}
             query = text(
                 f"SELECT m.id, je.key FROM metadata m, json_each(m.raw) je "
-                f"WHERE m.id IN :ids AND {_snapshot_match_sql(field)}"
+                f"WHERE m.id IN :ids AND je.type = 'object' AND {_snapshot_match_sql(field)}"
             ).bindparams(bindparam("ids", expanding=True), bindparam("names", value=origins, expanding=True))
             connection = await session.connection()
             for ids in chunks([row[0] for row in rows]):
