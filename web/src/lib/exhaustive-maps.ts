@@ -50,7 +50,8 @@ export type PanelOnlyTaskType =
   | "delete"
   | "semantic_benchmark"
   | "facet_dedup"
-  | "video_info_backfill";
+  | "video_info_backfill"
+  | "tag_translation_repair";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
 
@@ -128,6 +129,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "facet_dedup",
   "nfo_field_sync",
   "video_info_backfill",
+  "tag_translation_repair",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
