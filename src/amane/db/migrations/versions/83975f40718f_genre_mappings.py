@@ -1,7 +1,7 @@
 """genre mappings
 
 Revision ID: 83975f40718f
-Revises: 06c77c47af29
+Revises: b3d91c7a2e45
 Create Date: 2026-12-09 03:32:51.180473
 """
 
@@ -30,6 +30,7 @@ def upgrade() -> None:
         sa.Column("origin", sa.Enum("SEED", "RULE", "LLM", "MANUAL", name="genremappingorigin"), nullable=False),
         sa.Column("confidence", sa.Float(), nullable=False),
         sa.Column("reason", sqlmodel.sql.sqltypes.AutoString(), server_default="", nullable=False),
+        sa.Column("raw_names", sa.JSON(), server_default=sa.text("'[]'"), nullable=False),
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.Column("updated_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("id"),

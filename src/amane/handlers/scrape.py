@@ -645,7 +645,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("failed to build actor scrape followups", actors=actor_names)
             return []
 
-    async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
+    async def translate_value(
+        self, field: MetadataField, value: FieldValue, number: str = ""
+    ) -> tuple[FieldValue, bool]:
         """把审核页选定的取值按刮削同一条路径翻译 (``_translate_metadata``: 标题 / 简介走翻译器, 标签走译名表).
 
         字段不在 ``llm.translate_fields`` 里, 或没有翻译器 (LLM 翻译关闭, 刮削也直接写原文) 时原样返回、不算失败;
@@ -655,7 +657,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translator = self._current_translator()
         if field is MetadataField.TAGS and isinstance(value, list):
             # 标签收敛不依赖翻译; 译名表与翻译器只在有翻译器且开了标签翻译时参与.
-            scratch = AggregatedMetadata(number="")
+            scratch = AggregatedMetadata(number=number)
             scratch.tags = list(value)
             failed_tags = await self._canonicalize_tags(scratch, hot, translator, True)
             return scratch.tags, failed_tags
