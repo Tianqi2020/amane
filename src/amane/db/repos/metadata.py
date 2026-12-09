@@ -2,7 +2,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import PurePath
-from typing import NamedTuple, Unpack, cast
+from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
 from sqlalchemy import ColumnElement, or_, text, update
@@ -106,6 +106,14 @@ def _write_columns(instance: Metadata, fields: MetadataFields) -> None:
     for key, value in fields.items():
         setattr(instance, key, value)
     _flag_ordered(instance, fields)
+
+
+def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[str, Any]:
+    """去掉指定站的快照; 键是站名或带语言的节点 ``site:lang``."""
+    if not sites:
+        return dict(raw)
+    drop = set(sites)
+    return {key: value for key, value in raw.items() if key.split(":", 1)[0] not in drop}
 
 
 def _merge_raw_snapshots(
@@ -533,6 +541,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         content_type: ContentType | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
+        drop_raw_sites: Collection[str] = (),
         tag_glyph_target: Language | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
@@ -542,6 +551,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
         ``content_type`` 只在插入时落库, None 按番号推断; 已存在时不改写 (契约见 docs/dev/data-model.md).
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
+        ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
@@ -557,8 +567,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 before = _image_signature(existing)
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
                 incoming_raw = fields.get("raw")
+                kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
                 if merge_raw and incoming_raw is not None:
-                    fields["raw"] = {**(existing.raw or {}), **incoming_raw}
+                    fields["raw"] = {**kept_raw, **incoming_raw}
+                elif incoming_raw is None and kept_raw != (existing.raw or {}):
+                    fields["raw"] = kept_raw
                 _write_columns(existing, fields)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
                 existing.updated_at = _utcnow()

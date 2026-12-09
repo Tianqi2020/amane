@@ -302,7 +302,9 @@ function ReviewRow({
       <Table.Td>
         <Stack gap={2}>
           <Badge size="sm" variant="light" color="orange">
-            {t(VERDICT_I18N_KEY[item.verdict])}
+            {item.verdict === "undecided" && item.difference_reasons.includes("source_conflict")
+              ? t("identity.sourceConflict")
+              : t(VERDICT_I18N_KEY[item.verdict])}
           </Badge>
           {item.confidence != null && (
             <Text size="xs" c="dimmed">

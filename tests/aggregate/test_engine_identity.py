@@ -60,9 +60,8 @@ class TestExcludedSources:
         assert set(meta.external_ids) == {DMM, R18, OFF}
         assert not any(BUS in url or LIB in url for url in meta.poster_urls + meta.thumb_urls)
         assert meta.release == "2022-01-04"
-        # raw 仍保留被排除站的快照, 供缓存重刮复用.
-        assert BUS in result.raw
-        assert LIB in result.raw
+        # 被排除站的快照不进 raw, 下游按 raw 现算的路径不会把错片带回来.
+        assert set(result.raw) == {DMM, R18, OFF}
         assert {item["site"] for item in result.excluded_sources} == {BUS, LIB}
         bus = next(item for item in result.excluded_sources if item["site"] == BUS)
         assert bus["conflicts_with"] == [DMM, R18, OFF]

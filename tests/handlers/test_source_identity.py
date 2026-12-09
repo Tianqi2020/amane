@@ -115,7 +115,7 @@ async def test_tie_holds_identity_without_legacy_nfo(
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None
     assert meta.series is None
-    assert "javbus" in meta.raw and "javbus" not in meta.source_urls
+    assert "javbus" not in meta.raw and "javbus" not in meta.source_urls
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None
     assert (review.status, review.verdict) == (IdentityReviewStatus.PENDING, IdentityVerdict.UNDECIDED)
@@ -223,3 +223,42 @@ async def test_scrape_by_number_without_file_still_reports_excluded(
 
     assert result.success is True and result.result is not None
     assert [e.site for e in result.result.excluded_sources] == ["javbus"]
+
+
+@pytest.mark.asyncio
+async def test_stale_excluded_snapshot_is_dropped_on_rescrape(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """旧库里已存的错片快照: 重刮时判掉并从 raw 删除, 含复用缓存的路径."""
+    media_id = await _media(repo, tmp_path)
+    await repo.upsert_metadata(
+        NUMBER, content_type=ContentType.CENSORED, raw={"dmm": right().model_dump(), "javbus": other().model_dump()}
+    )
+
+    for use_cache in (set(), None):
+        payload = _payload(media_id)
+        if use_cache is None:
+            payload = ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=media_id)
+        # 先把错站快照放回库里, 再按该路径重刮.
+        await repo.upsert_metadata(NUMBER, raw={"dmm": right().model_dump(), "javbus": other().model_dump()})
+        meta = await repo.get_metadata_by_number(NUMBER)
+        assert meta is not None and "javbus" in meta.raw
+        await _handler(repo, resource_store, TWO_SITES).handle(payload)
+        meta = await repo.get_metadata_by_number(NUMBER)
+        assert meta is not None
+        assert "javbus" not in meta.raw and "dmm" in meta.raw
+        assert meta.series is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_nfo_reconcile_evidence_excludes_excluded_site(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path, BIG_NFO)
+
+    await _handler(repo, resource_store, TWO_SITES).handle(_payload(media_id, legacy=True))
+
+    rows, _ = await repo.list_nfo_reviews()
+    assert rows
+    for row in rows:
+        assert "javbus" not in row.review.evidence
