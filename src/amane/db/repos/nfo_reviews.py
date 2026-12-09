@@ -1,9 +1,21 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
+from sqlalchemy import and_, or_
 from sqlmodel import col, delete, func, select
 
-from ..models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from ...parsing import ContentType
+from ..models import (
+    IdentityReview,
+    IdentityReviewStatus,
+    IdentityVerdict,
+    MediaFile,
+    Metadata,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
+)
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -15,7 +27,64 @@ class NfoReviewRow:
     title: str | None
 
 
+class ReadjudicateFile(NamedTuple):
+    media_id: int
+    library_id: int
+    number: str
+    content_type: ContentType
+
+
 class NfoReviewsRepoMixin(RepositoryMixinBase):
+    async def list_unadjudicated_files(self, *, library_id: int | None = None) -> list[ReadjudicateFile]:
+        """待审记录里「没有经过大模型」的条目所关联的文件, 每个文件一行, 按文件 id 升序.
+
+        「没有经过大模型」按记录本身判定, 大模型给出过结论 (哪怕把握低或判无法判断并写了理由) 的不算, 人工已处理的不算:
+        - 字段审核: ``PENDING`` 且 ``confidence`` 为空且 ``reason`` 为空. 裁决器缺失或请求失败 / 答复无法解析时
+          都是这样的记录 (``apply_import``); 大模型答 undecided 时 ``reason`` 通常有内容, 把握低时 ``confidence`` 有值;
+        - 身份审核: ``PENDING`` 且 verdict 为 ``UNAVAILABLE`` (没有裁决器), 或为 ``UNDECIDED`` 且 ``confidence`` 与 ``reason`` 都空.
+        """
+        field_stmt = (
+            select(MediaFile, Metadata)
+            .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+            .where(
+                col(MediaFile.metadata_id).in_(
+                    select(col(NfoFieldReview.metadata_id)).where(
+                        col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
+                        col(NfoFieldReview.confidence).is_(None),
+                        col(NfoFieldReview.reason) == "",
+                    )
+                )
+            )
+        )
+        identity_stmt = (
+            select(MediaFile, Metadata)
+            .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
+            .where(
+                col(MediaFile.id).in_(
+                    select(col(IdentityReview.media_file_id)).where(
+                        col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+                        or_(
+                            col(IdentityReview.verdict) == IdentityVerdict.UNAVAILABLE,
+                            and_(
+                                col(IdentityReview.verdict) == IdentityVerdict.UNDECIDED,
+                                col(IdentityReview.confidence).is_(None),
+                                col(IdentityReview.reason) == "",
+                            ),
+                        ),
+                    )
+                )
+            )
+        )
+        found: dict[int, ReadjudicateFile] = {}
+        async with self._session() as session:
+            for stmt in (field_stmt, identity_stmt):
+                if library_id is not None:
+                    stmt = stmt.where(col(MediaFile.library_id) == library_id)
+                for media, meta in (await session.exec(stmt)).all():
+                    if media.id is not None:
+                        found[media.id] = ReadjudicateFile(media.id, media.library_id, meta.number, meta.content_type)
+        return [found[key] for key in sorted(found)]
+
     async def replace_nfo_reviews(self, metadata_id: int, reviews: Sequence[NfoFieldReview]) -> None:
         """整体替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行."""
         async with self._write_session() as session:
