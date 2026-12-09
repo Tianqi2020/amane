@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -15,12 +16,14 @@ from ..aggregate import (
 )
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
+    DifferenceReason,
     FieldComparison,
     FieldValue,
     Verdict,
     assess_difference,
     base_site,
     reconcile,
+    snapshot_actor_names,
     split_sites_by_nfo,
 )
 from ..crawlers.models import MediaMetadata, SearchQuery
@@ -32,18 +35,22 @@ from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
 from ..llm.protocol import TranslationOutputs
 from ..media import materialize_images
+from ..net.errors import FailureReason
 from ..observability import current
-from ..observability.models import SiteOutcomeKind
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
+from ..observability.provenance import ProvenanceStage
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
-from ._common import ensure_oshash, finalize_media_file
-from .conflict_rules import apply_conflict_rules
-from .identity import record_identity
+from ._common import ensure_oshash, finalize_media_file, record_provenance
+from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
+from .identity import source_identity_finding, update_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
     ActorScrapePayload,
     CacheKind,
+    ExcludedSource,
+    FieldDisagreement,
     LegacyNfoSummary,
     OrganizePayload,
     ScrapePayload,
@@ -58,7 +65,7 @@ if TYPE_CHECKING:
     from ..db.models import MediaFile
     from ..db.repository import Repository
     from ..llm import Translator
-    from ..llm.adjudicator import ConflictAdjudicator, IdentityRuling
+    from ..llm.adjudicator import ConflictAdjudicator, IdentityRuling, Ruling
     from ..media import ResourceStore
     from ..net.http import WebClient
 
@@ -238,6 +245,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         poster_out = result.metadata.poster_urls
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
+        images_materialized = False
         if self._web_client is not None:
             try:
                 materialized = await materialize_images(
@@ -254,6 +262,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
+                images_materialized = True
             except Exception:
                 current().warning("image materialization failed, keeping raw urls", number=payload.number)
 
@@ -296,21 +305,45 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raw=result.raw,
             # metadata 缓存生效时 raw 只替换/新增, 本次未取得的站点快照保留.
             merge_raw=use_metadata_cache,
+            # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
+            drop_raw_sites=[item["site"] for item in result.excluded_sources],
             tag_glyph_target=self._config.tag_glyph_target() if self._translator is not None else None,
         )
 
         assert meta.id is not None
+        # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
+        site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
+        unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
         if legacy is not None:
             _, outcome = legacy
             await self._repo.replace_nfo_reviews(meta.id, outcome.reviews)
-            if payload.media_file_id is not None:
-                await record_identity(self._repo, payload.media_file_id, meta.id, outcome.identity)
             if outcome.locked:
                 await self._repo.set_metadata_locks(
                     meta.id, {*(MetadataField(f) for f in meta.locked_fields), *outcome.locked}
                 )
+        if payload.media_file_id is not None:
+            await update_identity(
+                self._repo,
+                payload.media_file_id,
+                meta.id,
+                has_legacy=legacy is not None,
+                nfo_finding=legacy[1].identity if legacy is not None else None,
+                site_finding=site_finding,
+                unverified_sites=unverified_sites,
+            )
 
         await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+
+        # 来历: 记下本次实际执行的步骤及所用的设置 (处理器持有的那份).
+        stages = [ProvenanceStage.AGGREGATE]
+        for ran, stage in (
+            (self._translator is not None, ProvenanceStage.TRANSLATE),
+            (images_materialized, ProvenanceStage.IMAGES),
+            (legacy is not None, ProvenanceStage.LEGACY_NFO),
+        ):
+            if ran:
+                stages.append(stage)
+        await record_provenance(self._repo, meta.id, self._config, stages)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)
@@ -325,6 +358,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             sites_used=len(set(result.field_sources.values())),
             fields_resolved=len(result.field_sources),
             failed_sites=result.failed_sites,
+            excluded_sources=[item["site"] for item in result.excluded_sources],
+            disputed_sources=[item["site"] for item in result.identity_disputes],
             actor_followups=len(actor_followups),
             organize_followups=len(organize_followups),
         )
@@ -339,6 +374,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
+                disputed_sources=[ExcludedSource.model_validate(item) for item in result.identity_disputes],
+                field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
             followups=[*actor_followups, *organize_followups],
         )
@@ -405,11 +443,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         comparisons = reconcile(nfo, metadata if online_found else None, site_results)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
         min_confidence = self._config.nfo_import.min_confidence
-        # 先按固定规则定演员等冲突 (别名一致 / 单一来源), 余下的才交给大模型.
-        rulings, asked = await apply_conflict_rules(conflicts, self._repo.actor_ids_by_name)
+        # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
+        ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(site_raw))
+        rulings, asked = await apply_conflict_rules(conflicts, ctx)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration)
         identity: IdentityRuling | None = None
+        asked_rulings: dict[MetadataField, Ruling]
         adjudicator = self._adjudicator
         if assessment.large and isinstance(adjudicator, IdentityAdjudicator):
             question = IdentityQuestion(
@@ -417,9 +457,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 comparisons=comparisons,
             )
             answer = await adjudicator.adjudicate_identity(number, asked, question)
-            rulings, identity = {**rulings, **answer.rulings}, answer.identity
+            asked_rulings, identity = answer.rulings, answer.identity
         elif asked and adjudicator is not None:
-            rulings = {**rulings, **await adjudicator.adjudicate(number, asked)}
+            asked_rulings = await adjudicator.adjudicate(number, asked)
+        else:
+            asked_rulings = {}
+        rulings = {**rulings, **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence)}
         outcome = apply_import(metadata, comparisons, rulings, min_confidence=min_confidence)
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
@@ -439,8 +482,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         找不到或解析失败时返回原因, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
         大模型判定「视频不是聚合出的这部片」且把握够高, 而 ``result.raw`` 里至少 ``CONSISTENT_MIN_SITES`` 个站点仍与 NFO 一致时
-        (例如 dmm 与 r18dev 把同番号的合集当成了这部片, 其余站点与 NFO 吻合), 由 ``narrow`` 只用与 NFO 一致的站点重新聚合,
-        再比对一次 (``result.raw`` 仍保留全部站点快照); 只重做一次.
+        (例如 dmm 与 r18dev 把同番号的合集当成了这部片, 其余站点与 NFO 吻合), 由 ``narrow`` 只用与 NFO 一致的站点重新聚合
+        (这些站点的快照优先取自缓存, 缓存里没有的站点仍可能联网), 再比对一次 (``result.raw`` 仍保留全部站点快照); 只重做一次.
+        重做后在字段审核理由与仍存的身份待审理由里写明改用与丢弃的站点, 身份待审另标 ``DifferenceReason.NARROWED``.
         """
         rec = current()
         found = await find_legacy_nfo(Path(video_path), number)
@@ -464,7 +508,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and finding.verdict is IdentityVerdict.NO
             and (finding.confidence or 0) >= self._config.nfo_import.min_confidence
         ):
-            consistent, others = split_sites_by_nfo(nfo.model_dump(), result.raw)
+            nfo_snapshot = nfo.model_dump()
+            names = snapshot_actor_names(nfo_snapshot).union(*(snapshot_actor_names(v) for v in result.raw.values()))
+            ids = await self._repo.actor_ids_by_name(names)
+            consistent, others = split_sites_by_nfo(
+                nfo_snapshot, result.raw, actor_ids=ids, file_duration=file_duration
+            )
             if len(consistent) >= CONSISTENT_MIN_SITES and others:
                 rec.info(
                     "identity no: re-aggregate with nfo-consistent sites",
@@ -475,9 +524,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if narrowed.raw:
                     kept_raw = {k: v for k, v in result.raw.items() if base_site(k) in consistent}
                     result.metadata, result.field_sources = narrowed.metadata, narrowed.field_sources
+                    result.excluded_sources = narrowed.excluded_sources
+                    result.identity_disputes = narrowed.identity_disputes
+                    result.field_disagreements = narrowed.field_disagreements
                     comparisons, conflicts, outcome = await self._judge_against_nfo(
                         number, nfo, result.metadata, kept_raw, file_duration
                     )
+                    note = f"已改用 {'、'.join(sorted(consistent))} 的数据, 丢弃 {'、'.join(sorted(others))}"
+                    for review in outcome.reviews:
+                        review.reason = f"{review.reason} [{note}]".strip()
+                    if outcome.identity is not None:
+                        outcome.identity = dataclasses.replace(
+                            outcome.identity,
+                            reason=f"{outcome.identity.reason}\n{note}".strip(),
+                            difference_reasons=[*outcome.identity.difference_reasons, str(DifferenceReason.NARROWED)],
+                        )
         result.raw[NFO_SOURCE] = nfo.model_dump()
         result.field_sources.update(result.metadata.field_sources)
 
@@ -698,3 +759,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if result:
             current().debug("field translated", field=str(field), target=str(target))
         return result
+
+
+_CHECKED_FAILURES = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+"""「没有这部片」的失败原因: 站点确实回答了, 算核对过 (其余失败是网络 / 过盾 / 解析问题, 没核对成)."""
+
+
+def _unverified_sites(
+    sites_queried: Sequence[str], failed_sites: Sequence[str], outcomes: Sequence[SiteOutcomeRecord]
+) -> set[str]:
+    """这次没能核对成的站 (站名, 不含语言后缀): 失败原因不是「没有这部片」、且没有任何节点成功. 查不出原因的失败按没核对成算."""
+    reasons = {row.site: row.reason for row in outcomes}
+    failed = set(failed_sites)
+    ok: set[str] = set()
+    bad: set[str] = set()
+    for key in sites_queried:
+        site = key.split(":", 1)[0]
+        if key not in failed or reasons.get(key) in _CHECKED_FAILURES:
+            ok.add(site)
+        else:
+            bad.add(site)
+    return bad - ok

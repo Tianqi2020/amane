@@ -6,6 +6,8 @@
 """
 
 import dataclasses
+import difflib
+import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -86,7 +88,7 @@ class FieldComparison:
                 return None
 
 
-def _norm_text(value: str) -> str:
+def norm_text(value: str) -> str:
     """全半角、大小写、空白与标点差异不算不同."""
     text = unicodedata.normalize("NFKC", value).casefold()
     return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
@@ -149,9 +151,9 @@ def majority_value(
     votes: dict[str, set[str]] = {}
     shown: dict[str, str] = {}
     for source, value in evidence.items():
-        if not isinstance(value, str) or not _norm_text(value):
+        if not isinstance(value, str) or not norm_text(value):
             continue
-        key = _norm_text(value)
+        key = norm_text(value)
         votes.setdefault(key, set()).add(base_site(source))
         shown.setdefault(key, value)
     ranked = sorted(votes.items(), key=lambda item: len(item[1]), reverse=True)
@@ -168,7 +170,7 @@ def majority_value(
 def majority_site(evidence: Mapping[str, FieldValue], value: FieldValue) -> str | None:
     """给出 ``value`` 的第一个站点 (快照键去掉语言后缀)."""
     for source, item in evidence.items():
-        if isinstance(item, str) and isinstance(value, str) and _norm_text(item) == _norm_text(value):
+        if isinstance(item, str) and isinstance(value, str) and norm_text(item) == norm_text(value):
             return base_site(source)
     return None
 
@@ -180,9 +182,9 @@ def values_agree(name: MetadataField, a: FieldValue, b: FieldValue) -> bool:
         return a == b
     if isinstance(a, list) and isinstance(b, list):
         # 列表按集合比较: 顺序不同不算冲突.
-        return {_norm_text(x) for x in a} == {_norm_text(x) for x in b}
+        return {norm_text(x) for x in a} == {norm_text(x) for x in b}
     if isinstance(a, str) and isinstance(b, str):
-        return _norm_text(a) == _norm_text(b)
+        return norm_text(a) == norm_text(b)
     return False
 
 
@@ -291,6 +293,10 @@ class DifferenceReason(StrEnum):
     """发行日期 / 时长 / 片商发行商里多项冲突."""
     FILE_RUNTIME = "file_runtime"
     """视频文件的实际时长与 NFO 相符、与网上不符."""
+    NARROWED = "narrowed"
+    """已按「与 NFO 一致的站点」重新聚合过 (``ScrapeHandler``), 仍没能确认: 重试不再提交重刮, 留待人工."""
+    SOURCE_CONFLICT = "source_conflict"
+    """网上来源之间认成了不同的片, 站级身份核对没有足够把握排除 (平票 / 权威来源之间冲突 / 会排掉路由第一站)."""
 
 
 @dataclass(frozen=True)
@@ -310,9 +316,9 @@ def _by_field(comparisons: Sequence[FieldComparison]) -> dict[MetadataField, Fie
 
 def _norm_set(value: FieldValue | None) -> set[str]:
     if isinstance(value, list):
-        return {n for item in value if (n := _norm_text(item))}
+        return {n for item in value if (n := norm_text(item))}
     if isinstance(value, str):
-        n = _norm_text(value)
+        n = norm_text(value)
         return {n} if n else set()
     return set()
 
@@ -399,32 +405,69 @@ CONSISTENT_RUNTIME_GAP_MINUTES = 12
 CONSISTENT_MIN_SITES = 2
 """改用「与 NFO 一致的站点」至少要有这么多个站点站在 NFO 一边, 单个站点的一致不足为凭."""
 
+CONSISTENT_TITLE_RATIO = 0.8
+"""标题相似度 (去标点后) 不低于它也算吻合."""
+
 _CONSISTENT_MIN_TITLE_LEN = 6
+_WILDCARDS = "●○◯〇＊*"
+_PAREN = re.compile(r"[（(]([^）)]*)[）)]")
+
+type ActorKeys = Mapping[str, int]
+"""名字 → 演员 id (``Repository.actor_ids_by_name``); 缺省按比对键."""
+
+
+def actor_name_variants(name: str) -> list[str]:
+    """演员名及括号里的旧名: ``夏向ここの（寺田ここの）`` -> 夏向ここの, 寺田ここの."""
+    main = _PAREN.sub("", name).strip()
+    return [n for n in [main, *(m.strip() for m in _PAREN.findall(name))] if n]
+
+
+def snapshot_actor_names(snapshot: Mapping[str, object]) -> set[str]:
+    """快照里全部演员名 (含括号里的旧名), 供一次性查别名表."""
+    actors = snapshot.get("actors")
+    out: set[str] = set()
+    for actor in actors if isinstance(actors, list) else []:
+        name = actor.get("name") if isinstance(actor, dict) else actor
+        if isinstance(name, str) and name:
+            out.update(actor_name_variants(name))
+    return out
+
+
+def _actor_keys(snapshot: Mapping[str, object], ids: ActorKeys | None) -> set[str]:
+    return {f"#{ids[n]}" if ids is not None and n in ids else match_key(n) for n in snapshot_actor_names(snapshot)}
 
 
 def _title_consistent(nfo_title: str | None, site_title: str | None) -> bool:
+    """标题互相包含 / 相似度够高; ``●○＊`` 这类站点遮挡字符当通配."""
     if not nfo_title or not site_title:
         return False
-    a, b = _norm_text(nfo_title), _norm_text(site_title)
+    a, b = norm_text(nfo_title), norm_text(site_title)
     if min(len(a), len(b)) < _CONSISTENT_MIN_TITLE_LEN:
         return False
-    return a in b or b in a
+    if a in b or b in a:
+        return True
+    for pattern_src, other in ((a, b), (b, a)):
+        if any(ch in pattern_src for ch in _WILDCARDS):
+            regex = "".join("." if ch in _WILDCARDS else re.escape(ch) for ch in pattern_src)
+            if re.search(regex, other):
+                return True
+    plain_a = "".join("." if ch in _WILDCARDS else ch for ch in a)
+    plain_b = "".join("." if ch in _WILDCARDS else ch for ch in b)
+    return difflib.SequenceMatcher(None, plain_a, plain_b).ratio() >= CONSISTENT_TITLE_RATIO
 
 
-def snapshot_consistent_with_nfo(nfo: Mapping[str, object], snapshot: Mapping[str, object]) -> bool:
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def snapshot_consistent_with_nfo(
+    nfo: Mapping[str, object], snapshot: Mapping[str, object], *, actor_ids: ActorKeys | None = None
+) -> bool:
     """网上一个站点的快照 (``MediaMetadata.model_dump()``) 是否与旧 NFO 快照是同一部片: 三项信号里吻合至少两项.
 
-    信号: 标题互相包含 (去标点与大小写后); 演员有交集 (按比对键, 简繁与全半角不算差别); 时长相差不超过 ``CONSISTENT_RUNTIME_GAP_MINUTES``.
+    信号: 标题 (互相包含 / 相似 / 通配); 演员有交集 (别名表同一人或比对键相同, 括号里的旧名也算);
+    时长相差不超过 ``CONSISTENT_RUNTIME_GAP_MINUTES``.
     """
-
-    def names(meta: Mapping[str, object]) -> set[str]:
-        actors = meta.get("actors")
-        out: set[str] = set()
-        for actor in actors if isinstance(actors, list) else []:
-            name = actor.get("name") if isinstance(actor, dict) else actor
-            if isinstance(name, str) and name:
-                out.add(match_key(name))
-        return out
 
     def text(meta: Mapping[str, object], key: str) -> str | None:
         value = meta.get(key)
@@ -432,25 +475,42 @@ def snapshot_consistent_with_nfo(nfo: Mapping[str, object], snapshot: Mapping[st
 
     signals = 0
     signals += _title_consistent(text(nfo, "title"), text(snapshot, "title"))
-    signals += bool(names(nfo) & names(snapshot))
-    nfo_rt, site_rt = nfo.get("runtime"), snapshot.get("runtime")
-    if (
-        isinstance(nfo_rt, int)
-        and isinstance(site_rt, int)
-        and not isinstance(nfo_rt, bool)
-        and not isinstance(site_rt, bool)
-    ):
+    signals += bool(_actor_keys(nfo, actor_ids) & _actor_keys(snapshot, actor_ids))
+    nfo_rt, site_rt = _int(nfo.get("runtime")), _int(snapshot.get("runtime"))
+    if nfo_rt is not None and site_rt is not None:
         signals += abs(nfo_rt - site_rt) <= CONSISTENT_RUNTIME_GAP_MINUTES
     return signals >= CONSISTENT_MIN_SIGNALS
 
 
-def split_sites_by_nfo(nfo: Mapping[str, object], raw: Mapping[str, Mapping[str, object]]) -> tuple[set[str], set[str]]:
-    """把网上各站点 (快照键去掉语言后缀) 分成 (与 NFO 一致的, 其余的); 一个站点任一语言快照一致即算一致."""
+def split_sites_by_nfo(
+    nfo: Mapping[str, object],
+    raw: Mapping[str, Mapping[str, object]],
+    *,
+    actor_ids: ActorKeys | None = None,
+    file_duration: float | None = None,
+) -> tuple[set[str], set[str]]:
+    """把网上各站点 (快照键去掉语言后缀) 分成 (与 NFO 一致的, 其余的); 一个站点任一语言快照一致即算一致.
+
+    给了视频文件时长 (秒) 时再核对一次: 站点给出的时长与文件不吻合的不算一致; 若被丢的站点里有时长与文件吻合的,
+    说明文件站在它那边, 不该改用 NFO 一边的站点, 返回 (空, 全部).
+    """
     consistent: set[str] = set()
+    runtimes: dict[str, list[int]] = {}
     sites: set[str] = set()
     for source, snapshot in raw.items():
         site = base_site(source)
         sites.add(site)
-        if snapshot_consistent_with_nfo(nfo, snapshot):
+        if (rt := _int(snapshot.get("runtime"))) is not None:
+            runtimes.setdefault(site, []).append(rt)
+        if snapshot_consistent_with_nfo(nfo, snapshot, actor_ids=actor_ids):
             consistent.add(site)
+    if file_duration is not None:
+        minutes = file_duration / 60
+
+        def matches_file(site: str) -> bool:
+            return any(abs(rt - minutes) <= CONSISTENT_RUNTIME_GAP_MINUTES for rt in runtimes.get(site, []))
+
+        if any(matches_file(site) for site in sites - consistent):
+            return set(), sites
+        consistent = {s for s in consistent if not runtimes.get(s) or matches_file(s)}
     return consistent, sites - consistent
