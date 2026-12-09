@@ -6,7 +6,7 @@
 没有开收集器时 ``record_failure`` 什么也不做.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -74,7 +74,7 @@ _collector: ContextVar[TranslationRecorder | None] = ContextVar("translation_fai
 
 
 @contextmanager
-def collect_failures() -> Iterator[TranslationRecorder]:
+def collect_failures() -> Generator[TranslationRecorder]:
     """开一个收集器; 块内 (含其派生的并发任务) 的 ``record_failure`` / ``record_success`` 都进这个对象."""
     recorder = TranslationRecorder()
     token = _collector.set(recorder)
