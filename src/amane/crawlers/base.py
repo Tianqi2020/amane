@@ -8,6 +8,7 @@ import structlog
 from ..enums import ActorGender
 from ..net.connectivity import ConnectivityOutcome
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
+from . import number_routing
 from .http import HttpClient
 
 if TYPE_CHECKING:
@@ -39,6 +40,8 @@ class CrawlerProfile:
     # 与 capabilities (来源提供什么) 分开.
     traits: frozenset[SourceTrait] = field(default_factory=frozenset)
     genders: frozenset[ActorGender] | None = None
+    # 片商专属站的内置番号前缀表; ``None`` = 不按番号路由 (通用站). 用户可经站点设置补充或关闭, 见 ``number_routing``.
+    number_prefixes: frozenset[str] | None = None
 
     def effective_capabilities(self) -> frozenset[SourceCapability]:
         return self.capabilities or frozenset({SourceCapability.FILM_METADATA})
@@ -112,6 +115,21 @@ class Crawler(ABC):
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
+
+    def accepts(self, query: SearchQuery) -> bool:
+        """该来源是否值得为这个番号发请求; 聚合引擎对返回 ``False`` 的来源跳过 (不记失败, 不发任何请求).
+
+        通用站恒为真. 片商专属站按番号前缀路由: 前缀在内置表或站点设置 ``extra_number_prefixes`` 内才查;
+        站点设置 ``route_by_number`` 为 ``False`` 时不限制.
+        """
+        builtin = self._profile.number_prefixes
+        if builtin is None:
+            return True
+        config = self.config
+        if config is not None and not config.route_by_number:
+            return True
+        extra = config.extra_number_prefixes if config is not None else ()
+        return number_routing.matches(query.number, builtin, extra)
 
     async def check_connectivity(self) -> ConnectivityOutcome:
         """连通性自检: 缺省 GET ``base_url``, 用与刮削相同的视图 (渲染来源经浏览器, 其余直接请求).
