@@ -214,6 +214,7 @@ async def test_batch_cancel_queued_running_and_filter(repo: Repository, tmp_path
         "skipped": 1,
         "skipped_status": 1,
         "skipped_pending_descendants": 0,
+        "skipped_failed_descendants": 0,
         "missing": 0,
         "submitted": 0,
         "task_ids": [],
@@ -348,16 +349,16 @@ async def test_pending_descendant_counts_queued_running_only(repo: Repository) -
     await finish_task(repo, others[0])
     await repo.fail_task(others[1], error="boom")
     # others[2] 仍排队, running 在跑: 共 2 个未完成
-    assert await repo.pending_descendant_counts([parent, others[2]]) == {parent: 2}
-    assert await repo.pending_descendant_counts([]) == {}
+    assert await repo.descendant_counts([parent, others[2]]) == {parent: (2, 1)}
+    assert await repo.descendant_counts([]) == {}
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_pending_descendants_none_when_all_finished(repo: Repository) -> None:
+async def test_descendant_counts_failed_only(repo: Repository) -> None:
     parent, kids = await _done_parent_with_children(repo, 2)
     await finish_task(repo, kids[0])
     await repo.fail_task(kids[1], error="boom")
-    assert await repo.pending_descendant_counts([parent]) == {}
+    assert await repo.descendant_counts([parent]) == {parent: (0, 1)}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -381,3 +382,27 @@ async def test_batch_delete_reports_skip_reasons(repo: Repository, tmp_path: Pat
     assert body.skipped == 2
     assert body.skipped_status == 1
     assert body.skipped_pending_descendants == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_delete_splits_failed_descendant_skips(repo: Repository, tmp_path: Path) -> None:
+    pending_parent, _ = await _done_parent_with_children(repo, 1)
+    claimed = await repo.claim_next_task()  # 把上面的排队子任务占走, 免得下一棵树的父任务认领错对象
+    assert claimed is not None
+    failed_parent, kids = await _done_parent_with_children(repo, 1)
+    assert pending_parent != failed_parent
+    # 排队的是 failed_parent 的子任务 (claim 取走的是先入队的那个), 失败它
+    await repo.fail_task(kids[0], error="boom")
+    body = await execute_task_batch(
+        action=TaskBatchAction.DELETE,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=[pending_parent, failed_parent],
+        statuses=None,
+        task_types=None,
+    )
+    assert body.affected == 0
+    assert body.skipped == 2
+    assert body.skipped_pending_descendants == 1
+    assert body.skipped_failed_descendants == 1
