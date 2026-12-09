@@ -117,7 +117,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 事件总线须先于日志, 以便日志转发到 WS
     event_bus = EventBus()
-    setup_logging(hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir)
+    setup_logging(
+        hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
+    )
 
     logger.info("starting amane service", data_dir=str(cold.data_dir))
 

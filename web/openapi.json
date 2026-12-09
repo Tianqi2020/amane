@@ -3011,7 +3011,7 @@
           "facet-dedup-reviews"
         ],
         "summary": "Merge Facet Dedup Review",
-        "description": "把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.\n\n``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.\n已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.",
+        "description": "把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.\n\n``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.\n标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).\n已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.",
         "operationId": "merge_facet_dedup_review",
         "parameters": [
           {
@@ -7145,6 +7145,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/FacetDedupSubmission"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TagTranslationRepairSubmission"
                   }
                 ],
                 "discriminator": {
@@ -7164,7 +7167,8 @@
                     "semantic_index": "#/components/schemas/SemanticIndexSubmission",
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
                     "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
-                    "facet_dedup": "#/components/schemas/FacetDedupSubmission"
+                    "facet_dedup": "#/components/schemas/FacetDedupSubmission",
+                    "tag_translation_repair": "#/components/schemas/TagTranslationRepairSubmission"
                   }
                 },
                 "title": "Req"
@@ -7341,6 +7345,90 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TaskWorkerResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/worker/hold": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Hold Task Types",
+        "description": "挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致.",
+        "operationId": "hold_task_types",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskWorkerHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskWorkerResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/worker/release": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Release Task Types",
+        "description": "放行这些类型.",
+        "operationId": "release_task_types",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskWorkerHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskWorkerResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -12124,6 +12212,16 @@
         ],
         "title": "FacetDedupActionResponse"
       },
+      "FacetDedupAutoKind": {
+        "type": "string",
+        "enum": [
+          "studio",
+          "publisher",
+          "series",
+          "actor",
+          "tag"
+        ]
+      },
       "FacetDedupConfig": {
         "properties": {
           "min_confidence": {
@@ -12145,6 +12243,14 @@
             "title": "Sync Nfo",
             "description": "合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)",
             "default": true
+          },
+          "llm_auto_merge_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/FacetDedupAutoKind"
+            },
+            "type": "array",
+            "title": "Llm Auto Merge Kinds",
+            "description": "大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限"
           }
         },
         "type": "object",
@@ -14360,7 +14466,12 @@
             "default": {
               "min_confidence": 0.8,
               "auto_merge": true,
-              "sync_nfo": true
+              "sync_nfo": true,
+              "llm_auto_merge_kinds": [
+                "studio",
+                "publisher",
+                "actor"
+              ]
             }
           },
           "actor_scraping": {
@@ -14514,7 +14625,8 @@
               "concurrency": 10,
               "poll_interval": 2.0,
               "start_interval": 0.0,
-              "shutdown_timeout": 0.0
+              "shutdown_timeout": 0.0,
+              "held_types": []
             }
           },
           "logging": {
@@ -18809,6 +18921,11 @@
           "failed": {
             "type": "integer",
             "title": "Failed",
+            "default": 0
+          },
+          "skipped_unorganized": {
+            "type": "integer",
+            "title": "Skipped Unorganized",
             "default": 0
           },
           "reorganize_tasks": {
@@ -23805,6 +23922,89 @@
         ],
         "title": "TagTranslationListResponse"
       },
+      "TagTranslationRepairResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tag_translation_repair",
+            "title": "Type",
+            "default": "tag_translation_repair"
+          },
+          "translations_deleted": {
+            "type": "integer",
+            "title": "Translations Deleted",
+            "default": 0
+          },
+          "alias_rules_deleted": {
+            "type": "integer",
+            "title": "Alias Rules Deleted",
+            "default": 0
+          },
+          "deleted_alias_rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Deleted Alias Rules"
+          },
+          "tags_changed": {
+            "type": "integer",
+            "title": "Tags Changed",
+            "default": 0
+          },
+          "metadata_affected": {
+            "type": "integer",
+            "title": "Metadata Affected",
+            "default": 0
+          },
+          "nfo_sync_tasks": {
+            "type": "integer",
+            "title": "Nfo Sync Tasks",
+            "default": 0
+          },
+          "ambiguous_skipped": {
+            "type": "integer",
+            "title": "Ambiguous Skipped",
+            "default": 0
+          },
+          "films_reverted": {
+            "type": "integer",
+            "title": "Films Reverted",
+            "default": 0
+          },
+          "unverifiable_skipped": {
+            "type": "integer",
+            "title": "Unverifiable Skipped",
+            "default": 0
+          },
+          "rule_skipped": {
+            "type": "integer",
+            "title": "Rule Skipped",
+            "default": 0
+          },
+          "move_failed": {
+            "type": "integer",
+            "title": "Move Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "TagTranslationRepairResult"
+      },
+      "TagTranslationRepairSubmission": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tag_translation_repair",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "TagTranslationRepairSubmission"
+      },
       "TagTranslationUpdateRequest": {
         "properties": {
           "translated": {
@@ -24009,6 +24209,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/FacetDedupSubmission"
+                },
+                {
+                  "$ref": "#/components/schemas/TagTranslationRepairSubmission"
                 }
               ],
               "discriminator": {
@@ -24028,6 +24231,7 @@
                   "semantic_benchmark": "#/components/schemas/SemanticBenchmarkSubmission",
                   "semantic_index": "#/components/schemas/SemanticIndexSubmission",
                   "series_refresh": "#/components/schemas/SeriesRefreshSubmission",
+                  "tag_translation_repair": "#/components/schemas/TagTranslationRepairSubmission",
                   "upscale": "#/components/schemas/UpscaleSubmission"
                 }
               }
@@ -24979,6 +25183,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/NfoFieldSyncResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TagTranslationRepairResult"
                   }
                 ],
                 "discriminator": {
@@ -25001,6 +25208,7 @@
                     "semantic_benchmark": "#/components/schemas/SemanticBenchmarkResult",
                     "semantic_index": "#/components/schemas/SemanticIndexResult",
                     "series_refresh": "#/components/schemas/SeriesRefreshResult",
+                    "tag_translation_repair": "#/components/schemas/TagTranslationRepairResult",
                     "test_mode_undo": "#/components/schemas/TestModeUndoResult",
                     "upscale": "#/components/schemas/UpscaleResult"
                   }
@@ -25171,15 +25379,42 @@
           "discard",
           "discard_restore",
           "facet_dedup",
-          "nfo_field_sync"
+          "nfo_field_sync",
+          "tag_translation_repair"
         ],
         "title": "TaskType"
+      },
+      "TaskWorkerHoldRequest": {
+        "properties": {
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/TaskType"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Types",
+            "description": "要挡住 / 放行的任务类型"
+          }
+        },
+        "type": "object",
+        "required": [
+          "types"
+        ],
+        "title": "TaskWorkerHoldRequest"
       },
       "TaskWorkerResponse": {
         "properties": {
           "paused": {
             "type": "boolean",
             "title": "Paused"
+          },
+          "held_types": {
+            "items": {
+              "$ref": "#/components/schemas/TaskType"
+            },
+            "type": "array",
+            "title": "Held Types",
+            "description": "被挡住 (不认领) 的任务类型"
           }
         },
         "type": "object",
@@ -26272,6 +26507,13 @@
             "title": "Shutdown Timeout",
             "default": 0,
             "x-hidden": true
+          },
+          "held_types": {
+            "items": {
+              "$ref": "#/components/schemas/TaskType"
+            },
+            "type": "array",
+            "title": "Held Types"
           }
         },
         "type": "object",
