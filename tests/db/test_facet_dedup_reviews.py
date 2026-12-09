@@ -50,7 +50,7 @@ async def _films(repo: Repository, kind: FacetKind, spec: dict[str, list[str]]) 
         for name, numbers in spec.items():
             session.add(_MODELS[kind](name=name))
             for number in numbers:
-                meta = Metadata(number=number, **{kind.value: name})
+                meta = Metadata.model_validate({"number": number, kind.value: name})
                 session.add(meta)
                 await session.flush()
                 assert meta.id is not None

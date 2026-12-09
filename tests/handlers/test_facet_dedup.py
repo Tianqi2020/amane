@@ -29,9 +29,9 @@ class FakeGrouper:
         return self._answers.pop(0) if self._answers else []
 
 
-def _hot(**kwargs: object) -> HotSettings:
+def _hot(config: FacetDedupConfig | None = None) -> HotSettings:
     hot = HotSettings()
-    hot.facet_dedup = FacetDedupConfig(**kwargs)
+    hot.facet_dedup = config or FacetDedupConfig()
     return hot
 
 
@@ -82,7 +82,9 @@ async def test_same_key_groups_merge_without_llm(repo: Repository) -> None:
 async def test_sync_nfo_off_queues_nothing(repo: Repository) -> None:
     await _studios(repo, {"Foo Bar": 1, "FooBar": 2})
 
-    result = await FacetDedupHandler(repo, _hot(sync_nfo=False)).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+    result = await FacetDedupHandler(repo, _hot(FacetDedupConfig(sync_nfo=False))).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
 
     assert result.result is not None and result.result.auto_merged == 1 and result.followups == []
 
@@ -114,20 +116,20 @@ async def test_rerun_replaces_pending_rows(repo: Repository) -> None:
 @pytest.mark.parametrize(
     ("config", "confidence", "status"),
     [
-        pytest.param({}, 0.9, FacetDedupStatus.AUTO_MERGED, id="够把握自动合并"),
-        pytest.param({}, 0.5, FacetDedupStatus.PENDING, id="把握低进审核"),
-        pytest.param({"auto_merge": False}, 0.99, FacetDedupStatus.PENDING, id="关掉自动合并"),
-        pytest.param({"min_confidence": 0.95}, 0.9, FacetDedupStatus.PENDING, id="门槛调高"),
+        pytest.param(FacetDedupConfig(), 0.9, FacetDedupStatus.AUTO_MERGED, id="够把握自动合并"),
+        pytest.param(FacetDedupConfig(), 0.5, FacetDedupStatus.PENDING, id="把握低进审核"),
+        pytest.param(FacetDedupConfig(auto_merge=False), 0.99, FacetDedupStatus.PENDING, id="关掉自动合并"),
+        pytest.param(FacetDedupConfig(min_confidence=0.95), 0.9, FacetDedupStatus.PENDING, id="门槛调高"),
     ],
 )
 @pytest.mark.asyncio
 async def test_llm_group_follows_confidence_and_switch(
-    repo: Repository, config: dict[str, object], confidence: float, status: FacetDedupStatus
+    repo: Repository, config: FacetDedupConfig, confidence: float, status: FacetDedupStatus
 ) -> None:
     await _studios(repo, {"エスワン": 4, "S1 NO.1 STYLE": 9, "Other": 1})
     grouper = FakeGrouper([[_group(["エスワン", "S1 NO.1 STYLE"], canonical="エスワン", confidence=confidence)]])
 
-    result = await FacetDedupHandler(repo, _hot(**config), grouper=grouper).handle(
+    result = await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(
         FacetDedupPayload(kind=FacetKind.STUDIO)
     )
 

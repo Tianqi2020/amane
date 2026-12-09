@@ -28,6 +28,22 @@ pytestmark = pytest.mark.asyncio
 _MODELS = {FacetKind.STUDIO: Studio, FacetKind.PUBLISHER: Publisher, FacetKind.SERIES: Series}
 
 
+async def _film(repo: Repository, number: str, kind: FacetKind, value: str) -> Metadata:
+    match kind:
+        case FacetKind.STUDIO:
+            return await repo.upsert_metadata(number, studio=value)
+        case FacetKind.PUBLISHER:
+            return await repo.upsert_metadata(number, publisher=value)
+        case FacetKind.SERIES:
+            return await repo.upsert_metadata(number, series=value)
+        case FacetKind.ACTOR:
+            return await repo.upsert_metadata(number, actors=[value])
+        case FacetKind.TAG:
+            return await repo.upsert_metadata(number, tags=[value])
+        case _:
+            raise AssertionError(kind)
+
+
 async def _seed(repo: Repository, kind: FacetKind, names_with_films: dict[str, int]) -> None:
     """直接写实体与影片 (绕过写库期归一), 造出同键多实体的存量."""
     async with repo._write_session() as session:
@@ -36,7 +52,7 @@ async def _seed(repo: Repository, kind: FacetKind, names_with_films: dict[str, i
             session.add(_MODELS[kind](name=name))
             for _ in range(films):
                 serial += 1
-                session.add(Metadata(number=f"SEED-{serial}", **{str(kind): name}))
+                session.add(Metadata.model_validate({"number": f"SEED-{serial}", str(kind): name}))
         await session.commit()
 
 
@@ -63,7 +79,7 @@ async def test_scalar_facet_aligns_to_existing_entity(
     repo: Repository, kind: FacetKind, existing: dict[str, int], incoming: str, stored: str
 ) -> None:
     await _seed(repo, kind, existing)
-    meta = await repo.upsert_metadata(number="KEY-1", **{kind.value: incoming})
+    meta = await _film(repo, "KEY-1", kind, incoming)
     assert meta.model_dump()[kind.value] == stored
     # 归一后不会新建只差写法的实体.
     assert set(await _entity_names(repo, kind)) == set(existing) | {stored}

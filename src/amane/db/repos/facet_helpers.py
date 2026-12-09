@@ -1386,22 +1386,30 @@ async def _load_facet_values_by_ids(session: AsyncSession, metadata_ids: Sequenc
     """按影片 id 读真值六字段 (只取治理需要的列)."""
     loaded: dict[int, FacetFieldValues] = {}
     for chunk in chunks(sorted(set(metadata_ids))):
-        rows = (
+        in_chunk = col(Metadata.id).in_(chunk)
+        list_rows = (
             await session.exec(
-                select(
-                    col(Metadata.id),
-                    col(Metadata.actors),
-                    col(Metadata.directors),
-                    col(Metadata.tags),
-                    col(Metadata.studio),
-                    col(Metadata.publisher),
-                    col(Metadata.series),
-                ).where(col(Metadata.id).in_(chunk))
+                select(col(Metadata.id), col(Metadata.actors), col(Metadata.directors), col(Metadata.tags)).where(
+                    in_chunk
+                )
             )
         ).all()
-        for metadata_id, actors, directors, tags, studio, publisher, series in rows:
-            if metadata_id is None:
+        scalars = (
+            await session.exec(
+                select(
+                    col(Metadata.id), col(Metadata.studio), col(Metadata.publisher), col(Metadata.series)
+                ).where(in_chunk)
+            )
+        ).all()
+        scalar_rows = {
+            metadata_id: (studio, publisher, series)
+            for metadata_id, studio, publisher, series in scalars
+            if metadata_id is not None
+        }
+        for metadata_id, actors, directors, tags in list_rows:
+            if metadata_id is None or metadata_id not in scalar_rows:
                 continue
+            studio, publisher, series = scalar_rows[metadata_id]
             loaded[int(metadata_id)] = FacetFieldValues(
                 actors=list(actors or []),
                 directors=list(directors or []),

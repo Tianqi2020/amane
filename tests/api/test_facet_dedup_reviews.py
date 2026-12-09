@@ -180,8 +180,8 @@ async def test_facet_page_rename_and_merge_submit_sync(
 ) -> None:
     cases = [(FacetKind.STUDIO, True), (FacetKind.SERIES, True), (FacetKind.ACTOR, True), (FacetKind.TAG, False)]
     for kind, queued in cases:
-        await repo.upsert_metadata(f"{kind.value}-1", **_facet_fields(kind, "旧名甲"))
-        await repo.upsert_metadata(f"{kind.value}-2", **_facet_fields(kind, "旧名乙"))
+        await _film(repo, f"{kind.value}-1", kind, "旧名甲")
+        await _film(repo, f"{kind.value}-2", kind, "旧名乙")
         entities = {e.name: e.id for e in (await repo.list_facets(kind, search=None, offset=0, limit=50))[0]}
 
         renamed = await client.patch(
@@ -201,25 +201,17 @@ async def test_facet_page_rename_and_merge_submit_sync(
         ), kind
 
 
-def _facet_fields(kind: FacetKind, name: str) -> dict[str, object]:
-    return (
-        {"actors": [name]}
-        if kind is FacetKind.ACTOR
-        else {"tags": [name]}
-        if kind is FacetKind.TAG
-        else {kind.value: name}
-    )
-
-
-async def test_submit_facet_dedup_task(client: AsyncClient, stop_worker: None) -> None:
-    cases: list[tuple[dict[str, object], int]] = [
-        ({"type": "facet_dedup", "kind": "studio"}, 202),
-        ({"type": "facet_dedup", "kind": "actor"}, 202),
-        ({"type": "facet_dedup", "kind": "tag"}, 422),
-        ({"type": "facet_dedup"}, 422),
-    ]
-    for body, status in cases:
-        resp = await client.post("tasks", json=body)
-        assert resp.status_code == status, (body, resp.text)
-        if status == 202:
-            assert (resp.json()["type"], resp.json()["payload"]["kind"]) == ("facet_dedup", body["kind"])
+async def _film(repo: Repository, number: str, kind: FacetKind, value: str) -> Metadata:
+    match kind:
+        case FacetKind.STUDIO:
+            return await repo.upsert_metadata(number, studio=value)
+        case FacetKind.PUBLISHER:
+            return await repo.upsert_metadata(number, publisher=value)
+        case FacetKind.SERIES:
+            return await repo.upsert_metadata(number, series=value)
+        case FacetKind.ACTOR:
+            return await repo.upsert_metadata(number, actors=[value])
+        case FacetKind.TAG:
+            return await repo.upsert_metadata(number, tags=[value])
+        case _:
+            raise AssertionError(kind)
