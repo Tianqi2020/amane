@@ -885,6 +885,7 @@
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
           "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签"
@@ -912,6 +913,7 @@
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
             "tag_translation_repair": "修复译名与标签",
+            "genre_canonicalize": "收敛标签",
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
             "nfo_tag_repair": "清理旧 NFO 标签"
