@@ -853,7 +853,10 @@ def build_handlers(
         TaskType.SEMANTIC_BENCHMARK: SemanticBenchmarkHandler(semantic),
         TaskType.SERIES_REFRESH: SeriesRefreshHandler(repo, factory),
         TaskType.FACET_DEDUP: FacetDedupHandler(
-            repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
+            repo,
+            hot,
+            grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            actor_factory=factory,
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),

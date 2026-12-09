@@ -88,3 +88,22 @@ async def lookup_actors_by_name(session: AsyncSession, name: str) -> list[Actor]
             found.append(actor)
             seen.add(actor.id)
     return found
+
+
+async def find_actors_like_name(session: AsyncSession, name: str, *, exclude_id: int | None = None) -> list[Actor]:
+    """展示名或别名与 ``name`` 相同、或比对键相等 (名字含汉字或假名时) 的演员, 按 id 升序去重; 只读."""
+    if not name:
+        return []
+    ids = {int(i) for i in (await session.exec(select(Actor.id).where(Actor.name == name))).all() if i is not None}
+    ids.update(int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all())
+    key = compute_match_key(name) if has_han_or_kana(name) else ""
+    if key:
+        ids.update(int(i) for i in (await session.exec(select(Actor.id).where(Actor.match_key == key))).all() if i)
+        ids.update(
+            int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.match_key == key))).all()
+        )
+    if exclude_id is not None:
+        ids.discard(exclude_id)
+    if not ids:
+        return []
+    return list((await session.exec(select(Actor).where(col(Actor.id).in_(sorted(ids))).order_by(col(Actor.id)))).all())
