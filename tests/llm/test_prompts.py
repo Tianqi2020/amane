@@ -14,7 +14,7 @@ from amane.llm import TARGET_LANG_PLACEHOLDER, build_system_prompt
 
 _TITLE_HINT = "这是一部影片的标题, 翻译应简洁自然, 保留专有名词与番号."
 _PLOT_HINT = "这是一部影片的简介, 完整通顺地翻译全部内容."
-_TAGS_HINT = "这是影片的类型标签, 是简短的词或短语. 按影片类型的通用叫法翻译, 保持短语形式, 不要解释."
+_TAGS_HINT = "这是影片的类型标签, 是简短的词或短语. 按影片类型的通用叫法翻译, 保持短语形式, 不要解释. 输入可能已是中文, 已是自然的简体中文就原样输出."
 _OUTPUT_CONSTRAINT = "只输出译文本身, 不要解释、不要引号、不要附加任何内容."
 
 

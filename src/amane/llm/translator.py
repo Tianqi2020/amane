@@ -16,7 +16,7 @@ from pydantic_ai.models import Model
 
 from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
-from ..utils.language import needs_llm_translation
+from ..utils.language import needs_llm_translation, tag_needs_translation
 from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
 from .model import build_model
@@ -48,7 +48,7 @@ _LANG_NAME: dict[Language, str] = {
 _FIELD_HINT: dict[MetadataField, str] = {
     MetadataField.TITLE: "这是一部影片的标题, 翻译应简洁自然, 保留专有名词与番号.",
     MetadataField.PLOT: "这是一部影片的简介, 完整通顺地翻译全部内容.",
-    MetadataField.TAGS: "这是影片的类型标签, 是简短的词或短语. 按影片类型的通用叫法翻译, 保持短语形式, 不要解释.",
+    MetadataField.TAGS: "这是影片的类型标签, 是简短的词或短语. 按影片类型的通用叫法翻译, 保持短语形式, 不要解释. 输入可能已是中文, 已是自然的简体中文就原样输出.",
 }
 
 TARGET_LANG_PLACEHOLDER = "{target_lang}"
@@ -120,7 +120,8 @@ class LLMTranslator:
         if not text:
             return None
 
-        if needs_llm_translation(text, target):
+        # 标签不沿用句子级判据: 纯汉字写法日中同形, 简繁转换会把日文汉字改成不通的中文.
+        if tag_needs_translation(text, target) if field is MetadataField.TAGS else needs_llm_translation(text, target):
             system = build_system_prompt(
                 target,
                 field,
