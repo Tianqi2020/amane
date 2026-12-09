@@ -1,4 +1,4 @@
-import { Alert, Badge, Group, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Alert, Badge, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -10,7 +10,12 @@ import {
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { OrganizeResult, SiteOutcomeKind, SiteOutcomeRecord } from "@/client/types.gen";
+import type {
+  ExcludedSource,
+  OrganizeResult,
+  SiteOutcomeKind,
+  SiteOutcomeRecord,
+} from "@/client/types.gen";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -42,6 +47,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
         <>
           <MetadataLink metadataId={metadataId} />
           <OutcomeGroups outcomes={outcomes} />
+          <ExcludedSources items={result.excluded_sources ?? []} />
+          <ExcludedSources items={result.disputed_sources ?? []} disputed />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -102,10 +109,14 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <GenreCanonicalizeCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
+    case "tag_translate_leftover":
+      return <TagTranslateLeftoverCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
       return <SeriesRefreshCounts result={result} />;
+    case "poster_upscale":
+      return <PosterUpscaleCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -422,6 +433,138 @@ function TagTranslationRepairCounts({
   );
 }
 
+function TagTranslateLeftoverCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "tag_translate_leftover" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const items = result.items ?? [];
+  const badges = [
+    ["candidates", result.candidates ?? 0, "gray"],
+    ["translated", result.translated ?? 0, "teal"],
+    ["merged", result.merged ?? 0, "teal"],
+    ["tagsChanged", result.tags_changed ?? 0, "blue"],
+    ["metadataAffected", result.metadata_affected ?? 0, "blue"],
+    ["nfoSyncTasks", result.nfo_sync_tasks ?? 0, "gray"],
+    ["failed", result.failed ?? 0, "yellow"],
+    ["skipped", result.skipped ?? 0, "yellow"],
+  ] as const;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        {result.dry_run && (
+          <Badge variant="light" color="yellow">
+            {t("result.tagLeftover.dryRun")}
+          </Badge>
+        )}
+        {badges.map(([key, value, color]) => (
+          <Badge key={key} variant="light" color={color}>
+            {t(`result.tagLeftover.${key}`, { value })}
+          </Badge>
+        ))}
+      </Group>
+      {result.nfo_sync_disabled && (
+        <Text size="xs" c="yellow">
+          {t("result.tagLeftover.nfoSyncDisabled")}
+        </Text>
+      )}
+      {result.backup && (
+        <Text size="xs" c="dimmed">
+          {t("result.tagLeftover.backup", { value: result.backup })}
+        </Text>
+      )}
+      {items.length > 0 && (
+        <ScrollArea.Autosize mah={240}>
+          <Stack gap={2}>
+            {items.map((item) => (
+              <Text key={item.source} size="xs">
+                {item.source} → {item.new_name ?? item.translated ?? "?"} (
+                {t("result.tagLeftover.films", { count: item.films ?? 0 })}
+                {item.merged ? `, ${t("result.tagLeftover.merge")}` : ""}) ·{" "}
+                {t(`result.tagLeftover.status.${item.status}`)}
+                {item.reason ? `: ${item.reason}` : ""}
+              </Text>
+            ))}
+          </Stack>
+        </ScrollArea.Autosize>
+      )}
+    </Stack>
+  );
+}
+
+function PosterUpscaleCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "poster_upscale" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const failedTotal =
+    (result.failed ?? 0) + (result.place_failed ?? 0) + (result.repair_failed ?? 0);
+  if (result.enabled === false) {
+    return (
+      <Badge variant="light" color="yellow">
+        {t("result.posterUpscale.disabled")}
+      </Badge>
+    );
+  }
+  return (
+    <Group gap="xs">
+      {(result.remaining ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.stopped", { value: result.remaining })}
+        </Badge>
+      )}
+      {(result.repaired ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.repaired", { value: result.repaired })}
+        </Badge>
+      )}
+      {(result.recropped ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.recropped", { value: result.recropped })}
+        </Badge>
+      )}
+      {(result.place_pending ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.placePending", { value: result.place_pending })}
+        </Badge>
+      )}
+      {result.stop_reason === "outside_window" && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.outsideWindow")}
+        </Badge>
+      )}
+      {result.stop_reason === "repair_aborted" && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.repairAborted")}
+        </Badge>
+      )}
+      {result.stop_reason === "gpu_busy" && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.gpuBusy")}
+        </Badge>
+      )}
+      <Badge variant="light" color="teal">
+        {t("result.posterUpscale.upscaled", { value: result.upscaled ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.posterUpscale.placed", { value: result.placed ?? 0 })}
+      </Badge>
+      {(result.skipped ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.skipped", { value: result.skipped ?? 0 })}
+        </Badge>
+      )}
+      {failedTotal > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.failed", { value: failedTotal })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
 function SeriesRefreshCounts({
   result,
 }: {
@@ -706,6 +849,33 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
           {t("result.organize.conflictsTruncated", { count: dropped })}
         </Text>
       ) : null}
+    </Stack>
+  );
+}
+
+/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
+function ExcludedSources({
+  items,
+  disputed = false,
+}: {
+  items: ExcludedSource[];
+  disputed?: boolean;
+}) {
+  const { t } = useTranslation("tasks");
+  if (items.length === 0) return null;
+  return (
+    <Stack gap={4}>
+      {items.map((item) => (
+        <Text key={item.site} size="sm" c="orange">
+          {t(disputed ? "result.disputed" : "result.excluded", {
+            site: item.site,
+            main: (item.conflicts_with ?? []).join(", "),
+            dimensions: (item.dimensions ?? [])
+              .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
+              .join(t("result.excludedSeparator")),
+          })}
+        </Text>
+      ))}
     </Stack>
   );
 }
