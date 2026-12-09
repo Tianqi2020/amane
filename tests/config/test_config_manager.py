@@ -824,17 +824,18 @@ class TestLLMConfig:
         assert mgr.hot.llm.system_prompt is None
         assert mgr.hot.llm.field_prompts == {}
 
-    def test_unsupported_translate_fields_dropped_on_load_and_not_persisted(self, mgr: ConfigManager):
-        """旧配置里勾过的系列等不支持的字段加载时去掉, 写回的 TOML 里也不再出现."""
-        mgr.update({"llm": {"translate_fields": ["title", "series", "tags"]}})
-
-        with open(mgr.cold.config_path, "rb") as f:
-            data = tomllib.load(f)
-        assert data["llm"]["translate_fields"] == ["title", "tags"]
+    def test_unsupported_translate_fields_rejected_on_patch_dropped_on_load(self, mgr: ConfigManager):
+        """PATCH 带系列等不支持的字段报错; 旧文件里已有的取值加载时去掉, 下次保存后文件里不再出现."""
+        with pytest.raises(ValidationError):
+            mgr.update({"llm": {"translate_fields": ["title", "series", "tags"]}})
 
         mgr.cold.config_path.write_text('[llm]\ntranslate_fields = ["series", "plot"]\n', encoding="utf-8")
         reloaded = ConfigManager.with_cold(mgr.cold)
         assert reloaded.hot.llm.translate_fields == [MetadataField.PLOT]
+
+        reloaded.update({"llm": {"translate_fields": ["plot", "tags"]}})
+        with open(mgr.cold.config_path, "rb") as f:
+            assert tomllib.load(f)["llm"]["translate_fields"] == ["plot", "tags"]
 
     def test_api_type_default_and_round_trip(self, mgr: ConfigManager):
         """默认 chat 与原先固定走 Chat Completions 的语义一致; 未知协议拒绝."""
