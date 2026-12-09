@@ -3,8 +3,22 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import select
 
-from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, Studio, TaskType
+from amane.db.models import (
+    Actor,
+    FacetDedupSource,
+    FacetDedupStatus,
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
+    Metadata,
+    MetadataActor,
+    MetadataTag,
+    Studio,
+    Tag,
+    TaskType,
+)
 from amane.db.repo_types import FacetGroupDraft
 from amane.handlers.models import NfoFieldSyncPayload
 
@@ -348,3 +362,162 @@ async def test_tag_merge_rejects_kana_canonical_when_group_has_kana_free_member(
 
     assert rejected.status_code == 400, rejected.text
     assert (await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "内射"})).status_code == 200
+
+
+async def test_sources_per_name_from_raw_snapshots(client: AsyncClient, repo: Repository) -> None:
+    """写法来自不同站点、旧 NFO、同片多站: 按各站原始快照逐字比对."""
+    async with repo._write_session() as session:
+        session.add(Studio(name="Foo Bar"))
+        session.add(Studio(name="FooBar"))
+        session.add(
+            Metadata(
+                number="A-1",
+                studio="Foo Bar",
+                field_sources={"studio": "dmm"},
+                raw={
+                    "dmm": {"studio": "Foo Bar"},
+                    "r18dev:zh_cn": {"studio": "Foo Bar"},
+                    "r18dev:jp": {"studio": "Foo Bar"},
+                },
+            )
+        )
+        session.add(
+            Metadata(
+                number="A-2",
+                studio="FooBar",
+                field_sources={"studio": "local_nfo"},
+                raw={"local_nfo": {"studio": "FooBar"}, "javdb": {"studio": "Foo Bar"}},
+            )
+        )
+        session.add(
+            Metadata(
+                number="A-3",
+                studio="FooBar",
+                field_sources={"studio": "javbus"},
+                raw={"javbus": {"studio": "Other"}},  # 写法被规则改写过: 快照里没有
+            )
+        )
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.STUDIO,
+        names=["Foo Bar", "FooBar"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.KEY,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.STUDIO, [(draft, {"Foo Bar": 1, "FooBar": 2})])
+
+    body = (await client.get(f"facet-dedup-reviews/{row.id}/sources")).json()["names"]
+
+    assert body["Foo Bar"]["total"] == 1
+    assert body["Foo Bar"]["sources"] == {"dmm": 1, "r18dev": 1}
+    assert body["Foo Bar"]["films"] == [
+        {"id": body["Foo Bar"]["films"][0]["id"], "number": "A-1", "sources": ["dmm", "r18dev"], "exact": True}
+    ]
+    assert body["FooBar"]["total"] == 2
+    assert body["FooBar"]["sources"] == {"local_nfo": 1}
+    assert body["FooBar"]["inferred_sources"] == {"javbus": 1}
+    assert [(f["number"], f["sources"], f["exact"]) for f in body["FooBar"]["films"]] == [
+        ("A-2", ["local_nfo"], True),
+        ("A-3", ["javbus"], False),
+    ]
+
+
+async def test_sources_for_actor_snapshots_and_limit(client: AsyncClient, repo: Repository) -> None:
+    async with repo._write_session() as session:
+        a = Actor(name="北條麻妃")
+        b = Actor(name="北条麻妃")
+        session.add(a)
+        session.add(b)
+        await session.flush()
+        assert a.id is not None and b.id is not None
+        for i in range(25):
+            m = Metadata(
+                number=f"JUR-{i:03d}",
+                actors=["北條麻妃"],
+                field_sources={"actors": "dmm"},
+                raw={"dmm": {"actors": [{"name": "北條麻妃"}]}, "javdb": {"actors": [{"name": "北條麻妃"}]}},
+            )
+            session.add(m)
+            await session.flush()
+            assert m.id is not None
+            session.add(MetadataActor(metadata_id=m.id, actor_id=a.id))
+        m2 = Metadata(
+            number="JUQ-1",
+            actors=["北条麻妃"],
+            field_sources={"actors": "dmm"},
+            raw={"dmm": {"actors": [{"name": "北条麻妃"}]}, "local_nfo": {"actors": [{"name": "北條麻妃"}]}},
+        )
+        session.add(m2)
+        await session.flush()
+        assert m2.id is not None
+        session.add(MetadataActor(metadata_id=m2.id, actor_id=b.id))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=["北條麻妃", "北条麻妃"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.KEY,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [(draft, {"北條麻妃": 25, "北条麻妃": 1})])
+
+    body = (await client.get(f"facet-dedup-reviews/{row.id}/sources")).json()["names"]
+
+    assert body["北條麻妃"]["total"] == 25
+    assert len(body["北條麻妃"]["films"]) == 20
+    assert body["北條麻妃"]["sources"] == {"dmm": 25, "javdb": 25}
+    assert body["北条麻妃"]["sources"] == {"dmm": 1}
+
+
+async def test_sources_missing_review_is_404(client: AsyncClient) -> None:
+    assert (await client.get("facet-dedup-reviews/9999/sources")).status_code == 404
+
+
+async def test_sources_follow_alias_rules_and_list_fields(client: AsyncClient, repo: Repository) -> None:
+    """别名规则的原文也在快照里反查 (算精确); 标签是字符串列表."""
+    async with repo._write_session() as session:
+        session.add(Tag(name="Big Tits"))
+        session.add(Tag(name="BigTits"))
+        session.add(
+            FacetRule(kind=FacetKind.TAG, source_name="巨乳", action=FacetRuleAction.ALIAS, target_name="Big Tits")
+        )
+        m1 = Metadata(
+            number="T-1",
+            tags=["Big Tits"],
+            field_sources={"tags": "dmm"},
+            raw={"dmm": {"tags": ["巨乳", "x"]}, "javbus": {"tags": ["Big Tits"]}, "javdb": {"tags": ["其它"]}},
+        )
+        m2 = Metadata(number="T-2", tags=["BigTits"], field_sources={"tags": "dmm"}, raw={"dmm": {"tags": ["BigTits"]}})
+        session.add(m1)
+        session.add(m2)
+        await session.flush()
+        assert m1.id is not None and m2.id is not None
+        tag_ids = {t.name: t.id for t in (await session.exec(select(Tag))).all()}
+        assert all(tag_id is not None for tag_id in tag_ids.values())
+        session.add(MetadataTag(metadata_id=m1.id, tag_id=tag_ids["Big Tits"] or 0))
+        session.add(MetadataTag(metadata_id=m2.id, tag_id=tag_ids["BigTits"] or 0))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.TAG,
+        names=["Big Tits", "BigTits"],
+        suggested_canonical=None,
+        confidence=None,
+        reason="",
+        source=FacetDedupSource.KEY,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.TAG, [(draft, {"Big Tits": 1, "BigTits": 1})])
+
+    body = (await client.get(f"facet-dedup-reviews/{row.id}/sources")).json()["names"]
+
+    assert body["Big Tits"]["sources"] == {"dmm": 1, "javbus": 1}
+    assert body["Big Tits"]["inferred_sources"] == {}
+    assert body["BigTits"]["sources"] == {"dmm": 1}
+
+
+async def test_sources_of_handled_review_is_409(client: AsyncClient, repo: Repository) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 1})
+    await repo.reject_facet_dedup(review_id)
+    assert (await client.get(f"facet-dedup-reviews/{review_id}/sources")).status_code == 409
