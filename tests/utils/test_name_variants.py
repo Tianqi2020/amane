@@ -277,3 +277,14 @@ def test_many_same_reading_han_names_do_not_swamp_the_bucket() -> None:
     groups = {tuple(sorted(g.names)) for g in find_variant_groups(["Ai", "あい", "アイ", *han], readings)}
     assert tuple(sorted(["Ai", "あい", "アイ"])) in groups
     assert not any(sum(n in han for n in g) >= 2 for g in groups)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [("葵つかさ", "葵ツカサ"), ("佐藤ゆい", "佐藤ユイ"), ("小川ひなた", "小川ヒナタ")],
+)
+def test_mixed_han_kana_names_group_by_kana_fold(a: str, b: str) -> None:
+    """汉字+假名混写名之间也要分组 (不能当成纯汉字名只和非汉字比)."""
+    groups = find_variant_groups([a, b, "無関係太郎"])
+    assert [g.names for g in groups] == [frozenset({a, b})]
+    assert groups[0].evidence[0].kind == "KANA"
