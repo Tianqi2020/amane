@@ -87,7 +87,6 @@ async def test_full_pipeline_with_post_processing(repo: Repository, fake_factory
 
     mock_web_client = AsyncMock()
     mock_web_client.download = AsyncMock(side_effect=_fake_download)
-    mock_web_client.resolve_final_url = AsyncMock(side_effect=lambda url, **_: url)
 
     scrape = ScrapeHandler(
         repo=repo,
@@ -146,7 +145,6 @@ async def test_pipeline_copy_mode_keeps_source(repo: Repository, fake_factory, r
 
     mock_web_client = AsyncMock()
     mock_web_client.download = AsyncMock(side_effect=_fake_download)
-    mock_web_client.resolve_final_url = AsyncMock(side_effect=lambda url, **_: url)
 
     scrape = ScrapeHandler(
         repo=repo,
@@ -214,7 +212,6 @@ async def test_dead_poster_url_reordered_before_persist(repo: Repository, fake_f
 
     mock_web_client = AsyncMock()
     mock_web_client.download = AsyncMock(side_effect=_fake_download)
-    mock_web_client.resolve_final_url = AsyncMock(side_effect=lambda url, **_: url)
 
     handler = ScrapeHandler(
         repo=repo,
