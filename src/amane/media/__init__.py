@@ -15,7 +15,15 @@ from .images import (
     validate_crop_box,
 )
 from .nfo import write_nfo
-from .nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, PatchOutcome, TagRule, patch_nfo_file_marks, patch_tags
+from .nfo_marks import (
+    FileMarksNfoOutcome,
+    FileMarksNfoResult,
+    PatchOutcome,
+    TagRule,
+    patch_nfo_discard_mark,
+    patch_nfo_file_marks,
+    patch_tags,
+)
 from .pipeline import MaterializedImages, manual_crop_image, materialize_images
 from .resource_store import AcquireResult, ResourceStore, UpscaleOutcome, derived_locator
 

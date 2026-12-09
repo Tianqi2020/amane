@@ -18,6 +18,8 @@ from amane.handlers.models import (
     ActorScrapeResult,
     CleanupResult,
     DeleteResult,
+    DiscardRestoreResult,
+    DiscardResult,
     OrganizeResult,
     R18ImportResult,
     RefreshResult,
@@ -134,6 +136,14 @@ RESULT_CASES = [
             reverify_rejected=1,
         ),
         id="delete",
+    ),
+    pytest.param(
+        DiscardResult(metadata_id=1, archives=["/up/lib/A/a.rar"], moved_files=2, bytes_moved=10, nfo="changed"),
+        id="discard",
+    ),
+    pytest.param(
+        DiscardRestoreResult(metadata_id=1, restored=["/lib/A/a.mp4"], cleared_only=False, nfo="unchanged"),
+        id="discard_restore",
     ),
     pytest.param(
         SemanticBenchmarkResult(

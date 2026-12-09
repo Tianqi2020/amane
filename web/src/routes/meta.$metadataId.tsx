@@ -66,6 +66,7 @@ import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
+import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -912,6 +913,9 @@ function TitleDetailPage() {
             >
               {t("merge.title")}
             </Button>
+            {!item.discarded_at && (
+              <DiscardButton metadataId={id} disabled={data.files.length === 0} />
+            )}
             <Button
               size="xs"
               variant="light"
@@ -926,12 +930,16 @@ function TitleDetailPage() {
         </Stack>
       </Group>
 
-      <PlaybackPanel
-        metadataId={id}
-        seekRequest={seekRequest}
-        onSeekHandled={() => setSeekRequest(null)}
-        onCanSeekChange={setCanSeek}
-      />
+      {item.discarded_at ? (
+        <DiscardedPanel item={item} />
+      ) : (
+        <PlaybackPanel
+          metadataId={id}
+          seekRequest={seekRequest}
+          onSeekHandled={() => setSeekRequest(null)}
+          onCanSeekChange={setCanSeek}
+        />
+      )}
 
       {/* 宽屏下并排, 窄屏落回上下叠放; 各自保持自然高度, 拉平会把空白挪进较短的一栏. */}
       <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md" style={{ alignItems: "start" }}>
