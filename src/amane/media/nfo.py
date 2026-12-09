@@ -82,8 +82,12 @@ _JAVDB_ID_RE = re.compile(r"/v/([^/?#]+)")
 _FC2_ARTICLE_RE = re.compile(r"/article/(\d+)")
 
 
+_JAVBUS_LANG_SEGMENTS = frozenset({"ja", "en", "ko", "zh", "cn", "tw", "zh-cn", "zh-tw", "zh-hans", "zh-hant"})
+
+
 def _last_path_segment(path: str) -> str | None:
-    segments = [seg for seg in path.split("/") if seg]
+    """最后一段路径; 语言前缀段 (``/ja/``、``/en/`` 等) 不是 ID."""
+    segments = [seg for seg in path.split("/") if seg and seg.lower() not in _JAVBUS_LANG_SEGMENTS]
     return unquote(segments[-1]) if segments else None
 
 

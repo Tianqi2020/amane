@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..media.file_type import detect_media_type, is_image_mime
 from ..utils.path import path_key
 from .path_templates import resolve_companion_paths
 
@@ -29,6 +30,8 @@ TRAILER_EXTENSIONS = (".mp4", ".mkv", ".webm", ".m4v", ".mov", ".avi", ".flv", "
 EXTRAFANART_DIRNAME = "extrafanart"
 
 _DIGITS = re.compile(r"(\d+)")
+VIDEO_EXTENSIONS = (".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".flv", ".webm", ".rmvb", ".iso", ".strm")
+_SEGMENT_SUFFIX_RE = re.compile(r"(?i)(?:[-_. ]?(?:cd\d+|part\d+|pt\d+)|[-_. ](?:uc|ch|c|u))$")
 
 
 @dataclass
@@ -53,13 +56,20 @@ def _is_file(path: Path) -> bool:
         return False
 
 
-def _first_file(candidates: Iterable[Path], exclude: Path | None) -> Path | None:
+def _is_image_file(path: Path) -> bool:
+    try:
+        return not path.name.startswith(".") and _is_file(path) and is_image_mime(detect_media_type(path))
+    except OSError:
+        return False
+
+
+def _first_file(candidates: Iterable[Path], exclude: Path | None, *, image: bool = False) -> Path | None:
     """候选里第一个非空文件; 与 ``exclude`` 是同一路径的跳过 (原地整理时不拿自己当旧资源)."""
     skip = path_key(exclude) if exclude is not None else None
     for candidate in candidates:
         if skip is not None and path_key(candidate) == skip:
             continue
-        if _is_file(candidate):
+        if _is_image_file(candidate) if image else _is_file(candidate):
             return candidate
     return None
 
@@ -69,11 +79,49 @@ def _with_extensions(directory: Path, stems: Sequence[str], extensions: Sequence
 
 
 def _stems(video: Path, metadata: Metadata, suffix: str) -> list[str]:
-    """``{视频名}-poster`` 与 ``{番号}-poster``, 以及无前缀的 ``poster``."""
+    """带视频名 / 番号前缀的名字 ``{视频名}-poster`` 与 ``{番号}-poster``: 只属于这一部片."""
     prefixes = [video.stem]
     if metadata.number and metadata.number != video.stem:
         prefixes.append(metadata.number)
-    return [f"{prefix}-{suffix}" for prefix in prefixes] + [suffix]
+    return [f"{prefix}-{suffix}" for prefix in prefixes]
+
+
+def _title_key(stem: str) -> str:
+    """分段后缀 (-CD1 / -C / -U / -UC ...) 去掉后的小写名, 用来把同一部片的几个分段并成一部."""
+    previous = None
+    key = stem.strip().lower()
+    while key != previous:
+        previous = key
+        key = _SEGMENT_SUFFIX_RE.sub("", key)
+    return key
+
+
+def sole_title(directory: Path, video: Path) -> bool:
+    """目录里的视频按番号归并后只有 ``video`` 这一部. 读不了目录时按「不止一部」处理 (不认领共用文件)."""
+    keys = {_title_key(video.stem)}
+    try:
+        for entry in directory.iterdir():
+            # 预告片 (X-trailer.mp4 / trailer.mp4) 不是另一部片.
+            if (
+                entry.suffix.lower() in VIDEO_EXTENSIONS
+                and not entry.stem.lower().endswith("trailer")
+                and entry.is_file()
+            ):
+                keys.add(_title_key(entry.stem))
+    except OSError:
+        return False
+    return len(keys) == 1
+
+
+def _names_title(path: Path, video: Path, metadata: Metadata) -> bool:
+    """文件 / 目录名里带着这部片的视频名或番号, 即只属于它."""
+    name = path.name.lower()
+    needles = [video.stem.lower(), _title_key(video.stem)]
+    if metadata.number:
+        needles.append(metadata.number.lower())
+    return any(
+        needle and re.search(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])", name) is not None for needle in needles
+    )
 
 
 def _images_in(directory: Path, exclude_dir: Path | None) -> list[Path]:
@@ -82,7 +130,7 @@ def _images_in(directory: Path, exclude_dir: Path | None) -> list[Path]:
     try:
         if not directory.is_dir():
             return []
-        files = [p for p in directory.iterdir() if p.suffix.lower() in IMAGE_EXTENSIONS and _is_file(p)]
+        files = [p for p in directory.iterdir() if p.suffix.lower() in IMAGE_EXTENSIONS and _is_image_file(p)]
     except OSError:
         return []
     return sorted(files, key=_natural_key)
@@ -99,7 +147,11 @@ def find_legacy_assets(
     target_trailer: Path | None = None,
     target_extrafanart_dir: Path | None = None,
 ) -> LegacyAssets:
-    """同步, 调用方放进线程. ``target_*`` 是新位置的路径, 与旧文件同一路径的候选被跳过."""
+    """同步, 调用方放进线程. ``target_*`` 是新位置的路径, 与旧文件同一路径的候选被跳过.
+
+    无前缀的名字 (``poster.jpg``、模板渲染出不含片名的路径、共用的 ``extrafanart\\``) 在一个目录放多部片时
+    会被每部片认领, 所以只有该目录里按番号归并后只剩这一部片时才接受; 否则跳过并记一行日志.
+    """
     directory = video.parent
     templated = None
     if source_library is not None:
@@ -108,20 +160,49 @@ def find_legacy_assets(
         except Exception as exc:  # 模板渲染失败只丢掉模板这一路, 常见命名照常找
             logger.warning("source library templates unusable for legacy assets", error=str(exc))
 
-    def candidates(kind: str, templated_path: Path | None, extensions: Sequence[str]) -> list[Path]:
-        found = [templated_path] if templated_path is not None else []
-        return found + _with_extensions(directory, _stems(video, metadata, kind), extensions)
+    sole_cache: dict[str, bool] = {}
+    skipped_shared: list[str] = []
+
+    def shared_ok(path: Path) -> bool:
+        parent = path.parent
+        key = path_key(parent)
+        if key not in sole_cache:
+            sole_cache[key] = sole_title(parent, video) if parent.is_dir() else False
+        return sole_cache[key]
+
+    def candidates(kind: str, templated_path: Path | None, extensions: Sequence[str], *, image: bool) -> list[Path]:
+        found: list[Path] = []
+        if templated_path is not None:
+            found.append(templated_path)
+        found += _with_extensions(directory, _stems(video, metadata, kind), extensions)
+        found += _with_extensions(directory, [kind], extensions)  # 无前缀 (MDCx)
+        accepted: list[Path] = []
+        for candidate in found:
+            if _names_title(candidate, video, metadata) or shared_ok(candidate):
+                accepted.append(candidate)
+            elif _is_image_file(candidate) if image else _is_file(candidate):
+                skipped_shared.append(candidate.name)
+        return accepted
 
     assets = LegacyAssets(
-        thumb=_first_file(candidates("thumb", templated.thumb if templated else None, IMAGE_EXTENSIONS), target_thumb),
+        thumb=_first_file(
+            candidates("thumb", templated.thumb if templated else None, IMAGE_EXTENSIONS, image=True),
+            target_thumb,
+            image=True,
+        ),
         poster=_first_file(
-            candidates("poster", templated.poster if templated else None, IMAGE_EXTENSIONS), target_poster
+            candidates("poster", templated.poster if templated else None, IMAGE_EXTENSIONS, image=True),
+            target_poster,
+            image=True,
         ),
         fanart=_first_file(
-            candidates("fanart", templated.fanart if templated else None, IMAGE_EXTENSIONS), target_fanart
+            candidates("fanart", templated.fanart if templated else None, IMAGE_EXTENSIONS, image=True),
+            target_fanart,
+            image=True,
         ),
         trailer=_first_file(
-            candidates("trailer", templated.trailer if templated else None, TRAILER_EXTENSIONS), target_trailer
+            candidates("trailer", templated.trailer if templated else None, TRAILER_EXTENSIONS, image=False),
+            target_trailer,
         ),
     )
     dirs = ([templated.extrafanart_dir] if templated is not None else []) + [directory / EXTRAFANART_DIRNAME]
@@ -132,7 +213,17 @@ def find_legacy_assets(
             continue
         seen.add(key)
         images = _images_in(candidate_dir, target_extrafanart_dir)
-        if images:
+        if not images:
+            continue
+        if _names_title(candidate_dir, video, metadata) or shared_ok(candidate_dir):
             assets.extrafanart = images
             break
+        skipped_shared.append(candidate_dir.name + "/")
+    if skipped_shared:
+        logger.info(
+            "legacy assets skipped: source directory holds several titles",
+            number=metadata.number,
+            directory=str(directory),
+            files=skipped_shared,
+        )
     return assets
