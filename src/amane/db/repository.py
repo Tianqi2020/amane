@@ -33,6 +33,7 @@ class Repository(
     repos.MetadataRepoMixin,
     repos.NfoReviewsRepoMixin,
     repos.OrganizeIntentsRepoMixin,
+    repos.OrphansRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
     repos.SeriesCatalogsRepoMixin,
