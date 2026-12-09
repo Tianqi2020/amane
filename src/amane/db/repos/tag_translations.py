@@ -30,11 +30,11 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 found.update({row.source_key: row for row in rows})
         return found
 
-    async def tag_translated_keys(self, target: Language) -> set[str]:
-        """该语言下所有译名的比对键: 命中的标签已是定名, 不必再翻."""
+    async def tag_translated_names(self, target: Language) -> set[str]:
+        """该语言下所有译名的原样写法 (去重)."""
         async with self._session() as session:
             rows = await session.exec(select(TagTranslation.translated).where(TagTranslation.target_lang == target))
-            return {match_key(name) for name in rows}
+            return set(rows)
 
     async def add_tag_translation(self, source: str, translated: str, target: Language) -> TagTranslation:
         """写入一行自动译名; 同键同语言已有行时不改, 读回已有的那一行 (并发刮削同一个新标签只落一行)."""
