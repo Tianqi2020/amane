@@ -343,6 +343,10 @@
           }
         }
       },
+      "skip_organized": {
+        "label": "Skip already organized",
+        "description": "Used by auto-organize: files already organized for the current scrape result are skipped"
+      },
       "prune_empty_dirs": {
         "label": "Prune emptied directories",
         "description": "Removes directories emptied by this run; no effect on copy / hardlink / symbolic link"
@@ -658,6 +662,79 @@
   "worker": {
     "pause": "Pause",
     "resume": "Resume"
+  },
+  "groups": {
+    "kind": {
+      "scan": "Scan",
+      "batch_submit": "Batch submit",
+      "resume": "Restart",
+      "retry": "Retry failed",
+      "readjudicate": "Re-adjudicate",
+      "retranslate": "Re-translate",
+      "schedule": "Schedule",
+      "loose": "Single tasks",
+      "history": "Earlier tasks",
+      "submit": "Submitted task"
+    },
+    "source": {
+      "tasks_batch_submit": "Batch submit",
+      "metadata_batch_scrape": "Batch re-scrape",
+      "feed_batch_scrape": "Feed scrape"
+    },
+    "status": {
+      "active": "In progress",
+      "finished": "Finished"
+    },
+    "phase": {
+      "scrape": "Scrape",
+      "organize": "Organize",
+      "actor": "Actors",
+      "other": "Other"
+    },
+    "view": {
+      "films": "One row per title",
+      "all": "All tasks"
+    },
+    "overview": {
+      "scrape": "Scrape left {{count}}",
+      "organize": "Organize left {{count}}",
+      "actor": "Actors left {{count}}",
+      "groups": "{{count}} requests in progress",
+      "scrape_one": "Scrape left {{count}}",
+      "scrape_other": "Scrape left {{count}}",
+      "organize_one": "Organize left {{count}}",
+      "organize_other": "Organize left {{count}}",
+      "actor_one": "Actors left {{count}}",
+      "actor_other": "Actors left {{count}}",
+      "groups_one": "{{count}} request in progress",
+      "groups_other": "{{count}} requests in progress"
+    },
+    "counts": "Done {{done}} · failed {{failed}} · running {{running}} · queued {{queued}} of {{total}}",
+    "eta": {
+      "label": "About {{value}} left",
+      "seconds": "{{count}} s",
+      "minutes": "{{count}} min",
+      "hours": "{{hours}} h {{minutes}} min",
+      "seconds_one": "{{count}} s",
+      "seconds_other": "{{count}} s",
+      "minutes_one": "{{count}} min",
+      "minutes_other": "{{count}} min"
+    },
+    "organizeWaiting": "Organize waiting to be released",
+    "taskTotal": "{{count}} items",
+    "clearTitle": "Clear finished",
+    "clearMessage": "Remove completed and cancelled task records from every request? Failed, queued and running tasks stay; a request is removed once empty.",
+    "clearDone": "Removed {{deleted}} tasks; {{cleared}} requests emptied, {{skipped}} kept",
+    "viewGroups": "By request",
+    "viewTasks": "All tasks",
+    "taskTotal_one": "{{count}} item",
+    "taskTotal_other": "{{count}} items",
+    "clearIncludeFailed": "Include failed",
+    "clearSkipped": "Kept: status {{status}}, follow-ups unfinished {{pending}}, follow-ups failed {{failed}}",
+    "awaitingReview_one": "{{count}} awaiting review",
+    "awaitingReview_other": "{{count}} awaiting review",
+    "cancelled_one": "{{count}} cancelled",
+    "cancelled_other": "{{count}} cancelled"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
