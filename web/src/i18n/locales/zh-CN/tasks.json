@@ -196,6 +196,7 @@
       "promosRemoved": "去掉促销标签 {{value}}",
       "gluedSplit": "拆开拼坏标签 {{value}}",
       "tagsDeleted": "删除标签 {{value}}",
+      "translationsDeleted": "删除译名 {{value}}",
       "nfoSyncTasks": "NFO 同步任务 {{value}}",
       "gluedUnknownSkipped": "无依据未拆 {{value}}"
     },

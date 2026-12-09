@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.config import HotSettings
-from amane.db.models import FacetKind, Metadata, MetadataTag, Tag, TaskType
+from amane.db.models import FacetKind, Metadata, MetadataTag, Tag, TagTranslation, TaskType
+from amane.db.repo_types import FacetRename
+from amane.enums import Language
 from amane.handlers import NfoFieldSyncPayload, NfoTagRepairHandler, NfoTagRepairPayload
 from amane.handlers import nfo_tag_repair as module
 
@@ -208,3 +210,37 @@ async def test_repair_keeps_going_after_a_failed_batch(repo: Repository, monkeyp
 
 
 FILMS_AAA = [f"AAA-{i:03d}" for i in range(5)]
+
+
+async def test_repair_deletes_automatic_translations_of_generated_tags(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["中文字幕", "巨乳"]})
+    async with repo._write_session() as session:
+        for source, translated, manual in [
+            ("中文字幕", "中文字幕", False),
+            ("帧率:60FPS", "帧率:60FPS", False),
+            ("50％OFFセール第7弾", "五折", False),
+            ("中文字幕", "手改", True),  # 同键同语言只允许一行, 换语言
+            ("ハイビジョン", "高清", False),
+        ]:
+            lang = Language.ZH_TW if manual else Language.ZH_CN
+            session.add(
+                TagTranslation(source=source, source_key=source, translated=translated, target_lang=lang, manual=manual)
+            )
+        await session.commit()
+
+    result = (await _handler(repo).handle(NfoTagRepairPayload())).result
+
+    assert result is not None and result.translations_deleted == 3
+    rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=50)
+    assert sorted((r.source, r.manual) for r in rows) == [("ハイビジョン", False), ("中文字幕", True)]
+    again = (await _handler(repo).handle(NfoTagRepairPayload())).result
+    assert again is not None and again.translations_deleted == 0
+
+
+async def test_old_rename_payload_without_extra_still_deserializes() -> None:
+    """升级前已排队的 NFO 同步任务载荷没有 extra 字段."""
+    payload = NfoFieldSyncPayload.model_validate(
+        {"renames": [{"kind": "tag", "old": "甲", "new": "乙"}], "metadata_ids": [1]}
+    )
+    assert payload.renames == [FacetRename(kind=FacetKind.TAG, old="甲", new="乙")]
+    assert payload.renames[0].extra == []

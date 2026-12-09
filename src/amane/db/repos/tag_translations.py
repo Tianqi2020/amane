@@ -170,6 +170,16 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 if row.id is not None and not _KANA_OR_LATIN.search(row.source)
             ]
 
+    async def list_auto_tag_translations(self) -> list[MechanicalTagTranslation]:
+        """全部 ``manual`` 为假的译名行 (任何语言)."""
+        async with self._session() as session:
+            rows = await session.exec(select(TagTranslation).where(col(TagTranslation.manual).is_(False)))
+            return [
+                MechanicalTagTranslation(id=row.id, source=row.source, translated=row.translated)
+                for row in rows
+                if row.id is not None
+            ]
+
     async def delete_tag_translations(self, ids: Sequence[int]) -> int:
         """按 id 删译名行, 返回删除行数."""
         async with self._write_session() as session:

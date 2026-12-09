@@ -241,6 +241,7 @@
       "promosRemoved": "Promotion tags removed {{value}}",
       "gluedSplit": "Glued tags split {{value}}",
       "tagsDeleted": "Tags deleted {{value}}",
+      "translationsDeleted": "Translations deleted {{value}}",
       "nfoSyncTasks": "NFO sync tasks {{value}}",
       "gluedUnknownSkipped": "No evidence, not split {{value}}"
     },
