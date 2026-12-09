@@ -651,3 +651,98 @@ async def test_director_rule_candidates_go_pending_without_llm(repo: Repository)
     assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
     [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert row.source is FacetDedupSource.RULE and sorted(row.names) == ["カンナナ・ダイナナ", "ダイナナ"]
+
+
+async def _actors(repo: Repository, names: list[str]) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add_all([Actor(name=name) for name in names])
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("kind", "names"),
+    [
+        pytest.param(FacetKind.STUDIO, {"あいかプロ": 2, "アイカプロ": 1, "Other": 1}, id="studio"),
+        pytest.param(FacetKind.PUBLISHER, {"えすわん": 2, "エスワン": 1, "Other": 1}, id="publisher"),
+        pytest.param(FacetKind.SERIES, {"さとう ひみつ": 2, "Satou Himitsu": 1, "Other": 1}, id="series"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_variant_spellings_go_pending_with_reason_and_never_auto_merge(
+    repo: Repository, kind: FacetDedupKind, names: dict[str, int]
+) -> None:
+    if kind == FacetKind.STUDIO:
+        await _studios(repo, names)
+    elif kind == FacetKind.SERIES:
+        await _series(repo, names)
+    else:
+        from amane.db.models import Publisher
+
+        async with repo._write_session() as session:
+            for number, (name, films) in enumerate(names.items()):
+                session.add(Publisher(name=name))
+                for index in range(films):
+                    session.add(Metadata(number=f"P-{number}-{index}", publisher=name))
+            await session.commit()
+    # 大模型自动合并全开、把握度最高: 写法变体组也只进审核页.
+    config = FacetDedupConfig(llm_auto_merge_kinds=["studio", "publisher", "series", "actor", "tag", "director"])
+    group = [name for name in names if name != "Other"]
+    grouper = FakeGrouper([[_group(group, confidence=1.0)]])
+
+    result = await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(FacetDedupPayload(kind=kind))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(row.names) == sorted(group)
+    assert len(await _entity_names(repo, kind)) == 3
+
+
+@pytest.mark.asyncio
+async def test_variant_group_without_llm_carries_evidence_in_reason(repo: Repository) -> None:
+    await _tags(repo, {"ぱーてぃー": 2, "パーティー": 1, "Pati": 1, "剧情": 3})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(row.names) == ["Pati", "ぱーてぃー", "パーティー"]
+    assert "平假名/片假名写法不同" in row.reason and "罗马字与假名对应" in row.reason
+    assert row.source is FacetDedupSource.RULE and row.confidence == 0.9
+
+
+@pytest.mark.asyncio
+async def test_actor_variant_spellings_are_pending_without_llm_and_unrelated_names_are_not(repo: Repository) -> None:
+    await _actors(repo, ["さとう はるき", "Sato Haruki", "Haruki Satou", "あいか", "アイカ", "Aiko", "Aika Lee"])
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 2)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(tuple(sorted(r.names)) for r in rows) == [
+        ("Haruki Satou", "Sato Haruki", "さとう はるき"),
+        ("あいか", "アイカ"),
+    ]
+    assert len(await _entity_names(repo, FacetKind.ACTOR)) == 7
+
+
+@pytest.mark.asyncio
+async def test_director_reading_source_links_kanji_to_kana(repo: Repository) -> None:
+    from collections.abc import Collection, Mapping
+
+    from amane.utils.name_variants import Reading
+
+    class Fake:
+        async def readings(self, names: Collection[str]) -> Mapping[str, Reading]:
+            return {"前田文豪": Reading("前田文豪", "r18dev", kana="まえだぶんごう")} if "前田文豪" in names else {}
+
+    await _directors(repo, {"前田文豪": 5, "マエダ ブンゴウ": 1, "TODO": 2})
+
+    result = await FacetDedupHandler(repo, _hot(), reading_source=Fake()).handle(
+        FacetDedupPayload(kind=FacetKind.DIRECTOR)
+    )
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(row.names) == ["マエダ ブンゴウ", "前田文豪"] and "读音对应（来源 r18dev）" in row.reason
