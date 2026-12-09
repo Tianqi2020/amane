@@ -14,10 +14,8 @@ from ..models import (
     MediaFile,
     Metadata,
     NfoFieldReview,
-    NfoReviewChoice,
     NfoReviewStatus,
 )
-from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
@@ -96,11 +94,32 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         return [found[key] for key in sorted(found)]
 
     async def replace_nfo_reviews(self, metadata_id: int, reviews: Sequence[NfoFieldReview]) -> None:
-        """整体替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行."""
+        """替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行.
+
+        人工处理过的行 (``MANUAL``, 含已不再冲突的字段) 原样保留, 同字段的新行不再插入: 用户选定的取值不被重刮改写.
+        用户事后手动解锁该字段时, 重刮会写入新值, 但不再出待审行.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            await session.exec(delete(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == metadata_id))
+            manual = set(
+                (
+                    await session.exec(
+                        select(col(NfoFieldReview.field)).where(
+                            col(NfoFieldReview.metadata_id) == metadata_id,
+                            col(NfoFieldReview.status) == NfoReviewStatus.MANUAL,
+                        )
+                    )
+                ).all()
+            )
+            await session.exec(
+                delete(NfoFieldReview).where(
+                    col(NfoFieldReview.metadata_id) == metadata_id,
+                    col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
+                )
+            )
             for review in reviews:
+                if review.field in manual:
+                    continue
                 review.metadata_id = metadata_id
                 session.add(review)
             await session.commit()
@@ -194,16 +213,20 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(NfoFieldReview, review_id)
 
-    async def mark_nfo_review_manual(self, review_id: int, choice: NfoReviewChoice) -> NfoFieldReview | None:
-        """记下人工的选择; 条目字段的写入由调用方经 ``update_metadata(MANUAL)`` 完成. 不存在返回 None."""
-        async with self._write_session() as session:
-            review = await session.get(NfoFieldReview, review_id)
-            if review is None:
-                return None
-            review.status = NfoReviewStatus.MANUAL
-            review.choice = choice
-            review.updated_at = _utcnow()
-            session.add(review)
-            await session.commit()
-            await session.refresh(review)
-            return review
+    async def list_pending_nfo_reviews(self, review_ids: Collection[int] | None = None) -> list[NfoFieldReview]:
+        """待审的字段判定记录, 按条目、id 排序; ``review_ids`` 给出时只取其中仍待审的."""
+        stmt = select(NfoFieldReview).where(col(NfoFieldReview.status) == NfoReviewStatus.PENDING)
+        if review_ids is not None:
+            stmt = stmt.where(col(NfoFieldReview.id).in_(list(review_ids)))
+        stmt = stmt.order_by(col(NfoFieldReview.metadata_id), col(NfoFieldReview.id))
+        async with self._session() as session:
+            return list((await session.exec(stmt)).all())
+
+    async def list_pending_identity_reviews(self, review_ids: Collection[int] | None = None) -> list[IdentityReview]:
+        """待确认的身份审核, 按 id 排序; ``review_ids`` 给出时只取其中仍待确认的."""
+        stmt = select(IdentityReview).where(col(IdentityReview.status) == IdentityReviewStatus.PENDING)
+        if review_ids is not None:
+            stmt = stmt.where(col(IdentityReview.id).in_(list(review_ids)))
+        stmt = stmt.order_by(col(IdentityReview.id))
+        async with self._session() as session:
+            return list((await session.exec(stmt)).all())

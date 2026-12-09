@@ -4,7 +4,7 @@ from typing import Self
 from pydantic import BaseModel, Field, model_validator
 
 from ...db.models import NfoReviewChoice, NfoReviewStatus
-from ...enums import MetadataField
+from ...enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
 
 
 class NfoReviewItem(BaseModel):
@@ -64,3 +64,48 @@ class NfoReadjudicateResponse(BaseModel):
     overwritten: int = 0
     """其中覆盖了既有排队刮削任务载荷的条数."""
     task_ids: list[int] = Field(default_factory=list)
+
+
+class NfoRetryRequest(BaseModel):
+    field_review_ids: list[int] = Field(
+        default_factory=list, max_length=1000, description="要重试的字段冲突判定记录 id"
+    )
+    identity_review_ids: list[int] = Field(default_factory=list, max_length=1000, description="要重试的身份审核 id")
+    all_pending: bool = Field(default=False, description="为真时重试全部待审条目, 忽略上面两个列表")
+    kind: NfoRetryItemKind | None = Field(default=None, description="配合 all_pending: 只重试这一类; 缺省为两类都重试")
+
+
+class NfoRetryItem(BaseModel):
+    kind: NfoRetryItemKind
+    id: int
+    outcome: NfoRetryOutcome
+    """decided: 采用 (字段) / 判为同一部并清除待审 (身份); pending: 仍待人工; rescrape: 已转重刮; skipped: 已不再待审; failed: 请求失败, 记录没有改动."""
+
+
+class NfoRetryResponse(BaseModel):
+    accepted_fields: int
+    accepted_identities: int
+    skipped_not_pending: int
+    """给出了 id 但已不是待审的条数."""
+    skipped_in_flight: int
+    """已在重试中, 未重复提交的条数."""
+    background: bool
+    """为真时在后台执行, 进度见 GET /nfo-reviews/retry/status; 否则 ``items`` 已是结果."""
+    items: list[NfoRetryItem]
+    rescrape_task_ids: list[int]
+    organize_task_ids: list[int]
+    """采用了新取值或清除了身份待审后, 为所在库开启自动整理的文件入队的整理任务 (重写 NFO)."""
+
+
+class NfoRetryStatus(BaseModel):
+    running: bool
+    total: int
+    done: int
+    decided: int
+    pending: int
+    rescrape: int
+    skipped: int
+    failed: int
+    organize_queued: int
+    busy_field_review_ids: list[int]
+    busy_identity_review_ids: list[int]
