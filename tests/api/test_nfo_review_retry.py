@@ -374,6 +374,27 @@ async def test_retry_cancel_stops_batch(client: AsyncClient, repo: Repository, a
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_retry_cancel_before_units_start_releases_busy(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """提交后立刻取消 (单元还没开始执行): 忙碌标记照样释放, 条目都记为跳过 (Q96)."""
+    await seed_fields(repo, "AAA-001")
+    await seed_fields(repo, "BBB-002")
+    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
+    install(app, fake)
+    from amane.api.routes.nfo_reviews import _retry_service
+
+    service = _retry_service(app.state.runtime)
+    submission = await service.submit(all_pending=True)
+    assert submission.background
+    await service.cancel()
+    assert service.busy_field_ids == [] and service.busy_identity_ids == []
+    progress = service.progress
+    assert progress.running is False and progress.done == progress.total == 4 and progress.skipped == 4
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_retry_batch_stops_when_adjudicator_disappears(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
 ) -> None:
