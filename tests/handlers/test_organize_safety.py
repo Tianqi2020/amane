@@ -493,7 +493,7 @@ async def test_cancel_after_move_records_worklog(
     """取消到来前已挪走并提交的文件, 在取消传播之前补记进工作文件."""
     lib, _media, _src, _dest = await _setup(repo, tmp_path)
     target_root = tmp_path / "target"
-    target_root.mkdir()
+    target_root.mkdir(exist_ok=True)
     target = await repo.create_library(name="dst", path=str(target_root), write_nfo=False)
     assert lib.id is not None and target.id is not None
     await repo.update_library(lib.id, organize_target_id=target.id)
@@ -515,3 +515,259 @@ async def test_cancel_after_move_records_worklog(
         await task
     csv_files = list(target_root.glob("*.csv"))
     assert csv_files and "NSFS-039" in csv_files[0].read_text(encoding="utf-8-sig")
+
+
+# --- 第二轮复核 ---
+
+
+def _case_insensitive_fs(tmp_path: Path) -> bool:
+    probe = tmp_path / "CaseProbe"
+    probe.write_text("x")
+    try:
+        return (tmp_path / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_never_deletes_same_file_differing_only_in_case(repo: Repository, tmp_path: Path) -> None:
+    """大小写不敏感的盘上源与目标只差大小写是同一个文件: 对账只提交路径, 文件必须还在."""
+    from amane.enums import MoveMode
+
+    if not _case_insensitive_fs(tmp_path):
+        pytest.skip("需要大小写不敏感的文件系统")
+    lib_root = tmp_path / "lib"
+    lib_root.mkdir()
+    src = lib_root / "abc-123.mp4"
+    src.write_bytes(b"only copy")
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False)
+    assert lib.id is not None
+    meta = await repo.upsert_metadata(number="ABC-123", studio="S")
+    media = await repo.create_media_file(
+        lib.id, path=str(src), number="ABC-123", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+    )
+    assert media.id is not None
+    dest = lib_root / "ABC-123.mp4"
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert [p.name for p in lib_root.iterdir()] == ["ABC-123.mp4"] or [p.name for p in lib_root.iterdir()] == [
+        "abc-123.mp4"
+    ]
+    assert dest.read_bytes() == b"only copy"
+    row = await repo.get_media_file(media.id)
+    assert row is not None and row.path.lower() == str(dest).lower()
+    assert await repo.list_organize_intents() == []
+
+
+def test_staged_move_does_not_touch_existing_part_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """已有同名临时文件 (别的收尾在写或残留): 这个文件失败, 源不动, 别人的临时文件原样保留."""
+    from amane.library import fsops
+
+    src = tmp_path / "a" / "x.mp4"
+    src.parent.mkdir()
+    src.write_bytes(b"0123456789")
+    dest = tmp_path / "b" / "x.mp4"
+    dest.parent.mkdir()
+    part = fsops.part_path(dest)
+    part.write_bytes(b"someone else")
+    _force_cross_device(monkeypatch, src)
+    with pytest.raises(FileExistsError):
+        fsops.staged_move(src, dest)
+    assert src.read_bytes() == b"0123456789" and not dest.exists()
+    assert part.read_bytes() == b"someone else"
+
+
+def test_staged_copy_leaves_no_half_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    from amane.library import fsops
+
+    src = tmp_path / "x.mp4"
+    src.write_bytes(b"0123456789")
+    dest = tmp_path / "out" / "x.mp4"
+    dest.parent.mkdir()
+
+    def broken_copy(reader: object, writer: object, *_a: object) -> None:
+        writer.write(b"01")  # type: ignore[attr-defined]
+        raise OSError("dropped")
+
+    monkeypatch.setattr(shutil, "copyfileobj", broken_copy)
+    with pytest.raises(OSError, match="dropped"):
+        fsops.staged_copy(src, dest)
+    assert not dest.exists() and not fsops.part_path(dest).exists() and src.exists()
+    monkeypatch.undo()
+    fsops.staged_copy(src, dest)
+    assert dest.read_bytes() == b"0123456789"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_copy_mode_compares_size_only_and_keeps_source(repo: Repository, tmp_path: Path) -> None:
+    """复制方式两边都在是正常状态: 大小一致就提交路径 (不比修改时间), 不删源."""
+    import os
+
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.COPY),
+    )
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(src.read_bytes())
+    os.utime(dest, (1, 1))  # 修改时间对不上
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert src.exists() and dest.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_crash_after_replace_then_reconcile_then_undo_restores(
+    repo: Repository, tmp_path: Path, test_mode_journal: object
+) -> None:
+    """测试模式下跨卷挪动在 replace 之后、删源之前崩溃: 对账补删源并提交, 撤回能把文件完整还原到原处."""
+    from amane.enums import MoveMode
+    from amane.library import fsops
+    from amane.library.journal import ChangeJournal, JournalOp
+    from amane.library.undo import plan_undo, undo_fs_entry
+
+    journal = test_mode_journal
+    assert isinstance(journal, ChangeJournal)
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert media.id is not None
+    dest.parent.mkdir(parents=True)
+
+    def crash_before_unlink(source: Path, target: Path) -> None:
+        fsops.staged_copy(source, target)  # replace 已完成, 源还在
+        raise OSError("crash")
+
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    with pytest.raises(OSError, match="crash"):
+        fsops.move(src, dest, library_root=Path(lib.path), mover=crash_before_unlink)
+    assert src.exists() and dest.exists()
+    assert await reconcile_organize_intents(repo) == (1, 0, 0)
+    assert not src.exists() and dest.exists()
+
+    entries = journal.effective_entries()
+    blocked = plan_undo(entries)
+    for entry in reversed(entries):
+        if entry.op is not JournalOp.MEDIA_PATH:  # 数据库路径回退由撤回任务处理, 这里只验文件系统
+            undo_fs_entry(entry, blocked.get(entry.seq))
+    assert src.read_bytes() == b"video"
+    assert not dest.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_waits_for_detached_finishers(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """宽限超时后被丢下的收尾任务是模块级的: 新建的 handler 实例开始整理前也要等它."""
+    import amane.handlers.file as file_module
+
+    lib, _media, _src, _dest = await _setup(repo, tmp_path, write_nfo=False)
+    assert lib.id is not None
+    release = asyncio.Event()
+    detached = asyncio.create_task(release.wait())
+    file_module._DETACHED[12345] = detached
+    detached.add_done_callback(lambda _t: file_module._DETACHED.pop(12345, None))
+    task = asyncio.create_task(
+        OrganizeHandler(repo, HotSettings(), resource_store).handle(OrganizePayload(library_id=lib.id, path=lib.path))
+    )
+    await asyncio.sleep(0.2)
+    assert not task.done()
+    release.set()
+    result = await asyncio.wait_for(task, timeout=10)
+    assert result.success is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stale_intent_with_unconfirmable_state_skips_file(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """文件开头发现残留意图且源与目标都在、内容对不上: 不继续整理这个文件, 源不动."""
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path, write_nfo=False)
+    assert lib.id is not None and media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"different")
+    result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, path=lib.path)
+    )
+    assert result.result is not None and result.result.failed == 1
+    assert src.read_bytes() == b"video" and dest.read_bytes() == b"different"
+    assert len(await repo.list_organize_intents()) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stale_intent_not_moved_is_cleared_and_file_organized(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    lib, media, src, dest = await _setup(repo, tmp_path, write_nfo=False)
+    assert lib.id is not None and media.id is not None
+    await repo.begin_organize_intent(
+        media.id, source_path=str(src), dest_path=str(dest), library_root=lib.path, dest_library_id=None
+    )
+    result = await OrganizeHandler(repo, HotSettings(), resource_store).handle(
+        OrganizePayload(library_id=lib.id, path=lib.path)
+    )
+    assert result.result is not None and result.result.organized == 1
+    assert dest.exists() and not src.exists()
+    assert await repo.list_organize_intents() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_intent_problem_worklog_only_with_targets_and_deduped(repo: Repository, tmp_path: Path) -> None:
+    """对账问题只在源库设了整理去向时写工作文件, 同一条被保留的意图每次启动不重复写."""
+    from amane.enums import MoveMode
+
+    lib, media, src, dest = await _setup(repo, tmp_path)
+    assert lib.id is not None and media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=str(tmp_path / "target"),
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+    (tmp_path / "target").mkdir(exist_ok=True)
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"truncated")
+    assert await reconcile_organize_intents(repo, None) == (0, 0, 1)
+    assert not list((tmp_path / "target").glob("*.csv"))  # 没设整理去向: 不写
+
+    target_root = tmp_path / "target"
+    target_root.mkdir(exist_ok=True)
+    target = await repo.create_library(name="dst", path=str(target_root), write_nfo=False)
+    assert target.id is not None
+    await repo.update_library(lib.id, organize_target_id=target.id)
+    assert await reconcile_organize_intents(repo, None) == (0, 0, 1)
+    assert await reconcile_organize_intents(repo, None) == (0, 0, 1)
+    rows = next(iter(target_root.glob("*.csv"))).read_text(encoding="utf-8-sig").strip().splitlines()
+    assert len(rows) == 2  # 表头 + 一行
