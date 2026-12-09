@@ -38,11 +38,37 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+# 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
+TASK_CANCEL_ERROR = "已由用户取消"
+
+
 class MediaFileStatus(StrEnum):
     PENDING = "pending"
     SCRAPED = "scraped"
     FAILED = "failed"
     SKIP = "skip"
+
+
+class TaskGroupKind(StrEnum):
+    """请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组."""
+
+    SCAN = "scan"
+    SUBMIT = "submit"
+    BATCH_SUBMIT = "batch_submit"
+    RESUME = "resume"
+    RETRY = "retry"
+    READJUDICATE = "readjudicate"
+    RETRANSLATE = "retranslate"
+    SCHEDULE = "schedule"
+    LOOSE = "loose"
+    HISTORY = "history"
+
+
+class TaskGroupStatus(StrEnum):
+    """组内仍有排队 / 运行中的任务为 ACTIVE, 否则 FINISHED. 缓存值, 以组内任务实际状态为准."""
+
+    ACTIVE = "active"
+    FINISHED = "finished"
 
 
 class RoutineType(StrEnum):
@@ -376,8 +402,26 @@ def metadata_number_matches(number: Mapped[str]) -> ColumnElement[bool]:
     return col(Metadata.number).collate("NOCASE") == number
 
 
+class TaskGroup(SQLModel, table=True):
+    """一次请求一行: 任务页的列表单位. 归属只认 ``Task.group_id``, 不按任务号推断 (任务号会被复用)."""
+
+    __tablename__ = "task_groups"  # type: ignore[assignment]
+    # 清空后的组行会被删除: 禁止复用 id, 否则被删组的残留引用 (审核行里记的组号) 会指到别的请求.
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: TaskGroupKind = Field(index=True)
+    title: str = Field(default="")
+    """展示用的对象名 (库名 / 计划名 / 数量等); 来源的文案由前端按 kind 本地化."""
+    params: dict = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """发起参数摘要 (只放排查用的标量, 不放完整载荷)."""
+    status: TaskGroupStatus = Field(default=TaskGroupStatus.ACTIVE, index=True)
+    created_at: datetime = Field(default_factory=_utcnow, index=True)
+
+
 class Task(SQLModel, table=True):
     __tablename__ = "tasks"  # type: ignore[assignment]
+    __table_args__ = (Index("ix_tasks_group_status_finished", "group_id", "status", "finished_at"),)
 
     id: int | None = Field(default=None, primary_key=True)
     type: TaskType = Field(index=True)
@@ -389,6 +433,9 @@ class Task(SQLModel, table=True):
     priority: int = Field(default=0)
     # 链根 id: 根任务指向自己, 裸任务为 None. 按此列一次取出整链.
     root_task_id: int | None = Field(default=None, index=True)
+    # 所属请求分组 (``task_groups.id``, 不建外键: 与 root_task_id 同样, 免去 SQLite 重建大表).
+    # 后继任务继承父任务的组; 迁移前的存量任务归「历史任务」组.
+    group_id: int | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=_utcnow)
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -896,6 +943,8 @@ class SeriesFolderReview(SQLModel, table=True):
     """``PENDING`` 时为 None."""
     approved_series: str | None = None
     """``ACCEPT_NEW`` 时记下批准的系列值; 系列再变就不再算批准."""
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的整理所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -939,6 +988,8 @@ class DuplicateReview(SQLModel, table=True):
     """``PENDING`` 时为 None."""
     approved_other_ids: list[int] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     """``KEEP_BOTH`` 时记下批准时的全部候选 id; 之后出现新的候选就重新拦下."""
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的整理所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -989,6 +1040,8 @@ class IdentityReview(SQLModel, table=True):
     """差异摘要: 每项 ``{"field", "nfo", "online"}``."""
     status: IdentityReviewStatus = Field(index=True)
     resolution: IdentityResolution | None = None
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的任务所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
