@@ -1,7 +1,7 @@
 """scrape_provenance
 
 Revision ID: 1c9337b0a2c3
-Revises: f139729271a5
+Revises: 06c77c47af29
 Create Date: 2026-12-09 02:16:40.772973
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "1c9337b0a2c3"
-down_revision: str | None = "f139729271a5"
+down_revision: str | None = "06c77c47af29"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
