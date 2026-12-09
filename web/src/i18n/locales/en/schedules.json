@@ -81,6 +81,7 @@
       "allLibraries": "All libraries",
       "library": "Library #{{id}}",
       "limit": "At most {{limit}} per run",
+      "window": "Runs {{start}}-{{end}}",
       "windowEnd": "Stop at {{time}}",
       "force": "Ignore upscaled mark"
     },
