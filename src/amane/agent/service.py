@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,6 +22,8 @@ from .tools import AgentDeps
 from .trace import SessionStore, delete_session_dir, session_dir
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pydantic_ai import Agent, DeferredToolRequests
     from pydantic_ai.models import Model
 
@@ -40,7 +44,10 @@ class AgentService:
     tool_registry: dict[str, ToolSpec] = field(init=False)
     """外部接入的工具目录. 与配置无关, 因此只在构造时建一次, 不随 ``rebuild`` 重建."""
     bridge: AgentRuntimeBridge = field(default_factory=AgentRuntimeBridge)
-    _stores: dict[int, SessionStore] = field(default_factory=dict)
+    _stores: OrderedDict[int, SessionStore] = field(default_factory=OrderedDict)
+    """内存中的会话存储, 按最近使用排序 (队首最久未用); 容量与存活时间取 ``history_max_sessions`` / ``history_ttl_s``."""
+    _touched: dict[int, float] = field(default_factory=dict)
+    clock: Callable[[], float] = time.monotonic
     _turn_tasks: dict[int, asyncio.Task[None]] = field(default_factory=dict)
     _turn_reservations: set[int] = field(default_factory=set)
     """已占位但尚未登记后台任务的会话; 与 ``_turn_tasks`` 一起构成回合的唯一占用."""
@@ -56,13 +63,53 @@ class AgentService:
         self.cache.configure(ttl_s=config.result_cache_ttl_s, max_entries=config.result_cache_max_entries)
         self.agent = build_agent(config)
         self.naming_model = build_model(config) if config.api_key else None
+        self._evict_stores()
 
     def store_for(self, session_id: int) -> SessionStore:
         store = self._stores.get(session_id)
         if store is None:
             store = SessionStore(session_dir(self.data_dir, session_id))
             self._stores[session_id] = store
+        self._touch(session_id)
+        self._evict_stores(keep=session_id)
         return store
+
+    def _touch(self, session_id: int) -> None:
+        self._touched[session_id] = self.clock()
+        if session_id in self._stores:
+            self._stores.move_to_end(session_id)
+
+    def _is_busy(self, session_id: int, store: SessionStore) -> bool:
+        """有占位、后台回合或落盘的 ``turn_running`` 的会话不可逐出: 写入方持有的就是这个实例."""
+        task = self._turn_tasks.get(session_id)
+        return session_id in self._turn_reservations or (task is not None and not task.done()) or store.turn_running
+
+    def _evict_stores(self, *, keep: int | None = None) -> None:
+        """逐出空闲的会话存储: 超过 ``history_ttl_s`` 未使用的, 以及超出 ``history_max_sessions`` 时最久未用的.
+
+        逐出只丢弃内存中的回放缓存, 磁盘数据不动, 下次访问按需重新读取.
+        """
+        now = self.clock()
+        ttl = self.config.history_ttl_s
+        for session_id, store in list(self._stores.items()):
+            if session_id == keep or self._is_busy(session_id, store):
+                continue
+            if now - self._touched.get(session_id, now) > ttl:
+                self._drop_store(session_id)
+        excess = len(self._stores) - self.config.history_max_sessions
+        if excess <= 0:
+            return
+        for session_id, store in list(self._stores.items()):
+            if excess <= 0:
+                break
+            if session_id == keep or self._is_busy(session_id, store):
+                continue
+            self._drop_store(session_id)
+            excess -= 1
+
+    def _drop_store(self, session_id: int) -> None:
+        self._stores.pop(session_id, None)
+        self._touched.pop(session_id, None)
 
     def is_turn_running(self, session_id: int) -> bool:
         task = self._turn_tasks.get(session_id)
@@ -96,6 +143,8 @@ class AgentService:
         def _clear(finished: asyncio.Task[None]) -> None:
             if self._turn_tasks.get(session_id) is finished:
                 self._turn_tasks.pop(session_id, None)
+            if session_id in self._stores:
+                self._touch(session_id)
 
         task.add_done_callback(_clear)
 
@@ -151,7 +200,7 @@ class AgentService:
         if ok:
             for query_id in ephemeral_ids:
                 self.cache.invalidate(query_id)
-            self._stores.pop(session_id, None)
+            self._drop_store(session_id)
             delete_session_dir(self.data_dir, session_id)
         return ok
 
