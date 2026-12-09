@@ -466,10 +466,10 @@
  {
   "alias": "ぶっかけ",
   "action": "map",
-  "code": "mi",
+  "code": "cm",
   "keep_name": null,
   "confidence": 1.0,
-  "reason": "比对键或译名原文与类别名一致"
+  "reason": "按日文名核对: 与 JavLibrary 机翻名撞车, 取日文名对应的类别"
  },
  {
   "alias": "学生服",
@@ -626,10 +626,10 @@
  {
   "alias": "紧缚",
   "action": "map",
-  "code": "aq7a",
+  "code": "je",
   "keep_name": null,
   "confidence": 1.0,
-  "reason": "比对键或译名原文与类别名一致"
+  "reason": "按日文名核对: 与 JavLibrary 机翻名撞车, 取日文名对应的类别"
  },
  {
   "alias": "大汗淋漓",
@@ -714,10 +714,10 @@
  {
   "alias": "偷窥",
   "action": "map",
-  "code": "ju",
+  "code": "a4nq",
   "keep_name": null,
   "confidence": 1.0,
-  "reason": "比对键或译名原文与类别名一致"
+  "reason": "按日文名核对: 与 JavLibrary 机翻名撞车, 取日文名对应的类别"
  },
  {
   "alias": "荡妇",
