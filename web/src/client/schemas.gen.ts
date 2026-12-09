@@ -15140,6 +15140,21 @@ export const TaskBatchResponseSchema = {
             title: 'Skipped',
             default: 0
         },
+        skipped_status: {
+            type: 'integer',
+            title: 'Skipped Status',
+            default: 0
+        },
+        skipped_pending_descendants: {
+            type: 'integer',
+            title: 'Skipped Pending Descendants',
+            default: 0
+        },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
         missing: {
             type: 'integer',
             title: 'Missing',
@@ -15348,6 +15363,16 @@ export const TaskChildItemSchema = {
         child_status: {
             $ref: '#/components/schemas/TaskChildStatusCounts'
         },
+        pending_descendants: {
+            type: 'integer',
+            title: 'Pending Descendants',
+            default: 0
+        },
+        failed_descendants: {
+            type: 'integer',
+            title: 'Failed Descendants',
+            default: 0
+        },
         created_at: {
             anyOf: [
                 {
@@ -15511,6 +15536,16 @@ export const TaskListItemSchema = {
         },
         child_status: {
             $ref: '#/components/schemas/TaskChildStatusCounts'
+        },
+        pending_descendants: {
+            type: 'integer',
+            title: 'Pending Descendants',
+            default: 0
+        },
+        failed_descendants: {
+            type: 'integer',
+            title: 'Failed Descendants',
+            default: 0
         },
         created_at: {
             anyOf: [
@@ -15706,6 +15741,16 @@ export const TaskResponseSchema = {
         },
         child_status: {
             $ref: '#/components/schemas/TaskChildStatusCounts'
+        },
+        pending_descendants: {
+            type: 'integer',
+            title: 'Pending Descendants',
+            default: 0
+        },
+        failed_descendants: {
+            type: 'integer',
+            title: 'Failed Descendants',
+            default: 0
         },
         created_at: {
             anyOf: [
