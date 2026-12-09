@@ -5,11 +5,13 @@
 
 import sqlite3
 import time
+from contextlib import suppress
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 import structlog
 from sqlalchemy import event
+from sqlalchemy.exc import InvalidRequestError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -122,8 +124,11 @@ def install_profiling(engine: AsyncEngine, policy: DbLogPolicy) -> None:
 
     @event.listens_for(engine.sync_engine, "rollback")
     def _rollback(conn: Connection) -> None:
-        conn.info.pop(_TXN_T0_KEY, None)
-        conn.info.pop(_TXN_TRAIL_KEY, None)
+        # 连接已被判失效 (如语句执行中被取消) 时访问 ``conn.info`` 会抛 PendingRollbackError,
+        # 打断回滚/关闭流程, 原始连接及其写锁就此泄漏; 失效连接上也没有计时可清.
+        with suppress(InvalidRequestError):
+            conn.info.pop(_TXN_T0_KEY, None)
+            conn.info.pop(_TXN_TRAIL_KEY, None)
 
     @event.listens_for(engine.sync_engine, "before_cursor_execute")
     def _before(
