@@ -34,7 +34,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .tasks import _ids_with_external_descendants
+from .tasks import _ids_with_external_descendants, translation_failed_clause
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _TERMINAL = (TaskStatus.DONE, TaskStatus.FAILED)
@@ -358,6 +358,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         statuses: Iterable[TaskStatus] | None = None,
         phase: TaskPhase | None = None,
         films_only: bool = True,
+        translation_failed: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[Task], int]:
@@ -370,6 +371,8 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             conditions.append(col(Task.status).in_(list(statuses)))
         if phase is not None:
             conditions.append(col(Task.type).in_(phase_types(phase)))
+        if translation_failed:
+            conditions.append(translation_failed_clause())
         if films_only:
             scrape_parent = aliased(Task)
             parent = exists().where(
@@ -411,6 +414,23 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 for gid, n in rows.all():
                     if gid is not None:
                         out[int(gid)] = out.get(int(gid), 0) + int(n)
+        return out
+
+    async def translation_failed_counts_by_group(self, group_ids: Sequence[int]) -> dict[int, int]:
+        """按组数结果里记了翻译失败的刮削任务 (影片) 数; 没有的组不出现."""
+        ids = list(dict.fromkeys(group_ids))
+        out: dict[int, int] = {}
+        if not ids:
+            return out
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Task.group_id), count())
+                .where(col(Task.group_id).in_(ids), translation_failed_clause())
+                .group_by(col(Task.group_id))
+            )
+            for gid, n in rows.all():
+                if gid is not None:
+                    out[int(gid)] = int(n)
         return out
 
     async def groups_with_tasks(self, group_ids: Sequence[int] | None = None) -> list[int]:
