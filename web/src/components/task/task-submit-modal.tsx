@@ -10,6 +10,7 @@ import {
 import { DiscriminatedSchemaForm } from "@/components/schema-form/discriminated-schema-form";
 import { extractErrorMessage } from "@/lib/api-error";
 import { type TaskPayload, MANUAL_TASK_TYPES } from "@/lib/exhaustive-maps";
+import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 interface TaskSubmitModalProps {
   opened: boolean;
@@ -25,6 +26,7 @@ export function TaskSubmitModal({ opened, onClose }: TaskSubmitModalProps) {
     onSuccess: () => {
       notifications.show({ message: t("common:toast.taskCreated"), color: "blue" });
       void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
+      invalidateTaskGroupQueries(queryClient);
       onClose();
     },
     onError: (err) =>

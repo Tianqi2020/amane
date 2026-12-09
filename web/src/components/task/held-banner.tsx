@@ -12,7 +12,7 @@ import {
 import type { TaskType } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
-import { invalidateTaskQueries } from "@/lib/connection";
+import { invalidateTaskQueries, invalidateTaskGroupQueries } from "@/lib/connection";
 
 /** 任务页顶部提示: worker.held_types 里的类型不被认领; 放行须经确认 (整理会动文件). */
 export function HeldBanner() {
@@ -28,6 +28,7 @@ export function HeldBanner() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
       invalidateTaskQueries(queryClient);
+      invalidateTaskGroupQueries(queryClient);
     },
     onError: (err) => {
       notifications.show({

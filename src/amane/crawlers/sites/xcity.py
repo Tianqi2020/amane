@@ -22,7 +22,7 @@ class XCityCrawler(Crawler):
 
     async def check_connectivity(self) -> ConnectivityOutcome:
         """根路径是年龄确认页, 被推去默认专题的检索页也不能代表可达, 因此探站内主入口."""
-        return await probe_get(self.client.web_client, f"{self.base_url}/main/")
+        return await probe_get(self.client.web_client, f"{self.base_url}/main/", cookies=self.cookies)
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         # 站内检索按品番的紧凑写法匹配, 带不带短横线都能命中.
