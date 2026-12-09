@@ -2,9 +2,10 @@
  * 5-field cron (minute hour day-of-month month day-of-week).
  * 与后端 croniter 默认格式一致; 只解析可视化选择器能往返的常见模式, 其余视为 custom.
  *
- * CronValue 的 hour / minute / days / day 是浏览器本地墙钟.
- * formatCron 写出 UTC 字段; parseCron 把 UTC 字段换算回本地.
- * interval 与 custom 不换算 — custom 按 UTC 手写.
+ * 表达式一律按服务所在机器的本机时间解释 (后端 Schedule.cron_local 为真), CronValue 的
+ * hour / minute / days / day 即表达式字段本身, formatCron 与 parseCron 不换算.
+ * 旧计划 (cron_local 为假) 的表达式是 UTC 字段: parseCron(expr, false) 用浏览器当前时差换算为本地墙钟,
+ * 仅用于显示与预填; 保存后写出的表达式即为本机时间口径. 无法可视化的 custom 表达式不换算.
  */
 
 import { assertNever, exhaustiveTuple, isOneOf } from "./exhaustive";
@@ -52,12 +53,22 @@ export function formatTime(hour: number, minute: number): string {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
-export function parseCron(expression: string): CronValue {
+export function parseCron(expression: string, cronLocal = true): CronValue {
+  const parsed = parseCronFields(expression);
+  return cronLocal ? parsed : fromUtcValue(parsed);
+}
+
+/** 旧计划 (UTC 口径) 的表达式换算为本机时间表达式, 供编辑预填; 无法换算的 custom 原样返回. */
+export function utcExpressionToLocal(expression: string): string {
+  return formatCron(parseCron(expression, false));
+}
+
+function parseCronFields(expression: string): CronValue {
   const trimmed = expression.trim();
   if (!trimmed) return { kind: "custom", expression: "" };
 
   const macro = MACROS[trimmed.toLowerCase()];
-  if (macro) return fromUtcValue(macro);
+  if (macro) return macro;
 
   const fields = trimmed.split(/\s+/);
   if (fields.length !== 5) return { kind: "custom", expression: trimmed };
@@ -95,18 +106,18 @@ export function parseCron(expression: string): CronValue {
   if (minute === null || hour === null) return { kind: "custom", expression: trimmed };
 
   if (domF === "*" && dowF === "*") {
-    return fromUtcValue({ kind: "daily", hour, minute });
+    return { kind: "daily", hour, minute };
   }
 
   if (domF === "*") {
     const days = parseDowList(dowF);
-    if (days) return fromUtcValue({ kind: "weekly", hour, minute, days });
+    if (days) return { kind: "weekly", hour, minute, days };
     return { kind: "custom", expression: trimmed };
   }
 
   const day = parseSingle(domF, 1, 31);
   if (day !== null && dowF === "*") {
-    return fromUtcValue({ kind: "monthly", hour, minute, day });
+    return { kind: "monthly", hour, minute, day };
   }
 
   return { kind: "custom", expression: trimmed };
@@ -123,31 +134,31 @@ export function formatCron(value: CronValue): string {
       return every === 1 ? `${minute} * * * *` : `${minute} */${every} * * *`;
     }
     case "daily": {
-      const utc = toUtcValue({
+      const local = {
         kind: "daily",
         hour: clampInt(value.hour, 0, 23),
         minute: clampInt(value.minute, 0, 59),
-      });
-      return `${utc.minute} ${utc.hour} * * *`;
+      };
+      return `${local.minute} ${local.hour} * * *`;
     }
     case "weekly": {
-      const utc = toUtcValue({
+      const local = {
         kind: "weekly",
         hour: clampInt(value.hour, 0, 23),
         minute: clampInt(value.minute, 0, 59),
         days: uniqueSortedDays(value.days),
-      });
-      const dow = utc.days.length === 0 ? "*" : utc.days.join(",");
-      return `${utc.minute} ${utc.hour} * * ${dow}`;
+      };
+      const dow = local.days.length === 0 ? "*" : local.days.join(",");
+      return `${local.minute} ${local.hour} * * ${dow}`;
     }
     case "monthly": {
-      const utc = toUtcValue({
+      const local = {
         kind: "monthly",
         hour: clampInt(value.hour, 0, 23),
         minute: clampInt(value.minute, 0, 59),
         day: clampInt(value.day, 1, 31),
-      });
-      return `${utc.minute} ${utc.hour} ${utc.day} * *`;
+      };
+      return `${local.minute} ${local.hour} ${local.day} * *`;
     }
     case "custom":
       return value.expression.trim();
@@ -156,7 +167,7 @@ export function formatCron(value: CronValue): string {
   }
 }
 
-/** 每天本地 02:00, 写出时换算为 UTC. */
+/** 每天本机时间 02:00. */
 export const DEFAULT_CRON = formatCron({ kind: "daily", hour: 2, minute: 0 });
 
 export function toInterval(value: CronValue): IntervalCron {
@@ -275,10 +286,6 @@ function fromUtcValue(value: CronValue): CronValue {
     return shiftWallClock(value, -tzOffsetMin());
   }
   return value;
-}
-
-function toUtcValue<T extends DailyCron | WeeklyCron | MonthlyCron>(value: T): T {
-  return shiftWallClock(value, tzOffsetMin());
 }
 
 function extractTime(value: CronValue): { hour: number; minute: number } {
