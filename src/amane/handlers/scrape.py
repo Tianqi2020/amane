@@ -391,7 +391,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ProvenanceStage.AGGREGATE: start_hot,
             **{stage: step_hot for ran, stage, step_hot in step_runs if ran},
         }
-        await record_provenance_by_stage(self._repo, meta.id, used)
+        # 本次没跑的可选步骤: 旧记录对应的结果已不在库里 (图片物化失败时库里已换回原始地址), 删掉, 否则一直算作受影响
+        # 且重做也消不掉. aggregate 每次都记; nfo_write 归整理, 不动.
+        skipped = [stage for ran, stage, _ in step_runs if not ran]
+        await record_provenance_by_stage(self._repo, meta.id, used, drop=skipped)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)

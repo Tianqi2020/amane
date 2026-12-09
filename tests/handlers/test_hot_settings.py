@@ -140,7 +140,11 @@ def _scrape_configs() -> tuple[HotSettings, HotSettings]:
 
 
 async def _run_scrape(
-    repo: Repository, store: ResourceStore, source: _Source, on_fetch: Callable[[], None]
+    repo: Repository,
+    store: ResourceStore,
+    source: _Source,
+    on_fetch: Callable[[], None],
+    path: str = "/media/MIDV-123.mp4",
 ) -> tuple[int, _Factory]:
     factory = _Factory(_Crawler(on_fetch))
     handler = ScrapeHandler(
@@ -152,7 +156,7 @@ async def _run_scrape(
         web_client=source.web_client(),
         hot_source=source,
     )
-    media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+    media = await repo.create_media_file(library_id=1, path=path)
     result = await handler.handle(
         ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
     )
@@ -236,6 +240,29 @@ async def test_scrape_aggregate_uses_construction_generation_not_hot_source(
     assert row is not None
     assert row.stages["aggregate"]["fingerprint"] == snapshots(old)[S.AGGREGATE].fingerprint
     assert row.stages["translate"]["fingerprint"] == snapshots(new)[S.TRANSLATE].fingerprint
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rescrape_without_translation_drops_old_translate_and_images_records(
+    repo: Repository, resource_store: ResourceStore, materialize_calls: list[tuple[Any, HotSettings]]
+) -> None:
+    """关掉翻译 / 图片物化失败后重刮: 旧的 translate / images 条目随之删除, 不再算受影响 (审查 M3)."""
+    _, new = _scrape_configs()
+    source = _Source(new, _Translator(), object())
+    metadata_id, _ = await _run_scrape(repo, resource_store, source, lambda: None)
+    row = await repo.get_provenance(metadata_id)
+    assert row is not None and set(row.stages) == {"aggregate", "translate", "images"}
+    assert await repo.list_stale_provenance_ids("translate", snapshots(new)[S.TRANSLATE].fingerprint) == []
+
+    # 关翻译 (translator 为 None) 且没有网络栈 (图片没物化): 两步都没执行.
+    off = _with(new, llm={"translate_fields": [], "api_key": None})
+    source.switch(off, None, None)
+    await _run_scrape(repo, resource_store, source, lambda: None, "/media/again/MIDV-123.mp4")
+    row = await repo.get_provenance(metadata_id)
+    assert row is not None
+    assert set(row.stages) == {"aggregate"} and set(row.values) == {"aggregate"}
+    assert await repo.list_stale_provenance_ids("translate", snapshots(off)[S.TRANSLATE].fingerprint) == []
+    assert await repo.list_stale_provenance_ids("images", snapshots(off)[S.IMAGES].fingerprint) == []
 
 
 @pytest.mark.asyncio(loop_scope="function")
