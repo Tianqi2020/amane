@@ -9802,21 +9802,24 @@ export const NetworkConfigSchema = {
             maximum: 104857600,
             minimum: 524288,
             title: 'Chunked Threshold',
-            default: 2097152
+            default: 2097152,
+            'x-hidden': true
         },
         chunk_size: {
             type: 'integer',
             maximum: 52428800,
             minimum: 262144,
             title: 'Chunk Size',
-            default: 1048576
+            default: 1048576,
+            'x-hidden': true
         },
         concurrency: {
             type: 'integer',
             maximum: 50,
             minimum: 1,
             title: 'Concurrency',
-            default: 10
+            default: 10,
+            'x-hidden': true
         },
         rate_limits: {
             additionalProperties: {

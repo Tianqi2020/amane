@@ -5,9 +5,11 @@
 
 import asyncio
 import random
+import re
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
+from uuid import uuid4
 
 import aiofiles
 import httpx2 as httpx
@@ -21,7 +23,7 @@ from .errors import FailureKind, RequestError, RequestFailure
 from .recording import get_bound_http_recorder, skip_body_recording
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from curl_cffi.requests.session import HttpMethod
@@ -53,8 +55,67 @@ def _rewrites_to_get(status: int, method: str) -> bool:
     return status in (301, 302) and method == "POST"
 
 
-_MAX_CHUNKS = 4096
-"""分片下载的区间数上限. 上游自称的 ``Content-Length`` 直接决定区间数, 不设上限即内存与任务数无界."""
+_LOG_DOWNLOAD_BYTES = 5 * 1024**2
+"""超过此大小的下载完成时记一条 info (主机 / 字节 / 耗时 / 续传次数); 图片不记."""
+
+_REPLACE_ATTEMPTS = 3
+
+_MAX_RESUMES = 3
+"""单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
+
+_CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
+
+
+class _StreamResult(NamedTuple):
+    written: int
+    resumes: int
+
+
+async def _replace_with_retry(src: Path, dst: Path) -> None:
+    """改名到目标. Windows 上目标被杀软 / 索引器短暂占用会抛 ``PermissionError``, 重试几次."""
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(0.2)
+
+
+def _validator(resp: Response) -> str | None:
+    """``If-Range`` 用的校验值: 优先强 ETag, 否则 Last-Modified; 弱 ETag 不能用于 ``If-Range``."""
+    etag = (resp.headers.get("ETag") or "").strip()
+    if etag and not etag.startswith("W/"):
+        return etag
+    return (resp.headers.get("Last-Modified") or "").strip() or None
+
+
+def _content_range(resp: Response) -> tuple[int | None, int | None]:
+    """206 应答的 ``Content-Range`` 起点与总长; 缺失或无法解析的项为 ``None``."""
+    m = _CONTENT_RANGE_RE.fullmatch((resp.headers.get("Content-Range") or "").strip())
+    if m is None:
+        return None, None
+    return int(m.group(1)), (int(m.group(3)) if m.group(3) != "*" else None)
+
+
+def _expected_size(resp: Response, offset: int) -> int | None:
+    """完整文件应有的字节数; 无法确定时为 ``None``, 此时不做长度校验.
+
+    带 ``Content-Encoding`` 的应答由 curl 解码, ``Content-Length`` 是压缩后的长度, 不能拿来对比落盘字节.
+    """
+    if resp.status_code == 206:
+        total = _content_range(resp)[1]
+        if total is not None:
+            return total
+    elif resp.headers.get("Content-Encoding"):
+        return None
+    try:
+        length = int(resp.headers.get("Content-Length") or "")
+    except ValueError:
+        return None
+    return offset + length if resp.status_code == 206 else length
+
 
 _IMPERSONATE_REJECTED_STATUSES = frozenset({403, 406})
 """判定「站点拦下此指纹」的状态码: 站点按 TLS 指纹放行时给出的典型响应;
@@ -227,9 +288,6 @@ class WebClient:
         max_clients: int = 50,
         limiters: RateLimiters,
         same_origin_referer_hosts: frozenset[str] = frozenset(),
-        chunked_threshold: int = 2 * 1024**2,
-        chunk_size: int = 1 * 1024**2,
-        download_concurrency: int = 10,
     ):
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
@@ -237,9 +295,6 @@ class WebClient:
         self._max_retries = max_retries
         self._limiters = limiters
         self._same_origin_referer_hosts = same_origin_referer_hosts
-        self._chunked_threshold = chunked_threshold
-        self._chunk_size = chunk_size
-        self._download_concurrency = download_concurrency
         self._fingerprints = _FingerprintPicker(_IMPERSONATE_OPTIONS)
         self._session = AsyncSession(
             max_clients=max_clients,
@@ -603,33 +658,6 @@ class WebClient:
                 url, RequestFailure(kind=FailureKind.UNEXPECTED, message=f"JSON parse error: {e}")
             ) from e
 
-    async def _probe(self, url: str, *, use_proxy: bool, egress: EgressPolicy | None = None) -> tuple[int | None, str]:
-        """HEAD 探测 Content-Length 与重定向终址; 探测失败时终址回退为 ``url``."""
-        try:
-            resp = await self.request("HEAD", url, use_proxy=use_proxy, egress=egress)
-        except RequestError:
-            return None, url
-        final_url = str(resp.url) if resp.url else url
-        if resp.status_code >= 400:
-            return None, final_url
-        cl = resp.headers.get("Content-Length")
-        try:
-            return (int(cl) if cl else None), final_url
-        except ValueError, TypeError:
-            return None, final_url
-
-    async def get_filesize(self, url: str, *, use_proxy: bool = True) -> int | None:
-        size, _ = await self._probe(url, use_proxy=use_proxy)
-        return size
-
-    async def resolve_final_url(self, url: str, *, use_proxy: bool = True, egress: EgressPolicy | None = None) -> str:
-        """跟随重定向后的终址; 探测失败时返回 ``url``.
-
-        调用方据此判定上游是否改派了别的资源 (如占位图). ``egress`` 给定时每一跳都复查.
-        """
-        _, final_url = await self._probe(url, use_proxy=use_proxy, egress=egress)
-        return final_url
-
     async def download(
         self,
         url: str,
@@ -638,141 +666,163 @@ class WebClient:
         use_proxy: bool = True,
         egress: EgressPolicy | None = None,
         max_bytes: int | None = None,
+        reject_final_url: Callable[[str], bool] | None = None,
     ) -> bool:
-        """下载. 分块阈值、分片大小与并发数取自 ``network`` 配置. 失败返回 False, 并按状态与原因记日志.
+        """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
 
-        ``max_bytes`` 给定时不信任 ``Content-Length``, 走流式写入并在超过上限时中止: 上游谎报长度
-        或直接不给长度时, 整份读入内存会耗尽进程内存. 返回 False 时 ``dest`` 可能已有部分内容,
-        由调用方决定清理.
+        内存只占一个缓冲块, 与文件大小无关. 整段下载在限速器上算一次请求 (重试与断流续传另计).
+        读流中断 (curl 异常) 时用 ``Range`` 从已写字节处续传, 带 ``If-Range`` 防止资源中途变化,
+        最多 ``_MAX_RESUMES`` 次, 每次前退避 1-2 秒. 无法续传的情形从头重下, 同样计入次数:
+        上游忽略 ``Range`` (续传请求回 200)、应答带 ``Content-Encoding`` (已写的是解码后的字节, 与编码流的位置无关).
+        有长度声明时, 落盘字节数必须与之相等; 续传应答给出的总长与首次不同也判失败.
+
+        ``max_bytes`` 给定时不信任 ``Content-Length``: 超过上限即中止并切断上游.
+        ``reject_final_url`` 在拿到首个应答头 (重定向终址已知) 后调用, 返回真则不读正文并返回 False,
+        调用方据此识别上游改派的占位图, 无需另发 HEAD.
+
+        失败时 ``dest`` 保持原状, 临时文件一并清除.
         """
-        if max_bytes is not None:
-            return await self._download_bounded(url, dest, use_proxy=use_proxy, egress=egress, max_bytes=max_bytes)
-
-        file_size, _ = await self._probe(url, use_proxy=use_proxy, egress=egress)
-
-        if file_size and file_size > self._chunked_threshold:
-            return await self._download_chunked(url, dest, file_size, use_proxy=use_proxy, egress=egress)
-
-        try:
-            content = await self.get_bytes(url, use_proxy=use_proxy, egress=egress)
-        except RequestError as e:
-            logger.error(
-                "download failed",
-                url=url,
-                status=e.failure.status if e.failure else None,
-                reason=e.reason,
-                error=e.message,
-            )
-            return False
-
+        tmp = dest.with_name(f"{dest.name}.{uuid4().hex[:8]}.part")
+        t0 = time.monotonic()
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(dest, "wb") as f:
-                await f.write(content)
-            return True
-        except Exception as e:
-            logger.error("file write failed", path=str(dest), error=str(e))
-            return False
-
-    async def _download_bounded(
-        self,
-        url: str,
-        dest: Path,
-        *,
-        use_proxy: bool,
-        egress: EgressPolicy | None,
-        max_bytes: int,
-    ) -> bool:
-        """限长下载: 边接收边写入, 超限即中止, 不把正文攒在内存里."""
-        try:
-            resp = await self.request("GET", url, use_proxy=use_proxy, egress=egress, stream=True)
-        except RequestError as e:
-            logger.error(
-                "download failed",
-                url=url,
-                status=e.failure.status if e.failure else None,
-                reason=e.reason,
-                error=e.message,
-            )
-            return False
-
-        written = 0
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(dest, "wb") as f:
-                async for chunk in resp.aiter_content():
-                    written += len(chunk)
-                    if written > max_bytes:
-                        logger.error("download exceeds size cap", url=url, bytes=written, cap=max_bytes)
-                        return False
-                    await f.write(chunk)
+            # 响应体直接落盘, 不进 HTTP 记录器 (否则录制会把整份正文读进内存).
+            with skip_body_recording():
+                result = await self._stream_to_file(
+                    url,
+                    tmp,
+                    use_proxy=use_proxy,
+                    egress=egress,
+                    max_bytes=max_bytes,
+                    reject_final_url=reject_final_url,
+                )
+            if result is None:
+                return False
+            await _replace_with_retry(tmp, dest)
+            if result.written > _LOG_DOWNLOAD_BYTES:
+                logger.info(
+                    "download complete",
+                    host=httpx.URL(url).host,
+                    bytes=result.written,
+                    duration_s=round(time.monotonic() - t0, 2),
+                    resumes=result.resumes,
+                )
             return True
         except OSError as e:
             logger.error("file write failed", path=str(dest), error=str(e))
             return False
-        except Exception as e:
-            logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
-            return False
         finally:
-            await self._close(resp)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("temp file cleanup failed", path=str(tmp), error=str(e))
 
-    async def _download_chunked(
+    async def _stream_to_file(
         self,
         url: str,
-        dest: Path,
-        file_size: int,
+        tmp: Path,
         *,
-        use_proxy: bool = True,
-        egress: EgressPolicy | None = None,
-    ) -> bool:
-        chunk_size = self._chunk_size
-        parts = [(s, min(s + chunk_size - 1, file_size - 1)) for s in range(0, file_size, chunk_size)]
-        if len(parts) > _MAX_CHUNKS:
-            logger.error("download split into too many chunks", url=url, chunks=len(parts), size=file_size)
-            return False
-
-        logger.info("chunked download started", url=url, chunks=len(parts), size=file_size)
-
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(dest, "wb") as f:
-                await f.truncate(file_size)
-        except Exception as e:
-            logger.error("file create failed", path=str(dest), error=str(e))
-            return False
-
-        semaphore = asyncio.Semaphore(self._download_concurrency)
-
-        async def _fetch_chunk(start: int, end: int) -> RequestFailure | None:
-            async with semaphore:
-                try:
-                    resp = await self.request(
-                        "GET",
-                        url,
-                        headers={"Range": f"bytes={start}-{end}"},
-                        use_proxy=use_proxy,
-                        egress=egress,
-                    )
-                except RequestError as e:
-                    return e.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=e.message)
-                # 不校验长度与 Content-Range: 上游忽略 Range 时返回整份内容, 这里按偏移写入, 落盘字节数与分片不符.
-                async with aiofiles.open(dest, "rb+") as f:
-                    await f.seek(start)
-                    await f.write(resp.content)
+        use_proxy: bool,
+        egress: EgressPolicy | None,
+        max_bytes: int | None,
+        reject_final_url: Callable[[str], bool] | None,
+    ) -> _StreamResult | None:
+        written = 0
+        expected: int | None = None
+        validator: str | None = None
+        encoded = False
+        resumes = 0
+        checked = False
+        while True:
+            # 编码流 (Content-Encoding) 的续传位置与已写的解码字节对不上, 只能重来.
+            resuming = written > 0 and not encoded
+            if written > 0 and encoded:
+                logger.warning("encoded stream, restarting download", url=url, had=written)
+                written = 0
+            headers: dict[str, str] | None = None
+            if resuming:
+                headers = {"Range": f"bytes={written}-"}
+                if validator:
+                    headers["If-Range"] = validator
+            try:
+                resp = await self.request("GET", url, headers=headers, use_proxy=use_proxy, egress=egress, stream=True)
+            except RequestError as e:
+                logger.error(
+                    "download failed",
+                    url=url,
+                    status=e.failure.status if e.failure else None,
+                    reason=e.reason,
+                    error=e.message,
+                )
                 return None
 
-        results = await asyncio.gather(*[_fetch_chunk(s, e) for s, e in parts], return_exceptions=True)
+            interrupted: CurlError | None = None
+            try:
+                if not checked:
+                    checked = True
+                    if reject_final_url is not None and reject_final_url(str(resp.url) if resp.url else url):
+                        return None
+                partial = resp.status_code == 206
+                if resuming and partial:
+                    resumed_at, total = _content_range(resp)
+                    if resumed_at != written or (expected is not None and total != expected):
+                        logger.error(
+                            "resume range mismatch",
+                            url=url,
+                            expected_offset=written,
+                            got_offset=resumed_at,
+                            expected_total=expected,
+                            got_total=total,
+                        )
+                        return None
+                    if expected is None:
+                        # 首次应答没给长度: 用续传应答的总长补上, 让末尾的长度校验生效.
+                        expected = total
+                else:
+                    if resuming:
+                        logger.warning("range ignored, restarting download", url=url, status=resp.status_code)
+                    written = 0
+                    encoded = bool(resp.headers.get("Content-Encoding"))
+                    validator = _validator(resp)
+                    expected = _expected_size(resp, 0)
+                try:
+                    async with aiofiles.open(tmp, "ab" if written else "wb") as f:
+                        try:
+                            async for chunk in resp.aiter_content():
+                                written += len(chunk)
+                                if max_bytes is not None and written > max_bytes:
+                                    logger.error("download exceeds size cap", url=url, bytes=written, cap=max_bytes)
+                                    return None
+                                try:
+                                    await f.write(chunk)
+                                except OSError as e:
+                                    logger.error("file write failed", path=str(tmp), error=str(e))
+                                    return None
+                        except CurlError as e:
+                            # curl 的读流异常 (超时 / 断连 / 读不全) 同时是 OSError 子类, 须先于写盘错误判定.
+                            interrupted = e
+                except OSError as e:
+                    logger.error("file write failed", path=str(tmp), error=str(e))
+                    return None
+                except Exception as e:
+                    logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
+                    return None
+            finally:
+                await self._close(resp)
 
-        for i, result in enumerate(results):
-            if isinstance(result, BaseException):
-                logger.error("chunk download failed", chunk=i, url=url, error=str(result))
-                return False
-            if result is not None:
-                logger.error("chunk download failed", chunk=i, url=url, status=result.status, error=result.message)
-                return False
+            if expected is not None and written > expected:
+                logger.error("download length mismatch", url=url, expected=expected, got=written)
+                return None
+            if expected == written or (expected is None and interrupted is None):
+                return _StreamResult(written, resumes)
 
-        logger.info("chunked download complete", url=url)
-        return True
+            resumes += 1
+            reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"
+            if resumes > _MAX_RESUMES:
+                logger.error("download stream failed", url=url, written=written, expected=expected, error=reason)
+                return None
+            logger.warning("download interrupted, resuming", url=url, written=written, expected=expected, error=reason)
+            await asyncio.sleep(random.uniform(1, 2))
 
     async def close(self) -> None:
         try:
