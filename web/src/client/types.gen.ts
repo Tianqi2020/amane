@@ -1477,9 +1477,15 @@ export type DiscardConfig = {
     /**
      * Password
      *
-     * rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它
+     * rar 密码; 留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包.
      */
     password?: string;
+    /**
+     * Previous Passwords
+     *
+     * 改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护
+     */
+    previous_passwords?: Array<string>;
     /**
      * Recovery Percent
      *
@@ -1599,6 +1605,10 @@ export type DiscardedArchive = {
      * Subtitles
      */
     subtitles?: Array<DiscardedMember>;
+    /**
+     * Password Id
+     */
+    password_id?: string | null;
 };
 
 /**
