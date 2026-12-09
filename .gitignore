@@ -173,6 +173,7 @@ cython_debug/
 
 # user data
 data/
+!src/amane/data/
 logs/
 tests/crawlers/cases/
 
