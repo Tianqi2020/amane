@@ -1,0 +1,165 @@
+{
+  "title": "Data Management",
+  "subtitle": "See how much space amane itself uses and where, then tick items to clear by location or by type. Levels: Safe is just runtime leftovers; Re-download items are fetched or rebuilt when needed again; Data loss items cannot be recovered; Protected items are display only.",
+  "refresh": "Refresh",
+  "includeLibraries": "Scan libraries",
+  "librariesHint": "Libraries may be on a NAS and slow to scan, so they are scanned on demand. Only the recycle folders inside each library are counted, not the videos.",
+  "loadError": "Failed to load data usage",
+  "empty": "No data found",
+  "locations": {
+    "data_dir": "Data directory",
+    "log_dir": "Log directory",
+    "libraryFallback": "Library"
+  },
+  "overview": {
+    "total": "Total {{size}}",
+    "free": "{{size}} free on disk",
+    "freeUnknown": "Free space unknown",
+    "scanError": "Scan failed"
+  },
+  "view": {
+    "byLocation": "By location",
+    "byType": "By type"
+  },
+  "columns": {
+    "name": "Name",
+    "path": "Path",
+    "size": "Size",
+    "files": "Files",
+    "level": "Level"
+  },
+  "group": {
+    "selectAll": "Select all clearable items in this group",
+    "total": "{{size}}"
+  },
+  "levels": {
+    "safe": "Safe to clear",
+    "redownload": "Re-download",
+    "lossy": "Data loss",
+    "protected": "Protected"
+  },
+  "item": {
+    "error": "Scan failed: {{error}}",
+    "notClearable": "This item cannot be cleared",
+    "needsIdle": "Clearing needs no running tasks"
+  },
+  "selection": {
+    "summary": "{{value}} selected, {{size}} in total",
+    "empty": "Tick the items to clear",
+    "clear": "Clear selected"
+  },
+  "busy": {
+    "title": "{{value}} task(s) running",
+    "body": "Image cache, trailer cache, unreferenced resources, upscaling tools and semantic models can only be cleared when no task is running. Pause the queue on the Tasks page and wait for running tasks to finish.",
+    "goTasks": "Go to Tasks"
+  },
+  "confirm": {
+    "title": "Confirm clearing",
+    "body": "The following {{value}} item(s), {{size}} in total, will be cleared:",
+    "lossyTitle": "These items lose data and cannot be recovered:",
+    "redownloadNote": "Items marked Re-download are fetched or rebuilt when needed again, which may be slower or use quota.",
+    "acknowledge": "I understand these cannot be recovered",
+    "confirm": "Clear",
+    "cancel": "Cancel"
+  },
+  "result": {
+    "title": "Clear results",
+    "freed": "{{size}} freed in total",
+    "freedToast": "Cleared, {{size}} freed",
+    "dismiss": "Dismiss",
+    "entry": "{{size}} freed",
+    "movedToUndo": "Test mode is on: content was moved into the undo area, no space was actually freed",
+    "status": {
+      "cleared": "Cleared",
+      "partial": "Partly cleared",
+      "failed": "Failed",
+      "nothing": "Nothing to clear"
+    }
+  },
+  "types": {
+    "database": {
+      "name": "Database",
+      "note": "The main database holding metadata, tasks and settings. Cannot be cleared."
+    },
+    "database_backup": {
+      "name": "Pre-migration database backups",
+      "note": "Copies kept automatically when upgrading, only used to roll back a bad upgrade. Safe to clear."
+    },
+    "config": {
+      "name": "Config and access tokens",
+      "note": "config.toml and token files; losing them means reconfiguring. Cannot be cleared."
+    },
+    "image_cache": {
+      "name": "Image cache",
+      "note": "Covers, posters and stills used by titles and actors. Downloaded again on the next organize or browse; images removed upstream may be unrecoverable."
+    },
+    "trailer_cache": {
+      "name": "Trailer cache",
+      "note": "Downloaded trailer videos, usually the biggest item. Downloaded again when organizing."
+    },
+    "unreferenced_resources": {
+      "name": "Unreferenced resources",
+      "note": "Downloads no title or actor refers to any more, judged the same way as the Cleanup task. Safe to clear."
+    },
+    "untracked_resources": {
+      "name": "Untracked files in resources",
+      "note": "Files in the resources folder with no database record, such as interrupted downloads. Cannot be cleared here."
+    },
+    "translation_cache": {
+      "name": "Translation cache",
+      "note": "Texts already translated. Clearing means translating them again, which uses LLM quota."
+    },
+    "semantic_index": {
+      "name": "Semantic search index",
+      "note": "Vectors of covers and stills. Semantic search stops working until the index task is run again."
+    },
+    "semantic_models": {
+      "name": "Semantic search models",
+      "note": "Local model files. Downloaded again when the index task starts."
+    },
+    "sr_tools": {
+      "name": "Upscaling tools",
+      "note": "Super-resolution programs. Downloaded again the next time upscaling is used."
+    },
+    "gfriends_index": {
+      "name": "Actor avatar index",
+      "note": "Index and version marker of the avatar library. Downloaded again the next time actor avatars are fetched."
+    },
+    "agent_sessions": {
+      "name": "Assistant sessions",
+      "note": "All conversations with the Amane assistant. Cannot be recovered after clearing."
+    },
+    "plugins": {
+      "name": "Source plugins",
+      "note": "Installed source plugins and their data. Cannot be cleared; uninstall them on the Plugins page."
+    },
+    "test_mode": {
+      "name": "Test mode journal",
+      "note": "Records of test mode operations, needed to undo them. Cannot be cleared; handle it in the Test mode section of Settings."
+    },
+    "watermarks": {
+      "name": "Custom badges",
+      "note": "Badge images you put in the data directory. Cannot be cleared."
+    },
+    "other_data": {
+      "name": "Other files",
+      "note": "Uncategorised files in the data directory. Cannot be cleared, to be safe."
+    },
+    "app_logs": {
+      "name": "Application logs",
+      "note": "Application and request logs with their rotated backups. The file currently being written is emptied, not deleted. Safe to clear."
+    },
+    "task_logs": {
+      "name": "Task logs and debug captures",
+      "note": "Per-task logs and captures. The Tasks page will no longer show logs or replays of those tasks. Queued and running tasks are untouched. Safe to clear."
+    },
+    "library_trash": {
+      "name": "Old image recycle bin",
+      "note": "Old images replaced during organizing. They can no longer be restored from the Old image recycle bin. With test mode on they are moved into the undo area instead of deleted."
+    },
+    "library_undo": {
+      "name": "Test mode undo area",
+      "note": "Original files kept by test mode, needed to undo. Cannot be cleared here; handle it in the Test mode section of Settings."
+    }
+  }
+}

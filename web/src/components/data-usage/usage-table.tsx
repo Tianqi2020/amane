@@ -1,0 +1,193 @@
+import { Badge, Checkbox, Table, Text, Tooltip } from "@mantine/core";
+import { useTranslation } from "react-i18next";
+import type { DataUsageItem } from "@/client/types.gen";
+import { useUsageLabels } from "@/hooks/use-usage-labels";
+import {
+  LEVEL_COLOR,
+  isSelectable,
+  sumBytes,
+  type UsageGroup,
+  type UsageView,
+} from "@/lib/data-usage";
+import { formatFileSize } from "@/lib/utils";
+
+const NOWRAP = { whiteSpace: "nowrap" } as const;
+/** 徽标默认在窄列里被省略号截断; 级别文字必须完整显示. */
+const BADGE_STYLES = {
+  root: { width: "max-content", maxWidth: "none", overflow: "visible", flexShrink: 0 },
+  label: { overflow: "visible", textOverflow: "clip" },
+} as const;
+
+interface UsageTableProps {
+  groups: UsageGroup[];
+  view: UsageView;
+  selected: ReadonlySet<string>;
+  runningTasks: number;
+  onToggleItem: (key: string) => void;
+  onToggleGroup: (group: UsageGroup, checked: boolean) => void;
+}
+
+/** 位置 / 类型两种视角共用的分组表: 组标题可整组勾选, 行内勾选只作用于可清除的项. */
+export function UsageTable({
+  groups,
+  view,
+  selected,
+  runningTasks,
+  onToggleItem,
+  onToggleGroup,
+}: UsageTableProps) {
+  const { t } = useTranslation("dataUsage");
+  const labels = useUsageLabels();
+
+  function groupHead(group: UsageGroup): { title: string; note?: string; sample?: DataUsageItem } {
+    const first = group.items[0];
+    if (view === "type" && first) {
+      return {
+        title: labels.typeName(first.type),
+        note: labels.typeNote(first.type),
+        sample: first,
+      };
+    }
+    const where = group.location;
+    if (where) {
+      return {
+        title: labels.locationName({ location: where.location, location_label: where.label }),
+      };
+    }
+    return { title: group.id };
+  }
+
+  function disabledReason(item: DataUsageItem): string | null {
+    if (item.error) return t("item.error", { error: item.error });
+    if (!item.clearable) return t("item.notClearable");
+    if (item.needs_idle_worker === true && runningTasks > 0) return t("item.needsIdle");
+    return null;
+  }
+
+  return (
+    <Table.ScrollContainer minWidth={860}>
+      <Table verticalSpacing="xs" highlightOnHover>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th w={40} />
+            <Table.Th>{t("columns.name")}</Table.Th>
+            <Table.Th>{t("columns.path")}</Table.Th>
+            <Table.Th ta="right" style={NOWRAP}>
+              {t("columns.size")}
+            </Table.Th>
+            <Table.Th ta="right" style={NOWRAP}>
+              {t("columns.files")}
+            </Table.Th>
+            <Table.Th style={NOWRAP}>{t("columns.level")}</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {groups.map((group) => {
+            const selectable = group.items.filter((item) => isSelectable(item, runningTasks));
+            const picked = selectable.filter((item) => selected.has(item.key)).length;
+            const head = groupHead(group);
+            return [
+              <Table.Tr key={`g:${group.id}`} bg="var(--mantine-color-default-hover)">
+                <Table.Td>
+                  <Checkbox
+                    aria-label={t("group.selectAll")}
+                    checked={selectable.length > 0 && picked === selectable.length}
+                    indeterminate={picked > 0 && picked < selectable.length}
+                    disabled={selectable.length === 0}
+                    onChange={(event) => onToggleGroup(group, event.currentTarget.checked)}
+                  />
+                </Table.Td>
+                <Table.Td colSpan={2}>
+                  <Text fw={600} size="sm">
+                    {head.title}
+                  </Text>
+                  {head.note ? (
+                    <Text size="xs" c="dimmed">
+                      {head.note}
+                    </Text>
+                  ) : null}
+                </Table.Td>
+                <Table.Td ta="right" style={NOWRAP}>
+                  <Text fw={600} size="sm">
+                    {formatFileSize(sumBytes(group.items))}
+                  </Text>
+                </Table.Td>
+                <Table.Td />
+                <Table.Td style={NOWRAP}>
+                  {head.sample ? (
+                    <Badge
+                      color={LEVEL_COLOR[head.sample.level]}
+                      variant="light"
+                      styles={BADGE_STYLES}
+                    >
+                      {labels.levelName(head.sample.level)}
+                    </Badge>
+                  ) : null}
+                </Table.Td>
+              </Table.Tr>,
+              ...group.items.map((item) => {
+                const reason = disabledReason(item);
+                const check = (
+                  <Checkbox
+                    aria-label={labels.typeName(item.type)}
+                    checked={selected.has(item.key)}
+                    disabled={reason != null}
+                    onChange={() => onToggleItem(item.key)}
+                  />
+                );
+                return (
+                  <Table.Tr key={item.key} data-key={item.key}>
+                    <Table.Td>
+                      {reason != null ? (
+                        <Tooltip label={reason}>
+                          <span>{check}</span>
+                        </Tooltip>
+                      ) : (
+                        check
+                      )}
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="sm">
+                        {view === "location"
+                          ? labels.typeName(item.type)
+                          : labels.locationName(item)}
+                      </Text>
+                      {view === "location" ? (
+                        <Text size="xs" c="dimmed">
+                          {labels.typeNote(item.type)}
+                        </Text>
+                      ) : null}
+                      {item.error ? (
+                        <Text size="xs" c="red">
+                          {t("item.error", { error: item.error })}
+                        </Text>
+                      ) : null}
+                    </Table.Td>
+                    <Table.Td maw={320}>
+                      <Tooltip label={item.path} multiline maw={560}>
+                        <Text size="xs" ff="monospace" truncate="end">
+                          {item.path}
+                        </Text>
+                      </Tooltip>
+                    </Table.Td>
+                    <Table.Td ta="right" style={NOWRAP}>
+                      <Text size="sm">{formatFileSize(item.size_bytes)}</Text>
+                    </Table.Td>
+                    <Table.Td ta="right" style={NOWRAP}>
+                      <Text size="sm">{item.file_count}</Text>
+                    </Table.Td>
+                    <Table.Td style={NOWRAP}>
+                      <Badge color={LEVEL_COLOR[item.level]} variant="light" styles={BADGE_STYLES}>
+                        {labels.levelName(item.level)}
+                      </Badge>
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              }),
+            ];
+          })}
+        </Table.Tbody>
+      </Table>
+    </Table.ScrollContainer>
+  );
+}
