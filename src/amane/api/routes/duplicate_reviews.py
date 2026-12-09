@@ -178,7 +178,7 @@ async def _split_into_siblings(repo: RepoDep, media: MediaFile, other: MediaFile
     summary = await asyncio.to_thread(nfo_summary, media, library.trailer_pattern if library is not None else None)
     year = summary.year if summary is not None else None
     siblings = await repo.list_metadata_by_number(metadata.number)
-    target = match_sibling(siblings, year, exclude_id=metadata.id)
+    target = match_sibling(siblings, year, exclude_id=metadata.id, near=True)
     if target is None:
         target = await repo.upsert_metadata(
             metadata.number,
