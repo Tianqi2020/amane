@@ -63,6 +63,8 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.protocol import TaskHandler
+    from ..handlers.review_retry import ReviewRetryService
+    from ..llm.adjudicator import ConflictAdjudicator
     from ..media import ResourceStore
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
@@ -244,6 +246,8 @@ class AppRuntime:
     semantic: SemanticService | None = None
     browser: BrowserPool | None = None
     r18_handle: R18Handle | None = None
+    review_retry: ReviewRetryService | None = None
+    """审核页「重试」的执行与进度; 首次使用时由接口层创建."""
     resume_pending: bool = False
     resume_scope: frozenset[int] = frozenset()
     """启动清扫后排队的刮削 / 整理 / 演员刮削 / 刷新的 id 集合: 待决定的恢复只处理它们."""
@@ -301,6 +305,11 @@ class AppRuntime:
     def _hot_key(self) -> str:
         """重建所依赖的热配置指纹: 去掉改动即时生效、与 worker / 处理器 / 网络栈无关的分区."""
         return self.config.hot.model_dump_json(exclude=REBUILD_INERT_SECTIONS)
+
+    def current_adjudicator(self) -> ConflictAdjudicator | None:
+        """当前 worker 的刮削处理器所用的裁决器 (随热配置重建而更新); 未启用或缺密钥时为 None."""
+        handler = self.worker.handler(TaskType.SCRAPE)
+        return handler.adjudicator if isinstance(handler, ScrapeHandler) else None
 
     def _apply_instant_settings(self) -> None:
         hot = self.config.hot
