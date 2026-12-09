@@ -88,6 +88,8 @@ def _scan_data_dir_sync(
 
     for kind, paths in data_dir_groups(data_dir).items():
         size, files = files_usage(paths)
+        if files == 0 and kind is not DataUsageType.DATABASE:
+            continue
         if kind is DataUsageType.OTHER_DATA:
             shown = ", ".join(path.name for path in paths)
             path_text = f"{data_dir}{os.sep}{shown}"
