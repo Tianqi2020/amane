@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,7 +31,21 @@ EXTRAFANART_DIRNAME = "extrafanart"
 
 _DIGITS = re.compile(r"(\d+)")
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".flv", ".webm", ".rmvb", ".iso", ".strm")
-_SEGMENT_SUFFIX_RE = re.compile(r"(?i)(?:[-_. ]?(?:cd\d+|part\d+|pt\d+)|[-_. ](?:uc|ch|c|u))$")
+# cd / part / pt 前必须是分隔符或数字: abcd123 与 abcd456 是两部片, ABC-123cd2 与 ABC-123 是同一部.
+_SEGMENT_SUFFIX_RE = re.compile(r"(?i)(?:[-_. ](?:cd|part|pt)\d+|(?<=\d)(?:cd|part|pt)\d+|[-_. ](?:uc|ch|c|u))$")
+SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".idx")
+_SIDECAR_SUFFIX_RE = re.compile(
+    r"(?i)^(.+)-(?:poster|thumb|fanart|trailer|landscape|cover|folder|banner|logo|clearart)$"
+)
+_SUBTITLE_LANG_RE = re.compile(r"(?i)\.[a-z]{2,8}(?:-[a-z]{2,4})?$")
+
+
+@dataclass(frozen=True)
+class LegacyContext:
+    """整理任务级的上下文: 扫描设置里的视频扩展名, 与任务开始时 (移动任何视频之前) 各源目录里的片数快照."""
+
+    video_extensions: frozenset[str] = frozenset()
+    known_titles: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -96,21 +110,45 @@ def _title_key(stem: str) -> str:
     return key
 
 
-def sole_title(directory: Path, video: Path) -> bool:
-    """目录里的视频按番号归并后只有 ``video`` 这一部. 读不了目录时按「不止一部」处理 (不认领共用文件)."""
-    keys = {_title_key(video.stem)}
+def title_keys(directory: Path, video_extensions: Iterable[str] = ()) -> frozenset[str]:
+    """目录里出现过的片 (按番号归并后的名字): 现有视频, 以及旧刮削留下的痕迹 -- ``X.nfo``、带前缀的
+    ``X-poster`` / ``-thumb`` / ``-fanart`` / ``-trailer``、字幕 ``X.srt`` / ``X.zh.srt``. 视频被移走后
+    痕迹还在, 所以后一部片不会因为目录里只剩自己而认领共用文件. 读不了目录时返回空集合."""
+    exts = {e.lower() for e in video_extensions} | set(VIDEO_EXTENSIONS)
+    keys: set[str] = set()
     try:
         for entry in directory.iterdir():
-            # 预告片 (X-trailer.mp4 / trailer.mp4) 不是另一部片.
-            if (
-                entry.suffix.lower() in VIDEO_EXTENSIONS
-                and not entry.stem.lower().endswith("trailer")
-                and entry.is_file()
-            ):
-                keys.add(_title_key(entry.stem))
+            if not entry.is_file():
+                continue
+            stem, suffix = entry.stem, entry.suffix.lower()
+            sidecar = _SIDECAR_SUFFIX_RE.match(stem)
+            if sidecar is not None:
+                keys.add(_title_key(sidecar.group(1)))
+            elif suffix in SUBTITLE_EXTENSIONS:
+                keys.add(_title_key(_SUBTITLE_LANG_RE.sub("", stem)))
+                keys.add(_title_key(stem))
+            elif (suffix == ".nfo" or suffix in exts) and stem.lower() != "trailer":  # 无前缀 trailer.mp4 不是另一部片
+                keys.add(_title_key(stem))
+    except OSError:
+        return frozenset()
+    return frozenset(keys)
+
+
+def sole_title(
+    directory: Path,
+    video: Path,
+    video_extensions: Iterable[str] = (),
+    known: frozenset[str] = frozenset(),
+) -> bool:
+    """目录里的片 (现有视频 + 旧刮削痕迹 + 任务开始时的快照 ``known``) 按番号归并后只有 ``video`` 这一部.
+    读不了目录时按「不止一部」处理 (不认领共用文件)."""
+    if not directory.is_dir():
+        return False
+    try:
+        next(directory.iterdir(), None)
     except OSError:
         return False
-    return len(keys) == 1
+    return (title_keys(directory, video_extensions) | known | {_title_key(video.stem)}) == {_title_key(video.stem)}
 
 
 def _names_title(path: Path, video: Path, metadata: Metadata) -> bool:
@@ -146,6 +184,8 @@ def find_legacy_assets(
     target_fanart: Path | None = None,
     target_trailer: Path | None = None,
     target_extrafanart_dir: Path | None = None,
+    video_extensions: Iterable[str] = (),
+    known_titles: Mapping[str, frozenset[str]] | None = None,
 ) -> LegacyAssets:
     """同步, 调用方放进线程. ``target_*`` 是新位置的路径, 与旧文件同一路径的候选被跳过.
 
@@ -167,7 +207,7 @@ def find_legacy_assets(
         parent = path.parent
         key = path_key(parent)
         if key not in sole_cache:
-            sole_cache[key] = sole_title(parent, video) if parent.is_dir() else False
+            sole_cache[key] = sole_title(parent, video, video_extensions, (known_titles or {}).get(key, frozenset()))
         return sole_cache[key]
 
     def candidates(kind: str, templated_path: Path | None, extensions: Sequence[str], *, image: bool) -> list[Path]:
@@ -227,3 +267,9 @@ def find_legacy_assets(
             files=skipped_shared,
         )
     return assets
+
+
+def snapshot_titles(directories: Iterable[Path], video_extensions: Iterable[str] = ()) -> dict[str, frozenset[str]]:
+    """同步, 调用方放进线程: 每个目录里此刻的片 (见 ``title_keys``), 键是 ``path_key(目录)``."""
+    exts = tuple(video_extensions)
+    return {path_key(d): title_keys(d, exts) for d in directories}
