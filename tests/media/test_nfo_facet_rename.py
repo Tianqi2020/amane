@@ -316,3 +316,19 @@ async def test_file_patch_in_test_mode_is_journaled(tmp_path: Path, test_mode_jo
     assert NEW_STUDIO in nfo.read_text(encoding="utf-8")
     assert test_mode_journal.effective_entries()
     assert not list(video.parent.glob("*.tmp"))
+
+
+@pytest.mark.parametrize(
+    ("genre", "rename", "expected"),
+    [
+        pytest.param("VR専用", ("ＶＲ専用", "ＶＲ专用"), "VR専用", id="VR 固定写法不动"),
+        pytest.param("ＶＲ専用", ("ＶＲ専用", "ＶＲ专用"), "ＶＲ専用", id="全角 VR 写法也不动"),
+        pytest.param("中出し", ("中出し", "内射"), "内射", id="普通标签照改"),
+    ],
+)
+def test_tag_rename_never_touches_vr_spellings(genre: str, rename: tuple[str, str], expected: str) -> None:
+    text = f"<movie>\n  <genre>{genre}</genre>\n</movie>\n"
+
+    patched = _patch(text, _rename(FacetKind.TAG, *rename))
+
+    assert f"<genre>{expected}</genre>" in patched
