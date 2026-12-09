@@ -80,8 +80,8 @@ class WaapCrawler(Crawler):
         for item in html.xpath('//ul[contains(@class,"title_shosai")]/li'):
             match = _LABEL.match(_clean("".join(item.xpath(".//text()").getall())))
             if match:
-                links = extract_all_texts(item, ".//a/text()")
-                fields[match.group(1)] = (match.group(2), links)
+                anchors = extract_all_texts(item, ".//a/text()")
+                fields[match.group(1)] = (match.group(2), anchors)
 
         number = fields.get("品番", ("", []))[0]
         if not number or number == _NO_VALUE:
