@@ -145,6 +145,9 @@ class LLMTranslator:
 
         return None
 
+    async def is_cached_output(self, text: str, field: MetadataField) -> bool:
+        return self._cache is not None and await self._cache.has_output(text, field)
+
     async def _translate_llm(
         self, text: str, target: Language, field: MetadataField, system_prompt: str, *, use_cache: bool
     ) -> str | None:

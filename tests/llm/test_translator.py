@@ -587,3 +587,29 @@ class TestGarbledOutput:
         assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) == "你好世界"
         assert len(calls) == 1
         assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) == "你好世界"
+
+
+class TestCachePurgeAndOutputs:
+    @pytest.mark.asyncio
+    async def test_garbled_rows_purged_on_open(self, tmp_path) -> None:
+        path = tmp_path / "t.db"
+        first = TranslationCache(path)
+        await first.put("a", Language.ZH_CN, MetadataField.TITLE, "p", "坏�译文")
+        await first.put("b", Language.ZH_CN, MetadataField.TITLE, "p", "好译文")
+        await first.close()
+
+        second = TranslationCache(path)
+        assert await second.get("a", Language.ZH_CN, MetadataField.TITLE, "p") is None
+        assert await second.get("b", Language.ZH_CN, MetadataField.TITLE, "p") == "好译文"
+        await second.close()
+
+    @pytest.mark.asyncio
+    async def test_has_output(self, tmp_path) -> None:
+        cache = TranslationCache(tmp_path / "t.db")
+        await cache.put("a", Language.ZH_CN, MetadataField.TITLE, "p", "译文")
+        translator = _translator(_recording_model()[0], cache)
+        assert await cache.has_output("译文", MetadataField.TITLE) is True
+        assert await cache.has_output("译文", MetadataField.PLOT) is False
+        assert await translator.is_cached_output("译文", MetadataField.TITLE) is True
+        assert await translator.is_cached_output("别的", MetadataField.TITLE) is False
+        await cache.close()
