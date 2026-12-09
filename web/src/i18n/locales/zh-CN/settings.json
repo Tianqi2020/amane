@@ -1478,7 +1478,7 @@
     "next_import": "只在下一次导入时生效",
     "new_items": "只影响之后新处理的影片, 已处理的不会重做"
   },
-  "saveNote": "保存后, 之后开始的任务使用新设置; 已经在运行的任务继续用旧设置运行完.",
+  "saveNote": "保存后, 之后开始的任务使用新设置; 正在运行的任务接下来的步骤也使用新设置, 已经完成的步骤仍是旧设置.",
   "siteCookie": {
     "title": "导入 Cookie",
     "import": "导入 Cookie",
@@ -1507,6 +1507,55 @@
       "network": "无法判断: 请求失败 ({{failure}})",
       "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
       "sent": "本次请求带上的 Cookie: {{names}}"
+    }
+  },
+  "savedHint": {
+    "tasks": "当前有 {{count}} 个任务正在运行或排队. 运行中的任务接下来的步骤会使用新设置, 已经完成的步骤仍是旧设置.",
+    "affected": "{{count}} 部片受影响, 可只重做: {{stages}}.",
+    "separator": "、",
+    "open": "查看受影响的片"
+  },
+  "provenance": {
+    "title": "受影响的片",
+    "badge": "{{count}} 个步骤受影响",
+    "intro": "当前代码版本 {{version}}. 影片各步骤按记录时的设置与代码版本得出; 设置更改或代码更新后, 受影响的片可以只重做对应步骤.",
+    "stages": {
+      "aggregate": "查站与字段汇总",
+      "translate": "翻译",
+      "images": "图片",
+      "legacy_nfo": "旧 NFO 导入",
+      "nfo_write": "写 NFO"
+    },
+    "settingsChanged": "设置已更改, 受影响 {{count}} 部",
+    "codeChanged": "代码更新过 {{count}} 部",
+    "show": "查看",
+    "hide": "收起",
+    "loadError": "加载受影响的片失败",
+    "selectPage": "选择本页全部",
+    "selectAll": "选择该步骤全部 {{count}} 部",
+    "clearSelection": "取消选择",
+    "pageSelected": "已选择本页 {{count}} 部.",
+    "allSelected": "已选择该步骤全部 {{count}} 部.",
+    "moreKeys": " 等 {{count}} 项",
+    "col": {
+      "number": "番号",
+      "recordedAt": "记录时间",
+      "changedKeys": "更改的设置"
+    },
+    "redo": "只重做这一步 ({{count}})",
+    "redoHint": {
+      "aggregate": "重做方式: 重新刮削, 不使用任何缓存, 重新查询各来源.",
+      "translate": "重做方式: 重新刮削, 复用来源缓存, 不使用译文缓存, 重新翻译.",
+      "images": "重做方式: 重新刮削, 复用两种缓存, 按当前设置重新处理图片.",
+      "legacy_nfo": "重做方式: 带旧 NFO 导入重新刮削; 影片需要有挂载的视频文件.",
+      "nfo_write": "重做方式: 对媒体库内的文件重新整理, 重写 NFO 与附属资源; 若媒体库的路径模板更改过, 文件会随之移动."
+    },
+    "result": {
+      "dispatched": "已派发 {{count}} 部影片的重做任务",
+      "alreadyQueued": "{{count}} 部已有排队或运行中的任务, 未重复派发",
+      "noFile": "{{count}} 部没有可用的文件",
+      "missing": "{{count}} 部影片已不存在",
+      "separator": "; "
     }
   }
 }
