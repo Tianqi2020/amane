@@ -32,6 +32,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
+from .actor_stage_name import is_actor_scraped
 from .duration_review import check_durations, release_completed_copy
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import source_identity_finding, update_identity
@@ -623,7 +624,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """为尚未刮削的影片演员描述 ACTOR_SCRAPE 后继; 失败不阻断主流程.
 
         ``meta.actors`` 已是 FacetRule 后的规范名, 与 sync_metadata_facets 创建的 Actor 对应, 缺失名静默跳过.
-        跳过 ``Actor.raw`` 非空者 (站点快照可复用).
+        跳过已有站点快照者 (快照可复用); 只有 sougouwiki 的艺名核对快照不算.
         ``priority=-1``: 批量产生的演员任务不能抢占影片任务.
         """
         if not self._hot().actor_scraping.auto_scrape or not actor_names:
@@ -638,7 +639,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     priority=-1,
                 )
                 for actor in actors
-                if actor.id is not None and not actor.raw
+                if actor.id is not None and not is_actor_scraped(actor.raw)
             ]
         except Exception:
             current().warning("failed to build actor scrape followups", actors=actor_names)
