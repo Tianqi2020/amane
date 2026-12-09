@@ -74,7 +74,10 @@ async def merge_facet_dedup_review(
     names = list(dict.fromkeys(req.names)) if req.names is not None else list(review.names)
     if not set(names) <= set(review.names) or len(names) < 2:
         raise HTTPException(status_code=422, detail="要合并的写法必须是这一组里的至少两个")
-    merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
+    try:
+        merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     if merged is None:
         raise HTTPException(status_code=409, detail="这一组的名字已经变了, 请重新查找重复")
     task_ids = await submit_change_sync(repo, config, review.kind, merged.change, reorganize=req.reorganize)
@@ -96,9 +99,10 @@ async def reject_facet_dedup_review(review_id: int, repo: RepoDep) -> FacetDedup
 
 @router.post("/{review_id}/undo")
 async def undo_facet_dedup_review(review_id: int, repo: RepoDep, config: ConfigDep) -> FacetDedupActionResponse:
-    """撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名一并删除, 并同步改回 NFO.
+    """撤销已合并的一组: 名字仍是标准名的影片改回合并前, 合并写下的别名规则还原, 并同步改回 NFO.
 
-    收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销, 否则 409.
+    收藏和演员的人物资料没有记录, 不还原. 只有「已合并」「已自动合并」可以撤销; 合并后相关规则又被改过时
+    无法自动撤销. 两种情况都返回 409 并带原因.
     """
     existing = await repo.get_facet_dedup_review(review_id)
     if existing is None:
