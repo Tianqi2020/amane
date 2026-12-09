@@ -144,7 +144,7 @@ async def test_two_failures_return_none(fake_run: Any, tmp_path: Any, response: 
     with capture_logs() as logs:
         assert await _client(tmp_path).ask("A-1", "s", "u") is None
     assert len(fake.calls) == 2
-    assert [e for e in logs if e["log_level"] == "warning" and e["event"] == "adjudicator request failed"]
+    assert [e for e in logs if e["log_level"] == "warning" and e["event"] == "claude cli request failed"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -300,12 +300,63 @@ def test_build_facet_grouper_api_unchanged() -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_facet_grouper_respects_cli_max_concurrency(fake_run: Any) -> None:
+async def test_facet_grouper_respects_cli_max_concurrency(fake_run: Any, tmp_path: Any) -> None:
     fake = fake_run(_done(_stdout(FACET_ANSWER)), delay=0.05)
     grouper = build_facet_grouper(
-        NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, cli_max_concurrency=2)
+        NfoImportConfig(
+            llm_enabled=True,
+            provider=NfoLlmProvider.CLAUDE_CLI,
+            cli_max_concurrency=2,
+            cli_workdir=str(tmp_path / "w"),
+        )
     )
     assert grouper is not None
     items = [DedupItem("A社", 3), DedupItem("Ａ社", 1)]
     await asyncio.gather(*(grouper.group(FacetKind.STUDIO, items, []) for _ in range(6)))
     assert fake.peak == 2
+
+
+def _handlers(nfo: NfoImportConfig) -> Any:
+    from unittest.mock import MagicMock
+
+    from amane.app.runtime import build_handlers
+    from amane.config import HotSettings
+
+    hot = HotSettings()
+    hot.nfo_import = nfo
+    return build_handlers(MagicMock(), MagicMock(), MagicMock(), MagicMock(), hot, semantic=MagicMock())
+
+
+def test_build_handlers_share_one_cli_client(tmp_path: Any) -> None:
+    from amane.db.models import TaskType
+
+    nfo = NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, cli_workdir=str(tmp_path / "w"))
+    handlers = _handlers(nfo)
+    adjudicator = handlers[TaskType.SCRAPE]._adjudicator
+    grouper = handlers[TaskType.FACET_DEDUP]._grouper
+    assert isinstance(adjudicator, ClaudeCliAdjudicator) and isinstance(grouper, ClaudeCliFacetGrouper)
+    assert adjudicator._client is grouper._client
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cooldown_in_adjudicator_stops_facet_grouper_too(fake_run: Any, tmp_path: Any) -> None:
+    from amane.db.models import TaskType
+
+    nfo = NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, cli_workdir=str(tmp_path / "w"))
+    handlers = _handlers(nfo)
+    adjudicator = handlers[TaskType.SCRAPE]._adjudicator
+    grouper = handlers[TaskType.FACET_DEDUP]._grouper
+    fake = fake_run(_done(_stdout("usage limit reached"), 1))
+    assert await adjudicator._client.ask("A-1", "s", "u") is None
+    calls = len(fake.calls)
+    assert calls >= 1
+    items = [DedupItem("A社", 3), DedupItem("Ａ社", 1)]
+    assert await grouper.group(FacetKind.STUDIO, items, []) is None
+    assert len(fake.calls) == calls
+
+
+def test_build_handlers_api_provider_builds_no_cli_client() -> None:
+    from amane.db.models import TaskType
+
+    handlers = _handlers(NfoImportConfig(llm_enabled=True, api_key="k"))
+    assert isinstance(handlers[TaskType.FACET_DEDUP]._grouper, LLMFacetGrouper)
