@@ -262,6 +262,10 @@
           }
         }
       },
+      "skip_organized": {
+        "label": "跳过已整理的文件",
+        "description": "仅自动整理使用: 已按当前刮削结果整理过的文件直接跳过"
+      },
       "prune_empty_dirs": {
         "label": "删除腾空的目录",
         "description": "移动后删除本次腾空的目录; 复制 / 硬链接 / 符号链接方式无效"
@@ -549,7 +553,8 @@
       "retranslate": "重新翻译",
       "schedule": "定时任务",
       "loose": "零散任务",
-      "history": "历史任务"
+      "history": "历史任务",
+      "submit": "提交任务"
     },
     "source": {
       "tasks_batch_submit": "批量提交",
@@ -586,9 +591,13 @@
     "organizeWaiting": "整理等待放行",
     "taskTotal": "共 {{count}} 项",
     "clearTitle": "清除已完成",
-    "clearMessage": "清除所有整组都已完成的请求 (含组内任务记录)? 仍有未完成或失败任务的请求会跳过。",
-    "clearDone": "已清除 {{cleared}} 组, 跳过 {{skipped}} 组",
+    "clearMessage": "清除各请求里已完成和已取消的任务记录？失败的、排队中和运行中的任务不动；清空后请求一并移除。",
+    "clearDone": "已清除 {{deleted}} 个任务，{{cleared}} 个请求已清空，{{skipped}} 个请求保留",
     "viewGroups": "按请求",
-    "viewTasks": "全部任务"
+    "viewTasks": "全部任务",
+    "cancelled": "已取消 {{count}}",
+    "awaitingReview": "等审核 {{count}}",
+    "clearIncludeFailed": "含失败",
+    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}"
   }
 }

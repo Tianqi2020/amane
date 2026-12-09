@@ -10994,6 +10994,11 @@ export const OrganizeResultSchema = {
             type: 'integer',
             title: 'Skipped'
         },
+        already_organized: {
+            type: 'integer',
+            title: 'Already Organized',
+            default: 0
+        },
         conflicted: {
             type: 'integer',
             title: 'Conflicted'
@@ -11083,6 +11088,12 @@ export const OrganizeSubmissionSchema = {
             ],
             title: 'Media File Ids',
             description: '勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引'
+        },
+        skip_organized: {
+            type: 'boolean',
+            title: 'Skip Organized',
+            description: '自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized',
+            default: false
         },
         prune_empty_dirs: {
             type: 'boolean',
@@ -15572,6 +15583,46 @@ export const TaskChildStatusCountsSchema = {
     description: '直接后继按状态计数. 四字段之和等于 child_count.'
 } as const;
 
+export const TaskGroupClearGroupSchema = {
+    properties: {
+        group_id: {
+            type: 'integer',
+            title: 'Group Id'
+        },
+        deleted: {
+            type: 'integer',
+            title: 'Deleted',
+            default: 0
+        },
+        skipped_status: {
+            type: 'integer',
+            title: 'Skipped Status',
+            default: 0
+        },
+        skipped_pending_descendants: {
+            type: 'integer',
+            title: 'Skipped Pending Descendants',
+            default: 0
+        },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
+        removed: {
+            type: 'boolean',
+            title: 'Removed',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'group_id'
+    ],
+    title: 'TaskGroupClearGroup',
+    description: '一个组的清除结果 (任务数).'
+} as const;
+
 export const TaskGroupClearRequestSchema = {
     properties: {
         group_ids: {
@@ -15592,7 +15643,7 @@ export const TaskGroupClearRequestSchema = {
         include_failed: {
             type: 'boolean',
             title: 'Include Failed',
-            description: '含失败任务的组也算「完成」',
+            description: '同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)',
             default: false
         }
     },
@@ -15616,6 +15667,28 @@ export const TaskGroupClearResponseSchema = {
             type: 'integer',
             title: 'Deleted Tasks',
             default: 0
+        },
+        skipped_status: {
+            type: 'integer',
+            title: 'Skipped Status',
+            default: 0
+        },
+        skipped_pending_descendants: {
+            type: 'integer',
+            title: 'Skipped Pending Descendants',
+            default: 0
+        },
+        skipped_failed_descendants: {
+            type: 'integer',
+            title: 'Skipped Failed Descendants',
+            default: 0
+        },
+        groups: {
+            items: {
+                $ref: '#/components/schemas/TaskGroupClearGroup'
+            },
+            type: 'array',
+            title: 'Groups'
         }
     },
     type: 'object',
@@ -15642,6 +15715,11 @@ export const TaskGroupCountsSchema = {
         failed: {
             type: 'integer',
             title: 'Failed',
+            default: 0
+        },
+        cancelled: {
+            type: 'integer',
+            title: 'Cancelled',
             default: 0
         }
     },
@@ -15706,6 +15784,11 @@ export const TaskGroupItemSchema = {
             type: 'boolean',
             title: 'Organize Waiting',
             default: false
+        },
+        awaiting_review: {
+            type: 'integer',
+            title: 'Awaiting Review',
+            default: 0
         }
     },
     type: 'object',
@@ -15726,6 +15809,7 @@ export const TaskGroupKindSchema = {
     type: 'string',
     enum: [
         'scan',
+        'submit',
         'batch_submit',
         'resume',
         'retry',

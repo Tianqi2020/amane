@@ -25,6 +25,9 @@ depends_on: str | Sequence[str] | None = None
 _BACKFILL_CHUNK = 5000
 
 
+_REVIEW_TABLES = ("identity_reviews", "duplicate_reviews", "series_folder_reviews")
+
+
 def upgrade() -> None:
     op.create_table(
         "task_groups",
@@ -33,6 +36,7 @@ def upgrade() -> None:
             "kind",
             sa.Enum(
                 "SCAN",
+                "SUBMIT",
                 "BATCH_SUBMIT",
                 "RESUME",
                 "RETRY",
@@ -50,11 +54,16 @@ def upgrade() -> None:
         sa.Column("status", sa.Enum("ACTIVE", "FINISHED", name="taskgroupstatus"), nullable=False),
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
+        sqlite_autoincrement=True,
     )
     op.create_index(op.f("ix_task_groups_created_at"), "task_groups", ["created_at"], unique=False)
     op.create_index(op.f("ix_task_groups_kind"), "task_groups", ["kind"], unique=False)
     op.create_index(op.f("ix_task_groups_status"), "task_groups", ["status"], unique=False)
     op.add_column("tasks", sa.Column("group_id", sa.Integer(), nullable=True))
+    # 整理被审核拦下时记下所属请求分组: 任务页据此按组聚合「等审核」.
+    for table in _REVIEW_TABLES:
+        op.add_column(table, sa.Column("group_id", sa.Integer(), nullable=True))
+        op.create_index(op.f(f"ix_{table}_group_id"), table, ["group_id"], unique=False)
 
     bind = op.get_bind()
     groups = sa.table(
@@ -103,6 +112,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    for table in _REVIEW_TABLES:
+        op.drop_index(op.f(f"ix_{table}_group_id"), table_name=table)
+        op.drop_column(table, "group_id")
     op.drop_index("ix_tasks_group_status_finished", table_name="tasks")
     op.drop_index(op.f("ix_tasks_group_id"), table_name="tasks")
     op.drop_column("tasks", "group_id")

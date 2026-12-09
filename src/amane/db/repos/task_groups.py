@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import Select, case, exists, func, not_, update
+from sqlalchemy import Select, and_, case, exists, func, not_, or_, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import Mapped, aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -16,9 +16,25 @@ from sqlalchemy.sql.functions import count
 from sqlalchemy.sql.selectable import Exists
 from sqlmodel import col, select
 
-from ..models import Task, TaskGroup, TaskGroupKind, TaskGroupStatus, TaskLink, TaskStatus, TaskType
+from ..models import (
+    TASK_CANCEL_ERROR,
+    DuplicateReview,
+    DuplicateReviewStatus,
+    IdentityReview,
+    IdentityReviewStatus,
+    SeriesFolderReview,
+    SeriesFolderReviewStatus,
+    Task,
+    TaskGroup,
+    TaskGroupKind,
+    TaskGroupStatus,
+    TaskLink,
+    TaskStatus,
+    TaskType,
+)
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, chunks
+from .tasks import _ids_with_external_descendants
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _TERMINAL = (TaskStatus.DONE, TaskStatus.FAILED)
@@ -66,16 +82,21 @@ class StatusCounts:
     running: int = 0
     done: int = 0
     failed: int = 0
+    cancelled: int = 0
+    """用户取消的任务 (FAILED + ``TASK_CANCEL_ERROR``): 单独计, 不算失败."""
 
     @property
     def total(self) -> int:
-        return self.queued + self.running + self.done + self.failed
+        return self.queued + self.running + self.done + self.failed + self.cancelled
 
     @property
     def remaining(self) -> int:
         return self.queued + self.running
 
-    def add(self, status: TaskStatus, n: int) -> None:
+    def add(self, status: TaskStatus, n: int, *, cancelled: bool = False) -> None:
+        if cancelled and status is TaskStatus.FAILED:
+            self.cancelled += n
+            return
         match status:
             case TaskStatus.QUEUED:
                 self.queued += n
@@ -97,9 +118,23 @@ class TaskGroupStats:
 
     @property
     def percent(self) -> int:
-        """已结束 (完成 + 失败) 占比, 向下取整, 只有全部结束才到 100."""
+        """已结束 (完成 + 失败 + 已取消) 占比, 向下取整, 只有全部结束才到 100."""
         n = self.total.total
-        return 0 if n == 0 else (self.total.done + self.total.failed) * 100 // n
+        return 0 if n == 0 else (self.total.done + self.total.failed + self.total.cancelled) * 100 // n
+
+
+@dataclass
+class GroupClearOutcome:
+    """按组清除一个组的结果 (任务数, 不是组数)."""
+
+    group_id: int
+    deleted: int = 0
+    deleted_ids: list[int] = field(default_factory=list)
+    protected_ids: list[int] = field(default_factory=list)
+    kept_status: int = 0
+    """状态不可清而留下的任务: 排队 / 运行中, 以及 (未勾含失败时) 失败的."""
+    remaining: int = 0
+    """清完后组里还剩的任务数; 0 才删组行."""
 
 
 @dataclass
@@ -184,6 +219,20 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             return out
         now = _utcnow()
         async with self._session() as session:
+            # 用户取消的任务 (FAILED + TASK_CANCEL_ERROR) 另查一遍, 从失败里拆出来单独计.
+            cancelled_rows = (
+                await session.exec(
+                    select(col(Task.group_id), col(Task.type), count())
+                    .where(col(Task.group_id).in_(ids), col(Task.error) == TASK_CANCEL_ERROR)
+                    .group_by(col(Task.group_id), col(Task.type))
+                )
+            ).all()
+            cancelled: dict[tuple[int, TaskType], int] = {}
+            for gid, task_type, n in cancelled_rows:
+                if gid is not None:
+                    cancelled[(int(gid), task_type if isinstance(task_type, TaskType) else TaskType(task_type))] = int(
+                        n
+                    )
             rows = await session.exec(
                 select(col(Task.group_id), col(Task.type), col(Task.status), count())
                 .where(col(Task.group_id).in_(ids))
@@ -195,8 +244,14 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 stats = out[int(gid)]
                 st = status if isinstance(status, TaskStatus) else TaskStatus(status)
                 tt = task_type if isinstance(task_type, TaskType) else TaskType(task_type)
-                stats.total.add(st, int(n))
-                stats.phases[phase_of(tt)].add(st, int(n))
+                moved = min(int(n), cancelled.get((int(gid), tt), 0)) if st is TaskStatus.FAILED else 0
+                if moved:
+                    cancelled[(int(gid), tt)] -= moved
+                    stats.total.add(TaskStatus.FAILED, moved, cancelled=True)
+                    stats.phases[phase_of(tt)].add(TaskStatus.FAILED, moved, cancelled=True)
+                if int(n) - moved:
+                    stats.total.add(st, int(n) - moved)
+                    stats.phases[phase_of(tt)].add(st, int(n) - moved)
 
             ranked = (
                 select(
@@ -333,49 +388,88 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             )
             return list(rows.all()), int(total or 0)
 
-    async def cleared_candidate_groups(
-        self, group_ids: Sequence[int] | None = None, *, include_failed: bool = False
-    ) -> tuple[list[int], list[int]]:
-        """(整组都完成的组, 因仍有未完成 / 失败任务而跳过的组); 只看有任务的组.
-
-        整组完成 = 没有排队 / 运行中的任务, 且 (``include_failed`` 或没有失败的任务).
-        """
+    async def pending_review_counts_by_group(self, group_ids: Sequence[int]) -> dict[int, int]:
+        """按组聚合仍待处理的审核数 (身份 / 查重 / 系列文件夹): 整理被它们拦下时在审核行记了组号."""
+        ids = list(dict.fromkeys(group_ids))
+        out: dict[int, int] = {}
+        if not ids:
+            return out
         async with self._session() as session:
-            stmt = select(col(TaskGroup.id)).where(_has_task(col(TaskGroup.id)))
+            for model, pending in (
+                (IdentityReview, IdentityReviewStatus.PENDING),
+                (DuplicateReview, DuplicateReviewStatus.PENDING),
+                (SeriesFolderReview, SeriesFolderReviewStatus.PENDING),
+            ):
+                rows = await session.exec(
+                    select(col(model.group_id), count())
+                    .where(col(model.group_id).in_(ids), col(model.status) == pending)
+                    .group_by(col(model.group_id))
+                )
+                for gid, n in rows.all():
+                    if gid is not None:
+                        out[int(gid)] = out.get(int(gid), 0) + int(n)
+        return out
+
+    async def groups_with_tasks(self, group_ids: Sequence[int] | None = None) -> list[int]:
+        """有任务的组 id (升序); ``group_ids`` 给定时只在其中找."""
+        async with self._session() as session:
+            stmt = select(col(TaskGroup.id)).where(_has_task(col(TaskGroup.id))).order_by(col(TaskGroup.id))
             if group_ids is not None:
                 stmt = stmt.where(col(TaskGroup.id).in_(list(group_ids)))
-            all_ids = [int(i) for i in (await session.exec(stmt)).all() if i is not None]
-            blocked_statuses = _ACTIVE if include_failed else (*_ACTIVE, TaskStatus.FAILED)
-            blocked: set[int] = set()
-            for chunk in chunks(all_ids):
-                rows = await session.exec(
-                    select(col(Task.group_id))
-                    .where(col(Task.group_id).in_(chunk), col(Task.status).in_(blocked_statuses))
-                    .distinct()
-                )
-                blocked.update(int(g) for g in rows.all() if g is not None)
-        return [g for g in all_ids if g not in blocked], [g for g in all_ids if g in blocked]
+            return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
 
-    async def group_task_ids(self, group_id: int) -> list[int]:
-        async with self._session() as session:
-            rows = await session.exec(select(col(Task.id)).where(col(Task.group_id) == group_id).order_by(col(Task.id)))
-            return [int(i) for i in rows.all() if i is not None]
+    async def clear_group_tasks(self, group_id: int, *, include_failed: bool = False) -> GroupClearOutcome:
+        """清掉组内已完成的任务; 在同一个写事务里取候选、过后裔保护、删除, 绝不删排队 / 运行中的任务.
 
-    async def prune_empty_task_groups(self, group_ids: Iterable[int]) -> int:
-        """删掉已没有任务的组 (常驻的零散任务组保留); 返回删除数."""
-        ids = list(dict.fromkeys(group_ids))
-        if not ids:
-            return 0
-        removed = 0
+        可清: DONE, 以及用户取消的 (FAILED + ``TASK_CANCEL_ERROR``); ``include_failed`` 时加其余 FAILED.
+        有集合外后裔的行 (Q38 的后裔保护) 跳过并留下. 组里剩下的任务原样保留, 组空了由调用方删组行.
+        """
+        outcome = GroupClearOutcome(group_id=group_id)
         async with self._write_session() as session:
-            for chunk in chunks(ids):
-                result = await session.exec(
-                    sqla_delete(TaskGroup).where(
-                        col(TaskGroup.id).in_(chunk),
-                        col(TaskGroup.kind) != TaskGroupKind.LOOSE,
-                        not_(_has_task(col(TaskGroup.id))),
+            clearable = [col(Task.status) == TaskStatus.DONE, col(Task.error) == TASK_CANCEL_ERROR]
+            failed_clause = col(Task.status) == TaskStatus.FAILED
+            if include_failed:
+                candidates_where = or_(col(Task.status) == TaskStatus.DONE, failed_clause)
+            else:
+                candidates_where = or_(clearable[0], and_(failed_clause, clearable[1]))
+            cand_ids = [
+                int(i)
+                for i in (
+                    await session.exec(select(col(Task.id)).where(col(Task.group_id) == group_id, candidates_where))
+                ).all()
+                if i is not None
+            ]
+            total = (await session.exec(select(count()).select_from(Task).where(col(Task.group_id) == group_id))).one()
+            outcome.kept_status = int(total or 0) - len(cand_ids)
+            protected = await _ids_with_external_descendants(session, cand_ids)
+            deletable = [i for i in cand_ids if i not in protected]
+            for chunk in chunks(deletable):
+                await session.exec(
+                    sqla_delete(TaskLink).where(
+                        (col(TaskLink.parent_task_id).in_(chunk)) | (col(TaskLink.child_task_id).in_(chunk))
                     )
                 )
-                removed += result.rowcount or 0
+            for chunk in chunks(deletable):
+                # 删除语句再带一次状态条件: 即便候选取出后行有变化也不会误删.
+                result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(chunk), candidates_where))
+                outcome.deleted += result.rowcount or 0
+            outcome.deleted_ids = deletable
+            outcome.protected_ids = sorted(protected)
+            outcome.remaining = int(total or 0) - outcome.deleted
+            await session.commit()
+        return outcome
+
+    async def prune_empty_task_groups(self, group_ids: Iterable[int] | None = None) -> int:
+        """删掉已没有任务的组 (常驻的零散任务组保留); ``None`` 扫全部; 返回删除数."""
+        removed = 0
+        async with self._write_session() as session:
+            base = sqla_delete(TaskGroup).where(
+                col(TaskGroup.kind) != TaskGroupKind.LOOSE, not_(_has_task(col(TaskGroup.id)))
+            )
+            if group_ids is None:
+                removed = (await session.exec(base)).rowcount or 0
+            else:
+                for chunk in chunks(list(dict.fromkeys(group_ids))):
+                    removed += (await session.exec(base.where(col(TaskGroup.id).in_(chunk)))).rowcount or 0
             await session.commit()
         return removed
