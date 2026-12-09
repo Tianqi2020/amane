@@ -2417,11 +2417,11 @@
  },
  {
   "alias": "和服・浴衣",
-  "action": "keep",
-  "code": null,
-  "keep_name": "和服・浴衣",
-  "confidence": 0.55,
-  "reason": "用户定: 保留为独立分类 (原为待审: 建议 和服、丧服；样本有成人式（振袖）和夏祭り浴衣；这个标签)"
+  "action": "map",
+  "code": "aqga",
+  "keep_name": null,
+  "confidence": 0.8,
+  "reason": "用户定: 并入和服类别 (和服、丧服)"
  },
  {
   "alias": "M女",
@@ -2806,5 +2806,21 @@
   "keep_name": "后宫",
   "confidence": 0.8,
   "reason": "与「后宫」同义, 类别表没有对应类别"
+ },
+ {
+  "alias": "4P",
+  "action": "map",
+  "code": "ke",
+  "keep_name": null,
+  "confidence": 0.9,
+  "reason": "单独的 4P / 3P 即多P"
+ },
+ {
+  "alias": "3P",
+  "action": "map",
+  "code": "ke",
+  "keep_name": null,
+  "confidence": 0.9,
+  "reason": "单独的 4P / 3P 即多P"
  }
 ]

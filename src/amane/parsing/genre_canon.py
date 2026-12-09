@@ -14,7 +14,7 @@ from functools import lru_cache
 from importlib.resources import files
 
 from ..enums import GenreMappingAction, GenreMappingOrigin, Language
-from ..utils.glyphs import SHINJITAI_FOLD
+from ..utils.glyphs import SHINJITAI_FOLD, to_target_glyphs
 from ..utils.language import has_kana, is_chinese_target
 from ..utils.name_key import match_key
 from .file_info import is_protected_vr_spelling
@@ -94,6 +94,7 @@ class Decision:
     name: str | None
     """落库的名字; 属性类为 ``None``. 待判与未知类是原名, 仍要过翻译器 (``translate``)."""
     code: str | None = None
+    """映射到的类别; 未知 / 待判时是建议的类别 (复合类别名拆出的部分命中, 不自动映射)."""
     translate: bool = False
 
 
@@ -161,7 +162,13 @@ class GenreCanonicalizer:
             if row.action is GenreMappingAction.KEEP and row.keep_name:
                 # 规范名本身再次出现时认得它 (重跑不把它当未知标签).
                 self._seed.setdefault(genre_key(row.keep_name), MappingRef(row.action, keep_name=row.keep_name))
+        self._keep_groups: dict[str, list[str]] = {}
+        for row in load_seed():
+            if row.action is GenreMappingAction.KEEP and row.keep_name:
+                self._keep_groups.setdefault(row.keep_name, []).append(row.alias)
         self._by_name: dict[str, str] = {}
+        self._parts: dict[str, str] = {}
+        """复合类别名拆出的部分 → 类别: 只用来给待审行建议类别, 不自动映射."""
         self.ambiguous_parts: set[str] = set()
         """拆出的复合名部分里, 因与完整名同键或被多个类别共有而没有加入索引的比对键."""
         for genre in load_genres():
@@ -175,6 +182,7 @@ class GenreCanonicalizer:
     def _add_name_parts(self) -> None:
         """复合类别名 (``寝取り、寝取られ`` 等) 按「、」「・」拆出的各部分也能命中该类别.
 
+        只拆日文名与两种中文显示名 (不拆 JavLibrary 机翻名). 命中只当建议: 判成待审并带上建议类别, 不自动映射.
         拆出的部分与某类别的完整名同键, 或被不同类别拆出同一个部分 (有歧义) 时都不加, 记进 ``ambiguous_parts``;
         只有一个字的部分太泛, 不加.
         """
@@ -195,7 +203,7 @@ class GenreCanonicalizer:
             if key in self._by_name or len(codes) > 1:
                 self.ambiguous_parts.add(key)
             else:
-                self._by_name[key] = next(iter(codes))
+                self._parts[key] = next(iter(codes))
 
     def _zh_name(self, genre: Genre, language: Language) -> str:
         override = self._overrides.get(genre.code, (None, None))
@@ -220,15 +228,40 @@ class GenreCanonicalizer:
     def known_code(self, code: str | None) -> bool:
         return code is not None and code in self._genres
 
+    def _lookup(self, key: str) -> MappingRef | None:
+        """已知映射. 优先级: 库里的人工 / 大模型 / 规则判定 > 内置种子 > 库里的种子行与刚记下的待判占位 (可能是旧版本)."""
+        row = self._mappings.get(key)
+        placeholder = row is not None and (
+            row.origin is GenreMappingOrigin.SEED
+            or (row.origin is GenreMappingOrigin.RULE and row.action is GenreMappingAction.REVIEW)
+        )
+        if row is not None and not placeholder:
+            return row
+        return self._seed.get(key) or row
+
+    def keep_name(self, keep_name: str, tag: str) -> str:
+        """表外分类的规范名按目标语言写: 简中取规范名, 繁中转字形; 日文 / 英文取组内同语言的写法, 没有就保留原名."""
+        match self._target:
+            case Language.ZH_CN:
+                return keep_name
+            case Language.ZH_TW:
+                return to_target_glyphs(keep_name, Language.ZH_TW)
+            case Language.JP:
+                members = [keep_name, *self._keep_groups.get(keep_name, [])]
+                return next((m for m in members if has_kana(m)), tag)
+            case _:
+                members = [keep_name, *self._keep_groups.get(keep_name, [])]
+                return next((m for m in members if m.isascii() and any(c.isalpha() for c in m)), tag)
+
     def decide(self, tag: str) -> Decision:
         key = genre_key(tag)
-        ref = self._mappings.get(key) or self._seed.get(key)
+        ref = self._lookup(key)
         if ref is None:
             code = self._by_name.get(key)
             if code is None:
                 if is_protected_vr_spelling(tag):
                     return Decision(Outcome.PLAIN, tag)
-                return Decision(Outcome.UNKNOWN, tag, translate=True)
+                return Decision(Outcome.UNKNOWN, tag, self._parts.get(key), translate=True)
             ref = MappingRef(GenreMappingAction.MAP, code)
         match ref.action:
             case GenreMappingAction.ATTR:
@@ -240,7 +273,7 @@ class GenreCanonicalizer:
                     return Decision(Outcome.ATTR, None, ref.code)
                 return Decision(Outcome.MAPPED, self.display_name(ref.code), ref.code)
             case GenreMappingAction.KEEP:
-                name = ref.keep_name or tag
+                name = self.keep_name(ref.keep_name, tag) if ref.keep_name else tag
                 return Decision(Outcome.KEPT, name, translate=is_chinese_target(self._target) and has_kana(name))
             case _:
                 return Decision(Outcome.REVIEW, tag, ref.code, translate=True)

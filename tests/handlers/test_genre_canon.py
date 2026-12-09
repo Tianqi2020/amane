@@ -110,7 +110,7 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert result.attr_dropped == 8
     assert result.mapped > 0 and result.kept > 0
     assert result.pending_review == 3  # 羞辱、辱め、完全没见过的写法
-    assert result.seeded == 351
+    assert result.seeded == 353
     assert result.tags_after < result.tags_before
     mapping = (await repo.get_genre_mappings([genre_key("完全没见过的写法")]))[genre_key("完全没见过的写法")]
     assert mapping.action is GenreMappingAction.REVIEW and mapping.origin is GenreMappingOrigin.RULE

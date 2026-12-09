@@ -28,7 +28,7 @@ def test_catalog_data_is_consistent() -> None:
     assert all(g.zh_cn_name and g.zh_tw_name for g in genres)
     codes = {g.code for g in genres}
     seed = load_seed()
-    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 351
+    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 353
     assert all(row.code in codes for row in seed if row.action is GenreMappingAction.MAP)
     assert all(row.keep_name for row in seed if row.action is GenreMappingAction.KEEP)
 
@@ -146,7 +146,8 @@ def test_compound_name_parts_hit_their_genre(part: str, ja: str) -> None:
     canon = GenreCanonicalizer(Language.ZH_CN)
     code = _code(ja)
     decision = canon.decide(part)
-    assert (decision.outcome, decision.code) == (Outcome.MAPPED, code)
+    # 拆分命中只当建议: 待判并带建议类别, 不自动映射.
+    assert (decision.outcome, decision.code, decision.name) == (Outcome.UNKNOWN, code, part)
 
 
 def test_name_parts_never_override_or_collide() -> None:
@@ -155,12 +156,13 @@ def test_name_parts_never_override_or_collide() -> None:
     for genre in load_genres():
         for name in (genre.ja, genre.en, genre.zh_cn_name, genre.zh_tw_name):
             full.setdefault(genre_key(name), genre.code)
-    # 完整名的索引不被拆出的部分改写.
+    # 完整名的索引不含拆出的部分, 部分另存、只作建议.
     assert all(canon._by_name[key] == code for key, code in full.items())
+    assert not set(canon._parts) & set(canon._by_name)
     # 同一个部分被多个类别拆出, 或与别的类别完整名同键: 一律不加.
     assert canon.ambiguous_parts
-    assert not canon.ambiguous_parts & {k for k in canon._by_name if k not in full}
-    assert all(key in full or key in canon.ambiguous_parts or len(key) >= 2 for key in canon._by_name)
+    assert not canon.ambiguous_parts & set(canon._parts)
+    assert all(len(key) >= 2 for key in canon._parts)
 
 
 _ROUND_TRIP_ALLOWED: frozenset[str] = frozenset()
@@ -214,3 +216,44 @@ def test_machine_translated_names_are_not_indexed() -> None:
         if genre_key(name) not in own | seed and canon.decide(name).code == g.code
     ]
     assert stray == []
+
+
+def test_db_rows_rank_below_builtin_seed_when_they_are_seed_copies_or_placeholders() -> None:
+    """库里的种子行 (可能是旧版本) 与刚记下的待判占位排在内置种子之后; 人工 / 大模型行排在它前面."""
+    key = genre_key("偷窥")
+    stale = MappingRef(GenreMappingAction.MAP, _code("盗撮"), origin=GenreMappingOrigin.SEED)
+    placeholder = MappingRef(GenreMappingAction.REVIEW, origin=GenreMappingOrigin.RULE)
+    manual = MappingRef(GenreMappingAction.ATTR, origin=GenreMappingOrigin.MANUAL)
+    llm = MappingRef(GenreMappingAction.KEEP, keep_name="偷窥", origin=GenreMappingOrigin.LLM)
+    want = _code("覗き")
+    for row, outcome in [(stale, Outcome.MAPPED), (placeholder, Outcome.MAPPED)]:
+        decision = GenreCanonicalizer(Language.ZH_CN, mappings={key: row}).decide("偷窥")
+        assert (decision.outcome, decision.code) == (outcome, want)
+    assert GenreCanonicalizer(Language.ZH_CN, mappings={key: manual}).decide("偷窥").outcome is Outcome.ATTR
+    assert GenreCanonicalizer(Language.ZH_CN, mappings={key: llm}).decide("偷窥").outcome is Outcome.KEPT
+    # 内置种子里没有的名字: 占位行照样生效 (待判, 按原名保留).
+    unknown = GenreCanonicalizer(Language.ZH_CN, mappings={genre_key("某新词"): placeholder}).decide("某新词")
+    assert unknown.outcome is Outcome.REVIEW
+
+
+@pytest.mark.parametrize(
+    ("target", "tag", "expected"),
+    [
+        (Language.ZH_CN, "ファンタジー", "奇幻"),
+        (Language.ZH_TW, "ファンタジー", "奇幻"),
+        (Language.ZH_TW, "后入", "後入"),
+        (Language.JP, "后入", "后入"),  # 组里没有日文写法: 保留原名, 不写中文名
+        (Language.JP, "Fantasy", "ファンタジー"),
+        (Language.EN, "ファンタジー", "Fantasy"),
+        (Language.EN, "后入", "后入"),
+    ],
+)
+def test_keep_group_name_follows_target_language(target: Language, tag: str, expected: str) -> None:
+    decision = GenreCanonicalizer(target).decide(tag)
+    assert (decision.outcome, decision.name) == (Outcome.KEPT, expected)
+
+
+@pytest.mark.parametrize(("tag", "ja"), [("和服・浴衣", "和服、喪服"), ("4P", "3P、4P"), ("3P", "3P、4P")])
+def test_explicit_seed_entries(tag: str, ja: str) -> None:
+    decision = GenreCanonicalizer(Language.ZH_CN).decide(tag)
+    assert (decision.outcome, decision.code) == (Outcome.MAPPED, _code(ja))
