@@ -4964,6 +4964,14 @@ export const HotSettingsSchema = {
                         'javdb',
                         'javbus',
                         'official',
+                        'faleno',
+                        'dahlia',
+                        'deeps',
+                        'gloryquest',
+                        'nagae',
+                        'waap',
+                        'mousouzoku',
+                        'aurora',
                         'wayback_dmm',
                         'wayback_official'
                     ],
@@ -5064,6 +5072,21 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    aurora: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     avbase: {
                         browser_backend: [],
                         cookie: {},
@@ -5125,6 +5148,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     dahlia: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    deeps: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5260,6 +5298,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     giga: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    gloryquest: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5454,7 +5507,37 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    mousouzoku: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     muramura: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    nagae: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -5530,6 +5613,21 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     theporndb: {
+                        browser_backend: [],
+                        cookie: {},
+                        extra_number_prefixes: [],
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    waap: {
                         browser_backend: [],
                         cookie: {},
                         extra_number_prefixes: [],
@@ -13803,11 +13901,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13816,6 +13916,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13827,12 +13928,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'wayback_dmm',
                         'wayback_official',
                         'xcity'
@@ -13856,11 +13960,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13869,6 +13975,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13880,12 +13987,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'wayback_dmm',
                         'wayback_official',
                         'xcity'
@@ -13909,11 +14019,13 @@ export const ScrapingConfigSchema = {
                         '10musume',
                         '1pondo',
                         'airav',
+                        'aurora',
                         'avbase',
                         'avsox',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
+                        'deeps',
                         'dmm',
                         'faleno',
                         'fc2',
@@ -13922,6 +14034,7 @@ export const ScrapingConfigSchema = {
                         'freejavbt',
                         'getchu',
                         'giga',
+                        'gloryquest',
                         'h0930',
                         'h4610',
                         'heyzo',
@@ -13933,12 +14046,15 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'mousouzoku',
                         'muramura',
+                        'nagae',
                         'official',
                         'pacopacomama',
                         'prestige',
                         'r18dev',
                         'theporndb',
+                        'waap',
                         'wayback_dmm',
                         'wayback_official',
                         'xcity'
@@ -15520,7 +15636,15 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         extra_number_prefixes: {
@@ -15533,7 +15657,15 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'giga',
                 'prestige',
-                'mgstage'
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
             ]
         },
         rate_limit: {
@@ -15579,11 +15711,13 @@ export const SiteNameSchema = {
         '10musume',
         '1pondo',
         'airav',
+        'aurora',
         'avbase',
         'avsox',
         'c0930',
         'caribbeancom',
         'dahlia',
+        'deeps',
         'dmm',
         'faleno',
         'fc2',
@@ -15593,6 +15727,7 @@ export const SiteNameSchema = {
         'getchu',
         'gfriends',
         'giga',
+        'gloryquest',
         'h0930',
         'h4610',
         'heyzo',
@@ -15605,12 +15740,15 @@ export const SiteNameSchema = {
         'local_nfo',
         'mgstage',
         'minnano',
+        'mousouzoku',
         'muramura',
+        'nagae',
         'official',
         'pacopacomama',
         'prestige',
         'r18dev',
         'theporndb',
+        'waap',
         'wayback_dmm',
         'wayback_official',
         'wikipedia',
@@ -16139,6 +16277,179 @@ export const StereoFormatSchema = {
     description: '3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.'
 } as const;
 
+export const TagTranslateLeftoverItemSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        translated: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Translated'
+        },
+        new_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'New Name'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        merged: {
+            type: 'boolean',
+            title: 'Merged',
+            default: false
+        },
+        status: {
+            $ref: '#/components/schemas/TagTranslateLeftoverStatus'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'source',
+        'status'
+    ],
+    title: 'TagTranslateLeftoverItem'
+} as const;
+
+export const TagTranslateLeftoverResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type',
+            default: 'tag_translate_leftover'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup'
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        translated: {
+            type: 'integer',
+            title: 'Translated',
+            default: 0
+        },
+        merged: {
+            type: 'integer',
+            title: 'Merged',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        tags_changed: {
+            type: 'integer',
+            title: 'Tags Changed',
+            default: 0
+        },
+        metadata_affected: {
+            type: 'integer',
+            title: 'Metadata Affected',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        },
+        nfo_sync_disabled: {
+            type: 'boolean',
+            title: 'Nfo Sync Disabled',
+            default: false
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/TagTranslateLeftoverItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    title: 'TagTranslateLeftoverResult'
+} as const;
+
+export const TagTranslateLeftoverStatusSchema = {
+    type: 'string',
+    enum: [
+        'planned',
+        'changed',
+        'failed',
+        'skipped'
+    ],
+    title: 'TagTranslateLeftoverStatus'
+} as const;
+
+export const TagTranslateLeftoverSubmissionSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'tag_translate_leftover',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'TagTranslateLeftoverSubmission'
+} as const;
+
 export const TagTranslationItemSchema = {
     properties: {
         id: {
@@ -16506,6 +16817,9 @@ export const TaskBatchSubmitRequestSchema = {
                     },
                     {
                         $ref: '#/components/schemas/TagTranslationRepairSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/TagTranslateLeftoverSubmission'
                     }
                 ],
                 discriminator: {
@@ -16526,6 +16840,7 @@ export const TaskBatchSubmitRequestSchema = {
                         semantic_benchmark: '#/components/schemas/SemanticBenchmarkSubmission',
                         semantic_index: '#/components/schemas/SemanticIndexSubmission',
                         series_refresh: '#/components/schemas/SeriesRefreshSubmission',
+                        tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverSubmission',
                         tag_translation_repair: '#/components/schemas/TagTranslationRepairSubmission',
                         upscale: '#/components/schemas/UpscaleSubmission'
                     }
@@ -17515,6 +17830,9 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/TagTranslationRepairResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/TagTranslateLeftoverResult'
                         }
                     ],
                     discriminator: {
@@ -17538,6 +17856,7 @@ export const TaskResponseSchema = {
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
+                            tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
                             upscale: '#/components/schemas/UpscaleResult'
@@ -17717,7 +18036,8 @@ export const TaskTypeSchema = {
         'facet_dedup',
         'nfo_field_sync',
         'poster_upscale',
-        'tag_translation_repair'
+        'tag_translation_repair',
+        'tag_translate_leftover'
     ],
     title: 'TaskType'
 } as const;

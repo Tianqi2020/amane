@@ -50,7 +50,8 @@ export type PanelOnlyTaskType =
   | "delete"
   | "semantic_benchmark"
   | "facet_dedup"
-  | "tag_translation_repair";
+  | "tag_translation_repair"
+  | "tag_translate_leftover";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
 
@@ -129,6 +130,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "nfo_field_sync",
   "poster_upscale",
   "tag_translation_repair",
+  "tag_translate_leftover",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(

@@ -800,3 +800,61 @@ class TagTranslationRepairResult(BaseModel):
     """新名会被别名规则改走而跳过的改名数."""
     move_failed: int = 0
     """改名中途出错、已回滚并跳过的数目."""
+
+
+# --- TAG TRANSLATE LEFTOVER ---
+
+
+class TagTranslateLeftoverPayload(BaseModel):
+    """翻译库里还含假名、译名表里没有对应条目的标签 (不重刮). 目标语言取标签翻译的设置."""
+
+    dry_run: bool = False
+    """只翻译并列出清单, 不写译名表、不改库、不备份."""
+
+
+class TagTranslateLeftoverStatus(StrEnum):
+    PLANNED = "planned"
+    """dry_run: 译名可用, 真跑会改."""
+    CHANGED = "changed"
+    FAILED = "failed"
+    """翻译没有拿到可用译文, 或改名出错."""
+    SKIPPED = "skipped"
+    """译名不可用 (仍含假名等) 或没有可改的标签."""
+
+
+class TagTranslateLeftoverItem(BaseModel):
+    source: str
+    """库里的标签 (同比对键的多种写法取第一个)."""
+    translated: str | None = None
+    """翻译器给的译名 (落库前); 翻译失败为空."""
+    new_name: str | None = None
+    """库里改成的名字 (译名转目标字形后); 没改的为空."""
+    films: int = 0
+    """涉及的影片数 (改动前该标签的影片数; 实际改了的以 ``metadata_affected`` 为准)."""
+    merged: bool = False
+    """新名已有标签, 并入了它."""
+    status: TagTranslateLeftoverStatus
+    reason: str | None = None
+
+
+class TagTranslateLeftoverResult(BaseModel):
+    type: Literal[TaskType.TAG_TRANSLATE_LEFTOVER] = TaskType.TAG_TRANSLATE_LEFTOVER
+    dry_run: bool = False
+    backup: str | None = None
+    """改库前的数据库备份路径 (dry_run 不备份)."""
+    candidates: int = 0
+    """含假名且译名表没有条目的标签数 (按比对键合并后)."""
+    translated: int = 0
+    """译名可用的标签数 (dry_run 是将要改的, 否则是已改的)."""
+    merged: int = 0
+    """其中并入已有标签的数."""
+    failed: int = 0
+    """翻译失败或改名出错的标签数."""
+    skipped: int = 0
+    """译名仍含假名、已是定名、库里没有可改标签等而不改的标签数."""
+    tags_changed: int = 0
+    metadata_affected: int = 0
+    nfo_sync_tasks: int = 0
+    nfo_sync_disabled: bool = False
+    """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
+    items: list[TagTranslateLeftoverItem] = Field(default_factory=list)
