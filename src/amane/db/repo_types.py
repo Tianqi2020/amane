@@ -337,7 +337,7 @@ class FacetNameFilm(BaseModel):
     sources: list[str]
     """给出该写法的站点 (去掉语言后缀, 旧 NFO 为 ``local_nfo``)."""
     exact: bool
-    """True: 来源是各站原始快照里逐字出现这个写法的站点; False: 快照里没找到 (写法经规则改写过), 退回该字段的取值来源."""
+    """True: 来源是各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文) 的站点; False: 快照里没找到, 退回该字段的主取值站."""
 
 
 class FacetNameSources(BaseModel):
@@ -345,6 +345,7 @@ class FacetNameSources(BaseModel):
 
     total: int
     sources: dict[str, int]
+    inferred_sources: dict[str, int]
     films: list[FacetNameFilm]
 
 

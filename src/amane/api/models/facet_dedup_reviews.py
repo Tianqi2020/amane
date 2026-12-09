@@ -54,14 +54,16 @@ class FacetNameFilmItem(BaseModel):
     sources: list[str]
     """给出这个写法的站点 (``local_nfo`` 是旧 NFO)."""
     exact: bool
-    """True: 各站原始快照里逐字出现这个写法; False: 写法被分类规则改写过, 来源退回该字段的取值站点."""
+    """True: 各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文); False: 来源退回该字段的主取值站."""
 
 
 class FacetNameSourcesItem(BaseModel):
     total: int
     """用到这个写法的影片总数."""
     sources: dict[str, int]
-    """站点 → 影片数 (一部影片可由多个站点给出, 总和可大于影片数)."""
+    """精确来源: 站点 → 影片数 (一部影片可由多个站点给出, 总和可大于影片数)."""
+    inferred_sources: dict[str, int]
+    """推断来源: 快照里都找不到这个写法的影片, 只知道该字段的主取值站; 站点 → 影片数."""
     films: list[FacetNameFilmItem]
     """前若干部影片 (按番号), 条数有上限."""
 

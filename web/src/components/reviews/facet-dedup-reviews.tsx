@@ -308,9 +308,16 @@ function PendingRow({
   const { t } = useTranslation("nfoReviews");
   const [picked, setPicked] = useState(() => defaultCanonical(item));
   const [custom, setCustom] = useState("");
-  const { data: sources } = useQuery(
-    getFacetDedupReviewSourcesOptions({ path: { review_id: item.id } }),
-  );
+  // 来源要全量读各站快照, 点开才请求.
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const {
+    data: sources,
+    isLoading: sourcesLoading,
+    error: sourcesError,
+  } = useQuery({
+    ...getFacetDedupReviewSourcesOptions({ path: { review_id: item.id } }),
+    enabled: sourcesOpen,
+  });
   const [included, setIncluded] = useState<ReadonlySet<string>>(() => new Set(item.names));
 
   const names = item.names.filter((n) => included.has(n));
@@ -357,9 +364,11 @@ function PendingRow({
                     }
                   />
                 </Group>
-                <Box ml={44}>
-                  <FacetNameSources info={sources?.names[name]} />
-                </Box>
+                {sourcesOpen && (
+                  <Box ml={44}>
+                    <FacetNameSources info={sources?.names[name]} />
+                  </Box>
+                )}
               </Stack>
             ))}
             <Group gap="xs" wrap="nowrap">
@@ -376,6 +385,21 @@ function PendingRow({
             </Group>
           </Stack>
         </Radio.Group>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          mt={4}
+          loading={sourcesOpen && sourcesLoading}
+          aria-expanded={sourcesOpen}
+          onClick={() => setSourcesOpen((v) => !v)}
+        >
+          {t(sourcesOpen ? "facetDedup.sources.hide" : "facetDedup.sources.show")}
+        </Button>
+        {sourcesOpen && sourcesError != null && (
+          <Text size="xs" c="red">
+            {extractErrorMessage(sourcesError, t("facetDedup.sources.loadFailed"))}
+          </Text>
+        )}
         {names.length < 2 && (
           <Text size="xs" c="orange" mt={4}>
             {t("facetDedup.needTwo")}
