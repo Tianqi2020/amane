@@ -412,6 +412,14 @@
             "label": "API Token",
             "description": "该站点专用的访问凭据"
           },
+          "route_by_number": {
+            "label": "按番号路由",
+            "description": "只有番号前缀落在内置前缀表或下方补充前缀内才查该站; 关闭则每部片都查"
+          },
+          "extra_number_prefixes": {
+            "label": "补充前缀",
+            "description": "并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号"
+          },
           "official_routes": {
             "label": "制作商路由",
             "description": "按番号前缀指定制作商",

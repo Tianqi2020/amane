@@ -1,0 +1,149 @@
+"""片商专属站按番号前缀路由: 匹配 / 不匹配 / 关闭即不限制 / 补充前缀 / 引擎跳过."""
+
+from collections import defaultdict
+from typing import cast
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+
+from amane.aggregate import build_graph, execute_graph
+from amane.config.manager import SiteConfig
+from amane.crawlers.http import HttpClient
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.number_prefix_data import GIGA_PREFIXES, MGSTAGE_PREFIXES, PRESTIGE_PREFIXES
+from amane.crawlers.number_routing import matches, number_prefix
+from amane.crawlers.sites.giga import GigaCrawler
+from amane.crawlers.sites.mgstage import MGStageCrawler
+from amane.crawlers.sites.prestige import PrestigeCrawler
+from amane.enums import MetadataField, SiteName
+
+
+def _crawler[T](cls: type[T], config: SiteConfig | None = None) -> T:
+    return cls(AsyncMock(spec=HttpClient), config)  # type: ignore[call-arg]
+
+
+class TestNumberPrefix:
+    @pytest.mark.parametrize(
+        ("number", "prefix"),
+        [("MIDE-824", "MIDE"), ("200GANA-2345", "GANA"), ("259luxu-1", "LUXU"), ("TKTABW-125", "TKTABW"), ("123", "")],
+    )
+    def test_prefix(self, number: str, prefix: str) -> None:
+        assert number_prefix(number) == prefix
+
+
+class TestMatches:
+    def test_builtin_hit_and_miss(self) -> None:
+        assert matches("ABW-125", {"ABW"})
+        assert not matches("MIDE-824", {"ABW"})
+
+    def test_prefix_is_whole_letters_not_startswith(self) -> None:
+        assert not matches("MIDE-824", {"MI"})
+        assert matches("mide-824", {"MIDE"})
+
+    def test_extra_prefix_and_regex(self) -> None:
+        assert matches("MIDE-824", set(), ["mide"])
+        assert matches("MIDE-824", set(), ["re:^MID[A-Z]-8"])
+        assert not matches("MIDE-724", set(), ["re:^MID[A-Z]-8"])
+
+    def test_bad_regex_ignored(self) -> None:
+        assert not matches("MIDE-824", set(), ["re:("])
+
+    def test_blank_extra_ignored(self) -> None:
+        assert not matches("MIDE-824", set(), ["", "  "])
+
+
+class TestCrawlerAccepts:
+    def test_mgstage_numeric_prefix_series(self) -> None:
+        c = _crawler(MGStageCrawler)
+        assert c.accepts(SearchQuery("200GANA-2345"))
+        assert c.accepts(SearchQuery("259LUXU-1"))
+        assert not c.accepts(SearchQuery("ZZZZQ-001"))
+
+    def test_giga_matches_only_own_labels(self) -> None:
+        c = _crawler(GigaCrawler)
+        assert c.accepts(SearchQuery("GHKR-001"))
+        assert not c.accepts(SearchQuery("STARS-414"))
+
+    def test_prestige_strips_bundle_prefix(self) -> None:
+        c = _crawler(PrestigeCrawler)
+        assert c.accepts(SearchQuery("ABW-125"))
+        assert c.accepts(SearchQuery("TKTABW-125"))
+        assert not c.accepts(SearchQuery("MIDE-824"))
+
+    def test_route_off_means_unrestricted(self) -> None:
+        c = _crawler(GigaCrawler, SiteConfig(route_by_number=False))
+        assert c.accepts(SearchQuery("STARS-414"))
+
+    def test_extra_prefix_extends_table(self) -> None:
+        c = _crawler(GigaCrawler, SiteConfig(extra_number_prefixes=["stars"]))
+        assert c.accepts(SearchQuery("STARS-414"))
+        assert not c.accepts(SearchQuery("MIDE-824"))
+
+    def test_builtin_tables_not_empty(self) -> None:
+        assert {"GHKR"} <= GIGA_PREFIXES
+        assert {"ABW", "ONEZ"} <= PRESTIGE_PREFIXES
+        assert {"GANA", "LUXU", "SIRO", "STARS"} <= MGSTAGE_PREFIXES
+
+
+class TestConfig:
+    def test_defaults(self) -> None:
+        cfg = SiteConfig()
+        assert cfg.route_by_number is True
+        assert cfg.extra_number_prefixes == []
+
+    def test_normalizes_and_rejects_bad_regex(self) -> None:
+        assert SiteConfig(extra_number_prefixes=[" abc ", "abc", ""]).extra_number_prefixes == ["abc"]
+        with pytest.raises(ValidationError):
+            SiteConfig(extra_number_prefixes=["re:("])
+
+
+class _Fake:
+    """带 accepts 的假来源: 记录 fetch 调用."""
+
+    def __init__(self, accepts: bool) -> None:
+        self._accepts = accepts
+        self.fetched = 0
+
+    def accepts(self, query: SearchQuery) -> bool:
+        return self._accepts
+
+    async def fetch(self, query, options=None):
+        self.fetched += 1
+        return MediaMetadata(number=query.number, title="T")
+
+
+class TestEngineSkips:
+    @pytest.mark.asyncio
+    async def test_unrouted_source_is_skipped_silently(self) -> None:
+        graph = build_graph(defaultdict(lambda: [SiteName.GIGA, SiteName.DMM]), {})
+        giga, dmm = _Fake(False), _Fake(True)
+        state = await execute_graph(graph, cast("dict", {"giga": giga, "dmm": dmm}), SearchQuery("MIDE-824"))
+        assert giga.fetched == 0
+        assert dmm.fetched == 1
+        assert state.failed == []
+        assert state.sites_queried == ["dmm"]
+        assert state.result.field_sources[MetadataField.TITLE] == "dmm"
+
+    @pytest.mark.asyncio
+    async def test_source_without_accepts_always_runs(self) -> None:
+        class Plain:
+            fetched = 0
+
+            async def fetch(self, query, options=None):
+                self.fetched += 1
+                return MediaMetadata(number=query.number, title="T")
+
+        graph = build_graph(defaultdict(lambda: [SiteName.DMM]), {})
+        plain = Plain()
+        await execute_graph(graph, cast("dict", {"dmm": plain}), SearchQuery("X-1"))
+        assert plain.fetched == 1
+
+    @pytest.mark.asyncio
+    async def test_cached_snapshot_bypasses_routing(self) -> None:
+        graph = build_graph(defaultdict(lambda: [SiteName.GIGA]), {})
+        giga = _Fake(False)
+        snap = {"giga": MediaMetadata(number="X-1", title="cached").model_dump()}
+        state = await execute_graph(graph, cast("dict", {"giga": giga}), SearchQuery("X-1"), snap)
+        assert state.result.title == "cached"
+        assert giga.fetched == 0

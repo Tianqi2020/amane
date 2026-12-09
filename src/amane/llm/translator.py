@@ -16,7 +16,7 @@ from pydantic_ai.models import Model
 
 from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
-from ..utils.language import needs_llm_translation, tag_needs_translation
+from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
 from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
 from .model import build_model
@@ -145,6 +145,9 @@ class LLMTranslator:
 
         return None
 
+    async def is_cached_output(self, text: str, field: MetadataField) -> bool:
+        return self._cache is not None and await self._cache.has_output(text, field)
+
     async def _translate_llm(
         self, text: str, target: Language, field: MetadataField, system_prompt: str, *, use_cache: bool
     ) -> str | None:
@@ -154,10 +157,15 @@ class LLMTranslator:
         # (强制重译), 但仍回写以刷新缓存.
         if self._cache is not None and use_cache:
             cached = await self._cache.get(text, target, field, system_prompt)
-            if cached is not None:
+            # 含替换字符的旧缓存是被截断的字节, 当作未命中重译.
+            if cached is not None and not is_garbled(cached):
                 return cached
         result = await self._ask(system_prompt=system_prompt, user_prompt=text)
         if not result:
+            return None
+        if is_garbled(result):
+            # 模型输出里混进解码失败的字符: 视为没拿到译文, 不写缓存, 调用方保留原文.
+            logger.warning("translation contains replacement character, dropped", field=str(field))
             return None
         if self._cache is not None:
             await self._cache.put(text, target, field, system_prompt, result)

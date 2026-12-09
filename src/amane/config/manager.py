@@ -65,6 +65,8 @@ LANG_METADATA_FIELD_SET: frozenset[MetadataField] = frozenset(
 _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
+# 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
+_SITES_WITH_NUMBER_ROUTING: list[Any] = [SiteName.GIGA, SiteName.PRESTIGE, SiteName.MGSTAGE]
 
 
 def _languages_schema(schema: dict[str, Any]) -> None:
@@ -373,6 +375,37 @@ class SiteConfig(BaseModel):
         default_factory=dict, json_schema_extra={"x-visible-keys": [SiteName.OFFICIAL]}
     )
     """OfficialCrawler 的番号前缀→域名路由."""
+
+    route_by_number: bool = Field(
+        default=True,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
+        description="按番号前缀路由: 只有番号前缀落在内置前缀表或下方补充前缀内才查该专属站; 关闭则每部片都查",
+    )
+    """片商专属站 (giga / prestige / mgstage) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
+
+    extra_number_prefixes: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
+        description="补充前缀, 并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号",
+    )
+
+    @field_validator("extra_number_prefixes")
+    @classmethod
+    def _normalize_extra_prefixes(cls, v: list[str]) -> list[str]:
+        """去空白与空项并去重; ``re:`` 项必须是合法正则."""
+        out: list[str] = []
+        for item in v:
+            text = item.strip()
+            if not text or text in out:
+                continue
+            if text.startswith("re:"):
+                try:
+                    re.compile(text[3:])
+                except re.error as exc:
+                    msg = f"extra_number_prefixes 的正则非法 {text!r}: {exc}"
+                    raise ValueError(msg) from exc
+            out.append(text)
+        return out
 
     rate_limit: float | None = Field(default=2, ge=0.1, le=100)
     """req/s. 全局 network.rate_limits 有此站点域名时全局优先."""
