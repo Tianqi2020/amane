@@ -1169,6 +1169,168 @@ export type CropPosterRequest = {
 };
 
 /**
+ * DataClearRequest
+ */
+export type DataClearRequest = {
+    /**
+     * Keys
+     */
+    keys: Array<string>;
+};
+
+/**
+ * DataClearResponse
+ */
+export type DataClearResponse = {
+    /**
+     * Results
+     */
+    results: Array<DataClearResult>;
+    /**
+     * Freed Bytes
+     */
+    freed_bytes: number;
+};
+
+/**
+ * DataClearResult
+ */
+export type DataClearResult = {
+    /**
+     * Key
+     */
+    key: string;
+    status: DataClearStatus;
+    /**
+     * Freed Bytes
+     */
+    freed_bytes?: number;
+    /**
+     * Removed
+     */
+    removed?: number;
+    /**
+     * Moved To Undo
+     */
+    moved_to_undo?: boolean;
+    /**
+     * Error
+     */
+    error?: string | null;
+};
+
+/**
+ * DataClearStatus
+ */
+export type DataClearStatus = 'cleared' | 'partial' | 'failed' | 'nothing';
+
+/**
+ * DataUsageItem
+ */
+export type DataUsageItem = {
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Location
+     */
+    location: string;
+    /**
+     * Location Label
+     */
+    location_label: string;
+    type: DataUsageType;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Size Bytes
+     */
+    size_bytes: number;
+    /**
+     * File Count
+     */
+    file_count: number;
+    level: DataUsageLevel;
+    /**
+     * Clearable
+     */
+    clearable: boolean;
+    /**
+     * Needs Idle Worker
+     */
+    needs_idle_worker?: boolean;
+    /**
+     * Error
+     */
+    error?: string | null;
+};
+
+/**
+ * DataUsageLevel
+ */
+export type DataUsageLevel = 'safe' | 'redownload' | 'lossy' | 'protected';
+
+/**
+ * DataUsageLocation
+ */
+export type DataUsageLocation = {
+    /**
+     * Location
+     */
+    location: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Total Bytes
+     */
+    total_bytes: number;
+    /**
+     * Free Bytes
+     */
+    free_bytes?: number | null;
+    /**
+     * Error
+     */
+    error?: string | null;
+};
+
+/**
+ * DataUsageResponse
+ */
+export type DataUsageResponse = {
+    /**
+     * Items
+     */
+    items: Array<DataUsageItem>;
+    /**
+     * Locations
+     */
+    locations: Array<DataUsageLocation>;
+    /**
+     * Libraries Included
+     */
+    libraries_included: boolean;
+    /**
+     * Running Tasks
+     */
+    running_tasks: number;
+};
+
+/**
+ * DataUsageType
+ */
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+
+/**
  * DeleteResult
  */
 export type DeleteResult = {
@@ -8639,6 +8801,63 @@ export type RestoreImageTrashResponses = {
 };
 
 export type RestoreImageTrashResponse = RestoreImageTrashResponses[keyof RestoreImageTrashResponses];
+
+export type GetDataUsageData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Include Libraries
+         *
+         * 同时统计各媒体库的回收目录; 库在 NAS 上时可能较慢, 单库超时只让该库报错
+         */
+        include_libraries?: boolean;
+    };
+    url: '/api/data-usage';
+};
+
+export type GetDataUsageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetDataUsageError = GetDataUsageErrors[keyof GetDataUsageErrors];
+
+export type GetDataUsageResponses = {
+    /**
+     * Successful Response
+     */
+    200: DataUsageResponse;
+};
+
+export type GetDataUsageResponse = GetDataUsageResponses[keyof GetDataUsageResponses];
+
+export type ClearDataUsageItemsData = {
+    body: DataClearRequest;
+    path?: never;
+    query?: never;
+    url: '/api/data-usage/clear';
+};
+
+export type ClearDataUsageItemsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ClearDataUsageItemsError = ClearDataUsageItemsErrors[keyof ClearDataUsageItemsErrors];
+
+export type ClearDataUsageItemsResponses = {
+    /**
+     * Successful Response
+     */
+    200: DataClearResponse;
+};
+
+export type ClearDataUsageItemsResponse = ClearDataUsageItemsResponses[keyof ClearDataUsageItemsResponses];
 
 export type ListFilesData = {
     body?: never;

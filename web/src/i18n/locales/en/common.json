@@ -46,6 +46,7 @@
     "client": "Client",
     "logs": "Logs",
     "networkCheck": "Network Check",
+    "dataUsage": "Data Management",
     "meta": "Films",
     "actors": "Actors",
     "catalog": "Catalog",

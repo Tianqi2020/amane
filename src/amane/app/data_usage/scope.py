@@ -1,0 +1,188 @@
+"""条目的范围划分: 扫描与清除共用同一份, 保证「看到的就是清掉的」."""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+
+from ...config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE
+from ...db.models import Resource
+from ...library.journal import TEST_MODE_DIRNAME
+from ...media.resource_store import ResourceStore
+from ...media.watermarks import USER_DIRNAME
+from .models import DataUsageType
+
+RESOURCES_DIRNAME = "resources"
+
+_DB_NAMES = frozenset({"amane.db", "amane.db-wal", "amane.db-shm", "amane.db-journal"})
+_BACKUP_PREFIX = "amane.db.pre-migrate-"
+_CONFIG_NAMES = frozenset({"config.toml", API_TOKEN_FILE, IMAGE_TOKEN_FILE})
+_TRANSLATION_NAMES = frozenset(
+    {"translations.db", "translations.db-wal", "translations.db-shm", "translations.db-journal"}
+)
+_EMBEDDING_NAMES = frozenset({"embeddings.db", "embeddings.db-wal", "embeddings.db-shm", "embeddings.db-journal"})
+_GFRIENDS_NAMES = frozenset({"gfriends.json", "gfriends.etag"})
+_DIR_TYPES: dict[str, DataUsageType] = {
+    "tools": DataUsageType.SR_TOOLS,
+    "models": DataUsageType.SEMANTIC_MODELS,
+    "agent": DataUsageType.AGENT_SESSIONS,
+    "plugins": DataUsageType.PLUGINS,
+    TEST_MODE_DIRNAME: DataUsageType.TEST_MODE,
+    USER_DIRNAME: DataUsageType.WATERMARKS,
+}
+
+DISPLAY_NAMES: dict[DataUsageType, str] = {
+    DataUsageType.DATABASE: "amane.db",
+    DataUsageType.DATABASE_BACKUP: "amane.db.pre-migrate-*.bak",
+    DataUsageType.CONFIG: "config.toml, token, image_token",
+    DataUsageType.IMAGE_CACHE: RESOURCES_DIRNAME,
+    DataUsageType.TRAILER_CACHE: RESOURCES_DIRNAME,
+    DataUsageType.UNREFERENCED_RESOURCES: RESOURCES_DIRNAME,
+    DataUsageType.UNTRACKED_RESOURCES: RESOURCES_DIRNAME,
+    DataUsageType.TRANSLATION_CACHE: "translations.db",
+    DataUsageType.SEMANTIC_INDEX: "embeddings.db",
+    DataUsageType.SEMANTIC_MODELS: "models",
+    DataUsageType.SR_TOOLS: "tools",
+    DataUsageType.GFRIENDS_INDEX: "gfriends.json, gfriends.etag",
+    DataUsageType.AGENT_SESSIONS: "agent",
+    DataUsageType.PLUGINS: "plugins",
+    DataUsageType.TEST_MODE: TEST_MODE_DIRNAME,
+    DataUsageType.WATERMARKS: USER_DIRNAME,
+}
+
+_VIDEO_SUFFIXES = frozenset({".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".flv", ".wmv"})
+_TASK_DIR = re.compile(r"task-(\d+)")
+_LOG_FILE = re.compile(r"(app|request)\.log(\.\d+)?")
+TASKS_DIRNAME = "tasks"
+
+
+def classify_data_name(name: str) -> DataUsageType | None:
+    """数据目录顶层名字归哪一类; ``resources`` 另行按数据库记录细分, 返回 None."""
+    if name == RESOURCES_DIRNAME:
+        return None
+    if name in _DB_NAMES:
+        return DataUsageType.DATABASE
+    if name.startswith(_BACKUP_PREFIX) and name.endswith(".bak"):
+        return DataUsageType.DATABASE_BACKUP
+    if name in _CONFIG_NAMES:
+        return DataUsageType.CONFIG
+    if name in _TRANSLATION_NAMES:
+        return DataUsageType.TRANSLATION_CACHE
+    if name in _EMBEDDING_NAMES:
+        return DataUsageType.SEMANTIC_INDEX
+    if name in _GFRIENDS_NAMES:
+        return DataUsageType.GFRIENDS_INDEX
+    return _DIR_TYPES.get(name, DataUsageType.OTHER_DATA)
+
+
+def data_dir_groups(data_dir: Path) -> dict[DataUsageType, list[Path]]:
+    """数据目录顶层条目按类型分组 (不含 ``resources``)."""
+    groups: dict[DataUsageType, list[Path]] = {}
+    try:
+        with os.scandir(data_dir) as entries:
+            names = sorted(entry.name for entry in entries)
+    except OSError:
+        return groups
+    for name in names:
+        kind = classify_data_name(name)
+        if kind is not None:
+            groups.setdefault(kind, []).append(data_dir / name)
+    return groups
+
+
+def log_files(log_dir: Path) -> list[Path]:
+    """``app.log*`` / ``request.log*`` (含轮转备份)."""
+    try:
+        with os.scandir(log_dir) as entries:
+            return sorted(
+                (Path(entry.path) for entry in entries if _LOG_FILE.fullmatch(entry.name) and entry.is_file()),
+            )
+    except OSError:
+        return []
+
+
+def task_log_dirs(log_dir: Path) -> dict[int, Path]:
+    """``{log_dir}/tasks/task-{id}`` 按任务 id."""
+    out: dict[int, Path] = {}
+    try:
+        with os.scandir(log_dir / TASKS_DIRNAME) as entries:
+            for entry in entries:
+                match = _TASK_DIR.fullmatch(entry.name)
+                if match is not None and entry.is_dir(follow_symlinks=False):
+                    out[int(match.group(1))] = Path(entry.path)
+    except OSError:
+        return {}
+    return out
+
+
+def is_video_resource(resource: Resource) -> bool:
+    mime = resource.mime_type or ""
+    if mime.startswith("video/"):
+        return True
+    if mime and mime != "application/octet-stream":
+        return False
+    return Path(resource.file_path).suffix.lower() in _VIDEO_SUFFIXES
+
+
+def classify_resource(resource: Resource, live_urls: set[str], live_hashes: set[str]) -> DataUsageType:
+    """被 Metadata / Actor 引用的按图片 / 预告片分, 其余一律算未被引用 (与整理后的清理任务同一判定)."""
+    if resource.url not in live_urls and ResourceStore.url_hash(resource.url) not in live_hashes:
+        return DataUsageType.UNREFERENCED_RESOURCES
+    return DataUsageType.TRAILER_CACHE if is_video_resource(resource) else DataUsageType.IMAGE_CACHE
+
+
+@dataclass
+class ResourceScan:
+    """``resources`` 目录与数据库记录对账的结果."""
+
+    usage: dict[DataUsageType, tuple[int, int]]
+    """各资源类条目的 (字节数, 文件数)."""
+    urls: dict[DataUsageType, list[str]]
+    """各资源类条目包含的记录 locator."""
+
+
+def scan_resources(
+    resources_dir: Path, rows: list[Resource], live_urls: set[str], live_hashes: set[str]
+) -> ResourceScan:
+    """一次遍历目录, 与记录对账: 有记录的按引用情况分类, 盘上没有记录的文件另算一类."""
+    on_disk: dict[str, int] = {}
+    stack = [os.fspath(resources_dir)]
+    root_len = len(stack[0])
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if not entry.is_junction():
+                                stack.append(entry.path)
+                        else:
+                            st = entry.stat(follow_symlinks=False)
+                            if stat.S_ISREG(st.st_mode):
+                                relative = entry.path[root_len:].lstrip("\\/").replace("\\", "/")
+                                on_disk[relative] = st.st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    usage: dict[DataUsageType, tuple[int, int]] = {}
+    urls: dict[DataUsageType, list[str]] = {}
+    tracked: set[str] = set()
+    for row in rows:
+        kind = classify_resource(row, live_urls, live_hashes)
+        urls.setdefault(kind, []).append(row.url)
+        size = on_disk.get(row.file_path)
+        if size is None:
+            continue
+        tracked.add(row.file_path)
+        prev_size, prev_files = usage.get(kind, (0, 0))
+        usage[kind] = (prev_size + size, prev_files + 1)
+    untracked = [size for rel, size in on_disk.items() if rel not in tracked]
+    if untracked:
+        usage[DataUsageType.UNTRACKED_RESOURCES] = (sum(untracked), len(untracked))
+    return ResourceScan(usage=usage, urls=urls)
