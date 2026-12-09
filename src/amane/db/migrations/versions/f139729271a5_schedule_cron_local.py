@@ -1,7 +1,7 @@
 """schedule cron_local
 
 Revision ID: f139729271a5
-Revises: 4898f6ec5482
+Revises: a7d3c91e5b20
 Create Date: 2026-12-09 01:13:09.971810
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "f139729271a5"
-down_revision: str | None = "4898f6ec5482"
+down_revision: str | None = "a7d3c91e5b20"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
