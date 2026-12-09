@@ -21,7 +21,7 @@ from ..config import DiscardConfig, HotSettings
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata
 from ..library import discard as files
-from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint
+from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
 from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
@@ -65,11 +65,10 @@ def _restore_tools(base: RarTool, config: DiscardConfig, archive: DiscardedArchi
     known = config.known_passwords()
     if archive.password_id is not None:
         for password in known:
-            if password_fingerprint(password) == archive.password_id:
+            if password_matches_fingerprint(password, archive.password_id):
                 return replace(base, password=password), []
         raise files.DiscardError(
-            f"{Path(archive.archive_path).name}: 这个压缩包用的密码已不在设置里 (指纹 {archive.password_id}), "
-            "请把当时的密码填回 rar 密码后重试"
+            f"{Path(archive.archive_path).name}: 这个压缩包用的密码已不在设置里, 请把当时的密码填回 rar 密码后重试"
         )
     return base, [replace(base, password=password) for password in [*known, ""]]
 
@@ -208,6 +207,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
         cancel = threading.Event()
+        password_id = await asyncio.to_thread(password_fingerprint, tool.password)  # 慢哈希, 不在不可取消段里算
         try:
             for index, plan in enumerate(plans, start=1):
                 await self.report_progress(index - 1, total, plan.source.video.name)
@@ -227,9 +227,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             raise
         logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        return await asyncio.shield(
-            self._commit(payload, media_files, libraries, plans, password_fingerprint(tool.password))
-        )
+        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, password_id))
 
     async def _commit(
         self,
@@ -361,7 +359,8 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 raise files.DiscardError(f"压缩包不存在: {archive.archive_path}")
             if await self._repo.get_media_file_by_path(archive.video.path) is not None:
                 raise files.DiscardError(f"原位置已有同路径的文件记录, 不覆盖: {archive.video.path}")
-            resolved.append(_restore_tools(base_tool, config, archive))
+            # 指纹比对是慢哈希, 放进线程.
+            resolved.append(await asyncio.to_thread(_restore_tools, base_tool, config, archive))
         cancel = threading.Event()
         temps: list[Path] = []
         total = len(record.archives)

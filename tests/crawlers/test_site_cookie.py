@@ -256,3 +256,21 @@ async def test_configured_base_url_extends_site_domains() -> None:
     )
     await view.get_text("https://m.mirror.example/a")
     assert web.calls[0].cookies == {"k": "v"}
+
+
+@pytest.mark.asyncio
+async def test_configured_cookie_never_leaves_site_domains_even_when_caller_passes_it(tmp_path: Path) -> None:
+    """爬虫普遍传 ``cookies=self.cookies`` (已含配置的 cookie): 站外 URL 上这些值也不能发出, 调用方自己的 cookie 照发."""
+    web = _FakeWeb()
+    base = HttpClient(web=web)  # type: ignore[arg-type]
+    client = base.for_source(
+        "javlibrary", SiteConfig(cookie={"sid": "SECRET", "same": "x"}), ["https://www.javlibrary.com"]
+    )
+    configured = {"sid": "SECRET", "same": "x"}
+
+    await client.get_text("https://cdn.example.net/a.js", cookies=configured)
+    await client.get_text("https://cdn.example.net/a.js", cookies={**configured, "mine": "1", "same": "other"})
+    await client.get_text("https://cdn.example.net/a.js", cookies={"mine": "1"})
+    await client.get_text("https://www.javlibrary.com/x", cookies=configured)  # 站内不受影响
+
+    assert [c.cookies for c in web.calls] == [None, {"mine": "1", "same": "other"}, {"mine": "1"}, configured]
