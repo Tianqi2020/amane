@@ -304,6 +304,48 @@ class TestModeUndoResult(BaseModel):
 TEST_MODE_UNDO_REPORT_LIMIT = 200
 
 
+# --- DISCARD ---
+
+
+class DiscardPayload(BaseModel):
+    """弃置一部影片: 其全部挂载文件打成 rar 放进等待上传文件夹, 再从媒体库移走. 只经 `POST /metadata/{id}/discard` 提交."""
+
+    metadata_id: int = Field(description="要弃置的影片条目 ID")
+    reasons: list[str] = Field(default_factory=list, description="弃置原因 (预设与自填)")
+    comment: str = Field(default="", description="文字评价")
+
+
+class DiscardResult(BaseModel):
+    type: Literal[TaskType.DISCARD] = TaskType.DISCARD
+    metadata_id: int
+    archives: list[str] = Field(default_factory=list, description="生成的 rar 路径")
+    moved_files: int = 0
+    """从媒体库移走的文件数 (视频加外挂字幕)."""
+    bytes_moved: int = 0
+    nfo: str = "no_nfo"
+    """NFO 里加「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+    leftovers: list[str] = Field(default_factory=list, description="已打包但没能删掉的暂存文件")
+
+
+# --- DISCARD RESTORE ---
+
+
+class DiscardRestorePayload(BaseModel):
+    """撤销弃置. ``clear_only`` 为真时不解压, 只清除弃置状态 (压缩包已不在时由用户确认). 只经 `POST /metadata/{id}/discard/restore` 提交."""
+
+    metadata_id: int = Field(description="要撤销弃置的影片条目 ID")
+    clear_only: bool = Field(default=False, description="只清除弃置状态, 不解压放回")
+
+
+class DiscardRestoreResult(BaseModel):
+    type: Literal[TaskType.DISCARD_RESTORE] = TaskType.DISCARD_RESTORE
+    metadata_id: int
+    restored: list[str] = Field(default_factory=list, description="放回媒体库的文件")
+    cleared_only: bool = False
+    nfo: str = "no_nfo"
+    """NFO 里去掉「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+
+
 # --- CLEANUP ---
 
 

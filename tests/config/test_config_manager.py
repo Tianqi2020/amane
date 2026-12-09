@@ -14,6 +14,7 @@ from amane.config import (
     BrowserConfig,
     ColdSettings,
     ConfigManager,
+    DiscardConfig,
     DownloadableResource,
     HotSettings,
     MediaServerConfig,
@@ -889,3 +890,35 @@ def test_nfo_tag_templates_validation(category: str, template: str, error: str |
         return
     with pytest.raises(ValidationError, match=error):
         NfoConfig.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("update", "ok"),
+    [
+        ({"recovery_percent": 0}, True),
+        ({"recovery_percent": 10}, True),
+        ({"recovery_percent": -1}, False),
+        ({"recovery_percent": 11}, False),
+        ({"rar_path": ""}, False),
+        ({"rar_path": "   "}, False),
+        ({"archive_root": ""}, True),
+        ({"archive_root": "relative/dir"}, False),
+        ({"archive_root": str(Path(os.sep).resolve())}, True),
+        ({"password": "  pw  "}, True),
+        ({"preset_reasons": ["a", " a ", "", "b"]}, True),
+    ],
+)
+def test_discard_config_validation(update: dict, ok: bool) -> None:
+    if ok:
+        DiscardConfig.model_validate(update)
+    else:
+        with pytest.raises(ValidationError):
+            DiscardConfig.model_validate(update)
+
+
+def test_discard_config_cleans_values() -> None:
+    config = DiscardConfig.model_validate({"password": "  pw  ", "preset_reasons": ["a", " a ", "", "b"]})
+
+    assert config.password == "pw"
+    assert config.preset_reasons == ["a", "b"]
+    assert DiscardConfig().preset_reasons
