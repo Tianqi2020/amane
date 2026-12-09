@@ -632,6 +632,33 @@ class FacetDedupResult(BaseModel):
     """至少有一批大模型没有返回可用结果, 其中的规则候选交给了人工确认."""
 
 
+# --- NFO TAG REPAIR ---
+
+
+class NfoTagRepairPayload(BaseModel):
+    """补救旧 NFO 导入的标签: 无载荷, 判定口径取 NFO 标签写法的当前设置与默认设置."""
+
+
+class NfoTagRepairResult(BaseModel):
+    type: Literal[TaskType.NFO_TAG_REPAIR] = TaskType.NFO_TAG_REPAIR
+    films_changed: int = 0
+    """标签有改动的影片数."""
+    marks_removed: int = 0
+    """去掉的文件属性标记与「名: 值」伪标签 (影片与标签的关联数)."""
+    prefixes_removed: int = 0
+    """去掉的番号前缀标签数 (关联数)."""
+    promos_removed: int = 0
+    """去掉的促销标签数 (关联数)."""
+    glued_split: int = 0
+    """拆开的拼坏标签数 (关联数)."""
+    glued_unknown_skipped: int = 0
+    """形如 ``X·4P`` 但 X 不是库里已有的标签, 无依据而不拆的标签数 (实体数)."""
+    tags_deleted: int = 0
+    """随之删除的标签实体数 (没有影片关联且不是收藏)."""
+    nfo_sync_tasks: int = 0
+    """提交的 NFO 同步任务数."""
+
+
 # --- TAG TRANSLATION REPAIR ---
 
 
@@ -663,3 +690,5 @@ class TagTranslationRepairResult(BaseModel):
     """新名会被别名规则改走而跳过的改名数."""
     move_failed: int = 0
     """改名中途出错、已回滚并跳过的数目."""
+    films_deduped: int = 0
+    """同片里日文原词与其中文译词并存、去掉原词的影片数."""

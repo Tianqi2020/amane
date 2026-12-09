@@ -29,6 +29,7 @@ from ..handlers import (
     FacetDedupHandler,
     LibraryTaskLocks,
     NfoFieldSyncHandler,
+    NfoTagRepairHandler,
     OrganizeHandler,
     R18ImportHandler,
     RefreshHandler,
@@ -714,6 +715,7 @@ def build_handlers(
             repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
