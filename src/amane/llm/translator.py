@@ -19,6 +19,7 @@ from ..utils import zhconv
 from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
 from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
+from .failures import TranslationFailureKind, classify_exception, record_failure
 from .model import build_model
 
 logger = structlog.get_logger()
@@ -160,18 +161,19 @@ class LLMTranslator:
             # 含替换字符的旧缓存是被截断的字节, 当作未命中重译.
             if cached is not None and not is_garbled(cached):
                 return cached
-        result = await self._ask(system_prompt=system_prompt, user_prompt=text)
+        result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         if not result:
             return None
         if is_garbled(result):
             # 模型输出里混进解码失败的字符: 视为没拿到译文, 不写缓存, 调用方保留原文.
             logger.warning("translation contains replacement character, dropped", field=str(field))
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
             return None
         if self._cache is not None:
             await self._cache.put(text, target, field, system_prompt, result)
         return result
 
-    async def _ask(self, *, system_prompt: str, user_prompt: str) -> str | None:
+    async def _ask(self, *, system_prompt: str, user_prompt: str, field: MetadataField) -> str | None:
         """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常."""
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system_prompt), UserPromptPart(content=user_prompt)])
@@ -188,10 +190,15 @@ class LLMTranslator:
                         logger.info("LLM request failed, retrying once", error=str(e))
                         continue
                     logger.warning("LLM request failed, retries exhausted", error=str(e))
+                    kind, status_code = classify_exception(e)
+                    record_failure(field, kind, status_code)
                     return None
         assert response is not None
         text = response.text
-        return _THINK.sub("", text).strip() if text else None
+        cleaned = _THINK.sub("", text).strip() if text else None
+        if not cleaned:
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT)
+        return cleaned or None
 
 
 def build_translator(
