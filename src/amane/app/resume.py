@@ -13,6 +13,7 @@ import structlog
 from pydantic import BaseModel, Field
 
 from ..db import MediaFile, Repository, Task, TaskStatus, TaskType
+from ..db.models import TaskGroupKind
 from ..handlers import CacheKind, OrganizePayload, RefreshPayload, ScrapePayload
 from ..scheduler.worker import CANCEL_ERROR
 
@@ -179,6 +180,15 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
         new_scrapes.append((scrape, priority))
 
     created: list[Task] = []
+    group = (
+        await repo.create_task_group(
+            TaskGroupKind.RESUME,
+            "",
+            {"scrapes": len(new_scrapes), "refreshes": len(refreshes), "organizes": len(organize_resubmits)},
+        )
+        if new_scrapes or refreshes or organize_resubmits
+        else None
+    )
     try:
         for items, task_type in (
             (new_scrapes, TaskType.SCRAPE),
@@ -189,7 +199,11 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
             for payload, priority in items:
                 by_priority.setdefault(priority, []).append(payload)
             for priority, payloads in by_priority.items():
-                created.extend(await repo.create_tasks(task_type, payloads, priority=priority))
+                created.extend(
+                    await repo.create_tasks(
+                        task_type, payloads, priority=priority, group_id=group.id if group else None
+                    )
+                )
         cancelled = await _cancel(repo, queued)
     except BaseException:
         # 不留半批: 把本次已建的新任务取消, 旧任务仍在队列里 (取消旧任务是最后一步, 失败时多半一个也没取消).

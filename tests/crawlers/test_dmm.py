@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from parsel import Selector
 
+from amane.config import SiteConfig
 from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites import dmm_api
@@ -643,3 +644,21 @@ async def test_merge_score_count_follows_selected_score() -> None:
     meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
     assert meta is not None
     assert (meta.score, meta.score_count) == (4.0, 33)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "expected_prefix"),
+    [
+        (None, "https://www.dmm.co.jp/search/"),
+        ("https://mirror.example/dmm/", "https://mirror.example/dmm/search/"),
+    ],
+    ids=["default", "configured"],
+)
+async def test_search_url_follows_base_url(base_url: str | None, expected_prefix: str) -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = "<html></html>"
+    await DmmCrawler(client, SiteConfig(base_url=base_url))._search_urls(SearchQuery("START-331"))
+    urls = [call.args[0] for call in client.get_html.call_args_list]
+    assert urls
+    assert all(url.startswith(expected_prefix) for url in urls)

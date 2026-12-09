@@ -416,7 +416,11 @@ class BskBackend:
         wait_for: str | None = None,
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
+        proxy: str | None = None,
     ) -> BrowserPageResult:
+        if proxy:
+            # 驱动的是用户自己的浏览器, 出口由该浏览器自身决定, 无法逐请求指定代理.
+            logger.warning("bsk backend ignores site proxy", scope=scope)
         if self._closed:
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend closed")
         if headers:

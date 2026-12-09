@@ -1333,7 +1333,7 @@
       },
       "llm_auto_merge_kinds": {
         "label": "Kinds the LLM may auto-merge",
-        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key are not limited by this",
+        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
         "$": {
           "options": {
             "studio": "Studio",

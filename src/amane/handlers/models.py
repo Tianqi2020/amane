@@ -183,6 +183,10 @@ class OrganizePayload(LibraryBase):
         default=None,
         description="勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引",
     )
+    skip_organized: bool = Field(
+        default=False,
+        description="自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized",
+    )
     prune_empty_dirs: bool = Field(
         default=True,
         description="移动后删除本次腾空的目录 (库根与 .amane_trash 除外); 复制 / 硬链接 / 符号链接方式不移走源文件, 该开关无效",
@@ -212,6 +216,8 @@ class OrganizeResult(BaseModel):
     misfit: int = 0
     """放错库而整理到纠错库的影片数, 不计入 ``organized``."""
     skipped: int
+    already_organized: int = 0
+    """``skip_organized`` 时因「已按当前结果整理过」而跳过的文件数, 不计入 ``skipped``."""
     conflicted: int
     failed: int
     pruned_dirs: int
