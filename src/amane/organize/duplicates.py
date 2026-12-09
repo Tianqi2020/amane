@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from ..aggregate.reconcile import IDENTITY_MIN_CONFLICTING_ITEMS, _norm_text
+from ..aggregate.reconcile import IDENTITY_MIN_CONFLICTING_ITEMS, norm_text
 from ..crawlers.sites.local_nfo import _parse_xml, _read_limited, parse_nfo
 from ..db.models import MediaFile
 from ..media.nfo_backup import NfoLookup, locate_beside_video
@@ -176,7 +176,7 @@ class ContentComparison:
 
 
 def _norm_names(values: list[str | None]) -> set[str]:
-    return {n for value in values if value and (n := _norm_text(value))}
+    return {n for value in values if value and (n := norm_text(value))}
 
 
 def compare_content(

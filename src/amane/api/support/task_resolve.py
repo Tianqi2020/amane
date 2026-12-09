@@ -12,6 +12,7 @@ from ...handlers import (
     GenreCanonicalizePayload,
     NfoTagRepairPayload,
     OrganizePayload,
+    PosterUpscalePayload,
     R18ImportPayload,
     RefreshPayload,
     RescrapePayload,
@@ -20,6 +21,7 @@ from ...handlers import (
     SemanticBenchmarkPayload,
     SemanticIndexPayload,
     SeriesRefreshPayload,
+    TagTranslateLeftoverPayload,
     TagTranslationRepairPayload,
     UpscalePayload,
 )
@@ -32,6 +34,7 @@ from ..models import (
     GenreCanonicalizeSubmission,
     NfoTagRepairSubmission,
     OrganizeSubmission,
+    PosterUpscaleSubmission,
     R18ImportSubmission,
     RefreshSubmission,
     RescrapeSubmission,
@@ -40,6 +43,7 @@ from ..models import (
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
     SeriesRefreshSubmission,
+    TagTranslateLeftoverSubmission,
     TagTranslationRepairSubmission,
     TaskSubmission,
     UpscaleSubmission,
@@ -63,10 +67,12 @@ ResolvedPayload = (
     | SemanticIndexPayload
     | SemanticBenchmarkPayload
     | SeriesRefreshPayload
+    | PosterUpscalePayload
     | FacetDedupPayload
     | NfoTagRepairPayload
     | GenreCanonicalizePayload
     | TagTranslationRepairPayload
+    | TagTranslateLeftoverPayload
 )
 
 
@@ -115,6 +121,8 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 subscribed_only=req.subscribed_only,
                 subscribe=req.subscribe,
             )
+        case PosterUpscaleSubmission():
+            return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(req.model_dump(exclude={"type"}))
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
         case GenreCanonicalizeSubmission():
@@ -125,5 +133,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
         case TagTranslationRepairSubmission():
             return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
+        case TagTranslateLeftoverSubmission():
+            return TaskType.TAG_TRANSLATE_LEFTOVER, TagTranslateLeftoverPayload(dry_run=req.dry_run)
         case _:
             assert_never(req)

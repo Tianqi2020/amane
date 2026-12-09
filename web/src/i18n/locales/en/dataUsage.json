@@ -121,6 +121,10 @@
       "name": "Upscaling tools",
       "note": "Super-resolution programs. Downloaded again the next time upscaling is used."
     },
+    "sr_posters": {
+      "name": "Upscaled posters",
+      "note": "Upscaled poster copies (originals stay in the image cache). After clearing, those posters count as pending again; run the poster upscale task to regenerate them."
+    },
     "gfriends_index": {
       "name": "Actor avatar index",
       "note": "Index and version marker of the avatar library. Downloaded again the next time actor avatars are fetched."

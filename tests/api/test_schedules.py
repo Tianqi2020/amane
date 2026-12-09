@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import RoutineType
+from amane.db.models import RoutineType, TaskType
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -94,8 +94,47 @@ class TestSchedules:
             "subscribe": False,
         }
 
+        poster = await client.post(
+            "schedules",
+            json={
+                "cron": "0 5 * * *",
+                "enabled": False,
+                "submission": {"type": "poster_upscale", "library_id": 2, "limit": 30},
+            },
+        )
+        assert poster.status_code == 201
+        assert poster.json()["task_type"] == "poster_upscale"
+        assert poster.json()["enabled"] is False
+        assert poster.json()["payload"] == {
+            "type": "poster_upscale",
+            "library_id": 2,
+            "media_file_ids": None,
+            "limit": 30,
+            "window_start": None,
+            "window_end": None,
+            "deadline": None,
+            "force": False,
+        }
+        # 手动立即补做: 直接提交同类型任务
+        manual = await client.post("tasks", json={"type": "poster_upscale", "limit": 5, "force": True})
+        assert manual.status_code in (200, 201, 202)
+        queued = await repo.list_tasks(task_types=[TaskType.POSTER_UPSCALE])
+        assert len(queued) == 1
+        assert queued[0].payload["limit"] == 5 and queued[0].payload["force"] is True
+
+        # 手动提交也带窗口 (曾经丢了 window_start); 窗口须成对给出, 只给一个 422
+        windowed = await client.post(
+            "tasks",
+            json={"type": "poster_upscale", "window_start": "02:00", "window_end": "08:00", "deadline": None},
+        )
+        assert windowed.status_code in (200, 201, 202)
+        latest = (await repo.list_tasks(task_types=[TaskType.POSTER_UPSCALE]))[0]
+        assert (latest.payload["window_start"], latest.payload["window_end"]) == ("02:00", "08:00")
+        for half in ({"window_start": "02:00"}, {"window_end": "08:00"}):
+            assert (await client.post("tasks", json={"type": "poster_upscale", **half})).status_code == 422
+
         listed = await client.get("schedules")
-        assert listed.json()["total"] == 6
+        assert listed.json()["total"] == 7
 
         sched = await repo.create_schedule(cron="0 0 * * *", task_type=RoutineType.CLEANUP, payload={}, name="old")
         sparse = await client.get(f"schedules/{sched.id}")

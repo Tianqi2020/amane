@@ -658,3 +658,23 @@ async def test_retry_cleans_generated_tags_from_candidates(
     stored = await repo.get_metadata(meta.id)
     assert stored is not None
     assert stored.tags == ["单体作品", "巨乳", "OL", "3P・4P"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_reuses_queued_organize(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    from amane.handlers import OrganizePayload
+
+    metadata_id, ids = await seed_fields(repo, auto_organize=True)
+    media = (await repo.get_media_by_metadata_id(metadata_id))[0]
+    assert media.id is not None
+    queued = await repo.create_task(
+        TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
+    )
+    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="多站一致")})
+    install(app, fake, translate={"日本語": "日语"})
+
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE]]})).json()
+    assert body["organize_task_ids"] == [queued.id]
+    assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1

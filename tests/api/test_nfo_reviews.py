@@ -234,3 +234,22 @@ async def test_resolve_cleans_generated_tags_from_candidates(
     stored = await repo.get_metadata(meta.id)
     assert stored is not None
     assert stored.tags == ["单体作品", "巨乳", "OL", "3P・4P"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resolve_reuses_queued_organize(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    from amane.handlers import OrganizePayload
+
+    metadata_id, ids = await _seed(repo)
+    library = await repo.create_library(name="auto", path="/lib", auto_organize=True)
+    assert library.id is not None
+    media = await repo.create_media_file(library_id=library.id, path="/lib/ABC-123.mp4", metadata_id=metadata_id)
+    assert media.id is not None
+    queued = await repo.create_task(
+        TaskType.ORGANIZE, OrganizePayload(library_id=library.id, media_file_ids=[media.id])
+    )
+
+    resp = await client.post(f"nfo-reviews/{ids[MetadataField.TAGS]}/resolve", json={"choice": "union"})
+    assert resp.status_code == 200
+    assert resp.json()["organize_task_ids"] == [queued.id]
+    assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1

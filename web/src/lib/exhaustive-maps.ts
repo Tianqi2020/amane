@@ -53,6 +53,8 @@ export type PanelOnlyTaskType =
   | "nfo_tag_repair"
   | "genre_canonicalize"
   | "tag_translation_repair";
+  | "tag_translation_repair"
+  | "tag_translate_leftover";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
 
@@ -131,7 +133,9 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "nfo_field_sync",
   "nfo_tag_repair",
   "genre_canonicalize",
+  "poster_upscale",
   "tag_translation_repair",
+  "tag_translate_leftover",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
@@ -176,6 +180,7 @@ export const ROUTINE_TYPES = exhaustiveTuple<RoutineType>()(
   "rescrape",
   "semantic_index",
   "series_refresh",
+  "poster_upscale",
 );
 
 export const FACET_KINDS = exhaustiveTuple<FacetKind>()(
@@ -253,6 +258,7 @@ export const MANUAL_TASK_TYPES = exhaustiveTuple<ManualTaskType>()(
   "semantic_index",
   "actor_push",
   "series_refresh",
+  "poster_upscale",
 );
 
 /** 刮削站点结果分组顺序. */

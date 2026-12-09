@@ -1328,7 +1328,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -1432,6 +1432,20 @@ export type DesktopResponse = {
      * Supervised
      */
     supervised?: boolean;
+};
+
+/**
+ * DisagreementMajority
+ */
+export type DisagreementMajority = {
+    /**
+     * Value
+     */
+    value: string | number | Array<string>;
+    /**
+     * Sites
+     */
+    sites: Array<string>;
 };
 
 /**
@@ -1833,6 +1847,30 @@ export type ErrorRow = {
      * Message
      */
     message: string;
+};
+
+/**
+ * ExcludedSource
+ *
+ * 站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.
+ */
+export type ExcludedSource = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Conflicts With
+     */
+    conflicts_with?: Array<string>;
+    /**
+     * Dimensions
+     */
+    dimensions?: Array<string>;
+    /**
+     * Needs Review
+     */
+    needs_review?: boolean;
 };
 
 /**
@@ -2577,6 +2615,33 @@ export type FeedUpdateRequest = {
 };
 
 /**
+ * FieldDisagreement
+ *
+ * 取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.
+ */
+export type FieldDisagreement = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Chosen Site
+     */
+    chosen_site: string;
+    /**
+     * Chosen
+     */
+    chosen: string | number | Array<string>;
+    majority: DisagreementMajority;
+    /**
+     * Values
+     */
+    values: {
+        [key: string]: string | number | Array<string>;
+    };
+};
+
+/**
  * FileItem
  */
 export type FileItem = {
@@ -2812,260 +2877,6 @@ export type FilePhaseSummary = {
 export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'template_error';
 
 /**
- * GenreCanonicalizeResult
- */
-export type GenreCanonicalizeResult = {
-    /**
-     * Type
-     */
-    type?: 'genre_canonicalize';
-    /**
-     * Dry Run
-     */
-    dry_run?: boolean;
-    /**
-     * Tags Before
-     */
-    tags_before?: number;
-    /**
-     * Tags After
-     */
-    tags_after?: number;
-    /**
-     * Films Changed
-     */
-    films_changed?: number;
-    /**
-     * Mapped
-     */
-    mapped?: number;
-    /**
-     * Attr Dropped
-     */
-    attr_dropped?: number;
-    /**
-     * Kept
-     */
-    kept?: number;
-    /**
-     * Pending Review
-     */
-    pending_review?: number;
-    /**
-     * Llm Decided
-     */
-    llm_decided?: number;
-    /**
-     * Seeded
-     */
-    seeded?: number;
-    /**
-     * Translation Failed
-     */
-    translation_failed?: number;
-};
-
-/**
- * GenreCanonicalizeSubmission
- */
-export type GenreCanonicalizeSubmission = {
-    /**
-     * Dry Run
-     *
-     * 只预览: 按同一口径算数, 不写库、不联网
-     */
-    dry_run?: boolean;
-    /**
-     * Use Llm
-     *
-     * 把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)
-     */
-    use_llm?: boolean;
-    /**
-     * Tags
-     *
-     * 只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库
-     */
-    tags?: Array<string> | null;
-    /**
-     * Type
-     */
-    type: 'genre_canonicalize';
-};
-
-/**
- * GenreCatalogResponse
- */
-export type GenreCatalogResponse = {
-    /**
-     * Items
-     */
-    items: Array<GenreItem>;
-};
-
-/**
- * GenreItem
- */
-export type GenreItem = {
-    /**
-     * Code
-     */
-    code: string;
-    /**
-     * Group
-     */
-    group: string;
-    kind: GenreKind;
-    /**
-     * Ja
-     */
-    ja: string;
-    /**
-     * Jl Zh
-     */
-    jl_zh: string;
-    /**
-     * En
-     */
-    en: string;
-    /**
-     * Builtin Zh Cn
-     */
-    builtin_zh_cn: string;
-    /**
-     * Builtin Zh Tw
-     */
-    builtin_zh_tw: string;
-    /**
-     * Zh Cn
-     */
-    zh_cn: string;
-    /**
-     * Zh Tw
-     */
-    zh_tw: string;
-    /**
-     * Overridden
-     */
-    overridden: boolean;
-};
-
-/**
- * GenreKind
- */
-export type GenreKind = 'content' | 'attr';
-
-/**
- * GenreMappingAction
- *
- * 标签写法落到 JavLibrary 类别表的处理方式.
- */
-export type GenreMappingAction = 'map' | 'attr' | 'keep' | 'review';
-
-/**
- * GenreMappingOrigin
- */
-export type GenreMappingOrigin = 'seed' | 'rule' | 'llm' | 'manual';
-
-/**
- * GenreMappingRequest
- */
-export type GenreMappingRequest = {
-    /**
-     * Source Name
-     */
-    source_name: string;
-    /**
-     * map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃
-     */
-    action: GenreMappingAction;
-    /**
-     * Code
-     *
-     * action 为 map 时的类别代码
-     */
-    code?: string | null;
-};
-
-/**
- * GenreNameRequest
- */
-export type GenreNameRequest = {
-    /**
-     * Zh Cn
-     *
-     * 简中显示名; 空表示不覆盖
-     */
-    zh_cn?: string | null;
-    /**
-     * Zh Tw
-     *
-     * 繁中显示名; 空表示不覆盖
-     */
-    zh_tw?: string | null;
-};
-
-/**
- * GenreNameResponse
- */
-export type GenreNameResponse = {
-    item: GenreItem;
-    /**
-     * Renamed Tag
-     */
-    renamed_tag?: string | null;
-    /**
-     * Changed Metadata
-     */
-    changed_metadata?: number;
-};
-
-/**
- * GenreReviewItem
- */
-export type GenreReviewItem = {
-    /**
-     * Source Name
-     */
-    source_name: string;
-    /**
-     * Film Count
-     */
-    film_count: number;
-    /**
-     * Suggested Code
-     */
-    suggested_code?: string | null;
-    /**
-     * Suggested Name
-     */
-    suggested_name?: string | null;
-    /**
-     * Confidence
-     */
-    confidence: number;
-    /**
-     * Reason
-     */
-    reason: string;
-    origin: GenreMappingOrigin;
-};
-
-/**
- * GenreReviewListResponse
- */
-export type GenreReviewListResponse = {
-    /**
-     * Items
-     */
-    items: Array<GenreReviewItem>;
-    /**
-     * Total
-     */
-    total: number;
-};
-
-/**
  * HTTPValidationError
  */
 export type HttpValidationError = {
@@ -3132,7 +2943,7 @@ export type IdentityAction = 'same';
 /**
  * IdentityDifference
  *
- * 旧 NFO 与网上不一致的一项 (标题仅供参考).
+ * 旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.
  */
 export type IdentityDifference = {
     field: MetadataField;
@@ -3144,6 +2955,10 @@ export type IdentityDifference = {
      * Online
      */
     online: string | number | Array<string> | null;
+    /**
+     * Site
+     */
+    site?: string | null;
 };
 
 /**
@@ -6413,6 +6228,212 @@ export type PluginResponse = {
 };
 
 /**
+ * PosterUpscaleResult
+ */
+export type PosterUpscaleResult = {
+    /**
+     * Type
+     */
+    type?: 'poster_upscale';
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Upscaled
+     */
+    upscaled?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Placed
+     */
+    placed?: number;
+    /**
+     * Place Failed
+     */
+    place_failed?: number;
+    /**
+     * Place Kept
+     */
+    place_kept?: number;
+    /**
+     * Notes
+     */
+    notes?: Array<string>;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
+    /**
+     * Legacy Total
+     */
+    legacy_total?: number;
+    /**
+     * Repaired
+     */
+    repaired?: number;
+    /**
+     * Repair Failed
+     */
+    repair_failed?: number;
+    /**
+     * Repair Backoff
+     */
+    repair_backoff?: number;
+    /**
+     * Recropped
+     */
+    recropped?: number;
+    /**
+     * Recrop Failed
+     */
+    recrop_failed?: number;
+    /**
+     * Place Pending
+     */
+    place_pending?: number;
+    /**
+     * Remaining
+     */
+    remaining?: number;
+    /**
+     * Unloaded
+     */
+    unloaded?: Array<string>;
+};
+
+/**
+ * PosterUpscaleSubmission
+ */
+export type PosterUpscaleSubmission = {
+    /**
+     * Library Id
+     *
+     * 只处理该库的影片; 缺省为全部库
+     */
+    library_id?: number | null;
+    /**
+     * Media File Ids
+     *
+     * 只处理这些影片文件的海报; 缺省不限
+     */
+    media_file_ids?: Array<number> | null;
+    /**
+     * Limit
+     *
+     * 单次最多尝试超分的海报数 (成功与失败都计); 空表示不限
+     */
+    limit?: number | null;
+    /**
+     * Window Start
+     *
+     * 开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00
+     */
+    window_start?: string | null;
+    /**
+     * Window End
+     *
+     * 截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限
+     */
+    window_end?: string | null;
+    /**
+     * Deadline
+     *
+     * 截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的
+     */
+    deadline?: string | null;
+    /**
+     * Force
+     *
+     * 已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的
+     */
+    force?: boolean;
+    /**
+     * Type
+     */
+    type: 'poster_upscale';
+};
+
+/**
+ * ProvenanceStage
+ */
+export type ProvenanceStage = 'aggregate' | 'translate' | 'images' | 'legacy_nfo' | 'nfo_write';
+
+/**
+ * ProvenanceStageSummary
+ */
+export type ProvenanceStageSummary = {
+    stage: ProvenanceStage;
+    /**
+     * Fingerprint
+     *
+     * 当前设置下该步骤的指纹
+     */
+    fingerprint: string;
+    /**
+     * Recorded
+     *
+     * 该步骤有记录的影片数
+     */
+    recorded: number;
+    /**
+     * Unrecorded
+     *
+     * 该步骤没有记录的影片数; 可选步骤未执行过的影片同样计入
+     */
+    unrecorded: number;
+    /**
+     * Stale Settings
+     *
+     * 记录的指纹与当前不同的影片数
+     */
+    stale_settings: number;
+    /**
+     * Stale Code
+     *
+     * 记录的代码版本与当前不同的影片数
+     */
+    stale_code: number;
+};
+
+/**
+ * ProvenanceSummaryResponse
+ */
+export type ProvenanceSummaryResponse = {
+    /**
+     * Code Version
+     */
+    code_version: string;
+    /**
+     * Total
+     *
+     * 影片总数
+     */
+    total: number;
+    /**
+     * Without Record
+     *
+     * 没有任何来历记录的影片数
+     */
+    without_record: number;
+    /**
+     * Stages
+     */
+    stages: Array<ProvenanceStageSummary>;
+};
+
+/**
  * R18Config
  *
  * 放 Hot: 修改 dsn 经 AppRuntime.apply_rebuild() 重建只读引擎. 未配置 dsn 时整个数据源禁用.
@@ -6869,7 +6890,7 @@ export type RetriedRow = {
 /**
  * RoutineType
  */
-export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh';
+export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale';
 
 /**
  * RuntimePaths
@@ -7179,7 +7200,9 @@ export type ScheduleCreateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
 };
 
 /**
@@ -7236,7 +7259,9 @@ export type ScheduleResponse = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
     /**
      * Enabled
      */
@@ -7289,7 +7314,9 @@ export type ScheduleUpdateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission) | null;
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | null;
 };
 
 /**
@@ -7327,6 +7354,18 @@ export type ScrapeResult = {
      * Translation Failed
      */
     translation_failed?: Array<string>;
+    /**
+     * Excluded Sources
+     */
+    excluded_sources?: Array<ExcludedSource>;
+    /**
+     * Disputed Sources
+     */
+    disputed_sources?: Array<ExcludedSource>;
+    /**
+     * Field Disagreements
+     */
+    field_disagreements?: Array<FieldDisagreement>;
 };
 
 /**
@@ -7405,19 +7444,19 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
      * Field Priority
      */
     field_priority?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
      * Field Blacklist
      */
     field_blacklist?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
      * Field Language
@@ -8374,7 +8413,7 @@ export type SiteConfig = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'muramura' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -8525,11 +8564,27 @@ export type SrConfig = {
      * Max Bytes Threshold
      */
     max_bytes_threshold?: number;
+    /**
+     * Min Short Side
+     */
+    min_short_side?: number;
+    /**
+     * Outscale
+     */
+    outscale?: 2 | 3 | 4;
     preset?: SrPreset;
     /**
      * Output Format
      */
     output_format?: 'jpg' | 'png' | 'webp';
+    /**
+     * Tile
+     */
+    tile?: number;
+    /**
+     * Jpeg Quality
+     */
+    jpeg_quality?: number;
     /**
      * Tta
      */
@@ -8541,9 +8596,114 @@ export type SrConfig = {
 };
 
 /**
+ * SrPendingResponse
+ */
+export type SrPendingResponse = {
+    /**
+     * Enabled
+     *
+     * ``sr.enabled``: 关闭时批量超分任务不运行
+     */
+    enabled: boolean;
+    /**
+     * Pending Posters
+     *
+     * 待超分的海报资源数 (按资源去重)
+     */
+    pending_posters: number;
+    /**
+     * Pending Media Files
+     *
+     * 用到这些海报的影片文件数
+     */
+    pending_media_files: number;
+    /**
+     * Legacy Inplace
+     *
+     * 带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切
+     */
+    legacy_inplace: number;
+    /**
+     * Legacy Originals
+     *
+     * 其中有来源地址的 (封面、海报、剧照等) 资源数
+     */
+    legacy_originals: number;
+    /**
+     * Legacy Crops
+     *
+     * 其中裁切派生的资源数
+     */
+    legacy_crops: number;
+    /**
+     * Legacy Backoff
+     *
+     * 其中上次取回失败、还在退避期的资源数
+     */
+    legacy_backoff: number;
+};
+
+/**
  * SrPreset
  */
 export type SrPreset = 'realesr-photo-4x' | 'waifu-photo-2x';
+
+/**
+ * StaleProvenanceItem
+ */
+export type StaleProvenanceItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Recorded Fingerprint
+     */
+    recorded_fingerprint: string;
+    /**
+     * Recorded At
+     */
+    recorded_at: string | null;
+    /**
+     * Task Id
+     */
+    task_id: number | null;
+    /**
+     * Code Version
+     */
+    code_version: string | null;
+    /**
+     * Changed Keys
+     *
+     * 记录时与当前取值不同的设置路径, 升序
+     */
+    changed_keys: Array<string>;
+};
+
+/**
+ * StaleProvenanceResponse
+ */
+export type StaleProvenanceResponse = {
+    stage: ProvenanceStage;
+    /**
+     * Fingerprint
+     *
+     * 当前设置下该步骤的指纹
+     */
+    fingerprint: string;
+    /**
+     * Items
+     */
+    items: Array<StaleProvenanceItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
 
 /**
  * StereoFormat
@@ -8551,6 +8711,114 @@ export type SrPreset = 'realesr-photo-4x' | 'waifu-photo-2x';
  * 3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.
  */
 export type StereoFormat = 'NONE' | 'FSBS' | 'HSBS' | 'FTAB' | 'HTAB' | 'MVC';
+
+/**
+ * TagTranslateLeftoverItem
+ */
+export type TagTranslateLeftoverItem = {
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Translated
+     */
+    translated?: string | null;
+    /**
+     * New Name
+     */
+    new_name?: string | null;
+    /**
+     * Films
+     */
+    films?: number;
+    /**
+     * Merged
+     */
+    merged?: boolean;
+    status: TagTranslateLeftoverStatus;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+};
+
+/**
+ * TagTranslateLeftoverResult
+ */
+export type TagTranslateLeftoverResult = {
+    /**
+     * Type
+     */
+    type?: 'tag_translate_leftover';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Backup
+     */
+    backup?: string | null;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Translated
+     */
+    translated?: number;
+    /**
+     * Merged
+     */
+    merged?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Tags Changed
+     */
+    tags_changed?: number;
+    /**
+     * Metadata Affected
+     */
+    metadata_affected?: number;
+    /**
+     * Nfo Sync Tasks
+     */
+    nfo_sync_tasks?: number;
+    /**
+     * Nfo Sync Disabled
+     */
+    nfo_sync_disabled?: boolean;
+    /**
+     * Items
+     */
+    items?: Array<TagTranslateLeftoverItem>;
+};
+
+/**
+ * TagTranslateLeftoverStatus
+ */
+export type TagTranslateLeftoverStatus = 'planned' | 'changed' | 'failed' | 'skipped';
+
+/**
+ * TagTranslateLeftoverSubmission
+ */
+export type TagTranslateLeftoverSubmission = {
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Type
+     */
+    type: 'tag_translate_leftover';
+};
 
 /**
  * TagTranslationItem
@@ -8763,7 +9031,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | TagTranslationRepairSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -9366,6 +9634,8 @@ export type TaskResponse = {
     } & SemanticBenchmarkResult) | ({
         type: 'series_refresh';
     } & SeriesRefreshResult) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleResult) | ({
         type: 'test_mode_undo';
     } & TestModeUndoResult) | ({
         type: 'discard';
@@ -9378,10 +9648,10 @@ export type TaskResponse = {
     } & NfoFieldSyncResult) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairResult) | ({
-        type: 'genre_canonicalize';
-    } & GenreCanonicalizeResult) | ({
         type: 'tag_translation_repair';
-    } & TagTranslationRepairResult) | null;
+    } & TagTranslationRepairResult) | ({
+        type: 'tag_translate_leftover';
+    } & TagTranslateLeftoverResult) | null;
 };
 
 /**
@@ -9477,7 +9747,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'tag_translate_leftover';
 
 /**
  * TaskWorkerHoldRequest
@@ -9820,7 +10090,7 @@ export type TranslatableField = 'title' | 'plot' | 'tags';
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -10009,6 +10279,14 @@ export type UpscaleResult = {
      * Failed
      */
     failed: number;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
 };
 
 /**
@@ -11716,6 +11994,57 @@ export type CancelNfoRetryResponses = {
 };
 
 export type CancelNfoRetryResponse = CancelNfoRetryResponses[keyof CancelNfoRetryResponses];
+
+export type ProvenanceSummaryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/provenance/summary';
+};
+
+export type ProvenanceSummaryResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProvenanceSummaryResponse;
+};
+
+export type ProvenanceSummaryResponse2 = ProvenanceSummaryResponses[keyof ProvenanceSummaryResponses];
+
+export type StaleProvenanceData = {
+    body?: never;
+    path?: never;
+    query: {
+        stage: ProvenanceStage;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/provenance/stale';
+};
+
+export type StaleProvenanceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StaleProvenanceError = StaleProvenanceErrors[keyof StaleProvenanceErrors];
+
+export type StaleProvenanceResponses = {
+    /**
+     * Successful Response
+     */
+    200: StaleProvenanceResponse;
+};
+
+export type StaleProvenanceResponse2 = StaleProvenanceResponses[keyof StaleProvenanceResponses];
 
 export type ListSeriesFolderReviewsData = {
     body?: never;
@@ -13541,123 +13870,6 @@ export type BatchFeedItemsResponses = {
 
 export type BatchFeedItemsResponse = BatchFeedItemsResponses[keyof BatchFeedItemsResponses];
 
-export type ListGenresData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/genres';
-};
-
-export type ListGenresResponses = {
-    /**
-     * Successful Response
-     */
-    200: GenreCatalogResponse;
-};
-
-export type ListGenresResponse = ListGenresResponses[keyof ListGenresResponses];
-
-export type ResetGenreNameData = {
-    body?: never;
-    path: {
-        /**
-         * Code
-         */
-        code: string;
-    };
-    query?: never;
-    url: '/api/genres/{code}/name';
-};
-
-export type ResetGenreNameErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type ResetGenreNameError = ResetGenreNameErrors[keyof ResetGenreNameErrors];
-
-export type ResetGenreNameResponses = {
-    /**
-     * Successful Response
-     */
-    200: GenreNameResponse;
-};
-
-export type ResetGenreNameResponse = ResetGenreNameResponses[keyof ResetGenreNameResponses];
-
-export type SetGenreNameData = {
-    body: GenreNameRequest;
-    path: {
-        /**
-         * Code
-         */
-        code: string;
-    };
-    query?: never;
-    url: '/api/genres/{code}/name';
-};
-
-export type SetGenreNameErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type SetGenreNameError = SetGenreNameErrors[keyof SetGenreNameErrors];
-
-export type SetGenreNameResponses = {
-    /**
-     * Successful Response
-     */
-    200: GenreNameResponse;
-};
-
-export type SetGenreNameResponse = SetGenreNameResponses[keyof SetGenreNameResponses];
-
-export type ListGenreReviewsData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/genres/reviews';
-};
-
-export type ListGenreReviewsResponses = {
-    /**
-     * Successful Response
-     */
-    200: GenreReviewListResponse;
-};
-
-export type ListGenreReviewsResponse = ListGenreReviewsResponses[keyof ListGenreReviewsResponses];
-
-export type SetGenreMappingData = {
-    body: GenreMappingRequest;
-    path?: never;
-    query?: never;
-    url: '/api/genres/mappings';
-};
-
-export type SetGenreMappingErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type SetGenreMappingError = SetGenreMappingErrors[keyof SetGenreMappingErrors];
-
-export type SetGenreMappingResponses = {
-    /**
-     * Successful Response
-     */
-    204: void;
-};
-
-export type SetGenreMappingResponse = SetGenreMappingResponses[keyof SetGenreMappingResponses];
-
 export type CreateCommentData = {
     body: CommentCreateRequest;
     path: {
@@ -13986,6 +14198,38 @@ export type TriggerScheduleResponses = {
 };
 
 export type TriggerScheduleResponse = TriggerScheduleResponses[keyof TriggerScheduleResponses];
+
+export type GetSrPendingData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Library Id
+         *
+         * 只统计该库; 缺省为全部库
+         */
+        library_id?: number | null;
+    };
+    url: '/api/sr/pending';
+};
+
+export type GetSrPendingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSrPendingError = GetSrPendingErrors[keyof GetSrPendingErrors];
+
+export type GetSrPendingResponses = {
+    /**
+     * Successful Response
+     */
+    200: SrPendingResponse;
+};
+
+export type GetSrPendingResponse = GetSrPendingResponses[keyof GetSrPendingResponses];
 
 export type DesktopInfoData = {
     body?: never;
@@ -14370,14 +14614,16 @@ export type SubmitTaskData = {
     } & SemanticBenchmarkSubmission) | ({
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairSubmission) | ({
-        type: 'genre_canonicalize';
-    } & GenreCanonicalizeSubmission) | ({
         type: 'tag_translation_repair';
-    } & TagTranslationRepairSubmission);
+    } & TagTranslationRepairSubmission) | ({
+        type: 'tag_translate_leftover';
+    } & TagTranslateLeftoverSubmission);
     path?: never;
     query?: never;
     url: '/api/tasks';

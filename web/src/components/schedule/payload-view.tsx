@@ -134,6 +134,32 @@ function summaryParts(payload: SchedulePayload, t: Translate): string[] {
     }
     case "series_refresh":
       return [seriesRefreshScope(payload, t)];
+    case "poster_upscale": {
+      const parts = [
+        payload.library_id == null
+          ? t("schedules:payload.poster_upscale.allLibraries")
+          : t("schedules:payload.poster_upscale.library", { id: payload.library_id }),
+      ];
+      if (payload.limit != null) {
+        parts.push(
+          t("schedules:payload.poster_upscale.limit", { limit: formatNumber(payload.limit) }),
+        );
+      }
+      if (payload.window_end != null) {
+        parts.push(
+          payload.window_start != null
+            ? t("schedules:payload.poster_upscale.window", {
+                start: payload.window_start,
+                end: payload.window_end,
+              })
+            : t("schedules:payload.poster_upscale.windowEnd", { time: payload.window_end }),
+        );
+      }
+      if (payload.force) {
+        parts.push(t("schedules:payload.poster_upscale.force"));
+      }
+      return parts;
+    }
     default:
       return assertNever(payload, "SchedulePayload");
   }
@@ -235,6 +261,30 @@ function factRows(payload: SchedulePayload, t: Translate): { label: string; valu
         {
           label: t("tasks:submit.series_refresh.subscribed_only.label"),
           value: yesNo(t, payload.subscribed_only ?? false),
+        },
+      ];
+    case "poster_upscale":
+      return [
+        {
+          label: t("tasks:submit.poster_upscale.library_id.label"),
+          value:
+            payload.library_id == null ? t("schedules:payload.unset") : String(payload.library_id),
+        },
+        {
+          label: t("tasks:submit.poster_upscale.limit.label"),
+          value: payload.limit == null ? t("schedules:payload.unset") : formatNumber(payload.limit),
+        },
+        {
+          label: t("tasks:submit.poster_upscale.window_start.label"),
+          value: payload.window_start ?? t("schedules:payload.unset"),
+        },
+        {
+          label: t("tasks:submit.poster_upscale.window_end.label"),
+          value: payload.window_end ?? t("schedules:payload.unset"),
+        },
+        {
+          label: t("tasks:submit.poster_upscale.force.label"),
+          value: yesNo(t, payload.force ?? false),
         },
       ];
     default:
