@@ -166,6 +166,18 @@ def _same_auto_organize(old: dict[str, object], new: dict[str, object], *, defau
     )
 
 
+# 单入口去重比较的键: 自动整理的五项再加 skip_organized (跳过已整理与否是不同的意图), 缺键按缺省.
+_SINGLE_ENTRY_KEYS = (*_AUTO_ORGANIZE_KEYS, "skip_organized")
+_SINGLE_ENTRY_DEFAULTS: dict[str, object] = {**_AUTO_ORGANIZE_DEFAULTS, "skip_organized": False}
+
+
+def _same_organize_options(old: dict[str, object], new: dict[str, object]) -> bool:
+    return all(
+        old.get(k, _SINGLE_ENTRY_DEFAULTS.get(k)) == new.get(k, _SINGLE_ENTRY_DEFAULTS.get(k))
+        for k in _SINGLE_ENTRY_KEYS
+    )
+
+
 def _retarget_organize(task: Task, payload: dict[str, object], priority: int, root_id: int, group: int) -> None:
     """既有排队整理改挂到新的刮削父任务: 载荷以新的为准, 文件范围并上旧的 (不丢原先覆盖的文件), 移入新组."""
     merged = dict(payload)
@@ -408,6 +420,67 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
         self._notify_groups([group])
         return tasks
+
+    async def enqueue_organize(
+        self,
+        payload: dict[str, object] | BaseModel,
+        priority: int = 0,
+        *,
+        group_id: int | None = None,
+    ) -> list[tuple[Task, bool]]:
+        """提交整理的统一入口 (Q07): 已被排队整理覆盖的文件不再新建. 返回 ``(任务, 是否复用既有任务)`` 列表.
+
+        载荷带显式 ``media_file_ids`` 时, 其中已出现在某个 ``QUEUED`` ORGANIZE 里、且那条整理的选项 (``library_id`` /
+        ``path`` / ``write_nfo`` / ``copy_resources`` / ``prune_empty_dirs`` / ``skip_organized``, 缺键按
+        ``OrganizePayload`` 缺省) 与本次一致的文件视为已覆盖. 全部覆盖则只返回既有任务 (按 id 升序, 不改它们的
+        分组与载荷); 部分覆盖只为剩下的文件新建一个任务 (排在列表末尾, 归 ``group_id`` 或缺省组); 都没覆盖就新建.
+        选项不一致的照常新建 (意图不同); ``RUNNING`` 的不算覆盖 (可能已经处理过该文件). 没有 ``media_file_ids``
+        (按路径 / 整库) 的载荷无法逐文件判断, 直接新建. 查询与新建在同一个 ``BEGIN IMMEDIATE`` 事务里,
+        并发的两次提交不会都新建.
+        """
+        data = _payload_dict(payload)
+        ids = list(dict.fromkeys(_organize_file_ids(data)))
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            covered: dict[int, Task] = {}
+            if ids:
+                stmt = text(
+                    "SELECT DISTINCT t.id, je.value FROM tasks t, json_each(t.payload, '$.media_file_ids') je "
+                    "WHERE t.type = :type AND t.status = :status AND je.value IN :ids ORDER BY t.id"
+                ).bindparams(bindparam("ids", expanding=True))
+                hits: dict[int, list[int]] = {}
+                for chunk in chunks(ids):
+                    rows = await connection.execute(
+                        stmt, {"type": TaskType.ORGANIZE.name, "status": TaskStatus.QUEUED.name, "ids": chunk}
+                    )
+                    for task_id, file_id in rows.all():
+                        hits.setdefault(int(task_id), []).append(int(file_id))
+                for task_id in sorted(hits):
+                    task = await session.get(Task, task_id)
+                    if task is None or not _same_organize_options(task.payload or {}, data):
+                        continue
+                    for file_id in hits[task_id]:
+                        covered.setdefault(file_id, task)
+            rest = [i for i in ids if i not in covered]
+            out: list[tuple[Task, bool]] = []
+            seen: set[int] = set()
+            for task in covered.values():
+                if task.id is not None and task.id not in seen:
+                    seen.add(task.id)
+                    out.append((task, True))
+            group: int | None = None
+            if rest or not ids:
+                group = await _resolve_group_id(session, group_id)
+                new_payload = {**data, "media_file_ids": rest} if ids else data
+                created = await _insert_tasks(
+                    session, [_PendingTask(TaskType.ORGANIZE, new_payload, priority, None, group)]
+                )
+                out.extend((task, False) for task in created)
+            await session.commit()
+        if group is not None:
+            self._notify_groups([group])
+        return out
 
     async def submit_scrape_tasks(
         self, payloads: Sequence[BaseModel], *, group_id: int | None = None
