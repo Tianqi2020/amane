@@ -88,6 +88,19 @@ _ZH_FEATURE = re.compile(
 # 「特典」被译成「特权」的整段通知: 横线被机翻打散成 ``---- - ----``.
 _ZH_PRIVILEGE = re.compile(r"[*＊]?[ \t]*(?:特权|奖金|奖励|特典)信息等详情请点击此处[\s-]*")
 
+# 活动通知框 (MKMP-577 简介尾「在活动期间进入专题页面。·活动期间…·每月视频不符合活动资格。----- -----*」):
+# 从「活动期间」起、以「不符合 / 没有活动资格」收句, 其后被机翻打散的横线 (``----- -----*``) 与星号一并去掉; 没有收句锚点不删.
+_ZH_EVENT_NOTICE = re.compile(
+    r"(?:-[\s-]*)?[ \t]*(?:在)?活动期间[^\n]{0,300}?(?:不符合|没有|并不符合)活动资格。?(?:[\s·\-*＊]*(?:-[\s-]*)[*＊]?)?"
+)
+# 同人原作入口句 (MIMK-154「点击这里查看同人原作《…》！（从 2024 年 7 月 16 日开始分发）」): 必须同时有
+# 「点击这里 / 点此 + 查看」入口和「（从…开始分发）」括注; 单纯交代原作出处的句子 (「原版同人作品《…》请点击这里！」) 是正文, 不动.
+_ZH_ORIGINAL_ENTRY = re.compile(
+    r"[ \t]*(?:请?点击(?:这里|此处)|点此)查看[^\n]{0,80}?原作[^\n]{0,80}?[（(]\s*从[^）)\n]{0,30}开始(?:分发|配信|发行|发布)\s*[）)]"
+)
+# 脱离入口句后剩下的括注 (从 X 月 X 日开始分发) 单独删.
+_ZH_START_NOTE = re.compile(r"[ \t]*[（(]\s*从[^）)\n]{0,20}月[^）)\n]{0,10}开始(?:分发|配信)\s*[）)]")
+
 
 def _drop_promo_box(match: re.Match[str]) -> str:
     return "" if any(word in match.group(1) for word in _PROMO_BOXED_KEYWORDS) else match.group(0)
@@ -129,5 +142,8 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     text = _ZH_PRIVILEGE.sub("", text)
     text = _drop_zh_delivery(text)
     text = _ZH_FEATURE.sub("", text)
+    text = _ZH_EVENT_NOTICE.sub("", text)
+    text = _ZH_ORIGINAL_ENTRY.sub("", text)
+    text = _ZH_START_NOTE.sub("", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     return _BLANK_RUN.sub("\n\n", text).strip() or None
