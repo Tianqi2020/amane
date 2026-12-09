@@ -345,6 +345,16 @@ class TestMediaFileRepo:
         assert items[0].number == "SUB-PLAIN"
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_vr_property_and_sql_filter_agree_on_fullwidth_spellings(self, repo: Repository):
+        """全角写法 (ＶＲ専用) 两边都不算 VR: ``Metadata.vr`` 与 ``list_metadata(vr=True)`` 一致."""
+        full = await repo.upsert_metadata(number="VR-FULL", tags=["ＶＲ専用"])
+        half = await repo.upsert_metadata(number="VR-HALF", tags=["VR専用"])
+        assert (full.vr, half.vr) == (False, True)
+
+        items, _ = await repo.list_metadata(vr=True, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
+        assert [m.number for m in items] == ["VR-HALF"]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_list_metadata_vr_filter_reads_tags(self, repo: Repository):
         """VR 判定只依据标签: 厂商前缀含 VR 的牌号 (MDVR) 与含 VR 字样的非 VR 番号 (SVR) 同样不命中."""
         tagged = await repo.upsert_metadata(number="VR-001", tags=["VR専用", "単体作品"])

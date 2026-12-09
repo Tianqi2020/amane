@@ -24,7 +24,7 @@ from ..enums import NfoTagCategory, NfoTagElement
 from ..library import fsops
 from ..library.journal import get_journal
 from ..library.rules import DEFAULT_TRAILER_PATTERN, is_skipped_media, is_video_media
-from ..parsing import NFO_DEFINITION_LABELS, is_vr_tag
+from ..parsing import NFO_DEFINITION_LABELS, is_protected_vr_spelling
 from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.name_key import match_key
 from ..utils.threads import in_thread
@@ -832,11 +832,11 @@ def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoCo
     """名字的比对键等于 ``old`` 的文本换成 ``new``; 替换后同组重复值只留第一个."""
     key = match_key(old)
     # VR 标签是固定写法, 改名与字形转换都不动它 (除非新名本身也是 VR 写法).
-    protect_vr = kind == FacetKind.TAG and not is_vr_tag(new)
+    protect_vr = kind == FacetKind.TAG and not is_protected_vr_spelling(new)
     slots = [
         s
         for s in _slots_for(text, kind, options)
-        if match_key(s.name) == key and s.name != new and not (protect_vr and is_vr_tag(s.name))
+        if match_key(s.name) == key and s.name != new and not (protect_vr and is_protected_vr_spelling(s.name))
     ]
     if not slots:
         return text

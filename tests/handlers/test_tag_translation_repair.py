@@ -452,10 +452,19 @@ async def test_repair_adds_no_alias_rules_and_lists_the_deleted_ones(repo: Repos
 
 
 async def test_repair_merges_into_the_existing_target_glyph_writing(repo: Repository) -> None:
-    """同键里已有目标字形的实体时并入它, 不另起一种写法 (「人妻・主妇」不被改成「人妻·主妇」)."""
+    """同键里已有目标字形的实体时并入它, 不另起一种写法 (已有的「人妻·主妇」保留, 不被改成「人妻・主妇」)."""
     await _seed_tags(repo, {"人妻・主婦": 2, "人妻·主妇": 1})
 
     await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
 
     names = await _tag_names(repo)
     assert names == ["人妻·主妇"]
+
+
+async def test_repair_never_renames_a_fullwidth_vr_spelling(repo: Repository) -> None:
+    """保护口径做 NFKC: 全角「ＶＲ専用」在补救中不被动 (判定口径里它不是 VR)."""
+    await _seed_tags(repo, {"ＶＲ専用": 2})
+
+    await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert await _tag_names(repo) == ["ＶＲ専用"]

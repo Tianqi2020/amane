@@ -15,7 +15,7 @@ from ..db.repo_types import FacetChange, TagTranslationSnapshot
 from ..db.repository import Repository
 from ..enums import Language, MetadataField
 from ..llm.protocol import Translator
-from ..parsing import VR_TAGS
+from ..parsing import is_protected_vr_spelling
 from ..utils.glyphs import is_chinese_target, to_target_glyphs
 from ..utils.language import has_kana, tag_needs_translation
 from ..utils.name_key import match_key
@@ -36,7 +36,7 @@ class TagTranslationOutcome:
 
 def _is_vr(tag: str) -> bool:
     """VR 判定按写法整体相等 (见 ``parsing/file_info.py::is_vr``), 这类标签靠写法识别, 不翻译."""
-    return tag.strip().casefold() in VR_TAGS
+    return is_protected_vr_spelling(tag)
 
 
 def _clean_translation(text: str | None) -> str | None:

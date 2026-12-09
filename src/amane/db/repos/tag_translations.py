@@ -9,7 +9,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...enums import Language
-from ...parsing import is_vr_tag
+from ...parsing import is_protected_vr_spelling
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import match_key
 from ..models import FacetKind, FacetRule, FacetRuleAction, Metadata, MetadataTag, Tag, TagTranslation
@@ -341,7 +341,8 @@ async def _move_library_tag(
     sources = [
         t
         for t in old_tags
-        if (new_tag is None or t.id != new_tag.id) and not (keep_vr and not is_vr_tag(new_name) and is_vr_tag(t.name))
+        if (new_tag is None or t.id != new_tag.id)
+        and not (keep_vr and not is_protected_vr_spelling(new_name) and is_protected_vr_spelling(t.name))
     ]
     if not sources:
         return None
