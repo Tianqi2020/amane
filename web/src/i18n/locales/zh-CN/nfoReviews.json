@@ -206,14 +206,17 @@
     "source": {
       "key": "写法只差符号或空格",
       "rule": "名称相近",
-      "llm": "大模型判断"
+      "llm": "大模型判断",
+      "sougouwiki": "来源：sougouwiki",
+      "manual": "手动操作"
     },
     "status": {
       "pending": "待审",
       "merged": "已合并",
       "rejected": "不是同一个",
       "auto_merged": "已自动合并",
-      "undone": "已撤销"
+      "undone": "已撤销",
+      "renamed": "手动改名"
     },
     "columns": {
       "kind": "种类",

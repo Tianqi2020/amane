@@ -12,6 +12,7 @@ from .sites import (
     GFriendsActorCrawler,
     JavDBActorCrawler,
     MinnanoActorCrawler,
+    SougouWikiActorCrawler,
     ThePornDBActorCrawler,
     WikipediaActorCrawler,
 )
@@ -23,6 +24,8 @@ actor_registry.register(GFriendsActorCrawler)
 actor_registry.register(ThePornDBActorCrawler)
 # 注册顺序即默认优先级; avbase 档案字段出现率低, 置于末尾.
 actor_registry.register(AvbaseActorCrawler)
+# 只提供名字, 排在最后, 不抢其它站的档案字段.
+actor_registry.register(SougouWikiActorCrawler)
 
 __all__ = [
     "ActorCrawler",
@@ -32,6 +35,7 @@ __all__ = [
     "GFriendsActorCrawler",
     "JavDBActorCrawler",
     "MinnanoActorCrawler",
+    "SougouWikiActorCrawler",
     "ThePornDBActorCrawler",
     "WikipediaActorCrawler",
     "actor_registry",
