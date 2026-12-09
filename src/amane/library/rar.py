@@ -83,7 +83,8 @@ def password_matches_fingerprint(password: str, fingerprint: str) -> bool:
         expected = base64.b64decode(parts[3], validate=True)
     except ValueError:
         return False
-    if not 0 < rounds <= _PBKDF2_MAX_ROUNDS or not salt or not expected:
+    # 盐与摘要过短的记录 (畸形或被改过) 不认, 免得截短的摘要让错密码也匹配上.
+    if not 0 < rounds <= _PBKDF2_MAX_ROUNDS or len(salt) < 8 or len(expected) < 16:
         return False
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, rounds, dklen=len(expected))
     return hmac.compare_digest(digest, expected)
