@@ -9,6 +9,7 @@ from ...handlers import (
     CleanupPayload,
     DeletePayload,
     FacetDedupPayload,
+    GenreCanonicalizePayload,
     NfoTagRepairPayload,
     OrganizePayload,
     PosterUpscalePayload,
@@ -31,6 +32,7 @@ from ..models import (
     CleanupSubmission,
     DeleteSubmission,
     FacetDedupSubmission,
+    GenreCanonicalizeSubmission,
     NfoTagRepairSubmission,
     OrganizeSubmission,
     PosterUpscaleSubmission,
@@ -70,6 +72,7 @@ ResolvedPayload = (
     | PosterUpscalePayload
     | FacetDedupPayload
     | NfoTagRepairPayload
+    | GenreCanonicalizePayload
     | VideoInfoBackfillPayload
     | TagTranslationRepairPayload
     | TagTranslateLeftoverPayload
@@ -125,6 +128,10 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(req.model_dump(exclude={"type"}))
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
+        case GenreCanonicalizeSubmission():
+            return TaskType.GENRE_CANONICALIZE, GenreCanonicalizePayload(
+                dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags
+            )
         case NfoTagRepairSubmission():
             return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
         case VideoInfoBackfillSubmission():

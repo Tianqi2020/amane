@@ -22,10 +22,12 @@ from ..enums import Language, SiteName
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from ..net.errors import FailureReason, SourceError
 from ..parsing import is_vr_tag
+from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana
 from .actor_scrape import ActorCrawlerFactoryLike
 from .actor_stage_name import StageNameUpdater
+from .genre_canon import GenreCanonService, tag_target
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
@@ -129,6 +131,10 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         self._config = hot.facet_dedup
         self._glyph_target = hot.tag_glyph_target()
         self._grouper = grouper
+        self._hot = hot
+        self._genre_codes: dict[str, str] = {}
+        """标签名 → 它映射到的 JavLibrary 类别 (只在标签查重一次运行内有效)."""
+
         self._actor_factory = actor_factory
         self._stage_names = StageNameUpdater(repo, hot)
 
@@ -147,11 +153,23 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self.report_progress(1, 3, "查找相近的写法")
             held = {name for draft, _counts in run.pending for name in draft.names}
             remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
+            self._genre_codes = await self._load_genre_codes(payload.kind, remaining)
             await self._merge_similar(run, remaining, declined)
             await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
             run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=run.result)
+
+    async def _load_genre_codes(self, kind: FacetKind, entities: Sequence[FacetDedupEntity]) -> dict[str, str]:
+        if kind != FacetKind.TAG:
+            return {}
+        service = GenreCanonService(self._repo, tag_target(self._hot), [], record_unknown=False)
+        decided = await service.decisions([e.name for e in entities])
+        return {name: d.code for name, d in decided.items() if d.outcome is Outcome.MAPPED and d.code is not None}
+
+    def _distinct_genres(self, names: Sequence[str]) -> bool:
+        """组里的名字分属不同的 JavLibrary 类别 (如「美少女」与「美少女电影」): 类别表已经把它们分开, 不当重名提出."""
+        return len({self._genre_codes[n] for n in names if n in self._genre_codes}) >= 2
 
     async def _check_names(self, run: _Run) -> None:
         """逐个向 sougouwiki 核对演员的艺名; 受站点限速, 演员多时较久. 请求失败的演员留到下次."""
@@ -299,7 +317,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
     ) -> None:
         by_name = {entity.name: entity for entity in entities}
-        candidates = [group for group in rule_candidates(entities) if not self._declined(sorted(group), declined)]
+        candidates = [
+            group
+            for group in rule_candidates(entities)
+            if not self._declined(sorted(group), declined) and not self._distinct_genres(sorted(group))
+        ]
         evaluated: set[frozenset[str]] = set()
         consumed: set[str] = set()
         if self._grouper is None:
@@ -345,7 +367,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         consumed: set[str],
     ) -> None:
         names = [name for name in dict.fromkeys(group.names) if name in by_name]
-        if len(names) < 2 or consumed.intersection(names) or self._declined(names, declined):
+        if (
+            len(names) < 2
+            or consumed.intersection(names)
+            or self._declined(names, declined)
+            or self._distinct_genres(names)
+        ):
             run.result.skipped += 1
             return
         members = self._ranked(run.kind, [by_name[name] for name in names], group.canonical)
