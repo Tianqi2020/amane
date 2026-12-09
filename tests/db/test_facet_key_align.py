@@ -208,3 +208,55 @@ async def test_manual_writes_keep_what_the_user_typed(repo: Repository) -> None:
     manual = await repo.update_metadata(scraped.id, mode=WriteMode.MANUAL, studio="foo-bar", actors=["三上 悠亜"])
 
     assert manual is not None and manual.studio == "foo-bar" and manual.actors == ["三上 悠亜"]
+
+
+async def _seed_tags(repo: Repository, tags: dict[str, int]) -> None:
+    """直接写标签实体与影片 (绕过写库期归一); 影片数 = 该标签关联行数."""
+    from amane.db.models import MetadataTag, Tag
+
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in tags.items():
+            tag = Tag(name=name)
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            for _ in range(films):
+                serial += 1
+                meta = Metadata.model_validate({"number": f"TAG-{serial}", "tags": [name]})
+                session.add(meta)
+                await session.flush()
+                assert meta.id is not None
+                session.add(MetadataTag(metadata_id=meta.id, tag_id=tag.id, position=0))
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("existing", "incoming", "stored"),
+    [
+        pytest.param({"3P・4P": 1}, ["3P、4P"], ["3P・4P"], id="顿号归到中点写法"),
+        pytest.param({"4时间以上作品": 1}, ["4時間以上作品"], ["4时间以上作品"], id="繁简归到已有"),
+        pytest.param({"キャバ嬢・风俗嬢": 1}, ["キャバ嬢・風俗嬢"], ["キャバ嬢・风俗嬢"], id="日文混用繁简"),
+        pytest.param({"3P・4P": 1}, ["3P・4P", "3P､4P"], ["3P・4P"], id="归一后去重保序"),
+        pytest.param({"A B": 1, "AB": 3}, ["a-b", "Other"], ["AB", "Other"], id="多个同键取影片最多"),
+        pytest.param({}, ["Brand New"], ["Brand New"], id="没有同键实体"),
+        pytest.param({"ＶＲ": 5}, ["VR"], ["VR"], id="VR 固定写法不归并"),
+        pytest.param({"ＶＲ": 5, "VR": 1}, ["ｖｒ"], ["VR"], id="同键候选里有 VR 写法只归到它"),
+    ],
+)
+async def test_tags_align_to_existing_entities(
+    repo: Repository, existing: dict[str, int], incoming: list[str], stored: list[str]
+) -> None:
+    await _seed_tags(repo, existing)
+    meta = await repo.upsert_metadata("KEY-T", tags=incoming)
+    assert meta.tags == stored
+
+
+async def test_manual_tag_write_is_not_aligned(repo: Repository) -> None:
+    from amane.db.repo_types import WriteMode
+
+    await _seed_tags(repo, {"3P・4P": 2})
+    meta = await repo.upsert_metadata("KEY-T2", tags=["x"])
+    assert meta.id is not None
+    manual = await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, tags=["3P、4P"])
+    assert manual is not None and manual.tags == ["3P、4P"]
