@@ -14,6 +14,7 @@ from enum import StrEnum
 
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .models import AggregatedMetadata
 
 type FieldValue = str | int | list[str]
@@ -263,6 +264,24 @@ def _norm_set(value: FieldValue | None) -> set[str]:
     return set()
 
 
+def _actor_key_sets(value: FieldValue | None) -> list[set[str]]:
+    """演员名单 → 每人一组比较键 (规范名与括号别名各一个): ``木下ひまり（花沢ひまり）`` 与 ``木下ひまり`` 是同一人."""
+    if not isinstance(value, list):
+        return []
+    out: list[set[str]] = []
+    for item in value:
+        canonical, aliases = split_actor_aliases(normalize_actor_name(item))
+        keys = {key for piece in (item, canonical, *aliases) if (key := norm_text(piece))}
+        if keys:
+            out.append(keys)
+    return out
+
+
+def _actors_share_person(a: FieldValue | None, b: FieldValue | None) -> bool:
+    right = _actor_key_sets(b)
+    return any(keys & other for keys in _actor_key_sets(a) for other in right)
+
+
 EXPLAINABLE_RELEASE_GAP_DAYS = 180
 """网上只有配信日时, NFO 的 (实体) 日期与它相差不超过这么多天才算可解释; 差好几年多半不是同一部片."""
 
@@ -300,9 +319,8 @@ def assess_difference(
 
     actors = cmp.get(MetadataField.ACTORS)
     if actors is not None:
-        nfo_actors = _norm_set(actors.nfo)
-        online_actors = _norm_set(list(primary_actors)) if primary_actors else _norm_set(actors.online)
-        if nfo_actors and online_actors and not nfo_actors & online_actors:
+        online_actors: FieldValue | None = list(primary_actors) if primary_actors else actors.online
+        if _norm_set(actors.nfo) and _norm_set(online_actors) and not _actors_share_person(actors.nfo, online_actors):
             reasons.append(DifferenceReason.ACTORS_DISJOINT)
 
     for name in (MetadataField.RELEASE, MetadataField.RUNTIME):

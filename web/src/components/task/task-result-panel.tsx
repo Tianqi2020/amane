@@ -49,6 +49,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           <OutcomeGroups outcomes={outcomes} />
           <ExcludedSources items={result.excluded_sources ?? []} />
           <ExcludedSources items={result.disputed_sources ?? []} disputed />
+          <ScrapeNotes warnings={result.warnings ?? []} actorSources={result.actor_sources ?? {}} />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -794,6 +795,38 @@ function ExcludedSources({
               .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
               .join(t("result.excludedSeparator")),
           })}
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
+/** 聚合期的数据质量提示 (如「演员可能不全」) 与多源合并补入的演员及其来源. */
+function ScrapeNotes({
+  warnings,
+  actorSources,
+}: {
+  warnings: string[];
+  actorSources: Record<string, string[]>;
+}) {
+  const { t } = useTranslation("tasks");
+  const added = Object.entries(actorSources);
+  if (warnings.length === 0 && added.length === 0) return null;
+  return (
+    <Stack gap={4}>
+      {warnings.length > 0 ? (
+        <Text size="sm" fw={500}>
+          {t("result.warningsTitle")}
+        </Text>
+      ) : null}
+      {warnings.map((text) => (
+        <Text key={text} size="sm" c="orange">
+          {text}
+        </Text>
+      ))}
+      {added.map(([name, sources]) => (
+        <Text key={name} size="sm" c="dimmed">
+          {t("result.actorAdded", { name, sources: sources.join(", ") })}
         </Text>
       ))}
     </Stack>

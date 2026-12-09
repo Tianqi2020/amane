@@ -193,7 +193,9 @@ async def aggregate(
     }
 
     _sanitize_aggregated_lists(state.result)
-    warnings = actor_completeness_warnings(raw, state.result.field_sources.get(MetadataField.ACTORS))
+    warnings = actor_completeness_warnings(
+        raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors)
+    )
     for text in warnings:
         current().warning("actors may be incomplete", number=query.number, detail=text)
 
@@ -213,24 +215,25 @@ async def aggregate(
     )
 
 
-def actor_completeness_warnings(raw: Mapping[str, Mapping[str, Any]], final_source: str | None = None) -> list[str]:
-    """演员名单可能被站点截断时返回「演员可能不全」提示, 否则空列表. javlibrary 每部最多只列 10 人, 两种情形提示:
+def actor_completeness_warnings(
+    raw: Mapping[str, Mapping[str, Any]], final_source: str | None = None, final_count: int | None = None
+) -> list[str]:
+    """演员名单可能被站点截断时返回「演员可能不全」提示, 否则空列表.
 
-    - 各来源快照 (``raw``) 里只有 javlibrary 给出演员, 且恰为 10 人;
-    - 最终名单的来源 (``final_source``) 是 javlibrary 且它恰为 10 人 (它是超集, 但仍可能不全).
-
-    链上的 javbus / javdb 等来源本就参与取值, 所以这里只做标记, 不另发补查请求.
+    javlibrary 每部最多只列 10 人: 快照 (``raw``) 里有 javlibrary 恰为 10 人的来源, 且最终名单不比 10 人更长
+    (``final_count`` 未给出时按不更长算) 就提示 —— 不论它有没有被采用: 只有它给演员, 它是超集来源,
+    或者它没被采用而别的来源名单也不超过 10 人, 都可能漏人. 链上的 javbus / javdb 等来源本就参与取值,
+    所以这里只做标记, 不另发补查请求.
     """
     cap = JAVLIBRARY_ACTOR_DISPLAY_CAP
-    with_actors = {key: data.get("actors") or [] for key, data in raw.items() if data.get("actors")}
-    if len(with_actors) == 1:
-        ((key, actors),) = with_actors.items()
-        if is_capped_javlibrary(key, actors):
-            return [f"演员可能不全: 只有 {key} 给出演员且恰为 {cap} 人, 该站每部最多只列 {cap} 位"]
+    capped = [key for key, data in raw.items() if is_capped_javlibrary(key, data.get("actors") or [])]
+    if not capped or (final_count is not None and final_count > cap):
         return []
-    if final_source is not None and is_capped_javlibrary(final_source, with_actors.get(final_source, [])):
-        return [f"演员可能不全: 名单取自 {final_source}, 恰为 {cap} 人, 该站每部最多只列 {cap} 位"]
-    return []
+    others = [key for key, data in raw.items() if data.get("actors") and key not in capped]
+    if not others:
+        return [f"演员可能不全: 只有 {capped[0]} 给出演员且恰为 {cap} 人, 该站每部最多只列 {cap} 位"]
+    used = f"名单取自 {final_source}" if final_source is not None else "名单取自其它来源"
+    return [f"演员可能不全: {capped[0]} 恰为 {cap} 人 (该站每部最多只列 {cap} 位), {used}"]
 
 
 def _unique_exclusions(excluded: Mapping[SourceKey, SiteExclusion]) -> list[SiteExclusion]:
@@ -508,6 +511,10 @@ async def _fetch_phase(
             state.failed.append(cache_key)
 
 
+# 只有这么多个来源有演员时才去演员库查同一人 (单来源没有可比对的).
+MIN_SOURCES_FOR_ACTOR_LOOKUP = 2
+
+
 async def _load_actor_identity(load: LoadActorIdentity | None, graph: FetchGraph, state: ExecutionState) -> None:
     """把演员链上已取到的名字 (含括号别名拆出的各写法) 交给演员库查实体. 只有 2 个以上来源有演员时才查.
 
@@ -534,9 +541,6 @@ async def _load_actor_identity(load: LoadActorIdentity | None, graph: FetchGraph
         current().warning("actor identity lookup failed, comparing by name only", error=str(error))
         return
     state.actor_identity.update({name: found.get(name, ActorEntity()) for name in pending})
-
-
-MIN_SOURCES_FOR_ACTOR_LOOKUP = 2
 
 
 async def _load_rules(

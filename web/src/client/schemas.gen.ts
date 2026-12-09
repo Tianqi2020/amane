@@ -14178,6 +14178,23 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Translation Failed'
         },
+        actor_sources: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Actor Sources'
+        },
+        warnings: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Warnings'
+        },
         duration_check_failed: {
             type: 'boolean',
             title: 'Duration Check Failed',
