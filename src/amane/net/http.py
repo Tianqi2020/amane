@@ -15,7 +15,7 @@ import aiofiles
 import httpx2 as httpx
 import structlog
 from aiolimiter import AsyncLimiter
-from curl_cffi import CurlError
+from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
@@ -44,6 +44,11 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 """进程内可用的指纹; 轮换按此顺序取下一个."""
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
+
+_DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
+"""``download`` 一律走 HTTP/1.1. 进程默认指纹每次启动随机选, 选到 Firefox (firefox133/135) 时 curl 按 Firefox 的
+HTTP/2 设置协商, 经日本代理拉 DMM 预告片只有约 0.1–0.4 MB/s; 同一 URL 交替对比, 其它指纹或 HTTP/1.1 为 1.6–4.5 MB/s
+(2026-12-09 实测). 单文件下载用不上 HTTP/2 多路复用; 只改 ALPN 协商的协议版本, 指纹的其余 TLS 特征不变."""
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
@@ -350,6 +355,7 @@ class WebClient:
         egress: EgressPolicy | None = None,
         stream: bool = False,
         challenge_fails_fast: bool = False,
+        http_version: CurlHttpVersion | None = None,
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -389,6 +395,7 @@ class WebClient:
                 max_attempts=max_attempts,
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
+                http_version=http_version,
             )
 
         current_method: HttpMethod = method
@@ -410,6 +417,7 @@ class WebClient:
                 max_attempts=max_attempts,
                 stream=stream,
                 challenge_fails_fast=challenge_fails_fast,
+                http_version=http_version,
             )
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
@@ -440,8 +448,9 @@ class WebClient:
         max_attempts: int | None = None,
         stream: bool = False,
         challenge_fails_fast: bool = False,
+        http_version: CurlHttpVersion | None = None,
     ) -> Response:
-        """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
+        """单次请求的尝试循环; 重定向策略由 ``request`` 决定. ``http_version`` 为 None 时按指纹协商 (通常 HTTP/2)."""
         host = httpx.URL(url).host
         headers = _with_same_origin_referer(host, headers, self._same_origin_referer_hosts)
         await self._limiters.get(host).acquire()
@@ -474,6 +483,7 @@ class WebClient:
                     allow_redirects=allow_redirects,
                     impersonate=impersonate,
                     stream=stream,
+                    http_version=http_version,  # None 时用会话默认 (按指纹协商)
                 )
                 extra_ok = ok_statuses or frozenset()
                 if (
@@ -796,7 +806,15 @@ class WebClient:
                 if validator:
                     headers["If-Range"] = validator
             try:
-                resp = await self.request("GET", url, headers=headers, use_proxy=use_proxy, egress=egress, stream=True)
+                resp = await self.request(
+                    "GET",
+                    url,
+                    headers=headers,
+                    use_proxy=use_proxy,
+                    egress=egress,
+                    stream=True,
+                    http_version=_DOWNLOAD_HTTP_VERSION,
+                )
             except RequestError as e:
                 logger.error(
                     "download failed",

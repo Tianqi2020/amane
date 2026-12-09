@@ -11277,6 +11277,16 @@ export type WorkerConfig = {
      */
     shutdown_timeout?: number;
     /**
+     * Start Interval Exempt Types
+     */
+    start_interval_exempt_types?: Array<TaskType>;
+    /**
+     * Type Concurrency
+     */
+    type_concurrency?: {
+        [key in TaskType]?: number;
+    };
+    /**
      * Held Types
      */
     held_types?: Array<TaskType>;

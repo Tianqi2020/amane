@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import structlog.testing
+from curl_cffi import CurlHttpVersion
 from curl_cffi.const import CurlECode
 from curl_cffi.requests.exceptions import IncompleteRead
 
@@ -475,6 +476,37 @@ class TestProxyResolution:
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
 
         assert {call["proxy"] for call in session.calls} == {_SITE_PROXY}
+
+
+class TestDownloadHttpVersion:
+    """下载固定 HTTP/1.1 (Firefox 指纹的 HTTP/2 拉大文件极慢); 其它请求不传, 由指纹自己协商."""
+
+    @pytest.mark.asyncio
+    async def test_download_pins_http11_on_every_hop(self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None):
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        session = _StubSession(
+            _StubResponse(status=302, headers={"Location": "https://cdn.example/final.mp4"}),
+            _StubResponse(content=b"mp4-bytes", stream=True),
+        )
+        monkeypatch.setattr(client, "_session", session)
+
+        assert await client.download("https://public.example/a.mp4", tmp_path / "a.mp4", egress=EgressPolicy()) is True
+
+        assert [call["url"] for call in session.calls] == [
+            "https://public.example/a.mp4",
+            "https://cdn.example/final.mp4",
+        ]
+        assert all(call["http_version"] == CurlHttpVersion.V1_1 for call in session.calls)
+
+    @pytest.mark.asyncio
+    async def test_plain_request_leaves_version_to_fingerprint(self, monkeypatch: pytest.MonkeyPatch):
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        session = _StubSession()
+        monkeypatch.setattr(client, "_session", session)
+
+        await client.request("GET", "https://pics.example/page")
+
+        assert session.calls[0]["http_version"] is None
 
 
 _STREAM_BODY = bytes(range(256)) * 4096  # 1 MiB, 便于按偏移断言
