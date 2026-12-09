@@ -56,7 +56,7 @@ class MousouzokuCrawler(Crawler):
         return f"{self.base_url}/works/detail/{slug}/"
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        resp = await self.client.web_client.request("GET", url, allow_redirects=False)
+        resp = await self.client.request("GET", url, allow_redirects=False)
         # 未命中是 302 → /404.html; 重定向与 4xx 都不是作品页.
         if resp.status_code >= 300:
             return None
