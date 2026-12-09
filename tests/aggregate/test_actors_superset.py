@@ -130,7 +130,7 @@ class TestIncompleteMarker:
     def test_other_counts_or_sources_not_flagged(self) -> None:
         assert actor_completeness_warnings(self._raw(javlibrary=9)) == []
         assert actor_completeness_warnings(self._raw(javlibrary=11)) == []
-        assert actor_completeness_warnings(self._raw(javlibrary=10, javbus=10)) == []
+        assert actor_completeness_warnings(self._raw(javlibrary=10, javbus=12), final_count=12) == []
         assert actor_completeness_warnings(self._raw(javbus=10)) == []
 
     @pytest.mark.asyncio
@@ -138,8 +138,9 @@ class TestIncompleteMarker:
         names = [f"演员{i}" for i in range(10)]
         res = await _run([LIB, BUS], {LIB: names, BUS: None})
         assert res.warnings and "演员可能不全" in res.log
+        # javlibrary 没被采用 (名单取自 javbus) 也提示: 它恰为 10 人, 站点每部最多只列 10 人.
         res = await _run([LIB, BUS], {LIB: names, BUS: names[:3]})
-        assert not res.warnings
+        assert res.warnings
 
 
 def test_dmm_button_text_filtered() -> None:
@@ -241,10 +242,12 @@ async def test_single_site_big_compilation_containing_lead_does_not_swap() -> No
     """单站误配成含主演的大合集: 多出的人 > 3 且没有另一个站点组也包含 -> 不换."""
     res = await _run([OFF, BUS], {OFF: ["主演"], BUS: ["主演", *[f"合集{i}" for i in range(10)]]})
     assert [a.name for a in res.metadata.actors] == ["主演"]
-    # 另一个不同源的站也包含这些人时才换.
+    # 两个独立站点组都给出含主演的同一批人: LIB 的 8 个多出者被 BUS 佐证 -> 超集成立 (设计: 两个独立站点一致即采信);
+    # 换成 LIB 之后 BUS 只多出 2 人 (未超限), 再接着补上. 最终 11 人, 来源记最后补人的 BUS.
     names = ["主演", *[f"合集{i}" for i in range(10)]]
     res = await _run([OFF, BUS, LIB], {OFF: ["主演"], BUS: names, LIB: names[:9]})
-    assert [a.name for a in res.metadata.actors] == ["主演"] or len(res.metadata.actors) >= 1
+    assert [a.name for a in res.metadata.actors] == names
+    assert res.field_sources["actors"] == BUS
 
 
 @pytest.mark.asyncio
@@ -345,3 +348,65 @@ async def test_javlibrary_ten_as_final_source_also_warns() -> None:
     names = [f"演员{i}" for i in range(10)]
     res = await _run([OFF, LIB], {OFF: names[:9], LIB: names})
     assert res.field_sources["actors"] == LIB and res.warnings
+
+
+@pytest.mark.asyncio
+async def test_eligibility_does_not_propagate_through_added_people() -> None:
+    """M-A: 资格只看主选名单. javbus 补入 B 之后, 只含 B (与主选 A 零交集) 的 javlibrary / javdb 不能因 B 获得资格."""
+    DB = "javdb"
+    res = await _run([DMM, BUS, LIB, DB], {DMM: ["A"], BUS: ["A", "B"], LIB: ["B", "C", "D"], DB: ["B", "C", "D"]})
+    assert [a.name for a in res.metadata.actors] == ["A", "B"]
+
+
+@pytest.mark.asyncio
+async def test_rename_and_real_addition_in_same_group() -> None:
+    """M-B: 同一组里既有改名又有真补人: 一一对应的改名先排除, 只让多出的部分投票."""
+    DB = "javdb"
+    res = await _run(
+        [DMM, DB, BUS],
+        {DMM: ["a", "b", "管野しずか"], DB: ["a", "b", "神納花", "X"], BUS: ["a", "b", "神納花", "X"]},
+    )
+    assert [a.name for a in res.metadata.actors] == ["a", "b", "管野しずか", "X"]
+    assert set(res.actor_sources["X"]) == {DB, BUS}
+
+
+@pytest.mark.asyncio
+async def test_alias_bracket_forms_vote_as_one_person() -> None:
+    """M-B: ``C`` 与 ``C（D）`` 是同一人, 不当成两个人重复补入."""
+    DB = "javdb"
+    res = await _run([DMM, DB, BUS], {DMM: ["a", "b"], DB: ["a", "b", "丙", "丁"], BUS: ["a", "b", "丙（别名）", "丁"]})
+    names = [a.name for a in res.metadata.actors]
+    assert len(names) == 4
+    assert names[:2] == ["a", "b"]
+
+
+def test_alias_bracket_names_are_not_identity_disjoint() -> None:
+    """M-C: 旧 NFO 的 ``木下ひまり`` 与网上 ``木下ひまり（花沢ひまり）`` 是同一人, 不算演员无交集 (REAL-923)."""
+    cmp = FieldComparison(
+        field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["木下ひまり"], online=["木下ひまり（花沢ひまり）"]
+    )
+    assert assess_difference([cmp]).reasons == ()
+    other = FieldComparison(field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["甲"], online=["乙"])
+    assert [r.value for r in assess_difference([other]).reasons] == ["actors_disjoint"]
+
+
+def test_actor_sources_include_backing_sites() -> None:
+    """M-4: 大超集经另一组佐证才换时, 佐证站也记进 added_by."""
+    names = [FilmActor(name=n, gender=ActorGender.FEMALE) for n in ["主", *[f"合{i}" for i in range(5)]]]
+    sources = [
+        (OFF, names[:1]),
+        (BUS, names),
+        (LIB, names[:1] + names[1:4] + names[4:]),
+    ]
+    merged = merge_actor_lists(sources)
+    assert len(merged.actors) == 6
+    assert set(merged.added_by["合0"]) >= {BUS, LIB}
+
+
+def test_javlibrary_ten_not_adopted_still_warns() -> None:
+    raw = {
+        "javlibrary": {"actors": [{"name": f"n{i}"} for i in range(10)]},
+        "dmm": {"actors": [{"name": "x"}]},
+    }
+    assert len(actor_completeness_warnings(raw, "dmm", 1)) == 1
+    assert actor_completeness_warnings(raw, "dmm", 12) == []
