@@ -458,3 +458,63 @@ async def test_backfill_runs_duration_check(repo: Repository, tmp_path: Path, mo
     rows, total = await repo.list_identity_reviews()
     assert total == 1 and rows[0].number == "AAA-001"
     assert rows[0].review.reason == "片长不符：标称 100 分 / 实际 60 分"
+
+
+@pytest.mark.asyncio
+async def test_multi_part_gate_blocks_every_part_until_confirmed(repo: Repository, tmp_path: Path) -> None:
+    """片长不符是整部影片的问题: 审核只挂第一段, 门卡对所有分段都生效, 确认后一起放行."""
+    meta_id, ids = await _film(repo, tmp_path, "GGG-001", 120, [30 * 60.0, 30 * 60.0, 20 * 60.0])
+    await check_durations(repo, DEFAULT)
+    medias = [await repo.get_media_file(i) for i in ids]
+    assert all(m is not None for m in medias)
+    for media in medias:
+        assert media is not None
+        held = await identity_gate(repo, media)
+        assert held is not None and held.verdict is IdentityVerdict.DURATION
+    # 别的影片的文件不受影响.
+    _, (other,) = await _film(repo, tmp_path, "GGG-002", 100, [100 * 60.0])
+    other_media = await repo.get_media_file(other)
+    assert other_media is not None and await identity_gate(repo, other_media) is None
+
+    review = await repo.get_identity_review_by_media(ids[0])
+    assert review is not None and review.id is not None
+    await repo.resolve_identity(review.id, IdentityResolution.CONFIRMED)
+    for media in medias:
+        assert media is not None
+        assert await identity_gate(repo, media) is None
+    assert meta_id == review.metadata_id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scrape_runs_duration_check(repo: Repository, tmp_path: Path) -> None:
+    """刮削完成后按库里已存的文件时长核对标称片长 (钩子集成): 不符进审核, 修正标称后再刮削撤掉."""
+    from unittest.mock import AsyncMock
+
+    from amane.config import ScrapingConfig
+    from amane.crawlers.factory import CrawlerFactory
+    from amane.crawlers.models import MediaMetadata
+    from amane.handlers import ScrapeHandler, ScrapePayload
+    from tests.handlers.test_scrape_chain import FakeCrawler
+
+    lib = await repo.create_library(name="t", path=str(tmp_path))
+    assert lib.id is not None
+    media = await repo.create_media_file(lib.id, path=str(tmp_path / "MIDV-123.mp4"), duration=130 * 60.0)
+    assert media.id is not None
+
+    async def scrape(runtime: int) -> None:
+        metadata = MediaMetadata.model_validate({"number": "MIDV-123", "title": "T", "runtime": runtime})
+        factory = AsyncMock(spec=CrawlerFactory)
+        factory.get_crawlers.return_value = {"javdb": FakeCrawler(metadata)}
+        handler = ScrapeHandler(repo, factory, AsyncMock(), HotSettings(scraping=ScrapingConfig(field_priority={})))
+        result = await handler.handle(ScrapePayload(number="MIDV-123", media_file_id=media.id, use_cache=set()))
+        assert result.success is True
+
+    await scrape(100)
+    review = await repo.get_identity_review_by_media(media.id)
+    assert review is not None and review.verdict is IdentityVerdict.DURATION
+    assert review.status is IdentityReviewStatus.PENDING
+    assert review.reason == "片长不符：标称 100 分 / 实际 130 分"
+
+    await scrape(125)
+    cleared = await repo.get_identity_review_by_media(media.id)
+    assert cleared is not None and cleared.resolution is IdentityResolution.RECHECKED
