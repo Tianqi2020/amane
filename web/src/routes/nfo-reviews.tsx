@@ -2,6 +2,7 @@ import {
   Badge,
   Box,
   Button,
+  Checkbox,
   Group,
   Modal,
   SegmentedControl,
@@ -37,6 +38,8 @@ import {
 } from "@/components/reviews/facet-dedup-reviews";
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
+import { RetryToolbar } from "@/components/reviews/retry-toolbar";
+import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -291,12 +294,25 @@ function NfoConflicts() {
   const [status, setStatus] = useState<NfoReviewStatus>("pending");
   const [page, setPage] = useState(1);
   const [customTarget, setCustomTarget] = useState<NfoReviewItem | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const retry = useReviewRetry();
 
   const { data, isLoading } = useQuery(
     listNfoReviewsOptions({ query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE } }),
   );
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  const canRetry = status === "pending";
+  const allOnPage = items.length > 0 && items.every((i) => selected.has(i.id));
+
+  function toggle(id: number, on: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
 
   const resolve = useMutation({
     ...resolveNfoReviewMutation(),
@@ -335,9 +351,18 @@ function NfoConflicts() {
           if (next == null) return;
           setStatus(next);
           setPage(1);
+          setSelected(new Set());
         }}
         data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
       />
+      {canRetry && (
+        <RetryToolbar
+          retry={retry}
+          kind="field"
+          selected={[...selected]}
+          onSubmitted={() => setSelected(new Set())}
+        />
+      )}
       {items.length === 0 && !isLoading ? (
         <Text c="dimmed" ta="center" py="xl">
           {t("empty")}
@@ -347,17 +372,42 @@ function NfoConflicts() {
           <Table verticalSpacing="sm" highlightOnHover miw={900}>
             <Table.Thead>
               <Table.Tr>
+                {canRetry && (
+                  <Table.Th w={36}>
+                    <Checkbox
+                      size="xs"
+                      aria-label={t("retry.selectAll")}
+                      checked={allOnPage}
+                      indeterminate={!allOnPage && items.some((i) => selected.has(i.id))}
+                      onChange={(e) =>
+                        setSelected(
+                          e.currentTarget.checked ? new Set(items.map((i) => i.id)) : new Set(),
+                        )
+                      }
+                    />
+                  </Table.Th>
+                )}
                 <Table.Th w={150}>{t("columns.number")}</Table.Th>
                 <Table.Th w={100}>{t("columns.field")}</Table.Th>
                 <Table.Th>{t("columns.nfo")}</Table.Th>
                 <Table.Th>{t("columns.online")}</Table.Th>
                 <Table.Th w={180}>{t("columns.verdict")}</Table.Th>
-                <Table.Th w={260}>{t("columns.actions")}</Table.Th>
+                <Table.Th w={320}>{t("columns.actions")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {items.map((item) => (
                 <Table.Tr key={item.id}>
+                  {canRetry && (
+                    <Table.Td>
+                      <Checkbox
+                        size="xs"
+                        aria-label={t("retry.select")}
+                        checked={selected.has(item.id)}
+                        onChange={(e) => toggle(item.id, e.currentTarget.checked)}
+                      />
+                    </Table.Td>
+                  )}
                   <Table.Td>
                     <Link
                       to="/meta/$metadataId"
@@ -440,6 +490,17 @@ function NfoConflicts() {
                       >
                         {t("actions.custom")}
                       </Button>
+                      {item.status === "pending" && (
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          loading={retry.isBusyField(item.id)}
+                          disabled={retry.submitting}
+                          onClick={() => retry.retry({ field_review_ids: [item.id] })}
+                        >
+                          {retry.isBusyField(item.id) ? t("retry.retrying") : t("retry.button")}
+                        </Button>
+                      )}
                     </Group>
                   </Table.Td>
                 </Table.Tr>
