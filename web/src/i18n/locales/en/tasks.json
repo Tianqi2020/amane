@@ -99,7 +99,8 @@
     "video_info_backfill": "Read video info",
     "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations",
-    "tag_translate_leftover": "Translate leftover tags"
+    "tag_translate_leftover": "Translate leftover tags",
+    "nfo_tag_repair": "Clean legacy NFO tags"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -282,9 +283,7 @@
       },
       "merge": "merged",
       "films_one": "{{count}} film",
-      "films_other": "{{count}} films",
-      "films_one": "result.tagLeftover.films",
-      "films_other": "result.tagLeftover.films"
+      "films_other": "{{count}} films"
     },
     "tagRepair": {
       "translationsDeleted": "Translations removed {{value}}",
@@ -296,7 +295,8 @@
       "filmsReverted": "Films reverted {{value}}",
       "unverifiable": "No source tags, untouched {{value}}",
       "ruleSkipped": "Skipped by alias rule {{value}}",
-      "moveFailed": "Renames failed {{value}}"
+      "moveFailed": "Renames failed {{value}}",
+      "filmsDeduped": "Films with the original dropped {{value}}"
     },
     "videoInfo": {
       "probed": "Read {{value}}",
@@ -304,6 +304,19 @@
       "unreadable": "Unreadable {{value}}",
       "untrusted": "TS / PS etc. skipped {{value}}",
       "flagged": "Duration mismatch {{value}}"
+    },
+    "nfoTagRepair": {
+      "filmsChanged": "Films changed {{value}}",
+      "marksRemoved": "File marks and label tags removed {{value}}",
+      "prefixesRemoved": "Number prefixes removed {{value}}",
+      "promosRemoved": "Promotion tags removed {{value}}",
+      "gluedSplit": "Glued tags split {{value}}",
+      "tagsDeleted": "Tags deleted {{value}}",
+      "translationsDeleted": "Translations deleted {{value}}",
+      "nfoSyncTasks": "NFO sync tasks {{value}}",
+      "reviewsCleaned": "Review records cleaned {{value}}",
+      "gluedBlocked": "Split names blocked by rules {{value}}",
+      "gluedUnknownSkipped": "No evidence, not split {{value}}"
     }
   },
   "status": {
@@ -344,7 +357,8 @@
       "video_info_backfill": "Read video info",
       "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations",
-      "tag_translate_leftover": "Translate leftover tags"
+      "tag_translate_leftover": "Translate leftover tags",
+      "nfo_tag_repair": "Clean legacy NFO tags"
     },
     "cleanup": {
       "remove_missing_files": {

@@ -53,7 +53,7 @@ async def test_patch_changes_translation_and_library_tags(client: AsyncClient, r
     assert len(body["sync_task_ids"]) == 1
     task = await repo.get_task(body["sync_task_ids"][0])
     assert task is not None and task.type == TaskType.NFO_FIELD_SYNC
-    assert task.payload["renames"] == [{"kind": "tag", "old": "后宫", "new": "后宫物"}]
+    assert task.payload["renames"] == [{"kind": "tag", "old": "后宫", "new": "后宫物", "extra": []}]
     assert sorted(task.payload["metadata_ids"]) == sorted(m for m in [first.id, second.id] if m is not None)
 
     for number, expected in [("TTA-1", ["后宫物", "剧情"]), ("TTA-2", ["后宫物"]), ("TTA-3", ["剧情"])]:
