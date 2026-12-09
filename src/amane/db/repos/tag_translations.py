@@ -320,11 +320,11 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         return len(await self.follow_tag_translation_rename(old_name, new_name))
 
     async def follow_tag_translation_rename(
-        self, old_name: str, new_name: str, *, mark_manual: bool = True
+        self, old_name: str, new_name: str, *, mark_manual: bool = True, skip_manual: bool = False
     ) -> list[TagTranslationSnapshot]:
         """同 ``sync_tag_translation_rename``, 返回被改的行改动前的值 (重名合并据此支持撤销).
 
-        译名已经等于新名的行不动. ``mark_manual`` 为假时 (机械的合并与补救) 改过的行保持原来的 ``manual``.
+        译名已经等于新名的行不动; ``skip_manual`` 为真时 ``manual`` 的行也不动. ``mark_manual`` 为假时 (机械的合并与补救) 改过的行保持原来的 ``manual``.
         """
         if old_name == new_name:
             return []
@@ -335,7 +335,9 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             rows = [
                 row
                 for row in (await session.exec(select(TagTranslation))).all()
-                if match_key(row.translated) == old_key and row.translated != new_name
+                if match_key(row.translated) == old_key
+                and row.translated != new_name
+                and not (skip_manual and row.manual)
             ]
             snapshots = [
                 TagTranslationSnapshot(id=row.id, translated=row.translated, manual=row.manual)

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.config import HotSettings
-from amane.db.models import MediaFileStatus
+from amane.db.models import Library, MediaFileStatus
 from amane.enums import LibrarySeriesKind
 from amane.handlers import (
     LibraryTaskLocks,
@@ -303,3 +303,33 @@ async def test_undo_across_libraries_does_not_let_watcher_rescrape(
     assert [(r.id, r.path) for r in rows] == [(media_id, str(original))]
     assert await env.repo.list_tasks(task_types=[TaskType.SCRAPE]) == []
     assert {f.payload["library_id"] for f in undone.followups} == {env.src_id, env.done_id, env.pending_id}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_legacy_single_target_with_series_template_fails_series_less_file(env: _Env) -> None:
+    """已存在的违规库 (单集库模板含 {series}) 不再写出 Unknown 目录: 没系列的片记失败留在原处, 有系列的 (本库判为放错库) 照旧去纠错库."""
+    await env.build()
+    # 保存校验会拦下这种组合, 只有旧数据里才有: 绕过仓库直接改库行.
+    async with env.repo._write_session() as session:
+        done = await session.get(Library, env.done_id)
+        assert done is not None
+        done.video_template = SERIES_TEMPLATE
+        done.series_kind = LibrarySeriesKind.SINGLE
+        session.add(done)
+        await session.commit()
+    plain_id = await env.add("a/N-001.mp4", "N-001")
+    series_id = await env.add("b/S-001.mp4", "S-001", series="ABC系列")
+
+    result = await env.organize()
+
+    assert (result.organized, result.misfit, result.failed, result.conflicted) == (0, 1, 1, 0)
+    assert not (env.done_root / "Unknown").exists() and not (env.done_root / "N-001").exists()
+    assert (env.pending_root / "ABC系列" / "S-001" / "S-001.mp4").exists()
+    plain = await env.repo.get_media_file(plain_id)
+    assert plain is not None and plain.path == str(env.src_root / "a" / "N-001.mp4")
+    assert (env.src_root / "a" / "N-001.mp4").exists()
+    moved = await env.repo.get_media_file(series_id)
+    assert moved is not None and moved.library_id == env.pending_id
+    failed = [row for row in env.records(env.done_root) if row["结果"] == "失败"]
+    assert len(failed) == 1 and failed[0]["番号"] == "N-001"
+    assert "单集库只收没有系列的片" in failed[0]["说明"] and "已整理" in failed[0]["说明"]

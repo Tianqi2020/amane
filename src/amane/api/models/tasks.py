@@ -25,6 +25,8 @@ from ...handlers import (
     NfoTagRepairResult,
     OrganizePayload,
     OrganizeResult,
+    PosterUpscalePayload,
+    PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
     RefreshPayload,
@@ -39,6 +41,8 @@ from ...handlers import (
     SemanticIndexResult,
     SeriesRefreshPayload,
     SeriesRefreshResult,
+    TagTranslateLeftoverPayload,
+    TagTranslateLeftoverResult,
     TagTranslationRepairPayload,
     TagTranslationRepairResult,
     TestModeUndoResult,
@@ -72,13 +76,15 @@ TaskResultPayload = Annotated[
     | SemanticIndexResult
     | SemanticBenchmarkResult
     | SeriesRefreshResult
+    | PosterUpscaleResult
     | TestModeUndoResult
     | DiscardResult
     | DiscardRestoreResult
     | FacetDedupResult
     | NfoFieldSyncResult
     | NfoTagRepairResult
-    | TagTranslationRepairResult,
+    | TagTranslationRepairResult
+    | TagTranslateLeftoverResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -328,6 +334,10 @@ class SeriesRefreshSubmission(SeriesRefreshPayload):
     type: Literal["series_refresh"]
 
 
+class PosterUpscaleSubmission(PosterUpscalePayload):
+    type: Literal["poster_upscale"]
+
+
 class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
@@ -338,6 +348,10 @@ class TagTranslationRepairSubmission(TagTranslationRepairPayload):
 
 class NfoTagRepairSubmission(NfoTagRepairPayload):
     type: Literal["nfo_tag_repair"]
+
+
+class TagTranslateLeftoverSubmission(TagTranslateLeftoverPayload):
+    type: Literal["tag_translate_leftover"]
 
 
 class SemanticIndexSubmission(BaseModel):
@@ -382,9 +396,11 @@ TaskSubmission = Annotated[
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
     | SeriesRefreshSubmission
+    | PosterUpscaleSubmission
     | FacetDedupSubmission
     | NfoTagRepairSubmission
-    | TagTranslationRepairSubmission,
+    | TagTranslationRepairSubmission
+    | TagTranslateLeftoverSubmission,
     Field(discriminator="type"),
 ]
 
@@ -395,7 +411,8 @@ RoutineSubmission = Annotated[
     | R18ImportSubmission
     | RescrapeSubmission
     | SemanticIndexSubmission
-    | SeriesRefreshSubmission,
+    | SeriesRefreshSubmission
+    | PosterUpscaleSubmission,
     Field(discriminator="type"),
 ]
 

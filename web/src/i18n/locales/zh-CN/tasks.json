@@ -80,8 +80,10 @@
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
     "nfo_field_sync": "同步 NFO 名称",
-    "nfo_tag_repair": "清理旧 NFO 标签",
-    "tag_translation_repair": "修复标签译名"
+    "poster_upscale": "补做海报超分",
+    "tag_translation_repair": "修复标签译名",
+    "tag_translate_leftover": "翻译残留标签",
+    "nfo_tag_repair": "清理旧 NFO 标签"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -122,6 +124,15 @@
       "failed": "失败",
       "ok": "成功",
       "cache_hit": "缓存"
+    },
+    "excludedSeparator": "、",
+    "disputed": "存疑 (未排除, 已记身份待审): {{site}} 与 {{main}} 等不是同一部 ({{dimensions}})",
+    "excluded": "已排除: {{site}} (与 {{main}} 等不是同一部: {{dimensions}})",
+    "excludedDimension": {
+      "date": "日期",
+      "runtime": "时长",
+      "actors": "演员",
+      "title": "标题"
     },
     "detail": {
       "unknown": "原因未知"
@@ -169,6 +180,20 @@
         "failed": "失败"
       }
     },
+    "posterUpscale": {
+      "stopped": "到时停止, 剩 {{value}}",
+      "repaired": "取回原图 {{value}}",
+      "recropped": "重新裁切 {{value}}",
+      "placePending": "待重新放图 {{value}}",
+      "outsideWindow": "不在运行窗口内, 未运行",
+      "repairAborted": "连续下载失败, 已中止旧资源修复",
+      "gpuBusy": "显存被翻译占用, 已停下",
+      "disabled": "超分未启用, 未运行",
+      "upscaled": "已超分 {{value}}",
+      "placed": "更新库内海报 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "failed": "失败 {{value}}"
+    },
     "seriesRefreshed": "已刷新 {{value}}",
     "seriesNewWorks": "新作品 {{value}}",
     "seriesResolved": "新增系列 {{value}}",
@@ -189,6 +214,40 @@
       "reorganize": "已提交整理 {{value}} 个",
       "skippedUnorganized": "跳过 (源库未整理) {{value}}"
     },
+    "tagRepair": {
+      "translationsDeleted": "删除译名 {{value}}",
+      "rulesDeleted": "删除别名规则 {{value}}",
+      "tagsChanged": "改名或并入标签 {{value}}",
+      "metadataAffected": "影片 {{value}}",
+      "nfoSyncTasks": "NFO 同步任务 {{value}}",
+      "ambiguous": "无法确定改回 {{value}}",
+      "filmsReverted": "按片改回影片 {{value}}",
+      "unverifiable": "没有刮削原文、未动 {{value}}",
+      "ruleSkipped": "别名规则改走、跳过 {{value}}",
+      "moveFailed": "改名失败 {{value}}",
+      "filmsDeduped": "同片去掉原词影片 {{value}}"
+    },
+    "tagLeftover": {
+      "dryRun": "试跑, 未改动",
+      "candidates": "候选标签 {{value}}",
+      "translated": "译名可用 {{value}}",
+      "merged": "其中并入已有标签 {{value}}",
+      "failed": "失败 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "tagsChanged": "已改标签 {{value}}",
+      "metadataAffected": "影片 {{value}}",
+      "nfoSyncTasks": "NFO 同步任务 {{value}}",
+      "backup": "备份: {{value}}",
+      "nfoSyncDisabled": "NFO 同步已关闭, 本次改名不会写进 NFO",
+      "status": {
+        "planned": "将改",
+        "changed": "已改",
+        "failed": "失败",
+        "skipped": "跳过"
+      },
+      "merge": "并入",
+      "films": "{{count}} 部"
+    },
     "nfoTagRepair": {
       "filmsChanged": "改动影片 {{value}}",
       "marksRemoved": "去掉文件属性与伪标签 {{value}}",
@@ -201,19 +260,6 @@
       "reviewsCleaned": "清洗审核记录 {{value}}",
       "gluedBlocked": "拆出名被规则屏蔽 {{value}}",
       "gluedUnknownSkipped": "无依据未拆 {{value}}"
-    },
-    "tagRepair": {
-      "translationsDeleted": "删除译名 {{value}}",
-      "rulesDeleted": "删除别名规则 {{value}}",
-      "tagsChanged": "改名或并入标签 {{value}}",
-      "metadataAffected": "影片 {{value}}",
-      "nfoSyncTasks": "NFO 同步任务 {{value}}",
-      "ambiguous": "无法确定改回 {{value}}",
-      "filmsReverted": "按片改回影片 {{value}}",
-      "filmsDeduped": "同片去掉原词影片 {{value}}",
-      "unverifiable": "没有刮削原文、未动 {{value}}",
-      "ruleSkipped": "别名规则改走、跳过 {{value}}",
-      "moveFailed": "改名失败 {{value}}"
     }
   },
   "status": {
@@ -246,8 +292,10 @@
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
       "nfo_field_sync": "同步 NFO 名称",
-      "nfo_tag_repair": "清理旧 NFO 标签",
-      "tag_translation_repair": "修复标签译名"
+      "poster_upscale": "补做海报超分",
+      "tag_translation_repair": "修复标签译名",
+      "tag_translate_leftover": "翻译残留标签",
+      "nfo_tag_repair": "清理旧 NFO 标签"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -512,6 +560,36 @@
         "description": "覆盖媒体服务器上已有的头像与人物字段"
       }
     },
+    "poster_upscale": {
+      "library_id": {
+        "label": "媒体库",
+        "description": "只处理该库的影片; 留空表示全部库"
+      },
+      "media_file_ids": {
+        "label": "影片文件",
+        "description": "只处理这些影片文件的海报; 留空不限"
+      },
+      "limit": {
+        "label": "数量上限",
+        "description": "单次最多尝试超分的海报数; 留空不限"
+      },
+      "window_start": {
+        "label": "开始时刻",
+        "description": "本机时间 HH:MM (例 02:00), 须与截止时刻一起填; 开跑时与每张之前不在 [开始, 截止) 内就停, 可跨午夜. 留空不限"
+      },
+      "window_end": {
+        "label": "截止时刻",
+        "description": "本机时间 HH:MM (例 08:00); 到点做完当前这张就停, 剩余的下次接着做. 留空不限"
+      },
+      "deadline": {
+        "label": "绝对截止时间",
+        "description": "绝对截止时刻 (ISO 8601); 与截止时刻同时给出时取更早的"
+      },
+      "force": {
+        "label": "忽略已超分标记",
+        "description": "已超分的海报, 若所用参数 (预设、倍数、格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做"
+      }
+    },
     "series_refresh": {
       "series_id": {
         "label": "系列",
@@ -541,6 +619,12 @@
           "actor": "演员",
           "tag": "标签"
         }
+      }
+    },
+    "tag_translate_leftover": {
+      "dry_run": {
+        "label": "只试跑",
+        "description": "只翻译并列出清单, 不写译名表、不改库、不备份"
       }
     }
   },

@@ -37,6 +37,9 @@ COPY --from=web-builder /app/web/dist ./web/dist
 EXPOSE 8000
 VOLUME ["/data", "/media"]
 
+# 代码版本 (amane.build_info.code_version): 镜像内没有 git 仓库, 由构建参数传入提交号.
+ARG AMANE_BUILD_COMMIT=""
+ENV AMANE_BUILD_COMMIT=$AMANE_BUILD_COMMIT
 ENV AMANE_DATA_DIR=/data
 ENV AMANE_LOG_DIR=/data/logs
 ENV PATH="/app/.venv/bin:$PATH"

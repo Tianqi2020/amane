@@ -6,7 +6,7 @@ import structlog
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...config import NfoConfig
-from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind, TaskType
+from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
 from ...db.repos import NfoReviewRow
 from ...enums import MetadataField
 from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
@@ -109,11 +109,11 @@ async def resolve_nfo_review(
         library = await repo.get_library(media.library_id)
         if library is None or not library.auto_organize or media.id is None:
             continue
-        task = await repo.create_task(
-            TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
-        )
-        assert task.id is not None
-        organize_ids.append(task.id)
+        for task, _reused in await repo.enqueue_organize(
+            OrganizePayload(library_id=media.library_id, media_file_ids=[media.id])
+        ):
+            assert task.id is not None
+            organize_ids.append(task.id)
     logger.info(
         "nfo review resolved",
         review_id=review_id,
