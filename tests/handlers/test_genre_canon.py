@@ -110,7 +110,7 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert result.attr_dropped == 8
     assert result.mapped > 0 and result.kept > 0
     assert result.pending_review == 3  # 羞辱、辱め、完全没见过的写法
-    assert result.seeded == 349
+    assert result.seeded == 351
     assert result.tags_after < result.tags_before
     mapping = (await repo.get_genre_mappings([genre_key("完全没见过的写法")]))[genre_key("完全没见过的写法")]
     assert mapping.action is GenreMappingAction.REVIEW and mapping.origin is GenreMappingOrigin.RULE
@@ -248,6 +248,6 @@ async def test_seed_does_not_overwrite_existing_rows(repo: Repository) -> None:
 
     await repo.set_genre_mapping("羞辱", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="羞辱")
     added = await repo.seed_genre_mappings(load_seed())
-    assert added == 348
+    assert added == 350
     row: GenreMapping = (await repo.get_genre_mappings([genre_key("羞辱")]))[genre_key("羞辱")]
     assert row.origin is GenreMappingOrigin.MANUAL and row.action is GenreMappingAction.KEEP

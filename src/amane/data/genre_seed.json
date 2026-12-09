@@ -2790,5 +2790,21 @@
   "keep_name": "假阳具",
   "confidence": 0.6,
   "reason": "用户定: 保留为独立分类 (原为待审: 建议 按摩棒；假阳具（ディルド）和バイブ在 JavLibra)"
+ },
+ {
+  "alias": "ハイビジョン",
+  "action": "attr",
+  "code": null,
+  "keep_name": null,
+  "confidence": 0.98,
+  "reason": "画质 (高清 的日文写法)"
+ },
+ {
+  "alias": "ハーレム",
+  "action": "keep",
+  "code": null,
+  "keep_name": "后宫",
+  "confidence": 0.8,
+  "reason": "与「后宫」同义, 类别表没有对应类别"
  }
 ]
