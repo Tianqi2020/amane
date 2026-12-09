@@ -50,6 +50,7 @@ export type PanelOnlyTaskType =
   | "delete"
   | "semantic_benchmark"
   | "facet_dedup"
+  | "nfo_tag_repair"
   | "tag_translation_repair";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
@@ -127,6 +128,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "series_refresh",
   "facet_dedup",
   "nfo_field_sync",
+  "nfo_tag_repair",
   "tag_translation_repair",
 );
 
