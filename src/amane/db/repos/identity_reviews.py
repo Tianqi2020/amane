@@ -239,6 +239,16 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             grouped.setdefault(metadata_id, (runtime, []))[1].append((media_id, duration))
         return {key: DurationFacts(runtime=runtime, files=sorted(files)) for key, (runtime, files) in grouped.items()}
 
+    async def get_pending_duration_review_for_metadata(self, metadata_id: int) -> IdentityReview | None:
+        """这部影片待确认的「片长不符」审核 (挂在某一个文件上); 没有返回 None."""
+        stmt = select(IdentityReview).where(
+            col(IdentityReview.metadata_id) == metadata_id,
+            col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+            col(IdentityReview.verdict) == IdentityVerdict.DURATION,
+        )
+        async with self._session() as session:
+            return (await session.exec(stmt)).first()
+
     async def pending_duration_metadata_ids(self) -> set[int]:
         """有待确认的片长不符审核的影片."""
         stmt = select(col(IdentityReview.metadata_id)).where(
