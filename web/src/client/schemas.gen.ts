@@ -4839,6 +4839,7 @@ export const HotSettingsSchema = {
                     '10musume': {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4846,12 +4847,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     '1pondo': {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4859,12 +4862,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     airav: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4872,12 +4877,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     avbase: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4885,12 +4892,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     avsox: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4898,12 +4907,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     c0930: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4911,12 +4922,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     caribbeancom: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4924,12 +4937,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     dahlia: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4937,12 +4952,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     dmm: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4950,12 +4967,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     faleno: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4963,12 +4982,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     fc2: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4976,12 +4997,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     fc2club: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -4989,12 +5012,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     fc2ppvdb: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5002,12 +5027,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     freejavbt: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5015,12 +5042,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     getchu: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5028,12 +5057,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     gfriends: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5041,12 +5072,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     giga: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5054,12 +5087,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     h0930: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5067,12 +5102,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     h4610: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5080,12 +5117,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     heyzo: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5093,12 +5132,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     iqqtv: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5106,12 +5147,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     jav321: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5119,12 +5162,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     javbus: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5132,12 +5177,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     javdb: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5145,12 +5192,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     javlibrary: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5158,12 +5207,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     kin8: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5171,12 +5222,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     local_nfo: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5184,12 +5237,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     mgstage: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5197,12 +5252,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     minnano: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5210,12 +5267,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     muramura: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5223,12 +5282,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     official: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5236,12 +5297,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     pacopacomama: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5249,12 +5312,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     prestige: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5262,12 +5327,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     r18dev: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5275,12 +5342,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     theporndb: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5288,12 +5357,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     wikipedia: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5301,12 +5372,14 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
                     xcity: {
                         browser_backend: [],
                         cookie: {},
+                        extra_number_prefixes: [],
                         languages: [
                             'zh',
                             'ja',
@@ -5314,6 +5387,7 @@ export const HotSettingsSchema = {
                         ],
                         official_routes: {},
                         rate_limit: 2,
+                        route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
                     }
@@ -14766,6 +14840,30 @@ export const SiteConfigSchema = {
             title: 'Official Routes',
             'x-visible-keys': [
                 'official'
+            ]
+        },
+        route_by_number: {
+            type: 'boolean',
+            title: 'Route By Number',
+            description: '按番号前缀路由: 只有番号前缀落在内置前缀表或下方补充前缀内才查该专属站; 关闭则每部片都查',
+            default: true,
+            'x-visible-keys': [
+                'giga',
+                'prestige',
+                'mgstage'
+            ]
+        },
+        extra_number_prefixes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Extra Number Prefixes',
+            description: '补充前缀, 并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号',
+            'x-visible-keys': [
+                'giga',
+                'prestige',
+                'mgstage'
             ]
         },
         rate_limit: {
