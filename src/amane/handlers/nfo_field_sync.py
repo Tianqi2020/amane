@@ -168,7 +168,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         followups: list[FollowupTask] = []
         for library_id, group in sorted(by_library.items()):
             library = libraries.get(library_id)
-            if library is None or not _template_uses(library, kinds):
+            if library is None or library.organize_target_id is not None or not _template_uses(library, kinds):
                 continue
             ids = sorted(m.id for m in group if m.id is not None)
             for start in range(0, len(ids), _ORGANIZE_CHUNK):
