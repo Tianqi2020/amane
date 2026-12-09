@@ -25,7 +25,7 @@ from amane.library.journal import ChangeJournal, JournalOp, set_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.library.trash import RestoreItem, move_to_trash, restore_from_trash
 from amane.media.nfo_backup import RestoreOutcome, backup_existing_nfo, restore_nfo_backup
-from tests.helpers import tree_snapshot
+from tests.helpers import requires_symlink, tree_snapshot
 
 if TYPE_CHECKING:
     from amane.db.models import Library
@@ -47,16 +47,6 @@ class _ImageClient:
 def _red(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (200, 280), "red").save(path)
-
-
-def _symlinks_allowed(tmp_path: Path) -> bool:
-    probe = tmp_path / "_probe_link"
-    try:
-        probe.symlink_to(tmp_path)
-    except OSError:
-        return False
-    probe.unlink()
-    return True
 
 
 class _World:
@@ -286,10 +276,9 @@ async def test_undo_does_not_let_watcher_rescrape_restored_files(
         assert len(rows) == 2 and len(scrapes) == 1
 
 
+@requires_symlink
 @pytest.mark.asyncio(loop_scope="function")
 async def test_organize_symlink_mode_then_undo(world: _World, test_mode_journal: ChangeJournal) -> None:
-    if not _symlinks_allowed(world.tmp):
-        pytest.skip("当前环境不允许创建符号链接")
     await world.build(mode=MoveMode.SYMLINK)
     before = world.snapshot()
 
