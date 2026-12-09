@@ -536,6 +536,22 @@ class DurationSyncResult:
         return len(self.cleared_files)
 
 
+@dataclass(frozen=True)
+class RemovedMediaFiles:
+    """删掉的文件行: 删了几行, 以及它们删前挂的影片.
+
+    删文件行会连带删掉挂在它上面的片长审核 (外键级联), 同一份副本剩下的分段要重新判, 否则门卡会放行.
+    所以删 ``media_files`` 行的仓储方法都返回它, 调用方交给 ``handlers.duration_review.recheck_after_removal``.
+    真值 = 至少删了一行 (沿用原先返回 bool 的写法).
+    """
+
+    count: int = 0
+    metadata_ids: frozenset[int] = frozenset()
+
+    def __bool__(self) -> bool:
+        return self.count > 0
+
+
 class MediaFileUpdates(TypedDict, total=False):
     path: str
     number: str | None

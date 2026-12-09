@@ -97,6 +97,7 @@
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
     "video_info_backfill": "Read video info",
+    "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations"
   },
   "loadMoreChildren": "Load more ({{count}})",
@@ -169,7 +170,8 @@
         "subtitle_target_exists": "Subtitle target path already holds another file",
         "series_mismatch": "Series folder does not match the series, awaiting review",
         "duplicate": "The library already has the same number and version, awaiting review",
-        "identity_unconfirmed": "Legacy NFO differs a lot from the online data; confirm the video is this film"
+        "identity_unconfirmed": "Video identity awaiting review (legacy NFO differs a lot from the online data, or the duration does not match the listed runtime)",
+        "segments_pending": "Other parts of this multi-part copy are not scraped yet; auto organize waits and resumes once they are (manual organize is not held)"
       },
       "conflictsTruncated_one": "{{count}} more not listed — see the task log",
       "conflictsTruncated_other": "{{count}} more not listed — see the task log"
@@ -213,6 +215,20 @@
       "skipped_other": "result.testModeUndo.skipped",
       "failed_one": "result.testModeUndo.failed",
       "failed_other": "result.testModeUndo.failed"
+    },
+    "posterUpscale": {
+      "stopped": "Stopped, {{value}} left",
+      "repaired": "Originals restored {{value}}",
+      "recropped": "Re-cropped {{value}}",
+      "placePending": "Placement pending {{value}}",
+      "outsideWindow": "Outside the run window, not run",
+      "repairAborted": "Repeated download failures, legacy repair aborted",
+      "gpuBusy": "GPU busy with translation, stopped",
+      "disabled": "Upscaling is off; not run",
+      "upscaled": "Upscaled {{value}}",
+      "placed": "Library posters updated {{value}}",
+      "skipped": "Skipped {{value}}",
+      "failed": "Failed {{value}}"
     },
     "seriesRefreshed": "Refreshed {{value}}",
     "seriesNewWorks": "New works {{value}}",
@@ -290,6 +306,7 @@
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
       "video_info_backfill": "Read video info",
+      "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations"
     },
     "cleanup": {
@@ -335,6 +352,10 @@
             "trailer": "Trailer"
           }
         }
+      },
+      "skip_organized": {
+        "label": "Skip already organized",
+        "description": "Used by auto-organize: files already organized for the current scrape result are skipped"
       },
       "prune_empty_dirs": {
         "label": "Prune emptied directories",
@@ -550,6 +571,36 @@
         "description": "Overwrite existing images and person fields on the media server"
       }
     },
+    "poster_upscale": {
+      "library_id": {
+        "label": "Library",
+        "description": "Only films in this library; leave empty for all libraries"
+      },
+      "media_file_ids": {
+        "label": "Media files",
+        "description": "Only the posters of these media files; leave empty for no limit"
+      },
+      "limit": {
+        "label": "Limit",
+        "description": "Most posters to attempt in one run; leave empty for no limit"
+      },
+      "window_start": {
+        "label": "Window start",
+        "description": "Local time HH:MM (e.g. 02:00); give it together with the window end. Stops when not inside [start, end) at launch or before each poster; may cross midnight. Leave empty for no limit"
+      },
+      "window_end": {
+        "label": "Window end",
+        "description": "Local time HH:MM (e.g. 08:00); stops after the current poster and continues next run. Leave empty for no limit"
+      },
+      "deadline": {
+        "label": "Absolute deadline",
+        "description": "Absolute deadline (ISO 8601); the earlier of this and the window end applies"
+      },
+      "force": {
+        "label": "Ignore upscaled mark",
+        "description": "Redo already upscaled posters whose settings (preset, scale, format, quality) differ from the current ones, always from the original; identical ones are left alone"
+      }
+    },
     "series_refresh": {
       "series_id": {
         "label": "Series",
@@ -627,6 +678,79 @@
   "worker": {
     "pause": "Pause",
     "resume": "Resume"
+  },
+  "groups": {
+    "kind": {
+      "scan": "Scan",
+      "batch_submit": "Batch submit",
+      "resume": "Restart",
+      "retry": "Retry failed",
+      "readjudicate": "Re-adjudicate",
+      "retranslate": "Re-translate",
+      "schedule": "Schedule",
+      "loose": "Single tasks",
+      "history": "Earlier tasks",
+      "submit": "Submitted task"
+    },
+    "source": {
+      "tasks_batch_submit": "Batch submit",
+      "metadata_batch_scrape": "Batch re-scrape",
+      "feed_batch_scrape": "Feed scrape"
+    },
+    "status": {
+      "active": "In progress",
+      "finished": "Finished"
+    },
+    "phase": {
+      "scrape": "Scrape",
+      "organize": "Organize",
+      "actor": "Actors",
+      "other": "Other"
+    },
+    "view": {
+      "films": "One row per title",
+      "all": "All tasks"
+    },
+    "overview": {
+      "scrape": "Scrape left {{count}}",
+      "organize": "Organize left {{count}}",
+      "actor": "Actors left {{count}}",
+      "groups": "{{count}} requests in progress",
+      "scrape_one": "Scrape left {{count}}",
+      "scrape_other": "Scrape left {{count}}",
+      "organize_one": "Organize left {{count}}",
+      "organize_other": "Organize left {{count}}",
+      "actor_one": "Actors left {{count}}",
+      "actor_other": "Actors left {{count}}",
+      "groups_one": "{{count}} request in progress",
+      "groups_other": "{{count}} requests in progress"
+    },
+    "counts": "Done {{done}} · failed {{failed}} · running {{running}} · queued {{queued}} of {{total}}",
+    "eta": {
+      "label": "About {{value}} left",
+      "seconds": "{{count}} s",
+      "minutes": "{{count}} min",
+      "hours": "{{hours}} h {{minutes}} min",
+      "seconds_one": "{{count}} s",
+      "seconds_other": "{{count}} s",
+      "minutes_one": "{{count}} min",
+      "minutes_other": "{{count}} min"
+    },
+    "organizeWaiting": "Organize waiting to be released",
+    "taskTotal": "{{count}} items",
+    "clearTitle": "Clear finished",
+    "clearMessage": "Remove completed and cancelled task records from every request? Failed, queued and running tasks stay; a request is removed once empty.",
+    "clearDone": "Removed {{deleted}} tasks; {{cleared}} requests emptied, {{skipped}} kept",
+    "viewGroups": "By request",
+    "viewTasks": "All tasks",
+    "taskTotal_one": "{{count}} item",
+    "taskTotal_other": "{{count}} items",
+    "clearIncludeFailed": "Include failed",
+    "clearSkipped": "Kept: status {{status}}, follow-ups unfinished {{pending}}, follow-ups failed {{failed}}",
+    "awaitingReview_one": "{{count}} awaiting review",
+    "awaitingReview_other": "{{count}} awaiting review",
+    "cancelled_one": "{{count}} cancelled",
+    "cancelled_other": "{{count}} cancelled"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",

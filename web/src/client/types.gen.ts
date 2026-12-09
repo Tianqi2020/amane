@@ -560,10 +560,6 @@ export type AgentConfig = {
      */
     max_tokens?: number;
     /**
-     * Rate Limit
-     */
-    rate_limit?: number;
-    /**
      * Retry Initial S
      */
     retry_initial_s?: number;
@@ -1332,7 +1328,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -1937,7 +1933,7 @@ export type FacetDedupConfig = {
     /**
      * Auto Merge
      *
-     * 把握程度够高的重名组自动合并; 关闭后全部进审核页
+     * 把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组)
      */
     auto_merge?: boolean;
     /**
@@ -1949,7 +1945,7 @@ export type FacetDedupConfig = {
     /**
      * Llm Auto Merge Kinds
      *
-     * 大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限
+     * 大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管
      */
     llm_auto_merge_kinds?: Array<FacetDedupAutoKind>;
 };
@@ -2842,7 +2838,7 @@ export type HealthResponse = {
 /**
  * HotSettings
  *
- * 运行时可更新, 持久化到 TOML. extra=forbid, 未知字段须校验失败.
+ * 运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败.
  */
 export type HotSettings = {
     scraping?: ScrapingConfig;
@@ -3278,7 +3274,7 @@ export type LlmConfig = {
      * Field Prompts
      */
     field_prompts?: {
-        [key in MetadataField]?: string;
+        [key in TranslatableField]?: string;
     };
     /**
      * Api Key
@@ -4183,12 +4179,6 @@ export type MediaListResponse = {
  */
 export type MediaServerConfig = {
     /**
-     * Kind
-     *
-     * 媒体服务器类型
-     */
-    kind?: 'emby' | 'jellyfin';
-    /**
      * Url
      *
      * 服务器地址, 含协议、端口与可选子路径
@@ -5022,18 +5012,6 @@ export type NetworkConfig = {
     max_clients?: number;
     browser?: BrowserConfig;
     /**
-     * Chunked Threshold
-     */
-    chunked_threshold?: number;
-    /**
-     * Chunk Size
-     */
-    chunk_size?: number;
-    /**
-     * Concurrency
-     */
-    concurrency?: number;
-    /**
      * Rate Limits
      */
     rate_limits?: {
@@ -5703,7 +5681,7 @@ export type OrganizeConflict = {
  *
  * 整理未处理的原因.
  */
-export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate' | 'identity_unconfirmed';
+export type OrganizeConflictReason = 'target_exists' | 'subtitle_target_exists' | 'series_mismatch' | 'duplicate' | 'identity_unconfirmed' | 'segments_pending';
 
 /**
  * OrganizeResult
@@ -5725,6 +5703,10 @@ export type OrganizeResult = {
      * Skipped
      */
     skipped: number;
+    /**
+     * Already Organized
+     */
+    already_organized?: number;
     /**
      * Conflicted
      */
@@ -5762,13 +5744,13 @@ export type OrganizeSubmission = {
     /**
      * Write Nfo
      *
-     * 覆盖 Library.write_nfo; None 沿用库设置
+     * 覆盖去向库的 write_nfo; None 表示执行时取去向库设置
      */
     write_nfo?: boolean | null;
     /**
      * Copy Resources
      *
-     * 覆盖 Library.copy_resources; None 沿用库设置
+     * 覆盖去向库的 copy_resources; None 表示执行时取去向库设置
      */
     copy_resources?: Array<DownloadableResource> | null;
     /**
@@ -5777,6 +5759,12 @@ export type OrganizeSubmission = {
      * 勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引
      */
     media_file_ids?: Array<number> | null;
+    /**
+     * Skip Organized
+     *
+     * 自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized
+     */
+    skip_organized?: boolean;
     /**
      * Prune Empty Dirs
      *
@@ -6113,6 +6101,144 @@ export type PluginResponse = {
      * Path
      */
     path?: string | null;
+};
+
+/**
+ * PosterUpscaleResult
+ */
+export type PosterUpscaleResult = {
+    /**
+     * Type
+     */
+    type?: 'poster_upscale';
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Upscaled
+     */
+    upscaled?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Placed
+     */
+    placed?: number;
+    /**
+     * Place Failed
+     */
+    place_failed?: number;
+    /**
+     * Place Kept
+     */
+    place_kept?: number;
+    /**
+     * Notes
+     */
+    notes?: Array<string>;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
+    /**
+     * Legacy Total
+     */
+    legacy_total?: number;
+    /**
+     * Repaired
+     */
+    repaired?: number;
+    /**
+     * Repair Failed
+     */
+    repair_failed?: number;
+    /**
+     * Repair Backoff
+     */
+    repair_backoff?: number;
+    /**
+     * Recropped
+     */
+    recropped?: number;
+    /**
+     * Recrop Failed
+     */
+    recrop_failed?: number;
+    /**
+     * Place Pending
+     */
+    place_pending?: number;
+    /**
+     * Remaining
+     */
+    remaining?: number;
+    /**
+     * Unloaded
+     */
+    unloaded?: Array<string>;
+};
+
+/**
+ * PosterUpscaleSubmission
+ */
+export type PosterUpscaleSubmission = {
+    /**
+     * Library Id
+     *
+     * 只处理该库的影片; 缺省为全部库
+     */
+    library_id?: number | null;
+    /**
+     * Media File Ids
+     *
+     * 只处理这些影片文件的海报; 缺省不限
+     */
+    media_file_ids?: Array<number> | null;
+    /**
+     * Limit
+     *
+     * 单次最多尝试超分的海报数 (成功与失败都计); 空表示不限
+     */
+    limit?: number | null;
+    /**
+     * Window Start
+     *
+     * 开始时刻, 本机时间 HH:MM; 须与 window_end 成对给出 (只给一个 422). 开跑时与每张之前不在 [开始, 截止) 内就停 (定时补跑、暂停后晚开跑都不会在白天跑); 可跨午夜, 例: 02:00-08:00
+     */
+    window_start?: string | null;
+    /**
+     * Window End
+     *
+     * 截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; 例: 定时 02:00 开跑, 填 08:00. 缺省不限
+     */
+    window_end?: string | null;
+    /**
+     * Deadline
+     *
+     * 截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的
+     */
+    deadline?: string | null;
+    /**
+     * Force
+     *
+     * 已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的
+     */
+    force?: boolean;
+    /**
+     * Type
+     */
+    type: 'poster_upscale';
 };
 
 /**
@@ -6572,7 +6698,7 @@ export type RetriedRow = {
 /**
  * RoutineType
  */
-export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh';
+export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale';
 
 /**
  * RuntimePaths
@@ -6882,7 +7008,9 @@ export type ScheduleCreateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
 };
 
 /**
@@ -6939,7 +7067,9 @@ export type ScheduleResponse = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission);
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission);
     /**
      * Enabled
      */
@@ -6992,7 +7122,9 @@ export type ScheduleUpdateRequest = {
         type: 'semantic_index';
     } & SemanticIndexSubmission) | ({
         type: 'series_refresh';
-    } & SeriesRefreshSubmission) | null;
+    } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | null;
 };
 
 /**
@@ -8021,10 +8153,14 @@ export type SiteConfig = {
     base_url?: string | null;
     /**
      * Use Proxy
+     *
+     * 关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)
      */
     use_proxy?: boolean;
     /**
      * Proxy
+     *
+     * 该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理
      */
     proxy?: string | null;
     use_browser?: BrowserMode;
@@ -8228,11 +8364,27 @@ export type SrConfig = {
      * Max Bytes Threshold
      */
     max_bytes_threshold?: number;
+    /**
+     * Min Short Side
+     */
+    min_short_side?: number;
+    /**
+     * Outscale
+     */
+    outscale?: 2 | 3 | 4;
     preset?: SrPreset;
     /**
      * Output Format
      */
     output_format?: 'jpg' | 'png' | 'webp';
+    /**
+     * Tile
+     */
+    tile?: number;
+    /**
+     * Jpeg Quality
+     */
+    jpeg_quality?: number;
     /**
      * Tta
      */
@@ -8241,6 +8393,54 @@ export type SrConfig = {
      * Concurrency
      */
     concurrency?: number;
+};
+
+/**
+ * SrPendingResponse
+ */
+export type SrPendingResponse = {
+    /**
+     * Enabled
+     *
+     * ``sr.enabled``: 关闭时批量超分任务不运行
+     */
+    enabled: boolean;
+    /**
+     * Pending Posters
+     *
+     * 待超分的海报资源数 (按资源去重)
+     */
+    pending_posters: number;
+    /**
+     * Pending Media Files
+     *
+     * 用到这些海报的影片文件数
+     */
+    pending_media_files: number;
+    /**
+     * Legacy Inplace
+     *
+     * 带旧标记 (早先被就地覆盖了原图) 的资源总数, 不论是不是海报: 任务会先从来源重新下载原图写回原位, 再把以它为源的裁切海报按原图重新裁切
+     */
+    legacy_inplace: number;
+    /**
+     * Legacy Originals
+     *
+     * 其中有来源地址的 (封面、海报、剧照等) 资源数
+     */
+    legacy_originals: number;
+    /**
+     * Legacy Crops
+     *
+     * 其中裁切派生的资源数
+     */
+    legacy_crops: number;
+    /**
+     * Legacy Backoff
+     *
+     * 其中上次取回失败、还在退避期的资源数
+     */
+    legacy_backoff: number;
 };
 
 /**
@@ -8462,7 +8662,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | FacetDedupSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission>;
 };
 
 /**
@@ -8591,6 +8791,232 @@ export type TaskChildStatusCounts = {
 };
 
 /**
+ * TaskGroupClearGroup
+ *
+ * 一个组的清除结果 (任务数).
+ */
+export type TaskGroupClearGroup = {
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * Deleted
+     */
+    deleted?: number;
+    /**
+     * Skipped Status
+     */
+    skipped_status?: number;
+    /**
+     * Skipped Pending Descendants
+     */
+    skipped_pending_descendants?: number;
+    /**
+     * Skipped Failed Descendants
+     */
+    skipped_failed_descendants?: number;
+    /**
+     * Skipped Other Group Descendants
+     */
+    skipped_other_group_descendants?: number;
+    /**
+     * Removed
+     */
+    removed?: boolean;
+};
+
+/**
+ * TaskGroupClearRequest
+ */
+export type TaskGroupClearRequest = {
+    /**
+     * Group Ids
+     *
+     * None = 全部分组
+     */
+    group_ids?: Array<number> | null;
+    /**
+     * Include Failed
+     *
+     * 同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)
+     */
+    include_failed?: boolean;
+};
+
+/**
+ * TaskGroupClearResponse
+ */
+export type TaskGroupClearResponse = {
+    /**
+     * Cleared
+     */
+    cleared?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Deleted Tasks
+     */
+    deleted_tasks?: number;
+    /**
+     * Skipped Status
+     */
+    skipped_status?: number;
+    /**
+     * Skipped Pending Descendants
+     */
+    skipped_pending_descendants?: number;
+    /**
+     * Skipped Failed Descendants
+     */
+    skipped_failed_descendants?: number;
+    /**
+     * Skipped Other Group Descendants
+     */
+    skipped_other_group_descendants?: number;
+    /**
+     * Groups
+     */
+    groups?: Array<TaskGroupClearGroup>;
+};
+
+/**
+ * TaskGroupCounts
+ *
+ * 按状态的任务数.
+ */
+export type TaskGroupCounts = {
+    /**
+     * Queued
+     */
+    queued?: number;
+    /**
+     * Running
+     */
+    running?: number;
+    /**
+     * Done
+     */
+    done?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Cancelled
+     */
+    cancelled?: number;
+};
+
+/**
+ * TaskGroupItem
+ */
+export type TaskGroupItem = {
+    /**
+     * Id
+     */
+    id: number;
+    kind: TaskGroupKind;
+    /**
+     * Title
+     */
+    title?: string;
+    /**
+     * Params
+     */
+    params?: {
+        [key: string]: unknown;
+    };
+    status: TaskGroupStatus;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Total
+     */
+    total: number;
+    counts: TaskGroupCounts;
+    /**
+     * Percent
+     */
+    percent: number;
+    phases: TaskGroupPhases;
+    /**
+     * Eta Seconds
+     */
+    eta_seconds?: number | null;
+    /**
+     * Organize Waiting
+     */
+    organize_waiting?: boolean;
+    /**
+     * Awaiting Review
+     */
+    awaiting_review?: number;
+};
+
+/**
+ * TaskGroupKind
+ *
+ * 请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组.
+ */
+export type TaskGroupKind = 'scan' | 'submit' | 'batch_submit' | 'resume' | 'retry' | 'readjudicate' | 'retranslate' | 'schedule' | 'loose' | 'history';
+
+/**
+ * TaskGroupListResponse
+ */
+export type TaskGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<TaskGroupItem>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Worker Paused
+     */
+    worker_paused?: boolean;
+};
+
+/**
+ * TaskGroupPhases
+ *
+ * 分阶段计数: 刮削 / 整理 / 演员资料 / 其余 (扫描、清理等).
+ */
+export type TaskGroupPhases = {
+    scrape?: TaskGroupCounts;
+    organize?: TaskGroupCounts;
+    actor?: TaskGroupCounts;
+    other?: TaskGroupCounts;
+};
+
+/**
+ * TaskGroupStatus
+ *
+ * 组内仍有排队 / 运行中的任务为 ACTIVE, 否则 FINISHED. 缓存值, 以组内任务实际状态为准.
+ */
+export type TaskGroupStatus = 'active' | 'finished';
+
+/**
+ * TaskGroupTaskListResponse
+ */
+export type TaskGroupTaskListResponse = {
+    /**
+     * Items
+     */
+    items: Array<TaskListItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * TaskListItem
  *
  * 列表与树: 不含 payload 与 result 等重字段, 展开时再取详情.
@@ -8710,6 +9136,41 @@ export type TaskLogPage = {
 };
 
 /**
+ * TaskOverviewResponse
+ *
+ * 全局还剩多少 (排队 + 运行中).
+ */
+export type TaskOverviewResponse = {
+    /**
+     * Scrape
+     */
+    scrape?: number;
+    /**
+     * Organize
+     */
+    organize?: number;
+    /**
+     * Actor
+     */
+    actor?: number;
+    /**
+     * Active Groups
+     */
+    active_groups?: number;
+    /**
+     * Worker Paused
+     */
+    worker_paused?: boolean;
+};
+
+/**
+ * TaskPhase
+ *
+ * 分阶段计数的阶段; 同一影片的刮削 → 整理 → 演员资料各算一个阶段.
+ */
+export type TaskPhase = 'scrape' | 'organize' | 'actor' | 'other';
+
+/**
  * TaskResponse
  *
  * 详情: 额外带 payload 与按类型的 result.
@@ -8804,6 +9265,8 @@ export type TaskResponse = {
     } & SemanticBenchmarkResult) | ({
         type: 'series_refresh';
     } & SeriesRefreshResult) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleResult) | ({
         type: 'test_mode_undo';
     } & TestModeUndoResult) | ({
         type: 'discard';
@@ -8913,7 +9376,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'tag_translation_repair';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair';
 
 /**
  * TaskWorkerHoldRequest
@@ -9256,7 +9719,7 @@ export type TranslatableField = 'title' | 'plot' | 'tags';
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -9445,6 +9908,14 @@ export type UpscaleResult = {
      * Failed
      */
     failed: number;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Stop Reason
+     */
+    stop_reason?: string | null;
 };
 
 /**
@@ -13386,6 +13857,38 @@ export type TriggerScheduleResponses = {
 
 export type TriggerScheduleResponse = TriggerScheduleResponses[keyof TriggerScheduleResponses];
 
+export type GetSrPendingData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Library Id
+         *
+         * 只统计该库; 缺省为全部库
+         */
+        library_id?: number | null;
+    };
+    url: '/api/sr/pending';
+};
+
+export type GetSrPendingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSrPendingError = GetSrPendingErrors[keyof GetSrPendingErrors];
+
+export type GetSrPendingResponses = {
+    /**
+     * Successful Response
+     */
+    200: SrPendingResponse;
+};
+
+export type GetSrPendingResponse = GetSrPendingResponses[keyof GetSrPendingResponses];
+
 export type DesktopInfoData = {
     body?: never;
     path?: never;
@@ -13502,6 +14005,180 @@ export type UpdateTagTranslationResponses = {
 
 export type UpdateTagTranslationResponse = UpdateTagTranslationResponses[keyof UpdateTagTranslationResponses];
 
+export type ListTaskGroupsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         *
+         * 按组状态筛选 (可多选)
+         */
+        status?: Array<TaskGroupStatus> | null;
+        /**
+         * Kind
+         *
+         * 按来源筛选 (可多选)
+         */
+        kind?: Array<TaskGroupKind> | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/task-groups';
+};
+
+export type ListTaskGroupsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTaskGroupsError = ListTaskGroupsErrors[keyof ListTaskGroupsErrors];
+
+export type ListTaskGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupListResponse;
+};
+
+export type ListTaskGroupsResponse = ListTaskGroupsResponses[keyof ListTaskGroupsResponses];
+
+export type GetTaskOverviewData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/task-groups/overview';
+};
+
+export type GetTaskOverviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskOverviewResponse;
+};
+
+export type GetTaskOverviewResponse = GetTaskOverviewResponses[keyof GetTaskOverviewResponses];
+
+export type ClearTaskGroupsData = {
+    body: TaskGroupClearRequest;
+    path?: never;
+    query?: never;
+    url: '/api/task-groups/clear';
+};
+
+export type ClearTaskGroupsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ClearTaskGroupsError = ClearTaskGroupsErrors[keyof ClearTaskGroupsErrors];
+
+export type ClearTaskGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupClearResponse;
+};
+
+export type ClearTaskGroupsResponse = ClearTaskGroupsResponses[keyof ClearTaskGroupsResponses];
+
+export type GetTaskGroupData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: never;
+    url: '/api/task-groups/{group_id}';
+};
+
+export type GetTaskGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetTaskGroupError = GetTaskGroupErrors[keyof GetTaskGroupErrors];
+
+export type GetTaskGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupItem;
+};
+
+export type GetTaskGroupResponse = GetTaskGroupResponses[keyof GetTaskGroupResponses];
+
+export type ListTaskGroupTasksData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: {
+        /**
+         * Status
+         *
+         * 按任务状态筛选 (可多选)
+         */
+        status?: Array<TaskStatus> | null;
+        /**
+         * Phase
+         *
+         * 按阶段筛选
+         */
+        phase?: TaskPhase | null;
+        /**
+         * View
+         *
+         * films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务
+         */
+        view?: 'films' | 'all';
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/task-groups/{group_id}/tasks';
+};
+
+export type ListTaskGroupTasksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTaskGroupTasksError = ListTaskGroupTasksErrors[keyof ListTaskGroupTasksErrors];
+
+export type ListTaskGroupTasksResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupTaskListResponse;
+};
+
+export type ListTaskGroupTasksResponse = ListTaskGroupTasksResponses[keyof ListTaskGroupTasksResponses];
+
 export type ListTasksData = {
     body?: never;
     path?: never;
@@ -13595,6 +14272,8 @@ export type SubmitTaskData = {
     } & SemanticBenchmarkSubmission) | ({
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
+        type: 'poster_upscale';
+    } & PosterUpscaleSubmission) | ({
         type: 'facet_dedup';
     } & FacetDedupSubmission) | ({
         type: 'video_info_backfill';

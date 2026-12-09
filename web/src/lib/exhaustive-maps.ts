@@ -129,6 +129,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "facet_dedup",
   "nfo_field_sync",
   "video_info_backfill",
+  "poster_upscale",
   "tag_translation_repair",
 );
 
@@ -174,6 +175,7 @@ export const ROUTINE_TYPES = exhaustiveTuple<RoutineType>()(
   "rescrape",
   "semantic_index",
   "series_refresh",
+  "poster_upscale",
 );
 
 export const FACET_KINDS = exhaustiveTuple<FacetKind>()(
@@ -251,6 +253,7 @@ export const MANUAL_TASK_TYPES = exhaustiveTuple<ManualTaskType>()(
   "semantic_index",
   "actor_push",
   "series_refresh",
+  "poster_upscale",
 );
 
 /** 刮削站点结果分组顺序. */

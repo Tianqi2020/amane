@@ -1,7 +1,7 @@
 """分类重名查重: 请大模型把「写法不同的同一个实体」分成组.
 
 只允许在输入的名字里分组, 不允许编写新名字: 组内每个名字都必须在输入里, ``canonical`` 必须是组内名字之一.
-输出约定为 JSON 正文 (与旧 NFO 裁决同理, 不用工具调用). 请求失败或正文格式不对时整批作废, 记日志, 不抛异常.
+请求方式沿用 ``nfo_import.provider`` (api 或本机 claude_cli). 输出约定为 JSON 正文 (与旧 NFO 裁决同理, 不用工具调用). 请求失败或正文格式不对时整批作废, 记日志, 不抛异常.
 """
 
 import json
@@ -18,8 +18,9 @@ from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
-from ..config import NfoImportConfig
+from ..config import NfoImportConfig, NfoLlmProvider
 from ..db.models import FacetKind
+from .claude_cli import ClaudeCliClient, build_cli_client
 from .model import build_model
 
 logger = structlog.get_logger()
@@ -127,6 +128,13 @@ def parse_groups(text: str | None, allowed: Sequence[str]) -> list[FacetGroup] |
     return groups
 
 
+def _system_prompt(kind: FacetKind) -> str:
+    label = _KIND_LABEL.get(kind)
+    if label is None:
+        raise ValueError(f"facet kind {kind} 不支持大模型查重")
+    return SYSTEM_PROMPT.format(label=label)
+
+
 class LLMFacetGrouper:
     def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
         self._model = model
@@ -135,13 +143,10 @@ class LLMFacetGrouper:
     async def group(
         self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
     ) -> list[FacetGroup] | None:
-        label = _KIND_LABEL.get(kind)
-        if label is None:
-            raise ValueError(f"facet kind {kind} 不支持大模型查重")
         messages: list[ModelMessage] = [
             ModelRequest(
                 parts=[
-                    SystemPromptPart(content=SYSTEM_PROMPT.format(label=label)),
+                    SystemPromptPart(content=_system_prompt(kind)),
                     UserPromptPart(content=build_user_prompt(items, hints)),
                 ]
             )
@@ -155,9 +160,28 @@ class LLMFacetGrouper:
         return parse_groups(response.text, [item.name for item in items])
 
 
-def build_facet_grouper(config: NfoImportConfig, *, proxy: str | None = None) -> LLMFacetGrouper | None:
-    """未启用或缺密钥时返回 ``None``: 调用方只做确定性合并."""
-    if not config.llm_enabled or not config.api_key:
+class ClaudeCliFacetGrouper:
+    """经本机 Claude Code (订阅登录) 分组; 并发上限与冷却由 ``ClaudeCliClient`` 负责, 失败或冷却中返回 ``None``."""
+
+    def __init__(self, client: ClaudeCliClient) -> None:
+        self._client = client
+
+    async def group(
+        self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
+    ) -> list[FacetGroup] | None:
+        text = await self._client.ask(f"facet:{kind}", _system_prompt(kind), build_user_prompt(items, hints))
+        return parse_groups(text, [item.name for item in items])
+
+
+def build_facet_grouper(
+    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
+) -> LLMFacetGrouper | ClaudeCliFacetGrouper | None:
+    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方只做确定性合并. 请求方式沿用 ``nfo_import.provider``."""
+    if not config.llm_enabled:
+        return None
+    if config.provider is NfoLlmProvider.CLAUDE_CLI:
+        return ClaudeCliFacetGrouper(cli_client or build_cli_client(config))
+    if not config.api_key:
         return None
     http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
     model = build_model(

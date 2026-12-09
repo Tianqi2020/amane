@@ -10,7 +10,7 @@ from amane.db.models import TaskType
 from amane.organize import VIDEO_TEMPLATE_DEFAULT
 
 if TYPE_CHECKING:
-    from httpx2 import AsyncClient
+    from httpx2 import AsyncClient, Response
 
     from amane.db.repository import Repository
 
@@ -45,7 +45,7 @@ class TestLibraries:
         assert body["link_mode"] == "strm"
         assert body["strm_content_template"] is None
         assert body["write_nfo"] is True
-        assert set(body["copy_resources"]) == {"thumb", "poster", "extrafanart", "trailer"}
+        assert set(body["copy_resources"]) == {"thumb", "poster", "extrafanart"}
         assert body["trailer_pattern"] == "(?i)trailer"
         assert body["blacklist_patterns"] == []
         assert body["min_file_size"] == 0
@@ -475,6 +475,104 @@ class TestOrganizeTargets:
         assert stored.auto_organize is False and stored.series_kind.value == "none"
 
 
+class TestSingleLibrarySeriesTemplate:
+    """单集库的模板不能引用 `{series}`: 没系列的片会写成 Unknown 目录."""
+
+    DETAIL = "单集库只收没有系列的片"
+
+    @staticmethod
+    async def _make(client: AsyncClient, path: Path, **extra: object) -> Response:
+        path.mkdir(parents=True, exist_ok=True)
+        return await client.post("libraries", json={"path": str(path), "scan": False, **extra})
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "field, template",
+        [
+            ("video_template", "{series}/{number}.{ext}"),
+            ("video_template", "{studio}/[{series|=杂项}]/{number}.{ext}"),
+            ("link_template", "/links/{series}/{number}"),
+            ("strm_content_template", "http://x/{series}/{number}"),
+            ("thumb_template", "{link_dir}/{series}.jpg"),
+            ("poster_template", "{link_dir}/{series}.jpg"),
+            ("fanart_template", "{link_dir}/{series}.jpg"),
+            ("extrafanart_template", "{link_dir}/{series}"),
+            ("extrafanart_name_template", "{series}-{index}.jpg"),
+            ("nfo_template", "{link_dir}/{series}.nfo"),
+            ("trailer_template", "{link_dir}/{series}.mp4"),
+            ("subtitle_template", "{link_dir}/{series}.{ext}"),
+        ],
+    )
+    async def test_create_single_with_series_rejected(
+        self, client: AsyncClient, safe_path: Path, field: str, template: str
+    ) -> None:
+        pending = await self._make(client, safe_path / "pending")
+        assert pending.status_code == 201
+        resp = await self._make(
+            client,
+            safe_path / "main",
+            series_kind="single",
+            misfit_target_id=pending.json()["id"],
+            **{field: template},
+        )
+        assert resp.status_code == 422, resp.text
+        assert self.DETAIL in resp.text and "{series}" in resp.text
+        assert len((await client.get("libraries")).json()["items"]) == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("kind", ["series", "none"])
+    async def test_other_kinds_allow_series(self, client: AsyncClient, safe_path: Path, kind: str) -> None:
+        extra: dict[str, object] = {}
+        if kind == "series":
+            pending = await self._make(client, safe_path / "pending")
+            extra["misfit_target_id"] = pending.json()["id"]
+        resp = await self._make(
+            client, safe_path / "main", series_kind=kind, video_template="{series}/{number}.{ext}", **extra
+        )
+        assert resp.status_code == 201, resp.text
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_single_without_series_allowed(self, client: AsyncClient, safe_path: Path) -> None:
+        pending = await self._make(client, safe_path / "pending")
+        resp = await self._make(
+            client,
+            safe_path / "main",
+            series_kind="single",
+            misfit_target_id=pending.json()["id"],
+            video_template="{studio}/{number}.{ext}",
+        )
+        assert resp.status_code == 201, resp.text
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_update_judges_merged_state(self, client: AsyncClient, safe_path: Path) -> None:
+        pending = (await self._make(client, safe_path / "pending")).json()
+        with_series = (await self._make(client, safe_path / "a", video_template="{series}/{number}.{ext}")).json()
+        plain = (await self._make(client, safe_path / "b")).json()
+
+        # 只改 series_kind, 模板已含 {series}.
+        resp = await client.patch(
+            f"libraries/{with_series['id']}", json={"series_kind": "single", "misfit_target_id": pending["id"]}
+        )
+        assert resp.status_code == 422 and self.DETAIL in resp.text
+        # 只改模板加入 {series}, 库本来就是单集库.
+        ok = await client.patch(
+            f"libraries/{plain['id']}", json={"series_kind": "single", "misfit_target_id": pending["id"]}
+        )
+        assert ok.status_code == 200, ok.text
+        resp = await client.patch(f"libraries/{plain['id']}", json={"nfo_template": "{link_dir}/{series}.nfo"})
+        assert resp.status_code == 422 and self.DETAIL in resp.text
+        stored = (await client.get(f"libraries/{plain['id']}")).json()
+        assert stored["nfo_template"] != "{link_dir}/{series}.nfo"
+        # 同一次请求里把单集改回别的口径并保留 {series}: 合法.
+        both = await client.patch(
+            f"libraries/{plain['id']}",
+            json={"series_kind": "none", "misfit_target_id": None, "video_template": "{series}/{number}.{ext}"},
+        )
+        assert both.status_code == 200, both.text
+        # 其它字段的修改不受影响 (库已不是单集库).
+        assert (await client.patch(f"libraries/{plain['id']}", json={"name": "改名"})).status_code == 200
+
+
 class TestOrganizeTargetPaths:
     """整理去向填文件夹: 复用根目录相同的库, 否则自动建库."""
 
@@ -504,7 +602,7 @@ class TestOrganizeTargetPaths:
             safe_path / "main",
             name="主库",
             series_kind="single",
-            video_template="{series}/{number}/{number}.{ext}",
+            video_template="{number}/{number}.{ext}",
             write_nfo=False,
             copy_resources=["poster"],
             subtitle_template="{link_dir}/sub.{ext}",
@@ -597,15 +695,15 @@ class TestOrganizeTargetPaths:
         resp = await client.patch(
             f"libraries/{main['id']}",
             json={
-                "series_kind": "single",
+                "series_kind": "series",
                 "organize_target_path": str(safe_path / "o"),
                 "misfit_target_path": str(safe_path / "m"),
             },
         )
         assert resp.status_code == 200, resp.text
         libs = {lib["id"]: lib for lib in (await client.get("libraries")).json()["items"]}
-        assert libs[resp.json()["organize_target_id"]]["video_template"] == "{number}.{ext}"
-        assert libs[resp.json()["misfit_target_id"]]["video_template"] == "{series}/{number}.{ext}"
+        assert libs[resp.json()["organize_target_id"]]["video_template"] == "{series}/{number}.{ext}"
+        assert libs[resp.json()["misfit_target_id"]]["video_template"] == "{number}.{ext}"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_rejections_leave_no_trace(self, client: AsyncClient, safe_path: Path, tmp_path: Path) -> None:
@@ -648,3 +746,14 @@ class TestOrganizeTargetPaths:
         assert resp.status_code == 422
         assert "不能是本库自己" in resp.text
         assert len((await client.get("libraries")).json()["items"]) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_resources_default_excludes_trailer(client: AsyncClient, repo: Repository, safe_path: Path):
+    target = safe_path / "defaults"
+    target.mkdir()
+    created = await client.post("libraries", json={"path": str(target), "scan": False})
+    assert created.status_code == 201
+    assert set(created.json()["copy_resources"]) == {"thumb", "poster", "extrafanart"}
+    via_repo = await repo.create_library(name="r", path=str(safe_path))
+    assert set(via_repo.copy_resources) == {"thumb", "poster", "extrafanart"}
