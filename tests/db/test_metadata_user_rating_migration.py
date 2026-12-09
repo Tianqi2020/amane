@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.helpers import alembic_config
 
-PREVIOUS, TARGET = "aaeaf5996ffa", "22b1696965b1"
+PREVIOUS, TARGET = "ce11ed57f4a7", "22b1696965b1"
 
 _INSERT = (
     "INSERT INTO metadata (number, content_type, tags, actors, directors, poster_urls, thumb_urls, trailer_urls, "
