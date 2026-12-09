@@ -1,6 +1,23 @@
 from enum import StrEnum
 
 
+class NfoRetryItemKind(StrEnum):
+    """审核页「重试」的条目类别."""
+
+    FIELD = "field"
+    IDENTITY = "identity"
+
+
+class NfoRetryOutcome(StrEnum):
+    """审核页「重试」一条的结果."""
+
+    DECIDED = "decided"
+    PENDING = "pending"
+    RESCRAPE = "rescrape"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
 class SiteName(StrEnum):
     """爬虫站点名称 (影片与演员源共用)."""
 
@@ -217,3 +234,26 @@ class WatermarkCorner(StrEnum):
     BOTTOM_LEFT = "bottom_left"
     BOTTOM_RIGHT = "bottom_right"
     NONE = "none"
+
+
+class TaskType(StrEnum):
+    SCRAPE = "scrape"
+    ORGANIZE = "organize"
+    REFRESH = "refresh"
+    CLEANUP = "cleanup"
+    UPSCALE = "upscale"
+    R18_IMPORT = "r18_import"
+    ACTOR_SCRAPE = "actor_scrape"
+    RESCRAPE = "rescrape"
+    SCAN_INVALID = "scan_invalid"
+    DELETE = "delete"
+    SEMANTIC_INDEX = "semantic_index"
+    SEMANTIC_BENCHMARK = "semantic_benchmark"
+    ACTOR_PUSH = "actor_push"
+    TEST_MODE_UNDO = "test_mode_undo"
+    SERIES_REFRESH = "series_refresh"
+    DISCARD = "discard"
+    DISCARD_RESTORE = "discard_restore"
+    FACET_DEDUP = "facet_dedup"
+    NFO_FIELD_SYNC = "nfo_field_sync"
+    TAG_TRANSLATION_REPAIR = "tag_translation_repair"

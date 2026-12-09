@@ -1,33 +1,56 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from ...db import RoutineType, Schedule
 from ...utils.model import create_partial_model
 from .tasks import RoutineSubmission
 
+_CRON_DESCRIPTION = (
+    "5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. "
+    "应用停机期间错过的那一次会在启动后补跑一次."
+)
+
 
 class ScheduleCreateRequest(BaseModel):
     name: str | None = None
-    cron: str
+    cron: str = Field(description=_CRON_DESCRIPTION)
     enabled: bool = True
     submission: RoutineSubmission
 
 
 if TYPE_CHECKING:
-    type ScheduleUpdateRequest = Schedule
 
-# 外部可写字段: 仅 name/cron/enabled; 修改 task_type/payload 须删除后重建, last_run/next_run 由调度器维护, id 只读.
-ScheduleUpdateRequest = create_partial_model(
-    Schedule, fields=("name", "cron", "enabled"), partial_cls_name="ScheduleUpdateRequest"
+    class ScheduleUpdateFields(BaseModel):
+        """类型检查视图; 运行时由 create_partial_model 从 Schedule 派生."""
+
+        name: str | None = None
+        cron: str | None = None
+        enabled: bool | None = None
+
+
+# repo 可写的外部字段: name/cron/enabled; last_run/next_run/cron_local 由服务端维护, id 只读. 提交 cron 时 cron_local 置真.
+ScheduleUpdateFields = create_partial_model(
+    Schedule,
+    fields=("name", "cron", "enabled"),
+    partial_cls_name="ScheduleUpdateFields",
+    json_schema_extras={"cron": {"description": _CRON_DESCRIPTION}},
 )
+
+
+class ScheduleUpdateRequest(ScheduleUpdateFields):
+    """PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;
+    修改 task_type 须删除后重建."""
+
+    submission: RoutineSubmission | None = Field(default=None, description="新的任务参数; type 须与原任务类型一致")
 
 
 class ScheduleResponse(BaseModel):
     id: int
     name: str | None = None
-    cron: str
+    cron: str = Field(description=_CRON_DESCRIPTION)
+    cron_local: bool = Field(description="假表示旧计划的 cron 按 UTC 解释, 首次修改 cron 后变为本机时间.")
     task_type: RoutineType
     payload: RoutineSubmission
     enabled: bool

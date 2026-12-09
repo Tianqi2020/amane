@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS translations (
 )
 """
 
+_PURGE_GARBLED = "DELETE FROM translations WHERE instr(translation, char(65533)) > 0"
+
 _COLUMNS: frozenset[str] = frozenset({"text_hash", "target", "field", "prompt_hash", "translation"})
 
 
@@ -51,6 +53,8 @@ class TranslationCache:
                     await conn.execute("PRAGMA journal_mode=WAL")
                     await self._drop_foreign_schema(conn)
                     await conn.execute(_SCHEMA)
+                    # 含 U+FFFD 的译文是被截断的字节, 打开时清掉, 不等读到.
+                    await conn.execute(_PURGE_GARBLED)
                     await conn.commit()
                     self._conn = conn
         return self._conn
@@ -87,6 +91,14 @@ class TranslationCache:
             (self._hash(text), target, field, self._hash(system_prompt), translation),
         )
         await conn.commit()
+
+    async def has_output(self, text: str, field: MetadataField) -> bool:
+        """某条译文输出恰为 ``text`` (任一目标语言): 用来认出库里的值是不是翻译留下的."""
+        conn = await self._ensure()
+        async with conn.execute(
+            "SELECT 1 FROM translations WHERE field=? AND translation=? LIMIT 1", (field, text)
+        ) as cur:
+            return await cur.fetchone() is not None
 
     async def clear(self) -> int:
         """清空全部译文并回收文件空间, 返回删除的条数. 沿用已打开的连接, 不删文件; 文件不存在时不创建."""

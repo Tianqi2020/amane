@@ -2,6 +2,7 @@ import { Group, Input, Stack, Text } from "@mantine/core";
 import type * as React from "react";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import type { FieldVariant } from "../schema";
+import { ApplyNote } from "./apply-note";
 import classes from "./field-chrome.module.css";
 
 /**
@@ -84,6 +85,7 @@ export function FieldChrome({
               {description}
             </Text>
           )}
+          <ApplyNote />
         </Stack>
         <Stack gap={4} align={narrow ? "flex-start" : "flex-end"} className={classes.controlRow}>
           {children}
@@ -109,6 +111,7 @@ export function FieldChrome({
             {description}
           </Text>
         )}
+        <ApplyNote />
       </Stack>
       {children}
       {error && <Input.Error size="xs">{error}</Input.Error>}

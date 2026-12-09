@@ -244,9 +244,6 @@ async def test_actor_scrape_internal_avatar_needs_no_request(
         async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
             raise AssertionError("内部 URL 不应触网")
 
-        async def resolve_final_url(self, url: str, **kwargs: object) -> str:
-            raise AssertionError("内部 URL 不应触网")
-
     factory = _FakeFactory(
         {
             "minnano": _FakeActorCrawler({"Cropped": ActorMetadata(name="Cropped")}),
@@ -793,7 +790,7 @@ async def test_actor_scrape_reports_determinate_progress(repo: Repository, hot: 
 async def test_actor_scrape_enqueues_media_server_push(repo: Repository, hot: HotSettings) -> None:
     """刮削成功后按开关与配置产生一个低优先级后继."""
     hot.actor_scraping.auto_push = True
-    hot.media_server = MediaServerConfig(kind="jellyfin", url="http://media.local:8096", api_key="key")
+    hot.media_server = MediaServerConfig(url="http://media.local:8096", api_key="key")
     actor_id = await _actor_id(repo, "Pushed")
     factory = _FakeFactory(
         {

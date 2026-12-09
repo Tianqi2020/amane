@@ -399,9 +399,11 @@ def extract_for_restore(
     *,
     cancel: threading.Event,
     log: Callable[[str], None],
+    probe: Sequence[RarTool] = (),
 ) -> Path:
     """校验 (``rar t``) 并解压 ``archive`` 到它所在目录 (等待上传文件夹内) 下新建的临时目录, 核对内容与记录一致后返回该目录.
 
+    ``probe`` 非空时 (旧记录不知道密码) 按顺序用其中每个工具做 ``rar t``, 第一个通过的用来解压, 全不通过则失败.
     失败时临时目录整个删掉 (是本次新建的), 抛 ``DiscardError``.
     """
     if not archive.is_file():
@@ -410,7 +412,10 @@ def extract_for_restore(
     temp.mkdir()
     try:
         timeout = _BASE_TIMEOUT_SECONDS + sum(size for _, size in members) / _ASSUMED_THROUGHPUT
-        tool.test(archive, cancel=cancel, timeout=timeout)
+        if probe:
+            tool = _first_passing_tool(archive, probe, cancel=cancel, timeout=timeout)
+        else:
+            tool.test(archive, cancel=cancel, timeout=timeout)
         log("rar t 校验通过")
         tool.extract(archive, temp, cancel=cancel, timeout=timeout)
         log("已解压到临时目录")
@@ -424,6 +429,22 @@ def extract_for_restore(
         remove_restore_dir(temp)
         raise
     return temp
+
+
+def _first_passing_tool(archive: Path, tools: Sequence[RarTool], *, cancel: threading.Event, timeout: float) -> RarTool:
+    """依次对 ``archive`` 做 ``rar t``, 返回第一个通过的工具; 都不通过抛 ``DiscardError`` (不带密码)."""
+    for candidate in tools:
+        try:
+            candidate.test(archive, cancel=cancel, timeout=timeout)
+        except RarCancelled:
+            raise
+        except RarError:
+            continue
+        return candidate
+    raise DiscardError(
+        f"{archive.name}: 设置里的当前密码、历史密码与空密码都打不开这个压缩包 (旧记录没有密码指纹); "
+        "请把打包时的密码填回 rar 密码后重试"
+    )
 
 
 def verify_extracted(temp: Path, members: Sequence[tuple[str, int]]) -> None:

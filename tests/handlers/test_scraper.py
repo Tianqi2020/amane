@@ -397,12 +397,6 @@ class TestScrapeHandler:
                 Image.new("RGB", self.sizes[url], "blue").save(dest)
                 return True
 
-            async def get_filesize(self, url, **kwargs):
-                return None
-
-            async def resolve_final_url(self, url, **kwargs) -> str:
-                return url
-
         h = ScrapeHandler(
             repo=repo,
             factory=FakeFactory({"javdb": ImgCrawler()}),
@@ -699,7 +693,7 @@ class TestScrapeTranslation:
 
         stub = TagStub()
         config = HotSettings()
-        config.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+        config.scraping.field_language = {MetadataField.TAGS: Language.JP}
         config.llm.translate_fields = [MetadataField.TAGS]
         h = ScrapeHandler(
             repo=repo,
@@ -717,11 +711,11 @@ class TestScrapeTranslation:
         assert first.result.translation_failed == []
         metadata = await repo.get_metadata_by_number("MIDV-123")
         assert metadata is not None
-        assert metadata.tags == ["[zh_cn]Drama"]
+        assert metadata.tags == ["[jp]Drama"]
         assert metadata.raw["javdb"]["tags"] == ["Drama"]
         assert stub.calls == [("Drama", MetadataField.TAGS)]
         rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
-        assert [(r.source, r.translated, r.manual) for r in rows] == [("Drama", "[zh_cn]Drama", False)]
+        assert [(r.source, r.translated, r.manual) for r in rows] == [("Drama", "[jp]Drama", False)]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_tag_translation_failure_marked_and_original_kept(self, repo: Repository, factory, resource_store):
@@ -733,7 +727,7 @@ class TestScrapeTranslation:
                 return None
 
         config = HotSettings()
-        config.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+        config.scraping.field_language = {MetadataField.TAGS: Language.JP}
         config.llm.translate_fields = [MetadataField.TAGS]
         h = ScrapeHandler(
             repo=repo,

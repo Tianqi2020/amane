@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
-from ...db.models import Task, TaskStatus, TaskType
+from ...db.models import Task, TaskGroupKind, TaskStatus, TaskType
 from ...db.repository import Repository
 from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
@@ -119,11 +119,15 @@ async def _apply_found(
             affected += await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=queued_ids)
         if running:
             affected += await _cancel_running(cancel_task, repo, running)
-        return TaskBatchResponse(affected=affected, skipped=skipped, missing=missing)
+        return TaskBatchResponse(affected=affected, skipped=skipped, skipped_status=skipped, missing=missing)
 
     if action == TaskBatchAction.DELETE:
         ids = [task.id for task in eligible if task.id is not None]
         deleted = await repo.delete_tasks(ids)
+        if deleted:
+            # 组里的任务全删光后组行也不留 (常驻的零散任务组除外).
+            # 只清本次删除涉及的组: 全表扫描会误删刚建好、任务还没入队的组.
+            await repo.prune_empty_task_groups({task.group_id for task in eligible if task.group_id is not None})
         leftover_ids: set[int] = set()
         if deleted and deleted < len(ids):
             leftover_ids = {task.id for task in await repo.find_tasks(task_ids=ids) if task.id is not None}
@@ -132,13 +136,28 @@ async def _apply_found(
                 if task.id is not None and task.id not in leftover_ids:
                     cleanup_task_artifacts(task, log_dir)
         # 有集合外后裔的行被跳过, 计入 skipped (与 status 不合格的 skipped 相加).
-        return TaskBatchResponse(affected=deleted, skipped=skipped + (len(eligible) - deleted), missing=missing)
+        blocked = len(eligible) - deleted
+        blocked_pending = 0
+        if blocked:
+            # 没删掉的都被后裔保护; 有排队/运行中后裔的算「没做完」, 其余算「有失败」.
+            counts = await repo.descendant_counts(task.id for task in await repo.find_tasks(task_ids=ids) if task.id)
+            blocked_pending = sum(1 for pending, _ in counts.values() if pending)
+        return TaskBatchResponse(
+            affected=deleted,
+            skipped=skipped + blocked,
+            skipped_status=skipped,
+            skipped_pending_descendants=blocked_pending,
+            skipped_failed_descendants=blocked - blocked_pending,
+            missing=missing,
+        )
 
-    created = await repo.retry_tasks(eligible)
+    group = await repo.create_task_group(TaskGroupKind.RETRY, "", {"retried": len(eligible)}) if eligible else None
+    created = await repo.retry_tasks(eligible, group_id=group.id if group else None)
     new_ids = [task.id for task in created if task.id is not None]
     return TaskBatchResponse(
         affected=len(new_ids),
         skipped=skipped,
+        skipped_status=skipped,
         missing=missing,
         submitted=len(new_ids),
         task_ids=new_ids,
