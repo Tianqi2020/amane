@@ -339,7 +339,6 @@ class TestSingleEntry:
         for other in (
             OrganizePayload(library_id=1, media_file_ids=[7], write_nfo=False),
             OrganizePayload(library_id=1, media_file_ids=[7], prune_empty_dirs=False),
-            OrganizePayload(library_id=1, media_file_ids=[7], skip_organized=True),
             OrganizePayload(library_id=2, media_file_ids=[7]),
         ):
             [(task, reused)] = await repo.enqueue_organize(other)
@@ -368,3 +367,11 @@ class TestSingleEntry:
         assert len({t.id for got in results for t, _ in got}) == 1
         assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1
         assert sorted(reused for got in results for _, reused in got) == [False, True, True, True]
+
+    async def test_skip_organized_flag_does_not_matter(self, repo: Repository) -> None:
+        auto = await repo.create_task(TaskType.ORGANIZE, _auto([7]))
+        [(task, reused)] = await repo.enqueue_organize(OrganizePayload(library_id=1, media_file_ids=[7]))
+        assert reused is True and task.id == auto.id
+        plain = await repo.create_task(TaskType.ORGANIZE, OrganizePayload(library_id=1, media_file_ids=[8]))
+        [(task, reused)] = await repo.enqueue_organize(_auto([8]))
+        assert reused is True and task.id == plain.id

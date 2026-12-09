@@ -166,9 +166,10 @@ def _same_auto_organize(old: dict[str, object], new: dict[str, object], *, defau
     )
 
 
-# 单入口去重比较的键: 自动整理的五项再加 skip_organized (跳过已整理与否是不同的意图), 缺键按缺省.
-_SINGLE_ENTRY_KEYS = (*_AUTO_ORGANIZE_KEYS, "skip_organized")
-_SINGLE_ENTRY_DEFAULTS: dict[str, object] = {**_AUTO_ORGANIZE_DEFAULTS, "skip_organized": False}
+# 单入口去重比较的键: 与自动整理的五项相同, 不含 skip_organized (它只跳过已整理过的文件, 对未整理的文件
+# 两者都会整理; False 是 True 的超集), 缺键按缺省.
+_SINGLE_ENTRY_KEYS = _AUTO_ORGANIZE_KEYS
+_SINGLE_ENTRY_DEFAULTS: dict[str, object] = _AUTO_ORGANIZE_DEFAULTS
 
 
 def _same_organize_options(old: dict[str, object], new: dict[str, object]) -> bool:
@@ -431,7 +432,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         """提交整理的统一入口 (Q07): 已被排队整理覆盖的文件不再新建. 返回 ``(任务, 是否复用既有任务)`` 列表.
 
         载荷带显式 ``media_file_ids`` 时, 其中已出现在某个 ``QUEUED`` ORGANIZE 里、且那条整理的选项 (``library_id`` /
-        ``path`` / ``write_nfo`` / ``copy_resources`` / ``prune_empty_dirs`` / ``skip_organized``, 缺键按
+        ``path`` / ``write_nfo`` / ``copy_resources`` / ``prune_empty_dirs``, 缺键按
         ``OrganizePayload`` 缺省) 与本次一致的文件视为已覆盖. 全部覆盖则只返回既有任务 (按 id 升序, 不改它们的
         分组与载荷); 部分覆盖只为剩下的文件新建一个任务 (排在列表末尾, 归 ``group_id`` 或缺省组); 都没覆盖就新建.
         选项不一致的照常新建 (意图不同); ``RUNNING`` 的不算覆盖 (可能已经处理过该文件). 没有 ``media_file_ids``
