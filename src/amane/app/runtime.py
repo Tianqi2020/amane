@@ -399,12 +399,14 @@ class AppRuntime:
         handler = self.worker.handler(TaskType.SCRAPE)
         return handler.adjudicator if isinstance(handler, ScrapeHandler) else None
 
-    async def translate_value(self, field: MetadataField, value: FieldValue) -> tuple[FieldValue, bool]:
+    async def translate_value(
+        self, field: MetadataField, value: FieldValue, number: str = ""
+    ) -> tuple[FieldValue, bool]:
         """审核页重试选定的取值按当前翻译配置翻译 (与刮削同一条路径); 第二项为 True 表示有翻译器却没翻成."""
         handler = self.worker.handler(TaskType.SCRAPE)
         if not isinstance(handler, ScrapeHandler):
             return value, True
-        return await handler.translate_value(field, value)
+        return await handler.translate_value(field, value, number)
 
     def _apply_instant_settings(self) -> None:
         hot = self.config.hot
@@ -858,7 +860,11 @@ def build_handlers(
             repo,
             hot,
             translator=translator,
-            judge=build_genre_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            hot_source=hot_source,
+            # 每次任务按当时的设置现建判定器 (改设置立即生效), 用完关闭它的连接.
+            judge_factory=lambda current: build_genre_judge(
+                current.nfo_import, proxy=current.network.proxy, cli_client=cli_client
+            ),
         ),
         TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
