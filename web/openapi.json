@@ -6627,6 +6627,330 @@
         }
       }
     },
+    "/api/task-groups": {
+      "get": {
+        "tags": [
+          "task-groups"
+        ],
+        "summary": "List Task Groups",
+        "description": "一次请求一行. 进行中的排前面, 其后按创建时间倒序; 没有任务的组不列出.",
+        "operationId": "list_task_groups",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskGroupStatus"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按组状态筛选 (可多选)",
+              "title": "Status"
+            },
+            "description": "按组状态筛选 (可多选)"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskGroupKind"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按来源筛选 (可多选)",
+              "title": "Kind"
+            },
+            "description": "按来源筛选 (可多选)"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task-groups/overview": {
+      "get": {
+        "tags": [
+          "task-groups"
+        ],
+        "summary": "Get Task Overview",
+        "operationId": "get_task_overview",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskOverviewResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task-groups/clear": {
+      "post": {
+        "tags": [
+          "task-groups"
+        ],
+        "summary": "Clear Task Groups",
+        "description": "按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).\n\n排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.\n组清空后删组行; 零散任务组与历史组同样按任务清.",
+        "operationId": "clear_task_groups",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskGroupClearRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupClearResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task-groups/{group_id}": {
+      "get": {
+        "tags": [
+          "task-groups"
+        ],
+        "summary": "Get Task Group",
+        "operationId": "get_task_group",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupItem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task-groups/{group_id}/tasks": {
+      "get": {
+        "tags": [
+          "task-groups"
+        ],
+        "summary": "List Task Group Tasks",
+        "operationId": "list_task_group_tasks",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskStatus"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按任务状态筛选 (可多选)",
+              "title": "Status"
+            },
+            "description": "按任务状态筛选 (可多选)"
+          },
+          {
+            "name": "phase",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskPhase"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按阶段筛选",
+              "title": "Phase"
+            },
+            "description": "按阶段筛选"
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "films",
+                "all"
+              ],
+              "type": "string",
+              "description": "films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务",
+              "default": "films",
+              "title": "View"
+            },
+            "description": "films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupTaskListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tasks": {
       "get": {
         "tags": [
@@ -19848,6 +20172,11 @@
             "type": "integer",
             "title": "Skipped"
           },
+          "already_organized": {
+            "type": "integer",
+            "title": "Already Organized",
+            "default": 0
+          },
           "conflicted": {
             "type": "integer",
             "title": "Conflicted"
@@ -19936,6 +20265,12 @@
             ],
             "title": "Media File Ids",
             "description": "勾选快照; 与 path 不能同时指定. None 表示 path 范围内的全部索引"
+          },
+          "skip_organized": {
+            "type": "boolean",
+            "title": "Skip Organized",
+            "description": "自动整理后继专用: 勾选快照里已按当前刮削结果整理过的文件直接跳过 (同一文件的重复整理幂等), 结果记 already_organized",
+            "default": false
           },
           "prune_empty_dirs": {
             "type": "boolean",
@@ -23605,6 +23940,7 @@
           "use_proxy": {
             "type": "boolean",
             "title": "Use Proxy",
+            "description": "关闭则该站点的域名直连, 站点代理与全局代理都不使用; 对浏览器渲染后端无效 (浏览器沿用全局代理或后端自身出口)",
             "default": true
           },
           "proxy": {
@@ -23616,7 +23952,8 @@
                 "type": "null"
               }
             ],
-            "title": "Proxy"
+            "title": "Proxy",
+            "description": "该站点的专用代理, 留空使用全局代理; 对 patchright / camoufox / solver 渲染后端同样生效, 对 bsk 无效; 图片等资源下载用全局代理"
           },
           "use_browser": {
             "$ref": "#/components/schemas/BrowserMode",
@@ -24705,6 +25042,325 @@
         "title": "TaskChildStatusCounts",
         "description": "直接后继按状态计数. 四字段之和等于 child_count."
       },
+      "TaskGroupClearGroup": {
+        "properties": {
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted",
+            "default": 0
+          },
+          "skipped_status": {
+            "type": "integer",
+            "title": "Skipped Status",
+            "default": 0
+          },
+          "skipped_pending_descendants": {
+            "type": "integer",
+            "title": "Skipped Pending Descendants",
+            "default": 0
+          },
+          "skipped_failed_descendants": {
+            "type": "integer",
+            "title": "Skipped Failed Descendants",
+            "default": 0
+          },
+          "skipped_other_group_descendants": {
+            "type": "integer",
+            "title": "Skipped Other Group Descendants",
+            "default": 0
+          },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id"
+        ],
+        "title": "TaskGroupClearGroup",
+        "description": "一个组的清除结果 (任务数)."
+      },
+      "TaskGroupClearRequest": {
+        "properties": {
+          "group_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Ids",
+            "description": "None = 全部分组"
+          },
+          "include_failed": {
+            "type": "boolean",
+            "title": "Include Failed",
+            "description": "同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "TaskGroupClearRequest"
+      },
+      "TaskGroupClearResponse": {
+        "properties": {
+          "cleared": {
+            "type": "integer",
+            "title": "Cleared",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "deleted_tasks": {
+            "type": "integer",
+            "title": "Deleted Tasks",
+            "default": 0
+          },
+          "skipped_status": {
+            "type": "integer",
+            "title": "Skipped Status",
+            "default": 0
+          },
+          "skipped_pending_descendants": {
+            "type": "integer",
+            "title": "Skipped Pending Descendants",
+            "default": 0
+          },
+          "skipped_failed_descendants": {
+            "type": "integer",
+            "title": "Skipped Failed Descendants",
+            "default": 0
+          },
+          "skipped_other_group_descendants": {
+            "type": "integer",
+            "title": "Skipped Other Group Descendants",
+            "default": 0
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/TaskGroupClearGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "type": "object",
+        "title": "TaskGroupClearResponse"
+      },
+      "TaskGroupCounts": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued",
+            "default": 0
+          },
+          "running": {
+            "type": "integer",
+            "title": "Running",
+            "default": 0
+          },
+          "done": {
+            "type": "integer",
+            "title": "Done",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "title": "Cancelled",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "TaskGroupCounts",
+        "description": "按状态的任务数."
+      },
+      "TaskGroupItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TaskGroupKind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskGroupStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/TaskGroupCounts"
+          },
+          "percent": {
+            "type": "integer",
+            "title": "Percent"
+          },
+          "phases": {
+            "$ref": "#/components/schemas/TaskGroupPhases"
+          },
+          "eta_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta Seconds"
+          },
+          "organize_waiting": {
+            "type": "boolean",
+            "title": "Organize Waiting",
+            "default": false
+          },
+          "awaiting_review": {
+            "type": "integer",
+            "title": "Awaiting Review",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "total",
+          "counts",
+          "percent",
+          "phases"
+        ],
+        "title": "TaskGroupItem"
+      },
+      "TaskGroupKind": {
+        "type": "string",
+        "enum": [
+          "scan",
+          "submit",
+          "batch_submit",
+          "resume",
+          "retry",
+          "readjudicate",
+          "retranslate",
+          "schedule",
+          "loose",
+          "history"
+        ],
+        "title": "TaskGroupKind",
+        "description": "请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组."
+      },
+      "TaskGroupListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskGroupItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "worker_paused": {
+            "type": "boolean",
+            "title": "Worker Paused",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "TaskGroupListResponse"
+      },
+      "TaskGroupPhases": {
+        "properties": {
+          "scrape": {
+            "$ref": "#/components/schemas/TaskGroupCounts"
+          },
+          "organize": {
+            "$ref": "#/components/schemas/TaskGroupCounts"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/TaskGroupCounts"
+          },
+          "other": {
+            "$ref": "#/components/schemas/TaskGroupCounts"
+          }
+        },
+        "type": "object",
+        "title": "TaskGroupPhases",
+        "description": "分阶段计数: 刮削 / 整理 / 演员资料 / 其余 (扫描、清理等)."
+      },
+      "TaskGroupStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "finished"
+        ],
+        "title": "TaskGroupStatus",
+        "description": "组内仍有排队 / 运行中的任务为 ACTIVE, 否则 FINISHED. 缓存值, 以组内任务实际状态为准."
+      },
+      "TaskGroupTaskListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskListItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "TaskGroupTaskListResponse"
+      },
       "TaskListItem": {
         "properties": {
           "id": {
@@ -24905,6 +25561,49 @@
         },
         "type": "object",
         "title": "TaskLogPage"
+      },
+      "TaskOverviewResponse": {
+        "properties": {
+          "scrape": {
+            "type": "integer",
+            "title": "Scrape",
+            "default": 0
+          },
+          "organize": {
+            "type": "integer",
+            "title": "Organize",
+            "default": 0
+          },
+          "actor": {
+            "type": "integer",
+            "title": "Actor",
+            "default": 0
+          },
+          "active_groups": {
+            "type": "integer",
+            "title": "Active Groups",
+            "default": 0
+          },
+          "worker_paused": {
+            "type": "boolean",
+            "title": "Worker Paused",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "TaskOverviewResponse",
+        "description": "全局还剩多少 (排队 + 运行中)."
+      },
+      "TaskPhase": {
+        "type": "string",
+        "enum": [
+          "scrape",
+          "organize",
+          "actor",
+          "other"
+        ],
+        "title": "TaskPhase",
+        "description": "分阶段计数的阶段; 同一影片的刮削 → 整理 → 演员资料各算一个阶段."
       },
       "TaskResponse": {
         "properties": {

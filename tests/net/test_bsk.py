@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.net.bsk import (
     BskBackend,
@@ -1181,3 +1182,19 @@ async def test_cookies_are_cached_across_sessions(bsk_env: Path) -> None:
         await backend.close()
     assert _commands(bsk_env).count("evaluate") == 1
     assert _commands(bsk_env).count("session") >= 4  # 关不掉标签页触发了轮换
+
+
+@pytest.mark.asyncio
+async def test_bsk_warns_that_site_proxy_is_ignored(bsk_env: Path) -> None:
+    """bsk 驱动用户自己的浏览器, 站点代理无法生效; 抓取照常进行并给出警告."""
+    _scenario(bsk_env, pages=[CLEAN])
+    backend = _backend(bsk_env, timeout=10000)
+    try:
+        with capture_logs() as logs:
+            html, failure = await backend.get_page("https://a.example/", scope="a", proxy="http://127.0.0.1:1")
+    finally:
+        await backend.close()
+
+    assert failure is None
+    assert html is not None
+    assert any(entry["event"] == "bsk backend ignores site proxy" for entry in logs)
