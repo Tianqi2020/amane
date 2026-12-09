@@ -4,22 +4,28 @@
 大模型分出的组只有 ``facet_dedup.llm_auto_merge_kinds`` 里的分类才自动合并 (默认不含系列与标签), 其余进审核页.
 开了标签翻译且目标是中文时, 标签组的标准名取已是目标字形的写法, 都不是就取转换后的写法; VR 固定写法优先于它.
 每合并一组就提交 NFO 同步任务, 不在这里直接动文件.
+演员另有一步: 逐个到 sougouwiki 核对艺名 (``facet_dedup.actor_name_check``), 改成最新艺名并处理重复的演员, 规则见 ``actor_stage_name.py``.
 """
 
 import re
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 
 import structlog
 
 from ..config import HotSettings
+from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
 from ..db.repository import Repository
-from ..enums import Language
+from ..enums import Language, SiteName
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
+from ..net.errors import FailureReason, SourceError
 from ..parsing import is_vr_tag
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana
+from .actor_scrape import ActorCrawlerFactoryLike
+from .actor_stage_name import StageNameUpdater
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
@@ -34,6 +40,12 @@ _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
 """规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
+_NAME_CHECK_SITE = SiteName.SOUGOUWIKI
+_NAME_CHECK_TTL = timedelta(days=30)
+"""sougouwiki 快照超过这么久才再核对."""
+_NAME_CHECK_MAX_FAILURES = 5
+"""连续这么多个演员请求失败就停止核对 (站点不可达时不逐个等超时)."""
+_LOOKUP_MISS_REASONS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
 
 
 def _is_target_glyph(name: str, target: Language | None) -> bool:
@@ -104,12 +116,21 @@ class _Run:
 
 
 class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
-    def __init__(self, repo: Repository, hot: HotSettings, *, grouper: FacetGrouper | None = None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        grouper: FacetGrouper | None = None,
+        actor_factory: ActorCrawlerFactoryLike | None = None,
+    ) -> None:
         super().__init__(payload_t=FacetDedupPayload, result_t=FacetDedupResult)
         self._repo = repo
         self._config = hot.facet_dedup
         self._glyph_target = hot.tag_glyph_target()
         self._grouper = grouper
+        self._actor_factory = actor_factory
+        self._stage_names = StageNameUpdater(repo, hot)
 
     async def handle(self, payload: FacetDedupPayload) -> TaskResult[FacetDedupResult]:
         run = _Run(payload.kind)
@@ -117,15 +138,85 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
         await self.report_progress(0, 3, "按比对键合并")
         await self._merge_same_key(run, entities, declined)
-        if payload.kind != FacetKind.ACTOR:
+        if payload.kind == FacetKind.ACTOR:
+            # 艺名核对耗时长且随时可能被取消: 第一步的待审结果先落库.
+            await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
+            run.result.pending = len(run.pending)
+            await self._check_names(run)
+        else:
             await self.report_progress(1, 3, "查找相近的写法")
             held = {name for draft, _counts in run.pending for name in draft.names}
             remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
-        await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
-        run.result.pending = len(run.pending)
+            await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
+            run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=run.result)
+
+    async def _check_names(self, run: _Run) -> None:
+        """逐个向 sougouwiki 核对演员的艺名; 受站点限速, 演员多时较久. 请求失败的演员留到下次."""
+        if self._actor_factory is None or not self._config.actor_name_check:
+            return
+        crawler = (await self._actor_factory.get_actor_crawlers([_NAME_CHECK_SITE])).get(_NAME_CHECK_SITE)
+        if crawler is None:
+            run.result.name_check_unavailable = True
+            return
+        stale_before = datetime.now(UTC) - _NAME_CHECK_TTL
+        actor_ids = await self._repo.list_actors_for_name_check(stale_before=stale_before, site=str(_NAME_CHECK_SITE))
+        failures = 0
+        for done, actor_id in enumerate(actor_ids):
+            await self.report_progress(done, len(actor_ids), f"核对艺名 {done}/{len(actor_ids)}")
+            names = await self._repo.get_actor_lookup_names(actor_id)
+            if not names:
+                continue
+            try:
+                meta = await self._lookup_name(crawler, names)
+            except SourceError as exc:
+                failures += 1
+                run.result.name_failed += 1
+                logger.warning("actor name check failed", actor_id=actor_id, reason=str(exc.reason), error=str(exc))
+                if failures >= _NAME_CHECK_MAX_FAILURES:
+                    run.result.name_check_stopped = True
+                    break
+                continue
+            failures = 0
+            run.result.name_checked += 1
+            await self._store_snapshot(actor_id, meta)
+            if meta is None or not await self._stage_names.films_match(actor_id, meta):
+                run.result.name_not_found += 1
+                continue
+            try:
+                outcome = await self._stage_names.apply(actor_id, meta)
+            except ValueError as exc:
+                logger.warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
+                continue
+            run.result.name_renamed += outcome.renamed
+            run.result.name_merged += outcome.merged
+            run.result.name_pending += outcome.pending
+
+    @staticmethod
+    async def _lookup_name(crawler: ActorFetcher, names: Sequence[str]) -> ActorMetadata | None:
+        """按查找名逐个试, 命中即止; 站点答复「没有这个名字」换下一个名字, 其它失败向上抛."""
+        for name in names:
+            try:
+                meta = await crawler.fetch(name)
+            except SourceError as exc:
+                if exc.reason not in _LOOKUP_MISS_REASONS:
+                    raise
+                continue
+            if meta is not None:
+                return meta
+        return None
+
+    async def _store_snapshot(self, actor_id: int, meta: ActorMetadata | None) -> None:
+        """核对结果 (含没找到) 记进 ``raw``, 30 天内不再核对这个演员; 演员刮削读到它也不再重复请求."""
+        stamp = datetime.now(UTC).isoformat(timespec="seconds")
+        snapshot = (meta or ActorMetadata()).model_copy(update={"fetched_at": (meta and meta.fetched_at) or stamp})
+        actor = await self._repo.get_actor(actor_id)
+        if actor is None:
+            return
+        raw = {**(actor.raw or {}), str(_NAME_CHECK_SITE): snapshot.model_dump(exclude_none=False)}
+        await self._repo.update_actor(actor_id, raw=raw)
 
     @staticmethod
     def _declined(names: Sequence[str], declined: Sequence[frozenset[str]]) -> bool:
