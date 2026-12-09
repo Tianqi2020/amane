@@ -532,7 +532,8 @@
           "studio": "Studio",
           "publisher": "Publisher",
           "series": "Series",
-          "actor": "Actor"
+          "actor": "Actor",
+          "tag": "Tag"
         }
       }
     }
