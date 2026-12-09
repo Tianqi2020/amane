@@ -9,8 +9,8 @@ import pytest
 
 from amane.config import HotSettings
 from amane.db.models import FacetKind, TaskType
-from amane.db.repo_types import FacetRename
-from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload, nfo_sync_payload
+from amane.db.repo_types import FacetRename, MetadataFacetChange
+from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload, nfo_sync_payload, reverse_sync_payloads
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -139,3 +139,36 @@ def test_nfo_sync_payload(
     else:
         assert payload is not None
         assert (payload.renames, payload.metadata_ids, payload.reorganize) == expected
+
+
+def _change(metadata_id: int, before: list[str], after: list[str]) -> MetadataFacetChange:
+    return MetadataFacetChange(metadata_id=metadata_id, before=before, after=after)
+
+
+@pytest.mark.parametrize(
+    ("kind", "changes", "expected"),
+    [
+        pytest.param(FacetKind.TAG, [_change(1, ["a"], ["b"])], [], id="标签不同步"),
+        pytest.param(
+            FacetKind.STUDIO,
+            [_change(1, ["旧"], ["新"]), _change(2, ["旧"], ["新"])],
+            [("新", "旧", [1, 2])],
+            id="标量同组",
+        ),
+        pytest.param(
+            FacetKind.STUDIO,
+            [_change(1, ["甲"], ["新"]), _change(2, ["乙"], ["新"])],
+            [("新", "乙", [2]), ("新", "甲", [1])],
+            id="不同旧名分组",
+        ),
+        pytest.param(
+            FacetKind.ACTOR, [_change(1, ["X", "旧"], ["X", "新"])], [("新", "旧", [1])], id="演员列表换掉一个名字"
+        ),
+        pytest.param(FacetKind.ACTOR, [_change(1, ["新", "旧"], ["新"])], [], id="原本就同时含新旧名的无从还原"),
+    ],
+)
+def test_reverse_sync_payloads(
+    kind: FacetKind, changes: list[MetadataFacetChange], expected: list[tuple[str, str, list[int]]]
+) -> None:
+    got = [(p.renames[0].old, p.renames[0].new, p.metadata_ids) for p in reverse_sync_payloads(kind, changes)]
+    assert got == expected

@@ -1,0 +1,239 @@
+"""/facet-dedup-reviews: 列表、合并、不是同一个、撤销; 分类页改名与合并提交 NFO 同步."""
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, Studio, TaskType
+from amane.db.repo_types import FacetGroupDraft
+from amane.handlers.models import NfoFieldSyncPayload
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+async def _pending(repo: Repository, names: dict[str, int], kind: FacetKind = FacetKind.STUDIO) -> int:
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in names.items():
+            session.add(Studio(name=name))
+            for _ in range(films):
+                serial += 1
+                session.add(Metadata(number=f"T-{serial}", studio=name))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=kind,
+        names=list(names),
+        suggested_canonical=next(iter(names)),
+        confidence=0.6,
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(kind, [(draft, dict(names))])
+    assert row.id is not None
+    return row.id
+
+
+async def _sync_tasks(repo: Repository) -> list[NfoFieldSyncPayload]:
+    tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    return [NfoFieldSyncPayload.model_validate(t.payload) for t in tasks]
+
+
+async def test_list_filters_and_pages(client: AsyncClient, repo: Repository) -> None:
+    await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    body = (await client.get("facet-dedup-reviews", params={"status": "pending", "kind": "studio"})).json()
+
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert (item["kind"], item["names"], item["counts"], item["status"]) == (
+        "studio",
+        ["Foo Bar", "FooBar"],
+        {"Foo Bar": 2, "FooBar": 1},
+        "pending",
+    )
+    assert (item["source"], item["confidence"], item["merged_names"]) == ("llm", 0.6, [])
+    assert (await client.get("facet-dedup-reviews", params={"status": ["merged", "auto_merged"]})).json()["total"] == 0
+    assert (await client.get("facet-dedup-reviews", params={"kind": "series"})).json()["total"] == 0
+    assert (await client.get("facet-dedup-reviews", params={"status": "bogus"})).status_code == 422
+    assert (await client.get("facet-dedup-reviews", params={"limit": 0})).status_code == 422
+
+
+async def test_merge_submits_nfo_sync_and_undo_reverses_it(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    merged = await client.post(
+        f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar", "reorganize": True}
+    )
+
+    assert merged.status_code == 200, merged.text
+    body = merged.json()
+    assert (body["review"]["status"], body["review"]["decided_canonical"], body["review"]["merged_names"]) == (
+        "merged",
+        "Foo Bar",
+        ["FooBar"],
+    )
+    [sync] = await _sync_tasks(repo)
+    assert [(r.kind, r.old, r.new) for r in sync.renames] == [(FacetKind.STUDIO, "FooBar", "Foo Bar")]
+    assert sync.reorganize is True and len(sync.metadata_ids) == 1
+    assert (
+        body["sync_task_ids"]
+        and (await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})).status_code
+        == 409
+    )
+
+    undone = await client.post(f"facet-dedup-reviews/{review_id}/undo")
+
+    assert undone.status_code == 200, undone.text
+    assert (undone.json()["review"]["status"], undone.json()["skipped"]) == ("undone", 0)
+    [reverse] = [t for t in await _sync_tasks(repo) if t.renames[0].old == "Foo Bar"]
+    assert [(r.old, r.new) for r in reverse.renames] == [("Foo Bar", "FooBar")] and reverse.reorganize is False
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/undo")).status_code == 409
+
+
+async def test_merge_into_a_new_name(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 1, "FooBar": 2})
+
+    resp = await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "  Foo-Bar  "})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["review"]["decided_canonical"] == "Foo-Bar"
+    assert {e.name for e in await repo.list_facet_dedup_entities(FacetKind.STUDIO)} == {"Foo-Bar"}
+    [sync] = await _sync_tasks(repo)
+    assert {(r.old, r.new) for r in sync.renames} == {("FooBar", "Foo-Bar"), ("Foo Bar", "Foo-Bar")}
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        pytest.param({"canonical": ""}, 422, id="标准名为空"),
+        pytest.param({"canonical": "  "}, 422, id="标准名全空白"),
+        pytest.param({"canonical": "A", "names": ["Foo Bar"]}, 422, id="子集少于两个"),
+        pytest.param({"canonical": "A", "names": ["Foo Bar", "别的"]}, 422, id="子集含组外的名字"),
+        pytest.param({}, 422, id="缺标准名"),
+    ],
+)
+async def test_merge_rejects_bad_requests(
+    client: AsyncClient, repo: Repository, stop_worker: None, body: dict[str, object], status: int
+) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/merge", json=body)).status_code == status
+    assert (await repo.get_facet_dedup_review(review_id)).status is FacetDedupStatus.PENDING  # type: ignore[union-attr]
+    assert await _sync_tasks(repo) == []
+
+
+async def test_missing_and_stale(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    for action in ("merge", "reject", "undo"):
+        resp = await client.post(
+            f"facet-dedup-reviews/999/{action}", json={"canonical": "A"} if action == "merge" else None
+        )
+        assert resp.status_code == 404, action
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+    merged_elsewhere = await client.post("facets/studio/merge", json=await _merge_body(repo))
+    assert merged_elsewhere.status_code == 200
+    # 组里的实体已被分类页合并掉, 不够合并.
+    assert (
+        await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+    ).status_code == 409
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/undo")).status_code == 409
+
+
+async def _merge_body(repo: Repository) -> dict[str, object]:
+    entities = {e.name: e.id for e in await repo.list_facet_dedup_entities(FacetKind.STUDIO)}
+    return {"target_id": entities["Foo Bar"], "source_ids": [entities["FooBar"]]}
+
+
+async def test_reject_is_remembered(client: AsyncClient, repo: Repository) -> None:
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    resp = await client.post(f"facet-dedup-reviews/{review_id}/reject")
+
+    assert (
+        resp.status_code == 200 and resp.json()["review"]["status"] == "rejected" and resp.json()["sync_task_ids"] == []
+    )
+    assert await repo.list_facet_dedup_declined(FacetKind.STUDIO) == [frozenset({"Foo Bar", "FooBar"})]
+    assert (await client.post(f"facet-dedup-reviews/{review_id}/reject")).status_code == 409
+    assert (
+        await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+    ).status_code == 409
+
+
+async def test_sync_switch_off_submits_nothing(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    app.state.runtime.config.hot.facet_dedup.sync_nfo = False
+    review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
+
+    resp = await client.post(f"facet-dedup-reviews/{review_id}/merge", json={"canonical": "Foo Bar"})
+
+    assert resp.status_code == 200 and resp.json()["sync_task_ids"] == []
+    assert await _sync_tasks(repo) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "queued"),
+    [
+        pytest.param(FacetKind.STUDIO, True, id="片商"),
+        pytest.param(FacetKind.SERIES, True, id="系列"),
+        pytest.param(FacetKind.ACTOR, True, id="演员"),
+        pytest.param(FacetKind.TAG, False, id="标签不改 NFO 名字"),
+    ],
+)
+async def test_facet_page_rename_and_merge_submit_sync(
+    client: AsyncClient, repo: Repository, stop_worker: None, kind: FacetKind, queued: bool
+) -> None:
+    await repo.upsert_metadata("AA-1", **_facet_fields(kind, "旧名甲"))
+    await repo.upsert_metadata("AA-2", **_facet_fields(kind, "旧名乙"))
+    entities = {e.name: e.id for e in (await repo.list_facets(kind, search=None, offset=0, limit=50))[0]}
+
+    renamed = await client.patch(f"facets/{kind.value}/{entities['旧名甲']}", json={"name": "新名", "reorganize": True})
+    assert renamed.status_code == 200, renamed.text
+    merged = await client.post(
+        f"facets/{kind.value}/merge", json={"target_id": entities["旧名甲"], "source_ids": [entities["旧名乙"]]}
+    )
+    assert merged.status_code == 200, merged.text
+
+    tasks = await _sync_tasks(repo)
+    assert len(tasks) == (2 if queued else 0)
+    if queued:
+        assert sorted((t.renames[0].old, t.renames[0].new, t.reorganize) for t in tasks) == [
+            ("旧名乙", "新名", False),
+            ("旧名甲", "新名", True),
+        ]
+
+
+def _facet_fields(kind: FacetKind, name: str) -> dict[str, object]:
+    return (
+        {"actors": [name]}
+        if kind is FacetKind.ACTOR
+        else {"tags": [name]}
+        if kind is FacetKind.TAG
+        else {kind.value: name}
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        pytest.param({"type": "facet_dedup", "kind": "studio"}, 202, id="片商"),
+        pytest.param({"type": "facet_dedup", "kind": "actor"}, 202, id="演员"),
+        pytest.param({"type": "facet_dedup", "kind": "tag"}, 422, id="标签不支持"),
+        pytest.param({"type": "facet_dedup"}, 422, id="缺分类"),
+    ],
+)
+async def test_submit_facet_dedup_task(
+    client: AsyncClient, repo: Repository, stop_worker: None, body: dict[str, object], status: int
+) -> None:
+    resp = await client.post("tasks", json=body)
+
+    assert resp.status_code == status, resp.text
+    if status == 202:
+        assert (resp.json()["type"], resp.json()["payload"]["kind"]) == ("facet_dedup", body["kind"])

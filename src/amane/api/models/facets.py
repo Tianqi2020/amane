@@ -101,11 +101,13 @@ class UserTagsCreateResponse(BaseModel):
 
 class FacetRenameRequest(BaseModel):
     name: str = Field(min_length=1, description="新名称")
+    reorganize: bool = Field(default=False, description="同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)")
 
 
 class FacetMergeRequest(BaseModel):
     target_id: int
     source_ids: list[int] = Field(min_length=1, max_length=1000, description="待合并的来源 facet id 列表")
+    reorganize: bool = Field(default=False, description="同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)")
 
 
 class FacetRuleResponse(BaseModel):
