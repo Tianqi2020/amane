@@ -1387,8 +1387,8 @@ def test_placeholder_directors_are_dropped_but_real_credits_stay() -> None:
 
     meta = AggregatedMetadata(number="X-1")
     meta.studio, meta.series = "Moodyz", "ある系列"
-    meta.directors = ["Z", "----", "moodyz", "ある系列", "不明", "TODO", "前田文豪", "前田文豪"]
+    meta.directors = ["----", "moodyz", "ある系列", "不明", "X", "TODO", "前田文豪", "前田文豪"]
 
     _sanitize_aggregated_lists(meta)
 
-    assert meta.directors == ["TODO", "前田文豪"]
+    assert meta.directors == ["X", "TODO", "前田文豪"]
