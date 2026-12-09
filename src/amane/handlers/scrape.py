@@ -29,7 +29,7 @@ from ..utils.language import needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
 from .identity import record_identity
-from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, judge_identity
+from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
     ActorScrapePayload,
     CacheKind,
@@ -230,6 +230,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         await self.report_progress(len(SCALAR_FIELDS) + 1, progress_total, "materialize")
 
+        # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核并解锁 (没导入成功什么也不动), 之后 upsert 才写得进被解锁的字段.
+        cleared_reviews = 0
+        if payload.reimport_reset and legacy is not None:
+            existing = await self._repo.get_metadata_by_number(payload.number)
+            if existing is not None and existing.id is not None:
+                cleared_reviews = await self._repo.clear_stale_field_reviews([existing.id], may_unlock=import_untouched)
+                current().info("stale field reviews cleared", metadata_id=existing.id, cleared=cleared_reviews)
+
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
         meta = await self._repo.upsert_metadata(
@@ -299,6 +307,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 failed_sites=result.failed_sites,
                 outcomes=current().site_outcomes(),
                 legacy_nfo=legacy[0] if legacy is not None else None,
+                cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
             ),
             followups=[*actor_followups, *organize_followups],
