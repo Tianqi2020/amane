@@ -6,6 +6,8 @@
 """
 
 import dataclasses
+import difflib
+import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -15,6 +17,7 @@ from enum import StrEnum
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..utils.name_key import match_key
 from .models import AggregatedMetadata
 
 type FieldValue = str | int | list[str]
@@ -62,6 +65,13 @@ class FieldComparison:
     # 仅 ``Verdict.RULED``: 规则定下的值与依据 (写进判定记录的说明).
     decided: FieldValue | None = None
     rule: str = ""
+
+    @property
+    def majority(self) -> str | None:
+        """多数站点一致给出、且既不同于 NFO 也不同于聚合取值的单值; 没有则 None. 见 ``majority_value``."""
+        if self.nfo is None or self.online is None:
+            return None
+        return majority_value(self.field, self.nfo, self.online, self.evidence)
 
     @property
     def resolved(self) -> FieldValue | None:
@@ -116,6 +126,55 @@ def _field_value(meta: MediaMetadata | AggregatedMetadata, name: MetadataField) 
         items = [item for item in value if item.strip()]
         return items or None
     return value
+
+
+MAJORITY_FIELDS: frozenset[MetadataField] = frozenset(
+    {MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES}
+)
+"""可以提供「多数站的值」选项的字段: 片商 / 发行商 / 系列这类各站写法应当一致的单值文本字段."""
+
+MAJORITY_MIN_SITES = 2
+
+
+def base_site(source: str) -> str:
+    """快照键去掉语言后缀 (``r18dev:zh_cn`` 与 ``r18dev:jp`` 是同一个站点)."""
+    return source.split(":", 1)[0]
+
+
+def majority_value(
+    name: MetadataField, nfo: FieldValue, online: FieldValue, evidence: Mapping[str, FieldValue]
+) -> str | None:
+    """各站原值里被最多 (至少 ``MAJORITY_MIN_SITES`` 个、且严格多于第二名) 站点给出的写法.
+
+    同一站点的多个语言快照只算一票. 与 NFO 或聚合取值一致时返回 None (那两个选项已经覆盖).
+    """
+    if name not in MAJORITY_FIELDS:
+        return None
+    votes: dict[str, set[str]] = {}
+    shown: dict[str, str] = {}
+    for source, value in evidence.items():
+        if not isinstance(value, str) or not norm_text(value):
+            continue
+        key = norm_text(value)
+        votes.setdefault(key, set()).add(base_site(source))
+        shown.setdefault(key, value)
+    ranked = sorted(votes.items(), key=lambda item: len(item[1]), reverse=True)
+    if not ranked or len(ranked[0][1]) < MAJORITY_MIN_SITES:
+        return None
+    if len(ranked) > 1 and len(ranked[1][1]) >= len(ranked[0][1]):
+        return None
+    top = shown[ranked[0][0]]
+    if values_agree(name, top, nfo) or values_agree(name, top, online):
+        return None
+    return top
+
+
+def majority_site(evidence: Mapping[str, FieldValue], value: FieldValue) -> str | None:
+    """给出 ``value`` 的第一个站点 (快照键去掉语言后缀)."""
+    for source, item in evidence.items():
+        if isinstance(item, str) and isinstance(value, str) and norm_text(item) == norm_text(value):
+            return base_site(source)
+    return None
 
 
 def values_agree(name: MetadataField, a: FieldValue, b: FieldValue) -> bool:
@@ -236,6 +295,9 @@ class DifferenceReason(StrEnum):
     """发行日期 / 时长 / 片商发行商里多项冲突."""
     FILE_RUNTIME = "file_runtime"
     """视频文件的实际时长与 NFO 相符、与网上不符."""
+    NARROWED = "narrowed"
+    """已按「与 NFO 一致的站点」重新聚合过 (``ScrapeHandler``), 或审核页重试已为此提交过重刮: 重试不再提交重刮, 留待人工.
+    两者靠理由里有没有「已改用…」那一行区分 (``handlers.legacy_nfo.NARROWED_NOTE_PREFIX``)."""
     SOURCE_CONFLICT = "source_conflict"
     """网上来源之间认成了不同的片, 站级身份核对没有足够把握排除 (平票 / 权威来源之间冲突 / 会排掉路由第一站)."""
 
@@ -354,3 +416,197 @@ def assess_difference(
             reasons.append(DifferenceReason.FILE_RUNTIME)
 
     return DifferenceAssessment(reasons=tuple(reasons), conflicting_fields=tuple(fields))
+
+
+# --- 差别很大且判定「不是这部片」时: 找出仍与 NFO 一致的站点, 改用它们的数据 ---
+
+CONSISTENT_MIN_SIGNALS = 2
+"""站点快照与 NFO 在标题 / 演员 / 时长三项里至少有这么多项吻合, 才算与 NFO 同一部片."""
+
+CONSISTENT_RUNTIME_GAP_MINUTES = 12
+"""时长吻合的容差 (各站对同一部片常差几分钟, 旧 NFO 的时长又常是整理过的)."""
+
+CONSISTENT_MIN_SITES = 2
+"""改用「与 NFO 一致的站点」至少要有这么多个站点站在 NFO 一边, 单个站点的一致不足为凭."""
+
+CONSISTENT_TITLE_RATIO = 0.8
+"""标题相似度 (去标点后) 不低于它也算吻合."""
+
+_CONSISTENT_MIN_TITLE_LEN = 6
+_WILDCARD_CHARS = "●○◯＊*"
+_WILDCARD = "◆"  # norm_text 会把 * 当标点去掉, 所以先把遮挡字符换成它不会动的符号
+_NUMBER = re.compile(r"[0-9一二三四五六七八九十]")
+
+type ActorKeys = Mapping[str, int]
+"""名字 → 演员 id (``Repository.actor_ids_by_name``); 缺省按比对键."""
+
+
+def actor_name_variants(name: str) -> list[str]:
+    """演员名及括号里的旧名 / 别名: ``夏向ここの（寺田ここの）`` -> 夏向ここの, 寺田ここの (用 ``split_actor_aliases`` 拆)."""
+    canonical, aliases = split_actor_aliases(name)
+    return [n for n in [canonical, *aliases] if n]
+
+
+def snapshot_actor_names(snapshot: Mapping[str, object]) -> set[str]:
+    """快照里全部演员名 (含括号里的旧名), 供一次性查别名表."""
+    actors = snapshot.get("actors")
+    out: set[str] = set()
+    for actor in actors if isinstance(actors, list) else []:
+        name = actor.get("name") if isinstance(actor, dict) else actor
+        if isinstance(name, str) and name:
+            out.update(actor_name_variants(name))
+    return out
+
+
+def _actor_keys(snapshot: Mapping[str, object], ids: ActorKeys | None) -> set[str]:
+    return {f"#{ids[n]}" if ids is not None and n in ids else match_key(n) for n in snapshot_actor_names(snapshot)}
+
+
+def _mask_wildcards(title: str) -> str:
+    return "".join(_WILDCARD if ch in _WILDCARD_CHARS else ch for ch in title)
+
+
+_KANJI_DIGITS = {"〇": 0, "零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_KANJI_UNITS = {"十": 10, "百": 100, "千": 1000}
+_K = "〇零一二三四五六七八九十百千"
+_NUMBER_TOKEN = re.compile(rf"\d+|第([{_K}]+)|([{_K}]+)(?=[章話话巻卷部弾集回編篇编幕])|([{_K}]+)$")
+"""标题里的数字: 阿拉伯数字 (全角经 NFKC 已转半角) 都算; 汉数字只在「第X」「X章/話/巻…」或标题末尾时算
+(「一緒」「三上」这类词里的汉字不算)."""
+_PRODUCT_CODE = re.compile(r"[a-z]+\d+")
+"""番号 (``MOON-004`` 去标点后是 ``moon004``): 站点常把它加在标题前, 只差这一段不算多了数字."""
+_SHORT_RESIDUE = 8
+"""互相包含时多出的一段不超过这么多字 (去标点后) 且含数字或卷次词, 才当续作 / 另一卷; 更长的多半是站点截断或补全的标题."""
+_VOLUME = re.compile(r"([前中後后])[編篇编]|([上中下])[巻卷編篇编]|(?<!\w)([上中下])(?!\w)")
+"""卷次词: 前編 / 後編 / 上巻 / 下巻 / 单独的 (上) (下) 等; 前≈上, 後≈下."""
+_VOLUME_CANON = {"前": "前", "上": "前", "中": "中", "後": "後", "后": "後", "下": "後"}
+
+
+def _kanji_number(text: str) -> int:
+    total, digit = 0, 0
+    for ch in text:
+        if ch in _KANJI_UNITS:
+            total += (digit or 1) * _KANJI_UNITS[ch]
+            digit = 0
+        else:
+            digit = _KANJI_DIGITS[ch]
+    return total + digit
+
+
+def _title_numbers(normed: str) -> list[int]:
+    """``norm_text`` 之后的文字里的数字, 按出现顺序; 「第二章」与「第2章」相同."""
+    out: list[int] = []
+    for m in _NUMBER_TOKEN.finditer(normed):
+        kanji = m.group(1) or m.group(2) or m.group(3)
+        out.append(_kanji_number(kanji) if kanji else int(m.group(0)))
+    return out
+
+
+def _residue_marks_another_part(residue: str) -> bool:
+    """互相包含时较长标题多出的一段 (已 ``norm_text``) 是不是「２」「第二章」「下巻」「(下)」这类续作 / 卷次标记."""
+    if not residue or len(residue) > _SHORT_RESIDUE or _PRODUCT_CODE.fullmatch(residue):
+        return False
+    return bool(_title_numbers(residue)) or _VOLUME.search(residue) is not None
+
+
+def _contained(a: str, b: str) -> bool:
+    """一边包含另一边, 且多出的前后段都不是续作 / 卷次标记."""
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    at = long_.find(short)
+    if at < 0:
+        return False
+    return not any(_residue_marks_another_part(r) for r in (long_[:at], long_[at + len(short) :]))
+
+
+def _title_volumes(title: str) -> list[str]:
+    return [
+        _VOLUME_CANON[next(g for g in m.groups() if g)] for m in _VOLUME.finditer(unicodedata.normalize("NFKC", title))
+    ]
+
+
+def _title_consistent(nfo_title: str | None, site_title: str | None) -> bool:
+    """标题互相包含 / 相似度够高; ``●○＊`` 这类站点遮挡字符当通配.
+
+    互相包含时, 较长一边多出的前后段若很短 (``_SHORT_RESIDUE``) 且含数字 (全角数字、「第二章」这类汉数字) 或卷次词
+    (前編 / 後編 / 上巻 / 单独的上 / 下), 不算吻合: 「恋人と一緒に旅行するよ」与「…よ２」、「…」与「… 下巻」是另一部;
+    只多出番号 (``CAWD-584``) 或较长的截断 / 补全部分 (常含「100万円」之类数字) 仍算吻合.
+    相似度那一项要求两边的数字 (含汉数字) 逐个相同, 卷次词也要相同: 「第2章」与「第3章」只差一个数字, 相似度很高但不是同一部.
+    """
+    if not nfo_title or not site_title:
+        return False
+    a, b = norm_text(_mask_wildcards(nfo_title)), norm_text(_mask_wildcards(site_title))
+    if min(len(a), len(b)) < _CONSISTENT_MIN_TITLE_LEN:
+        return False
+    if _contained(a, b):
+        return True
+    for pattern_src, other in ((a, b), (b, a)):
+        if _WILDCARD in pattern_src:
+            regex = "".join("." if ch == _WILDCARD else re.escape(ch) for ch in pattern_src)
+            if re.search(regex, other):
+                return True
+    if _NUMBER.findall(a) != _NUMBER.findall(b) or _title_volumes(nfo_title) != _title_volumes(site_title):
+        return False
+    return (
+        difflib.SequenceMatcher(None, a.replace(_WILDCARD, "."), b.replace(_WILDCARD, ".")).ratio()
+        >= CONSISTENT_TITLE_RATIO
+    )
+
+
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def snapshot_consistent_with_nfo(
+    nfo: Mapping[str, object], snapshot: Mapping[str, object], *, actor_ids: ActorKeys | None = None
+) -> bool:
+    """网上一个站点的快照 (``MediaMetadata.model_dump()``) 是否与旧 NFO 快照是同一部片: 三项信号里吻合至少两项.
+
+    信号: 标题 (互相包含 / 相似 / 通配); 演员有交集 (别名表同一人或比对键相同, 括号里的旧名也算);
+    时长相差不超过 ``CONSISTENT_RUNTIME_GAP_MINUTES``.
+    """
+
+    def text(meta: Mapping[str, object], key: str) -> str | None:
+        value = meta.get(key)
+        return value if isinstance(value, str) else None
+
+    signals = 0
+    signals += _title_consistent(text(nfo, "title"), text(snapshot, "title"))
+    signals += bool(_actor_keys(nfo, actor_ids) & _actor_keys(snapshot, actor_ids))
+    nfo_rt, site_rt = _int(nfo.get("runtime")), _int(snapshot.get("runtime"))
+    if nfo_rt is not None and site_rt is not None:
+        signals += abs(nfo_rt - site_rt) <= CONSISTENT_RUNTIME_GAP_MINUTES
+    return signals >= CONSISTENT_MIN_SIGNALS
+
+
+def split_sites_by_nfo(
+    nfo: Mapping[str, object],
+    raw: Mapping[str, Mapping[str, object]],
+    *,
+    actor_ids: ActorKeys | None = None,
+    file_duration: float | None = None,
+) -> tuple[set[str], set[str]]:
+    """把网上各站点 (快照键去掉语言后缀) 分成 (与 NFO 一致的, 其余的); 一个站点任一语言快照一致即算一致.
+
+    给了视频文件时长 (秒) 时再核对一次: 站点给出的时长与文件不吻合的不算一致; 若被丢的站点里有时长与文件吻合的,
+    且一致的站点里没有与文件吻合的, 说明文件站在被丢的站那边, 不该改用 NFO 一边的站点, 返回 (空, 全部).
+    """
+    consistent: set[str] = set()
+    runtimes: dict[str, list[int]] = {}
+    sites: set[str] = set()
+    for source, snapshot in raw.items():
+        site = base_site(source)
+        sites.add(site)
+        if (rt := _int(snapshot.get("runtime"))) is not None:
+            runtimes.setdefault(site, []).append(rt)
+        if snapshot_consistent_with_nfo(nfo, snapshot, actor_ids=actor_ids):
+            consistent.add(site)
+    if file_duration is not None:
+        minutes = file_duration / 60
+
+        def matches_file(site: str) -> bool:
+            return any(abs(rt - minutes) <= CONSISTENT_RUNTIME_GAP_MINUTES for rt in runtimes.get(site, []))
+
+        # 文件只与被丢的站吻合、与一致的站都不吻合: 文件站在被丢那边, 不改用 NFO 一边的站点.
+        if any(matches_file(site) for site in sites - consistent) and not any(matches_file(s) for s in consistent):
+            return set(), sites
+        consistent = {s for s in consistent if not runtimes.get(s) or matches_file(s)}
+    return consistent, sites - consistent
