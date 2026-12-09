@@ -1068,6 +1068,26 @@ class OrganizeIntent(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+class ScrapeProvenance(SQLModel, table=True):
+    """影片的刮削来历: 各步骤最近一次执行时的设置指纹与代码版本; 每部影片一行.
+
+    步骤表与指纹口径见 ``observability/provenance.py``; 各步骤独立更新, 没执行过的步骤没有条目.
+    """
+
+    __tablename__ = "scrape_provenance"  # type: ignore[assignment]
+
+    metadata_id: int = Field(primary_key=True, foreign_key="metadata.id", ondelete="CASCADE")
+    code_version: str
+    """最近一次写入时的代码版本 (``build_info.code_version``)."""
+    task_id: int | None = None
+    """最近一次写入的任务; 任务行清理后仍保留该编号."""
+    updated_at: datetime = Field(default_factory=_utcnow)
+    stages: dict[str, dict[str, Any]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """步骤 -> ``{fingerprint, at, task_id, code_version}``."""
+    values: dict[str, dict[str, Any]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """步骤 -> 该步骤用到的设置值 (脱敏, 键为展平的叶子路径)."""
+
+
 class FacetDedupStatus(StrEnum):
     PENDING = "pending"
     MERGED = "merged"
