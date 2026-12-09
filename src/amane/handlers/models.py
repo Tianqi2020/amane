@@ -622,3 +622,26 @@ class FacetDedupResult(BaseModel):
     """没有配置大模型, 只做了确定性合并, 规则候选全部进了审核."""
     llm_failed: bool = False
     """至少有一批大模型没有返回可用结果, 其中的规则候选交给了人工确认."""
+
+
+# --- TAG TRANSLATION REPAIR ---
+
+
+class TagTranslationRepairPayload(BaseModel):
+    """补救标签译名: 无载荷, 目标语言取标签翻译的设置 (须已开启且是中文)."""
+
+
+class TagTranslationRepairResult(BaseModel):
+    type: Literal[TaskType.TAG_TRANSLATION_REPAIR] = TaskType.TAG_TRANSLATION_REPAIR
+    translations_deleted: int = 0
+    """删除的译名行数 (自动译名, 原文没有假名也没有字母)."""
+    alias_rules_deleted: int = 0
+    """删除的「中文字形 → 非中文字形」别名规则数."""
+    tags_changed: int = 0
+    """改名或并入已有标签的标签数."""
+    metadata_affected: int = 0
+    """因此改了标签的影片数."""
+    nfo_sync_tasks: int = 0
+    """提交的 NFO 同步任务数."""
+    ambiguous_skipped: int = 0
+    """被删译名的译名对应多个原文、无法确定改回哪个而跳过的标签数."""
