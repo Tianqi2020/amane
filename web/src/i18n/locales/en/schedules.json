@@ -77,6 +77,12 @@
       "limit": "Up to {{limit}} entries",
       "kinds": "Sources {{kinds}}"
     },
+    "poster_upscale": {
+      "allLibraries": "All libraries",
+      "library": "Library #{{id}}",
+      "limit": "At most {{limit}} per run",
+      "force": "Ignore upscaled mark"
+    },
     "series_refresh": {
       "all": "All series",
       "series": "Series #{{id}}",
