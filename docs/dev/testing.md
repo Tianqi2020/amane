@@ -13,6 +13,7 @@
 | 语义 | 测试位置 | HTTP 只留 |
 |------|--------|-----------|
 | 分类 rename/merge/delete/规则 | `tests/db/test_facets.py` | `tests/api/test_facets_write.py` 状态码与 JSON |
+| 比对键 / 写库期按键归一 / 查重审核 repo | `tests/utils/test_name_key.py` · `tests/db/test_facet_key_align.py` · `tests/db/test_facet_dedup_reviews.py` | `tests/api/test_facet_dedup_reviews.py` 状态码与同步任务 |
 | 演员字段筛选 / `ActorBrowseParams` 校验 | `tests/db/test_actor_browse.py` | `tests/api/test_actors.py` 列表剥字段、详情 / PATCH / 刮削 |
 | metadata/media/task 列表筛选、级联删除、任务链 | `tests/db/test_repository.py` / `test_task_links.py` | 空列表、422、响应里的 DTO 字段 (如 `file_phase` / `child_count`) |
 | 来源 merge (`compute_merge_updates`) | `tests/aggregate/test_merge_updates.py` | 400/404/422 与一次写库 |
