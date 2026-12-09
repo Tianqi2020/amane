@@ -32,6 +32,11 @@ class WatchSuspension:
         """路径是否位于被暂停的目录之下."""
         return any(path_is_under(str(path), root) for root in self._roots)
 
+    def reset(self) -> None:
+        """清空全部暂停并恢复默认宽限期 (测试隔离用: 单例随进程活着, 事件循环关掉后 call_later 不会再解除)."""
+        self._roots.clear()
+        self.grace = DEFAULT_GRACE_SECONDS
+
     @property
     def active(self) -> bool:
         return bool(self._roots)

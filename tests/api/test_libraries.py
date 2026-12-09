@@ -133,6 +133,9 @@ class TestLibraries:
 
         await repo.create_media_file(library_id=lib_id, path=str(target / "a.mp4"))
         await repo.create_media_file(library_id=lib_id, path=str(target / "b.mp4"))
+        undo = await repo.create_task(TaskType.TEST_MODE_UNDO, {})
+        assert (await client.delete(f"libraries/{lib_id}")).status_code == 409  # 撤回排队时不删库
+        assert undo.id is not None and await repo.delete_task(undo.id)
         deleted = await client.delete(f"libraries/{lib_id}")
         assert deleted.status_code == 200
         assert deleted.json() == {"deleted_media": 2, "auto_organize_disabled": [], "series_check_disabled": []}

@@ -21,6 +21,7 @@ from amane.db.embeddings import EmbeddingStore
 from amane.db.models import Resource
 from amane.db.repository import Repository
 from amane.library.journal import ChangeJournal, set_journal
+from amane.library.watch_suspension import get_watch_suspension
 from amane.media import ResourceStore
 from tests.schema_template import copy_schema
 
@@ -28,6 +29,15 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncEngine
+
+
+@pytest.fixture(autouse=True)
+def _reset_watch_suspension() -> Iterator[None]:
+    """进程级单例的暂停状态不跨用例: 撤回会暂停全部库根, 宽限靠 call_later 解除, 用例结束事件循环已关."""
+    suspension = get_watch_suspension()
+    suspension.reset()
+    yield
+    suspension.reset()
 
 
 @pytest.fixture
