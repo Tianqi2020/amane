@@ -591,6 +591,8 @@ class NfoFieldSyncResult(BaseModel):
     not_found: int = 0
     """找不到 NFO (含目录里有多个视频无法确定、库设置了链接模板)."""
     failed: int = 0
+    skipped_unorganized: int = 0
+    """跳过: 影片所在库设了整理去向 (源库, 尚未整理); 不改源库的 NFO, 整理时会写新的."""
     reorganize_tasks: int = 0
     """提交的整理任务数."""
 
