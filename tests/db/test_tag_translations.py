@@ -150,3 +150,17 @@ async def test_sync_rename_matches_translations_by_key(repo: Repository) -> None
     assert await repo.sync_tag_translation_rename("痴漢", "色狼") == 1
     rows = (await repo.list_tag_translations(search=None, offset=0, limit=10))[0]
     assert [(r.translated, r.manual) for r in rows] == [("色狼", True)]
+
+
+async def test_follow_rename_skips_rows_already_equal_and_keeps_manual_when_mechanical(repo: Repository) -> None:
+    await repo.add_tag_translation("巨乳", "大胸", Language.ZH_CN)
+    await repo.add_tag_translation("爆乳", "丰满", Language.ZH_CN)
+
+    snapshots = await repo.follow_tag_translation_rename("大胸", "丰满", mark_manual=False)
+    assert [s.translated for s in snapshots] == ["大胸"]
+    assert await repo.follow_tag_translation_rename("大胸", "丰满", mark_manual=False) == []
+    assert await repo.follow_tag_translation_rename("丰满", "丰满") == []
+
+    rows = {r.source: r for r in (await repo.list_tag_translations(search=None, offset=0, limit=10))[0]}
+    assert rows["巨乳"].translated == "丰满" and rows["巨乳"].manual is False
+    assert rows["爆乳"].manual is False
