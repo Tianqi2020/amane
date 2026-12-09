@@ -9,7 +9,7 @@ import asyncio
 import hashlib
 import re
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,7 +26,7 @@ from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -107,6 +107,15 @@ class AcquireResult:
     path: Path | None = None
     used_url: str | None = None
     failed: list[str] | None = None
+
+
+@dataclass
+class ResourcePurge:
+    """``purge_urls`` 的结果: 删除条数、释放字节数与失败项 (locator, 原因)."""
+
+    removed: int = 0
+    freed_bytes: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -475,15 +484,36 @@ class ResourceStore:
         async with gate:
             return await self.acquire(url, client)
 
-    async def invalidate(self, url: str) -> None:
+    async def invalidate(self, url: str) -> int:
+        """删除记录与文件, 返回释放的字节数 (无记录或文件已不在盘上为 0). 文件删不掉时抛 ``OSError``, 记录保留."""
         async with self._serialized(url), self._write_session() as session:
             record = (await session.exec(select(Resource).where(Resource.url == url))).first()
             if record is None:
-                return
+                return 0
+            path = self.full_path(record)
+            try:
+                freed = path.stat().st_size
+            except FileNotFoundError:
+                freed = 0
             await session.delete(record)
             await session.flush()
-            self.full_path(record).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             await session.commit()
+            return freed
+
+    async def purge_urls(self, urls: Iterable[str]) -> ResourcePurge:
+        """逐条删除指定 locator 的记录与文件; 单条失败 (文件被占用等) 记入结果, 该条记录保留, 不中断其余."""
+        result = ResourcePurge()
+        for url in urls:
+            try:
+                freed = await self.invalidate(url)
+            except OSError as exc:
+                logger.warning("resource purge failed", url=url, error=str(exc))
+                result.failed.append((url, str(exc)))
+                continue
+            result.removed += 1
+            result.freed_bytes += freed
+        return result
 
     async def purge_unreferenced(self, live_urls: set[str], live_hashes: set[str]) -> int:
         # 存活: url 在 live_urls, 或 url_hash 在 live_hashes (内部相对 URL /api/resources/{hash}).

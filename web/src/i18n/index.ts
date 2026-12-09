@@ -11,6 +11,7 @@ import { initReactI18next } from "react-i18next";
 // English namespaces
 import enAgent from "./locales/en/agent.json";
 import enCommon from "./locales/en/common.json";
+import enDataUsage from "./locales/en/dataUsage.json";
 import enManual from "./locales/en/manual.json";
 import enNetworkCheck from "./locales/en/networkCheck.json";
 import enFeeds from "./locales/en/feeds.json";
@@ -28,6 +29,7 @@ import enTasks from "./locales/en/tasks.json";
 // Chinese (Simplified) namespaces - source language
 import zhCNAgent from "./locales/zh-CN/agent.json";
 import zhCNCommon from "./locales/zh-CN/common.json";
+import zhCNDataUsage from "./locales/zh-CN/dataUsage.json";
 import zhCNManual from "./locales/zh-CN/manual.json";
 import zhCNNetworkCheck from "./locales/zh-CN/networkCheck.json";
 import zhCNFeeds from "./locales/zh-CN/feeds.json";
@@ -49,6 +51,7 @@ export const supportedLanguages = ["zh-CN", "en"] as const;
 export const resources = {
   "zh-CN": {
     common: zhCNCommon,
+    dataUsage: zhCNDataUsage,
     manual: zhCNManual,
     networkCheck: zhCNNetworkCheck,
     feeds: zhCNFeeds,
@@ -67,6 +70,7 @@ export const resources = {
   },
   en: {
     common: enCommon,
+    dataUsage: enDataUsage,
     manual: enManual,
     networkCheck: enNetworkCheck,
     feeds: enFeeds,
