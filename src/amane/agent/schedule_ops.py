@@ -11,6 +11,7 @@ from pydantic_ai.capabilities import Capability
 from ..api.models.schedules import ScheduleResponse
 from ..db.models import RoutineType, Schedule
 from ..db.repo_types import ScheduleUpdates
+from ..scheduler.cron import edit_updates, next_run_after
 from ..utils.model import to_resp
 from .payload_schema import ROUTINE_SUBMISSION, RoutineSubmissionType
 from .tools import TOOL_OK, AgentDeps, require_approval
@@ -56,6 +57,7 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
     cap: Capability[AgentDeps] = Capability(
         id="schedule-ops",
         instructions=(
+            "Cron expressions are interpreted in the server machine's local time (DST aware), not UTC. "
             "Changing the routine type or payload requires deleting the schedule and creating a new "
             "one: update_schedule only accepts name / cron / enabled."
         ),
@@ -100,11 +102,12 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
             routine = ROUTINE_SUBMISSION.validate(submission)
         except ValidationError as exc:
             return ROUTINE_SUBMISSION.error(submission, exc)
-        next_run = croniter(cron, datetime.now(UTC)).get_next(datetime)
+        next_run = next_run_after(cron, True, datetime.now(UTC))
         task_type = RoutineType(routine.type)
         schedule = await ctx.deps.repo.create_schedule(
             name=name,
             cron=cron,
+            cron_local=True,
             task_type=task_type,
             payload=routine.model_dump(mode="json"),
             enabled=enabled,
@@ -118,8 +121,9 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
     async def update_schedule(
         ctx: RunContext[AgentDeps], schedule_id: int, patch: AgentScheduleUpdate
     ) -> str | dict[str, object]:
-        """Patch schedule name, cron, or enabled state."""
-        if await ctx.deps.repo.get_schedule(schedule_id) is None:
+        """Patch schedule name, cron (server local time), or enabled state."""
+        current = await ctx.deps.repo.get_schedule(schedule_id)
+        if current is None:
             return {"error": f"schedule {schedule_id} 不存在"}
         if not patch.model_fields_set:
             return {"error": "patch 为空"}
@@ -137,9 +141,10 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
             if not croniter.is_valid(patch.cron):
                 return {"error": "Invalid cron expression"}
             updates["cron"] = patch.cron
-            updates["next_run"] = croniter(patch.cron, datetime.now(UTC)).get_next(datetime)
 
-        updated = await ctx.deps.repo.update_schedule(schedule_id, **cast(ScheduleUpdates, updates))
+        updated = await ctx.deps.repo.update_schedule(
+            schedule_id, **edit_updates(current, cast(ScheduleUpdates, updates))
+        )
         if updated is None:
             return {"error": f"schedule {schedule_id} 不存在"}
         return TOOL_OK
