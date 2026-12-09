@@ -644,13 +644,15 @@ class TestRetranslate:
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ):
         lib = await repo.create_library(name="t", path="/lib-rt")
+        assert lib.id is not None
+        lib_id = lib.id
         kana = "これは翻訳されなかった日本語のあらすじです。"
         zh = "这是已经翻译好的中文简介, 只夹一个ア字."
         for number, plot, name in (("RT-1", kana, "a"), ("RT-2", zh, "b"), ("RT-3", None, "c")):
             await repo.upsert_metadata(number=number, plot=plot)
             meta = await repo.get_metadata_by_number(number)
             assert meta is not None
-            await repo.create_media_file(lib.id, path=f"/lib-rt/{name}.mp4", metadata_id=meta.id)
+            await repo.create_media_file(lib_id, path=f"/lib-rt/{name}.mp4", metadata_id=meta.id)
 
         dry = await client.post("tasks/retranslate", json={"dry_run": True})
         assert dry.status_code == 200
@@ -659,7 +661,7 @@ class TestRetranslate:
         assert dry.json()["submitted"] == 0
         assert await repo.count_tasks() == 0
 
-        other = await client.post("tasks/retranslate", json={"library_id": lib.id + 99})
+        other = await client.post("tasks/retranslate", json={"library_id": lib_id + 99})
         assert other.json()["matched"] == 0
 
         real = await client.post("tasks/retranslate", json={})
