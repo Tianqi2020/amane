@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import NamedTuple, Unpack
 
 import structlog
+from sqlalchemy import delete as sqla_delete
 from sqlalchemy import or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -36,9 +37,9 @@ from ...organize.target_library import (
     unique_library_name,
 )
 from ...utils.path import path_is_under, path_key, resolved_path
-from ..models import Library, MediaFile, default_copy_resources
+from ..models import Library, MediaFile, OrganizeIntent, default_copy_resources
 from ..repo_types import LibraryUpdates
-from .base import RepositoryMixinBase
+from .base import RepositoryMixinBase, chunks
 
 logger = structlog.get_logger()
 
@@ -400,6 +401,10 @@ class LibrariesRepoMixin(RepositoryMixinBase):
             media_files = list(result.all())
             for mf in media_files:
                 await session.delete(mf)
+            # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
+            deleted_ids = [mf.id for mf in media_files if mf.id is not None]
+            for chunk in chunks(deleted_ids):
+                await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
             # 未声明 ORM relationship, UoW 不会排序删除顺序; 须先 flush 子表.
             await session.flush()
             # 无外键: 其它库指向本库的整理去向在此置空, 它们回到「整理在本库」.
