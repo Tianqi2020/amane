@@ -3744,6 +3744,39 @@ export type MediaBatchUpdateFileMarksResponse = {
 };
 
 /**
+ * MediaBatchUpdateNfoRatingRequest
+ *
+ * 把勾选视频 NFO 的 ``<rating>`` 就地校正为所属条目的生效分 (个人评分优先, 其次综合评分).
+ */
+export type MediaBatchUpdateNfoRatingRequest = {
+    /**
+     * Ids
+     *
+     * MediaFile ID 列表; 上限防 SQLite 绑定变量超限
+     */
+    ids: Array<number>;
+};
+
+/**
+ * MediaBatchUpdateNfoRatingResponse
+ */
+export type MediaBatchUpdateNfoRatingResponse = {
+    /**
+     * Results
+     *
+     * 每个存在的视频一项, 按请求顺序
+     */
+    results: Array<NfoRatingItem>;
+    counts: NfoRatingCounts;
+    /**
+     * Missing
+     *
+     * 不存在的 id
+     */
+    missing: Array<number>;
+};
+
+/**
  * MediaFileResponse
  */
 export type MediaFileResponse = {
@@ -4235,6 +4268,14 @@ export type MetadataListItem = {
      */
     score?: number | null;
     /**
+     * User Rating
+     */
+    user_rating?: number | null;
+    /**
+     * Rating
+     */
+    rating?: number | null;
+    /**
      * Vr
      */
     vr?: boolean;
@@ -4431,6 +4472,10 @@ export type MetadataPartial = {
         [key: string]: number;
     } | null;
     /**
+     * User Rating
+     */
+    user_rating?: number | null;
+    /**
      * External Ids
      */
     external_ids?: {
@@ -4527,6 +4572,14 @@ export type MetadataResponse = {
      * Score
      */
     score?: number | null;
+    /**
+     * User Rating
+     */
+    user_rating?: number | null;
+    /**
+     * Rating
+     */
+    rating?: number | null;
     /**
      * Vr
      */
@@ -4825,6 +4878,86 @@ export type NfoImportConfig = {
      */
     min_confidence?: number;
 };
+
+/**
+ * NfoRatingCounts
+ *
+ * 各结果的视频数.
+ */
+export type NfoRatingCounts = {
+    /**
+     * Changed
+     */
+    changed?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * No Nfo
+     */
+    no_nfo?: number;
+    /**
+     * Ambiguous
+     */
+    ambiguous?: number;
+    /**
+     * Skipped Link
+     */
+    skipped_link?: number;
+    /**
+     * Skipped Unbound
+     */
+    skipped_unbound?: number;
+    /**
+     * Skipped No Rating
+     */
+    skipped_no_rating?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+};
+
+/**
+ * NfoRatingItem
+ *
+ * 一个视频的处理结果.
+ */
+export type NfoRatingItem = {
+    /**
+     * Id
+     */
+    id: number | null;
+    /**
+     * Path
+     */
+    path: string;
+    nfo: NfoRatingOutcome;
+    /**
+     * Rating
+     *
+     * 条目的生效分, 没有条目或没有评分时为空
+     */
+    rating: number | null;
+    /**
+     * Old
+     *
+     * 更新前 NFO 里 <rating> 的文本, 原先没有该元素时为空
+     */
+    old?: string | null;
+    /**
+     * Notes
+     *
+     * 失败或跳过的原因
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * NfoRatingOutcome
+ */
+export type NfoRatingOutcome = 'changed' | 'unchanged' | 'no_nfo' | 'ambiguous' | 'skipped_link' | 'skipped_unbound' | 'skipped_no_rating' | 'failed';
 
 /**
  * NfoReviewChoice
@@ -9067,6 +9200,31 @@ export type BatchUpdateFileMarksResponses = {
 };
 
 export type BatchUpdateFileMarksResponse = BatchUpdateFileMarksResponses[keyof BatchUpdateFileMarksResponses];
+
+export type BatchUpdateNfoRatingData = {
+    body: MediaBatchUpdateNfoRatingRequest;
+    path?: never;
+    query?: never;
+    url: '/api/media/batch/update-nfo-rating';
+};
+
+export type BatchUpdateNfoRatingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchUpdateNfoRatingError = BatchUpdateNfoRatingErrors[keyof BatchUpdateNfoRatingErrors];
+
+export type BatchUpdateNfoRatingResponses = {
+    /**
+     * Successful Response
+     */
+    200: MediaBatchUpdateNfoRatingResponse;
+};
+
+export type BatchUpdateNfoRatingResponse = BatchUpdateNfoRatingResponses[keyof BatchUpdateNfoRatingResponses];
 
 export type BatchSetStereoFormatData = {
     body: MediaBatchStereoFormatRequest;

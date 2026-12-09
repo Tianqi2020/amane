@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from ...db import Metadata
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
+from ...db.repo_types import USER_RATING_MAX
 from ...enums import ActorGender, MetadataField
 from ...handlers import CacheKind
 from ...parsing import ContentType, Mosaic
@@ -52,6 +53,10 @@ class MetadataListItem(BaseModel):
     trailer_url: str | None = None
     extrafanart: list[str] = []
     score: float | None = None
+    """生效分: 个人评分优先, 其次综合评分."""
+    user_rating: float | None = None
+    rating: float | None = None
+    """综合评分 (只读)."""
     vr: bool = False
     poster_urls: list[str] = []
     thumb_urls: list[str] = []
@@ -116,6 +121,7 @@ PartialMetadata = create_partial_model(
     ),
     json_schema_extras={
         "extrafanart_urls": anyof_extras(kv({"v-x-long": True})),
+        "user_rating": anyof_extras({"minimum": 0, "maximum": USER_RATING_MAX}),
         "release": anyof_extras(
             {
                 "description": "发行日 (YYYY-MM-DD); 也可输入带时刻的 ISO 串, 服务端只保留日期",

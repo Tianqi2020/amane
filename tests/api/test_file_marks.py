@@ -700,7 +700,7 @@ async def test_template_render_failure_falls_back_for_nfo_and_reports_once(
     async def broken(*args: Any, **kwargs: Any) -> Any:
         raise ValueError("bad template")
 
-    monkeypatch.setattr(file_marks, "_resolve_paths", broken)
+    monkeypatch.setattr(file_marks, "render_companion_paths", broken)
 
     (item,) = (await _run(client, case.media_id))["results"]
 

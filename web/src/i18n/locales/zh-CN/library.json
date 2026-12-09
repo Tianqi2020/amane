@@ -77,7 +77,10 @@
     },
     "updateFileMarks": "更新文件标记",
     "updateFileMarksTitle": "更新文件标记",
-    "updateFileMarksDesc": "将重新检测所选 {{num}} 个视频的字幕、马赛克标记、分辨率与帧率, 只更新 NFO 里文件相关的标签 (中文字幕、分辨率、帧率、3D 格式) 与 poster / thumb 的角标水印. 不改文件名, 不联网刮削, 被替换的旧图进回收站, 可还原. 确定继续吗？"
+    "updateFileMarksDesc": "将重新检测所选 {{num}} 个视频的字幕、马赛克标记、分辨率与帧率, 只更新 NFO 里文件相关的标签 (中文字幕、分辨率、帧率、3D 格式) 与 poster / thumb 的角标水印. 不改文件名, 不联网刮削, 被替换的旧图进回收站, 可还原. 确定继续吗？",
+    "updateNfoRating": "按新评分更新 NFO",
+    "updateNfoRatingTitle": "按新评分更新 NFO",
+    "updateNfoRatingDesc": "将所选 {{num}} 个视频的 NFO 里的 <rating> 改为影片当前的评分 (有个人评分时取个人评分, 否则取综合评分), 只改这一个元素, 没有则新增. 不改文件名与图片, 不联网, 不改影片条目. 确定继续吗？"
   },
   "scrapeOverride": {
     "title": "指定番号刮削",
@@ -352,5 +355,18 @@
       "skipped_unbound": "未绑定条目 {{num}}",
       "failed": "失败 {{num}}"
     }
+  },
+  "nfoRating": {
+    "missing": "{{num}} 个视频不存在",
+    "nothing": "没有可处理的视频",
+    "moreFailures": "等 {{num}} 条",
+    "changed": "已更新 {{num}}",
+    "unchanged": "未变 {{num}}",
+    "no_nfo": "没有 NFO {{num}}",
+    "ambiguous": "NFO 不唯一 {{num}}",
+    "skipped_link": "链接库跳过 {{num}}",
+    "skipped_unbound": "未绑定条目 {{num}}",
+    "skipped_no_rating": "无评分 {{num}}",
+    "failed": "失败 {{num}}"
   }
 }

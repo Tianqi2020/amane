@@ -215,6 +215,64 @@ class TestMetadataHttp:
         assert (await client.get("metadata?sort_by=bogus")).status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_user_rating_patch_and_effective_score(self, client: AsyncClient, repo: Repository):
+        """个人评分经 PATCH 写入与清空; 列表项与详情带 user_rating 与综合评分 rating, score 是生效分; rating 仍不可写."""
+        meta = await repo.upsert_metadata(number="UR-1", scores={"a": 6.0, "b": 9.0})
+        assert meta.id is not None
+        composite = (await client.get(f"metadata/{meta.id}")).json()["metadata"]["rating"]
+        assert composite is not None
+
+        patched = await client.patch(f"metadata/{meta.id}", json={"user_rating": 9.5})
+        assert patched.status_code == 200
+        body = patched.json()
+        assert (body["user_rating"], body["rating"], body["score"]) == (9.5, composite, 9.5)
+        assert body["locked_fields"] == []  # 个人评分不纳入字段锁
+        listed = (await client.get("metadata")).json()["items"][0]
+        detail = (await client.get(f"metadata/{meta.id}")).json()["metadata"]
+        assert [(i["user_rating"], i["rating"], i["score"]) for i in (listed, detail)] == [(9.5, composite, 9.5)] * 2
+
+        ignored = await client.patch(f"metadata/{meta.id}", json={"rating": 1.0, "title": "T"})
+        assert ignored.status_code == 200
+        assert ignored.json()["rating"] == composite
+
+        cleared = await client.patch(f"metadata/{meta.id}", json={"user_rating": None})
+        assert cleared.status_code == 200
+        assert (cleared.json()["user_rating"], cleared.json()["score"]) == (None, composite)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("payload", "message"),
+        [
+            ({"user_rating": 10.01}, "个人评分必须在 0 到 10 之间"),
+            ({"user_rating": -0.5}, "个人评分必须在 0 到 10 之间"),
+            ({"user_rating": "high"}, None),
+            ({"user_rating": [8]}, None),
+        ],
+    )
+    async def test_user_rating_patch_rejects_invalid(
+        self, client: AsyncClient, repo: Repository, payload: dict[str, object], message: str | None
+    ):
+        meta = await repo.upsert_metadata(number="UR-2")
+        assert meta.id is not None
+
+        resp = await client.patch(f"metadata/{meta.id}", json=payload)
+
+        assert resp.status_code == 422
+        if message is not None:
+            assert message in resp.json()["detail"]
+        kept = await repo.get_metadata(meta.id)
+        assert kept is not None and kept.user_rating is None
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("value", [0, 10, 7.25])
+    async def test_user_rating_patch_accepts_boundaries(self, client: AsyncClient, repo: Repository, value: float):
+        meta = await repo.upsert_metadata(number="UR-3")
+        assert meta.id is not None
+        resp = await client.patch(f"metadata/{meta.id}", json={"user_rating": value})
+        assert resp.status_code == 200
+        assert resp.json()["user_rating"] == value
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_list_random_sort_stable_per_seed(self, client: AsyncClient, repo: Repository):
         """随机排序按种子固定顺序: 同种子分页可拼接, 换种子换顺序, 缺种子 422."""
         for index in range(1, 25):

@@ -163,6 +163,28 @@ async def test_update_metadata_rejects_unknown_field_with_writable_list(write_de
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [(8.5, None), (0, None), (None, None), (10.5, "个人评分必须在 0 到 10 之间"), ("8", "个人评分必须是")],
+)
+async def test_update_metadata_tool_user_rating(write_deps: AgentDeps, value: object, error: str | None) -> None:
+    items, _total = await write_deps.repo.list_metadata(limit=10)
+    mid = items[0].id
+    assert mid is not None
+
+    out = await _tool_fn("update_metadata")(ToolCallContext(write_deps), metadata_id=mid, patch={"user_rating": value})
+
+    row = await write_deps.repo.get_metadata(mid)
+    assert row is not None
+    if error is None:
+        assert out == TOOL_OK
+        assert row.user_rating == value
+    else:
+        assert error in out["error"]
+        assert row.user_rating is None
+
+
+@pytest.mark.asyncio
 async def test_delete_metadata_registers_approval(write_deps: AgentDeps) -> None:
     with pytest.raises(ApprovalRequired) as exc:
         await _tool_fn("delete_metadata")(ToolCallContext(write_deps, tool_call_id="tc-del-md"), metadata_id=1)
