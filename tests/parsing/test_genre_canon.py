@@ -22,13 +22,13 @@ def _code(ja: str) -> str:
 
 def test_catalog_data_is_consistent() -> None:
     genres = load_genres()
-    assert len(genres) == 286
-    assert len({g.code for g in genres}) == 286
+    assert len(genres) == 313  # 286 个类别页列出的 + 27 个作品上在用但类别页不列的隐藏类别
+    assert len({g.code for g in genres}) == 313
     assert {g.zh for g in genres if g.kind is GenreKind.ATTR} >= {"单体作品", "R-18", "R-15", "蓝光", "VHS"}
     assert all(g.zh_cn_name and g.zh_tw_name for g in genres)
     codes = {g.code for g in genres}
     seed = load_seed()
-    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 337
+    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 342
     assert all(row.code in codes for row in seed if row.action is GenreMappingAction.MAP)
     assert all(row.keep_name for row in seed if row.action is GenreMappingAction.KEEP)
 
@@ -48,10 +48,17 @@ def test_catalog_data_is_consistent() -> None:
         ("单体作品", Outcome.ATTR, None),
         ("帧率:60FPS", Outcome.ATTR, None),
         ("蓝光", Outcome.ATTR, None),
-        ("チアガール", Outcome.KEPT, "拉拉队"),
-        ("拉拉队", Outcome.KEPT, "拉拉队"),
-        ("Fantasy", Outcome.KEPT, "奇幻"),
-        ("奇幻", Outcome.KEPT, "奇幻"),
+        ("チアガール", Outcome.MAPPED, "拉拉队"),
+        ("拉拉队", Outcome.MAPPED, "拉拉队"),
+        ("ファンタジー", Outcome.MAPPED, "奇幻"),
+        ("Fantasy", Outcome.MAPPED, "奇幻"),
+        ("奇幻", Outcome.MAPPED, "奇幻"),
+        ("商务套装", Outcome.MAPPED, "商务套装"),
+        ("ビジネススーツ", Outcome.MAPPED, "商务套装"),
+        ("花嫁", Outcome.MAPPED, "新娘、少妇"),
+        ("サイコ・スリラー", Outcome.MAPPED, "心理、惊悚片"),
+        ("AI生成作品", Outcome.ATTR, None),
+        ("后宫", Outcome.KEPT, "后宫"),
         ("VR", Outcome.MAPPED, "VR"),
         ("VR専用", Outcome.PLAIN, "VR専用"),
         ("完全没见过的写法", Outcome.UNKNOWN, "完全没见过的写法"),
@@ -137,7 +144,7 @@ def test_shinjitai_is_folded_in_key() -> None:
     [
         ("寝取り", "寝取り、寝取られ"),
         ("寝取られ", "寝取り、寝取られ"),
-        ("花嫁", "花嫁、若妻"),
+        ("女将", "女将、女主人"),
         ("若妻", "花嫁、若妻"),
         ("総集編", "ベスト、総集編"),
     ],
@@ -239,13 +246,10 @@ def test_db_rows_rank_below_builtin_seed_when_they_are_seed_copies_or_placeholde
 @pytest.mark.parametrize(
     ("target", "tag", "expected"),
     [
-        (Language.ZH_CN, "ファンタジー", "奇幻"),
-        (Language.ZH_TW, "ファンタジー", "奇幻"),
-        (Language.ZH_TW, "后入", "後入"),
-        (Language.JP, "后入", "后入"),  # 组里没有日文写法: 保留原名, 不写中文名
-        (Language.JP, "Fantasy", "ファンタジー"),
-        (Language.EN, "ファンタジー", "Fantasy"),
-        (Language.EN, "后入", "后入"),
+        (Language.ZH_CN, "ハーレム", "后宫"),
+        (Language.ZH_TW, "ハーレム", "後宮"),
+        (Language.JP, "ハーレム", "ハーレム"),  # 组里没有日文写法: 保留原名, 不写中文名
+        (Language.EN, "ハーレム", "ハーレム"),  # 同上, 没有英文写法
     ],
 )
 def test_keep_group_name_follows_target_language(target: Language, tag: str, expected: str) -> None:
@@ -257,3 +261,32 @@ def test_keep_group_name_follows_target_language(target: Language, tag: str, exp
 def test_explicit_seed_entries(tag: str, ja: str) -> None:
     decision = GenreCanonicalizer(Language.ZH_CN).decide(tag)
     assert (decision.outcome, decision.code) == (Outcome.MAPPED, _code(ja))
+
+
+@pytest.mark.parametrize(
+    ("target", "tag", "expected"),
+    [
+        (Language.ZH_TW, "チアガール", "啦啦隊長"),
+        (Language.EN, "チアガール", "Cheerleader"),
+        (Language.JP, "拉拉队", "チアガール"),
+        (Language.ZH_TW, "ファンタジー", "幻想"),
+        (Language.ZH_TW, "バック", "背後"),
+        (Language.EN, "商务套装", "Business Attire"),
+    ],
+)
+def test_hidden_javlibrary_genres_follow_target_language(target: Language, tag: str, expected: str) -> None:
+    decision = GenreCanonicalizer(target).decide(tag)
+    assert (decision.outcome, decision.name) == (Outcome.MAPPED, expected)
+
+
+def test_hidden_javlibrary_genres_codes() -> None:
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    for tag, code in [
+        ("チアガール", "amrq"),
+        ("ファンタジー", "aaka"),
+        ("ビジネススーツ", "amya"),
+        ("花嫁", "ni"),
+        ("サイコ・スリラー", "a4vq"),
+    ]:
+        assert canon.decide(tag).code == code
+    assert canon.decide("AI生成作品").outcome is Outcome.ATTR
