@@ -198,7 +198,13 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
     getDiscardArchivesOptions({ path: { metadata_id: item.id } }),
   );
   const record = item.discard;
-  const missing = (archives?.archives ?? []).some((archive) => !archive.exists);
+  const list = archives?.archives ?? [];
+  const unreachable = list.filter((archive) => archive.state === "unreachable");
+  const missingList = list.filter((archive) => archive.state === "missing");
+  // 全缺才能只清状态 (记录里没有压缩包时同样); 只缺一部分时清掉记录会让完好的压缩包没人指向, 要先找回再放回.
+  const missing = list.every((archive) => archive.state === "missing");
+  const partial = missingList.length > 0 && !missing;
+  const blocked = archives === undefined || unreachable.length > 0 || partial;
 
   const task = useWatchedTask((error) => {
     refresh();
@@ -256,6 +262,7 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
             variant="light"
             leftSection={<IconArrowBackUp size={14} />}
             loading={task.watching || mutation.isPending}
+            disabled={blocked}
             onClick={() => void handleRestore()}
           >
             {missing ? t("discard.clearOnly") : t("discard.restore")}
@@ -274,14 +281,36 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
         <Text size="xs" c="dimmed">
           {t("discard.trailerOnly")}
         </Text>
-        {(archives?.archives ?? []).map((archive) => (
+        {unreachable.length > 0 && (
+          <Alert color="yellow" variant="light">
+            {t("discard.archivesUnreachable")}
+          </Alert>
+        )}
+        {partial && (
+          <Alert color="orange" variant="light">
+            <Stack gap={4}>
+              <Text size="sm">{t("discard.archivesPartial", { count: missingList.length })}</Text>
+              {missingList.map((archive) => (
+                <Text key={archive.archive_path} size="xs" ff="monospace">
+                  {archive.archive_path}
+                </Text>
+              ))}
+            </Stack>
+          </Alert>
+        )}
+        {list.map((archive) => (
           <Group key={archive.archive_path} gap="xs" wrap="nowrap">
             <Text size="xs" ff="monospace" truncate="end" style={{ flex: 1, minWidth: 0 }}>
               {archive.archive_path}
             </Text>
-            {!archive.exists && (
+            {archive.state === "missing" && (
               <Badge size="xs" color="red" variant="light">
                 {t("discard.archiveMissing")}
+              </Badge>
+            )}
+            {archive.state === "unreachable" && (
+              <Badge size="xs" color="yellow" variant="light">
+                {t("discard.archiveUnreachable")}
               </Badge>
             )}
           </Group>

@@ -11,6 +11,7 @@ from ...db.embeddings import EmbeddingKind
 from ...db.repo_types import USER_RATING_MAX
 from ...enums import ActorGender, CompletenessItem, MetadataField
 from ...handlers import CacheKind
+from ...library.discard import ArchiveState
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
 from .comments import CommentResponse
@@ -338,6 +339,8 @@ class DiscardSkipReason(StrEnum):
     ARCHIVE_MISSING = "archive_missing"
     ARCHIVE_PRESENT = "archive_present"
     ARCHIVE_PARTIAL = "archive_partial"
+    ARCHIVE_UNREACHABLE = "archive_unreachable"
+    PLAN_CHANGED = "plan_changed"
     RECORD_CORRUPT = "record_corrupt"
 
 
@@ -368,7 +371,13 @@ class DiscardRestoreMode(StrEnum):
 class MetadataDiscardRestoreBatchRequest(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="Metadata ID 列表")
     mode: DiscardRestoreMode = Field(default=DiscardRestoreMode.RESTORE, description="压缩包缺失时的处理, 见枚举说明")
-    dry_run: bool = Field(default=False, description="只判断不入队: 返回会放回几部、只清状态几部与跳过清单")
+    dry_run: bool = Field(default=False, description="只判断不入队: 返回会放回 / 只清状态的影片与跳过清单")
+    expected_clear_only_ids: list[int] | None = Field(
+        default=None,
+        max_length=DISCARD_BATCH_MAX_ITEMS * 20,
+        description="试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 "
+        "(压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态",
+    )
 
 
 class DiscardBatchSkipped(BaseModel):
@@ -387,12 +396,17 @@ class MetadataDiscardBatchResponse(BaseModel):
 class MetadataDiscardRestoreBatchResponse(MetadataDiscardBatchResponse):
     restore_count: int = Field(default=0, description="放回 (解压) 的影片数; dry_run 时是将要放回的数")
     clear_only_count: int = Field(default=0, description="只清除弃置状态的影片数; dry_run 时是将要清除的数")
+    restore_ids: list[int] = Field(default_factory=list, description="放回的影片 id (dry_run 时是将要放回的)")
+    clear_only_ids: list[int] = Field(default_factory=list, description="只清状态的影片 id (dry_run 时是将要清除的)")
 
 
 class DiscardArchiveStatus(BaseModel):
     archive_path: str
     video_path: str
     exists: bool
+    state: ArchiveState = Field(
+        description="present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了"
+    )
 
 
 class MetadataDiscardArchivesResponse(BaseModel):

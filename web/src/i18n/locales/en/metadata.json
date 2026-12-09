@@ -504,7 +504,11 @@
     "confirmRestore": "The archive will be extracted and the files put back in place; the archive itself is kept. Continue?",
     "confirmClearOnly": "The archive is no longer at its location, so the video cannot be put back. Clear the discard state only (the video file is not restored)?",
     "badge": "Discarded",
-    "filter": "Discarded"
+    "filter": "Discarded",
+    "archiveUnreachable": "Unreachable",
+    "archivesUnreachable": "The drive or share holding the archives cannot be reached (disconnected?), so the discard cannot be undone for now. Reconnect and refresh.",
+    "archivesPartial_one": "{{count}} archive is not at its location while the others are. To keep the records of the intact ones, clearing the state alone is not offered here. Put the missing archive back first, then undo the discard:",
+    "archivesPartial_other": "{{count}} archives are not at their location while the others are. To keep the records of the intact ones, clearing the state alone is not offered here. Put the missing archives back first, then undo the discard:"
   },
   "batchDiscard": {
     "action": "Discard selected",
@@ -548,9 +552,11 @@
     "discardFailed_other": "Bulk discard finished, {{failed}} failed; see the Tasks page",
     "restoreFailed_one": "Bulk undo finished, {{failed}} failed; see the Tasks page",
     "restoreFailed_other": "Bulk undo finished, {{failed}} failed; see the Tasks page",
-    "confirmRestorePlan": "{{restore}} film(s) will be put back (extracted from the archive to the original location; the archive is kept); {{clear}} more whose archive is no longer there will only have the discard state cleared (the video is not restored). {{skipped}} skipped (not discarded, only some archives missing, task already queued, ...).",
+    "confirmRestorePlan": "{{restore}} film(s) will be put back (extracted from the archive to the original location; the archive is kept); {{clear}} more whose archive is no longer there will only have the discard state cleared (the video is not restored). {{skipped}} skipped (not discarded, only some archives missing, archive location unreachable, task already queued, ...). {{list}}",
     "nothingToRestore_one": "Nothing to undo ({{count}} skipped)",
-    "nothingToRestore_other": "Nothing to undo ({{count}} skipped)"
+    "nothingToRestore_other": "Nothing to undo ({{count}} skipped)",
+    "clearList": "Numbers that only get the state cleared: {{numbers}}{{more}}",
+    "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued."
   },
   "dedup": {
     "find": "Find duplicates",

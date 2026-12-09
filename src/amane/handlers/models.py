@@ -402,11 +402,11 @@ class DiscardResult(BaseModel):
 
 
 class DiscardRestorePayload(BaseModel):
-    """撤销弃置. ``clear_only`` 为真时不解压, 只清除弃置状态 (压缩包已不在时由用户确认).
+    """撤销弃置. ``clear_only`` 为真时不解压, 只清除弃置状态.
 
-    只经 `POST /metadata/{id}/discard/restore` 与 `POST /metadata/discard/restore/batch` 提交, 入口已判断过压缩包:
-    ``clear_only`` 只会用在压缩包都不在原位置 (或记录已损坏 / 没有压缩包) 的影片上, 所以这里清状态不会留下没有记录
-    指向的压缩包.
+    只经 `POST /metadata/{id}/discard/restore` 与 `POST /metadata/discard/restore/batch` 提交. 入口按压缩包现状判断过,
+    执行时处理器在清状态前用同一套判断再核对一次: 只要还有压缩包在原位置, 或者压缩包所在的盘符 / 共享无法访问,
+    任务就以失败结束、不清状态 (清掉记录会让压缩包没人指向). 记录已损坏或没有压缩包时照常清除.
     """
 
     metadata_id: int = Field(description="要撤销弃置的影片条目 ID")

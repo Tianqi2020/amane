@@ -1303,6 +1303,17 @@ export const ApprovalsRowSchema = {
     description: '未决审批快照. 每个回合结束发一条, **空列表表示已无未决**, 后者覆盖前者.\n\n原样携带 AG-UI 中断: 前端既用它渲染审批入口, 也把它交给 runtime 完成 `resume`.'
 } as const;
 
+export const ArchiveStateSchema = {
+    type: 'string',
+    enum: [
+        'present',
+        'missing',
+        'unreachable'
+    ],
+    title: 'ArchiveState',
+    description: '压缩包现在的状态. 判不出来 (盘符不在、共享断开) 不能当成缺失: 缺失会让用户只清状态, 记录一丢压缩包就没人指向了.'
+} as const;
+
 export const Body_install_pluginSchema = {
     properties: {
         file: {
@@ -2819,13 +2830,18 @@ export const DiscardArchiveStatusSchema = {
         exists: {
             type: 'boolean',
             title: 'Exists'
+        },
+        state: {
+            $ref: '#/components/schemas/ArchiveState',
+            description: 'present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了'
         }
     },
     type: 'object',
     required: [
         'archive_path',
         'video_path',
-        'exists'
+        'exists',
+        'state'
     ],
     title: 'DiscardArchiveStatus'
 } as const;
@@ -3048,6 +3064,8 @@ export const DiscardSkipReasonSchema = {
         'archive_missing',
         'archive_present',
         'archive_partial',
+        'archive_unreachable',
+        'plan_changed',
         'record_corrupt'
     ],
     title: 'DiscardSkipReason',
@@ -10008,8 +10026,24 @@ export const MetadataDiscardRestoreBatchRequestSchema = {
         dry_run: {
             type: 'boolean',
             title: 'Dry Run',
-            description: '只判断不入队: 返回会放回几部、只清状态几部与跳过清单',
+            description: '只判断不入队: 返回会放回 / 只清状态的影片与跳过清单',
             default: false
+        },
+        expected_clear_only_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array',
+                    maxItems: 10000
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expected Clear Only Ids',
+            description: '试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 (压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态'
         }
     },
     type: 'object',
@@ -10065,6 +10099,22 @@ export const MetadataDiscardRestoreBatchResponseSchema = {
             title: 'Clear Only Count',
             description: '只清除弃置状态的影片数; dry_run 时是将要清除的数',
             default: 0
+        },
+        restore_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Restore Ids',
+            description: '放回的影片 id (dry_run 时是将要放回的)'
+        },
+        clear_only_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Clear Only Ids',
+            description: '只清状态的影片 id (dry_run 时是将要清除的)'
         }
     },
     type: 'object',
