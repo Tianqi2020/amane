@@ -7,13 +7,19 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.config import HotSettings
-from amane.db.models import MediaFileStatus
+from amane.db.models import INTENT_SIDECARS_PENDING, MediaFileStatus
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.handlers.file import commit_organized_media_file, reconcile_organize_intents
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
     from amane.media import ResourceStore
+
+
+async def _assert_sidecars_pending(repo: Repository, media_id: int) -> None:
+    """对账只补了路径: 意图记录保留为 sidecars_pending, 补排的整理成功落盘才清."""
+    intents = await repo.list_organize_intents()
+    assert [(i.media_file_id, i.phase) for i in intents] == [(media_id, INTENT_SIDECARS_PENDING)]
 
 
 async def _setup(repo: Repository, tmp_path: Path, *, write_nfo: bool = True):
@@ -160,7 +166,7 @@ async def test_reconcile_commits_moved_file(repo: Repository, tmp_path: Path) ->
     assert await reconcile_organize_intents(repo) == (1, 0, 0)
     row = await repo.get_media_file(media.id)
     assert row is not None and Path(row.path) == dest
-    assert await repo.list_organize_intents() == []
+    await _assert_sidecars_pending(repo, media.id)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -307,7 +313,7 @@ async def test_organize_prune_does_not_delete_row_with_intent(
     assert result.success is True
     row = await repo.get_media_file(media.id)
     assert row is not None and Path(row.path) == dest
-    assert await repo.list_organize_intents() == []
+    await _assert_sidecars_pending(repo, media.id)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -465,7 +471,7 @@ async def test_failed_return_after_move_is_settled_by_disk(
     assert result.result is not None and result.result.failed == 1
     row = await repo.get_media_file(media.id)
     assert row is not None and Path(row.path) == dest and dest.exists()
-    assert await repo.list_organize_intents() == []
+    await _assert_sidecars_pending(repo, media.id)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -557,13 +563,12 @@ async def test_reconcile_never_deletes_same_file_differing_only_in_case(repo: Re
         move_mode=str(MoveMode.MOVE),
     )
     assert await reconcile_organize_intents(repo) == (1, 0, 0)
-    assert [p.name for p in lib_root.iterdir()] == ["ABC-123.mp4"] or [p.name for p in lib_root.iterdir()] == [
-        "abc-123.mp4"
-    ]
+    names = [p.name for p in lib_root.iterdir() if not p.name.startswith("_amane")]  # 去掉对账写的工作文件
+    assert names == ["ABC-123.mp4"] or names == ["abc-123.mp4"]
     assert dest.read_bytes() == b"only copy"
     row = await repo.get_media_file(media.id)
     assert row is not None and row.path.lower() == str(dest).lower()
-    assert await repo.list_organize_intents() == []
+    await _assert_sidecars_pending(repo, media.id)
 
 
 def test_staged_move_does_not_touch_existing_part_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
