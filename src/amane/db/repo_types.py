@@ -329,6 +329,25 @@ class FacetDedupEntity(BaseModel):
     prefixes: list[str] = Field(default_factory=list)
 
 
+class FacetNameFilm(BaseModel):
+    """某个写法出现的一部影片, 以及这个写法的来源."""
+
+    id: int
+    number: str
+    sources: list[str]
+    """给出该写法的站点 (去掉语言后缀, 旧 NFO 为 ``local_nfo``)."""
+    exact: bool
+    """True: 来源是各站原始快照里逐字出现这个写法的站点; False: 快照里没找到 (写法经规则改写过), 退回该字段的取值来源."""
+
+
+class FacetNameSources(BaseModel):
+    """某个写法的信息来源: 各站点涉及的影片数, 以及前若干部影片."""
+
+    total: int
+    sources: dict[str, int]
+    films: list[FacetNameFilm]
+
+
 class FacetGroupDraft(BaseModel):
     """一组待记录的重名 (还没有审核行)."""
 
