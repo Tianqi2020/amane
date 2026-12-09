@@ -241,7 +241,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 关闭
 
-`AppRuntime.stop_workers()` 顺序: 对全部 worker (当前与退役中的) `retire()` → 逐个有界等待主循环退出 (超时 `MAIN_LOOP_STOP_TIMEOUT` 后取消主循环) → 统一 `shutdown_active()` (`worker.shutdown_timeout` 是等待活跃任务自然完成的秒数, `0` 表示立即超时并 cancel) → 单次 `recover_interrupted_tasks()` (`REQUEUE_ON_SHUTDOWN` 类型放回 QUEUED, 其余标失败; 这些类型被关停取消时 worker 不写终态, 保持 RUNNING 供清扫放回) → await 后台释放任务.
+`AppRuntime.stop_workers()` 顺序: 对全部 worker (当前与退役中的) `retire()` → 逐个有界等待主循环退出 (超时 `MAIN_LOOP_STOP_TIMEOUT` 后取消主循环) → 统一 `shutdown_active()` (`worker.shutdown_timeout` 是等待活跃任务自然完成的秒数, 默认 10, 超时才 cancel, `0` 表示立即 cancel; 数据库操作不被 cancel 打断, 取消只在操作之间生效, 见 `db/repos/base.py` 的 `run_uncancellable`) → 单次 `recover_interrupted_tasks()` (`REQUEUE_ON_SHUTDOWN` 类型放回 QUEUED, 其余标失败; 这些类型被关停取消时 worker 不写终态, 保持 RUNNING 供清扫放回) → await 后台释放任务.
 
 `REQUEUE_ON_SHUTDOWN` 含 SCRAPE / ACTOR_SCRAPE / ORGANIZE. ORGANIZE 对取消的处理见 `OrganizeHandler._place_and_commit`: 一个文件的「挪动 → 附属文件 → 提交路径」被 shield, 取消到来时等它做完 (上限 `ORGANIZE_SHUTDOWN_GRACE`); 挪动前写 `organize_intents` 意图记录, 启动时 `reconcile_organize_intents` 对账补提交; 库监控 / 库刷新不按旧路径删有意图记录的行. 重建 worker 时退役 worker 仍在跑的任务计入新 worker 的并发上限 (`external_active`), `PATCH /api/config` 只改即时生效的分区 (`REBUILD_INERT_SECTIONS`) 或提交相同值时不重建. 
 
