@@ -146,6 +146,9 @@ class MediaMetadata(BaseModel):
     series: str | None = None
     # 来源给出的系列 ID (目前只有 DMM 配信); 只留在 raw 快照里供系列补全取用, 不进聚合.
     series_id: str | None = None
+    # 来源作品页给出的类别 (代码, 当前语言页上的名字); 目前只有 JavLibrary. 只留在 raw 快照里供标签收敛认出
+    # 类别页没列出的隐藏类别, 不进聚合.
+    genre_codes: list[list[str]] = Field(default_factory=list)
     plot: str | None = None
     poster_urls: list[str] = Field(default_factory=list)
     thumb_urls: list[str] = Field(default_factory=list)

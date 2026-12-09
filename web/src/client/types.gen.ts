@@ -3146,6 +3146,38 @@ export type GenreCanonicalizeResult = {
      * Split
      */
     split?: number;
+    /**
+     * Hit Table
+     */
+    hit_table?: number;
+    /**
+     * Hit Seed
+     */
+    hit_seed?: number;
+    /**
+     * Hit Manual
+     */
+    hit_manual?: number;
+    /**
+     * Hit Llm
+     */
+    hit_llm?: number;
+    /**
+     * Hit Learned
+     */
+    hit_learned?: number;
+    /**
+     * New Llm
+     */
+    new_llm?: number;
+    /**
+     * Pending
+     */
+    pending?: number;
+    /**
+     * Miss Rate
+     */
+    miss_rate?: number;
 };
 
 /**
@@ -3859,6 +3891,53 @@ export type LlmConfig = {
  * Language
  */
 export type Language = 'zh_cn' | 'zh_tw' | 'jp' | 'en';
+
+/**
+ * LearnedGenreItem
+ *
+ * 从 JavLibrary 作品页学到的隐藏类别 (类别页未列出, 内置表没有); 只读.
+ */
+export type LearnedGenreItem = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Name
+     */
+    name: string;
+    kind: GenreKind;
+    /**
+     * Source
+     *
+     * 来源站点, 目前只有 javlibrary
+     */
+    source: string;
+    /**
+     * First Number
+     *
+     * 首次见到它的影片番号
+     */
+    first_number: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * LearnedGenreListResponse
+ */
+export type LearnedGenreListResponse = {
+    /**
+     * Items
+     */
+    items: Array<LearnedGenreItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
 
 /**
  * LegacyNfoSummary
@@ -14840,6 +14919,22 @@ export type SetGenreNameResponses = {
 };
 
 export type SetGenreNameResponse = SetGenreNameResponses[keyof SetGenreNameResponses];
+
+export type ListLearnedGenresData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/genres/learned';
+};
+
+export type ListLearnedGenresResponses = {
+    /**
+     * Successful Response
+     */
+    200: LearnedGenreListResponse;
+};
+
+export type ListLearnedGenresResponse = ListLearnedGenresResponses[keyof ListLearnedGenresResponses];
 
 export type ListGenreReviewsData = {
     body?: never;

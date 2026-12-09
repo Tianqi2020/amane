@@ -18,6 +18,8 @@ from ..models.genres import (
     GenreNameResponse,
     GenreReviewItem,
     GenreReviewListResponse,
+    LearnedGenreItem,
+    LearnedGenreListResponse,
 )
 
 logger = structlog.get_logger()
@@ -176,6 +178,24 @@ async def set_genre_name(code: str, req: GenreNameRequest, repo: RepoDep, config
 async def reset_genre_name(code: str, repo: RepoDep, config: ConfigDep) -> GenreNameResponse:
     """恢复内置显示名."""
     return await _rename(repo, config, code, None, None)
+
+
+@router.get("/learned")
+async def list_learned_genres(repo: RepoDep) -> LearnedGenreListResponse:
+    """学到的 JavLibrary 类别: 来自作品页、类别页未列出, 内置表没有; 标签收敛已把它们当类别, 供以后并入内置表."""
+    rows = await repo.list_learned_genres()
+    items = [
+        LearnedGenreItem(
+            code=row.code,
+            name=row.name,
+            kind=GenreKind(row.kind),
+            source=row.source,
+            first_number=row.first_number,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+    return LearnedGenreListResponse(items=items, total=len(items))
 
 
 @router.get("/reviews")
