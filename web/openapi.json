@@ -2643,6 +2643,92 @@
         }
       }
     },
+    "/api/provenance/summary": {
+      "get": {
+        "tags": [
+          "provenance"
+        ],
+        "summary": "Provenance Summary",
+        "operationId": "provenance_summary",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvenanceSummaryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/provenance/stale": {
+      "get": {
+        "tags": [
+          "provenance"
+        ],
+        "summary": "Stale Provenance",
+        "description": "该步骤记录的指纹与当前不同的影片, 按影片 id 升序.",
+        "operationId": "stale_provenance",
+        "parameters": [
+          {
+            "name": "stage",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProvenanceStage"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleProvenanceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/series-folder-reviews": {
       "get": {
         "tags": [
@@ -20669,6 +20755,92 @@
         ],
         "title": "PluginResponse"
       },
+      "ProvenanceStage": {
+        "type": "string",
+        "enum": [
+          "aggregate",
+          "translate",
+          "images",
+          "legacy_nfo",
+          "nfo_write"
+        ],
+        "title": "ProvenanceStage"
+      },
+      "ProvenanceStageSummary": {
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/ProvenanceStage"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "description": "当前设置下该步骤的指纹"
+          },
+          "recorded": {
+            "type": "integer",
+            "title": "Recorded",
+            "description": "该步骤有记录的影片数"
+          },
+          "unrecorded": {
+            "type": "integer",
+            "title": "Unrecorded",
+            "description": "该步骤没有记录的影片数; 可选步骤未执行过的影片同样计入"
+          },
+          "stale_settings": {
+            "type": "integer",
+            "title": "Stale Settings",
+            "description": "记录的指纹与当前不同的影片数"
+          },
+          "stale_code": {
+            "type": "integer",
+            "title": "Stale Code",
+            "description": "记录的代码版本与当前不同的影片数"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage",
+          "fingerprint",
+          "recorded",
+          "unrecorded",
+          "stale_settings",
+          "stale_code"
+        ],
+        "title": "ProvenanceStageSummary"
+      },
+      "ProvenanceSummaryResponse": {
+        "properties": {
+          "code_version": {
+            "type": "string",
+            "title": "Code Version"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "影片总数"
+          },
+          "without_record": {
+            "type": "integer",
+            "title": "Without Record",
+            "description": "没有任何来历记录的影片数"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceStageSummary"
+            },
+            "type": "array",
+            "title": "Stages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code_version",
+          "total",
+          "without_record",
+          "stages"
+        ],
+        "title": "ProvenanceSummaryResponse"
+      },
       "R18Config": {
         "properties": {
           "dsn": {
@@ -24335,6 +24507,106 @@
           "waifu-photo-2x"
         ],
         "title": "SrPreset"
+      },
+      "StaleProvenanceItem": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "recorded_fingerprint": {
+            "type": "string",
+            "title": "Recorded Fingerprint"
+          },
+          "recorded_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorded At"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "code_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Version"
+          },
+          "changed_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed Keys",
+            "description": "记录时与当前取值不同的设置路径, 升序"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "recorded_fingerprint",
+          "recorded_at",
+          "task_id",
+          "code_version",
+          "changed_keys"
+        ],
+        "title": "StaleProvenanceItem"
+      },
+      "StaleProvenanceResponse": {
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/ProvenanceStage"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "description": "当前设置下该步骤的指纹"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StaleProvenanceItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage",
+          "fingerprint",
+          "items",
+          "total"
+        ],
+        "title": "StaleProvenanceResponse"
       },
       "StereoFormat": {
         "type": "string",
