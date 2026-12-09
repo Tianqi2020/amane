@@ -10,7 +10,6 @@
 import re
 
 from ..enums import Language
-from .glyphs import is_chinese_target
 
 # 平假名 + 片假名 + 半角片假名 (U+FF66-FF9D). 区间不得覆盖中点 U+30FB: 中文标题常用它分隔, 覆盖会把中文判成日文.
 KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30ff\uff66-\uff9d]")
@@ -20,6 +19,10 @@ HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 # 任意文字系统的字母 (拉丁 / 西里尔 / 韩文等), 不含数字与标点.
 LETTER = re.compile(r"[^\W\d_]")
+
+
+def is_chinese_target(target: Language) -> bool:
+    return target in (Language.ZH_CN, Language.ZH_TW)
 
 
 def has_kana(s: str) -> bool:
