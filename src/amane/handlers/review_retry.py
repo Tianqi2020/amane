@@ -145,6 +145,9 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
 
     完整 = 身份问题涉及的六个字段都在里面: 新记录把没进差异摘要的字段带 ``context`` 标记一并存下.
     """
+    if any("site" in item for item in review.differences):
+        # 带站点的差异行来自站级身份核对 (没有旧 NFO 的两边取值), 不是大模型能重判的问题.
+        return None
     try:
         reasons = tuple(DifferenceReason(r) for r in review.difference_reasons)
         comparisons = [

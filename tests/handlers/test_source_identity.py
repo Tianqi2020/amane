@@ -1,0 +1,225 @@
+"""站级身份核对经 ScrapeHandler: 排除结果进任务载荷, 要人看的情形记身份待审并与旧 NFO 的结论合并."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.aggregate.reconcile import DifferenceReason
+from amane.config import HotSettings, NfoImportConfig
+from amane.crawlers.models import MediaMetadata
+from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
+from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.parsing import ContentType
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+NUMBER = "ABC-123"
+TITLE = "媚薬漬け監禁拘束潮吹きアクメ 愛する妹のために絶倫オヤジの激ピストンをいつでも受け入れる"
+OTHER_TITLE = "Angel Kiss ビアンたちの愛情物語"
+
+
+def right(**kw: object) -> MediaMetadata:
+    base = {"number": NUMBER, "title": TITLE, "release": "2022-01-04", "runtime": 123, "actors": ["高橋しょう子"]}
+    return MediaMetadata.model_validate({**base, **kw})
+
+
+def other(**kw: object) -> MediaMetadata:
+    base = {
+        "number": NUMBER,
+        "title": OTHER_TITLE,
+        "release": "2010-02-18",
+        "runtime": 89,
+        "actors": ["星空ありす", "優美あい"],
+        "series": "AngelKiss",
+    }
+    return MediaMetadata.model_validate({**base, **kw})
+
+
+class Crawler:
+    def __init__(self, result: MediaMetadata) -> None:
+        self._result = result
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return self._result
+
+
+class Factory:
+    def __init__(self, crawlers: dict[str, MediaMetadata]) -> None:
+        self._crawlers = {site: Crawler(meta) for site, meta in crawlers.items()}
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return dict(self._crawlers)
+
+
+def _handler(repo: Repository, resource_store: ResourceStore, crawlers: dict[str, MediaMetadata]) -> ScrapeHandler:
+    return ScrapeHandler(
+        repo=repo,
+        factory=Factory(crawlers),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False)),
+        adjudicator=None,
+    )
+
+
+async def _media(repo: Repository, tmp_path: Path, nfo: str | None = None) -> int:
+    video = tmp_path / NUMBER / f"{NUMBER}.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    if nfo is not None:
+        (video.parent / f"{NUMBER}.nfo").write_text(nfo, encoding="utf-8")
+    media = await repo.create_media_file(library_id=1, path=str(video), duration=123 * 60)
+    assert media.id is not None
+    return media.id
+
+
+def _payload(media_id: int | None, *, legacy: bool = False) -> ScrapePayload:
+    # 不复用库里的快照: 每次重刮都按本次各站的返回核对.
+    return ScrapePayload(
+        number=NUMBER, content_type=ContentType.CENSORED, media_file_id=media_id, legacy_nfo=legacy, use_cache=set()
+    )
+
+
+# 与网上正确的片 (dmm) 几乎一致的 NFO: 旧 NFO 自己不触发身份待审.
+SMALL_NFO = f"""<?xml version="1.0" encoding="UTF-8"?>
+<movie><num>{NUMBER}</num><title>{TITLE}</title><runtime>123</runtime>
+<actor><name>高橋しょう子</name></actor></movie>
+"""
+# 与网上差别很大 (演员 / 时长对不上) 的 NFO.
+BIG_NFO = f"""<?xml version="1.0" encoding="UTF-8"?>
+<movie><num>{NUMBER}</num><title>中文标题</title><runtime>60</runtime>
+<actor><name>别人</name></actor></movie>
+"""
+
+TWO_SITES = {"dmm": right(), "javbus": other()}
+THREE_SITES = {"dmm": right(), "javdb": right(), "javbus": other()}
+
+
+@pytest.mark.asyncio
+async def test_tie_holds_identity_without_legacy_nfo(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path)
+
+    result = await _handler(repo, resource_store, TWO_SITES).handle(_payload(media_id))
+
+    assert result.success is True and result.result is not None
+    assert [e.site for e in result.result.excluded_sources] == ["javbus"]
+    assert result.result.excluded_sources[0].conflicts_with == ["dmm"]
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None
+    assert meta.series is None
+    assert "javbus" in meta.raw and "javbus" not in meta.source_urls
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None
+    assert (review.status, review.verdict) == (IdentityReviewStatus.PENDING, IdentityVerdict.UNDECIDED)
+    assert review.difference_reasons == [str(DifferenceReason.SOURCE_CONFLICT)]
+    assert {d["field"] for d in review.differences} >= {"release", "runtime", "actors"}
+    assert all(d["site"] == "javbus" for d in review.differences)
+    row = next(d for d in review.differences if d["field"] == "runtime")
+    assert (row["nfo"], row["online"]) == (123, 89)
+
+
+@pytest.mark.asyncio
+async def test_clear_majority_excludes_without_holding(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path)
+
+    result = await _handler(repo, resource_store, THREE_SITES).handle(_payload(media_id))
+
+    assert result.result is not None
+    # javbus 是路由第三位, 主群 2 站 vs 1 站: 排除但不要人看.
+    assert [e.site for e in result.result.excluded_sources] == ["javbus"]
+    assert result.result.excluded_sources[0].needs_review is False
+    assert await repo.get_identity_review_by_media(media_id) is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_nfo_without_finding_does_not_clear_source_conflict(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path, SMALL_NFO)
+
+    await _handler(repo, resource_store, TWO_SITES).handle(_payload(media_id, legacy=True))
+
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+    assert review.difference_reasons == [str(DifferenceReason.SOURCE_CONFLICT)]
+
+
+@pytest.mark.asyncio
+async def test_legacy_nfo_finding_merges_with_source_conflict(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path, BIG_NFO)
+
+    await _handler(repo, resource_store, TWO_SITES).handle(_payload(media_id, legacy=True))
+
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+    assert str(DifferenceReason.SOURCE_CONFLICT) in review.difference_reasons
+    assert "actors_disjoint" in review.difference_reasons
+    sites = {d.get("site") for d in review.differences}
+    assert sites == {None, "javbus"}
+
+
+@pytest.mark.asyncio
+async def test_no_conclusion_clears_source_conflict_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path)
+    await _handler(repo, resource_store, TWO_SITES).handle(_payload(media_id))
+    assert await repo.get_identity_review_by_media(media_id) is not None
+
+    # 没有旧 NFO 的重刮, 这次各站一致: 站级待审清掉.
+    await _handler(repo, resource_store, {"dmm": right(), "javbus": right()}).handle(_payload(media_id))
+
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None
+    assert (review.status, review.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.RECHECKED)
+
+
+@pytest.mark.asyncio
+async def test_no_conclusion_with_legacy_nfo_clears_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    media_id = await _media(repo, tmp_path, SMALL_NFO)
+    await _handler(repo, resource_store, TWO_SITES).handle(_payload(media_id, legacy=True))
+
+    await _handler(repo, resource_store, {"dmm": right()}).handle(_payload(media_id, legacy=True))
+
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_plain_rescrape_keeps_nfo_based_pending_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """没有旧 NFO 的重刮不判断旧 NFO 的身份结论: 旧 NFO 留下的待审保持不动."""
+    media_id = await _media(repo, tmp_path, BIG_NFO)
+    await _handler(repo, resource_store, {"dmm": right()}).handle(_payload(media_id, legacy=True))
+    before = await repo.get_identity_review_by_media(media_id)
+    assert before is not None and before.status is IdentityReviewStatus.PENDING
+
+    await _handler(repo, resource_store, {"dmm": right()}).handle(_payload(media_id))
+
+    after = await repo.get_identity_review_by_media(media_id)
+    assert after is not None and after.status is IdentityReviewStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_scrape_by_number_without_file_still_reports_excluded(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    result = await _handler(repo, resource_store, TWO_SITES).handle(_payload(None))
+
+    assert result.success is True and result.result is not None
+    assert [e.site for e in result.result.excluded_sources] == ["javbus"]
