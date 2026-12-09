@@ -320,6 +320,8 @@ async def test_network_proxy_reaches_requests(monkeypatch: pytest.MonkeyPatch) -
         (RoutineType.R18_IMPORT, TaskType.R18_IMPORT, {"force": True}, {"force": True}),
         (RoutineType.R18_IMPORT, TaskType.R18_IMPORT, {"force": False}, {"force": False}),
         (RoutineType.RESCRAPE, TaskType.RESCRAPE, {"limit": 11}, {"limit": 11}),
+        (RoutineType.POSTER_UPSCALE, TaskType.POSTER_UPSCALE, {"library_id": 3}, {"library_id": 3}),
+        (RoutineType.POSTER_UPSCALE, TaskType.POSTER_UPSCALE, {"library_id": 5}, {"library_id": 5}),
         (RoutineType.RESCRAPE, TaskType.RESCRAPE, {"limit": 55}, {"limit": 55}),
     ],
 )
