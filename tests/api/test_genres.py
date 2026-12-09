@@ -192,3 +192,14 @@ async def test_rename_remembers_the_previous_custom_name(client: AsyncClient, re
         GenreMappingOrigin.MANUAL,
         NTR,
     )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rename_to_another_genres_old_name_explains_it(client: AsyncClient) -> None:
+    other = next(g.code for g in load_genres() if g.ja == "痴女")
+    await client.put(f"genres/{other}/name", json={"zh_cn": "荡妇型"})
+    await client.put(f"genres/{other}/name", json={"zh_cn": "痴女型"})  # 「荡妇型」成了它的旧名
+
+    clash = await client.put(f"genres/{NTR}/name", json={"zh_cn": "荡妇型"})
+
+    assert clash.status_code == 409 and "旧名" in clash.json()["detail"] and "痴女" in clash.json()["detail"]
