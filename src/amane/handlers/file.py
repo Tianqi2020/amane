@@ -723,7 +723,9 @@ async def commit_organized_media_file(
 
 async def _resolve_local(url: str, store: ResourceStore, client: WebClient) -> Path | None:
     """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出)."""
-    return await store.acquire(url, client)
+    path = await store.acquire(url, client)
+    # 整理落盘与写入库内的海报 / 封面: 有有效的超分成品就用成品, 否则是原图.
+    return await store.preferred(url, path) if path is not None else None
 
 
 async def _acquire_first_hit(

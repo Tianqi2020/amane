@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Self
 
@@ -403,6 +404,17 @@ class PosterUpscalePayload(BaseModel):
     )
     media_file_ids: list[int] | None = Field(default=None, description="只处理这些影片文件的海报; 缺省不限")
     limit: int | None = Field(default=None, ge=1, description="单次最多尝试超分的海报数 (成功与失败都计); 空表示不限")
+    window_end: str | None = Field(
+        default=None,
+        pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description=(
+            "截止时刻, 本机时间 HH:MM (取开跑之后最近的那个时刻). 到点做完当前这张就停, 剩余的下次接着做; "
+            "例: 定时 02:00 开跑, 填 08:00. 缺省不限"
+        ),
+    )
+    deadline: datetime | None = Field(
+        default=None, description="截止的绝对时刻 (无时区按本机时间); 与 window_end 同时给出时取更早的"
+    )
     force: bool = Field(
         default=False,
         description=(
@@ -430,6 +442,12 @@ class PosterUpscaleResult(BaseModel):
     """要重新超分、但取不回原图 (下载失败、占位图、派生资源) 而跳过的数; 原因在 ``notes``."""
     notes: list[str] = Field(default_factory=list)
     """跳过项的原因 (最多 20 条)."""
+    stop_reason: str | None = None
+    """提前停下的原因: ``deadline`` 到截止时刻; ``gpu_busy`` 显存被翻译占着且没给截止时刻."""
+    remaining: int = 0
+    """提前停下时还没处理的海报数 (下次运行接着做)."""
+    unloaded: list[str] = Field(default_factory=list)
+    """为让出显存而卸载的 Ollama 模型."""
 
 
 # --- SEMANTIC_INDEX ---

@@ -167,6 +167,8 @@
       }
     },
     "posterUpscale": {
+      "stopped": "到时停止, 剩 {{value}}",
+      "restoreFailed": "无法取回原图 {{value}}",
       "disabled": "超分未启用, 未运行",
       "upscaled": "已超分 {{value}}",
       "placed": "更新库内海报 {{value}}",
@@ -495,9 +497,17 @@
         "label": "数量上限",
         "description": "单次最多尝试超分的海报数; 留空不限"
       },
+      "window_end": {
+        "label": "截止时刻",
+        "description": "本机时间 HH:MM (例 08:00); 到点做完当前这张就停, 剩余的下次接着做. 留空不限"
+      },
+      "deadline": {
+        "label": "绝对截止时间",
+        "description": "绝对截止时刻 (ISO 8601); 与截止时刻同时给出时取更早的"
+      },
       "force": {
         "label": "忽略已超分标记",
-        "description": "对已超分的海报再超分一次 (仍受尺寸与大小阈值限制; 不保留原图, 会在现有图上叠加放大)"
+        "description": "已超分的海报, 若所用参数 (预设、倍数、格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做"
       }
     },
     "series_refresh": {
