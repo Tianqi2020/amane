@@ -19,7 +19,7 @@ CrawlerFactory (缓存实例)
 
 - 演员站与影片站共用 HttpClient / 限速; 实现位于 `crawlers/actor/`, 只注册 `actor_registry` (可以不在影片 `registry`). **双料站**指同一 `SiteName` 在影片 / 演员注册表各有一个类并共用 `site_config`; 不允许在 `site_roles` 中手写双料名单. 两个类的入口主机可以不同 (theporndb 影片走 REST 主机、演员走 GraphQL 主机), 两边的入口主机都必须限速.
 - gFriends 额外依赖 `data_dir` (Filetree 索引缓存与 ETag 记录) 与 `actor_scraping.gfriends_repo`. 校验或下载失败时沿用旧索引并在退避间隔内不重发请求, 上游不可达时不允许每个演员各触发一次超时; ETag 必须随索引一起写, 索引没写成却更新 ETag, 下一次比对会误判为未变化.
-- **能力声明**位于 `CrawlerProfile`: 演员爬虫必须显式给出 `capabilities` (`ACTOR_PROFILE` / `ACTOR_IMAGE`) 与 `genders`; 影片爬虫空 `capabilities` 视为 `film_metadata`. 行为开关一律写在 `traits` (取值见 `SourceTrait`), 与「来源提供什么」分开: `needs_partial` 表示依赖前序聚合结果, 排在第二段执行; `multi_language` 表示消费 `FetchOptions.language`; `uses_file_hash` 表示刮削前需要文件指纹 (扫描不读取文件内容). `site_roles` 只从两个注册表推导配置 schema 用的站点列表 (档案序 = 注册序); 聚合引擎只对声明 `multi_language` 的站点展开 `(site, lang)` 节点. Handler 按 `Actor.gender` 对 `profile().genders` 裁站, 见 [task-system.md](task-system.md). 影片来源的这些声明经 `CrawlerProfile.to_descriptor()` 进入来源目录, 刮削只读目录, 不读实例的 profile; 演员来源不进入目录.
+- **能力声明**位于 `CrawlerProfile`: 演员爬虫必须显式给出 `capabilities` (`ACTOR_PROFILE` / `ACTOR_IMAGE`) 与 `genders`; 影片爬虫空 `capabilities` 视为 `film_metadata`. 行为开关一律写在 `traits` (取值见 `SourceTrait`), 与「来源提供什么」分开: `needs_partial` 表示依赖前序聚合结果, 排在第二段执行; `multi_language` 表示消费 `FetchOptions.language`; `uses_file_hash` 表示刮削前需要文件指纹 (扫描不读取文件内容); `fallback` 表示兜底来源, 不进字段链, 只在聚合第三段按需请求 (见「兜底来源」). `site_roles` 只从两个注册表推导配置 schema 用的站点列表 (档案序 = 注册序); 聚合引擎只对声明 `multi_language` 的站点展开 `(site, lang)` 节点. Handler 按 `Actor.gender` 对 `profile().genders` 裁站, 见 [task-system.md](task-system.md). 影片来源的这些声明经 `CrawlerProfile.to_descriptor()` 进入来源目录, 刮削只读目录, 不读实例的 profile; 演员来源不进入目录.
 
 ## 影片出演者
 
@@ -40,6 +40,15 @@ CrawlerFactory (缓存实例)
 - **前缀表**: `CrawlerProfile.number_prefixes` 是内置表 (`None` = 通用站, 不路由); 数据在 `crawlers/number_prefix_data.py`, 是离线导出的数据文件, 不手改. 来源: mgstage = 站点商品目录三份 sitemap (去掉开头数字段 `200GANA-` 后取字母部分); prestige = `/api/sku/sitemap` 的 `deliveryItemId` (剥离同捆特典前缀后); giga = 本机 r18dev 库里 maker=GIGA 的 dvd_id / content_id 前缀; 三者另并入开发库历史上实际返回过有效结果的前缀. 更新表要重新导出整份, 并用开发库任务结果与日志回放核对「历史成功番号仍被路由到该站」(漏掉数须为 0).
 - **判定**: `Crawler.accepts(query)` (默认恒真). 前缀 = 番号去掉开头数字段后的整段字母 (`MI` 不匹配 `MIDE`), 在内置表 ∪ 站点设置 `extra_number_prefixes` 内为真; `extra_number_prefixes` 的 `re:` 项对整个大写番号 `re.search`. 站点设置 `route_by_number=False` 恒真 (旧行为). prestige 先剥离同捆特典前缀 (`TKTABW-125` 按 `ABW`). official 本就按系列前缀 / 前序 studio 路由, 其 `accepts` = 能解析出厂商官网, 只为在引擎处跳过时省掉每部一条的 search miss 日志.
 - **执行**: 引擎在每段发请求前 (`_drop_unrouted`) 对有 `accepts` 的来源判定, 返回假的节点记成已处理的空结果, 与「来源不可用」同一语义: 不进 `failed` / `sites_queried`, 不调用 `invoke_source`, 不写站点结果. 已有该来源快照的节点照常复用, 不受路由影响. 插件来源没有 `accepts` 时一律参与. 没有「手动指定单站」的入口 (来源只由类型路由决定), 要无视路由就关掉该站的 `route_by_number`.
+
+## 兜底来源 (第三段)
+
+下架片 (DMM 搜不到) 与缺关键字段的片, 靠网页存档里的官方页面兜底. 来源声明 `SourceTrait.FALLBACK`, 由 `aggregate/engine.py` 在前两段与字段装配结束后作为**第三段**执行 (`_run_fallback`); 它们不在字段链上 (`aggregate()` 建图前把 `fallback_sites` 从各字段的站点顺序里去掉, 链上没有未处理节点, 不会中断任何字段), 但仍写在类型路由里 (有码默认路由末尾), 以便沿用站点设置、快照缓存与站点开关. 触发、身份核对与补值规则见 [task-system.md](task-system.md); 纯函数在 `aggregate/fallback.py`.
+
+- **`wayback_dmm`** (`sites/wayback_dmm.py`): 现行 DMM 页面是 dt / dd 与 GraphQL, 存档里的 2017-2020 年旧页是服务端渲染的表格 (`td.nw` 标签 + 值单元格), 单独解析: 标题、简介、配信開始日 (`release_digital`) 与商品発売日 (`release_physical`)、収録時間、出演者、監督、シリーズ、メーカー、レーベル、ジャンル、封面 / 剧照地址 (指向 `pics.dmm.co.jp`, 可能已撤, 撤掉的由图片下载的占位图识别过滤). 网址由 `DmmCrawler.archive_urls` 按检索同一口径的 cid 规则拼出: 配信页 (数字五位零填充) 在前, 通販 DVD 页 (三位) 在后; 每部最多 2 次可用性查询 + 1 次取页. 页面品番必须与网址里的 cid 一致 (存档的 200 也可能是年龄确认页).
+- **`wayback_official`** (`sites/wayback_official.py`): 网址映射复用 `official` 的番号前缀与片商别名表 (别名取前序聚合的片商), 解析复用 `OfficialCrawler.parse_detail_page`; 另加 KMP (km-produce.com, 站方目前打不开): `https://www.km-produce.com/works/<前缀小写>-<数字>`, 前缀表 `crawlers/kmp_prefix_data.py` (本机 r18dev, KMP 占比 >= 80% 且 >= 3 部, <= 3 个字母且 < 95% 的不收; 用户可经站点设置 `extra_number_prefixes` 补充). 每部 1 次可用性查询 + 1 次取页; MARRION / unfinished 的网址带系列目录, 要 CDX 前缀查询, 暂不做.
+- **取页** (`crawlers/archive.py`): 先 `https://archive.org/wayback/available?url=<精确网址>` 查有没有 HTTP 200 的快照, 有才取 `https://web.archive.org/web/<timestamp>id_/<原网址>` (`id_` 是存档时的原始字节, 不带工具栏). 编码按 `charset` 声明解, 声明缺失或对不上依次试 UTF-8 / EUC-JP / CP932. `accepts` 只放行有码 (或未分类) 且拆得出番号的请求; 其余不发任何请求.
+- **限速与出口**: 站点默认设置 `use_proxy=False` (直连, 不走日本出口) 与 `rate_limit=0.25` (每 4 秒一次); 同一出站通道上存档请求另有一个门 (`ArchiveGate`: 串行 + 最小间隔 4 秒, 查可用性与取页共用计时), 并发 1. 429 / 5xx 的退避沿用 `WebClient` 的重试, 不另加.
 
 ## 连通性探测
 

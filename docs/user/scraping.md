@@ -128,8 +128,12 @@
 | giga | giga-web.jp | | | 单一制作商; 自动完成年龄确认, 同一时刻只处理一个请求 |
 | kin8 | kin8tengoku.com | | | 单一制作商, 番号形如 `KIN8-1234`, 类型为欧美 |
 | fc2club | fc2club.top | | | 跳转镜像, 访问不稳定 |
+| wayback_dmm | web.archive.org | 有码 | | 兜底来源「存档：DMM」: 网页存档里的 DMM 旧详情页, 见下方说明 |
+| wayback_official | web.archive.org | 有码 | | 兜底来源「存档：官网」: 网页存档里的制作商官网旧页 (Will / Outvision 集团与 KMP), 见下方说明 |
 
 giga / prestige / mgstage 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. faleno / dahlia / kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
+
+**兜底来源** wayback_dmm / wayback_official 不参与普通的取值顺序: 只在前两段结束后, DMM 没有查到、或简介 / 封面 / 剧照 / 演员仍有空缺时才发请求 (每部最多几次存档查询与一次取页, 直连、每 4 秒一次). 取回的页面要先与其它站的日期、时长、演员、标题核对, 至少两项一致且没有冲突才算同一部影片, 否则丢弃并在任务结果里写明原因 (不进审核); 通过的只补空着的字段, 字段来源显示「存档：DMM」「存档：官网」, 不覆盖已有的值. 存档里的 DMM 页只到 2020 年前后, 官网页要看存档有没有留着. 已经保存过有码路由的设置不会自动带上它们, 需要时在类型路由里加到有码路由的末尾.
 
 ### 演员站点
 
@@ -153,7 +157,7 @@ giga / prestige / mgstage 是片商专属站: 默认只对番号前缀属于它�
 
 | 类型 | 默认路由 |
 |------|----------|
-| 有码 | dmm → javdb → javbus → official |
+| 有码 | dmm → javdb → javbus → official → wayback_dmm → wayback_official |
 | 无码 | javdb → javbus → avsox → freejavbt → 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo |
 | FC2 | javdb → fc2ppvdb → fc2 → freejavbt → airav |
 | 国产 | iqqtv → javdb → airav → freejavbt |
@@ -173,7 +177,7 @@ giga / prestige / mgstage 是片商专属站: 默认只对番号前缀属于它�
 可设置的字段: 标题、演员、标签、发行日期、时长、导演、系列、制作商、发行商、剧情、海报、封面、预告片、剧照、评分.
 
 !!! example "示例"
-    有码影片使用默认路由 dmm → javdb → javbus → official, 并设置:
+    有码影片使用默认路由 dmm → javdb → javbus → official (兜底来源不参与字段优先级), 并设置:
 
     - 字段优先级 → 标题: javdb, airav
     - 字段排除 → 演员: dmm
