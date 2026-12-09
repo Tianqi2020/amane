@@ -7,9 +7,20 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.config import HotSettings
-from amane.db.models import FacetKind, Metadata, MetadataTag, Tag, TagTranslation, TaskType
+from amane.db.models import (
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
+    Metadata,
+    MetadataTag,
+    NfoFieldReview,
+    NfoReviewStatus,
+    Tag,
+    TagTranslation,
+    TaskType,
+)
 from amane.db.repo_types import FacetRename
-from amane.enums import Language
+from amane.enums import Language, MetadataField
 from amane.handlers import NfoFieldSyncPayload, NfoTagRepairHandler, NfoTagRepairPayload
 from amane.handlers import nfo_tag_repair as module
 
@@ -102,9 +113,9 @@ async def test_repair_removes_generated_and_splits_glued_tags(repo: Repository) 
         "中出し·4P",
         "T28",
         "50％OFFセール第7弾",
-        "分辨率:1080P",
-        "片商: X",
     }
+    # 本来就没有影片关联的候选不是这次换掉的, 不动.
+    assert {"分辨率:1080P", "片商: X"} <= names
     assert "帧率:60FPS" in names
     assert {"4K", "OL", "3P・4P", "谜·4P", "SM", "116SHN"} <= names
     assert (
@@ -115,9 +126,7 @@ async def test_repair_removes_generated_and_splits_glued_tags(repo: Repository) 
         result.glued_split,
         result.glued_unknown_skipped,
     ) == (4, 3, 3, 1, 2, 1)
-    assert result.tags_deleted == len(
-        {"中文字幕", "MIDE", "OL·4P", "中出し·4P", "T28", "50％OFFセール第7弾", "分辨率:1080P", "片商: X"}
-    )
+    assert result.tags_deleted == len({"中文字幕", "MIDE", "OL·4P", "中出し·4P", "T28", "50％OFFセール第7弾"})
 
     second = await _handler(repo).handle(NfoTagRepairPayload())
 
@@ -246,3 +255,109 @@ async def test_old_rename_payload_without_extra_still_deserializes() -> None:
     )
     assert payload.renames == [FacetRename(kind=FacetKind.TAG, old="甲", new="乙")]
     assert payload.renames[0].extra == []
+
+
+async def _add_rule(repo: Repository, source: str, action: FacetRuleAction, target: str | None = None) -> None:
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.TAG, source_name=source, action=action, target_name=target))
+        await session.commit()
+
+
+async def test_glued_split_goes_through_tag_governance_rules(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["OL·4P", "巨乳"], "AAA-002": ["痴女·4P"], "AAA-003": ["OL", "痴女", "3P・4P"]})
+    await _add_rule(repo, "OL", FacetRuleAction.BLOCK)
+    await _add_rule(repo, "痴女", FacetRuleAction.ALIAS, "痴女系")
+
+    result = (await _handler(repo).handle(NfoTagRepairPayload())).result
+
+    assert result is not None
+    # 被屏蔽的 X 不写 (只留 3P・4P), 别名的 X 写成目标名.
+    assert await _tags_of(repo, "AAA-001") == ["3P・4P", "巨乳"]
+    assert await _tags_of(repo, "AAA-002") == ["痴女系", "3P・4P"]
+    assert result.glued_blocked == 1
+    syncs = {(r.old, r.new, tuple(r.extra)) for p in await _syncs(repo) for r in p.renames}
+    assert ("OL·4P", "3P・4P", ()) in syncs
+    assert ("痴女·4P", "痴女系", ("3P・4P",)) in syncs
+
+
+async def test_glued_split_drops_generated_parts(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["OL", "中文字幕·4P", "3P・4P"]})
+
+    await _handler(repo).handle(NfoTagRepairPayload())
+
+    assert await _tags_of(repo, "AAA-001") == ["OL", "3P・4P"]
+
+
+async def test_only_replaced_tags_are_deleted(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["中文字幕", "巨乳"]})
+    # 没有影片的候选标签 (这里是库里本来就孤立的同类名) 不是这次换掉的, 不动.
+    await _add_unlinked(repo, "50％OFFセール第1弾")
+
+    result = (await _handler(repo).handle(NfoTagRepairPayload())).result
+
+    assert result is not None
+    assert "50％OFFセール第1弾" in await _entity_names(repo)
+    assert "中文字幕" not in await _entity_names(repo)
+    assert result.tags_deleted == 1
+
+
+async def test_sync_task_failure_does_not_lose_the_change(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _seed(repo, {"AAA-001": ["OL·4P", "OL", "3P・4P"], "AAA-002": ["50％OFFセール第1弾", "巨乳"]})
+    original = type(repo).create_task
+    failed = False
+
+    async def flaky(self: Repository, *args: object, **kwargs: object) -> object:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise RuntimeError("down")
+        return await original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(repo), "create_task", flaky)
+        with pytest.raises(RuntimeError):
+            await _handler(repo).handle(NfoTagRepairPayload())
+    # 同步任务先于改库提交: 失败时库里没改, 重跑能把改动与同步一并做完.
+    assert await _tags_of(repo, "AAA-002") == ["50％OFFセール第1弾", "巨乳"]
+
+    result = (await _handler(repo).handle(NfoTagRepairPayload())).result
+
+    assert result is not None and result.films_changed == 2
+    renames = {(r.old, r.new) for p in await _syncs(repo) for r in p.renames}
+    assert {("OL·4P", "OL"), ("50％OFFセール第1弾", "")} <= renames
+
+
+async def test_repair_cleans_tag_review_candidates(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["巨乳"], "BBB-002": ["巨乳"]})
+    first = await repo.get_metadata_by_number("AAA-001")
+    second = await repo.get_metadata_by_number("BBB-002")
+    assert first is not None and first.id is not None and second is not None and second.id is not None
+    clean = NfoFieldReview(
+        metadata_id=0, field=MetadataField.TAGS, status=NfoReviewStatus.PENDING, nfo_value=["巨乳"], online_value=["OL"]
+    )
+    dirty = NfoFieldReview(
+        metadata_id=0,
+        field=MetadataField.TAGS,
+        status=NfoReviewStatus.PENDING,
+        nfo_value=["中文字幕", "BBB", "巨乳", "OL·4P", "帧率:60FPS"],
+        online_value=["期間限定セール", "单体作品"],
+    )
+    other = NfoFieldReview(
+        metadata_id=0, field=MetadataField.TITLE, status=NfoReviewStatus.PENDING, nfo_value="中文字幕", online_value="x"
+    )
+    await repo.replace_nfo_reviews(first.id, [clean])
+    await repo.replace_nfo_reviews(second.id, [dirty, other])
+
+    result = (await _handler(repo).handle(NfoTagRepairPayload())).result
+
+    assert result is not None and result.reviews_cleaned == 1
+    rows, _ = await repo.list_nfo_reviews(metadata_id=second.id, limit=10)
+    by_field = {row.review.field: row.review for row in rows}
+    assert by_field[MetadataField.TAGS].nfo_value == ["巨乳", "OL", "3P・4P"]
+    assert by_field[MetadataField.TAGS].online_value == ["单体作品"]
+    assert by_field[MetadataField.TITLE].nfo_value == "中文字幕"
+    rows, _ = await repo.list_nfo_reviews(metadata_id=first.id, limit=10)
+    assert rows[0].review.nfo_value == ["巨乳"]
+
+    again = (await _handler(repo).handle(NfoTagRepairPayload())).result
+    assert again is not None and again.reviews_cleaned == 0
