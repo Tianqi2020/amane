@@ -163,6 +163,17 @@ class TestCrawlerAccepts:
         assert c.accepts(SearchQuery("STARS-414"))
         assert not c.accepts(SearchQuery("MIDE-824"))
 
+    def test_routes_by_prefix_three_cases(self) -> None:
+        from amane.crawlers.sites.javdb import JavDBCrawler
+
+        assert _crawler(GigaCrawler).routes_by_prefix() is True  # 专属站, 默认开路由
+        assert _crawler(GigaCrawler, SiteConfig(route_by_number=False)).routes_by_prefix() is False  # 路由关了
+        assert _crawler(JavDBCrawler).routes_by_prefix() is False  # 通用站
+
+    def test_fallback_enabled_follows_setting(self) -> None:
+        assert _crawler(GigaCrawler).fallback_enabled() is True
+        assert _crawler(GigaCrawler, SiteConfig(fallback_route=False)).fallback_enabled() is False
+
     def test_builtin_tables_not_empty(self) -> None:
         assert {"GHKR"} <= GIGA_PREFIXES
         assert {"ABW", "ONEZ"} <= PRESTIGE_PREFIXES
@@ -173,6 +184,7 @@ class TestConfig:
     def test_defaults(self) -> None:
         cfg = SiteConfig()
         assert cfg.route_by_number is True
+        assert cfg.fallback_route is True
         assert cfg.extra_number_prefixes == []
 
     def test_normalizes_and_rejects_bad_regex(self) -> None:
