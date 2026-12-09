@@ -111,7 +111,7 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert result.attr_dropped == 8
     assert result.mapped > 0 and result.kept > 0
     assert result.pending_review == 3  # 羞辱、辱め、完全没见过的写法
-    assert result.seeded == 353
+    assert result.seeded == 337
     assert result.tags_after < result.tags_before
     mapping = (await repo.get_genre_mappings([genre_key("完全没见过的写法")]))[genre_key("完全没见过的写法")]
     assert mapping.action is GenreMappingAction.REVIEW and mapping.origin is GenreMappingOrigin.RULE
@@ -247,7 +247,7 @@ async def test_seed_does_not_overwrite_existing_rows(repo: Repository) -> None:
 
     await repo.set_genre_mapping("羞辱", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="羞辱")
     added = await repo.seed_genre_mappings(load_seed())
-    assert added == 352
+    assert added == 336
     row: GenreMapping = (await repo.get_genre_mappings([genre_key("羞辱")]))[genre_key("羞辱")]
     assert row.origin is GenreMappingOrigin.MANUAL and row.action is GenreMappingAction.KEEP
 
@@ -353,3 +353,26 @@ async def test_targeted_run_finds_films_by_raw_name_of_a_review_row(repo: Reposi
     assert outcome.result is not None and outcome.result.films_changed == 1
     assert await _tags_of(repo, "AAA-001") == ["凌辱", "巨乳"]
     assert await _tags_of(repo, "AAA-002") == ["別の写法"]
+
+
+@pytest.mark.parametrize(
+    ("glued", "expected"),
+    [
+        ("中出し·4P", ["中出", "多P"]),
+        ("淫乱·ハード系·4P", ["淫乱、重口", "多P"]),
+        ("ハーレム·4P", ["后宫", "多P"]),
+        ("キス·接吻·4P", ["接吻", "多P"]),
+        ("パンスト·タイツ·4P", ["连裤袜", "多P"]),
+        ("ハイビジョン·4P", ["多P"]),  # 左半边是属性类, 丢弃; 4P 保留
+        ("汗だく·4P", ["流汗", "多P"]),
+        ("スレンダー·4P", ["苗条", "多P"]),
+        ("パイズリ·4P", ["乳交", "多P"]),
+    ],
+)
+async def test_glued_four_p_tags_split_into_genre_and_multi_p(
+    repo: Repository, glued: str, expected: list[str]
+) -> None:
+    await _seed(repo, {"AAA-001": [glued]})
+    outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
+    assert outcome.result is not None and outcome.result.split == 1
+    assert await _tags_of(repo, "AAA-001") == expected

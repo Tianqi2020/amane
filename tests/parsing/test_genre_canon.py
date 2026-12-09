@@ -28,7 +28,7 @@ def test_catalog_data_is_consistent() -> None:
     assert all(g.zh_cn_name and g.zh_tw_name for g in genres)
     codes = {g.code for g in genres}
     seed = load_seed()
-    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 353
+    assert len(seed) == len({genre_key(row.alias) for row in seed}) == 337
     assert all(row.code in codes for row in seed if row.action is GenreMappingAction.MAP)
     assert all(row.keep_name for row in seed if row.action is GenreMappingAction.KEEP)
 
