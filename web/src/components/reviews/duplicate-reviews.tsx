@@ -25,6 +25,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatFileSize } from "@/lib/utils";
+import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly DuplicateReviewStatus[];
@@ -121,7 +122,10 @@ export function DuplicateReviews() {
         color: "red",
       }),
     // 409 时后台也可能刷新了待确认项, 成败都重取列表.
-    onSettled: () => queryClient.invalidateQueries({ queryKey: listDuplicateReviewsQueryKey() }),
+    onSettled: () => {
+      invalidateTaskGroupQueries(queryClient);
+      return queryClient.invalidateQueries({ queryKey: listDuplicateReviewsQueryKey() });
+    },
   });
 
   function decide(item: DuplicateReviewItem, action: DuplicateAction) {
