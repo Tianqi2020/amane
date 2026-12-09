@@ -345,7 +345,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
     async def _update_library_posters(
         self,
         cand: PosterCandidate,
-        libraries: Mapping[int | None, Library],
+        libraries: Mapping[int, Library],
         batch: TrashBatch,
         result: PosterUpscaleResult,
     ) -> None:
@@ -355,7 +355,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             return
         source = self._store.served(record)[0]
         for media, metadata in cand.media:
-            library = libraries.get(media.library_id)
+            library = libraries.get(media.library_id) if media.library_id is not None else None
             if library is None:
                 continue
             try:

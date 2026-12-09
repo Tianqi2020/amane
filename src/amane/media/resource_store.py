@@ -484,9 +484,9 @@ class ResourceStore:
         """有效的超分成品: 登记过、文件在盘上且大小对得上、并且是由现在这份原图做出的."""
         sr = (record.meta or {}).get("sr")
         info = sr.get("file") if isinstance(sr, dict) else None
-        if not isinstance(info, dict) or not isinstance(info.get("path"), str):
+        if not isinstance(sr, dict) or not isinstance(info, dict) or not isinstance(info.get("path"), str):
             return None
-        if sr.get("src_sha256") != record.content_hash:  # type: ignore[union-attr]
+        if sr.get("src_sha256") != record.content_hash:
             return None
         path = self.sr_dir / info["path"]
         try:
