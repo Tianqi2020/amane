@@ -5731,13 +5731,13 @@ export type OrganizeSubmission = {
     /**
      * Write Nfo
      *
-     * 覆盖 Library.write_nfo; None 沿用库设置
+     * 覆盖去向库的 write_nfo; None 表示执行时取去向库设置
      */
     write_nfo?: boolean | null;
     /**
      * Copy Resources
      *
-     * 覆盖 Library.copy_resources; None 沿用库设置
+     * 覆盖去向库的 copy_resources; None 表示执行时取去向库设置
      */
     copy_resources?: Array<DownloadableResource> | null;
     /**
