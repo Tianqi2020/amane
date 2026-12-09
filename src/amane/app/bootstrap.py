@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..agent import AgentService, ResultCache
+from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.token import resolve_api_token, resolve_image_token
 from ..db.embeddings import EmbeddingStore
@@ -121,7 +122,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
     )
 
-    logger.info("starting amane service", data_dir=str(cold.data_dir))
+    logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
 
     # 测试模式账本: 随进程一份, 路径固定在数据目录下; 开关随热配置 (启动与每次 rebuild 同步).
     journal = ChangeJournal(journal_path_for(cold.data_dir))
