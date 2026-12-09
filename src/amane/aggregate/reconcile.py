@@ -77,7 +77,7 @@ class FieldComparison:
                 return None
 
 
-def _norm_text(value: str) -> str:
+def norm_text(value: str) -> str:
     """全半角、大小写、空白与标点差异不算不同."""
     text = unicodedata.normalize("NFKC", value).casefold()
     return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZC")
@@ -122,9 +122,9 @@ def values_agree(name: MetadataField, a: FieldValue, b: FieldValue) -> bool:
         return a == b
     if isinstance(a, list) and isinstance(b, list):
         # 列表按集合比较: 顺序不同不算冲突.
-        return {_norm_text(x) for x in a} == {_norm_text(x) for x in b}
+        return {norm_text(x) for x in a} == {norm_text(x) for x in b}
     if isinstance(a, str) and isinstance(b, str):
-        return _norm_text(a) == _norm_text(b)
+        return norm_text(a) == norm_text(b)
     return False
 
 
@@ -252,9 +252,9 @@ def _by_field(comparisons: Sequence[FieldComparison]) -> dict[MetadataField, Fie
 
 def _norm_set(value: FieldValue | None) -> set[str]:
     if isinstance(value, list):
-        return {n for item in value if (n := _norm_text(item))}
+        return {n for item in value if (n := norm_text(item))}
     if isinstance(value, str):
-        n = _norm_text(value)
+        n = norm_text(value)
         return {n} if n else set()
     return set()
 

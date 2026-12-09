@@ -1,0 +1,379 @@
+"""站级身份核对: 各站之间互相核对「是不是同一部片」, 把认错片的站排除在取值之外.
+
+聚合把类型路由里的站全部查一遍, 某站把同番号的另一部片认成了这部时, 它的值会混进来.
+本模块纯函数 (不读配置与数据库): 每对站比日期 / 时长 / 演员 / 标题四个维度, 按「同一片」边并查集分群,
+站数最多的群为主群 (并列取含路由最靠前站的群), 与主群多数成员判为「不同片」的站被排除.
+旧 NFO (``local_nfo``) 不参与: 它与网上的核对由旧 NFO 导入流程负责.
+"""
+
+import re
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from enum import StrEnum
+from typing import Any
+
+from ..crawlers.models import MediaMetadata
+from ..enums import SiteName
+from .reconcile import norm_text
+
+DATE_AGREE_DAYS = 60
+"""任一对日期相差不超过它算一致 (实体版与配信日常差几周)."""
+DATE_CONFLICT_DAYS = 180
+"""所有日期组合都超过它才算冲突."""
+RUNTIME_TOLERANCE_MINUTES = 10
+RUNTIME_TOLERANCE_RATIO = 0.1
+"""时长差不超过 max(10 分钟, 较大值的 10%) 算一致."""
+KANA_MIN_RATIO = 0.2
+"""标题里假名至少占这么多非空白字符才参与比对 (中文标题不比)."""
+TITLE_AGREE_DICE = 0.5
+TITLE_CONFLICT_DICE = 0.15
+TITLE_CONTAINMENT_MIN_CHARS = 4
+
+MIN_AGREE_FOR_SAME = 2
+MIN_CONFLICT_FOR_DIFFERENT = 2
+
+LOCAL_NFO = str(SiteName.LOCAL_NFO)
+
+_BRACKETS = re.compile(r"\([^)]*\)")
+_NUMBER_PREFIX = re.compile(r"^\s*\d{0,4}[a-z]{1,10}[-_]?\d{1,6}(?![a-z0-9])\s*")
+
+
+class Dimension(StrEnum):
+    DATE = "date"
+    RUNTIME = "runtime"
+    ACTORS = "actors"
+    TITLE = "title"
+
+
+class Relation(StrEnum):
+    SAME = "same"
+    DIFFERENT = "different"
+    UNSURE = "unsure"
+
+
+DIMENSION_FIELD: dict[Dimension, str] = {
+    Dimension.DATE: "release",
+    Dimension.RUNTIME: "runtime",
+    Dimension.ACTORS: "actors",
+    Dimension.TITLE: "title",
+}
+"""比对维度对应的元数据字段名 (身份待审的差异行用它)."""
+
+
+def norm_person_name(name: str) -> str:
+    """演员名比对键: NFKC、去括号及其中的别名、去空白."""
+    text = unicodedata.normalize("NFKC", name)
+    text = _BRACKETS.sub("", text)
+    return norm_text(text)
+
+
+def _parse_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.replace("/", "-")[:10])
+    except ValueError:
+        return None
+
+
+def _is_kana(ch: str) -> bool:
+    return "぀" <= ch <= "ヿ"
+
+
+def _title_core(title: str | None, actors: Sequence[str]) -> tuple[str, bool]:
+    """去掉开头番号与末尾演员名后的归一标题, 以及它是否含足够假名 (不够则不参与比对)."""
+    if not title:
+        return "", False
+    text = unicodedata.normalize("NFKC", title).casefold()
+    text = _NUMBER_PREFIX.sub("", text, count=1)
+    core = norm_text(text)
+    names = sorted({n for n in (norm_person_name(a) for a in actors) if n}, key=len, reverse=True)
+    stripped = True
+    while stripped and core:
+        stripped = False
+        for name in names:
+            if core.endswith(name) and len(core) > len(name):
+                core = core.removesuffix(name)
+                stripped = True
+    visible = [ch for ch in core if not ch.isspace()]
+    kana_ok = bool(visible) and sum(1 for ch in visible if _is_kana(ch)) / len(visible) >= KANA_MIN_RATIO
+    return core, kana_ok
+
+
+@dataclass(frozen=True)
+class SiteView:
+    """一个站参与核对的取值 (同站多个语言节点合并, 取任一有值的)."""
+
+    site: str
+    dates: tuple[date, ...] = ()
+    runtime: int | None = None
+    actors: frozenset[str] = frozenset()
+    title_core: str = ""
+    title_comparable: bool = False
+    # 展示用原值 (身份待审的差异行).
+    release_text: str | None = None
+    title_text: str | None = None
+    actor_names: tuple[str, ...] = ()
+
+
+def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteView]:
+    """``items`` 是 (站名, 结果) 按路由顺序; None 与旧 NFO 跳过, 同站的多个节点合并, 视图顺序按站首次出现."""
+    merged: dict[str, dict[str, Any]] = {}
+    for site, meta in items:
+        if meta is None or site == LOCAL_NFO:
+            continue
+        acc = merged.setdefault(site, {"dates": [], "runtime": None, "actors": [], "title": None, "release_text": None})
+        for value in (meta.release_physical, meta.release_digital, meta.release):
+            parsed = _parse_date(value)
+            if parsed is not None and parsed not in acc["dates"]:
+                acc["dates"].append(parsed)
+        if acc["release_text"] is None:
+            acc["release_text"] = meta.release_physical or meta.release_digital or meta.release
+        if acc["runtime"] is None and meta.runtime:
+            acc["runtime"] = meta.runtime
+        if not acc["actors"]:
+            acc["actors"] = [a.name for a in meta.actors if a.name]
+        if acc["title"] is None and meta.title:
+            acc["title"] = meta.title
+    views: list[SiteView] = []
+    for site, acc in merged.items():
+        core, ok = _title_core(acc["title"], acc["actors"])
+        views.append(
+            SiteView(
+                site=site,
+                dates=tuple(acc["dates"]),
+                runtime=acc["runtime"],
+                actors=frozenset(n for n in (norm_person_name(a) for a in acc["actors"]) if n),
+                title_core=core,
+                title_comparable=ok,
+                release_text=acc["release_text"],
+                title_text=acc["title"],
+                actor_names=tuple(acc["actors"]),
+            )
+        )
+    return views
+
+
+@dataclass(frozen=True)
+class PairComparison:
+    a: str
+    b: str
+    agree: tuple[Dimension, ...]
+    conflict: tuple[Dimension, ...]
+
+    @property
+    def relation(self) -> Relation:
+        if len(self.conflict) >= MIN_CONFLICT_FOR_DIFFERENT:
+            return Relation.DIFFERENT
+        if len(self.agree) >= MIN_AGREE_FOR_SAME and not self.conflict:
+            return Relation.SAME
+        return Relation.UNSURE
+
+
+def _bigrams(text: str) -> set[str]:
+    return {text[i : i + 2] for i in range(len(text) - 1)}
+
+
+def _compare_dates(a: SiteView, b: SiteView) -> bool | None:
+    """True 一致, False 冲突, None 中性或缺值."""
+    if not a.dates or not b.dates:
+        return None
+    gaps = [abs((x - y).days) for x in a.dates for y in b.dates]
+    if min(gaps) <= DATE_AGREE_DAYS:
+        return True
+    if min(gaps) > DATE_CONFLICT_DAYS:
+        return False
+    return None
+
+
+def _compare_runtime(a: SiteView, b: SiteView) -> bool | None:
+    if a.runtime is None or b.runtime is None:
+        return None
+    gap = abs(a.runtime - b.runtime)
+    return gap <= max(RUNTIME_TOLERANCE_MINUTES, max(a.runtime, b.runtime) * RUNTIME_TOLERANCE_RATIO)
+
+
+def _compare_actors(a: SiteView, b: SiteView) -> bool | None:
+    if not a.actors or not b.actors:
+        return None
+    return bool(a.actors & b.actors)
+
+
+def _compare_title(a: SiteView, b: SiteView) -> bool | None:
+    if not (a.title_comparable and b.title_comparable):
+        return None
+    x, y = a.title_core, b.title_core
+    shorter = min(len(x), len(y))
+    if shorter >= TITLE_CONTAINMENT_MIN_CHARS and (x in y or y in x):
+        return True
+    gx, gy = _bigrams(x), _bigrams(y)
+    if not gx or not gy:
+        return True if x == y else None
+    dice = 2 * len(gx & gy) / (len(gx) + len(gy))
+    if dice >= TITLE_AGREE_DICE:
+        return True
+    if dice < TITLE_CONFLICT_DICE:
+        return False
+    return None
+
+
+_COMPARERS = (
+    (Dimension.DATE, _compare_dates),
+    (Dimension.RUNTIME, _compare_runtime),
+    (Dimension.ACTORS, _compare_actors),
+    (Dimension.TITLE, _compare_title),
+)
+
+
+def compare_views(a: SiteView, b: SiteView) -> PairComparison:
+    agree: list[Dimension] = []
+    conflict: list[Dimension] = []
+    for dim, fn in _COMPARERS:
+        verdict = fn(a, b)
+        if verdict is True:
+            agree.append(dim)
+        elif verdict is False:
+            conflict.append(dim)
+    return PairComparison(a.site, b.site, tuple(agree), tuple(conflict))
+
+
+@dataclass
+class SiteExclusion:
+    """一个被排除的站: 与主群哪些站不是同一部、冲突在哪些维度, 以及要不要人看."""
+
+    site: str
+    main_sites: list[str]
+    conflicts_with: list[str]
+    dimensions: list[str]
+    comparisons: dict[str, dict[str, list[str]]]
+    """主群成员 -> {"agree": [...], "conflict": [...]}, 只含能比出结论的成员."""
+    differences: list[dict[str, Any]]
+    """身份待审的差异行: ``nfo`` 是主群取值, ``online`` 是该站取值."""
+    needs_review: bool = False
+    cache_keys: list[str] = field(default_factory=list)
+    """被排除的节点 (站 + 语言), 由引擎填入."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "site": self.site,
+            "cache_keys": list(self.cache_keys),
+            "main_sites": list(self.main_sites),
+            "conflicts_with": list(self.conflicts_with),
+            "dimensions": list(self.dimensions),
+            "comparisons": {k: {kk: list(vv) for kk, vv in v.items()} for k, v in self.comparisons.items()},
+            "differences": [dict(d) for d in self.differences],
+            "needs_review": self.needs_review,
+        }
+
+
+@dataclass
+class Judgement:
+    main: tuple[str, ...]
+    excluded: dict[str, SiteExclusion]
+
+
+def _display_value(view: SiteView, dim: Dimension) -> Any:
+    match dim:
+        case Dimension.DATE:
+            return view.release_text
+        case Dimension.RUNTIME:
+            return view.runtime
+        case Dimension.ACTORS:
+            return list(view.actor_names) or None
+        case Dimension.TITLE:
+            return view.title_text
+
+
+def _exclusion_for(view: SiteView, main_views: Sequence[SiteView], needs_review: bool) -> SiteExclusion | None:
+    """与主群里能比出结论的成员相比, 判为「不同片」的占一半以上 (且至少 1 个) 才排除."""
+    decided = [(m, compare_views(m, view)) for m in main_views]
+    decided = [(m, p) for m, p in decided if p.relation is not Relation.UNSURE]
+    different = [(m, p) for m, p in decided if p.relation is Relation.DIFFERENT]
+    if not different or len(different) * 2 < len(decided):
+        return None
+    dims = [dim for dim, _ in _COMPARERS if any(dim in p.conflict for _, p in different)]
+    differences: list[dict[str, Any]] = []
+    for dim in dims:
+        online = _display_value(view, dim)
+        main_value = next((v for m in main_views if (v := _display_value(m, dim)) is not None), None)
+        differences.append({"field": DIMENSION_FIELD[dim], "nfo": main_value, "online": online, "site": view.site})
+    return SiteExclusion(
+        site=view.site,
+        main_sites=[m.site for m in main_views],
+        conflicts_with=[m.site for m, _ in different],
+        dimensions=[str(d) for d in dims],
+        comparisons={
+            m.site: {"agree": [str(d) for d in p.agree], "conflict": [str(d) for d in p.conflict]} for m, p in decided
+        },
+        differences=differences,
+        needs_review=needs_review,
+    )
+
+
+def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Judgement:
+    """对一批站做完整核对. ``first_site`` 是路由顺序第一的站 (默认取 ``views`` 的第一个), 它被排除要人看."""
+    if not views:
+        return Judgement(main=(), excluded={})
+    order = {v.site: i for i, v in enumerate(views)}
+    parent = {v.site: v.site for v in views}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, a in enumerate(views):
+        for b in views[i + 1 :]:
+            if compare_views(a, b).relation is Relation.SAME:
+                parent[find(a.site)] = find(b.site)
+    groups: dict[str, list[str]] = {}
+    for v in views:
+        groups.setdefault(find(v.site), []).append(v.site)
+    main_sites = max(groups.values(), key=lambda g: (len(g), -order[g[0]]))
+    by_site = {v.site: v for v in views}
+    main_views = [by_site[s] for s in main_sites]
+    first = first_site if first_site is not None else views[0].site
+
+    excluded: dict[str, SiteExclusion] = {}
+    for v in views:
+        if v.site in main_sites:
+            continue
+        group_size = len(groups[find(v.site)])
+        exclusion = _exclusion_for(v, main_views, needs_review=group_size == len(main_sites) or v.site == first)
+        if exclusion is not None:
+            excluded[v.site] = exclusion
+    return Judgement(main=tuple(main_sites), excluded=excluded)
+
+
+def judge_new_sites(
+    new_views: Sequence[SiteView], main_views: Sequence[SiteView], first_site: str | None = None
+) -> dict[str, SiteExclusion]:
+    """第二段新增的站: 各自与第一段已定的主群比, 不改主群. 主群只有一站时与新站站数相同, 同样要人看."""
+    if not main_views:
+        return judge_sites(new_views, first_site).excluded
+    out: dict[str, SiteExclusion] = {}
+    for v in new_views:
+        if any(v.site == m.site for m in main_views):
+            continue
+        exclusion = _exclusion_for(v, main_views, needs_review=len(main_views) == 1 or v.site == first_site)
+        if exclusion is not None:
+            out[v.site] = exclusion
+    return out
+
+
+def exclusions_by_key(
+    exclusions: Mapping[str, SiteExclusion], nodes: Iterable[tuple[str, str]]
+) -> dict[str, SiteExclusion]:
+    """把按站的排除展开成按节点 (cache_key): ``nodes`` 是 (站名, cache_key)."""
+    out: dict[str, SiteExclusion] = {}
+    for site, key in nodes:
+        exclusion = exclusions.get(site)
+        if exclusion is None:
+            continue
+        if key not in exclusion.cache_keys:
+            exclusion.cache_keys.append(key)
+        out[key] = exclusion
+    return out
