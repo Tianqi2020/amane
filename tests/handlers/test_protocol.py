@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
+from amane.db.models import FacetKind
 from amane.handlers import models as handler_models
 from amane.handlers.models import (
     ActorPushResult,
@@ -20,6 +21,8 @@ from amane.handlers.models import (
     DeleteResult,
     DiscardRestoreResult,
     DiscardResult,
+    FacetDedupResult,
+    NfoFieldSyncResult,
     OrganizeResult,
     R18ImportResult,
     RefreshResult,
@@ -145,6 +148,11 @@ RESULT_CASES = [
         DiscardRestoreResult(metadata_id=1, restored=["/lib/A/a.mp4"], cleared_only=False, nfo="unchanged"),
         id="discard_restore",
     ),
+    pytest.param(
+        FacetDedupResult(kind=FacetKind.STUDIO, auto_merged=2, pending=1, skipped=0, llm_used=True),
+        id="facet_dedup",
+    ),
+    pytest.param(NfoFieldSyncResult(patched=3, unchanged=1, not_found=2, reorganize_tasks=1), id="nfo_field_sync"),
     pytest.param(
         SemanticBenchmarkResult(
             backend="Core ML",

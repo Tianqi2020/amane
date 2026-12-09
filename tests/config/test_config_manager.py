@@ -16,6 +16,7 @@ from amane.config import (
     ConfigManager,
     DiscardConfig,
     DownloadableResource,
+    FacetDedupConfig,
     HotSettings,
     MediaServerConfig,
     NetworkConfig,
@@ -922,3 +923,28 @@ def test_discard_config_cleans_values() -> None:
     assert config.password == "pw"
     assert config.preset_reasons == ["a", "b"]
     assert DiscardConfig().preset_reasons
+
+
+@pytest.mark.parametrize(
+    ("update", "ok"),
+    [
+        ({}, True),
+        ({"min_confidence": 0}, True),
+        ({"min_confidence": 1}, True),
+        ({"min_confidence": 1.01}, False),
+        ({"min_confidence": -0.1}, False),
+        ({"auto_merge": False, "sync_nfo": False}, True),
+    ],
+)
+def test_facet_dedup_config_validation(update: dict, ok: bool) -> None:
+    if ok:
+        FacetDedupConfig.model_validate(update)
+    else:
+        with pytest.raises(ValidationError):
+            FacetDedupConfig.model_validate(update)
+
+
+def test_facet_dedup_config_defaults() -> None:
+    config = HotSettings().facet_dedup
+
+    assert (config.min_confidence, config.auto_merge, config.sync_nfo) == (0.8, True, True)

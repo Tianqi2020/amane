@@ -76,6 +76,9 @@ def test_folder_key(value: str, expected: str) -> None:
         ("A", [], False),
         ("A", [None, None, None], False),
         ("A", ["  "], False),
+        ("SWITCH(SWITCH)", ["SWITCH（SWITCH）"], True),
+        ("Foo-Bar", ["foo bar"], True),
+        ("ワンズファクトリ", ["ワンズファクトリー"], False),
     ],
 )
 def test_folder_matches(folder: str, candidates: list[str | None], expected: bool) -> None:
