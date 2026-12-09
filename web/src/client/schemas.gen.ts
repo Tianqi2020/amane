@@ -2430,6 +2430,41 @@ export const DesktopResponseSchema = {
     title: 'DesktopResponse'
 } as const;
 
+export const DisagreementMajoritySchema = {
+    properties: {
+        value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Value'
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        }
+    },
+    type: 'object',
+    required: [
+        'value',
+        'sites'
+    ],
+    title: 'DisagreementMajority'
+} as const;
+
 export const DiscardArchiveStatusSchema = {
     properties: {
         archive_path: {
@@ -3107,6 +3142,40 @@ export const ErrorRowSchema = {
     ],
     title: 'ErrorRow',
     description: '回合异常; 文案直接进助手气泡.'
+} as const;
+
+export const ExcludedSourceSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        conflicts_with: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Conflicts With'
+        },
+        dimensions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Dimensions'
+        },
+        needs_review: {
+            type: 'boolean',
+            title: 'Needs Review',
+            default: false
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'ExcludedSource',
+    description: '站级身份核对排除的站: 它和主群多数站认成了不同的片, 取值与拼接字段都不含它.'
 } as const;
 
 export const FacetBatchActionSchema = {
@@ -4400,6 +4469,69 @@ export const FeedUpdateRequestSchema = {
     },
     type: 'object',
     title: 'FeedUpdateRequest'
+} as const;
+
+export const FieldDisagreementSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        chosen_site: {
+            type: 'string',
+            title: 'Chosen Site'
+        },
+        chosen: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Chosen'
+        },
+        majority: {
+            $ref: '#/components/schemas/DisagreementMajority'
+        },
+        values: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Values'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'chosen_site',
+        'chosen',
+        'majority',
+        'values'
+    ],
+    title: 'FieldDisagreement',
+    description: '取值站之外有多数站彼此一致却与取值不同的字段; 只记录, 不改值.'
 } as const;
 
 export const FileItemSchema = {
@@ -5755,6 +5887,17 @@ export const IdentityDifferenceSchema = {
                 }
             ],
             title: 'Online'
+        },
+        site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Site'
         }
     },
     type: 'object',
@@ -5764,7 +5907,7 @@ export const IdentityDifferenceSchema = {
         'online'
     ],
     title: 'IdentityDifference',
-    description: '旧 NFO 与网上不一致的一项 (标题仅供参考).'
+    description: '旧 NFO 与网上不一致的一项 (标题仅供参考); 带 ``site`` 的是站级身份核对的一项.'
 } as const;
 
 export const IdentityResolutionSchema = {
@@ -13376,6 +13519,20 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Translation Failed'
+        },
+        excluded_sources: {
+            items: {
+                $ref: '#/components/schemas/ExcludedSource'
+            },
+            type: 'array',
+            title: 'Excluded Sources'
+        },
+        field_disagreements: {
+            items: {
+                $ref: '#/components/schemas/FieldDisagreement'
+            },
+            type: 'array',
+            title: 'Field Disagreements'
         }
     },
     type: 'object',

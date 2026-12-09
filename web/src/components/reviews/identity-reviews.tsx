@@ -261,6 +261,11 @@ function ReviewRow({
         )}
       </Table.Td>
       <Table.Td>
+        {item.differences.some((d) => d.site != null) && (
+          <Text size="xs" c="dimmed">
+            {t("identity.sourceNote")}
+          </Text>
+        )}
         <Table withRowBorders={false} verticalSpacing={2} horizontalSpacing="xs">
           <Table.Thead>
             <Table.Tr>
@@ -271,9 +276,13 @@ function ReviewRow({
           </Table.Thead>
           <Table.Tbody>
             {item.differences.map((d) => (
-              <Table.Tr key={d.field}>
+              <Table.Tr key={`${d.field}:${d.site ?? ""}`}>
                 <Table.Td>
-                  <Text size="xs">{t(`fields.${d.field}`)}</Text>
+                  <Text size="xs">
+                    {d.site != null
+                      ? t("identity.siteField", { field: t(`fields.${d.field}`), site: d.site })
+                      : t(`fields.${d.field}`)}
+                  </Text>
                 </Table.Td>
                 <Table.Td>
                   <Text size="xs" style={{ wordBreak: "break-word" }}>
