@@ -151,10 +151,14 @@ class HttpClient:
         """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``.
 
         默认 cookie 只发给站点域名 (入口地址与 ``base_url`` 的注册域) 及其子域; 其它主机 (图片 CDN、第三方)
-        不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 不受此限.
+        不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 在站外照发, 但爬虫普遍传 ``cookies=self.cookies``
+        (已含配置的值): 站外 URL 上与默认 cookie 同名且同值的项一并剔除, 配置的值不外泄.
         """
-        if not self._default_cookies or not self._covers(url):
+        if not self._default_cookies:
             return dict(cookies) if cookies else None
+        if not self._covers(url):
+            outside = {k: v for k, v in (cookies or {}).items() if self._default_cookies.get(k) != v}
+            return outside or None
         now = time.time()
         gone = expired_names(self._cookie_expires, now)
         if gone:
