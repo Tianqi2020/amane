@@ -5328,7 +5328,7 @@ export type NfoRetryItemKind = 'field' | 'identity';
 /**
  * NfoRetryOutcome
  */
-export type NfoRetryOutcome = 'decided' | 'pending' | 'rescrape' | 'skipped';
+export type NfoRetryOutcome = 'decided' | 'pending' | 'rescrape' | 'skipped' | 'failed';
 
 /**
  * NfoRetryRequest
@@ -5390,6 +5390,10 @@ export type NfoRetryResponse = {
      * Rescrape Task Ids
      */
     rescrape_task_ids: Array<number>;
+    /**
+     * Organize Task Ids
+     */
+    organize_task_ids: Array<number>;
 };
 
 /**
@@ -5428,6 +5432,10 @@ export type NfoRetryStatus = {
      * Failed
      */
     failed: number;
+    /**
+     * Organize Queued
+     */
+    organize_queued: number;
     /**
      * Busy Field Review Ids
      */
@@ -10573,6 +10581,22 @@ export type NfoRetryStatusResponses = {
 };
 
 export type NfoRetryStatusResponse = NfoRetryStatusResponses[keyof NfoRetryStatusResponses];
+
+export type CancelNfoRetryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/nfo-reviews/retry/cancel';
+};
+
+export type CancelNfoRetryResponses = {
+    /**
+     * Successful Response
+     */
+    200: NfoRetryStatus;
+};
+
+export type CancelNfoRetryResponse = CancelNfoRetryResponses[keyof CancelNfoRetryResponses];
 
 export type ListSeriesFolderReviewsData = {
     body?: never;

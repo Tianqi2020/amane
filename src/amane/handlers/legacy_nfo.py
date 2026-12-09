@@ -229,6 +229,24 @@ def difference_summary(comparisons: Sequence[FieldComparison]) -> list[dict[str,
     return out
 
 
+IDENTITY_QUESTION_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, *_IDENTITY_SHOWN)
+"""交给大模型的身份问题涉及的字段 (``adjudicator.build_identity_block`` 取同一组)."""
+
+
+def identity_context(comparisons: Sequence[FieldComparison], shown: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """身份问题涉及、却没进差异摘要的字段 (两边一致或只有一边有值) 的两边取值, 带 ``context`` 标记.
+
+    与差异摘要存在同一列里, 让手动重试能原样重建当时的身份问题; 界面只显示没有标记的项.
+    """
+    listed = {str(item["field"]) for item in shown}
+    by_field = {c.field: c for c in comparisons}
+    return [
+        {"field": str(name), "nfo": c.nfo, "online": c.online, "context": True}
+        for name in IDENTITY_QUESTION_FIELDS
+        if str(name) not in listed and (c := by_field.get(name)) is not None
+    ]
+
+
 def judge_identity(
     assessment: DifferenceAssessment,
     comparisons: Sequence[FieldComparison],
@@ -253,11 +271,12 @@ def judge_identity(
         return None
     else:
         verdict, confidence, reason = IdentityVerdict.LOW_CONFIDENCE, identity.confidence, identity.reason
+    shown = difference_summary(comparisons)
     return IdentityFinding(
         verdict=verdict,
         confidence=confidence,
         reason=reason,
         file_duration=file_duration,
         difference_reasons=[str(r) for r in assessment.reasons],
-        differences=difference_summary(comparisons),
+        differences=[*shown, *identity_context(comparisons, shown)],
     )
