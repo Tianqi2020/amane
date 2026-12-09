@@ -13,7 +13,7 @@ from amane.db.models import TaskType
 from amane.enums import DownloadableResource
 from amane.handlers import models as handler_models
 from amane.observability.recorder import task_dir_for
-from tests.helpers import finish_task
+from tests.helpers import finish_task, requires_symlink
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -580,6 +580,7 @@ class TestTaskRecord:
         assert resp.headers.get("content-type") == "application/zip"
         assert resp.content[:2] == b"PK"
 
+    @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")
     async def test_scope_path_lands_on_real_path(self, client: AsyncClient, repo: Repository, safe_path: Path):
         """范围路径与库路径同一形式: 文件选择器给的是真实路径, 别名写法必须先解析为真实路径再入队."""
