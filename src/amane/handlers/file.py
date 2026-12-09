@@ -64,6 +64,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.duplicates import nfo_version
+from ..organize.legacy_assets import LegacyAssets, find_legacy_assets
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import single_library_series_template_error
@@ -571,6 +572,14 @@ async def reconcile_organize_intents(repo: Repository, safe_dirs: Sequence[Path]
     )
 
 
+def _organized_note(dest_name: str, legacy_resources: Sequence[str]) -> str:
+    """工作记录「说明」列: 去向库, 以及线上没有可用资源时改用了源目录旧资源."""
+    notes = [f"到 {dest_name}"] if dest_name else []
+    if legacy_resources:
+        notes.append("线上无可用资源, 用了源目录旧资源: " + "、".join(legacy_resources))
+    return "; ".join(notes)
+
+
 @dataclass
 class FileOperationsResult:
     outcome: PlaceOutcome
@@ -580,6 +589,8 @@ class FileOperationsResult:
     """CONFLICT 时被占用的目标路径."""
     subtitle_conflicts: list[SubtitleConflict] = field(default_factory=list)
     error: str | None = None
+    legacy_resources: list[str] = field(default_factory=list)
+    """线上没有可用资源、改用源目录旧文件的资源类别 (thumb / poster / fanart / trailer / extrafanart)."""
 
 
 async def execute_file_operations(
@@ -601,6 +612,7 @@ async def execute_file_operations(
     trash_batch: TrashBatch | None = None,
     before_move: Callable[[Path, Path], Awaitable[None]] | None = None,
     subtitle_extensions: Sequence[str] | None = None,
+    source_library: Library | None = None,
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_external_subtitle``.
 
@@ -614,6 +626,9 @@ async def execute_file_operations(
     视频已经落到新位置, 调用方必须据此把数据库路径提交过去.
 
     ``subtitle_extensions`` 是在源视频旁发现字幕的扩展名, 应取源文件所在库的设置; None 时取 ``library`` 的设置.
+
+    ``source_library`` 是源文件所在库: 线上拿不到某类资源 (无 URL / 下载失败 / 占位图) 时, 按它的模板与常见命名在
+    源目录里找旧资源, 复制 (不是移动) 到新位置. 未传时只按常见命名找.
     """
     source_path = await existing_disk_path(Path(media_file.path))
     if source_path is None:
@@ -634,10 +649,11 @@ async def execute_file_operations(
         return FileOperationsResult(outcome=PlaceOutcome.FAILED, error=check.error)
 
     # 下载图片; 水印打在库路径副本上, 不能修改 Resource 原图.
-    if web_client and download_images:
+    legacy_used: list[str] = []
+    if download_images:
         logger.debug("downloading images via store", number=metadata.number)
         kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
-        await _download_images_via_store(
+        legacy_used = await _download_images_via_store(
             metadata,
             resource_store,
             web_client,
@@ -649,6 +665,8 @@ async def execute_file_operations(
             watermark_dir=watermark_dir,
             library=library,
             trash_batch=trash_batch,
+            source_video=source_path,
+            source_library=source_library,
         )
 
     # 发现字幕: 必须在视频移动前检查同目录.
@@ -746,7 +764,10 @@ async def execute_file_operations(
     if org_result.outcome is PlaceOutcome.PLACED:
         logger.debug("file operations done", number=metadata.number, dest=str(org_result.dest), mode=str(move_mode))
         return FileOperationsResult(
-            outcome=PlaceOutcome.PLACED, dest=org_result.dest, subtitle_conflicts=subtitle_conflicts
+            outcome=PlaceOutcome.PLACED,
+            dest=org_result.dest,
+            subtitle_conflicts=subtitle_conflicts,
+            legacy_resources=legacy_used,
         )
     logger.debug("file operations failed", number=metadata.number, error=org_result.error)
     return FileOperationsResult(outcome=PlaceOutcome.FAILED, error=org_result.error)
@@ -838,6 +859,7 @@ async def apply_file_operations(
         trash_batch=trash_batch,
         before_move=_record_intent,
         subtitle_extensions=library.subtitle_extensions,
+        source_library=library,
     )
     if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
         await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
@@ -1123,6 +1145,9 @@ def _place_library_images(
     watermark_dir: Path | None,
     library_root: Path | None = None,
     trash_batch: TrashBatch | None = None,
+    thumb_legacy: bool = False,
+    poster_legacy: bool = False,
+    trailer_target: Path | None = None,
 ) -> bool:
     # 复制封面 / 海报 / 预告片 / extrafanart 到库路径. keep 时已有产物不动, 水印也只打在本次写出的图上.
     # fanart 没有刮削来源, 内容取 thumb, 随 thumb 一同重写.
@@ -1141,17 +1166,20 @@ def _place_library_images(
         keep=keep,
     ) as placer:
         if thumb_local is not None and DownloadableResource.thumb in kinds:
-            placer.place(thumb_local, paths.thumb, cover=True)
-            placer.place(thumb_local, paths.fanart)
+            # 旧资源按原样复制 (旧刮削器可能已经打过水印, 不再叠一层), 且只补新位置缺的那张, 不覆盖已有的.
+            if not (thumb_legacy and paths.thumb.exists()):
+                placer.place(thumb_local, paths.thumb, cover=not thumb_legacy)
+            if not (thumb_legacy and paths.fanart.exists()):
+                placer.place(thumb_local, paths.fanart)
 
         if DownloadableResource.poster in kinds:
             if poster_local is not None:
-                placer.place(poster_local, paths.poster, cover=True)
+                placer.place(poster_local, paths.poster, cover=not poster_legacy)
             elif thumb_local is not None:
                 placer.place_cropped_poster(thumb_local, paths.poster)
 
         if trailer_local is not None and DownloadableResource.trailer in kinds:
-            trailer_verified = _place_trailer(placer, trailer_local, paths.trailer)
+            trailer_verified = _place_trailer(placer, trailer_local, trailer_target or paths.trailer)
 
         # 已有剧照目录视为一整套, 不往里混入命名规则不同的新图.
         extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
@@ -1204,18 +1232,20 @@ def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path) -> bo
     return True
 
 
-@in_thread
-def _is_nonempty_file(path: Path) -> bool:
+def _is_nonempty_file_sync(path: Path) -> bool:
     try:
         return path.is_file() and path.stat().st_size > 0
     except OSError:
         return False
 
 
+_is_nonempty_file = in_thread(_is_nonempty_file_sync)
+
+
 async def _download_images_via_store(
     metadata: Metadata,
     store: ResourceStore,
-    client: WebClient,
+    client: WebClient | None,
     paths: ResolvedPaths,
     config: HotSettings | None,
     kinds: set[DownloadableResource],
@@ -1224,20 +1254,25 @@ async def _download_images_via_store(
     watermark_dir: Path | None = None,
     library: Library | None = None,
     trash_batch: TrashBatch | None = None,
-) -> None:
-    """优先用 Resource 已有文件; 缺失则现场 acquire.
+    source_video: Path | None = None,
+    source_library: Library | None = None,
+) -> list[str]:
+    """优先用 Resource 已有文件; 缺失则现场 acquire. 返回改用源目录旧资源的类别.
+
+    线上没有可用资源 (无 URL / 下载失败 / 占位图, 或没有网络客户端) 的类别, 在 ``source_video`` 所在目录找旧刮削
+    留下的同类文件 (见 ``organize/legacy_assets.py``), 复制到新位置; 线上有可用资源时不用旧的.
 
     剧照文件名在这里渲染: 补零宽度取决于本轮剧照数量, 只有拿到文件列表后才定得下来.
     """
     thumb_local = None
     if DownloadableResource.thumb in kinds:
         thumb_urls = metadata.thumb_urls
-        thumb_local = await acquire_first_local(thumb_urls, store, client) if thumb_urls else None
+        thumb_local = await acquire_first_local(thumb_urls, store, client) if thumb_urls and client else None
 
     poster_local = None
     if DownloadableResource.poster in kinds:
         poster_urls = metadata.poster_urls
-        poster_local = await acquire_first_local(poster_urls, store, client) if poster_urls else None
+        poster_local = await acquire_first_local(poster_urls, store, client) if poster_urls and client else None
 
     trailer_url: str | None = None
     trailer_local = None
@@ -1249,7 +1284,12 @@ async def _download_images_via_store(
             if trailer_local is not None:
                 trailer_url = url
                 break
-        if trailer_local is None and metadata.trailer_urls and not await _is_nonempty_file(paths.trailer):
+        if (
+            trailer_local is None
+            and client is not None
+            and metadata.trailer_urls
+            and not await _is_nonempty_file(paths.trailer)
+        ):
             trailer_url, trailer_local = await _acquire_first_hit(
                 metadata.trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES
             )
@@ -1257,9 +1297,61 @@ async def _download_images_via_store(
     extrafanart: list[Path] = []
     if DownloadableResource.extrafanart in kinds:
         extrafanart_by_site = metadata.extrafanart_urls
-        if extrafanart_by_site:
+        if extrafanart_by_site and client is not None:
             priority = list(extrafanart_by_site.keys())
             extrafanart = await store.acquire_extrafanart(extrafanart_by_site, priority, client)
+
+    # 线上没拿到的类别回退到源目录旧资源. 预告片: 库里已有预告片 (已入库) 时不回退, 与线上同一口径.
+    legacy_used: list[str] = []
+    thumb_legacy = poster_legacy = False
+    trailer_target = paths.trailer
+    present = await _present_targets(paths)
+    wanted_missing = (
+        (DownloadableResource.thumb in kinds and thumb_local is None and not {"thumb", "fanart"} <= present)
+        or (DownloadableResource.poster in kinds and poster_local is None and "poster" not in present)
+        or (
+            DownloadableResource.trailer in kinds
+            and trailer_local is None
+            and not await _is_nonempty_file(paths.trailer)
+        )
+        or (DownloadableResource.extrafanart in kinds and not extrafanart)
+    )
+    if source_video is not None and wanted_missing:
+        legacy = await _find_legacy_assets(source_video, metadata, source_library, paths)
+        if DownloadableResource.thumb in kinds and thumb_local is None and not {"thumb", "fanart"} <= present:
+            # fanart 与 thumb 同源: 没有旧 thumb 时用旧 fanart 顶上. 新位置已有的那张不被旧文件覆盖 (见 _place_library_images).
+            thumb_local = legacy.thumb or legacy.fanart
+            if thumb_local is not None:
+                thumb_legacy = True
+                legacy_used.append("thumb")
+        if (
+            DownloadableResource.poster in kinds
+            and poster_local is None
+            and "poster" not in present
+            and legacy.poster is not None
+        ):
+            poster_local, poster_legacy = legacy.poster, True
+            legacy_used.append("poster")
+        if (
+            DownloadableResource.trailer in kinds
+            and trailer_local is None
+            and legacy.trailer is not None
+            and not await _is_nonempty_file(paths.trailer)
+        ):
+            trailer_local = legacy.trailer
+            if legacy.trailer.suffix.lower() != paths.trailer.suffix.lower():
+                trailer_target = paths.trailer.with_suffix(legacy.trailer.suffix)
+            legacy_used.append("trailer")
+        if DownloadableResource.extrafanart in kinds and not extrafanart and legacy.extrafanart:
+            extrafanart = legacy.extrafanart
+            legacy_used.append("extrafanart")
+        if legacy_used:
+            logger.info(
+                "online resources unavailable, copied legacy files from source directory",
+                number=metadata.number,
+                kinds=legacy_used,
+                source_dir=str(source_video.parent),
+            )
 
     # 名字与源文件成对落地: 文件名模板只能在这里渲染, 宽度取决于本轮张数.
     extrafanart_targets: list[tuple[str, Path]] = []
@@ -1281,12 +1373,46 @@ async def _download_images_via_store(
         watermark_dir=watermark_dir,
         library_root=Path(library.path) if library is not None else None,
         trash_batch=trash_batch,
+        thumb_legacy=thumb_legacy,
+        poster_legacy=poster_legacy,
+        trailer_target=trailer_target,
     )
     if trailer_verified and trailer_url is not None:
         try:
             await store.invalidate(trailer_url)
         except Exception as exc:  # 删缓存是回收空间, 失败 (例如文件被并发任务占用) 不影响整理结果
             logger.warning("failed to evict trailer cache", url=trailer_url, error=str(exc))
+    return legacy_used
+
+
+@in_thread
+def _present_targets(paths: ResolvedPaths) -> set[str]:
+    """新位置上已经有内容的图片类目标 (旧资源只补缺, 不覆盖已有的)."""
+    named = {"thumb": paths.thumb, "poster": paths.poster, "fanart": paths.fanart}
+    return {name for name, path in named.items() if _is_nonempty_file_sync(path)}
+
+
+@in_thread
+def _find_legacy_assets(
+    source_video: Path, metadata: Metadata, source_library: Library | None, paths: ResolvedPaths
+) -> LegacyAssets:
+    """旧资源与新位置同一路径 (原地整理) 的候选被跳过; 新位置剧照目录已有内容时不再往里混旧剧照."""
+    assets = find_legacy_assets(
+        source_video,
+        metadata,
+        source_library,
+        target_thumb=paths.thumb,
+        target_poster=paths.poster,
+        target_fanart=paths.fanart,
+        target_trailer=paths.trailer,
+        target_extrafanart_dir=paths.extrafanart_dir,
+    )
+    try:
+        if assets.extrafanart and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir()):
+            assets.extrafanart = []
+    except OSError:
+        assets.extrafanart = []
+    return assets
 
 
 @in_thread
@@ -1652,7 +1778,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             number=_metadata.number,
                             source=_path,
                             dest=result.dest,
-                            note=(f"到 {_dest_name}" if _dest_name else "") if placed else (result.error or ""),
+                            note=_organized_note(_dest_name, result.legacy_resources)
+                            if placed
+                            else (result.error or ""),
                         )
 
                     await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
@@ -1694,7 +1822,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                     number=metadata.number,
                                     source=path_str,
                                     dest=fop_result.dest,
-                                    note=f"到 {dest_library.name}" if dest_library is not None else "",
+                                    note=_organized_note(
+                                        dest_library.name if dest_library is not None else "",
+                                        fop_result.legacy_resources,
+                                    ),
                                 )
                             if collect_prune:
                                 prune_candidates.update(ancestor_dirs(file_path, library_root=library_root))
