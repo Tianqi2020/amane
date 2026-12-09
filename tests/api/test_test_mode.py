@@ -225,3 +225,14 @@ async def test_status_and_clear_agree_on_stores_of_failed_preserve(client: Async
     assert (await client.get("test-mode")).json()["residues"] == []
     assert (await client.post("test-mode/clear-residues")).json() == {"removed": 0, "failed": []}
     assert stored.parent.is_dir()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_config_switch_toggles_journal_and_status(client: AsyncClient) -> None:
+    """test_mode.enabled: 经 PATCH /config 修改后, 账本的启用状态与 /test-mode 的 enabled 随之改变."""
+    seen: dict[bool, tuple[bool, bool]] = {}
+    for enabled in (True, False):
+        resp = await client.patch("config", json={"test_mode": {"enabled": enabled}})
+        assert resp.status_code == 200
+        seen[enabled] = (get_journal().active, (await client.get("test-mode")).json()["enabled"])
+    assert seen == {True: (True, True), False: (False, False)}
