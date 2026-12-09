@@ -7939,6 +7939,16 @@ export type ScrapeResult = {
      */
     translation_failed?: Array<string>;
     /**
+     * Actor Sources
+     */
+    actor_sources?: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Warnings
+     */
+    warnings?: Array<string>;
+    /**
      * Duration Check Failed
      */
     duration_check_failed?: boolean;

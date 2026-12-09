@@ -48,7 +48,7 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 | 字段类型 | 存储方式 | 取舍 |
 |----------|---------|----------|
-| 单源字段 (`title`, `studio`, `plot`, ...) | 沿链取首个非空值; 列表型 (演员 / 标签 / 导演) 整份列表取首个非空 | 覆盖大多数场景 | 覆盖大多数场景 |
+| 单源字段 (`title`, `studio`, `plot`, ...) | 沿链取首个非空值; 列表型 (标签 / 导演) 整份列表取首个非空; 演员见 `aggregate/engine.py::_merge_actor_lists`: 首个非空来源为主选 (javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单), 链上别的来源完整包含它且人更多时改用该来源, 互不包含时不在名单里的人要出现在至少两个独立站点才补入, 男优不因此补入; 同一人按名字写法与演员库别名表判断 | 覆盖大多数场景 | 覆盖大多数场景 |
 | 聚合类 URL (`poster_urls`, `thumb_urls`, ...) | list, 按字段站点顺序拼接各站非空值 (相同 URL 保留首次), 物化后成功者前置 (见 [task-system.md](task-system.md)) | 下载时顺序尝试, 某站失效不需重新刮削 |
 | `extrafanart_urls` / `scores` | `dict[site, …]` 按站点分组; **首项即取值** (剧照集与单值评分都取第一个站点) | 集合与量表都站点特异. 顺序参与真值: 剧照的键序变化必须落库并通知下游; 评分的键序变化只需落库. `scores` 是归一后的十分制, 原分与来源满分只存在 `raw` 快照里 |
 | `rating` | 综合评分, 派生列; 不是真值, 不进 `MetadataFields` | 由 `aggregate/rating.py::compute_rating` 按 `scores`、`raw` 中各站 `score_count` 与锁定集合派生: 评分被锁定或 `rating.mode = priority` 时取 `scores` 首值, 否则人数加权并做贝叶斯修正. 写入时重算: `upsert_metadata` / `update_metadata` 写完列后计算; `merge_metadata_entries` 不重算. 全库重算 `recompute_ratings` 分批各取一次写锁, 只写变化的行, 不改 `updated_at`, 触发时机为进程启动与热配置 `rating` 段变化. 排序、NFO `<rating>` 与 API `score` 读生效分 (见下一行), 综合评分为空时回退 `scores` 首值 |
