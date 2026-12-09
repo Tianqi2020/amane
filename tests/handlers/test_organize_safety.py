@@ -771,3 +771,66 @@ async def test_intent_problem_worklog_only_with_targets_and_deduped(repo: Reposi
     assert await reconcile_organize_intents(repo, None) == (0, 0, 1)
     rows = next(iter(target_root.glob("*.csv"))).read_text(encoding="utf-8-sig").strip().splitlines()
     assert len(rows) == 2  # 表头 + 一行
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reconcile_keeps_intent_when_samefile_errors(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """判不出源与目标是不是同一个文件 (samefile 出错) 时偏向不删: 保留意图, 源原样在."""
+    import os as _os
+
+    from amane.enums import MoveMode
+
+    lib_root = tmp_path / "lib"
+    (lib_root / "a").mkdir(parents=True)
+    (lib_root / "b").mkdir()
+    src = lib_root / "a" / "x.mp4"
+    dest = lib_root / "b" / "x.mp4"
+    src.write_bytes(b"same bytes")
+    dest.write_bytes(b"same bytes")
+    st = src.stat()
+    _os.utime(dest, (st.st_atime, st.st_mtime))
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False)
+    assert lib.id is not None
+    media = await repo.create_media_file(lib.id, path=str(src), number="X-1", status=MediaFileStatus.SCRAPED)
+    assert media.id is not None
+    await repo.begin_organize_intent(
+        media.id,
+        source_path=str(src),
+        dest_path=str(dest),
+        library_root=lib.path,
+        dest_library_id=None,
+        move_mode=str(MoveMode.MOVE),
+    )
+
+    def _boom(self: Path, other: object) -> bool:
+        raise OSError("transient")
+
+    monkeypatch.setattr(Path, "samefile", _boom)
+    assert await reconcile_organize_intents(repo) == (0, 0, 1)
+    assert src.read_bytes() == b"same bytes"
+    assert dest.read_bytes() == b"same bytes"
+    assert [i.media_file_id for i in await repo.list_organize_intents()] == [media.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_wait_detached_organize_gives_up_after_limit() -> None:
+    """被丢下的收尾一直不结束: 等待到上限就让本任务失败, 不静默挂住."""
+    import asyncio
+
+    from amane.handlers import file as file_mod
+
+    blocker = asyncio.Event()
+    task = asyncio.create_task(blocker.wait())
+    file_mod._DETACHED[987654] = task
+    try:
+        with pytest.raises(file_mod.DetachedOrganizeBusyError):
+            await file_mod.wait_detached_organize(timeout=0.05)
+        with pytest.raises(file_mod.DetachedOrganizeBusyError):
+            await file_mod.wait_detached_organize(987654, timeout=0.05)
+        await file_mod.wait_detached_organize(111, timeout=0.05)  # 别的文件不受影响
+    finally:
+        file_mod._DETACHED.pop(987654, None)
+        blocker.set()
+        await task
