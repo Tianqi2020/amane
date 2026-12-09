@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -24,6 +24,7 @@ from amane.media.resource_store import (
 )
 from amane.net.egress import EgressPolicy
 from amane.net.http import RateLimiters, WebClient
+from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -262,8 +263,9 @@ class TestUpscaleInPlace:
         assert await resource_store.purge_orphan_products() == (0, 0)
         assert late.exists()
 
-    @pytest.mark.asyncio
-    async def test_orphan_sweep_does_not_follow_junction_or_symlink(self, resource_store: ResourceStore):
+    @staticmethod
+    def _victim_outside_sr(resource_store: ResourceStore) -> tuple[Path, Path]:
+        """sr 目录之外放一个超过宽限期的文件, 返回 (victim, sr 目录)."""
         outside = resource_store.data_dir.parent / "outside-sr"
         outside.mkdir(parents=True, exist_ok=True)
         victim = outside / "victim.jpg"
@@ -272,20 +274,27 @@ class TestUpscaleInPlace:
         os.utime(victim, (old, old))
         sr = resource_store.sr_dir
         sr.mkdir(parents=True, exist_ok=True)
+        return victim, sr
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(sys.platform != "win32", reason="junction 只存在于 Windows")
+    async def test_orphan_sweep_does_not_follow_junction(self, resource_store: ResourceStore):
+        victim, sr = self._victim_outside_sr(resource_store)
         junction = sr / "jn"
-        made = (
-            subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(junction), str(outside)], capture_output=True, check=False
-            ).returncode
-            == 0
-        )
-        if not made:
-            try:
-                junction.symlink_to(outside, target_is_directory=True)
-                made = True
-            except OSError:
-                pytest.skip("无法建立联接 / 符号链接")
-        assert made and (junction / "victim.jpg").exists()
+        make_junction(junction, victim.parent)
+        assert (junction / "victim.jpg").exists()
+
+        assert await resource_store.purge_orphan_products() == (0, 0)
+
+        assert victim.exists()
+
+    @pytest.mark.asyncio
+    @requires_symlink
+    async def test_orphan_sweep_does_not_follow_symlink(self, resource_store: ResourceStore):
+        victim, sr = self._victim_outside_sr(resource_store)
+        link = sr / "jn"
+        link.symlink_to(victim.parent, target_is_directory=True)
+        assert (link / "victim.jpg").exists()
 
         assert await resource_store.purge_orphan_products() == (0, 0)
 
