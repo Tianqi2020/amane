@@ -13,6 +13,10 @@ from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
 from .models import Actor, ActorAlias
 
+#: 写会话 ``info`` 里记录本事务新建的演员 id (``set[int]``) 的键. ``Repository._write_session`` 在事务提交、释放写锁之后
+#: 取走它交给「新演员」钩子 (入队 ACTOR_SCRAPE), 所以所有经 ``resolve_actor_by_name`` 新建演员的入口都被覆盖.
+CREATED_ACTORS_KEY = "created_actor_ids"
+
 
 async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
     """按 position 保序; 不含展示名."""
@@ -61,6 +65,8 @@ async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: boo
     actor = Actor(name=name)
     session.add(actor)
     await session.flush()
+    if actor.id is not None:
+        session.info.setdefault(CREATED_ACTORS_KEY, set()).add(actor.id)
     return actor
 
 
