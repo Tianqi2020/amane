@@ -1832,14 +1832,6 @@
   "reason": "ブルマ"
  },
  {
-  "alias": "中出し·4P",
-  "action": "map",
-  "code": "ky",
-  "keep_name": null,
-  "confidence": 0.8,
-  "reason": "中出し，·4P为后缀"
- },
- {
   "alias": "妄想族",
   "action": "map",
   "code": "aqkq",
@@ -1856,22 +1848,6 @@
   "reason": "痴女"
  },
  {
-  "alias": "淫乱·ハード系·4P",
-  "action": "map",
-  "code": "ma",
-  "keep_name": null,
-  "confidence": 0.9,
-  "reason": "淫乱、ハード系"
- },
- {
-  "alias": "独占配信·4P",
-  "action": "attr",
-  "code": null,
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "独占"
- },
- {
   "alias": "Training",
   "action": "map",
   "code": "n4",
@@ -1886,14 +1862,6 @@
   "keep_name": null,
   "confidence": 0.85,
   "reason": "花嫁"
- },
- {
-  "alias": "美少女·4P",
-  "action": "map",
-  "code": "me",
-  "keep_name": null,
-  "confidence": 0.9,
-  "reason": "美少女"
  },
  {
   "alias": "动画角色",
@@ -1942,14 +1910,6 @@
   "keep_name": null,
   "confidence": 0.95,
   "reason": "ナンパ"
- },
- {
-  "alias": "单体作品·4P",
-  "action": "map",
-  "code": "lq",
-  "keep_name": null,
-  "confidence": 0.9,
-  "reason": "単体作品"
  },
  {
   "alias": "50％OFFセール第2弾",
@@ -2024,14 +1984,6 @@
   "reason": "ネコミミ"
  },
  {
-  "alias": "ギリモザ·4P",
-  "action": "map",
-  "code": "a4bq",
-  "keep_name": null,
-  "confidence": 0.9,
-  "reason": "ギリモザ"
- },
- {
   "alias": "感谢祭",
   "action": "attr",
   "code": null,
@@ -2056,22 +2008,6 @@
   "reason": "促销"
  },
  {
-  "alias": "キス·接吻·4P",
-  "action": "map",
-  "code": "aa7a",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "キス・接吻"
- },
- {
-  "alias": "パンスト·タイツ·4P",
-  "action": "map",
-  "code": "ie",
-  "keep_name": null,
-  "confidence": 0.9,
-  "reason": "パンスト"
- },
- {
   "alias": "AI生成作品",
   "action": "attr",
   "code": null,
@@ -2094,14 +2030,6 @@
   "keep_name": null,
   "confidence": 0.8,
   "reason": "番号/厂牌"
- },
- {
-  "alias": "ハイビジョン·4P",
-  "action": "attr",
-  "code": null,
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "画质"
  },
  {
   "alias": "ケイ·エム·プロデュース他30％OFF",
@@ -2136,14 +2064,6 @@
   "reason": "モデル"
  },
  {
-  "alias": "汗だく·4P",
-  "action": "map",
-  "code": "aa4q",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "汗だく"
- },
- {
   "alias": "50％OFFセール第8弾",
   "action": "attr",
   "code": null,
@@ -2158,38 +2078,6 @@
   "keep_name": null,
   "confidence": 0.5,
   "reason": "联名/发行形式"
- },
- {
-  "alias": "スレンダー·4P",
-  "action": "map",
-  "code": "bm",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "スレンダー"
- },
- {
-  "alias": "パイズリ·4P",
-  "action": "map",
-  "code": "pa",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "パイズリ"
- },
- {
-  "alias": "美乳·4P",
-  "action": "map",
-  "code": "d4",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "美乳"
- },
- {
-  "alias": "OL·4P",
-  "action": "map",
-  "code": "a4",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "OL"
  },
  {
   "alias": "ムーディーズキャンペーン",
@@ -2208,14 +2096,6 @@
   "reason": "促销"
  },
  {
-  "alias": "巨乳·4P",
-  "action": "map",
-  "code": "pq",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "巨乳"
- },
- {
   "alias": "黑人",
   "action": "map",
   "code": "arlq",
@@ -2230,14 +2110,6 @@
   "keep_name": null,
   "confidence": 0.98,
   "reason": "促销"
- },
- {
-  "alias": "女教师·4P",
-  "action": "map",
-  "code": "i4",
-  "keep_name": null,
-  "confidence": 0.95,
-  "reason": "女教師"
  },
  {
   "alias": "PRESTIGE 40%OFF促销",
@@ -2696,14 +2568,6 @@
   "reason": "样本有開脚軟体バレリーナ，属于身体柔软特技，标准表没有对应"
  },
  {
-  "alias": "ハーレム·4P",
-  "action": "keep",
-  "code": null,
-  "keep_name": "后宫",
-  "confidence": 0.75,
-  "reason": "样本有美女上司2人相部屋，同片常见标签有「后宫」，两者同义"
- },
- {
   "alias": "男の潮吹き",
   "action": "keep",
   "code": null,
@@ -2822,5 +2686,13 @@
   "keep_name": null,
   "confidence": 0.9,
   "reason": "单独的 4P / 3P 即多P"
+ },
+ {
+  "alias": "パンスト·タイツ",
+  "action": "map",
+  "code": "ie",
+  "keep_name": null,
+  "confidence": 0.95,
+  "reason": "拼坏标签拆开后的左半边"
  }
 ]
