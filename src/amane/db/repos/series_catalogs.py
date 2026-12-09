@@ -4,9 +4,8 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
 
-from sqlalchemy import case, func
+from sqlalchemy import case
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -325,11 +324,13 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         summaries.sort(key=lambda s: (-s.counts[SeriesWorkStatus.MISSING], s.catalog.name, s.catalog.id))
         return summaries
 
-    def _alert_stmt(self, *entities: Any) -> Any:
-        """订阅清单里 ``is_new`` 且本地没有 (状态现算为 MISSING) 的作品; 限定版不算."""
-        return (
-            select(*entities)
-            .select_from(SeriesCatalogWork)
+    async def _alert_rows(self, session: AsyncSession) -> list[tuple[SeriesCatalogWork, str]]:
+        """订阅清单里 ``is_new`` 且本地没有 (状态现算为 MISSING) 的作品, 去掉 FANZA 限定版.
+
+        按首次发现新→旧, 再按发售日. 新片通常只有几部, 限定版判定要看所在清单的全部番号, 在 Python 里做.
+        """
+        stmt = (
+            select(SeriesCatalogWork, col(SeriesCatalog.name))
             .join(SeriesCatalog, col(SeriesCatalog.id) == col(SeriesCatalogWork.catalog_id))
             .outerjoin(Metadata, metadata_number_matches(col(SeriesCatalogWork.number)))
             .where(
@@ -337,33 +338,42 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 col(SeriesCatalogWork.is_new),
                 _status_expr() == SeriesWorkStatus.MISSING.value,
             )
+            .order_by(
+                col(SeriesCatalogWork.first_seen_at).desc(),
+                col(SeriesCatalogWork.release).desc(),
+                col(SeriesCatalogWork.id),
+            )
         )
+        rows = [(work, name) for work, name in (await session.exec(stmt)).all()]
+        catalog_ids = list({work.catalog_id for work, _ in rows})
+        if not catalog_ids:
+            return rows
+        numbers: dict[int, list[str]] = {i: [] for i in catalog_ids}
+        number_rows = await session.exec(
+            select(col(SeriesCatalogWork.catalog_id), col(SeriesCatalogWork.number)).where(
+                col(SeriesCatalogWork.catalog_id).in_(catalog_ids)
+            )
+        )
+        for catalog_id, number in number_rows.all():
+            numbers[catalog_id].append(number)
+        limited = {i: limited_edition_numbers(n) for i, n in numbers.items()}
+        return [(w, name) for w, name in rows if canonical_number(w.number) not in limited[w.catalog_id]]
 
     async def list_series_alerts(self, limit: int = 200, offset: int = 0) -> tuple[list[SeriesAlert], int]:
         """新片提醒 (按首次发现新→旧, 再按发售日) 与总数."""
         async with self._session() as session:
-            total = (await session.exec(self._alert_stmt(func.count()))).one()
-            stmt = (
-                self._alert_stmt(SeriesCatalogWork, col(SeriesCatalog.name))
-                .order_by(
-                    col(SeriesCatalogWork.first_seen_at).desc(),
-                    col(SeriesCatalogWork.release).desc(),
-                    col(SeriesCatalogWork.id),
-                )
-                .limit(limit)
-                .offset(offset)
-            )
-            rows = (await session.exec(stmt)).all()
-            series = await self._catalog_series(session, list({w.catalog_id for w, _ in rows}))
+            rows = await self._alert_rows(session)
+            page = rows[offset : offset + limit]
+            series = await self._catalog_series(session, list({w.catalog_id for w, _ in page}))
         alerts = [
             SeriesAlert(work=w, catalog_id=w.catalog_id, catalog_name=name, series=series[w.catalog_id])
-            for w, name in rows
+            for w, name in page
         ]
-        return alerts, total
+        return alerts, len(rows)
 
     async def count_series_alerts(self) -> int:
         async with self._session() as session:
-            return (await session.exec(self._alert_stmt(func.count()))).one()
+            return len(await self._alert_rows(session))
 
     async def list_unresolved_series(self) -> list[UnresolvedSeries]:
         async with self._session() as session:
