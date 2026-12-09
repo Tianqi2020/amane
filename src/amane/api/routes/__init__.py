@@ -13,6 +13,7 @@ from .facet_dedup_reviews import router as facet_dedup_reviews_router
 from .facets import router as facets_router
 from .feeds import router as feeds_router
 from .files import router as files_router
+from .genres import router as genres_router
 from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
 from .libraries import router as libraries_router
@@ -66,6 +67,7 @@ router.include_router(plugins_router)
 router.include_router(actors_router)
 router.include_router(facets_router)
 router.include_router(feeds_router)
+router.include_router(genres_router)
 router.include_router(comments_router)
 router.include_router(resources_router)
 router.include_router(schedules_router)

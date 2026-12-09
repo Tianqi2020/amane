@@ -848,6 +848,49 @@ class NfoTagRepairResult(BaseModel):
     """提交的 NFO 同步任务数."""
 
 
+# --- GENRE CANONICALIZE ---
+
+
+class GenreCanonicalizePayload(BaseModel):
+    """按 JavLibrary 类别表收敛库里的标签 (只改库, 不写 NFO)."""
+
+    dry_run: bool = Field(default=False, description="只预览: 按同一口径算数, 不写库、不联网")
+    use_llm: bool = Field(
+        default=True, description="把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)"
+    )
+    tags: list[str] | None = Field(
+        default=None, description="只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库"
+    )
+
+
+class GenreCanonicalizeResult(BaseModel):
+    type: Literal[TaskType.GENRE_CANONICALIZE] = TaskType.GENRE_CANONICALIZE
+    dry_run: bool = False
+    tags_before: int = 0
+    """处理范围内影片在用的不同标签数 (收敛前)."""
+    tags_after: int = 0
+    """收敛后在用的不同标签数."""
+    films_changed: int = 0
+    mapped: int = 0
+    """换成类别表显示名的标签数 (影片与标签的关联数, 名字确有改变的)."""
+    attr_dropped: int = 0
+    """丢掉的属性类标签数 (关联数)."""
+    kept: int = 0
+    """换成规范名的表外分类数 (关联数, 名字确有改变的)."""
+    pending_review: int = 0
+    """仍待人工判定的不同标签数 (含新发现的未知标签)."""
+    llm_decided: int = 0
+    """大模型判定后生效的标签数."""
+    seeded: int = 0
+    """这次灌入的内置种子行数."""
+    translation_failed: int = 0
+    """翻译器没有拿到译名的标签数."""
+    blocked: int = 0
+    """被治理规则屏蔽而没写的标签数 (关联数); 不算属性丢弃."""
+    split: int = 0
+    """拼坏的 ``X·4P`` 拆开的标签数 (关联数): 不算丢弃, 拆出的 ``X`` 与 ``3P・4P`` 照常判定."""
+
+
 # --- TAG TRANSLATION REPAIR ---
 
 
