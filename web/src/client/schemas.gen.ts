@@ -5464,8 +5464,11 @@ export const HotSettingsSchema = {
                 enabled: false,
                 max_dim_threshold: 1200,
                 max_bytes_threshold: 2097152,
+                min_short_side: 800,
+                outscale: 2,
                 preset: 'waifu-photo-2x',
                 output_format: 'jpg',
+                jpeg_quality: 92,
                 tta: false,
                 concurrency: 2
             }
@@ -10812,6 +10815,146 @@ export const OrganizeSubmissionSchema = {
     title: 'OrganizeSubmission'
 } as const;
 
+export const OrphanCleanupRequestSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '为真只统计不删除 (默认); 为假才删除',
+            default: true
+        },
+        kinds: {
+            anyOf: [
+                {
+                    items: {
+                        $ref: '#/components/schemas/FacetKind'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kinds',
+            description: '要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部'
+        }
+    },
+    type: 'object',
+    title: 'OrphanCleanupRequest'
+} as const;
+
+export const OrphanCleanupResponseSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run'
+        },
+        kinds: {
+            items: {
+                $ref: '#/components/schemas/OrphanKindReport'
+            },
+            type: 'array',
+            title: 'Kinds'
+        },
+        deleted_total: {
+            type: 'integer',
+            title: 'Deleted Total',
+            default: 0
+        },
+        backup: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Backup',
+            description: '删除前生成的数据库备份路径; dry_run 时为空'
+        }
+    },
+    type: 'object',
+    required: [
+        'dry_run',
+        'kinds'
+    ],
+    title: 'OrphanCleanupResponse'
+} as const;
+
+export const OrphanItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'name'
+    ],
+    title: 'OrphanItem'
+} as const;
+
+export const OrphanKindReportSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/FacetKind'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '可删的孤儿总数 (没有影片引用且用户没动过)'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/OrphanItem'
+            },
+            type: 'array',
+            title: 'Items',
+            description: '清单, 最多前 200 条; 完整数量见 total'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        },
+        unreferenced: {
+            type: 'integer',
+            title: 'Unreferenced',
+            description: '没有影片引用的总数, 含因用户动过而保留的'
+        },
+        protected: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Protected',
+            description: '没有影片引用但保留的数量, 按原因 (一个实体可能计入多个原因)'
+        },
+        deleted: {
+            type: 'integer',
+            title: 'Deleted',
+            description: '实际删除数; dry_run 时为 0',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'total',
+        'items',
+        'truncated',
+        'unreferenced',
+        'protected'
+    ],
+    title: 'OrphanKindReport'
+} as const;
+
 export const PathTemplatePlaceholderSchema = {
     properties: {
         name: {
@@ -11193,6 +11336,18 @@ export const PosterUpscaleResultSchema = {
             type: 'integer',
             title: 'Place Failed',
             default: 0
+        },
+        restore_failed: {
+            type: 'integer',
+            title: 'Restore Failed',
+            default: 0
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes'
         }
     },
     type: 'object',
@@ -11245,7 +11400,7 @@ export const PosterUpscaleSubmissionSchema = {
         force: {
             type: 'boolean',
             title: 'Force',
-            description: '忽略「已超分」标记再超分一次 (仍受尺寸与大小阈值约束; 不保留原图, 在现有图上叠加放大)',
+            description: '已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的',
             default: false
         },
         type: {
@@ -12697,6 +12852,11 @@ export const ScrapeResultSchema = {
                     type: 'null'
                 }
             ]
+        },
+        cleared_field_reviews: {
+            type: 'integer',
+            title: 'Cleared Field Reviews',
+            default: 0
         },
         translation_failed: {
             items: {
@@ -14651,6 +14811,23 @@ export const SrConfigSchema = {
             title: 'Max Bytes Threshold',
             default: 2097152
         },
+        min_short_side: {
+            type: 'integer',
+            maximum: 8192,
+            minimum: 64,
+            title: 'Min Short Side',
+            default: 800
+        },
+        outscale: {
+            type: 'integer',
+            enum: [
+                2,
+                3,
+                4
+            ],
+            title: 'Outscale',
+            default: 2
+        },
         preset: {
             $ref: '#/components/schemas/SrPreset',
             default: 'waifu-photo-2x'
@@ -14664,6 +14841,13 @@ export const SrConfigSchema = {
             ],
             title: 'Output Format',
             default: 'jpg'
+        },
+        jpeg_quality: {
+            type: 'integer',
+            maximum: 100,
+            minimum: 50,
+            title: 'Jpeg Quality',
+            default: 92
         },
         tta: {
             type: 'boolean',

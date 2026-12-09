@@ -5617,6 +5617,105 @@ export type OrganizeSubmission = {
 };
 
 /**
+ * OrphanCleanupRequest
+ */
+export type OrphanCleanupRequest = {
+    /**
+     * Dry Run
+     *
+     * 为真只统计不删除 (默认); 为假才删除
+     */
+    dry_run?: boolean;
+    /**
+     * Kinds
+     *
+     * 要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部
+     */
+    kinds?: Array<FacetKind> | null;
+};
+
+/**
+ * OrphanCleanupResponse
+ */
+export type OrphanCleanupResponse = {
+    /**
+     * Dry Run
+     */
+    dry_run: boolean;
+    /**
+     * Kinds
+     */
+    kinds: Array<OrphanKindReport>;
+    /**
+     * Deleted Total
+     */
+    deleted_total?: number;
+    /**
+     * Backup
+     *
+     * 删除前生成的数据库备份路径; dry_run 时为空
+     */
+    backup?: string | null;
+};
+
+/**
+ * OrphanItem
+ */
+export type OrphanItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+};
+
+/**
+ * OrphanKindReport
+ */
+export type OrphanKindReport = {
+    kind: FacetKind;
+    /**
+     * Total
+     *
+     * 可删的孤儿总数 (没有影片引用且用户没动过)
+     */
+    total: number;
+    /**
+     * Items
+     *
+     * 清单, 最多前 200 条; 完整数量见 total
+     */
+    items: Array<OrphanItem>;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
+    /**
+     * Unreferenced
+     *
+     * 没有影片引用的总数, 含因用户动过而保留的
+     */
+    unreferenced: number;
+    /**
+     * Protected
+     *
+     * 没有影片引用但保留的数量, 按原因 (一个实体可能计入多个原因)
+     */
+    protected: {
+        [key: string]: number;
+    };
+    /**
+     * Deleted
+     *
+     * 实际删除数; dry_run 时为 0
+     */
+    deleted?: number;
+};
+
+/**
  * PathTemplatePlaceholder
  */
 export type PathTemplatePlaceholder = {
@@ -5879,6 +5978,14 @@ export type PosterUpscaleResult = {
      * Place Failed
      */
     place_failed?: number;
+    /**
+     * Restore Failed
+     */
+    restore_failed?: number;
+    /**
+     * Notes
+     */
+    notes?: Array<string>;
 };
 
 /**
@@ -5906,7 +6013,7 @@ export type PosterUpscaleSubmission = {
     /**
      * Force
      *
-     * 忽略「已超分」标记再超分一次 (仍受尺寸与大小阈值约束; 不保留原图, 在现有图上叠加放大)
+     * 已超分的海报, 若超分时用的参数 (预设、放大倍数、输出格式、质量) 与当前设置不同, 就从原图重新超分; 参数相同的不重做. 默认只处理还没超分的
      */
     force?: boolean;
     /**
@@ -6793,6 +6900,10 @@ export type ScrapeResult = {
      */
     outcomes?: Array<SiteOutcomeRecord>;
     legacy_nfo?: LegacyNfoSummary | null;
+    /**
+     * Cleared Field Reviews
+     */
+    cleared_field_reviews?: number;
     /**
      * Translation Failed
      */
@@ -7839,11 +7950,23 @@ export type SrConfig = {
      * Max Bytes Threshold
      */
     max_bytes_threshold?: number;
+    /**
+     * Min Short Side
+     */
+    min_short_side?: number;
+    /**
+     * Outscale
+     */
+    outscale?: 2 | 3 | 4;
     preset?: SrPreset;
     /**
      * Output Format
      */
     output_format?: 'jpg' | 'png' | 'webp';
+    /**
+     * Jpeg Quality
+     */
+    jpeg_quality?: number;
     /**
      * Tta
      */
@@ -9614,6 +9737,34 @@ export type ListFilesResponses = {
 };
 
 export type ListFilesResponse = ListFilesResponses[keyof ListFilesResponses];
+
+export type CleanupOrphansData = {
+    /**
+     * Req
+     */
+    body?: OrphanCleanupRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/maintenance/orphans';
+};
+
+export type CleanupOrphansErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CleanupOrphansError = CleanupOrphansErrors[keyof CleanupOrphansErrors];
+
+export type CleanupOrphansResponses = {
+    /**
+     * Successful Response
+     */
+    200: OrphanCleanupResponse;
+};
+
+export type CleanupOrphansResponse = CleanupOrphansResponses[keyof CleanupOrphansResponses];
 
 export type ListMediaData = {
     body?: never;

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ...config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE
 from ...db.models import Resource
+from ...db.sqlite_migrate import BACKUP_DIRNAME
 from ...library.journal import TEST_MODE_DIRNAME
 from ...media.resource_store import ResourceStore
 from ...media.watermarks import USER_DIRNAME
@@ -30,13 +31,14 @@ _DIR_TYPES: dict[str, DataUsageType] = {
     "models": DataUsageType.SEMANTIC_MODELS,
     "agent": DataUsageType.AGENT_SESSIONS,
     "plugins": DataUsageType.PLUGINS,
+    BACKUP_DIRNAME: DataUsageType.DATABASE_BACKUP,
     TEST_MODE_DIRNAME: DataUsageType.TEST_MODE,
     USER_DIRNAME: DataUsageType.WATERMARKS,
 }
 
 DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.DATABASE: "amane.db",
-    DataUsageType.DATABASE_BACKUP: "amane.db.pre-migrate-*.bak",
+    DataUsageType.DATABASE_BACKUP: f"amane.db.pre-migrate-*.bak, {BACKUP_DIRNAME}",
     DataUsageType.CONFIG: "config.toml, token, image_token",
     DataUsageType.IMAGE_CACHE: RESOURCES_DIRNAME,
     DataUsageType.TRAILER_CACHE: RESOURCES_DIRNAME,

@@ -593,11 +593,11 @@ class Resource(SQLModel, table=True):
 # --- 分类索引 (爬取侧投影) ---
 #
 # Metadata 上 JSON/标量列仍是刮削与 NFO 真值; 下列实体 + 关联表是查询投影.
-# Actor 为一等人物实体 (孤儿保留): name 为展示名, 别名行在 ActorAlias; 跨名屏蔽见 FacetRule(block).
+# Actor 为一等人物实体 (孤儿保留, 仅 ``POST /maintenance/orphans`` 清理无资料且用户没动过的): name 为展示名, 别名行在 ActorAlias; 跨名屏蔽见 FacetRule(block).
 
 
 class Actor(SQLModel, table=True):
-    """人物元数据宿主; 无影片关联时保留. name 为展示名 (全局唯一); 别名见 ActorAlias."""
+    """人物元数据宿主; 无影片关联时保留 (孤儿清理只删无资料、用户没动过的). name 为展示名 (全局唯一); 别名见 ActorAlias."""
 
     __tablename__ = "actors"  # type: ignore[assignment]
 
@@ -649,7 +649,7 @@ class ActorAlias(SQLModel, table=True):
 
 
 class Director(SQLModel, table=True):
-    """无影片关联时不自动删除."""
+    """无影片关联时不自动删除 (孤儿清理只删没收藏的; 见 ``db/repos/orphans.py``)."""
 
     __tablename__ = "directors"  # type: ignore[assignment]
 
@@ -847,6 +847,10 @@ class NfoReviewChoice(StrEnum):
     """仅列表字段: 两边合并去重."""
     CUSTOM = "custom"
     """人工另填的值."""
+
+
+RULE_REASON_PREFIX = "规则:"
+"""规则定值的字段审核 (``LLM`` 状态、``confidence`` 为空) 的 ``reason`` 前缀; 这类行不加锁."""
 
 
 class NfoFieldReview(SQLModel, table=True):
