@@ -146,3 +146,8 @@ export function tokenizeTemplate(src: string, catalog?: TemplateCatalog): Templa
   flush();
   return tokens;
 }
+
+/** 模板是否引用了占位符 `name` (含 `{name|映射}` 写法). 与后端 `TemplateEngine.uses` 同口径. */
+export function templateUsesPlaceholder(src: string, name: string): boolean {
+  return tokenizeTemplate(src).some((token) => token.kind === "name" && token.text.trim() === name);
+}

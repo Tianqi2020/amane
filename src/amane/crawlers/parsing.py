@@ -239,6 +239,18 @@ def number_match(found: str, query: str) -> NumberMatch:
     return NumberMatch.NONE
 
 
+_PREFIX_DIGITS = re.compile(r"^(?:\d+)?([A-Za-z]+)[\s_-]*(\d+)$")
+
+
+def prefix_digits(number: str) -> tuple[str, int] | None:
+    """番号 → (大写字母前缀, 数值); 开头的数字段 (``33dpmx001`` 的 ``33``)、短横线与补零都不计, 形态不符为 ``None``.
+
+    供「站内只写 3 位补零 / 带 DMM 式数字前缀」的片商站核对页面自报的品番与查询是否同一部.
+    """
+    match = _PREFIX_DIGITS.match(number.strip())
+    return (match.group(1).upper(), int(match.group(2))) if match else None
+
+
 def is_same_number(left: str, right: str) -> bool:
     """两个番号是否同指一部: 折叠后相等, 同为欧美日期号且片商与发布日期相同, 或同为 FC2 番号且商品 ID
     相同; 任一侧为空为假."""

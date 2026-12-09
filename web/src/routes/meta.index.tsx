@@ -51,6 +51,10 @@ import {
   type FilePhaseFilters,
   type HasFilesFilter,
 } from "@/components/media/facet-filter-controls";
+import {
+  type CompletenessFilter,
+  type CompletenessMode,
+} from "@/components/media/completeness-filter";
 import { MetaTable } from "@/components/media/meta-table";
 import { PosterGrid } from "@/components/media/poster-grid";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -127,6 +131,22 @@ function MetaIndexPage() {
     definition: search.definition ?? null,
     content_type: search.content_type ?? null,
   };
+  // 切到「缺指定项」但还没勾选任何项时地址上没有可据以判断的参数, 模式暂存在本地.
+  const [itemsModePending, setItemsModePending] = useState(false);
+  const completenessMode: CompletenessMode =
+    search.missing != null || itemsModePending
+      ? "items"
+      : search.missing_required != null
+        ? "required"
+        : "any";
+  const completeness: CompletenessFilter = {
+    mode: completenessMode,
+    items: search.missing ?? [],
+    unscrapedOnly: search.missing_unscraped != null,
+  };
+  const completenessActive =
+    completenessMode === "required" ||
+    (completenessMode === "items" && completeness.items.length > 0);
   const phaseActive =
     filePhase.has_subtitle !== null ||
     filePhase.uncensored !== null ||
@@ -145,6 +165,7 @@ function MetaIndexPage() {
       vr !== null ||
       discarded !== null ||
       phaseActive ||
+      completenessActive ||
       libraryIds.length > 0 ||
       search.match_any != null,
   );
@@ -173,6 +194,9 @@ function MetaIndexPage() {
     mosaic: filePhase.mosaic ?? undefined,
     definition: filePhase.definition ?? undefined,
     content_type: filePhase.content_type ?? undefined,
+    missing: completenessMode === "items" ? search.missing : undefined,
+    missing_required: completenessMode === "required" ? true : undefined,
+    missing_unscraped: completenessActive && completeness.unscrapedOnly ? true : undefined,
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -390,6 +414,19 @@ function MetaIndexPage() {
     });
   }
 
+  function setCompletenessFilter(value: CompletenessFilter) {
+    setItemsModePending(value.mode === "items");
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        missing: value.mode === "items" && value.items.length > 0 ? value.items : undefined,
+        missing_required: value.mode === "required" ? "true" : undefined,
+        missing_unscraped: value.mode !== "any" && value.unscrapedOnly ? "true" : undefined,
+        page: 1,
+      }),
+    });
+  }
+
   function handleSort(field: MetadataSortField) {
     void navigate({
       search: (prev) => {
@@ -409,6 +446,7 @@ function MetaIndexPage() {
     vr !== null ||
     discarded !== null ||
     phaseActive ||
+    completenessActive ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
     search.kind != null ||
@@ -605,6 +643,8 @@ function MetaIndexPage() {
           onDiscardedChange={setDiscardedFilter}
           filePhase={filePhase}
           onFilePhaseChange={setFilePhaseFilter}
+          completeness={completeness}
+          onCompletenessChange={setCompletenessFilter}
         />
       }
     >
@@ -734,6 +774,17 @@ function MetaIndexPage() {
               color="grape"
               label={`${t("search.contentType")}: ${t(`search.contentTypes.${filePhase.content_type}`)}`}
               onRemove={() => setFilePhaseFilter({ ...filePhase, content_type: null })}
+            />
+          )}
+          {completenessActive && (
+            <BrowseFilterChip
+              color="yellow"
+              label={`${t("completeness.section")}: ${
+                completenessMode === "required"
+                  ? t("completeness.modes.required")
+                  : completeness.items.map((item) => t(`completeness.items.${item}`)).join(" / ")
+              }${completeness.unscrapedOnly ? ` (${t("completeness.unscrapedOnly")})` : ""}`}
+              onRemove={() => setCompletenessFilter({ ...completeness, mode: "any" })}
             />
           )}
         </BrowseFilterSummary>

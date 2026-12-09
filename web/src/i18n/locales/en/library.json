@@ -18,6 +18,10 @@
       "remove": {
         "label": "Remove dead entries",
         "desc": "Delete records for files that no longer exist on disk"
+      },
+      "probe": {
+        "label": "Read video info",
+        "desc": "Read the duration of files that have none yet (headers only; concurrency is in Settings), then check durations against the listed runtime. Files that already have one are skipped; run it again to continue after an interruption"
       }
     }
   },
@@ -48,6 +52,7 @@
       "file_marks": "Update file marks",
       "duplicate": "Duplicate review",
       "restore": "Restore",
+      "poster_upscale": "Poster upscale",
       "unknown": "Other"
     }
   },
@@ -196,6 +201,7 @@
     "symlink": "Symbolic Link"
   },
   "fieldVideoTemplate": "Video Path Template",
+  "singleSeriesTemplateError": "A single-title library only takes films without a series, so {series} in a template would become Unknown. Remove {series} from the template or change the library type.",
   "fieldVideoTemplateHint": "Relative or absolute path; see placeholder badges below",
   "fieldLinkTemplate": "Link Path Template",
   "fieldLinkTemplateHint": "Organize creates an STRM file or symbolic link here. Must be an absolute path outside the library",

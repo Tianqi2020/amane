@@ -21,8 +21,12 @@ from ...handlers import (
     FacetDedupPayload,
     FacetDedupResult,
     NfoFieldSyncResult,
+    NfoTagRepairPayload,
+    NfoTagRepairResult,
     OrganizePayload,
     OrganizeResult,
+    PosterUpscalePayload,
+    PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
     RefreshPayload,
@@ -37,11 +41,15 @@ from ...handlers import (
     SemanticIndexResult,
     SeriesRefreshPayload,
     SeriesRefreshResult,
+    TagTranslateLeftoverPayload,
+    TagTranslateLeftoverResult,
     TagTranslationRepairPayload,
     TagTranslationRepairResult,
     TestModeUndoResult,
     UpscalePayload,
     UpscaleResult,
+    VideoInfoBackfillPayload,
+    VideoInfoBackfillResult,
 )
 from ...parsing import ContentType, infer_content_type, parse_file_info
 
@@ -70,12 +78,16 @@ TaskResultPayload = Annotated[
     | SemanticIndexResult
     | SemanticBenchmarkResult
     | SeriesRefreshResult
+    | PosterUpscaleResult
     | TestModeUndoResult
     | DiscardResult
     | DiscardRestoreResult
     | FacetDedupResult
     | NfoFieldSyncResult
-    | TagTranslationRepairResult,
+    | NfoTagRepairResult
+    | VideoInfoBackfillResult
+    | TagTranslationRepairResult
+    | TagTranslateLeftoverResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -325,12 +337,28 @@ class SeriesRefreshSubmission(SeriesRefreshPayload):
     type: Literal["series_refresh"]
 
 
+class PosterUpscaleSubmission(PosterUpscalePayload):
+    type: Literal["poster_upscale"]
+
+
 class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
 
+class VideoInfoBackfillSubmission(VideoInfoBackfillPayload):
+    type: Literal["video_info_backfill"]
+
+
 class TagTranslationRepairSubmission(TagTranslationRepairPayload):
     type: Literal["tag_translation_repair"]
+
+
+class NfoTagRepairSubmission(NfoTagRepairPayload):
+    type: Literal["nfo_tag_repair"]
+
+
+class TagTranslateLeftoverSubmission(TagTranslateLeftoverPayload):
+    type: Literal["tag_translate_leftover"]
 
 
 class SemanticIndexSubmission(BaseModel):
@@ -375,8 +403,12 @@ TaskSubmission = Annotated[
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
     | SeriesRefreshSubmission
+    | PosterUpscaleSubmission
     | FacetDedupSubmission
-    | TagTranslationRepairSubmission,
+    | NfoTagRepairSubmission
+    | VideoInfoBackfillSubmission
+    | TagTranslationRepairSubmission
+    | TagTranslateLeftoverSubmission,
     Field(discriminator="type"),
 ]
 
@@ -387,7 +419,8 @@ RoutineSubmission = Annotated[
     | R18ImportSubmission
     | RescrapeSubmission
     | SemanticIndexSubmission
-    | SeriesRefreshSubmission,
+    | SeriesRefreshSubmission
+    | PosterUpscaleSubmission,
     Field(discriminator="type"),
 ]
 

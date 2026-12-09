@@ -1,7 +1,7 @@
 """测试模式端到端: 真实 handler 跑完 ORGANIZE / DELETE / 回收站还原 / NFO 还原后, 撤回让目录树逐字节回到改动前."""
 
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from PIL import Image
@@ -25,12 +25,12 @@ from amane.library.journal import ChangeJournal, JournalOp, set_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.library.trash import RestoreItem, move_to_trash, restore_from_trash
 from amane.media.nfo_backup import RestoreOutcome, backup_existing_nfo, restore_nfo_backup
-from tests.helpers import tree_snapshot
+from tests.helpers import requires_symlink, tree_snapshot
 
 if TYPE_CHECKING:
     from amane.db.models import Library
     from amane.db.repository import Repository
-    from amane.handlers.models import TestModeUndoResult
+    from amane.handlers.models import OrganizeResult, TestModeUndoResult
     from amane.media import ResourceStore
     from amane.net.http import WebClient
 
@@ -47,16 +47,6 @@ class _ImageClient:
 def _red(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (200, 280), "red").save(path)
-
-
-def _symlinks_allowed(tmp_path: Path) -> bool:
-    probe = tmp_path / "_probe_link"
-    try:
-        probe.symlink_to(tmp_path)
-    except OSError:
-        return False
-    probe.unlink()
-    return True
 
 
 class _World:
@@ -91,7 +81,7 @@ class _World:
         _red(base / "fanart.jpg")
         if linked:
             (base / "MIDV-123.strm").write_text("stale pointer\n", encoding="utf-8")
-        kwargs: dict[str, object] = {"video_template": "{studio}/{number}/{number}.{ext}"}
+        kwargs: dict[str, Any] = {"video_template": "{studio}/{number}/{number}.{ext}"}
         if linked:
             kwargs["link_template"] = str(self.links / "{studio}" / "{number}" / "{number}.{ext}")
             kwargs["link_mode"] = LinkMode.STRM
@@ -121,7 +111,7 @@ class _World:
             out["emby"] = tree_snapshot(self.links)
         return out
 
-    async def organize(self) -> TaskResult[object]:
+    async def organize(self) -> TaskResult[OrganizeResult]:
         assert self.library is not None and self.library.id is not None
         config = HotSettings(scraping=ScrapingConfig(keep_existing_images=False))
         handler = OrganizeHandler(
@@ -286,10 +276,9 @@ async def test_undo_does_not_let_watcher_rescrape_restored_files(
         assert len(rows) == 2 and len(scrapes) == 1
 
 
+@requires_symlink
 @pytest.mark.asyncio(loop_scope="function")
 async def test_organize_symlink_mode_then_undo(world: _World, test_mode_journal: ChangeJournal) -> None:
-    if not _symlinks_allowed(world.tmp):
-        pytest.skip("当前环境不允许创建符号链接")
     await world.build(mode=MoveMode.SYMLINK)
     before = world.snapshot()
 

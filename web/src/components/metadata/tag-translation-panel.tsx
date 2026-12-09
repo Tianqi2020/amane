@@ -16,6 +16,7 @@ import {
   IconLanguage,
   IconPencil,
   IconSearch,
+  IconTagOff,
   IconTool,
   IconX,
 } from "@tabler/icons-react";
@@ -161,6 +162,89 @@ function RepairButton() {
   );
 }
 
+function NfoTagRepairButton() {
+  const { t } = useTranslation(["metadata", "common"]);
+  const submit = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ color: "blue", message: t("tagTranslation.nfoRepairSubmitted") }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+  const run = async () => {
+    const ok = await confirm({
+      title: t("tagTranslation.nfoRepairTitle"),
+      message: t("tagTranslation.nfoRepairBody"),
+      confirmLabel: t("tagTranslation.nfoRepair"),
+    });
+    if (ok) submit.mutate({ body: { type: "nfo_tag_repair" } });
+  };
+  return (
+    <Button
+      variant="default"
+      size="xs"
+      leftSection={<IconTagOff size={14} />}
+      loading={submit.isPending}
+      onClick={() => void run()}
+    >
+      {t("tagTranslation.nfoRepair")}
+    </Button>
+  );
+}
+
+function LeftoverButtons() {
+  const { t } = useTranslation(["metadata", "common"]);
+  const onError = (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: "red",
+    });
+  const dryRun = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ color: "blue", message: t("tagTranslation.leftoverDryRunSubmitted") }),
+    onError,
+  });
+  const submit = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ color: "blue", message: t("tagTranslation.leftoverSubmitted") }),
+    onError,
+  });
+  const run = async () => {
+    const ok = await confirm({
+      title: t("tagTranslation.leftoverTitle"),
+      message: t("tagTranslation.leftoverBody"),
+      confirmLabel: t("tagTranslation.leftover"),
+    });
+    if (ok) submit.mutate({ body: { type: "tag_translate_leftover" } });
+  };
+  return (
+    <>
+      <Button
+        variant="default"
+        size="xs"
+        loading={dryRun.isPending}
+        onClick={() => dryRun.mutate({ body: { type: "tag_translate_leftover", dry_run: true } })}
+      >
+        {t("tagTranslation.leftoverDryRun")}
+      </Button>
+      <Button
+        variant="default"
+        size="xs"
+        leftSection={<IconLanguage size={14} />}
+        loading={submit.isPending}
+        onClick={() => void run()}
+      >
+        {t("tagTranslation.leftover")}
+      </Button>
+    </>
+  );
+}
+
 function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
   const [search, setSearch] = useState("");
@@ -183,6 +267,8 @@ function TranslationTable() {
         {t("tagTranslation.intro")}
       </Text>
       <Group justify="flex-end">
+        <NfoTagRepairButton />
+        <LeftoverButtons />
         <RepairButton />
       </Group>
       <TextInput

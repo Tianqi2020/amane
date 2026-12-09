@@ -23,7 +23,9 @@ from amane.handlers.models import (
     DiscardResult,
     FacetDedupResult,
     NfoFieldSyncResult,
+    NfoTagRepairResult,
     OrganizeResult,
+    PosterUpscaleResult,
     R18ImportResult,
     RefreshResult,
     RescrapeResult,
@@ -32,10 +34,12 @@ from amane.handlers.models import (
     SemanticBenchmarkResult,
     SemanticIndexResult,
     SeriesRefreshResult,
+    TagTranslateLeftoverResult,
     TagTranslationRepairResult,
     TestModeUndoResult,
     UndoReportItem,
     UpscaleResult,
+    VideoInfoBackfillResult,
 )
 from amane.handlers.protocol import TaskResult
 from amane.net.errors import FailureReason
@@ -108,6 +112,7 @@ RESULT_CASES = [
     pytest.param(RefreshResult(added=2, removed=1, scrape=2), id="refresh"),
     pytest.param(CleanupResult(files_removed=1, resources_removed=0), id="cleanup"),
     pytest.param(UpscaleResult(scanned=3, upscaled=1, skipped=1, failed=1), id="upscale"),
+    pytest.param(PosterUpscaleResult(candidates=3, upscaled=2, failed=1, placed=1), id="poster_upscale"),
     pytest.param(SemanticIndexResult(scanned=10, indexed=8, skipped=1, missing=1, failed=0), id="semantic_index"),
     pytest.param(R18ImportResult(imported=True, etag=None), id="r18_import"),
     pytest.param(RescrapeResult(submitted=5, metadata=3, actors=2), id="rescrape"),
@@ -154,7 +159,13 @@ RESULT_CASES = [
         id="facet_dedup",
     ),
     pytest.param(NfoFieldSyncResult(patched=3, unchanged=1, not_found=2, reorganize_tasks=1), id="nfo_field_sync"),
+    pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
+    pytest.param(TagTranslateLeftoverResult(candidates=2, translated=1, failed=1), id="tag_translate_leftover"),
+    pytest.param(
+        VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
+        id="video_info_backfill",
+    ),
     pytest.param(
         SemanticBenchmarkResult(
             backend="Core ML",

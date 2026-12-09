@@ -16,6 +16,7 @@ from amane.llm.facet_dedup import DedupItem, FacetGroup
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
+    from amane.handlers.models import FacetDedupKind
 
 
 class FakeGrouper:
@@ -456,7 +457,7 @@ async def _series(repo: Repository, spec: dict[str, int]) -> None:
 )
 @pytest.mark.asyncio
 async def test_llm_auto_merge_only_for_configured_kinds(
-    repo: Repository, kind: FacetKind, kinds: list[str] | None, status: FacetDedupStatus
+    repo: Repository, kind: FacetDedupKind, kinds: list[str] | None, status: FacetDedupStatus
 ) -> None:
     if kind == FacetKind.STUDIO:
         await _studios(repo, {"エスワン": 4, "S1 NO.1 STYLE": 9})

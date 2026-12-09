@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import io
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,6 +26,7 @@ from amane.library.journal import get_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.media import ResourceStore
 from amane.net.http import WebClient
+from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -87,6 +88,7 @@ async def world(app: FastAPI, client: AsyncClient, tmp_path: Path, stop_worker: 
     _write(data_dir / "gfriends.json", 40)
     _write(data_dir / "gfriends.etag", 2)
     _write(data_dir / "tools" / "realesrgan" / "bin.exe", 4000)
+    _write(data_dir / "resources-sr" / "ab" / "poster.jpg", 1234)
     _write(data_dir / "models" / "m" / "v1" / "vision.onnx", 6000)
     _write(data_dir / "plugins" / "p" / "main.py", 30)
     _write(data_dir / "watermarks" / "x.png", 20)
@@ -147,6 +149,7 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
         "data_dir/database_backup": (3000, 2, "safe"),
         "data_dir/gfriends_index": (42, 2, "redownload"),
         "data_dir/sr_tools": (4000, 1, "redownload"),
+        "data_dir/sr_posters": (1234, 1, "redownload"),
         "data_dir/semantic_models": (6000, 1, "redownload"),
         "data_dir/plugins": (30, 1, "protected"),
         "data_dir/watermarks": (20, 1, "protected"),
@@ -161,6 +164,7 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
     assert items["data_dir/database"]["clearable"] is False
     assert items["data_dir/database_backup"]["clearable"] is True
     assert items["data_dir/sr_tools"]["needs_idle_worker"] is True
+    assert items["data_dir/sr_posters"]["needs_idle_worker"] is True
     assert items["data_dir/gfriends_index"]["needs_idle_worker"] is False
     assert body["libraries_included"] is False
     assert not [k for k in items if k.startswith("library:")]
@@ -512,16 +516,14 @@ def test_remove_entry_refuses_paths_outside_root(tmp_path: Path) -> None:
     assert not inside.parent.exists()
 
 
+@requires_symlink
 def test_remove_entry_deletes_link_not_target(tmp_path: Path) -> None:
     root = tmp_path / "root"
     target_dir = tmp_path / "elsewhere"
     keep = _write(target_dir / "keep.txt", 3)
     root.mkdir()
     link = root / "link"
-    try:
-        link.symlink_to(target_dir, target_is_directory=True)
-    except OSError:
-        pytest.skip("无法创建符号链接")
+    link.symlink_to(target_dir, target_is_directory=True)
 
     remove_entry(link, root)
 
@@ -529,18 +531,28 @@ def test_remove_entry_deletes_link_not_target(tmp_path: Path) -> None:
     assert walk_usage(root) == (0, 0)
 
 
+@requires_symlink
 def test_walk_usage_skips_links_and_handles_missing(tmp_path: Path) -> None:
     root = tmp_path / "d"
     _write(root / "a.bin", 10)
     _write(root / "sub" / "b.bin", 5)
     outside = _write(tmp_path / "out" / "big.bin", 1000)
-    with contextlib.suppress(OSError):
-        (root / "link").symlink_to(outside.parent, target_is_directory=True)
+    (root / "link").symlink_to(outside.parent, target_is_directory=True)
 
     assert walk_usage(root) == (15, 2)
     assert walk_usage(root / "a.bin") == (10, 1)
     with pytest.raises(OSError):
         walk_usage(tmp_path / "nope")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 专有")
+def test_walk_usage_skips_junctions(tmp_path: Path) -> None:
+    root = tmp_path / "d"
+    _write(root / "a.bin", 10)
+    outside = _write(tmp_path / "out" / "big.bin", 1000)
+    make_junction(root / "jn", outside.parent)
+
+    assert walk_usage(root) == (10, 1)
 
 
 def test_backups_directory_is_a_database_backup() -> None:

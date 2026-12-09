@@ -78,6 +78,7 @@ class RoutineType(StrEnum):
     RESCRAPE = "rescrape"
     SEMANTIC_INDEX = "semantic_index"
     SERIES_REFRESH = "series_refresh"
+    POSTER_UPSCALE = "poster_upscale"
 
 
 class TaskStatus(StrEnum):
@@ -1009,6 +1010,17 @@ class IdentityVerdict(StrEnum):
     """大模型判定是同一部, 但把握低于 ``nfo_import.min_confidence``."""
     UNAVAILABLE = "unavailable"
     """没有可用的大模型裁决器."""
+    DURATION = "duration"
+    """片长核对没过: 文件实际时长之和与影片标称片长 (``Metadata.runtime``) 相差超出容差. 与旧 NFO 导入无关, 不送大模型重试."""
+
+
+class IdentityReviewKind(StrEnum):
+    """身份审核的来源; 同一个文件可以同时有两种, 各管各的."""
+
+    NFO = "nfo"
+    """旧 NFO 导入没能确认视频就是刮到的这部片."""
+    DURATION = "duration"
+    """一份副本 (多段 CD 合计) 的实际片长与标称片长不符; 审核挂在这份副本编号最小的文件上, 门卡拦这份副本的全部文件."""
 
 
 class IdentityResolution(StrEnum):
@@ -1019,12 +1031,14 @@ class IdentityResolution(StrEnum):
 
 
 class IdentityReview(SQLModel, table=True):
-    """旧 NFO 与网上数据差别很大, 且没能确认视频是刮到的这部片: 暂不整理, 待人工确认; 每个文件只有一行."""
+    """视频是不是刮到的这部片没能确认 (旧 NFO 与网上差别很大, 或实际片长与标称片长不符): 暂不整理, 待人工确认; 每个文件每种来源 (``kind``) 只有一行."""
 
     __tablename__ = "identity_reviews"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("media_file_id", "kind", name="uq_identity_reviews_media_file_kind"),)
 
     id: int | None = Field(default=None, primary_key=True)
-    media_file_id: int = Field(foreign_key="media_files.id", unique=True, ondelete="CASCADE")
+    media_file_id: int = Field(foreign_key="media_files.id", ondelete="CASCADE")
+    kind: IdentityReviewKind = Field(default=IdentityReviewKind.NFO)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
     verdict: IdentityVerdict
     confidence: float | None = None
@@ -1065,6 +1079,26 @@ class OrganizeIntent(SQLModel, table=True):
     move_mode: str | None = None
     """挪动方式 (``MoveMode`` 的值): 对账时只有「移动」才会补删源, 复制 / 链接方式两边都在是正常状态."""
     created_at: datetime = Field(default_factory=_utcnow)
+
+
+class ScrapeProvenance(SQLModel, table=True):
+    """影片的刮削来历: 各步骤最近一次执行时的设置指纹与代码版本; 每部影片一行.
+
+    步骤表与指纹口径见 ``observability/provenance.py``; 各步骤独立更新, 没执行过的步骤没有条目.
+    """
+
+    __tablename__ = "scrape_provenance"  # type: ignore[assignment]
+
+    metadata_id: int = Field(primary_key=True, foreign_key="metadata.id", ondelete="CASCADE")
+    code_version: str
+    """最近一次写入时的代码版本 (``build_info.code_version``)."""
+    task_id: int | None = None
+    """最近一次写入的任务; 任务行清理后仍保留该编号."""
+    updated_at: datetime = Field(default_factory=_utcnow)
+    stages: dict[str, dict[str, Any]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """步骤 -> ``{fingerprint, at, task_id, code_version}``."""
+    values: dict[str, dict[str, Any]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """步骤 -> 该步骤用到的设置值 (脱敏, 键为展平的叶子路径)."""
 
 
 class FacetDedupStatus(StrEnum):

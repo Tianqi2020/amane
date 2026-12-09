@@ -8,7 +8,7 @@ import pytest
 from pymediainfo import MediaInfo
 from structlog.testing import capture_logs
 
-from amane.media.video_probe import _HeadReader, probe_video_size
+from amane.media.video_probe import _duration_seconds, _HeadReader, probe_video_size
 from amane.parsing import VideoSize
 
 SAMPLES = Path(__file__).parent / "video_samples"
@@ -128,3 +128,43 @@ async def test_probe_logs_warning_for_library_errors_but_not_for_unreadable_file
         assert await probe_video_size(SAMPLES / "mkv_1280x720.mkv") is None
     warnings = [e for e in loud if e["log_level"] == "warning"]
     assert [e["event"] for e in warnings] == ["video probe failed"]
+
+
+@pytest.mark.parametrize(
+    ("name", "minimum", "maximum"),
+    [
+        pytest.param("mp4_tail_3840x2160.mp4", 0.1, 0.15, id="mp4_moov在尾部"),
+        pytest.param("mp4_faststart_1920x1080.mp4", 0.09, 0.12, id="mp4_faststart"),
+        pytest.param("mkv_1280x720.mkv", 0.1, 0.15, id="mkv"),
+        pytest.param("avi_640x480.avi", 0.09, 0.12, id="avi"),
+        pytest.param("wmv_854x480.wmv", 0.15, 0.25, id="wmv"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_probe_reads_duration_in_seconds(name: str, minimum: float, maximum: float) -> None:
+    size = await probe_video_size(SAMPLES / name)
+    assert size is not None and size.duration is not None
+    assert minimum <= size.duration <= maximum
+
+
+@pytest.mark.asyncio
+async def test_probe_does_not_trust_duration_of_transport_stream() -> None:
+    """MPEG-TS 只读了开头一段, 片长不代表整段: 不取."""
+    size = await probe_video_size(SAMPLES / "ts_1920x1080.ts")
+    assert size is not None
+    assert size.duration is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param(5_400_000, 5400.0, id="整数毫秒"),
+        pytest.param("5400000.000000", 5400.0, id="数字字符串"),
+        pytest.param(None, None, id="缺失"),
+        pytest.param("n/a", None, id="不可解析"),
+        pytest.param(0, None, id="零"),
+        pytest.param(-5, None, id="负数"),
+    ],
+)
+def test_duration_seconds(raw: object, expected: float | None) -> None:
+    assert _duration_seconds(raw) == expected

@@ -10,9 +10,9 @@ import structlog
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse
 
+from ...db.models import Resource
 from ...media.file_type import detect_media_type, is_image_mime
-from ...media.resource_store import URL_HASH_PATTERN
-from ...net.egress import EgressPolicy
+from ...media.resource_store import IMAGE_FETCH_EGRESS, IMAGE_FETCH_MAX_BYTES, URL_HASH_PATTERN, ResourceStore
 from ...net.errors import EgressRejected, RequestError
 from ..deps import RuntimeDep
 from ..support.http_cache import RESOURCE_CACHE_HEADERS, format_etag, maybe_not_modified
@@ -22,10 +22,10 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/resources", tags=["resources"])
 
-_PROXY_EGRESS = EgressPolicy()
-"""代理端点的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查."""
+_PROXY_EGRESS = IMAGE_FETCH_EGRESS
+"""代理端点的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查. 与批量超分取回原图共用."""
 
-_PROXY_MAX_BYTES = 32 * 1024 * 1024
+_PROXY_MAX_BYTES = IMAGE_FETCH_MAX_BYTES
 """代理图片的正文上限. 超过即中止下载, 不把上游自称的长度当作可信边界."""
 
 
@@ -68,7 +68,7 @@ async def proxy_image(
     local_path = await store.resolve(url)
     if local_path is not None:
         record = await store.get_by_url(url)
-        return _image_response(request, url, local_path, record.content_hash if record is not None else None)
+        return _image_response(request, url, *_served(store, record, local_path))
     if request.state.via_image_token:
         raise HTTPException(status_code=404, detail="资源不在本地缓存")
 
@@ -106,7 +106,16 @@ async def proxy_image(
     failures.forget(url)
 
     record = await store.get_by_url(url)
-    return _image_response(request, url, local_path, record.content_hash if record is not None else None)
+    return _image_response(request, url, *_served(store, record, local_path))
+
+
+def _served(store: ResourceStore, record: Resource | None, original: pathlib.Path) -> tuple[pathlib.Path, str | None]:
+    """对外提供的文件与内容哈希: 有有效的超分成品用成品, 否则是原图."""
+    if record is None:
+        return original, None
+    if not isinstance(record, Resource):  # 测试替身的记录: 只有内容哈希
+        return original, record.content_hash
+    return store.served(record)
 
 
 @router.get("/{url_hash}")
@@ -118,14 +127,15 @@ async def serve_resource(
     found = await runtime.resource_store.get_by_url_hash(url_hash)
     if found is None:
         raise HTTPException(status_code=404, detail="资源不存在")
-    record, path = found
+    record, _ = found
+    path, content_hash = runtime.resource_store.served(record)
 
-    not_modified = maybe_not_modified(request, record.content_hash)
+    not_modified = maybe_not_modified(request, content_hash)
     if not_modified is not None:
         return not_modified
 
     media_type, headers = media_type_and_headers(path)
     headers.update(RESOURCE_CACHE_HEADERS)
-    if record.content_hash:
-        headers["ETag"] = format_etag(record.content_hash)
+    if content_hash:
+        headers["ETag"] = format_etag(content_hash)
     return FileResponse(path=path, media_type=media_type, headers=headers)

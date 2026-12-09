@@ -9,7 +9,9 @@ from ...handlers import (
     CleanupPayload,
     DeletePayload,
     FacetDedupPayload,
+    NfoTagRepairPayload,
     OrganizePayload,
+    PosterUpscalePayload,
     R18ImportPayload,
     RefreshPayload,
     RescrapePayload,
@@ -18,8 +20,10 @@ from ...handlers import (
     SemanticBenchmarkPayload,
     SemanticIndexPayload,
     SeriesRefreshPayload,
+    TagTranslateLeftoverPayload,
     TagTranslationRepairPayload,
     UpscalePayload,
+    VideoInfoBackfillPayload,
 )
 from ..models import (
     ActorPushSubmission,
@@ -27,7 +31,9 @@ from ..models import (
     CleanupSubmission,
     DeleteSubmission,
     FacetDedupSubmission,
+    NfoTagRepairSubmission,
     OrganizeSubmission,
+    PosterUpscaleSubmission,
     R18ImportSubmission,
     RefreshSubmission,
     RescrapeSubmission,
@@ -36,9 +42,11 @@ from ..models import (
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
     SeriesRefreshSubmission,
+    TagTranslateLeftoverSubmission,
     TagTranslationRepairSubmission,
     TaskSubmission,
     UpscaleSubmission,
+    VideoInfoBackfillSubmission,
 )
 
 if TYPE_CHECKING:
@@ -59,8 +67,12 @@ ResolvedPayload = (
     | SemanticIndexPayload
     | SemanticBenchmarkPayload
     | SeriesRefreshPayload
+    | PosterUpscalePayload
     | FacetDedupPayload
+    | NfoTagRepairPayload
+    | VideoInfoBackfillPayload
     | TagTranslationRepairPayload
+    | TagTranslateLeftoverPayload
 )
 
 
@@ -109,9 +121,17 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 subscribed_only=req.subscribed_only,
                 subscribe=req.subscribe,
             )
+        case PosterUpscaleSubmission():
+            return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(req.model_dump(exclude={"type"}))
         case FacetDedupSubmission():
             return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
+        case NfoTagRepairSubmission():
+            return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
+        case VideoInfoBackfillSubmission():
+            return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(library_id=req.library_id)
         case TagTranslationRepairSubmission():
             return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
+        case TagTranslateLeftoverSubmission():
+            return TaskType.TAG_TRANSLATE_LEFTOVER, TagTranslateLeftoverPayload(dry_run=req.dry_run)
         case _:
             assert_never(req)

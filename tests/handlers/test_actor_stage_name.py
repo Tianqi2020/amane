@@ -675,6 +675,19 @@ async def test_name_check_skipped(repo: Repository, case: str, name_check: bool,
 
 
 @pytest.mark.asyncio
+async def test_name_check_follows_actor_name_check_setting(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    off = _ScriptedCrawler({"甲": None})
+    on = _ScriptedCrawler({"甲": None})
+
+    off_result = await _check(_dedup(repo, off, name_check=False))
+    on_result = await _check(_dedup(repo, on, name_check=True))
+
+    assert (off.calls, off_result.name_checked) == ([], 0)
+    assert (on.calls, on_result.name_checked) == (["甲"], 1)
+
+
+@pytest.mark.asyncio
 async def test_name_check_unavailable_source(repo: Repository) -> None:
     await _actor(repo, "甲", ["MY-1"])
     hot = HotSettings()

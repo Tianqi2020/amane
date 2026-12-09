@@ -1,5 +1,6 @@
 from ...enums import SiteName
 from ..base import CrawlerProfile
+from ..number_prefix_data import DAHLIA_PREFIXES
 from .wp_works import WordPressWorksCrawler
 
 
@@ -11,4 +12,4 @@ class DahliaCrawler(WordPressWorksCrawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.DAHLIA, base_url="https://dahlia-av.jp")
+        return CrawlerProfile(name=SiteName.DAHLIA, base_url="https://dahlia-av.jp", number_prefixes=DAHLIA_PREFIXES)
