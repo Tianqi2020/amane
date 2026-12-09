@@ -17,6 +17,8 @@ class DiscardedArchive(BaseModel):
     archive_path: str
     video: DiscardedMember
     subtitles: list[DiscardedMember] = Field(default_factory=list)
+    password_id: str | None = None
+    """打包所用密码的指纹 (``library/rar.py::password_fingerprint``); 未加密、或早于该字段的旧记录为 ``None``."""
 
     @property
     def members(self) -> list[DiscardedMember]:
