@@ -86,7 +86,13 @@ class TestSchedules:
         series = await client.post("schedules", json={"cron": "0 4 * * 1", "submission": {"type": "series_refresh"}})
         assert series.status_code == 201
         assert series.json()["task_type"] == "series_refresh"
-        assert series.json()["payload"] == {"type": "series_refresh", "series_id": None, "catalog_id": None}
+        assert series.json()["payload"] == {
+            "type": "series_refresh",
+            "series_id": None,
+            "catalog_id": None,
+            "subscribed_only": False,
+            "subscribe": False,
+        }
 
         listed = await client.get("schedules")
         assert listed.json()["total"] == 6
