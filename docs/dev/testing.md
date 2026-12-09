@@ -14,6 +14,7 @@
 |------|--------|-----------|
 | 分类 rename/merge/delete/规则 | `tests/db/test_facets.py` | `tests/api/test_facets_write.py` 状态码与 JSON |
 | 标签译名表 repo / 刮削翻译标签 / 字形转换 / 补救任务 / 剩余标签翻译 / 旧 NFO 生成型标签 | `tests/db/test_tag_translations.py` · `tests/handlers/test_tag_translation.py` · `tests/handlers/test_tag_translation_repair.py` · `tests/handlers/test_tag_translate_leftover.py` · `tests/handlers/test_nfo_tag_repair.py` · `tests/parsing/test_generated_tags.py` · `tests/utils/test_utils.py` | `tests/api/test_tag_translations.py` 状态码与分类页改名联动 |
+| 标签类别表 (判定纯函数 / 管线与补救任务 / 大模型答复解析) | `tests/parsing/test_genre_canon.py` · `tests/handlers/test_genre_canon.py` · `tests/llm/test_genre_judge.py` | `tests/api/test_genres.py` 改显示名联动、待审判定 |
 | 比对键 / 写库期按键归一 / 查重审核 repo | `tests/utils/test_name_key.py` · `tests/db/test_facet_key_align.py` · `tests/db/test_facet_dedup_reviews.py` | `tests/api/test_facet_dedup_reviews.py` 状态码与同步任务 |
 | 演员最新艺名 (sougouwiki 解析 / 采信门槛 / 改名并入 / 存量核对) | `tests/crawlers/test_sougouwiki.py` · `tests/db/test_actor_stage_name.py` · `tests/handlers/test_actor_stage_name.py` | — |
 | 演员字段筛选 / `ActorBrowseParams` 校验 | `tests/db/test_actor_browse.py` | `tests/api/test_actors.py` 列表剥字段、详情 / PATCH / 刮削 |

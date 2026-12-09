@@ -80,6 +80,7 @@
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
     "nfo_field_sync": "同步 NFO 名称",
+    "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
     "tag_translation_repair": "修复标签译名",
@@ -226,6 +227,21 @@
       "reorganize": "已提交整理 {{value}} 个",
       "skippedUnorganized": "跳过 (源库未整理) {{value}}"
     },
+    "genreCanonicalize": {
+      "filmsChanged": "改动影片 {{value}}",
+      "tagsBefore": "在用标签 {{value}}",
+      "tagsAfter": "收敛后 {{value}}",
+      "mapped": "换成类别名 {{value}}",
+      "attrDropped": "丢掉属性类 {{value}}",
+      "kept": "换成规范名 {{value}}",
+      "pendingReview": "待审 {{value}}",
+      "llmDecided": "大模型判定 {{value}}",
+      "seeded": "灌入种子 {{value}}",
+      "translationFailed": "翻译失败 {{value}}",
+      "split": "拆开拼坏标签 {{value}}",
+      "blocked": "治理规则屏蔽 {{value}}",
+      "preview": "预览 (未写库)"
+    },
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
       "rulesDeleted": "删除别名规则 {{value}}",
@@ -331,6 +347,7 @@
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
       "nfo_field_sync": "同步 NFO 名称",
+      "genre_canonicalize": "按类别表收敛标签",
       "video_info_backfill": "补读视频信息",
       "poster_upscale": "补做海报超分",
       "tag_translation_repair": "修复标签译名",
@@ -646,6 +663,20 @@
       "subscribe": {
         "label": "刷新后订阅",
         "description": "把该系列的清单设为已订阅; 只能与系列同用"
+      }
+    },
+    "genre_canonicalize": {
+      "dry_run": {
+        "label": "只预览",
+        "description": "只按同一口径算数, 不写库、不联网"
+      },
+      "use_llm": {
+        "label": "大模型判定未知标签",
+        "description": "把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)"
+      },
+      "tags": {
+        "label": "标签",
+        "description": "只处理挂有这些标签的影片; 留空表示全库"
       }
     },
     "video_info_backfill": {

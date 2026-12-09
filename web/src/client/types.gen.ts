@@ -3087,6 +3087,278 @@ export type FilePhaseSummary = {
 export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'template_error';
 
 /**
+ * GenreCanonicalizeResult
+ */
+export type GenreCanonicalizeResult = {
+    /**
+     * Type
+     */
+    type?: 'genre_canonicalize';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Tags Before
+     */
+    tags_before?: number;
+    /**
+     * Tags After
+     */
+    tags_after?: number;
+    /**
+     * Films Changed
+     */
+    films_changed?: number;
+    /**
+     * Mapped
+     */
+    mapped?: number;
+    /**
+     * Attr Dropped
+     */
+    attr_dropped?: number;
+    /**
+     * Kept
+     */
+    kept?: number;
+    /**
+     * Pending Review
+     */
+    pending_review?: number;
+    /**
+     * Llm Decided
+     */
+    llm_decided?: number;
+    /**
+     * Seeded
+     */
+    seeded?: number;
+    /**
+     * Translation Failed
+     */
+    translation_failed?: number;
+    /**
+     * Blocked
+     */
+    blocked?: number;
+    /**
+     * Split
+     */
+    split?: number;
+};
+
+/**
+ * GenreCanonicalizeSubmission
+ */
+export type GenreCanonicalizeSubmission = {
+    /**
+     * Dry Run
+     *
+     * 只预览: 按同一口径算数, 不写库、不联网
+     */
+    dry_run?: boolean;
+    /**
+     * Use Llm
+     *
+     * 把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)
+     */
+    use_llm?: boolean;
+    /**
+     * Tags
+     *
+     * 只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库
+     */
+    tags?: Array<string> | null;
+    /**
+     * Type
+     */
+    type: 'genre_canonicalize';
+};
+
+/**
+ * GenreCatalogResponse
+ */
+export type GenreCatalogResponse = {
+    /**
+     * Items
+     */
+    items: Array<GenreItem>;
+};
+
+/**
+ * GenreItem
+ */
+export type GenreItem = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Group
+     */
+    group: string;
+    kind: GenreKind;
+    /**
+     * Ja
+     */
+    ja: string;
+    /**
+     * Jl Zh
+     */
+    jl_zh: string;
+    /**
+     * En
+     */
+    en: string;
+    /**
+     * Builtin Zh Cn
+     */
+    builtin_zh_cn: string;
+    /**
+     * Builtin Zh Tw
+     */
+    builtin_zh_tw: string;
+    /**
+     * Zh Cn
+     */
+    zh_cn: string;
+    /**
+     * Zh Tw
+     */
+    zh_tw: string;
+    /**
+     * Overridden
+     */
+    overridden: boolean;
+};
+
+/**
+ * GenreKind
+ */
+export type GenreKind = 'content' | 'attr';
+
+/**
+ * GenreMappingAction
+ *
+ * 标签写法落到 JavLibrary 类别表的处理方式.
+ */
+export type GenreMappingAction = 'map' | 'attr' | 'keep' | 'review';
+
+/**
+ * GenreMappingOrigin
+ */
+export type GenreMappingOrigin = 'seed' | 'rule' | 'llm' | 'manual';
+
+/**
+ * GenreMappingRequest
+ */
+export type GenreMappingRequest = {
+    /**
+     * Source Name
+     */
+    source_name: string;
+    /**
+     * map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃
+     */
+    action: GenreMappingAction;
+    /**
+     * Code
+     *
+     * action 为 map 时的类别代码
+     */
+    code?: string | null;
+    /**
+     * Keep As
+     *
+     * action 为 keep 时并入哪个已有的保留组 (组的规范名); 空表示自成一组
+     */
+    keep_as?: string | null;
+};
+
+/**
+ * GenreNameRequest
+ */
+export type GenreNameRequest = {
+    /**
+     * Zh Cn
+     *
+     * 简中显示名; 空表示不覆盖
+     */
+    zh_cn?: string | null;
+    /**
+     * Zh Tw
+     *
+     * 繁中显示名; 空表示不覆盖
+     */
+    zh_tw?: string | null;
+};
+
+/**
+ * GenreNameResponse
+ */
+export type GenreNameResponse = {
+    item: GenreItem;
+    /**
+     * Renamed Tag
+     */
+    renamed_tag?: string | null;
+    /**
+     * Changed Metadata
+     */
+    changed_metadata?: number;
+};
+
+/**
+ * GenreReviewItem
+ */
+export type GenreReviewItem = {
+    /**
+     * Source Name
+     */
+    source_name: string;
+    /**
+     * Raw Names
+     */
+    raw_names?: Array<string>;
+    /**
+     * Film Count
+     */
+    film_count: number;
+    /**
+     * Suggested Code
+     */
+    suggested_code?: string | null;
+    /**
+     * Suggested Name
+     */
+    suggested_name?: string | null;
+    /**
+     * Confidence
+     */
+    confidence: number;
+    /**
+     * Reason
+     */
+    reason: string;
+    origin: GenreMappingOrigin;
+};
+
+/**
+ * GenreReviewListResponse
+ */
+export type GenreReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<GenreReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * HTTPValidationError
  */
 export type HttpValidationError = {
@@ -9367,7 +9639,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -10012,6 +10284,8 @@ export type TaskResponse = {
     } & NfoFieldSyncResult) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairResult) | ({
+        type: 'genre_canonicalize';
+    } & GenreCanonicalizeResult) | ({
         type: 'video_info_backfill';
     } & VideoInfoBackfillResult) | ({
         type: 'tag_translation_repair';
@@ -10113,7 +10387,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'tag_translate_leftover';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover';
 
 /**
  * TaskWorkerHoldRequest
@@ -14491,6 +14765,123 @@ export type BatchFeedItemsResponses = {
 
 export type BatchFeedItemsResponse = BatchFeedItemsResponses[keyof BatchFeedItemsResponses];
 
+export type ListGenresData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/genres';
+};
+
+export type ListGenresResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreCatalogResponse;
+};
+
+export type ListGenresResponse = ListGenresResponses[keyof ListGenresResponses];
+
+export type ResetGenreNameData = {
+    body?: never;
+    path: {
+        /**
+         * Code
+         */
+        code: string;
+    };
+    query?: never;
+    url: '/api/genres/{code}/name';
+};
+
+export type ResetGenreNameErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResetGenreNameError = ResetGenreNameErrors[keyof ResetGenreNameErrors];
+
+export type ResetGenreNameResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreNameResponse;
+};
+
+export type ResetGenreNameResponse = ResetGenreNameResponses[keyof ResetGenreNameResponses];
+
+export type SetGenreNameData = {
+    body: GenreNameRequest;
+    path: {
+        /**
+         * Code
+         */
+        code: string;
+    };
+    query?: never;
+    url: '/api/genres/{code}/name';
+};
+
+export type SetGenreNameErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetGenreNameError = SetGenreNameErrors[keyof SetGenreNameErrors];
+
+export type SetGenreNameResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreNameResponse;
+};
+
+export type SetGenreNameResponse = SetGenreNameResponses[keyof SetGenreNameResponses];
+
+export type ListGenreReviewsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/genres/reviews';
+};
+
+export type ListGenreReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreReviewListResponse;
+};
+
+export type ListGenreReviewsResponse = ListGenreReviewsResponses[keyof ListGenreReviewsResponses];
+
+export type SetGenreMappingData = {
+    body: GenreMappingRequest;
+    path?: never;
+    query?: never;
+    url: '/api/genres/mappings';
+};
+
+export type SetGenreMappingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetGenreMappingError = SetGenreMappingErrors[keyof SetGenreMappingErrors];
+
+export type SetGenreMappingResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type SetGenreMappingResponse = SetGenreMappingResponses[keyof SetGenreMappingResponses];
+
 export type CreateCommentData = {
     body: CommentCreateRequest;
     path: {
@@ -15253,6 +15644,8 @@ export type SubmitTaskData = {
     } & FacetDedupSubmission) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairSubmission) | ({
+        type: 'genre_canonicalize';
+    } & GenreCanonicalizeSubmission) | ({
         type: 'video_info_backfill';
     } & VideoInfoBackfillSubmission) | ({
         type: 'tag_translation_repair';

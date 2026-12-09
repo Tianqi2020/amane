@@ -20,6 +20,8 @@ from ...handlers import (
     DiscardResult,
     FacetDedupPayload,
     FacetDedupResult,
+    GenreCanonicalizePayload,
+    GenreCanonicalizeResult,
     NfoFieldSyncResult,
     NfoTagRepairPayload,
     NfoTagRepairResult,
@@ -85,6 +87,7 @@ TaskResultPayload = Annotated[
     | FacetDedupResult
     | NfoFieldSyncResult
     | NfoTagRepairResult
+    | GenreCanonicalizeResult
     | VideoInfoBackfillResult
     | TagTranslationRepairResult
     | TagTranslateLeftoverResult,
@@ -361,6 +364,10 @@ class NfoTagRepairSubmission(NfoTagRepairPayload):
     type: Literal["nfo_tag_repair"]
 
 
+class GenreCanonicalizeSubmission(GenreCanonicalizePayload):
+    type: Literal["genre_canonicalize"]
+
+
 class TagTranslateLeftoverSubmission(TagTranslateLeftoverPayload):
     type: Literal["tag_translate_leftover"]
 
@@ -410,6 +417,7 @@ TaskSubmission = Annotated[
     | PosterUpscaleSubmission
     | FacetDedupSubmission
     | NfoTagRepairSubmission
+    | GenreCanonicalizeSubmission
     | VideoInfoBackfillSubmission
     | TagTranslationRepairSubmission
     | TagTranslateLeftoverSubmission,
