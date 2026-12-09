@@ -165,7 +165,7 @@ class GenreCanonicalizer:
         self.ambiguous_parts: set[str] = set()
         """拆出的复合名部分里, 因与完整名同键或被多个类别共有而没有加入索引的比对键."""
         for genre in load_genres():
-            names = [genre.ja, genre.zh, genre.zh_tw, genre.en, genre.zh_cn_name, genre.zh_tw_name]
+            names = [genre.ja, genre.en, genre.zh_cn_name, genre.zh_tw_name]
             names.extend(self._zh_name(genre, language) for language in (Language.ZH_CN, Language.ZH_TW))
             names.append(self.display_name(genre.code))
             for name in names:
@@ -180,7 +180,7 @@ class GenreCanonicalizer:
         """
         owners: dict[str, set[str]] = {}
         for genre in load_genres():
-            names = [genre.ja, genre.zh, genre.zh_tw, genre.zh_cn_name, genre.zh_tw_name]
+            names = [genre.ja, genre.zh_cn_name, genre.zh_tw_name]
             names.extend(self._zh_name(genre, language) for language in (Language.ZH_CN, Language.ZH_TW))
             names.append(self.display_name(genre.code))
             for name in names:

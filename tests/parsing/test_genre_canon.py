@@ -153,7 +153,7 @@ def test_name_parts_never_override_or_collide() -> None:
     canon = GenreCanonicalizer(Language.ZH_CN)
     full: dict[str, str] = {}
     for genre in load_genres():
-        for name in (genre.ja, genre.zh, genre.zh_tw, genre.en, genre.zh_cn_name, genre.zh_tw_name):
+        for name in (genre.ja, genre.en, genre.zh_cn_name, genre.zh_tw_name):
             full.setdefault(genre_key(name), genre.code)
     # 完整名的索引不被拆出的部分改写.
     assert all(canon._by_name[key] == code for key, code in full.items())
@@ -161,3 +161,56 @@ def test_name_parts_never_override_or_collide() -> None:
     assert canon.ambiguous_parts
     assert not canon.ambiguous_parts & {k for k in canon._by_name if k not in full}
     assert all(key in full or key in canon.ambiguous_parts or len(key) >= 2 for key in canon._by_name)
+
+
+_ROUND_TRIP_ALLOWED: frozenset[str] = frozenset()
+"""有意合并 (显示名相同) 的类别代码白名单; 目前没有."""
+
+
+@pytest.mark.parametrize("target", [Language.ZH_CN, Language.ZH_TW, Language.JP, Language.EN])
+def test_every_content_display_name_decides_back_to_its_own_code(target: Language) -> None:
+    """显示名重复会让两个类别合并成一个: 每个内容类别的显示名判定回自己."""
+    canon = GenreCanonicalizer(target)
+    wrong: dict[str, str | None] = {}
+    for genre in load_genres():
+        if genre.kind is not GenreKind.CONTENT or genre.code in _ROUND_TRIP_ALLOWED:
+            continue
+        decision = canon.decide(canon.display_name(genre.code))
+        if decision.outcome is not Outcome.MAPPED or decision.code != genre.code:
+            wrong[genre.code] = decision.code
+    assert wrong == {}
+
+
+@pytest.mark.parametrize(
+    ("tag", "ja"),
+    [
+        ("偷窥", "覗き"),
+        ("偷窺", "覗き"),
+        ("ぶっかけ", "ぶっかけ"),
+        ("紧缚", "縛り"),
+        ("偷拍", "盗撮"),
+        ("颜射", "顔射"),
+        ("强奸", "強姦"),
+        ("强暴", "レイプ"),
+        ("艺人", "タレント"),
+        ("明星", "芸能人"),
+    ],
+)
+def test_ambiguous_machine_translations_follow_the_japanese_name(tag: str, ja: str) -> None:
+    decision = GenreCanonicalizer(Language.ZH_CN).decide(tag)
+    assert decision.outcome is Outcome.MAPPED
+    assert decision.code == _code(ja)
+
+
+def test_machine_translated_names_are_not_indexed() -> None:
+    """JavLibrary 机翻名 (``zh`` / ``zh_tw``) 只在等于某个显示名、或是种子别名时才命中; 其余不进整名索引."""
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    own = {genre_key(n) for g in load_genres() for n in (g.ja, g.en, g.zh_cn_name, g.zh_tw_name)}
+    seed = {genre_key(row.alias) for row in load_seed()}
+    stray = [
+        g.code
+        for g in load_genres()
+        for name in (g.zh, g.zh_tw)
+        if genre_key(name) not in own | seed and canon.decide(name).code == g.code
+    ]
+    assert stray == []
