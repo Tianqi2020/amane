@@ -37,6 +37,7 @@ from ..enums import (
     NfoTagCategory,
     NfoTagElement,
     SiteName,
+    TaskType,
     WatermarkCorner,
     WatermarkKind,
 )
@@ -201,6 +202,12 @@ class ColdSettings(BaseSettings):
     data_dir: Path = Path("./data")
 
     log_dir: Path = Path("./logs")
+
+    log_max_mb: int = Field(default=10, ge=1, le=10240)
+    """app.log / request.log 单个文件的轮转大小 (AMANE_LOG_MAX_MB, MB)."""
+
+    log_backups: int = Field(default=5, ge=0, le=1000)
+    """app.log / request.log 保留的历史文件个数 (AMANE_LOG_BACKUPS); 超出的最早日志被丢弃."""
 
     safe_dirs: list[Path] | Literal["ALLOW_ALL"] | None = None
     """逗号分隔路径. 整值 ``ALLOW_ALL`` 关闭边界; 未设置时从 library 路径推导."""
@@ -752,6 +759,10 @@ class WorkerConfig(BaseModel):
 
     shutdown_timeout: float = Field(default=0, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
 
+    held_types: list[TaskType] = Field(default_factory=list)
+    """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
+    用于只放行一部分任务 (例如只让刮削跑, 挡住整理与演员资料). 也可经 ``POST /tasks/worker/hold|release`` 修改."""
+
 
 class WatcherConfig(BaseModel):
     use_polling: bool = False
@@ -1181,6 +1192,10 @@ class NfoImportConfig(BaseModel):
         return value.strip() or None
 
 
+type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag"]
+"""可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
+
+
 class FacetDedupConfig(BaseModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1190,6 +1205,10 @@ class FacetDedupConfig(BaseModel):
     auto_merge: bool = Field(default=True, description="把握程度够高的重名组自动合并; 关闭后全部进审核页")
     sync_nfo: bool = Field(
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
+    )
+    llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
+        default_factory=lambda: ["studio", "publisher", "actor"],
+        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组不受此限",
     )
 
 
@@ -1397,6 +1416,17 @@ class HotSettings(BaseModel):
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
+
+    def tag_glyph_target(self) -> Language | None:
+        """标签翻译已开启且标签的目标语言是中文时返回该语言, 否则 ``None``.
+
+        开启条件与刮削翻译一致: 大模型已启用并配了密钥, 且 ``llm.translate_fields`` 含标签.
+        写库归并与查重据此只认目标字形的标签写法 (见 ``utils/glyphs.py``).
+        """
+        if not (self.llm.enabled and self.llm.api_key and MetadataField.TAGS in self.llm.translate_fields):
+            return None
+        target = self.scraping.field_language.get(MetadataField.TAGS)
+        return target if target in (Language.ZH_CN, Language.ZH_TW) else None
 
 
 def _unwrap(annotation: Any) -> Any:

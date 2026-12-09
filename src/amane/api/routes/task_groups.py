@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 import structlog
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from ...db.models import TaskGroup, TaskGroupKind, TaskGroupStatus, TaskStatus
+from ...db.models import TaskGroup, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
 from ...db.repos.task_groups import StatusCounts, TaskGroupStats, TaskPhase
 from ...observability import remove_task_dir
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -32,7 +32,14 @@ def _counts(c: StatusCounts) -> TaskGroupCounts:
     return TaskGroupCounts(queued=c.queued, running=c.running, done=c.done, failed=c.failed, cancelled=c.cancelled)
 
 
-def _item(group: TaskGroup, stats: TaskGroupStats, *, worker_paused: bool, awaiting_review: int = 0) -> TaskGroupItem:
+def _item(
+    group: TaskGroup,
+    stats: TaskGroupStats,
+    *,
+    worker_paused: bool,
+    organize_held: bool = False,
+    awaiting_review: int = 0,
+) -> TaskGroupItem:
     assert group.id is not None
     phases = stats.phases
     return TaskGroupItem(
@@ -52,8 +59,8 @@ def _item(group: TaskGroup, stats: TaskGroupStats, *, worker_paused: bool, await
             other=_counts(phases[TaskPhase.OTHER]),
         ),
         eta_seconds=stats.eta_seconds,
-        # 没有可靠的「整理闸门」状态: 只在 worker 暂停且组内有排队整理时, 才判定整理在等放行.
-        organize_waiting=worker_paused and phases[TaskPhase.ORGANIZE].queued > 0,
+        # 整理在等放行: worker 暂停, 或整理类型被闸门挡住 (worker.held_types), 且组内有排队的整理.
+        organize_waiting=(worker_paused or organize_held) and phases[TaskPhase.ORGANIZE].queued > 0,
         awaiting_review=awaiting_review,
     )
 
@@ -62,6 +69,7 @@ def _item(group: TaskGroup, stats: TaskGroupStats, *, worker_paused: bool, await
 async def list_task_groups(
     repo: RepoDep,
     runtime: RuntimeDep,
+    config: ConfigDep,
     status: Annotated[list[TaskGroupStatus] | None, Query(description="按组状态筛选 (可多选)")] = None,
     kind: Annotated[list[TaskGroupKind] | None, Query(description="按来源筛选 (可多选)")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -71,10 +79,11 @@ async def list_task_groups(
     groups, total = await repo.list_task_groups(statuses=status, kinds=kind, limit=limit, offset=offset)
     stats = await repo.task_group_stats([g.id for g in groups if g.id is not None])
     paused = runtime.worker.is_paused
+    held = TaskType.ORGANIZE in config.hot.worker.held_types
     reviews = await repo.pending_review_counts_by_group([g.id for g in groups if g.id is not None])
     return TaskGroupListResponse(
         items=[
-            _item(g, stats[g.id], worker_paused=paused, awaiting_review=reviews.get(g.id, 0))
+            _item(g, stats[g.id], worker_paused=paused, organize_held=held, awaiting_review=reviews.get(g.id, 0))
             for g in groups
             if g.id is not None
         ],
@@ -143,14 +152,18 @@ async def clear_task_groups(
 
 
 @router.get("/{group_id}")
-async def get_task_group(group_id: int, repo: RepoDep, runtime: RuntimeDep) -> TaskGroupItem:
+async def get_task_group(group_id: int, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep) -> TaskGroupItem:
     group = await repo.get_task_group(group_id)
     if group is None:
         raise HTTPException(status_code=404, detail="任务分组不存在")
     stats = await repo.task_group_stats([group_id])
     reviews = await repo.pending_review_counts_by_group([group_id])
     return _item(
-        group, stats[group_id], worker_paused=runtime.worker.is_paused, awaiting_review=reviews.get(group_id, 0)
+        group,
+        stats[group_id],
+        worker_paused=runtime.worker.is_paused,
+        organize_held=TaskType.ORGANIZE in config.hot.worker.held_types,
+        awaiting_review=reviews.get(group_id, 0),
     )
 
 

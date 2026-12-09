@@ -366,6 +366,16 @@ class TestGroupApi:
         assert paused["organize_waiting"] is True
         assert (await client.get("task-groups")).json()["worker_paused"] is True
 
+    async def test_organize_waiting_when_the_organize_gate_holds_it(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        gid, _ = await self._batch(client, 1)
+        await repo.create_task(TaskType.ORGANIZE, {"library_id": 1}, group_id=gid)
+        assert (await client.get(f"task-groups/{gid}")).json()["organize_waiting"] is False
+        assert (await client.post("tasks/worker/hold", json={"types": ["organize"]})).status_code == 200
+        assert (await client.get(f"task-groups/{gid}")).json()["organize_waiting"] is True
+        assert (await client.get("task-groups")).json()["items"][0]["organize_waiting"] is True
+
     async def test_status_filter(self, client: AsyncClient, repo: Repository, stop_worker: None) -> None:
         gid, ids = await self._batch(client, 1)
         await _set(repo, ids[0], status=TaskStatus.DONE, finished_at=_utcnow())

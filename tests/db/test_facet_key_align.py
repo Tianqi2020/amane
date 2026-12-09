@@ -260,3 +260,38 @@ async def test_manual_tag_write_is_not_aligned(repo: Repository) -> None:
     assert meta.id is not None
     manual = await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, tags=["3P、4P"])
     assert manual is not None and manual.tags == ["3P、4P"]
+
+
+@pytest.mark.parametrize(
+    ("existing", "incoming", "stored"),
+    [
+        pytest.param({"不倫": 5}, ["不伦"], ["不伦"], id="只有日文字形的旧实体: 保留中文新值"),
+        pytest.param({"不倫": 5}, ["不倫"], ["不倫"], id="同名原样"),
+        pytest.param({"不倫": 5, "不伦": 1}, ["不倫"], ["不倫"], id="库里已有同名实体优先于同键"),
+        pytest.param({"不倫": 5}, ["時間停止"], ["時間停止"], id="没有同键实体原样"),
+        pytest.param({"ＶＲ": 5, "VR": 1}, ["ｖｒ"], ["VR"], id="VR 规则不变"),
+        pytest.param({"3P・4P": 1}, ["3P、4P"], ["3P・4P"], id="拉丁标签照常归并"),
+        pytest.param(
+            {"キャバ嬢・風俗嬢": 1}, ["キャバ嬢･風俗嬢"], ["キャバ嬢･風俗嬢"], id="含假名的不算目标字形, 不归并"
+        ),
+    ],
+)
+async def test_chinese_target_only_aligns_tags_to_target_glyph_entities(
+    repo: Repository, existing: dict[str, int], incoming: list[str], stored: list[str]
+) -> None:
+    from amane.enums import Language
+
+    await _seed_tags(repo, existing)
+    meta = await repo.upsert_metadata("KEY-G", tags=incoming, tag_glyph_target=Language.ZH_CN)
+    assert meta.tags == stored
+
+
+async def test_chinese_target_aligns_to_target_glyph_candidate_among_variants(repo: Repository) -> None:
+    from amane.enums import Language
+
+    # 同键里一个日文字形一个中文字形: 新写入的另一种写法 (全角空格差异) 只归到中文字形.
+    await _seed_tags(repo, {"時間停止": 9, "时间停止": 1})
+    meta = await repo.upsert_metadata("KEY-G2", tags=["時間 停止"], tag_glyph_target=Language.ZH_CN)
+    assert meta.tags == ["时间停止"]
+    without = await repo.upsert_metadata("KEY-G3", tags=["時間 停止"])
+    assert without.tags == ["時間停止"]

@@ -21,6 +21,10 @@ HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 LETTER = re.compile(r"[^\W\d_]")
 
 
+def is_chinese_target(target: Language) -> bool:
+    return target in (Language.ZH_CN, Language.ZH_TW)
+
+
 def has_kana(s: str) -> bool:
     """文本是否含假名 (平/片/半角片假名). 句子级文本中等价于"是日文"."""
     return bool(KANA.search(s))
@@ -56,13 +60,17 @@ def needs_llm_translation(s: str, target: Language) -> bool:
 def tag_needs_translation(s: str, target: Language) -> bool:
     """标签译至 ``target`` 是否要经译名表 / LLM.
 
-    标签是词级文本, 纯汉字写法日中同形, 不能按句子级判据当作中文; 含汉字、假名或字母的都要翻.
-    已是目标语言的 (日文目标遇假名, 英文目标遇纯字母) 与无字母的数字符号除外.
+    标签是词级文本. 目标是中文时只有含假名的标签要翻: 纯汉字标签由 ``utils/glyphs.py::to_target_glyphs``
+    做确定的字形转换, 纯拉丁字母、数字与符号的标签原样保留, 两者都不经 LLM、不写译名表.
+    目标是英文或日文时, 含汉字、假名或字母的都要翻; 已是目标语言的 (日文目标遇假名, 英文目标遇纯字母)
+    与无字母的数字符号除外.
     """
     if not s:
         return False
     if has_kana(s):
         return target != Language.JP
+    if is_chinese_target(target):
+        return False
     if has_han(s):
         return True
     if has_letter(s):

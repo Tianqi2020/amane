@@ -37,6 +37,8 @@ from ...handlers import (
     SemanticIndexResult,
     SeriesRefreshPayload,
     SeriesRefreshResult,
+    TagTranslationRepairPayload,
+    TagTranslationRepairResult,
     TestModeUndoResult,
     UpscalePayload,
     UpscaleResult,
@@ -72,7 +74,8 @@ TaskResultPayload = Annotated[
     | DiscardResult
     | DiscardRestoreResult
     | FacetDedupResult
-    | NfoFieldSyncResult,
+    | NfoFieldSyncResult
+    | TagTranslationRepairResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -181,6 +184,11 @@ class TaskBatchResponse(BaseModel):
 
 class TaskWorkerResponse(BaseModel):
     paused: bool
+    held_types: list[TaskType] = Field(default_factory=list, description="被挡住 (不认领) 的任务类型")
+
+
+class TaskWorkerHoldRequest(BaseModel):
+    types: list[TaskType] = Field(min_length=1, description="要挡住 / 放行的任务类型")
 
 
 class TaskResumeStatus(BaseModel):
@@ -321,6 +329,10 @@ class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
 
+class TagTranslationRepairSubmission(TagTranslationRepairPayload):
+    type: Literal["tag_translation_repair"]
+
+
 class SemanticIndexSubmission(BaseModel):
     type: Literal["semantic_index"]
     limit: int | None = Field(default=None, ge=1, description="单次最多处理的条目数; 空表示全库")
@@ -363,7 +375,8 @@ TaskSubmission = Annotated[
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
     | SeriesRefreshSubmission
-    | FacetDedupSubmission,
+    | FacetDedupSubmission
+    | TagTranslationRepairSubmission,
     Field(discriminator="type"),
 ]
 
