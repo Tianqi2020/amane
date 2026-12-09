@@ -25,7 +25,7 @@ class TestBuildArgsRealesrgan:
             "-s",
             "4",
             "-f",
-            "jpg",
+            "png",
         ]
 
     def test_with_tta_custom_format(self):
@@ -57,7 +57,7 @@ class TestBuildArgsWaifu2x:
     def test_minimal(self):
         inp = Path("in.jpg")
         out = Path("out.jpg")
-        result = build_args(inp, out, _cfg(preset=SrPreset.WAIFU_PHOTO_2X))
+        result = build_args(inp, out, _cfg(preset=SrPreset.WAIFU_PHOTO_2X, outscale=2))
         assert result == [
             "-i",
             str(inp.absolute()),
@@ -68,7 +68,7 @@ class TestBuildArgsWaifu2x:
             "-s",
             "2",
             "-f",
-            "jpg",
+            "png",
         ]
 
     def test_no_noise_flag(self):

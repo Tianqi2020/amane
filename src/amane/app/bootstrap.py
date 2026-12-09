@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..agent import AgentService, ResultCache
+from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.token import resolve_api_token, resolve_image_token
 from ..db.embeddings import EmbeddingStore
@@ -36,7 +37,7 @@ from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, build_handlers, build_network_stack, build_r18_db
+from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -121,7 +122,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
     )
 
-    logger.info("starting amane service", data_dir=str(cold.data_dir))
+    logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
 
     # 测试模式账本: 随进程一份, 路径固定在数据目录下; 开关随热配置 (启动与每次 rebuild 同步).
     journal = ChangeJournal(journal_path_for(cold.data_dir))
@@ -197,6 +198,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     library_locks = LibraryTaskLocks()
     inventory_store = InventoryStore()
     semantic_service = SemanticService(repo, resource_store, cold.data_dir, hot.semantic)
+    hot_source = LiveHotSource(
+        config,
+        translation_cache=translation_cache,
+        translation_coalescer=translation_coalescer,
+        web_client=web_client,
+    )
     handlers = build_handlers(
         repo,
         factory,
@@ -211,6 +218,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         library_locks=library_locks,
         inventory_store=inventory_store,
         semantic=semantic_service,
+        hot_source=hot_source,
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -308,6 +316,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         image_token=image_token,
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
+        hot_source=hot_source,
         r18_db=r18_db,
         agent_service=agent_service,
         plugin_manager=plugin_manager,

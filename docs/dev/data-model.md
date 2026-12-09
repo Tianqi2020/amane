@@ -97,6 +97,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 |------|---------|------|
 | `MediaFile` 删除 | 不级联 Metadata | Metadata 是一等公民; 文件索引消失不影响元数据条目 |
 | `Metadata` 删除 | **nullify** `MediaFile.metadata_id`, 状态回 `PENDING` | 应用层级联 (`delete_metadata`); 文件本身保留, 可再刮削 |
+| `Metadata` 删除 / 合并掉来源条目 | **级联删除** `scrape_provenance` 行 | 数据库外键 `ON DELETE CASCADE` (引擎启用 `PRAGMA foreign_keys`); 合并后目标条目保留自己的来历 |
 | `Metadata` 合并 | 来源的 `MediaFile` / `Comment` / `MetadataUserTag` 改挂 target 并去重, 分类投影与来源条目删除 | `merge_metadata_entries`; target 字段与锁定不变, `raw` 只补目标缺失的站点 (来源之间按传入顺序), 不重新聚合; 请求的 `rescrape` 在合并提交后对目标番号入队 SCRAPE (复用 raw 缓存), 由聚合按当前优先级重建字段与站点级字典 |
 | 弃置 | `Metadata.discarded_at` (带索引) 与 `discard` (JSON, 形状见 `db/discard.py::DiscardRecord`: 原因、评价、每个视频的压缩包与成员) 一并写入, 同一事务删除已移走视频的 `MediaFile` 行 | 元数据与图片保留; 清除状态即还原. 已弃置条目不能合并 (`merge_metadata_entries` 抛 `ValueError`). 见 [task-system.md](task-system.md) 弃置 |
 | `Library` 删除 | **级联删除** `MediaFile` | 应用层级联 (`delete_library` 先 flush 删子表再删库, 无 ORM relationship). 仅删 DB 索引, 不动磁盘文件; 路由层同时 `remove_library` 停止监控 |
@@ -110,7 +111,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时在执行时取去向库设置 (提交时不快照), 非空则对该次任务全部文件生效.
 
-整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
+整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 单集库的任一模板不得引用 `{series}` (无系列时渲染为 Unknown), 保存时按合并后的最终状态拒绝, 判定见 `organize/path_templates.py::single_library_series_template_error`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
 
 `trailer_pattern` 只在库上: 对**文件名 (含扩展名)** 做正则搜索, 命中则 REFRESH 扫描与 watcher 都不把该文件当正片入库; 空串关闭. `min_file_size` (字节, 默认 0 关闭) 只过滤**扫描视频**: 只比较白名单内视频的磁盘大小, 与登记共用 `library/rules.py::media_file_size`, 不读库内快照. 低于阈值与文件黑名单同语义: REFRESH / watcher 不入库, 整库扫描列为清理候选.
 
@@ -131,6 +132,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 重复影片检查 (版本规则只在 `organize/duplicates.py::are_duplicates`, 拦截与候选见 `handlers/duplicates.py`): 同条目、分段相容、版本相同 (或版本不同但内容明显不同) 的文件互为重复, 候选范围是所有媒体库, 中字与分辨率不区分版本. 内容比对 (`organize/duplicates.py::compare_content`, NFO 摘要与文件时长): 演员无交集, 或年份 / 时长 / 片商至少 `IDENTITY_MIN_CONFLICTING_ITEMS` 项不符即明显不同, 标题只展示; 规范化与项数门槛复用 `aggregate/reconcile.py`, 与视频身份同口径. 列表接口一并给出各文件的 NFO 摘要与不符的项, 「两部都是真的」的处理尚未提供. 版本分普通 / 无码 / 破解 / 流出, 取第一个命中的: 视频旁 NFO 与 `.nfo.bak` 的 `<tag>` / `<genre>` (含流出、破解、无码, 多个命中取 流出 > 破解 > 无码; 以「片商:」「发行商:」开头的项不算), 文件自己的标记 (`MediaFile.mosaic`, 与水印同源), 无码条目类型, 都没有为普通版 (有码与类型未知同版本). 拦截点在系列文件夹校验之前, 受 `nfo.duplicate_check` 控制, 被拦下的文件不落盘不改库, 写入 `duplicate_reviews` 表; 候选自己处于待确认时不算, 因此同一批的两个新文件只拦一个. 人工的三种决定: `replace` / `keep_old` 把落选一份的视频移入其库根的 `.amane_trash` (批次类型 `duplicate`, 无界面还原) 并删除文件行; 视频所在目录是番号文件夹 (名字以番号开头, 其中无别的视频、库里无别的文件行落在其下, 且不是库根) 时整个文件夹一并移入, 因此变空的父目录随之删除, 否则只移入视频与外挂字幕 (`handlers/duplicates.py::trash_media_file`), `keep_both` 记下批准时的候选集合, 此后只要候选仍在其内即放行, 出现新的重复就重新拦下. 两个文件外键均为 `SET NULL`, 路径快照列保证记录在文件行删除后仍可显示.
 
+身份待审 (`identity_reviews`, 差异行是 JSON, 不需要迁移): `difference_reasons` 取 `DifferenceReason`, 除旧 NFO 与网上差别很大的几种外还有 `source_conflict` (网上来源之间认成了不同的片, 由站级身份核对产生, 见 [task-system.md](task-system.md) 「字段级多源聚合」). 这类差异行 `nfo` 是主群取值、`online` 是存疑站取值 (存疑不排除), 另带 `site`; 刮削时与旧 NFO 的结论合并写入同一条待审.
+
 `link_template` 为空则不创建链接, 非空时 ORGANIZE 在视频就位后按该模板写一条指向真实视频的链接 (`link_mode=strm` 写 `.strm`, `symlink` 做符号链接). 链接必须在库外, 否则 REFRESH 会把链接再扫描为媒体. `.strm` 正文由库级 `strm_content_template` 决定 (空则写一行视频绝对路径); 模板引用 `{video_relpath}` 且整理后路径不在本库内时失败, 不写出错误正文. 默认附属模板用 `{link_dir}`, 因此填链接模板后 NFO / 海报自动跟随链接.
 
 模板语言在 `organize/template.py`, 只约束以下几点: 占位符分相位注入 (`metadata` → file 相位 → `apply_video` → `apply_link`), file 相位未检出是**空串**不是 `Unknown`; `{index}` / `{index_padded}` 不在这些相位里, 只在剧照文件名模板的写盘渲染中有值 (补零宽度取本轮张数位数), 其它模板输出 `Unknown`, 因此剧照文件名由复制阶段渲染并依赖 `ResolvedPaths.context` 携带同一份取值, 不由 `resolve_paths` 产出; 渲染时把 `{title}` / `{actor}` 等分量截到 200 UTF-8 字节 (不切开多字节字符), 但不截断渲染后的路径分量; 可选组 `[...]` 内直接占位符全空则整段丢弃, 有一个非空时其余输出空串. 普通占位符缺失回退 `Unknown`. **段名按 Windows 创建结果对齐**: 每个路径段去掉段尾的 `.` 与空格, 控制字符替换为空格 — 创建与 `os.path.abspath` 对段尾字符的处理不同, 不对齐会让索引记录磁盘上不存在的名字; `.` / `..` 原样保留给逃逸检查. **逃逸防护**: 校验对渲染结果做 realpath (跟随符号链接), 相对模板的真实写出路径必须在本库内 (`ALLOW_ALL` 也不例外), 绝对模板必须位于本库或 `safe_dirs` 内, 否则 `ValueError`; 多盘分存要求目标盘在 `safe_dirs` 内. 细则见 `organize/path_templates.py`.
@@ -139,13 +142,25 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
 
+## 刮削来历
+
+`scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.
+
+- **步骤**: `aggregate` (查站与字段汇总)、`translate`、`images`、`legacy_nfo`、`nfo_write`. 各步骤独立更新, 只有实际执行的步骤才有条目; `images` 只在图片物化成功时记录, `legacy_nfo` 只在走过旧 NFO 导入时记录.
+- **指纹**: 先对整份热配置脱敏 (`redact_hot`), 再按步骤读取设置值并展平为「叶子路径 -> 值」, 对键排序的规范 JSON 截取 sha256 的前 12 位. 指纹与保存的值同口径, 轮换凭据不改变指纹, 凭据从无到有会改变.
+- **持久化**: `stages` 为 `步骤 -> {fingerprint, at, task_id, code_version}`, `values` 为 `步骤 -> 展平的设置值 (脱敏)`; 行级的 `code_version` / `task_id` / `updated_at` 采用最近一次写入的值. 查询过期影片时用 `values` 与当前值逐键比较得到改动的设置路径 (`changed_keys`).
+- **写入点**: 只经 `handlers/_common.py::record_provenance` / `record_provenance_by_stage`, 采用**任务实际用的那份配置**: 刮削每步各记自己取到的那份 (聚合与旧 NFO 是任务开始时的, 翻译与图片是各自开始时的), 整理按文件取的那份; 没注入 `HotSource` 的处理器记构造时那份. 取的时机见 [task-system.md](task-system.md) 「任务中途取设置」. 刮削成功写库后记录 `aggregate` / `translate` / `images` / `legacy_nfo`; 整理写出 NFO 后 (`apply_file_operations`) 记录 `nfo_write`. 写入失败只记警告, 不影响所在任务.
+- **未覆盖**: `rating.*` 由仓库读取进程内当前值, 不属于处理器持有的配置, 不进指纹; 水印在整理落盘时叠加, 列入 `images` 是因为刮削时不记录整理, 改水印会使 `images` 记录过期而实际效果要待整理才体现; 刮削不再超分, `sr.*` 不进指纹: 批量超分 (`handlers/poster_upscale.py`) 把所用参数记在资源的 `sr` 标记里, 参数变了由该任务的 force 重做.
+- **代码版本**: `build_info.py::code_version`, 取得顺序见该模块文档. 打包版依赖 `scripts/write_build_info.py` 在 PyInstaller 之前写出 `amane/_build_commit.py`, 两个打包脚本已调用; 容器镜像经构建参数 `AMANE_BUILD_COMMIT` 传入. 新增打包路径必须同样调用, 否则回退为包版本号, 无法区分同一版本号下的不同提交.
+- **接口**: `GET /api/provenance/summary` 与 `GET /api/provenance/stale`, 见 [api.md](api.md).
+
 ## Resource (一等存储, 非缓存)
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.
 
-`meta` (JSON, 默认 `{}`) 记可逆来源与处理标记: 裁剪记 `{'op':'crop','src':底层locator,'args':str}` (不记内部 URL); `args` 为像素框, 顺时针旋转非 0 时追加 `:r90` — 键必须覆盖角度, 否则换角度命中旧结果. 超分追加 `sr` 标记, **就地覆盖**文件 (URL 不变); 判裁切按它记的倍率从盘上尺寸除回超分前 (键见 `src/amane/db/models.py::Resource.meta`), 存量行与新增行同一口径.
+`meta` (JSON, 默认 `{}`) 记可逆来源与处理标记: 裁剪记 `{'op':'crop','src':底层locator,'args':str}` (不记内部 URL); `args` 为像素框, 顺时针旋转非 0 时追加 `:r90` — 键必须覆盖角度, 否则换角度命中旧结果. 超分追加 `sr` 标记: 原图 (Resource 文件) 不变, 成品另存 `{data_dir}/resources-sr/`, `sr.file` 记成品的路径 / 尺寸 / sha256 / 媒体类型, `sr.src_sha256` 记所用原图, 另有 `preset` / `outscale` / `output_format` / `jpeg_quality` (细节见 [task-system.md](task-system.md) 「图像超分」). 判裁切直接按原图尺寸. 无 `sr.file` 的旧标记 = 早先就地覆盖了原图 (封面、海报、剧照、裁切都可能有): 批量超分任务**默认**先从 `Resource.url` 重新下载原图写回原位并清标记 (不需要 `force`), 以它为源的自动裁切海报按原图就地重建 (locator 与文件路径不变); 取回失败的在 `meta` 记 `sr_restore_fail` (次数与时间) 按 7 天退避; 其它处理标记: `sr_recrop_failed` (手动裁切框等无法自动重建, 记原因, 不再重试), `sr_recrop` (待按原图重建的派生资源)、`sr_place_pending` (成品已有但库内放图失败, 下次只重试放图). 对外 (URL 不变) 有有效成品用成品, 否则用原图.
 
-**按引用回收**: 不是 LRU 缓存. 刮削换 URL / 改裁剪参数后旧条目留到 CLEANUP 回收未引用项 (含派生). 原始像素须 invalidate 重下 (就地超分后不可恢复). 见 [task-system.md](task-system.md) CLEANUP. `content_hash` 兼作 ETag, 见 [api.md](api.md); 同一 locator 的写入按 locator 串行 (`ResourceStore._serialized`), 先写文件再写记录, 二者恒对应盘上那份字节.
+**按引用回收**: 不是 LRU 缓存. 刮削换 URL / 改裁剪参数后旧条目留到 CLEANUP 回收未引用项 (含派生). 原图始终保留, 删资源 (`ResourceStore.invalidate`) 先删成品再删原图, 成品只要落在 `resources-sr/` 内就删 (哪怕已失效); CLEANUP 的「移除未引用资源」另外清掉 `resources-sr/` 里没有任何记录登记的文件 (记录已删、输出格式换了遗留的). 防误删三道: 修改时间不到 30 分钟的文件一律跳过 (不论文件名, 可能是正在跑的超分刚写出、还没登记的成品); 删除前对该路径再查一次库确认仍未登记; 用 `os.walk` 遍历且不跟随联接点 / 符号链接目录 (剪枝), 每个文件先解析真实路径, 不在 `resources-sr/` 根内的跳过. `sr_path` 同样要求记录里的相对路径解析后仍在根内, 计入 `resources_removed`. 见 [task-system.md](task-system.md) CLEANUP. `content_hash` 兼作 ETag, 见 [api.md](api.md); 同一 locator 的写入按 locator 串行 (`ResourceStore._serialized`), 先写文件再写记录, 二者恒对应盘上那份字节.
 
 ## 图片向量 (`media_embeddings`, sidecar)
 

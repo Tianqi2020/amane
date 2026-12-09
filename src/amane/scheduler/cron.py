@@ -15,6 +15,7 @@ from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
 from ..handlers import (
     CleanupPayload,
+    PosterUpscalePayload,
     R18ImportPayload,
     RescrapePayload,
     SemanticIndexPayload,
@@ -150,5 +151,7 @@ class CronScheduler:
                 await create(TaskType.SEMANTIC_INDEX, SemanticIndexPayload.model_validate(payload))
             case RoutineType.SERIES_REFRESH:
                 await create(TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload))
+            case RoutineType.POSTER_UPSCALE:
+                await create(TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(payload))
             case _:
                 logger.warning("unknown task type", task_type=task_type)

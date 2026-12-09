@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..config import HotSettings, NfoConfig
-from ..db.models import Library, MediaFile, OrganizeIntent, TaskType
+from ..db.models import Library, MediaFile, OrganizeIntent
 from ..db.repo_types import MediaFileUpdates
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import (
@@ -45,6 +45,7 @@ from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.resource_store import internal_url_hash
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
+from ..observability.provenance import ProvenanceStage
 from ..organize import (
     EXTRAFANART_NAME_TEMPLATE_DEFAULT,
     MoveMode,
@@ -64,14 +65,22 @@ from ..organize import (
 )
 from ..organize.duplicates import nfo_version
 from ..organize.link import create_video_link
-from ..organize.misfit import is_misfit
+from ..organize.misfit import is_misfit, is_series_entry
+from ..organize.path_templates import single_library_series_template_error
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
-from ._common import LibraryTaskLocks, effective_format3d, refresh_external_subtitle, sync_effective_definition
+from ._common import (
+    LibraryTaskLocks,
+    effective_format3d,
+    record_provenance,
+    refresh_external_subtitle,
+    sync_effective_definition,
+)
 from .duplicates import duplicate_gate
+from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
@@ -96,6 +105,18 @@ logger = structlog.get_logger()
 ORGANIZE_SHUTDOWN_GRACE = 120.0
 """取消 (关停 / 用户取消) 到来时, 等正在挪动的那个文件做完的上限 (秒)."""
 
+
+# 整理每个文件开始前比对的设置段: NFO、水印、图片落盘参数与网络栈.
+_ORGANIZE_SCOPES = (
+    "nfo",
+    "watermark",
+    "scraping.jpeg_quality",
+    "scraping.keep_existing_images",
+    "scraping.crop_poster",
+    "scraping.poster_ratio",
+    "scraping.poster_crop_skip_ratio",
+    "network",
+)
 
 _DETACHED: dict[int, asyncio.Task[Any]] = {}
 """宽限超时后被丢下继续跑的单文件收尾任务 (media_file_id -> task). 模块级: 设置变更会重建 handler, 实例级会丢.
@@ -350,9 +371,7 @@ async def reconcile_organize_intent(
     refreshed = await repo.get_media_file(media_id)
     if refreshed is not None:
         try:
-            await repo.create_task(
-                TaskType.ORGANIZE, OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id])
-            )
+            await repo.enqueue_organize(OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id]))
         except Exception as exc:
             logger.warning("organize follow-up enqueue failed", media_file_id=media_id, error=str(exc))
     return IntentOutcome.COMMITTED
@@ -623,7 +642,7 @@ async def apply_file_operations(
         if on_move_start is not None:
             on_move_start()
 
-    return await execute_file_operations(
+    fop = await execute_file_operations(
         media_file,
         metadata,
         paths,
@@ -643,6 +662,9 @@ async def apply_file_operations(
         before_move=_record_intent,
         subtitle_extensions=library.subtitle_extensions,
     )
+    if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
+        await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
+    return fop
 
 
 async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
@@ -732,7 +754,9 @@ async def _resolve_local(
     url: str, store: ResourceStore, client: WebClient, *, max_bytes: int | None = None
 ) -> Path | None:
     """内部 `/api/resources/{hash}` 与外部 URL 均由 store 解析 (命中缓存直出)."""
-    return await store.acquire(url, client, max_bytes=max_bytes)
+    path = await store.acquire(url, client, max_bytes=max_bytes)
+    # 整理落盘与写入库内的海报 / 封面: 有有效的超分成品就用成品, 否则是原图.
+    return await store.preferred(url, path) if path is not None else None
 
 
 async def _acquire_first_hit(
@@ -1109,8 +1133,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         watermark_dir: Path | None = None,
         *,
         library_locks: LibraryTaskLocks | None = None,
+        hot_source: HotSource | None = None,
     ):
         super().__init__(payload_t=OrganizePayload, result_t=OrganizeResult)
+        self._hot_source = hot_source
+        """注入后, 每个文件开始前经它重取热配置与网络栈; 没注入时用下面构造时的那份."""
         self._repo = repo
         self._config = config
         self._web_client = web_client
@@ -1118,6 +1145,12 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         self._safe_dirs = safe_dirs
         self._watermark_dir = watermark_dir
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
+
+    def _hot(self) -> HotSettings:
+        return self._hot_source.hot() if self._hot_source is not None else self._config
+
+    def _current_web_client(self) -> WebClient | None:
+        return self._hot_source.web_client() if self._hot_source is not None else self._web_client
 
     async def _load_scope(self, payload: OrganizePayload, library: Library) -> list[MediaFile]:
         assert library.id is not None
@@ -1181,7 +1214,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             logger.warning("organize scope missing", library_id=library.id, media_file_ids=payload.media_file_ids)
             skipped += 1
         library_root = Path(library.path)
-        media_extensions = frozenset(self._config.watcher.media_extensions) or MEDIA_EXTENSIONS
+        start_hot = self._hot()
+        media_extensions = frozenset(start_hot.watcher.media_extensions) or MEDIA_EXTENSIONS
         scan = LibraryScan(
             trailer_pattern=library.trailer_pattern,
             blacklist_patterns=library.blacklist_patterns,
@@ -1245,9 +1279,15 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 await self.report_progress(1, 1, "done")
             else:
                 await self.report_progress(0, total, "organize")
+                baseline = start_hot
                 for i, media_file in enumerate(live, start=1):
                     path_str = media_file.path
                     file_path = Path(path_str)
+                    # 每个文件开始前重取热配置 (NFO、水印、资源复制、查重开关); 库设置在执行时已从库里读.
+                    file_hot = self._hot()
+                    web_client = self._current_web_client()
+                    if log_hot_change("organize_file", baseline, file_hot, _ORGANIZE_SCOPES, path=path_str):
+                        baseline = file_hot
                     metadata = (
                         await self._repo.get_metadata(media_file.metadata_id)
                         if media_file.metadata_id is not None
@@ -1282,7 +1322,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    if self._config.nfo.duplicate_check and (
+                    if file_hot.nfo.duplicate_check and (
                         existing := await duplicate_gate(self._repo, media_file, metadata)
                     ):
                         # 库里已有同番号同版本的文件: 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
@@ -1312,7 +1352,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     if (
                         not is_misplaced
-                        and self._config.nfo.series_folder_check
+                        and file_hot.nfo.series_folder_check
                         and not await series_folder_gate(self._repo, media_file, metadata, library_root)
                     ):
                         # 不移动、不写 NFO、不动图片; 待人工在冲突审核里处理.
@@ -1338,6 +1378,21 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     # 路径模板、库根、NFO 与资源复制取去向库; payload 显式给出的值优先.
                     target_library = dest_library if dest_library is not None else library
+                    if not is_series_entry(metadata.series) and (
+                        series_error := single_library_series_template_error(target_library)
+                    ):
+                        # 已存在的违规库: 不落盘, 免得写出 Unknown 系列目录.
+                        logger.warning("organize failed", path=path_str, error=series_error)
+                        failed += 1
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.FAILED,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"{target_library.name}: {series_error}",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
                     write_nfo = target_library.write_nfo if payload.write_nfo is None else payload.write_nfo
                     copy_resources = (
                         target_library.copy_resources if payload.copy_resources is None else payload.copy_resources
@@ -1375,6 +1430,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         dest_library=dest_library,
                         target_library=target_library,
                         on_cancel_settled=_record_settled,
+                        hot=file_hot,
+                        web_client=web_client,
                     )
                     if fop_result is None:
                         skipped += 1
@@ -1493,6 +1550,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         trash_batch: TrashBatch,
         dest_library: Library | None,
         target_library: Library,
+        hot: HotSettings,
+        web_client: WebClient | None,
         on_cancel_settled: Callable[[FileOperationsResult | None], Awaitable[None]] | None = None,
     ) -> FileOperationsResult | None:
         """一个文件的「挪动 -> 附属文件 -> 提交数据库路径」: 取消到来时不会停在中间.
@@ -1506,7 +1565,16 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         gate = _MoveGate()
         work = asyncio.create_task(
             self._place_and_commit_inner(
-                media_file, metadata, gate, write_nfo, copy_resources, trash_batch, dest_library, target_library
+                media_file,
+                metadata,
+                gate,
+                write_nfo,
+                copy_resources,
+                trash_batch,
+                dest_library,
+                target_library,
+                hot,
+                web_client,
             )
         )
         work.add_done_callback(_consume_exception)
@@ -1544,6 +1612,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         trash_batch: TrashBatch,
         dest_library: Library | None,
         target_library: Library,
+        hot: HotSettings,
+        web_client: WebClient | None,
     ) -> FileOperationsResult | None:
         media_id = media_file.id
         if media_id is not None and (stale := await self._repo.get_organize_intent(media_id)) is not None:
@@ -1560,11 +1630,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 self._repo,
                 media_id,
                 metadata,
-                self._config,
+                hot,
                 self._resource_store,
                 write_nfo=write_nfo,
                 copy_resources=copy_resources,
-                web_client=self._web_client,
+                web_client=web_client,
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermark_dir,
                 trash_batch=trash_batch,
@@ -1747,6 +1817,9 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         if payload.remove_unreferenced_resources:
             live_urls, live_hashes = await collect_live_resource_refs(self._repo)
             resources_removed = await self._resource_store.purge_unreferenced(live_urls, live_hashes)
+            # resources-sr 里没有任何记录登记的成品 (记录已删、输出格式换了遗留的) 一并清掉, 计入 resources_removed.
+            orphan_products, _ = await self._resource_store.purge_orphan_products()
+            resources_removed += orphan_products
 
         logger.info("cleanup completed", files_removed=files_removed, resources_removed=resources_removed)
 
