@@ -81,7 +81,7 @@ class CronScheduler:
 
             with bound_contextvars(schedule_id=schedule.id, schedule_name=schedule.name, task_type=schedule.task_type):
                 logger.info("schedule triggered", payload=schedule.payload)
-                await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name)
+                await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name or "")
 
             new_next_run = croniter(schedule.cron, now).get_next(datetime)
             await self._repo.update_schedule(schedule.id, last_run=now, next_run=new_next_run)
