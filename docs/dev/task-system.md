@@ -21,6 +21,7 @@
 | `SERIES_REFRESH` | 为本地系列确定 DMM 系列 ID (快照 `series_id`、r18 镜像、DMM 详情页), 拉取该系列全部作品并并入清单 (只增不删, 来源不再给出的标 `in_source=false`, 首次不标「新」); 不给范围时刷新全部系列; 连续 5 次请求失败即中止. 可作定时例行, 不自动建 Schedule | 刮削缺片、写 Metadata / Resource |
 | `FACET_DEDUP` | 片商 / 发行商 / 系列 / 演员 / 标签的重名查重: 比对键相同的自动合并; 片商 / 发行商 / 系列 / 标签另按规则候选与大模型分组, 把握不低于 `facet_dedup.min_confidence` 且开着 `auto_merge` 的自动合并, 其余写成待审行 | 联网 (仅大模型)、修改影片其它字段、写文件 |
 | `NFO_FIELD_SYNC` | 合并或改名后, 受影响影片的 NFO 里片商 / 发行商 / 系列 / 演员 / 标签的旧名按比对键换成新名 (标签按 `nfo.tags.genres` 的写法模板匹配 `<genre>` / `<tag>`); `reorganize` 时对相关库提交整理 | 联网、修改数据库、动图片 |
+| `VIDEO_INFO_BACKFILL` | 给没有实际片长 (`media_files.duration` 为空) 的文件补读视频信息: 只读容器头, 同时读取的文件数由 `video_info.probe_concurrency` 限制 (默认 2); 已有片长的跳过, 每读完一个就写库, 中断 / 取消后再提交即从没读过的接着做; 结束后对范围内全部已绑定影片做片长核对 | 只读文件头、修改 `media_files`、写 / 撤「片长不符」审核 |
 | `ACTOR_PUSH` | 读取演员与已落盘头像, 匹配媒体服务器的同名人物并写回字段 / 主图 | 创建人物、修改影片、补下载头像 |
 
 `CLEANUP` / `UPSCALE` 扫描 DB / Resource; `ACTOR_SCRAPE` 刮人物; `ACTOR_PUSH` 写媒体服务器; `R18_IMPORT` 导入 dump. 上述类型均不执行影片落盘.
@@ -227,6 +228,21 @@ Watcher 仍不自动 ORGANIZE / DELETE: 三档 `automation` 都不提交整理, 
 - **次序**: 后继在父的完成事务里创建, 父此刻已是 DONE, 因此整理必然发生在该文件刮削完成之后 — 不需要批次屏障, 也不依赖优先级. 按番号刮削没有 `MediaFile` (库因而未知), 不整理.
 - **失败**: 刮削业务失败 / 崩溃 / 取消都不产生整理 (重试成功后仍会链出). 完成事务失败与后继构建失败这两条路径下文件同样停在「已刮削未落盘」, 开关开着也不会自愈, 需手动整理或重新刮削.
 - **读取**: 整理结果只在任务列表与任务结果里读. 整理是对文件集合的操作, 不是库的属性, 多次整理之间不构成先后关系, 因此库响应不设整理摘要.
+
+## 片长核对与补读视频信息 {#duration}
+
+实际片长 (`media_files.duration`, 秒) 由三处写入: 登记 (`register_media_file`) 与库扫描 (`RefreshHandler._sync_media_file`, 仅在本来就要读容器头时顺带写; 文件大小变了而新文件读不出片长时旧值作废) 与「更新文件标记」的强制重读 (`refresh_video_info`, 读不出时保留原值). 来源是 `media/video_probe.py` 读到的 General 轨时长 (毫秒换算); MPEG-TS 只给 MediaInfo 看开头一段, 时长不可信, 一律不取. 存量由 `VIDEO_INFO_BACKFILL` 补读, 不在库扫描里整库补读, 避免一次扫描压满 NAS 网络盘.
+
+核对口径只在 `handlers/duration_review.py::judge_duration`: 影片所有文件的实际时长相加 (多段 CD) 对照 `Metadata.runtime` (分钟), 容差 `max(标称 × video_info.duration_tolerance_percent / 100, video_info.duration_tolerance_minutes)` (默认 10% 与 5 分钟), 差值大于容差才判, 恰好等于算相符, 偏长偏短同样判. 标称缺失 / 为 0、没有文件、任一文件时长缺失都不判 (多段缺一段凑不出总长).
+
+不符的写进**身份审核** (`identity_reviews`, 见 [api.md](api.md)): `verdict = DURATION`, `reason = "片长不符：标称 X 分 / 实际 Y 分"`, `file_duration` 是总秒数, `differences = [{"field": "runtime", "nfo": X, "online": Y}]` (界面据此按语言拼文案), 挂在该影片编号最小的文件上 (每个文件只有一行, 多段影片只建一条). 审核页「是同一部片」(`resolve`) 记为人工确认, 之后核对不再碰它. `identity_gate` 对待审的文件同样拦整理. 与旧 NFO 身份核对共用一行时: 文件已有别的原因的待审时片长核对不覆盖; 旧 NFO 判不是同一部时接管该行; 旧 NFO 导入「通过」(`clear_pending_identity`) 清不掉片长不符的待审; `DURATION` 行不进大模型重试 (`list_pending_identity_reviews` 排除), 人工确认过的 `DURATION` 行不算确认过旧 NFO 的差别 (`_stays_confirmed`).
+
+`sync_duration_review` 在一个写事务里: 不符且没有记录 → 新建; 已有待确认的 → 数字变了才刷新 (同一原因不重复建); 此前被撤掉 (`RECHECKED`) 的 → 重新转待审; 人工确认 (`CONFIRMED`) 的 → 不动; 相符 → 仍待确认的记为 `RECHECKED` 撤掉.
+
+核对的触发时机 (都只读库里已存的时长与标称片长, 不碰磁盘):
+- 刮削完成后 (`ScrapeHandler`, 对该影片);
+- `VIDEO_INFO_BACKFILL` 结束时 (范围内全部已绑定影片, 含此前已读好的: 上一轮中断而没来得及核对的在这里补上);
+- **保存 `video_info` 设置时**: `PATCH /config` 之后 `AppRuntime.schedule_duration_recheck()` 比较新旧 `video_info`, 有变化就在后台对全库重判 (与评分重算同一做法: 新一轮取代未完成的上一轮). 选这种而不是「重判按钮」, 是因为保存即生效不会漏、重判只读库很快、没有「改了设置忘了点」的状态; 启动时也对一遍, 兜底手改 `config.toml`.
 
 ## 分类重名查重
 

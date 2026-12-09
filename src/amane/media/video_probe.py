@@ -1,4 +1,4 @@
-"""读取视频实际画面大小与帧率: 只解析容器头, 不解码画面."""
+"""读取视频实际画面大小、帧率与片长: 只解析容器头, 不解码画面."""
 
 from __future__ import annotations
 
@@ -72,6 +72,12 @@ def _frame_rate(raw: object) -> float | None:
     return None
 
 
+def _duration_seconds(raw: object) -> float | None:
+    """General 轨的时长是毫秒 (数字或数字字符串); 缺失或不可解析为 None."""
+    value = _frame_rate(raw)
+    return None if value is None else value / 1000
+
+
 @in_thread
 def probe_video_size(path: Path) -> VideoSize | None:
     """读取失败、没有视频轨、宽高无效、指针文件 (``.strm``) 均返回 None, 不抛出."""
@@ -82,7 +88,9 @@ def probe_video_size(path: Path) -> VideoSize | None:
         if disk is None:
             logger.debug("video probe skipped: file missing", path=str(path))
             return None
-        if disk.suffix.lower() in _TRANSPORT_STREAM_SUFFIXES:
+        # MPEG-TS 只读了开头一段, 容器给出的时长不代表整段, 一律不取.
+        trust_duration = disk.suffix.lower() not in _TRANSPORT_STREAM_SUFFIXES
+        if not trust_duration:
             try:
                 raw = disk.open("rb")
             except OSError:
@@ -90,9 +98,11 @@ def probe_video_size(path: Path) -> VideoSize | None:
                 return None
             with raw:
                 head = _HeadReader(raw, _TRANSPORT_STREAM_READ_CAP)
-                tracks = MediaInfo.parse(head, parse_speed=_PARSE_SPEED).video_tracks
+                info = MediaInfo.parse(head, parse_speed=_PARSE_SPEED)
         else:
-            tracks = MediaInfo.parse(str(disk), parse_speed=_PARSE_SPEED).video_tracks
+            info = MediaInfo.parse(str(disk), parse_speed=_PARSE_SPEED)
+        tracks = info.video_tracks
+        general = info.general_tracks
     except Exception:
         # 文件缺失 / 打不开 / 没有视频轨都已按 debug 处理; 走到这里多半是 libmediainfo 加载或解析本身出错, 所有视频都会读不出.
         logger.warning("video probe failed", path=str(path), exc_info=True)
@@ -104,4 +114,5 @@ def probe_video_size(path: Path) -> VideoSize | None:
     if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
         logger.debug("video probe: invalid size", path=str(path), width=width, height=height)
         return None
-    return VideoSize(width=width, height=height, frame_rate=_frame_rate(tracks[0].frame_rate))
+    duration = _duration_seconds(general[0].duration) if trust_duration and general else None
+    return VideoSize(width=width, height=height, frame_rate=_frame_rate(tracks[0].frame_rate), duration=duration)

@@ -52,6 +52,10 @@ async def update_config(req: dict[str, Any], config: ConfigDep, runtime: Runtime
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
 
+    # 片长核对容差变了: 后台按新值重判已有数据 (只用已存的时长与标称片长; 与评分重算同一做法, 保存时自动触发).
+    if runtime.schedule_duration_recheck():
+        logger.info("duration recheck scheduled after config update")
+
     await runtime.event_bus.broadcast(Event(type=EventType.LOG, data={"type": "config.updated"}))
 
     return config.hot

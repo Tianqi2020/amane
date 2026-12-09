@@ -1160,6 +1160,20 @@ class FacetDedupConfig(BaseModel):
     )
 
 
+class VideoInfoConfig(BaseModel):
+    """视频文件信息 (画面大小、帧率、片长) 的补读与片长核对."""
+
+    probe_concurrency: int = Field(
+        default=2, ge=1, le=8, description="「补读视频信息」任务同时读取的文件数; NAS 网络盘不宜调高"
+    )
+    duration_tolerance_percent: float = Field(
+        default=10.0, ge=0, le=100, description="片长核对容差的比例 (占标称片长的百分比); 与分钟数取较大者"
+    )
+    duration_tolerance_minutes: float = Field(
+        default=5.0, ge=0, le=600, description="片长核对容差的绝对分钟数; 与比例算出的值取较大者"
+    )
+
+
 class MediaServerConfig(BaseModel):
     """Emby / Jellyfin 人物推送; url 与 api_key 齐备才启用."""
 
@@ -1348,6 +1362,7 @@ class HotSettings(BaseModel):
     nfo: NfoConfig = NfoConfig()
     nfo_import: NfoImportConfig = NfoImportConfig()
     facet_dedup: FacetDedupConfig = FacetDedupConfig()
+    video_info: VideoInfoConfig = VideoInfoConfig()
     actor_scraping: ActorScrapingConfig = ActorScrapingConfig()
     agent: AgentConfig = AgentConfig()
     network: NetworkConfig = NetworkConfig()

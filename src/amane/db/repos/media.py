@@ -146,6 +146,19 @@ class MediaRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [row for row in rows if path_is_under(row.path, directory)]
 
+    async def list_duration_scope(
+        self, library_id: int | None = None
+    ) -> list[tuple[int, str, float | None, int | None]]:
+        """补读视频信息的范围: (文件 id, 路径, 实际时长, 影片 id), 按 id 升序; 只取这几列, 不加载整行."""
+        stmt = select(
+            col(MediaFile.id), col(MediaFile.path), col(MediaFile.duration), col(MediaFile.metadata_id)
+        ).order_by(col(MediaFile.id))
+        if library_id is not None:
+            stmt = stmt.where(col(MediaFile.library_id) == library_id)
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()
+        return [(i, path, duration, mid) for i, path, duration, mid in rows if i is not None]
+
     async def list_media_files(
         self,
         status: Iterable[MediaFileStatus] | None = None,
