@@ -161,6 +161,49 @@ function RepairButton() {
   );
 }
 
+function LeftoverButtons() {
+  const { t } = useTranslation(["metadata", "common"]);
+  const submit = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ color: "blue", message: t("tagTranslation.leftoverSubmitted") }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
+  const run = async () => {
+    const ok = await confirm({
+      title: t("tagTranslation.leftoverTitle"),
+      message: t("tagTranslation.leftoverBody"),
+      confirmLabel: t("tagTranslation.leftover"),
+    });
+    if (ok) submit.mutate({ body: { type: "tag_translate_leftover" } });
+  };
+  return (
+    <>
+      <Button
+        variant="default"
+        size="xs"
+        loading={submit.isPending}
+        onClick={() => submit.mutate({ body: { type: "tag_translate_leftover", dry_run: true } })}
+      >
+        {t("tagTranslation.leftoverDryRun")}
+      </Button>
+      <Button
+        variant="default"
+        size="xs"
+        leftSection={<IconLanguage size={14} />}
+        loading={submit.isPending}
+        onClick={() => void run()}
+      >
+        {t("tagTranslation.leftover")}
+      </Button>
+    </>
+  );
+}
+
 function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
   const [search, setSearch] = useState("");
@@ -183,6 +226,7 @@ function TranslationTable() {
         {t("tagTranslation.intro")}
       </Text>
       <Group justify="flex-end">
+        <LeftoverButtons />
         <RepairButton />
       </Group>
       <TextInput
