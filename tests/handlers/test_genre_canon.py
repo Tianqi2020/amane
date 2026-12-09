@@ -325,7 +325,7 @@ async def test_translated_name_that_is_already_mapped_is_followed(repo: Reposito
 
     outcome = await service.canonicalize(["ひみつの写法", "すたれた写法", "きまった写法"])
 
-    assert outcome.tags == ["凌辱", "规范写法"]
+    assert outcome.tags == ["凌辱", "废写法", "规范写法"]  # 译文命中属性的不采用, 其余照办
     assert not await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
 
 
@@ -379,3 +379,38 @@ async def test_glued_four_p_tags_split_into_genre_and_multi_p(
     outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
     assert outcome.result is not None and outcome.result.split == 1
     assert await _tags_of(repo, "AAA-001") == expected
+
+
+async def test_translator_is_used_only_when_tag_translation_is_enabled(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["ひみつの写法"]})
+    translator = DictTranslator({"ひみつの写法": "秘密写法"})
+    hot = HotSettings()
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+    hot.llm.translate_fields = [MetadataField.TITLE]  # 没开标签翻译
+
+    off = await GenreCanonicalizeHandler(repo, hot, translator=translator).handle(
+        GenreCanonicalizePayload(use_llm=False)
+    )
+
+    assert off.result is not None and not translator.calls
+    assert await _tags_of(repo, "AAA-001") == ["ひみつの写法"]
+
+    hot.llm.translate_fields = [MetadataField.TAGS]
+    dry = await GenreCanonicalizeHandler(repo, hot, translator=translator).handle(
+        GenreCanonicalizePayload(dry_run=True, use_llm=False)
+    )
+    assert dry.result is not None and not translator.calls  # 预览不联网
+    await GenreCanonicalizeHandler(repo, hot, translator=translator).handle(GenreCanonicalizePayload(use_llm=False))
+    assert translator.calls == ["ひみつの写法"]
+    assert await _tags_of(repo, "AAA-001") == ["秘密写法"]
+
+
+async def test_translation_hitting_an_attribute_is_not_dropped_but_goes_to_review(repo: Repository) -> None:
+    translator = DictTranslator({"ひみつの写法": "高清"})
+    service = GenreCanonService(repo, Language.ZH_CN, [], translator=translator)
+
+    outcome = await service.canonicalize(["ひみつの写法"])
+
+    assert outcome.tags == ["高清"]  # 译文是属性词: 不据此丢标签
+    rows = await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
+    assert [(r.source_name, r.raw_names, r.reason) for r in rows] == [("高清", ["ひみつの写法"], "译文命中属性")]

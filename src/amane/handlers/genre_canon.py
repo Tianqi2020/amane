@@ -184,15 +184,19 @@ class GenreCanonService:
             if decision.translate and decision.name and self._translator is not None and translated is None:
                 self.failed.add(name)
             texts[name] = translated or (decision.name or name)
-        # 译文回过一次判定: 译文已有映射 (或属性、表外分类) 的照办.
+        # 译文回过一次判定: 译文已有映射 (或表外分类) 的照办; 命中属性的不采用, 记待审.
+        attr_hits: set[str] = set()
         await self._load_rows(text for name, text in texts.items() if text != name)
         for name, decision in list(decided.items()):
             text = texts[name]
             if text != name and decision.outcome in (Outcome.UNKNOWN, Outcome.REVIEW):
                 again = canon.decide(text)
-                if again.outcome in (Outcome.MAPPED, Outcome.ATTR, Outcome.KEPT):
+                if again.outcome in (Outcome.MAPPED, Outcome.KEPT):
                     decided[name] = again
                     texts[name] = again.name or text
+                elif again.outcome is Outcome.ATTR:
+                    # 机翻的译文碰巧是属性词: 不据此丢标签, 留给人判.
+                    attr_hits.add(name)
 
         finals: dict[str, str | None] = {}
         for name, decision in decided.items():
@@ -213,9 +217,9 @@ class GenreCanonService:
                 decision, texts[name], resolve_name(final, rules) if final is not None else None
             )
         if self._record:
-            self.recorded += await self._repo.add_genre_reviews(self._drafts(todo))
+            self.recorded += await self._repo.add_genre_reviews(self._drafts(todo, attr_hits))
 
-    def _drafts(self, names: Sequence[str]) -> list[GenreReviewDraft]:
+    def _drafts(self, names: Sequence[str], attr_hits: set[str]) -> list[GenreReviewDraft]:
         """要记成待审行的名字: 译后仍未判定的 (记译文, 原文挂在后面), 或已是待审行但译文与原文不同 (只补原文)."""
         drafts: list[GenreReviewDraft] = []
         for name in names:
@@ -224,6 +228,8 @@ class GenreCanonService:
             if outcome is Outcome.UNKNOWN or (outcome is Outcome.REVIEW and resolved.text != name):
                 suggested = resolved.decision.code
                 reason = "复合类别名的一部分, 建议类别仅供参考" if suggested else ""
+                if name in attr_hits:
+                    reason = "译文命中属性"
                 drafts.append(GenreReviewDraft(resolved.text, name, suggested, reason))
         return drafts
 
@@ -327,6 +333,9 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
     async def handle(self, payload: GenreCanonicalizePayload) -> TaskResult[GenreCanonicalizeResult]:
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
         translator = self._hot_source.translator() if self._hot_source is not None else self._translator
+        # 与刮削同口径: 开了标签翻译才翻译; 预览不联网.
+        if MetadataField.TAGS not in hot.llm.translate_fields or payload.dry_run:
+            translator = None
         judge = self._judge_factory(hot) if self._judge_factory is not None else self._judge
         try:
             return await self._run(payload, hot, translator, judge)
@@ -348,7 +357,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
             self._repo,
             target,
             rule_sets,
-            translator=None if payload.dry_run else translator,
+            translator=translator,
             record_unknown=not payload.dry_run,
         )
         if not payload.dry_run:
