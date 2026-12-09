@@ -27,7 +27,7 @@ CrawlerFactory (缓存实例)
 
 ## 演员来源的身份线索
 
-`ActorMetadata` 的 `current_name` (来源认为的最新艺名)、`film_numbers` (来源页面列出的作品番号)、`fetched_at` 只进 `Actor.raw` 快照, 不参与聚合标量; 演员刮削处理 (`handlers/actor_scrape.py`) 读它们: 某站结果带非空 `film_numbers`、而该演员在库里有影片、两边番号 (`fold_number` 规范化后) 没有交集, 就丢弃该站结果并记日志 (查到的是同名的另一个人). 采信之后的改名与并入见 [task-system.md](task-system.md) ACTOR_SCRAPE. 只提供名字的来源 (sougouwiki) 注册在演员来源最后, 默认限速约每 3 秒一次, 地址里的名字按 EUC-JP 编码且不使用站内搜索.
+`ActorMetadata` 的 `current_name` (来源认为的最新艺名)、`film_numbers` (来源页面列出的作品番号)、`fetched_at` 只进 `Actor.raw` 快照, 不参与聚合标量; 演员刮削处理 (`handlers/actor_scrape.py`) 读它们: 某站结果带非空 `film_numbers`、而该演员在库里有影片、两边番号 (`fold_number` 规范化后) 的独立作品交集为空 (共演作品不算, 见 task-system.md), 就丢弃该站结果并记日志 (查到的是同名的另一个人). 采信之后的改名与并入见 [task-system.md](task-system.md) ACTOR_SCRAPE. 只提供名字的来源 (sougouwiki) 注册在演员来源最后, 默认限速约每 3 秒一次, 地址里的名字按 `euc_jis_2004` 编码 (编不出的异体字先换常用字再试), 页面同样按它解码, 且不使用站内搜索.
 
 ## 片商与发行商
 
