@@ -3,6 +3,8 @@
 分类目录改写、候选顺序与 cid 形态是 DMM 详情页与 r18 dump 共用的契约; 页面解析走 TOML 数据驱动.
 """
 
+import gzip
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -11,7 +13,7 @@ from parsel import Selector
 
 from amane.config import SiteConfig
 from amane.crawlers.http import HttpClient, RequestError
-from amane.crawlers.models import SearchQuery
+from amane.crawlers.models import FileDuration, SearchQuery
 from amane.crawlers.sites import dmm_api
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
@@ -702,3 +704,84 @@ async def test_mono_performer_fetch_failure_or_shorter_keeps_page_list(failure: 
     meta = await DmmCrawler(client)._scrape_mono(_MONO_CID_URL, {})
     assert meta is not None
     assert [a.name for a in meta.actors] == ["甲", "乙"]
+
+
+_MOON_DIGITAL_URL = "https://video.dmm.co.jp/av/content/?id=moon00003&i3_ref=search"
+_MOON_MONO_URL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1moon003/"
+
+
+def _moon_client(search_urls: tuple[str, ...], *, mono_error: Exception | None = None) -> AsyncMock:
+    """MOON-003: 配信 moon00003 是 LUNATICS 总集编 (2317 分), 通販 1moon003 是单体片 (140 分); 真实页面."""
+    digital = json.loads((_FIXTURES / "dmm" / "digital_moon00003.json").read_text(encoding="utf-8"))
+    mono_html = gzip.decompress((_FIXTURES / "dmm" / "mono_1moon003.html.gz").read_bytes()).decode("utf-8")
+    client = AsyncMock(spec=HttpClient)
+
+    async def get_html(url: str, **_: object) -> str:
+        if "/search/" in url:
+            return _search_page(*search_urls)
+        if mono_error is not None:
+            raise mono_error
+        assert "cid=1moon003" in url
+        return mono_html
+
+    client.get_html.side_effect = get_html
+    client.post_json.return_value = digital
+    return client
+
+
+def _file(minutes: float) -> FileDuration:
+    return FileDuration(minutes * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "search_urls",
+    [(_MOON_DIGITAL_URL, _MOON_MONO_URL), (_MOON_DIGITAL_URL,)],
+    ids=["search_has_mono", "derived_mono_cid"],
+)
+async def test_fetch_uses_mono_when_digital_runtime_differs_from_file(search_urls: tuple[str, ...]) -> None:
+    client = _moon_client(search_urls)
+    meta = await DmmCrawler(client).fetch(SearchQuery("MOON-003", file_duration=_file(147)))
+    assert meta is not None
+    assert meta.number == "MOON-003"
+    assert meta.runtime == 140
+    assert "最終接吻電車" in (meta.title or "")
+    assert [a.name for a in meta.actors] == ["松本いちか"]
+    # 不与配信页合并: 没有配信日与配信封面.
+    assert meta.release_digital is None
+    assert not any("moon00003" in url for url in meta.thumb_urls)
+    # 配信页抓过一次 (用来比片长), 实体版页面若推导则多一次请求.
+    assert client.get_html.await_args_list[-1].args[0] == _MOON_MONO_URL
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_digital_when_digital_runtime_matches_file() -> None:
+    client = _moon_client((_MOON_DIGITAL_URL, _MOON_MONO_URL))
+    meta = await DmmCrawler(client).fetch(SearchQuery("MOON-003", file_duration=_file(2317)))
+    assert meta is not None
+    assert meta.runtime == 2317
+    assert meta.release_digital is not None
+
+
+@pytest.mark.asyncio
+async def test_fetch_without_file_duration_is_unchanged() -> None:
+    client = _moon_client((_MOON_DIGITAL_URL,))
+    meta = await DmmCrawler(client).fetch(SearchQuery("MOON-003"))
+    assert meta is not None
+    assert meta.runtime == 2317
+    # 没有文件片长就不多抓推导出的通販页.
+    assert all("/search/" in call.args[0] for call in client.get_html.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_digital_when_mono_also_mismatches_or_fails() -> None:
+    # 实体版片长也对不上文件: 照旧 (配信与通販合并流程).
+    other = await DmmCrawler(_moon_client((_MOON_DIGITAL_URL, _MOON_MONO_URL))).fetch(
+        SearchQuery("MOON-003", file_duration=_file(60))
+    )
+    assert other is not None and other.runtime == 2317
+    # 推导出的通販页抓不到: 保留配信页.
+    failed = await DmmCrawler(_moon_client((_MOON_DIGITAL_URL,), mono_error=RequestError("u", "404"))).fetch(
+        SearchQuery("MOON-003", file_duration=_file(147))
+    )
+    assert failed is not None and failed.runtime == 2317
