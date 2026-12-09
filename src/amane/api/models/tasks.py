@@ -20,6 +20,8 @@ from ...handlers import (
     DiscardResult,
     FacetDedupPayload,
     FacetDedupResult,
+    GenreCanonicalizePayload,
+    GenreCanonicalizeResult,
     NfoFieldSyncResult,
     NfoTagRepairPayload,
     NfoTagRepairResult,
@@ -78,6 +80,7 @@ TaskResultPayload = Annotated[
     | FacetDedupResult
     | NfoFieldSyncResult
     | NfoTagRepairResult
+    | GenreCanonicalizeResult
     | TagTranslationRepairResult,
     Field(discriminator="type"),
 ]
@@ -340,6 +343,10 @@ class NfoTagRepairSubmission(NfoTagRepairPayload):
     type: Literal["nfo_tag_repair"]
 
 
+class GenreCanonicalizeSubmission(GenreCanonicalizePayload):
+    type: Literal["genre_canonicalize"]
+
+
 class SemanticIndexSubmission(BaseModel):
     type: Literal["semantic_index"]
     limit: int | None = Field(default=None, ge=1, description="单次最多处理的条目数; 空表示全库")
@@ -384,6 +391,7 @@ TaskSubmission = Annotated[
     | SeriesRefreshSubmission
     | FacetDedupSubmission
     | NfoTagRepairSubmission
+    | GenreCanonicalizeSubmission
     | TagTranslationRepairSubmission,
     Field(discriminator="type"),
 ]

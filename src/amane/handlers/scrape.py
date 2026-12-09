@@ -30,6 +30,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
+from .genre_canon import GenreCanonService
 from .identity import record_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
@@ -41,7 +42,6 @@ from .models import (
     ScrapeResult,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .tag_translation import TagTranslator
 
 if TYPE_CHECKING:
     from ..aggregate import AggregateResult
@@ -594,9 +594,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if target is None:
             return False
         try:
-            outcome = await TagTranslator(self._repo, self._translator).translate(
-                metadata.tags, target, use_cache=use_cache
+            # 标签先按 JavLibrary 类别表收敛 (同义合并、属性类丢弃), 剩下的才走译名表与翻译器.
+            service = GenreCanonService(
+                self._repo,
+                target,
+                [self._config.nfo.tags, NfoConfig().tags],
+                translator=self._translator,
+                use_cache=use_cache,
             )
+            outcome = await service.canonicalize(metadata.tags, metadata.number)
         except Exception as e:
             current().warning("tag translation failed, keeping original", error=str(e))
             return True
