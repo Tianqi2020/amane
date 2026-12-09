@@ -190,7 +190,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.result.skipped += 1
             return False
         run.result.auto_merged += 1
-        await follow_tag_translations(self._repo, run.kind, merged.change, review_id=merged.review.id)
+        await follow_tag_translations(
+            self._repo, run.kind, merged.change, review_id=merged.review.id, mark_manual=False
+        )
         await self._queue_sync(merged.change)
         return True
 

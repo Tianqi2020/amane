@@ -92,7 +92,7 @@ async def merge_facet_dedup_review(
         raise HTTPException(status_code=409, detail=str(e)) from e
     if merged is None:
         raise HTTPException(status_code=409, detail="这一组的名字已经变了, 请重新查找重复")
-    await follow_tag_translations(repo, review.kind, merged.change, review_id=review_id)
+    await follow_tag_translations(repo, review.kind, merged.change, review_id=review_id, mark_manual=False)
     task_ids = await submit_change_sync(repo, config, review.kind, merged.change, reorganize=req.reorganize)
     logger.info("facet dedup merged", review_id=review_id, kind=review.kind, canonical=canonical, sync_tasks=task_ids)
     return FacetDedupActionResponse(review=_item(merged.review), sync_task_ids=task_ids)
