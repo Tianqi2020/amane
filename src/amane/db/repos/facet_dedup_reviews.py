@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Collection, Sequence
+from typing import Any
 
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
@@ -28,6 +29,8 @@ from ..repo_types import (
     FacetDedupEntity,
     FacetGroupDraft,
     FacetGroupMerge,
+    FacetNameFilm,
+    FacetNameSources,
     FacetUndo,
     MergeRecord,
     MetadataFacetChange,
@@ -48,6 +51,50 @@ from .facet_helpers import (
     revert_rule_changes,
     swap_actor_display_name,
 )
+
+_SOURCE_FIELD: dict[FacetKind, str] = {
+    FacetKind.ACTOR: "actors",
+    FacetKind.DIRECTOR: "directors",
+    FacetKind.TAG: "tags",
+    FacetKind.STUDIO: "studio",
+    FacetKind.PUBLISHER: "publisher",
+    FacetKind.SERIES: "series",
+}
+FILM_LIST_LIMIT = 20
+"""每个写法返回的影片明细上限; 来源计数覆盖全部影片."""
+
+
+def _snapshot_names(value: object) -> set[str]:
+    """一站快照里某字段的全部写法: 字符串、字符串列表, 或演员的 ``{name: ...}`` 列表."""
+    if isinstance(value, str):
+        return {value}
+    if not isinstance(value, list):
+        return set()
+    names: set[str] = set()
+    for item in value:
+        if isinstance(item, str):
+            names.add(item)
+        elif isinstance(item, dict) and isinstance(item.get("name"), str):
+            names.add(item["name"])
+    return names
+
+
+def name_sources_of_film(
+    field: str, name: str, raw: dict[str, dict[str, Any]], field_sources: dict[str, str]
+) -> tuple[list[str], bool]:
+    """这部影片里 ``name`` 来自哪些站点: (站点, 是否精确).
+
+    精确: 各站原始快照里该字段逐字含有这个写法 (同站多个语言快照算一个). 没有任何快照含有 (写法被分类规则改写过) 时
+    退回 ``field_sources`` 里该字段的取值来源, 并标记不精确.
+    """
+    found = sorted(
+        {source.split(":", 1)[0] for source, snapshot in raw.items() if name in _snapshot_names(snapshot.get(field))}
+    )
+    if found:
+        return found, True
+    fallback = field_sources.get(field)
+    return ([fallback.split(":", 1)[0]] if fallback else []), False
+
 
 DEDUP_KINDS: tuple[FacetKind, ...] = (
     FacetKind.STUDIO,
@@ -210,6 +257,37 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 FacetDedupEntity(id=int(entity_id), name=name, match_key=key, count=counts.get(lookup, 0), prefixes=top)
             )
         return entities
+
+    async def facet_name_sources(self, kind: FacetKind, name: str, *, limit: int = FILM_LIST_LIMIT) -> FacetNameSources:
+        """一个写法的信息来源: 用到它的影片按番号排序, 逐片算出给出该写法的站点, 汇总成站点 → 影片数."""
+        field = _SOURCE_FIELD.get(kind)
+        if field is None or (kind not in LINK_FACETS and kind not in SCALAR_FACETS):
+            return FacetNameSources(total=0, sources={}, films=[])
+        async with self._session() as session:
+            stmt = select(
+                col(Metadata.id), col(Metadata.number), col(Metadata.raw), col(Metadata.field_sources)
+            ).order_by(col(Metadata.number))
+            if kind in LINK_FACETS:
+                spec = LINK_FACETS[kind]
+                stmt = stmt.where(
+                    col(Metadata.id).in_(
+                        select(col(spec.link.metadata_id))
+                        .join(spec.entity, col(spec.entity.id) == spec.link_fk)
+                        .where(col(spec.entity.name) == name)
+                    )
+                )
+            else:
+                stmt = stmt.where(SCALAR_FACETS[kind].meta_col == name)
+            rows = (await session.exec(stmt)).all()
+        sources: Counter[str] = Counter()
+        films: list[FacetNameFilm] = []
+        for metadata_id, number, raw, field_sources in rows:
+            assert metadata_id is not None
+            found, exact = name_sources_of_film(field, name, raw or {}, field_sources or {})
+            sources.update(found)
+            if len(films) < limit:
+                films.append(FacetNameFilm(id=metadata_id, number=number, sources=found, exact=exact))
+        return FacetNameSources(total=len(rows), sources=dict(sources.most_common()), films=films)
 
     async def get_facet_dedup_review(self, review_id: int) -> FacetDedupReview | None:
         async with self._session() as session:

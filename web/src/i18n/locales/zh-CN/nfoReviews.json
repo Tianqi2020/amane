@@ -245,7 +245,16 @@
     "undone": "已撤销",
     "undoneSkipped": "已撤销, 但有 {{num}} 部影片的名字之后被改过, 没有改回",
     "undoneNothing": "没有改回任何影片: 这 {{num}} 部影片的名字之后都被改过 (或已不是合并后的名字), 只还原了别名规则",
-    "confirmUndoNoSync": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动. 确定撤销?"
+    "confirmUndoNoSync": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动. 确定撤销?",
+    "sources": {
+      "legacyNfo": "旧 NFO",
+      "showFilms": "番号",
+      "hideFilms": "收起",
+      "more": "另有 {{num}} 部未列出",
+      "inexact": "(推断)",
+      "inexactHint": "各站快照里都没有这个写法 (被分类规则改写过), 来源取自该字段的取值站点",
+      "note": "来源按各站原始快照里逐字出现这个写法算; 标「推断」的影片只能确定该字段取自哪个站."
+    }
   },
   "retry": {
     "button": "重试",

@@ -17,6 +17,9 @@ from ..models.facet_dedup_reviews import (
     FacetDedupMergeRequest,
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
+    FacetDedupSourcesResponse,
+    FacetNameFilmItem,
+    FacetNameSourcesItem,
 )
 from ..support.facet_sync import submit_change_sync, submit_nfo_sync
 
@@ -56,6 +59,27 @@ async def list_facet_dedup_reviews(
     """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并."""
     rows, total = await repo.list_facet_dedup_reviews(statuses=status, kind=kind, offset=offset, limit=limit)
     return FacetDedupReviewListResponse(items=[_item(row) for row in rows], total=total)
+
+
+@router.get("/{review_id}/sources")
+async def get_facet_dedup_review_sources(review_id: int, repo: RepoDep) -> FacetDedupSourcesResponse:
+    """这一组里每个写法的信息来源: 各站点涉及的影片数, 以及前 20 部影片 (番号、给出该写法的站点).
+
+    来源按影片各站原始快照现算, 写法逐字出现在哪几个站的快照里就算哪几个站 (旧 NFO 为 ``local_nfo``); 快照里都找不到
+    (写法被分类规则改写过) 的影片退回字段的取值来源, 其 ``exact`` 为 false. 不需要重新刮削.
+    """
+    review = await repo.get_facet_dedup_review(review_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="待确认项不存在")
+    result: dict[str, FacetNameSourcesItem] = {}
+    for name in review.names:
+        found = await repo.facet_name_sources(review.kind, name)
+        result[name] = FacetNameSourcesItem(
+            total=found.total,
+            sources=found.sources,
+            films=[FacetNameFilmItem(**film.model_dump()) for film in found.films],
+        )
+    return FacetDedupSourcesResponse(names=result)
 
 
 @router.post("/{review_id}/merge")
