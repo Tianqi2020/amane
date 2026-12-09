@@ -128,10 +128,10 @@ async def test_translation_follow_failure_does_not_block_nfo_sync(
 ) -> None:
     """分类页改名后译名表跟随失败: 改名仍成功, NFO 同步照常提交."""
 
-    async def boom(self: Repository, old_name: str, new_name: str) -> int:
+    async def boom(self: Repository, old_name: str, new_name: str) -> list[object]:
         raise RuntimeError("db busy")
 
-    monkeypatch.setattr(type(repo), "sync_tag_translation_rename", boom)
+    monkeypatch.setattr(type(repo), "follow_tag_translation_rename", boom)
     await repo.upsert_metadata("TTA-F1", tags=["后宫"])
     tag_id = next(i["id"] for i in (await client.get("facets/tag", params={"search": "后宫"})).json()["items"])
     before = len((await client.get("tasks")).json()["items"])
