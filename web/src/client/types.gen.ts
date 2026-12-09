@@ -1936,7 +1936,7 @@ export type FacetDedupConfig = {
     sync_nfo?: boolean;
 };
 
-export type FacetDedupKind = 'studio' | 'publisher' | 'series' | 'actor';
+export type FacetDedupKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag';
 
 /**
  * FacetDedupMergeRequest

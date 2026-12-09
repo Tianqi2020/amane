@@ -1,11 +1,12 @@
 import { notifications } from "@mantine/notifications";
-import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { Stack, Text } from "@mantine/core";
 import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   batchDeleteFacetRulesMutation,
   batchFacetsMutation,
+  getConfigOptions,
   listFacetRulesQueryKey,
   mergeFacetsMutation,
   renameFacetMutation,
@@ -16,12 +17,13 @@ import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 
 export type FacetNamedTarget = { id: number; name: string };
 
-/** 改名与合并后会同步改写影片 NFO 的分类; 其余分类不涉及 NFO 里的名字. */
+/** 改名与合并后会同步改写影片 NFO 的分类; 其余分类不涉及 NFO 里的名字. 标签没有整理模板占位符, 不提供按模板整理. */
 const NFO_SYNC_KINDS: ReadonlySet<FacetKind> = new Set<FacetKind>([
   "studio",
   "publisher",
   "series",
   "actor",
+  "tag",
 ]);
 
 export interface UseFacetIdentityActionsOptions {
@@ -54,7 +56,10 @@ export function useFacetIdentityActions({
   const [renameTarget, setRenameTarget] = useState<FacetNamedTarget | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameReorganize, setRenameReorganize] = useState(false);
-  const syncsNfo = NFO_SYNC_KINDS.has(kind);
+  const { data: config } = useQuery(getConfigOptions());
+  // 设置里关了「同步 NFO」后, 改名与合并都不会改 NFO, 也不会按模板整理: 确认框里不再提.
+  const syncsNfo = NFO_SYNC_KINDS.has(kind) && config?.facet_dedup?.sync_nfo !== false;
+  const offersReorganize = kind !== "tag";
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: listQueryKey });
@@ -156,9 +161,17 @@ export function useFacetIdentityActions({
     if (!name) return;
     renameMutation.mutate({
       path: { kind, facet_id: renameTarget.id },
-      body: syncsNfo ? { name, reorganize: renameReorganize } : { name },
+      body: syncsNfo && offersReorganize ? { name, reorganize: renameReorganize } : { name },
     });
-  }, [renameTarget, renameValue, renameReorganize, renameMutation, kind, syncsNfo]);
+  }, [
+    renameTarget,
+    renameValue,
+    renameReorganize,
+    renameMutation,
+    kind,
+    syncsNfo,
+    offersReorganize,
+  ]);
 
   /** 批量删除: 单行按钮与多选都走这里, 后者一次请求处理整批. */
   const openDelete = useCallback(
@@ -218,34 +231,42 @@ export function useFacetIdentityActions({
       };
       let reorganize = false;
       if (syncsNfo) {
-        const result = await confirmWithCheckbox({
-          ...common,
-          message: (
-            <Stack gap="xs">
-              <div>{body}</div>
-              <Text size="xs" c="dimmed">
-                {t("manage.syncNfoNote")}
-              </Text>
+        const message = (
+          <Stack gap="xs">
+            <div>{body}</div>
+            <Text size="xs" c="dimmed">
+              {t("manage.syncNfoNote")}
+            </Text>
+            {offersReorganize && (
               <Text size="xs" c="dimmed">
                 {t("manage.reorganizeWarning")}
               </Text>
-            </Stack>
-          ),
-          checkbox: { label: t("manage.reorganizeLabel") },
-        });
-        if (!result.ok) return;
-        reorganize = result.checked;
+            )}
+          </Stack>
+        );
+        if (offersReorganize) {
+          const result = await confirmWithCheckbox({
+            ...common,
+            message,
+            checkbox: { label: t("manage.reorganizeLabel") },
+          });
+          if (!result.ok) return;
+          reorganize = result.checked;
+        } else if (!(await confirm({ ...common, message }))) {
+          return;
+        }
       } else if (!(await confirm({ ...common, message: body }))) {
         return;
       }
       mergeMutation.mutate({
         path: { kind },
-        body: syncsNfo
-          ? { target_id: target.id, source_ids: sources, reorganize }
-          : { target_id: target.id, source_ids: sources },
+        body:
+          syncsNfo && offersReorganize
+            ? { target_id: target.id, source_ids: sources, reorganize }
+            : { target_id: target.id, source_ids: sources },
       });
     },
-    [mergeNotice, mergeMutation, kind, t, syncsNfo],
+    [mergeNotice, mergeMutation, kind, t, syncsNfo, offersReorganize],
   );
 
   // 规则删除在弹窗内自带 loading, 不进 busy: 否则背景列表的批量按钮会一起转圈.
@@ -262,6 +283,8 @@ export function useFacetIdentityActions({
     submitRename,
     /** 改名框里是否展示「同时按模板整理」(仅会同步 NFO 的分类). */
     syncsNfo,
+    /** 改名框里是否有「同时按模板整理」勾选 (标签只有 NFO 说明). */
+    offersReorganize,
     renameReorganize,
     setRenameReorganize,
     renamePending: renameMutation.isPending,

@@ -154,6 +154,8 @@ export function FacetDedupReviews() {
     names: string[],
     all: boolean,
   ) {
+    // 标签没有整理模板占位符, 合并只涉及 NFO 里的名字.
+    const offersReorganize = item.kind !== "tag";
     const options = {
       title: t("facetDedup.confirmMergeTitle"),
       message: (
@@ -166,9 +168,11 @@ export function FacetDedupReviews() {
               <Text size="xs" c="dimmed">
                 {t("facetDedup.syncNote")}
               </Text>
-              <Text size="xs" c="dimmed">
-                {t("facetDedup.reorganizeWarning")}
-              </Text>
+              {offersReorganize && (
+                <Text size="xs" c="dimmed">
+                  {t("facetDedup.reorganizeWarning")}
+                </Text>
+              )}
             </>
           )}
         </Stack>
@@ -178,12 +182,13 @@ export function FacetDedupReviews() {
       confirmColor: "orange",
     };
     // 整理是同步 NFO 之后的步骤, 关了同步就没有勾选项.
-    const { ok, checked } = syncNfo
-      ? await confirmWithCheckbox({
-          ...options,
-          checkbox: { label: t("facetDedup.reorganizeLabel") },
-        })
-      : { ok: await confirm(options), checked: false };
+    const { ok, checked } =
+      syncNfo && offersReorganize
+        ? await confirmWithCheckbox({
+            ...options,
+            checkbox: { label: t("facetDedup.reorganizeLabel") },
+          })
+        : { ok: await confirm(options), checked: false };
 
     if (!ok) return;
     merge.mutate({
