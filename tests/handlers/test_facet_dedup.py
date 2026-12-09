@@ -382,17 +382,17 @@ async def test_tag_key_groups_merge_and_sync_nfo(repo: Repository) -> None:
 @pytest.mark.asyncio
 async def test_tag_vr_spelling_is_always_the_canonical_name(repo: Repository) -> None:
     """VR 判定要求标签整体等于固定词表: 同一组里有它的写法时, 标准名必须取它, 不管影片数."""
-    await _tags(repo, {"VR": 1, "高清VR": 9, "VR専用": 0})
+    await _tags(repo, {"ＶＲ": 5, "VR": 1, "高清VR": 9, "VR専用": 0})
     grouper = FakeGrouper([[_group(["高清VR", "VR専用"], canonical="高清VR", confidence=0.95)]])
 
     result = await FacetDedupHandler(
         repo, _hot(FacetDedupConfig(llm_auto_merge_kinds=["tag"])), grouper=grouper
     ).handle(FacetDedupPayload(kind=FacetKind.TAG))
 
-    assert result.result is not None and result.result.auto_merged == 1
+    assert result.result is not None and result.result.auto_merged == 2
     assert await _entity_names(repo, FacetKind.TAG) == ["VR", "VR専用"]
     rows, _ = await repo.list_facet_dedup_reviews()
-    assert sorted((r.source.value, r.decided_canonical) for r in rows) == [("llm", "VR専用")]
+    assert sorted((r.source.value, r.decided_canonical) for r in rows) == [("key", "VR"), ("llm", "VR専用")]
 
 
 async def _series(repo: Repository, spec: dict[str, int]) -> None:
@@ -496,10 +496,9 @@ async def test_without_tag_translation_the_most_used_spelling_stays_canonical(re
 
 @pytest.mark.asyncio
 async def test_chinese_target_keeps_vr_spelling_first(repo: Repository) -> None:
-    """全半角的 VR 写法都算 VR 写法, 排在其它写法之前; 它们之间按影片数选."""
     await _tags(repo, {"ＶＲ": 1, "VR": 1, "ｖｒ": 9})
     await FacetDedupHandler(repo, _zh_hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
-    assert await _entity_names(repo, FacetKind.TAG) == ["ｖｒ"]
+    assert await _entity_names(repo, FacetKind.TAG) == ["VR"]
 
 
 @pytest.mark.asyncio
