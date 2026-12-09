@@ -47,6 +47,7 @@ from ..handlers import (
     UpscaleHandler,
     VideoInfoBackfillHandler,
 )
+from ..handlers.actor_enqueue import make_actor_created_hook
 from ..handlers.duration_review import check_durations
 from ..library import InventoryStore
 from ..library.journal import get_journal
@@ -376,6 +377,8 @@ class AppRuntime:
                 self.repo, self.resource_store, self.config.cold.data_dir, self.config.hot.semantic
             )
         self.repo.set_media_hook(self.semantic)
+        # 新建演员 (审核重试、手动改演员等) 也排演员刮削; 每次现读热配置, 开关与影片刮削后继同一个.
+        self.repo.set_actor_created_hook(make_actor_created_hook(self.repo, lambda: self.config.hot))
         self._bind_semantic_bridge()
 
     def _bind_semantic_bridge(self) -> None:

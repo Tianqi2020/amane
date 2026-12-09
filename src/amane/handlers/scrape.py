@@ -52,7 +52,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
-from .actor_stage_name import is_actor_scraped
+from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
 from .duration_review import check_durations, release_completed_copy
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
@@ -844,19 +844,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         跳过已有站点快照者 (快照可复用); 只有 sougouwiki 的艺名核对快照不算.
         ``priority=-1``: 批量产生的演员任务不能抢占影片任务.
         """
-        if not self._hot().actor_scraping.auto_scrape or not actor_names:
+        if not actor_names:
             return []
         try:
             actors = await self._repo.get_actors_by_names(actor_names)
             return [
                 FollowupTask(
-                    key=f"actor-scrape:{actor.id}",
+                    key=f"actor-scrape:{actor_id}",
                     task_type=TaskType.ACTOR_SCRAPE,
-                    payload=ActorScrapePayload(actor_id=actor.id).model_dump(mode="json"),
-                    priority=-1,
+                    payload=ActorScrapePayload(actor_id=actor_id).model_dump(mode="json"),
+                    priority=ACTOR_FOLLOWUP_PRIORITY,
                 )
-                for actor in actors
-                if actor.id is not None and not is_actor_scraped(actor.raw)
+                for actor_id in actors_needing_scrape(self._hot(), actors)
             ]
         except Exception:
             current().warning("failed to build actor scrape followups", actors=actor_names)
