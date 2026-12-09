@@ -1,0 +1,147 @@
+"""演员最新艺名的库层: 查同名演员、取影片番号、切换展示名并记审核行、追加待审行."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
+from amane.db.repo_types import FacetGroupDraft
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio
+
+
+def _draft(names: list[str], *, source: FacetDedupSource = FacetDedupSource.SOUGOUWIKI) -> FacetGroupDraft:
+    return FacetGroupDraft(kind=FacetKind.ACTOR, names=names, suggested_canonical=names[-1], reason="r", source=source)
+
+
+async def _actor_id(repo: Repository, name: str) -> int:
+    [actor] = await repo.get_actors_by_names([name])
+    assert actor.id is not None
+    return actor.id
+
+
+async def test_film_numbers_of_actor(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-2", actors=["甲"])
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    assert await repo.get_actor_film_numbers(await _actor_id(repo, "甲")) == ["ACT-1", "ACT-2"]
+    assert await repo.get_actor_film_numbers(await _actor_id(repo, "乙")) == ["ACT-1"]
+    assert await repo.get_actor_film_numbers(9999) == []
+
+
+async def test_find_actors_like_name(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["河北彩花"])
+    await repo.upsert_metadata("ACT-2", actors=["三上 悠亜"])
+    await repo.upsert_metadata("ACT-3", actors=["Aika"])
+    await repo.upsert_metadata("ACT-4", actors=["別人"])
+    holder = await _actor_id(repo, "別人")
+    await repo.add_actor_alias(holder, "河北彩伽")
+    kawakita = await _actor_id(repo, "河北彩花")
+
+    async def found(name: str, *, exclude: int | None = None) -> list[str]:
+        return [actor.name for actor in await repo.find_actors_like_name(name, exclude_id=exclude)]
+
+    assert await found("河北彩花") == ["河北彩花"]
+    assert await found("河北彩花", exclude=kawakita) == []
+    # 别名命中给出别名所属的演员.
+    assert await found("河北彩伽") == ["別人"]
+    # 展示名只差空白: 比对键相等.
+    assert await found("三上悠亜") == ["三上 悠亜"]
+    # 纯拉丁字母不按比对键找 (AIKA 与 Aika 不自动认成同一人), 精确相同仍命中.
+    assert await found("AIKA") == []
+    assert await found("Aika") == ["Aika"]
+    assert await found("") == []
+    assert await found("没有这个人") == []
+
+
+async def test_rename_actor_with_review_rewrites_films_and_can_be_undone(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["河北彩伽", "共演者"])
+    await repo.upsert_metadata("ACT-2", actors=["河北彩伽"])
+    actor_id = await _actor_id(repo, "河北彩伽")
+    await repo.add_actor_alias(actor_id, "河北彩花")
+
+    result = await repo.rename_actor_with_review(actor_id, "河北彩花", _draft(["河北彩伽", "河北彩花"]))
+
+    assert result is not None
+    review = result.review
+    assert (review.kind, review.source, review.status) == (
+        FacetKind.ACTOR,
+        FacetDedupSource.SOUGOUWIKI,
+        FacetDedupStatus.AUTO_MERGED,
+    )
+    assert (review.names, review.decided_canonical, review.counts) == (
+        ["河北彩伽", "河北彩花"],
+        "河北彩花",
+        {"河北彩伽": 2, "河北彩花": 2},
+    )
+    assert [(r.old, r.new) for r in result.change.renames] == [("河北彩伽", "河北彩花")]
+    assert len(result.change.metadata_ids) == 2
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.name == "河北彩花"
+    assert await repo.get_actor_aliases(actor_id) == ["河北彩伽"]
+    meta = await repo.get_metadata_by_number("ACT-1")
+    assert meta is not None and meta.actors == ["河北彩花", "共演者"]
+
+    assert review.id is not None
+    undone = await repo.undo_facet_group(review.id)
+
+    assert undone is not None and undone.skipped == 0
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.name == "河北彩伽"
+    meta = await repo.get_metadata_by_number("ACT-1")
+    assert meta is not None and meta.actors == ["河北彩伽", "共演者"]
+
+
+@pytest.mark.parametrize(
+    ("case", "target"),
+    [
+        ("名字没变", "甲"),
+        ("新名已是另一个演员的展示名", "乙"),
+    ],
+)
+async def test_rename_actor_with_review_refuses(repo: Repository, case: str, target: str) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    actor_id = await _actor_id(repo, "甲")
+    assert await repo.rename_actor_with_review(actor_id, target, _draft(["甲", target])) is None, case
+    assert await repo.rename_actor_with_review(9999, "丙", _draft(["甲", "丙"])) is None
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.name == "甲"
+
+
+async def test_add_pending_dedupes_and_respects_decisions(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    await repo.upsert_metadata("ACT-2", actors=["乙"])
+
+    first = await repo.add_pending_facet_dedup(_draft(["甲", "乙"]))
+    assert first is not None
+    assert (first.status, first.counts, first.source) == (
+        FacetDedupStatus.PENDING,
+        {"甲": 1, "乙": 2},
+        FacetDedupSource.SOUGOUWIKI,
+    )
+    # 同一组名字 (不论顺序) 已有待审行.
+    assert await repo.add_pending_facet_dedup(_draft(["乙", "甲"])) is None
+    # 名字对不上现状.
+    assert await repo.add_pending_facet_dedup(_draft(["甲", "不存在"])) is None
+    assert first.id is not None
+    await repo.reject_facet_dedup(first.id)
+    # 判过不是同一个的组不再提出.
+    assert await repo.add_pending_facet_dedup(_draft(["甲", "乙"])) is None
+    assert [r.status for r in (await repo.list_facet_dedup_reviews())[0]] == [FacetDedupStatus.REJECTED]
+
+
+async def test_replace_pending_keeps_sougouwiki_rows(repo: Repository) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙", "丙", "丁"])
+    kept = await repo.add_pending_facet_dedup(_draft(["甲", "乙"]))
+    assert kept is not None
+    await repo.replace_pending_facet_dedup(
+        FacetKind.ACTOR, [(_draft(["丙", "丁"], source=FacetDedupSource.KEY), {"丙": 1, "丁": 1})]
+    )
+    await repo.replace_pending_facet_dedup(FacetKind.ACTOR, [])
+    rows, total = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert total == 1 and rows[0].id == kept.id
