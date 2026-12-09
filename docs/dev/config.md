@@ -138,9 +138,17 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
+## `video_info` (Hot)
+
+`probe_concurrency` (默认 2, 1 到 8, 「补读视频信息」同时读的文件数)、`duration_tolerance_percent` (默认 10, 0 到 100, 占标称片长的百分比)、`duration_tolerance_minutes` (默认 5, 0 到 600). 片长容差取两者算出的较大值; 保存后后台按新值重判已有的「片长不符」审核. 口径与触发时机见 [task-system.md](task-system.md) 片长核对.
+
 ## `test_mode` (Hot)
 
 `enabled` 的默认值读环境变量 `AMANE_DEV` (`default_factory`), 显式配置优先. runtime 启动与每次 rebuild 都按它设置账本的 active; 语义见 [task-system.md](task-system.md) 测试模式.
+
+## `completeness` (Hot)
+
+`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」筛选与卡片上的缺项标记按它算; 它是列表字段, PATCH 整条替换不会丢别的设置. 只影响展示与筛选, 不影响刮削和写出.
 
 ## `feature_tags` (Hot)
 

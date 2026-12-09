@@ -1,5 +1,5 @@
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
@@ -19,7 +19,7 @@ from ..enums import (
     LinkMode,
     MoveMode,
 )
-from ..parsing import ContentType, Mosaic, StereoFormat
+from ..parsing import ContentType, CopyFile, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
     ActorSortField,
@@ -527,6 +527,44 @@ class MetadataFields(TypedDict, total=False):
     source_urls: dict[str, str]
     field_sources: dict[str, str]
     raw: dict[str, dict[str, object]]
+
+
+@dataclass(frozen=True)
+class DurationFacts:
+    """一部影片的片长核对素材: 标称片长 (分钟) 与它所有文件."""
+
+    runtime: int | None
+    files: list[CopyFile]
+
+
+@dataclass
+class DurationSyncResult:
+    """一次片长核对对审核记录的改动."""
+
+    created: int = 0
+    refreshed: int = 0
+    cleared_files: list[int] = field(default_factory=list)
+    """被撤掉的「片长不符」所在副本的全部文件 id (这些文件不再被门卡拦, 可补排整理)."""
+
+    @property
+    def cleared(self) -> int:
+        return len(self.cleared_files)
+
+
+@dataclass(frozen=True)
+class RemovedMediaFiles:
+    """删掉的文件行: 删了几行, 以及它们删前挂的影片.
+
+    删文件行会连带删掉挂在它上面的片长审核 (外键级联), 同一份副本剩下的分段要重新判, 否则门卡会放行.
+    所以删 ``media_files`` 行的仓储方法都返回它, 调用方交给 ``handlers.duration_review.recheck_after_removal``.
+    真值 = 至少删了一行 (沿用原先返回 bool 的写法).
+    """
+
+    count: int = 0
+    metadata_ids: frozenset[int] = frozenset()
+
+    def __bool__(self) -> bool:
+        return self.count > 0
 
 
 class MediaFileUpdates(TypedDict, total=False):

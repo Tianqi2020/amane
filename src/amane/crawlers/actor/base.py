@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
 from ...net.connectivity import ConnectivityOutcome
+from ...net.cookie_import import live_cookies
 from .models import ActorMetadata
 
 if TYPE_CHECKING:
@@ -41,7 +43,7 @@ class ActorCrawler(ABC):
             return
         if self.config.base_url:
             self.base_url = self.config.base_url.rstrip("/")
-        for k, v in self.config.cookie.items():
+        for k, v in live_cookies(self.config.cookie, self.config.cookie_expires, time.time()).items():
             self.cookies[k] = v
 
     @property

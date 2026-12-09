@@ -17,15 +17,19 @@
     "watermark": "Watermark",
     "semantic": "Semantic Search",
     "feature_tags": "Feature tags",
+    "completeness": "Completeness",
     "library_defaults": "Library templates",
     "test_mode": "Test mode",
     "discard": "Discard",
-    "facet_dedup": "Duplicate names"
+    "facet_dedup": "Duplicate names",
+    "video_info": "Duration check"
   },
   "sections": {
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
+    "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
-    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
+    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
+    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -875,6 +879,7 @@
           "poster_upscale": "Upscale posters",
           "tag_translation_repair": "Tag translation repair",
           "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags"
         },
@@ -902,6 +907,7 @@
             "poster_upscale": "Upscale posters",
             "tag_translation_repair": "Tag translation repair",
             "genre_canonicalize": "Canonicalize tags",
+            "video_info_backfill": "Video info backfill",
             "tag_translate_leftover": "Translate leftover tags",
             "nfo_tag_repair": "Clean legacy NFO tags"
           }
@@ -1342,6 +1348,31 @@
         "description": "User tag used to mark favorited titles and actors"
       }
     },
+    "completeness": {
+      "required": {
+        "label": "Required items",
+        "description": "Entries missing any of these count as incomplete",
+        "$": {
+          "options": {
+            "title": "Title",
+            "plot": "Plot",
+            "release": "Release date",
+            "runtime": "Runtime",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "directors": "Directors",
+            "actors": "Actors",
+            "tags": "Tags",
+            "rating": "Rating",
+            "thumb": "Cover",
+            "poster": "Poster",
+            "extrafanart": "Stills",
+            "trailer": "Trailer"
+          }
+        }
+      }
+    },
     "test_mode": {
       "enabled": {
         "label": "Enabled",
@@ -1372,6 +1403,20 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      }
+    },
+    "video_info": {
+      "probe_concurrency": {
+        "label": "Video info read concurrency",
+        "description": "How many files the \"Read video info\" task reads at once (container headers only). Keep it low on NAS network drives"
+      },
+      "duration_tolerance_percent": {
+        "label": "Duration tolerance: percent (%)",
+        "description": "A file matches when its duration is within this percentage of the listed runtime; the larger of this and the minutes below applies"
+      },
+      "duration_tolerance_minutes": {
+        "label": "Duration tolerance: minutes",
+        "description": "A file matches when its duration is within this many minutes of the listed runtime; the larger of this and the percentage above applies. Helps short films"
       }
     },
     "facet_dedup": {

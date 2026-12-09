@@ -97,8 +97,7 @@
     "facet_dedup": "Find duplicates",
     "nfo_field_sync": "Sync NFO names",
     "genre_canonicalize": "Canonicalize tags to genre table",
-    "nfo_tag_repair": "Clean legacy NFO tags",
-    "tag_translation_repair": "Repair tag translations"
+    "video_info_backfill": "Read video info",
     "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations",
     "tag_translate_leftover": "Translate leftover tags",
@@ -183,7 +182,8 @@
         "subtitle_target_exists": "Subtitle target path already holds another file",
         "series_mismatch": "Series folder does not match the series, awaiting review",
         "duplicate": "The library already has the same number and version, awaiting review",
-        "identity_unconfirmed": "Legacy NFO differs a lot from the online data; confirm the video is this film"
+        "identity_unconfirmed": "Video identity awaiting review (legacy NFO differs a lot from the online data, or the duration does not match the listed runtime)",
+        "segments_pending": "Other parts of this multi-part copy are not scraped yet; auto organize waits and resumes once they are (manual organize is not held)"
       },
       "conflictsTruncated_one": "{{count}} more not listed — see the task log",
       "conflictsTruncated_other": "{{count}} more not listed — see the task log"
@@ -274,6 +274,7 @@
       "seeded": "Seeded {{value}}",
       "translationFailed": "Translation failed {{value}}",
       "preview": "Preview (nothing written)"
+    },
     "tagLeftover": {
       "dryRun": "Dry run, nothing changed",
       "candidates": "Candidates {{value}}",
@@ -308,6 +309,13 @@
       "ruleSkipped": "Skipped by alias rule {{value}}",
       "moveFailed": "Renames failed {{value}}",
       "filmsDeduped": "Films with the original dropped {{value}}"
+    },
+    "videoInfo": {
+      "probed": "Read {{value}}",
+      "skipped": "Already had duration {{value}}",
+      "unreadable": "Unreadable {{value}}",
+      "untrusted": "TS / PS etc. skipped {{value}}",
+      "flagged": "Duration mismatch {{value}}"
     },
     "nfoTagRepair": {
       "filmsChanged": "Films changed {{value}}",
@@ -359,8 +367,7 @@
       "facet_dedup": "Find duplicates",
       "nfo_field_sync": "Sync NFO names",
       "genre_canonicalize": "Canonicalize tags to genre table",
-      "nfo_tag_repair": "Clean legacy NFO tags",
-      "tag_translation_repair": "Repair tag translations"
+      "video_info_backfill": "Read video info",
       "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations",
       "tag_translate_leftover": "Translate leftover tags",
@@ -688,6 +695,12 @@
       "tags": {
         "label": "Tags",
         "description": "Only films carrying these tags; empty means the whole library"
+      }
+    },
+    "video_info_backfill": {
+      "library_id": {
+        "label": "Library",
+        "description": "Only read files of this library; leave empty for all libraries. Files that already have a duration are skipped"
       }
     },
     "facet_dedup": {

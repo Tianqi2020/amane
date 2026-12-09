@@ -15,6 +15,7 @@ from ..db.models import Library, TaskType
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
 from ..handlers._common import refresh_external_subtitle, register_media_file, scan_library
+from ..handlers.duration_review import recheck_after_removal
 from ..handlers.models import ScrapePayload
 from ..library import LibraryFileKind, LibraryScan
 from ..library.rules import POINTER_EXTENSIONS
@@ -25,6 +26,7 @@ from .clouddrive import CloudDriveChange, CloudDriveRoute, local_for, match_rout
 from .watcher import FileWatcher
 
 if TYPE_CHECKING:
+    from ..config import VideoInfoConfig
     from ..db.repo_types import MediaFileUpdates
     from ..db.repository import Repository
 
@@ -105,9 +107,12 @@ class WatcherService:
         debounce_seconds: float = 3.0,
         check_interval: float = _CHECK_INTERVAL,
         observer_timeout: float = 1.0,
+        video_info: Callable[[], VideoInfoConfig | None] | None = None,
     ):
         self._repo = repo
         self._event_bus = event_bus
+        # 删行后重判片长用的当前容差 (热配置, 每次取); 未注入时不重判.
+        self._video_info = video_info
         self._use_polling = use_polling
         self._media_extensions = media_extensions
         self._debounce_seconds = debounce_seconds
@@ -637,10 +642,13 @@ class WatcherService:
 
         assert media.id is not None
         # 带路径 / 无意图条件的删除: 挪出库的文件会被监控看成「删除」, 整理还没提交路径时不能按旧路径删行.
-        if not await self._repo.delete_missing_media_file(media.id, media.path):
+        removed = await self._repo.delete_missing_media_file(media.id, media.path)
+        if not removed:
             logger.info("file removal ignored, organize in progress or path changed", path=path_str)
             return
         logger.info("file removed from db", path=path_str, media_file_id=media.id)
+        # 删行连带删了挂在上面的片长审核: 同一份副本剩下的分段重判, 否则门卡会放行.
+        await recheck_after_removal(self._repo, self._video_info() if self._video_info is not None else None, removed)
 
         await self._event_bus.emit(EventType.FILE_REMOVED, {"path": path_str, "media_file_id": media.id})
 

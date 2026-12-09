@@ -14,10 +14,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.rating import compute_rating, score_counts_from_raw
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, Language, MetadataField
+from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
+from ..completeness import missing_condition, stats_columns
 from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
 from ..models import (
@@ -246,6 +247,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         id_subquery_sql: str | None = None,
         updated_before: datetime | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> list[ColumnElement[bool]] | None:
         """列表与候选集共用的 WHERE 条件; ``None`` 表示条件互斥, 结果必为空."""
         conditions: list[ColumnElement[bool]] = []
@@ -324,6 +327,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             conditions.append(col(Metadata.content_type) == content_type)
         if updated_before is not None:
             conditions.append(col(Metadata.updated_at) < updated_before)
+        missing = missing_condition(missing_items, unscraped_only=missing_unscraped)
+        if missing is not None:
+            conditions.append(missing)
         return conditions
 
     async def list_metadata(
@@ -354,9 +360,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updated_before: datetime | None = None,
         random_seed: int | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> tuple[list[Metadata], int]:
         """关联类 facet 同 kind 默认 AND, match_any 指定 OR; 标量类同 kind 始终为 OR.
         跨 kind 始终 AND. 相位筛选项: 布尔 True=至少一份具备, False=没有任何一份具备.
+        ``missing_items`` 非空: 缺其中任一项即命中; ``missing_unscraped`` 再排除「来源本来就没有」的缺项.
         """
         async with self._session() as session:
             conditions = await self._metadata_filter_conditions(
@@ -382,6 +391,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 id_subquery_sql=id_subquery_sql,
                 updated_before=updated_before,
                 match_any=match_any,
+                missing_items=missing_items,
+                missing_unscraped=missing_unscraped,
             )
             if conditions is None:
                 return [], 0
@@ -426,6 +437,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         id_subquery_sql: str | None = None,
         updated_before: datetime | None = None,
         match_any: Collection[MetadataMatchGroup] = (),
+        missing_items: Collection[CompletenessItem] = (),
+        missing_unscraped: bool = False,
     ) -> list[int]:
         """与 :meth:`list_metadata` 同一套筛选, 只取 id; 供语义检索先收窄候选集."""
         async with self._session() as session:
@@ -452,6 +465,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 id_subquery_sql=id_subquery_sql,
                 updated_before=updated_before,
                 match_any=match_any,
+                missing_items=missing_items,
+                missing_unscraped=missing_unscraped,
             )
             if conditions is None:
                 return []
@@ -459,6 +474,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             for condition in conditions:
                 stmt = stmt.where(condition)
             return [row for row in (await session.exec(stmt)).all() if row is not None]
+
+    async def completeness_stats(self) -> tuple[int, dict[CompletenessItem, tuple[int, int]]]:
+        """全库 (不含弃置) 的影片数, 与每个检查项 (缺, 其中来源本来就没有) 的影片数."""
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(*stats_columns()).select_from(Metadata).where(col(Metadata.discarded_at).is_(None))  # type: ignore[call-overload]
+                )
+            ).one()
+        values = list(row)
+        total = int(values[0])
+        stats = {
+            item: (int(values[1 + 2 * index]), int(values[2 + 2 * index]))
+            for index, item in enumerate(CompletenessItem)
+        }
+        return total, stats
 
     async def get_metadata(self, metadata_id: int) -> Metadata | None:
         async with self._session() as session:
