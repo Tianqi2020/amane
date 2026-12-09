@@ -236,6 +236,23 @@ class DmmCrawler(Crawler):
             digits = digits[2:]
         return frozenset({f"{prefix}{digits:0>5}", f"{prefix}{digits}"})
 
+    @staticmethod
+    def archive_urls(number: str) -> list[str]:
+        """网页存档里按精确网址查快照用的详情页地址, 配信页在前 (cid 数字五位零填充), 通販 DVD 页在后 (三位).
+
+        与 ``_exact_ids`` 同一口径拆番号 (去掉 >=5 位数字的前导 ``00``); DMM 当前已不提供的旧页只能靠 cid 形态猜地址.
+        """
+        match = re.search(r"([a-z]+)-?(\d+)", number.lower())
+        if not match:
+            return []
+        prefix, digits = match.group(1), match.group(2)
+        if len(digits) >= 5 and digits.startswith("00"):
+            digits = digits[2:]
+        return [
+            f"https://www.dmm.co.jp/digital/videoa/-/detail/=/cid={prefix}{digits:0>5}/",
+            f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={prefix}{digits:0>3}/",
+        ]
+
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         """配信页优先作主来源; 同号通販页存在时一并抓取合并, 实体发售日与实体封面优先.
 
