@@ -8136,6 +8136,22 @@ export type TagTranslationRepairResult = {
      * Ambiguous Skipped
      */
     ambiguous_skipped?: number;
+    /**
+     * Films Reverted
+     */
+    films_reverted?: number;
+    /**
+     * Unverifiable Skipped
+     */
+    unverifiable_skipped?: number;
+    /**
+     * Rule Skipped
+     */
+    rule_skipped?: number;
+    /**
+     * Move Failed
+     */
+    move_failed?: number;
 };
 
 /**

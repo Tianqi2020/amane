@@ -239,7 +239,11 @@
       "tagsChanged": "Tags renamed or merged {{value}}",
       "metadataAffected": "Films {{value}}",
       "nfoSyncTasks": "NFO sync tasks {{value}}",
-      "ambiguous": "Ambiguous, skipped {{value}}"
+      "ambiguous": "Ambiguous, skipped {{value}}",
+      "filmsReverted": "Films reverted {{value}}",
+      "unverifiable": "No source tags, untouched {{value}}",
+      "ruleSkipped": "Skipped by alias rule {{value}}",
+      "moveFailed": "Renames failed {{value}}"
     }
   },
   "status": {
