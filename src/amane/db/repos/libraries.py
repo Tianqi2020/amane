@@ -35,7 +35,7 @@ from ...organize.target_library import (
     unique_library_name,
 )
 from ...utils.path import path_is_under, path_key, resolved_path
-from ..models import Library, MediaFile
+from ..models import Library, MediaFile, default_copy_resources
 from ..repo_types import LibraryUpdates
 from .base import RepositoryMixinBase
 
@@ -301,7 +301,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     list(subtitle_extensions) if subtitle_extensions is not None else list(DEFAULT_SUBTITLE_EXTENSIONS)
                 ),
                 write_nfo=write_nfo,
-                copy_resources=list(copy_resources) if copy_resources is not None else list(DownloadableResource),
+                copy_resources=list(copy_resources) if copy_resources is not None else default_copy_resources(),
                 trailer_pattern=validate_trailer_pattern(
                     trailer_pattern if trailer_pattern is not None else DEFAULT_TRAILER_PATTERN
                 ),

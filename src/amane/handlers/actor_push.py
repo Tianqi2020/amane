@@ -159,7 +159,6 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         success = counts.failed == 0 or counts.updated + counts.images > 0
         logger.info(
             "actor push completed",
-            kind=cfg.kind,
             requested=counts.requested,
             matched=counts.matched,
             updated=counts.updated,
