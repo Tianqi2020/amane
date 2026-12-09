@@ -1,7 +1,7 @@
 """分类重名查重: 比对键相同的自动合并, 其余按规则候选与大模型分组, 把握高的自动合并, 其余进审核.
 
 大模型只做「哪些名字是同一个」的判断, 不改名字; 没有配置大模型时只做确定性合并, 规则候选全部进审核.
-合并后的 NFO 同步经后继任务提交, 不在这里直接动文件.
+每合并一组就提交 NFO 同步任务, 不在这里直接动文件.
 """
 
 import re
@@ -11,12 +11,12 @@ import structlog
 
 from ..config import HotSettings
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
-from ..db.repo_types import FacetDedupEntity, FacetGroupDraft, FacetRename
+from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
 from ..db.repository import Repository
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
-from .protocol import FollowupTask, TaskHandler, TaskResult
+from .protocol import TaskHandler, TaskResult
 
 logger = structlog.get_logger()
 
@@ -72,8 +72,6 @@ class _Run:
         self.kind = kind
         self.result = FacetDedupResult(kind=kind)
         self.pending: list[tuple[FacetGroupDraft, dict[str, int]]] = []
-        self.renames: list[FacetRename] = []
-        self.metadata_ids: list[int] = []
 
 
 class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
@@ -97,7 +95,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
         run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
-        return TaskResult(success=True, result=run.result, followups=self._sync_followups(run))
+        return TaskResult(success=True, result=run.result)
 
     @staticmethod
     def _declined(names: Sequence[str], declined: Sequence[frozenset[str]]) -> bool:
@@ -145,9 +143,16 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.result.skipped += 1
             return False
         run.result.auto_merged += 1
-        run.renames.extend(merged.change.renames)
-        run.metadata_ids.extend(merged.change.metadata_ids)
+        await self._queue_sync(merged.change)
         return True
+
+    async def _queue_sync(self, change: FacetChange) -> None:
+        """每合并一组就立刻提交 NFO 同步, 查重中途取消或出错时已完成的合并也不会漏改 NFO."""
+        if not self._config.sync_nfo:
+            return
+        sync = nfo_sync_payload(change.renames, change.metadata_ids)
+        if sync is not None:
+            await self._repo.create_task(TaskType.NFO_FIELD_SYNC, sync, priority=-1)
 
     async def _merge_similar(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
@@ -220,18 +225,3 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self._auto_merge(run, draft, members[0].name)
         else:
             run.pending.append((draft, {e.name: e.count for e in members}))
-
-    def _sync_followups(self, run: _Run) -> list[FollowupTask]:
-        if not self._config.sync_nfo:
-            return []
-        sync = nfo_sync_payload(run.renames, run.metadata_ids)
-        if sync is None:
-            return []
-        return [
-            FollowupTask(
-                key="nfo_field_sync",
-                task_type=TaskType.NFO_FIELD_SYNC,
-                payload=sync.model_dump(mode="json"),
-                priority=-1,
-            )
-        ]
