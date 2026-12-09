@@ -1,6 +1,7 @@
 """刮削时的标签翻译: 按译名表保证同一个原文永远得到同一个译名, 表里没有的才请翻译器翻."""
 
 import asyncio
+import unicodedata
 from dataclasses import dataclass
 
 import structlog
@@ -41,6 +42,11 @@ def _clean_translation(text: str | None) -> str | None:
     return cleaned
 
 
+def _exact(text: str) -> str:
+    """精确写法比较: 只统一全半角与首尾空白, 不转简体."""
+    return unicodedata.normalize("NFKC", text).strip()
+
+
 class TagTranslator:
     """查表优先, 未命中才翻译并写表. 全程不抛: 失败的标签保留原文并在结果里标出."""
 
@@ -49,30 +55,22 @@ class TagTranslator:
         self._translator = translator
 
     async def translate(self, tags: list[str], target: Language, *, use_cache: bool) -> TagTranslationOutcome:
-        # 已是译名表里某行的译名 (按比对键) 说明它就是我们的定名, 原样保留, 不再翻.
-        defined = await self._repo.tag_translated_keys(target)
+        # 比对键会把繁体转简体, 日文「時間停止」与译名「时间停止」同键: 先按标签自己的键查表 (命中就用表里的译名),
+        # 没命中才看它是不是已经就是表里的某个译名 (精确写法比较, 不转简体), 是则原样保留.
+        defined = {_exact(name) for name in await self._repo.tag_translated_names(target)}
 
-        def wanted(tag: str) -> bool:
-            value = tag.strip()
-            return (
-                bool(value)
-                and not _is_vr(tag)
-                and tag_needs_translation(value, target)
-                and match_key(value) not in defined
-            )
-
+        wanted = [t for t in tags if t.strip() and not _is_vr(t) and tag_needs_translation(t.strip(), target)]
         # 按比对键先去重再翻译: 写法只差全半角、中点的标签只问一次.
         pending: dict[str, str] = {}
-        for tag in tags:
-            if wanted(tag):
-                pending.setdefault(match_key(tag), tag.strip())
+        for tag in wanted:
+            pending.setdefault(match_key(tag), tag.strip())
 
-        resolved = await self._resolve(pending, target, use_cache=use_cache)
+        resolved = await self._resolve(pending, defined, target, use_cache=use_cache)
 
         failed = False
         out: list[str] = []
         for tag in tags:
-            if not wanted(tag):
+            if tag not in wanted:
                 out.append(tag)
                 continue
             translated = resolved.get(match_key(tag))
@@ -83,13 +81,16 @@ class TagTranslator:
                 out.append(translated)
         return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=failed)
 
-    async def _resolve(self, pending: dict[str, str], target: Language, *, use_cache: bool) -> dict[str, str | None]:
-        """比对键 → 译名; 查不到且翻译失败的为 ``None``."""
+    async def _resolve(
+        self, pending: dict[str, str], defined: set[str], target: Language, *, use_cache: bool
+    ) -> dict[str, str | None]:
+        """比对键 → 译名; 已是定名的保持原样, 查不到且翻译失败的为 ``None``."""
         if not pending:
             return {}
         known = await self._repo.get_tag_translations(list(pending), target)
         resolved: dict[str, str | None] = {key: row.translated for key, row in known.items()}
-        todo = {key: source for key, source in pending.items() if key not in known}
+        resolved.update({key: tag for key, tag in pending.items() if key not in known and _exact(tag) in defined})
+        todo = {key: source for key, source in pending.items() if key not in resolved}
         results = await asyncio.gather(*(self._ask(source, target, use_cache=use_cache) for source in todo.values()))
         resolved.update(zip(todo, results, strict=True))
         return resolved
