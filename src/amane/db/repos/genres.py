@@ -37,7 +37,7 @@ class GenresRepoMixin(RepositoryMixinBase):
         """灌入内置种子: 只补库里没有的比对键 (手动、规则与大模型已写下的行不覆盖); 返回新增行数."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            existing = set((await session.exec(select(GenreMapping.match_key))).all())
+            existing = set((await session.exec(select(col(GenreMapping.match_key)))).all())
             added = 0
             for row in rows:
                 key = genre_key(row.alias)
@@ -70,7 +70,7 @@ class GenresRepoMixin(RepositoryMixinBase):
                 keys = {genre_key(name): name for name in part}
                 have = set(
                     await session.exec(
-                        select(GenreMapping.match_key).where(col(GenreMapping.match_key).in_(list(keys)))
+                        select(col(GenreMapping.match_key)).where(col(GenreMapping.match_key).in_(list(keys)))
                     )
                 )
                 for key, name in keys.items():
@@ -149,7 +149,7 @@ class GenresRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (
                 await session.exec(
-                    select(Metadata.id, Metadata.number, Metadata.tags)
+                    select(col(Metadata.id), col(Metadata.number), col(Metadata.tags))
                     .where(col(Metadata.id) > after_id)
                     .order_by(col(Metadata.id))
                     .limit(limit)
@@ -168,9 +168,11 @@ class GenresRepoMixin(RepositoryMixinBase):
         out: dict[str, GenreEvidence] = {}
         async with self._session() as session:
             for name in names:
-                tag_id = (await session.exec(select(Tag.id).where(Tag.name == name))).first()
+                tag_id = (await session.exec(select(col(Tag.id)).where(Tag.name == name))).first()
                 originals = list(
-                    (await session.exec(select(TagTranslation.source).where(TagTranslation.translated == name))).all()
+                    (
+                        await session.exec(select(col(TagTranslation.source)).where(TagTranslation.translated == name))
+                    ).all()
                 )
                 films: list[str] = []
                 co: Counter[str] = Counter()
@@ -178,7 +180,7 @@ class GenresRepoMixin(RepositoryMixinBase):
                     ids = list(
                         (
                             await session.exec(
-                                select(MetadataTag.metadata_id)
+                                select(col(MetadataTag.metadata_id))
                                 .where(MetadataTag.tag_id == tag_id)
                                 .order_by(col(MetadataTag.metadata_id))
                                 .limit(50)
@@ -187,7 +189,9 @@ class GenresRepoMixin(RepositoryMixinBase):
                     )
                     for number, title, tags in (
                         await session.exec(
-                            select(Metadata.number, Metadata.title, Metadata.tags).where(col(Metadata.id).in_(ids))
+                            select(col(Metadata.number), col(Metadata.title), col(Metadata.tags)).where(
+                                col(Metadata.id).in_(ids)
+                            )
                         )
                     ).all():
                         if len(films) < samples:

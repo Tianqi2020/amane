@@ -39,7 +39,14 @@ from .tag_translation import TagTranslator
 
 logger = structlog.get_logger()
 
-__all__ = ["DEFAULT_TAG_TARGET", "GenreCanonService", "GenreCanonicalizeHandler", "GenreCounts", "tag_target"]
+__all__ = [
+    "DEFAULT_TAG_TARGET",
+    "GenreCanonService",
+    "GenreCanonicalizeHandler",
+    "GenreCounts",
+    "genre_display_name",
+    "tag_target",
+]
 
 DEFAULT_TAG_TARGET = Language.ZH_CN
 _BATCH = 500
@@ -51,6 +58,12 @@ _SECOND_ROUND = 0.7
 def tag_target(hot: HotSettings) -> Language:
     """标签的目标语言: 设置里标签字段的语言, 没设按简体中文."""
     return hot.scraping.field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
+
+
+async def genre_display_name(repo: Repository, target: Language, code: str) -> str:
+    """类别 ``code`` 在目标语言的当前显示名 (手动译名 > 界面改名 > 内置改写 > 原名)."""
+    service = GenreCanonService(repo, target, [], record_unknown=False)
+    return (await service.canonicalizer()).display_name(code)
 
 
 @dataclass
@@ -105,7 +118,7 @@ class GenreCanonService:
         """第 1 步: 生成型标签丢弃, 拼坏的 ``X·4P`` 拆开."""
         return clean_imported_tags(tags, self._rule_sets, number)
 
-    async def _canonicalizer(self) -> GenreCanonicalizer:
+    async def canonicalizer(self) -> GenreCanonicalizer:
         if self._canon is None:
             manual = await self._manual_names()
             overrides = await self._repo.list_genre_name_overrides()
@@ -131,7 +144,7 @@ class GenreCanonService:
 
     async def resolve(self, names: Iterable[str]) -> None:
         """判定这些 (已清洗的) 标签名: 取库里的映射、过映射表、翻译剩下的, 并记下未知标签."""
-        canon = await self._canonicalizer()
+        canon = await self.canonicalizer()
         todo = [name for name in dict.fromkeys(names) if name not in self._decisions]
         if not todo:
             return
