@@ -590,6 +590,44 @@ class TestRawCacheWriteback:
 # --- 翻译集成测试 ---
 
 
+class TestScrapeGenreCanonicalization:
+    """标签收敛不依赖翻译: 没有翻译器也丢生成型与属性类标签、按类别表合并同义写法."""
+
+    class _TagCrawler(MockCrawler):
+        async def fetch(self, query, options=None) -> MediaMetadata | None:
+            return MediaMetadata.model_validate(
+                {"number": "MIDV-123", "title": "T", "tags": ["寝取", "高清", "中文字幕", "潮吹き", "潮吹", "Zzzz"]}
+            )
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_canonicalizes_without_translator(self, repo: Repository, resource_store):
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": self._TagCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+
+        result = await h.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True and result.result.translation_failed == []
+        metadata = await repo.get_metadata_by_number("MIDV-123")
+        assert metadata is not None
+        assert metadata.tags == ["NTR", "潮吹", "Zzzz"]
+        assert metadata.raw["javdb"]["tags"][:2] == ["寝取", "高清"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_translate_value_canonicalizes_tags_without_translator(self, repo: Repository, resource_store):
+        h = ScrapeHandler(
+            repo=repo, factory=FakeFactory({}), resource_store=resource_store, pipeline_config=HotSettings()
+        )
+        value, failed = await h.translate_value(MetadataField.TAGS, ["寝取", "高清", "Zzzz"])
+        assert (value, failed) == (["NTR", "Zzzz"], False)
+
+
 class TestScrapeTranslation:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_translator_applied_to_title(self, repo: Repository, factory, resource_store):

@@ -30,7 +30,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file
-from .genre_canon import GenreCanonService
+from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .identity import record_identity
 from .legacy_nfo import NFO_SOURCE, ImportOutcome, apply_import, import_untouched, judge_identity
 from .models import (
@@ -206,6 +206,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             translation_failed = await self._translate_metadata(
                 result.metadata, field_language, CacheKind.trans in payload.use_cache
             )
+        # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
+        if result.metadata.tags and await self._canonicalize_tags(
+            result.metadata, field_language, CacheKind.trans in payload.use_cache
+        ):
+            translation_failed.append(str(MetadataField.TAGS))
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧导入 / 旧译文留下的锁.
         await self._release_stale_locks(payload.number, result.metadata, field_language, legacy is not None)
@@ -526,6 +531,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         字段不在 ``llm.translate_fields`` 里, 或没有翻译器 (LLM 翻译关闭, 刮削也直接写原文) 时原样返回、不算失败;
         有翻译器却没拿到译文时第二项为 True, 调用方不应落库. 全程不抛.
         """
+        if field is MetadataField.TAGS and isinstance(value, list):
+            # 标签收敛不依赖翻译; 译名表与翻译器只在有翻译器且开了标签翻译时参与.
+            scratch = AggregatedMetadata(number="")
+            scratch.tags = list(value)
+            failed_tags = await self._canonicalize_tags(scratch, self._config.scraping.field_language, True)
+            return scratch.tags, failed_tags
         if field not in self._config.llm.translate_fields:
             return value, False
         if self._translator is None:
@@ -536,15 +547,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 scratch.title = value
             case MetadataField.PLOT, str():
                 scratch.plot = value
-            case MetadataField.TAGS, list():
-                scratch.tags = list(value)
             case _:
                 return value, False
         failed = await self._translate_metadata(scratch, self._config.scraping.field_language, True)
         translated: FieldValue | None = {
             MetadataField.TITLE: scratch.title,
             MetadataField.PLOT: scratch.plot,
-            MetadataField.TAGS: scratch.tags,
         }[field]
         return (translated if translated is not None else value), str(field) in failed
 
@@ -577,34 +585,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata.plot = translated
             elif self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
                 failed.append(str(MetadataField.PLOT))
-        if (
-            MetadataField.TAGS in fields
-            and metadata.tags
-            and await self._translate_tags(metadata, field_language, use_cache)
-        ):
-            failed.append(str(MetadataField.TAGS))
         return failed
 
-    async def _translate_tags(
+    async def _canonicalize_tags(
         self, metadata: AggregatedMetadata, field_language: FieldLanguage, use_cache: bool
     ) -> bool:
-        """标签按译名表翻译 (见 ``handlers/tag_translation.py``); 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
-        assert self._translator is not None
-        target = field_language.get(MetadataField.TAGS)
-        if target is None:
-            return False
+        """标签收敛 (见 ``handlers/genre_canon.py``): 生成型丢弃与类别映射不依赖翻译, 剩余标签仅在有翻译器且
+        ``llm.translate_fields`` 含标签时按译名表翻译. 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
+        target = field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
+        translator = self._translator if MetadataField.TAGS in self._config.llm.translate_fields else None
         try:
-            # 标签先按 JavLibrary 类别表收敛 (同义合并、属性类丢弃), 剩下的才走译名表与翻译器.
             service = GenreCanonService(
                 self._repo,
                 target,
                 [self._config.nfo.tags, NfoConfig().tags],
-                translator=self._translator,
+                translator=translator,
                 use_cache=use_cache,
             )
             outcome = await service.canonicalize(metadata.tags, metadata.number)
         except Exception as e:
-            current().warning("tag translation failed, keeping original", error=str(e))
+            current().warning("tag canonicalization failed, keeping original", error=str(e))
             return True
         metadata.tags = outcome.tags
         return outcome.failed
