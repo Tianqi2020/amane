@@ -6531,6 +6531,14 @@ export const HotSettingsSchema = {
                 }
             }
         },
+        unmask: {
+            $ref: '#/components/schemas/UnmaskConfig',
+            default: {
+                enabled: true,
+                lexicon_auto: true,
+                maker_masks: true
+            }
+        },
         rating: {
             $ref: '#/components/schemas/RatingConfig',
             default: {
@@ -19987,6 +19995,36 @@ export const UndoReportItemSchema = {
         'reason'
     ],
     title: 'UndoReportItem'
+} as const;
+
+export const UnmaskConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上',
+            default: true,
+            'x-apply': 'new_items'
+        },
+        lexicon_auto: {
+            type: 'boolean',
+            title: 'Lexicon Auto',
+            description: '别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核',
+            default: true,
+            'x-apply': 'new_items'
+        },
+        maker_masks: {
+            type: 'boolean',
+            title: 'Maker Masks',
+            description: '也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)',
+            default: true,
+            'x-apply': 'new_items'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'UnmaskConfig',
+    description: '刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``.'
 } as const;
 
 export const UnresolvedSeriesItemSchema = {

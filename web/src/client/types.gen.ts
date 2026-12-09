@@ -3389,6 +3389,7 @@ export type HealthResponse = {
  */
 export type HotSettings = {
     scraping?: ScrapingConfig;
+    unmask?: UnmaskConfig;
     rating?: RatingConfig;
     media_server?: MediaServerConfig;
     nfo?: NfoConfig;
@@ -10902,6 +10903,32 @@ export type UndoReportItem = {
      * Reason
      */
     reason: string;
+};
+
+/**
+ * UnmaskConfig
+ *
+ * 刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``.
+ */
+export type UnmaskConfig = {
+    /**
+     * Enabled
+     *
+     * 刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上
+     */
+    enabled?: boolean;
+    /**
+     * Lexicon Auto
+     *
+     * 别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核
+     */
+    lexicon_auto?: boolean;
+    /**
+     * Maker Masks
+     *
+     * 也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)
+     */
+    maker_masks?: boolean;
 };
 
 /**
