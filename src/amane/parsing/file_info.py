@@ -677,8 +677,8 @@ VR_TAGS = frozenset({"vr", "vr専用", "8kvr", "ハイクオリティvr", "vr専
 
 
 def is_vr_tag(tag: str) -> bool:
-    """这一个标签是不是 VR 的固定写法 (整体相等, 忽略大小写与首尾空白)."""
-    return tag.strip().casefold() in VR_TAGS
+    """这一个标签是不是 VR 的固定写法 (整体相等, 忽略全半角、大小写与首尾空白)."""
+    return unicodedata.normalize("NFKC", tag).strip().casefold() in VR_TAGS
 
 
 def is_vr(tags: Iterable[str]) -> bool:
