@@ -13854,6 +13854,122 @@ export const SemanticStatusResponseSchema = {
     description: '语义检索的轻量状态: 页面据此决定入口与提示, 不读取存储统计.'
 } as const;
 
+export const SeriesAlertCountResponseSchema = {
+    properties: {
+        unread: {
+            type: 'integer',
+            title: 'Unread'
+        }
+    },
+    type: 'object',
+    required: [
+        'unread'
+    ],
+    title: 'SeriesAlertCountResponse'
+} as const;
+
+export const SeriesAlertItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        catalog_id: {
+            type: 'integer',
+            title: 'Catalog Id'
+        },
+        catalog_name: {
+            type: 'string',
+            title: 'Catalog Name'
+        },
+        series: {
+            items: {
+                $ref: '#/components/schemas/SeriesCatalogSeries'
+            },
+            type: 'array',
+            title: 'Series'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        release: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release'
+        },
+        cover_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cover Url'
+        },
+        first_seen_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'First Seen At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'catalog_id',
+        'catalog_name',
+        'series',
+        'number',
+        'title',
+        'release',
+        'cover_url',
+        'first_seen_at'
+    ],
+    title: 'SeriesAlertItem',
+    description: '订阅的系列里新出现、本地还没有的作品.'
+} as const;
+
+export const SeriesAlertsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/SeriesAlertItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'SeriesAlertsResponse'
+} as const;
+
 export const SeriesCatalogCountsSchema = {
     properties: {
         owned: {
@@ -13940,6 +14056,22 @@ export const SeriesCatalogDetailResponseSchema = {
             ],
             title: 'Error'
         },
+        subscribed: {
+            type: 'boolean',
+            title: 'Subscribed'
+        },
+        subscribed_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Subscribed At'
+        },
         works: {
             items: {
                 $ref: '#/components/schemas/SeriesWorkItem'
@@ -13957,6 +14089,8 @@ export const SeriesCatalogDetailResponseSchema = {
         'counts',
         'refreshed_at',
         'error',
+        'subscribed',
+        'subscribed_at',
         'works'
     ],
     title: 'SeriesCatalogDetailResponse'
@@ -14008,6 +14142,22 @@ export const SeriesCatalogItemSchema = {
                 }
             ],
             title: 'Error'
+        },
+        subscribed: {
+            type: 'boolean',
+            title: 'Subscribed'
+        },
+        subscribed_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Subscribed At'
         }
     },
     type: 'object',
@@ -14018,7 +14168,9 @@ export const SeriesCatalogItemSchema = {
         'series',
         'counts',
         'refreshed_at',
-        'error'
+        'error',
+        'subscribed',
+        'subscribed_at'
     ],
     title: 'SeriesCatalogItem'
 } as const;
@@ -14410,6 +14562,18 @@ export const SeriesRefreshSubmissionSchema = {
             title: 'Catalog Id',
             description: '只刷新这个清单'
         },
+        subscribed_only: {
+            type: 'boolean',
+            title: 'Subscribed Only',
+            description: '只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用',
+            default: false
+        },
+        subscribe: {
+            type: 'boolean',
+            title: 'Subscribe',
+            description: '刷新后把该系列的清单设为已订阅; 只能与 series_id 同用',
+            default: false
+        },
         type: {
             type: 'string',
             const: 'series_refresh',
@@ -14439,7 +14603,23 @@ export const SeriesSeenRequestSchema = {
                 }
             ],
             title: 'Catalog Ids',
-            description: '要标为已看的清单; 不给表示全部'
+            description: '要标为已看的清单; 与 work_ids 都不给表示全部'
+        },
+        work_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array',
+                    minItems: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Work Ids',
+            description: '要标为已看的作品 id (见新片提醒的 id)'
         }
     },
     type: 'object',
@@ -14458,6 +14638,68 @@ export const SeriesSeenResponseSchema = {
         'cleared'
     ],
     title: 'SeriesSeenResponse'
+} as const;
+
+export const SeriesSeriesSubscriptionRequestSchema = {
+    properties: {
+        subscribed: {
+            type: 'boolean',
+            title: 'Subscribed'
+        }
+    },
+    type: 'object',
+    required: [
+        'subscribed'
+    ],
+    title: 'SeriesSeriesSubscriptionRequest'
+} as const;
+
+export const SeriesSubscriptionRequestSchema = {
+    properties: {
+        catalog_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            minItems: 1,
+            title: 'Catalog Ids'
+        },
+        subscribed: {
+            type: 'boolean',
+            title: 'Subscribed'
+        }
+    },
+    type: 'object',
+    required: [
+        'catalog_ids',
+        'subscribed'
+    ],
+    title: 'SeriesSubscriptionRequest'
+} as const;
+
+export const SeriesSubscriptionResponseSchema = {
+    properties: {
+        changed: {
+            type: 'integer',
+            title: 'Changed'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'changed'
+    ],
+    title: 'SeriesSubscriptionResponse'
 } as const;
 
 export const SeriesWorkItemSchema = {

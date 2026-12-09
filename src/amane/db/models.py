@@ -1123,6 +1123,8 @@ class SeriesCatalog(SQLModel, table=True):
     """最近一次刷新的错误; 成功则清空."""
     initialized: bool = Field(default=False, nullable=False)
     """首次刷新已完成. 之后新出现的作品才标 ``is_new``."""
+    subscribed_at: datetime | None = None
+    """订阅时间; 有值表示已订阅, 订阅的清单随每周刷新检查新片."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 

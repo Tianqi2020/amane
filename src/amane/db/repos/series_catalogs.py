@@ -4,8 +4,9 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import case
+from sqlalchemy import case, func
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -56,6 +57,16 @@ class SeriesCatalogDetail:
     catalog: SeriesCatalog
     series: list[SeriesRef]
     works: list[SeriesWorkRow]
+
+
+@dataclass(frozen=True)
+class SeriesAlert:
+    """订阅清单里本地还没有的新片."""
+
+    work: SeriesCatalogWork
+    catalog_id: int
+    catalog_name: str
+    series: list[SeriesRef]
 
 
 @dataclass(frozen=True)
@@ -144,9 +155,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
 
     # --- 刷新 ---
 
-    async def list_series_catalog_ids(self) -> list[int]:
+    async def list_series_catalog_ids(self, subscribed_only: bool = False) -> list[int]:
         async with self._session() as session:
-            rows = (await session.exec(select(SeriesCatalog).order_by(col(SeriesCatalog.id)))).all()
+            stmt = select(SeriesCatalog).order_by(col(SeriesCatalog.id))
+            if subscribed_only:
+                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_not(None))
+            rows = (await session.exec(stmt)).all()
             return [row.id for row in rows if row.id is not None]
 
     async def get_series_catalog(self, catalog_id: int) -> SeriesCatalog | None:
@@ -221,13 +235,33 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             session.add(catalog)
             await session.commit()
 
-    async def mark_series_works_seen(self, catalog_ids: Sequence[int] | None = None) -> int:
-        """清除「新」标记; ``catalog_ids`` 为空表示全部清单. 返回清除的作品数."""
+    async def set_series_catalogs_subscribed(self, catalog_ids: Sequence[int], subscribed: bool) -> int:
+        """订阅 / 取消订阅; 返回状态真正变了的清单数. 已订阅的不改订阅时间; 取消订阅不动 ``is_new``."""
+        ids = list(dict.fromkeys(catalog_ids))
+        if not ids:
+            return 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = update(SeriesCatalog).where(col(SeriesCatalog.id).in_(ids))
+            if subscribed:
+                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_(None)).values(subscribed_at=_utcnow())
+            else:
+                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_not(None)).values(subscribed_at=None)
+            result = await session.exec(stmt)
+            await session.commit()
+            return result.rowcount or 0
+
+    async def mark_series_works_seen(
+        self, catalog_ids: Sequence[int] | None = None, work_ids: Sequence[int] | None = None
+    ) -> int:
+        """清除「新」标记; 按清单或按作品 id 清, 都不给表示全部清单. 返回清除的作品数."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             stmt = update(SeriesCatalogWork).where(col(SeriesCatalogWork.is_new))
             if catalog_ids is not None:
                 stmt = stmt.where(col(SeriesCatalogWork.catalog_id).in_(list(catalog_ids)))
+            if work_ids is not None:
+                stmt = stmt.where(col(SeriesCatalogWork.id).in_(list(work_ids)))
             result = await session.exec(stmt.values(is_new=False))
             await session.commit()
             return result.rowcount or 0
@@ -290,6 +324,46 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         ]
         summaries.sort(key=lambda s: (-s.counts[SeriesWorkStatus.MISSING], s.catalog.name, s.catalog.id))
         return summaries
+
+    def _alert_stmt(self, *entities: Any) -> Any:
+        """订阅清单里 ``is_new`` 且本地没有 (状态现算为 MISSING) 的作品; 限定版不算."""
+        return (
+            select(*entities)
+            .select_from(SeriesCatalogWork)
+            .join(SeriesCatalog, col(SeriesCatalog.id) == col(SeriesCatalogWork.catalog_id))
+            .outerjoin(Metadata, metadata_number_matches(col(SeriesCatalogWork.number)))
+            .where(
+                col(SeriesCatalog.subscribed_at).is_not(None),
+                col(SeriesCatalogWork.is_new),
+                _status_expr() == SeriesWorkStatus.MISSING.value,
+            )
+        )
+
+    async def list_series_alerts(self, limit: int = 200, offset: int = 0) -> tuple[list[SeriesAlert], int]:
+        """新片提醒 (按首次发现新→旧, 再按发售日) 与总数."""
+        async with self._session() as session:
+            total = (await session.exec(self._alert_stmt(func.count()))).one()
+            stmt = (
+                self._alert_stmt(SeriesCatalogWork, col(SeriesCatalog.name))
+                .order_by(
+                    col(SeriesCatalogWork.first_seen_at).desc(),
+                    col(SeriesCatalogWork.release).desc(),
+                    col(SeriesCatalogWork.id),
+                )
+                .limit(limit)
+                .offset(offset)
+            )
+            rows = (await session.exec(stmt)).all()
+            series = await self._catalog_series(session, list({w.catalog_id for w, _ in rows}))
+        alerts = [
+            SeriesAlert(work=w, catalog_id=w.catalog_id, catalog_name=name, series=series[w.catalog_id])
+            for w, name in rows
+        ]
+        return alerts, total
+
+    async def count_series_alerts(self) -> int:
+        async with self._session() as session:
+            return (await session.exec(self._alert_stmt(func.count()))).one()
 
     async def list_unresolved_series(self) -> list[UnresolvedSeries]:
         async with self._session() as session:
