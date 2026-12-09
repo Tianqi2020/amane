@@ -688,7 +688,7 @@ def build_handlers(
         TaskType.SEMANTIC_BENCHMARK: SemanticBenchmarkHandler(semantic),
         TaskType.SERIES_REFRESH: SeriesRefreshHandler(repo, factory),
         TaskType.FACET_DEDUP: FacetDedupHandler(
-            repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy)
+            repo, hot, grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy), actor_factory=factory
         ),
         TaskType.NFO_FIELD_SYNC: NfoFieldSyncHandler(repo, hot, safe_dirs=safe_dirs, library_locks=library_locks),
     }
