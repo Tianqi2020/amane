@@ -3101,6 +3101,10 @@ export type GenreCanonicalizeResult = {
      */
     translation_failed?: number;
     /**
+     * Blocked
+     */
+    blocked?: number;
+    /**
      * Split
      */
     split?: number;
