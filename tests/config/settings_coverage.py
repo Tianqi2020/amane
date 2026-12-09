@@ -186,6 +186,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_FACET_DEDUP}::test_same_key_groups_merge_without_llm",
         f"{_FACET_DEDUP}::test_sync_nfo_off_queues_nothing",
     ),
+    "facet_dedup.actor_name_check": (
+        "tests/handlers/test_actor_stage_name.py::test_name_check_follows_actor_name_check_setting",
+    ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
