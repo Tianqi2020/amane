@@ -747,7 +747,9 @@ async def _existing_entity_name(
         chosen = rows[0][1]
     else:
         counted = [
-            (-(await session.exec(count_of(entity_id, name))).one(), entity_id, name) for entity_id, name in rows
+            (-(await session.exec(count_of(entity_id, name))).one(), entity_id, name)
+            for entity_id, name in rows
+            if entity_id is not None
         ]
         chosen = min(counted)[2]
     resolved = resolve_name(chosen, rules)
