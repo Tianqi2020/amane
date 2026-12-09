@@ -6,14 +6,28 @@ from typing import cast
 import pytest
 from PIL import Image
 
-from amane.config import HotSettings
+from amane.config import HotSettings, ScrapingConfig, WatermarkConfig
 from amane.db.models import Library, MediaFile, Metadata
 from amane.handlers.file import execute_file_operations
 from amane.media import ResourceStore
 from amane.net.http import WebClient
 from amane.organize import MoveMode, PlaceOutcome, resolve_paths
 from amane.organize.legacy_assets import find_legacy_assets
-from amane.parsing import parse_file_info
+from amane.parsing import ContentType, parse_file_info
+
+_KEEP = [False]
+
+
+@pytest.fixture(autouse=True, params=[False, True], ids=["keep_off", "keep_on"])
+def _keep_mode(request: pytest.FixtureRequest) -> None:
+    """每个用例按「保留已有图片」关 / 开各跑一遍 (用户实际是关)."""
+    _KEEP[0] = request.param
+
+
+def _hot(**kw) -> HotSettings:
+    # 纯色测试图过不了封套扫描图校验, 关掉它才会真的走裁海报.
+    return HotSettings(scraping=ScrapingConfig(keep_existing_images=_KEEP[0], verify_cover=False), **kw)
+
 
 PLACEHOLDER_URL = "https://pics.dmm.co.jp/mono/movie/adult/now_printing/now_printing.jpg"
 
@@ -82,7 +96,7 @@ async def _run(store: ResourceStore, src: Path, root: Path, meta: Metadata, clie
         resource_store=store,
         file_info=parse_file_info(src),
         web_client=cast("WebClient", client) if client else None,
-        config=HotSettings(),
+        config=kw.pop("config", None) or _hot(),
         library=lib,
         **kw,
     )
@@ -290,3 +304,277 @@ def test_empty_files_are_not_legacy(tmp_path: Path):
     src = _source(tmp_path)
     (src.parent / "poster.jpg").write_bytes(b"")
     assert find_legacy_assets(src, Metadata(number="STARS-160"), None).poster is None
+
+
+# ---- 评审补充 ----
+
+
+@pytest.mark.asyncio
+async def test_legacy_thumb_does_not_replace_existing_poster(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """H1: 新位置已有海报、缺封面, 用旧封面补封面, 不裁海报覆盖已有的, 不进回收站, 不打水印."""
+    stamped: list[Path] = []
+    monkeypatch.setattr(
+        "amane.handlers.file.LibraryImagePlacer._apply_watermark", lambda self, path: stamped.append(path)
+    )
+    root = tmp_path / "out"
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-thumb.jpg", "red")
+    meta = Metadata(number="STARS-160", content_type=ContentType.CENSORED, thumb_urls=["https://s/t.jpg"])
+    paths = resolve_paths(_lib(root), meta, ext="mp4", source_path=src)
+    _img(paths.poster, "green", (379, 538))
+
+    result, _ = await _run(
+        resource_store, src, root, meta, _Client("fail"), config=_hot(watermark=WatermarkConfig(enabled=True))
+    )
+
+    assert _near(paths.poster, (0, 128, 0))
+    assert _near(paths.thumb, (255, 0, 0))
+    assert not (root / ".amane_trash").exists()
+    assert stamped == []
+    assert result.legacy_resources == ["thumb"]
+
+
+@pytest.mark.asyncio
+async def test_poster_cropped_from_legacy_thumb_has_no_watermark(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """H1: 新位置缺海报、旧目录也没有旧海报时才用旧封面裁, 裁出的不打水印."""
+    stamped: list[Path] = []
+    monkeypatch.setattr(
+        "amane.handlers.file.LibraryImagePlacer._apply_watermark", lambda self, path: stamped.append(path)
+    )
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-thumb.jpg", "red")
+    meta = Metadata(number="STARS-160", content_type=ContentType.CENSORED)
+
+    _, paths = await _run(
+        resource_store, src, tmp_path / "out", meta, None, config=_hot(watermark=WatermarkConfig(enabled=True))
+    )
+
+    assert paths.poster.exists()
+    assert stamped == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_poster_preferred_over_cropping_legacy_thumb(resource_store: ResourceStore, tmp_path: Path):
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-thumb.jpg", "red")
+    _img(src.parent / "STARS-160-poster.jpg", "green", (379, 538))
+    _, paths = await _run(resource_store, src, tmp_path / "out", Metadata(number="STARS-160"), None)
+    assert _near(paths.poster, (0, 128, 0))
+
+
+@pytest.mark.asyncio
+async def test_existing_thumb_feeds_missing_fanart(resource_store: ResourceStore, tmp_path: Path):
+    """L5: 新位置已有 thumb、缺 fanart, fanart 用新位置的 thumb, 不用源目录旧 thumb."""
+    root = tmp_path / "out"
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-thumb.jpg", "yellow")
+    meta = Metadata(number="STARS-160")
+    paths = resolve_paths(_lib(root), meta, ext="mp4", source_path=src)
+    _img(paths.thumb, "red")
+    _img(paths.poster, "green")
+
+    result, _ = await _run(resource_store, src, root, meta, None)
+
+    assert _near(paths.fanart, (255, 0, 0))
+    assert _near(paths.thumb, (255, 0, 0))
+    assert result.legacy_resources == []
+
+
+@pytest.mark.asyncio
+async def test_multi_title_directory_ignores_shared_files(resource_store: ResourceStore, tmp_path: Path):
+    """H2: 同目录两部片时, 无前缀的 poster / thumb / 共用 extrafanart\\ 不被任何一部认领; 带片名前缀的只属于自己."""
+    d = tmp_path / "src" / "mixed"
+    d.mkdir(parents=True)
+    (d / "AAA-001.mp4").write_bytes(b"a")
+    (d / "BBB-002.mp4").write_bytes(b"b")
+    _img(d / "poster.jpg", "green")
+    _img(d / "thumb.jpg", "green")
+    _img(d / "extrafanart" / "fanart1.jpg")
+    _img(d / "AAA-001-poster.jpg", "red", (379, 538))
+
+    result, paths = await _run(resource_store, d / "AAA-001.mp4", tmp_path / "out", Metadata(number="AAA-001"), None)
+    assert _near(paths.poster, (255, 0, 0))
+    assert not paths.thumb.exists() or result.legacy_resources == ["poster"]
+    assert not paths.extrafanart_dir.exists()
+    assert result.legacy_resources == ["poster"]
+
+    result_b, paths_b = await _run(
+        resource_store, d / "BBB-002.mp4", tmp_path / "out", Metadata(number="BBB-002"), None
+    )
+    assert not paths_b.poster.exists()
+    assert result_b.legacy_resources == []
+
+
+@pytest.mark.asyncio
+async def test_cd_segments_count_as_one_title(resource_store: ResourceStore, tmp_path: Path):
+    d = tmp_path / "src" / "cd"
+    d.mkdir(parents=True)
+    (d / "STARS-160-CD1.mp4").write_bytes(b"a")
+    (d / "STARS-160-CD2.mp4").write_bytes(b"b")
+    _img(d / "poster.jpg", "green", (379, 538))
+    result, paths = await _run(
+        resource_store, d / "STARS-160-CD1.mp4", tmp_path / "out", Metadata(number="STARS-160"), None
+    )
+    assert _near(paths.poster, (0, 128, 0))
+    assert "poster" in result.legacy_resources
+
+
+def test_multi_title_shared_template_path_skipped(tmp_path: Path):
+    """H2: 源库模板渲染出不含片名的路径 ({video_dir}/poster.jpg) 同样只在单片目录里认领."""
+    d = tmp_path / "src" / "mixed"
+    d.mkdir(parents=True)
+    (d / "AAA-001.mp4").write_bytes(b"a")
+    (d / "BBB-002.mp4").write_bytes(b"b")
+    _img(d / "cover-art.jpg")
+    lib = Library(name="s", path=str(tmp_path / "src"), poster_template="{video_dir}/cover-art.jpg")
+    assert find_legacy_assets(d / "AAA-001.mp4", Metadata(number="AAA-001"), lib).poster is None
+    (d / "BBB-002.mp4").unlink()
+    assert find_legacy_assets(d / "AAA-001.mp4", Metadata(number="AAA-001"), lib).poster == d / "cover-art.jpg"
+
+
+@pytest.mark.asyncio
+async def test_trailer_with_other_extension_does_not_overwrite_existing(resource_store: ResourceStore, tmp_path: Path):
+    """M1: 旧预告片是 .mkv, 新位置已有同名 .mkv 预告片时不覆盖."""
+    root = tmp_path / "out"
+    src = _source(tmp_path)
+    (src.parent / "STARS-160-trailer.mkv").write_bytes(b"old-mkv")
+    meta = Metadata(number="STARS-160")
+    paths = resolve_paths(_lib(root), meta, ext="mp4", source_path=src)
+    mkv = paths.trailer.with_suffix(".mkv")
+    mkv.parent.mkdir(parents=True)
+    mkv.write_bytes(b"already-there")
+
+    result, _ = await _run(resource_store, src, root, meta, None)
+
+    assert mkv.read_bytes() == b"already-there"
+    assert not paths.trailer.exists()
+    assert result.legacy_resources == []
+
+
+@pytest.mark.asyncio
+async def test_trailer_with_other_extension_copied_keeping_extension(resource_store: ResourceStore, tmp_path: Path):
+    src = _source(tmp_path)
+    (src.parent / "STARS-160-trailer.mkv").write_bytes(b"old-mkv")
+    result, paths = await _run(resource_store, src, tmp_path / "out", Metadata(number="STARS-160"), None)
+    assert paths.trailer.with_suffix(".mkv").read_bytes() == b"old-mkv"
+    assert result.legacy_resources == ["trailer"]
+
+
+class _PartialClient(_Client):
+    async def download(self, url: str, dest: Path, **kwargs) -> bool:
+        if url.endswith(("e2.jpg", "e3.jpg")):
+            return False
+        return await super().download(url, dest, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_partial_online_stills_do_not_mix_in_legacy(resource_store: ResourceStore, tmp_path: Path):
+    """L2: 线上剧照只下成功一部分也算「线上有」, 不用旧剧照."""
+    src = _source(tmp_path)
+    for i in range(1, 4):
+        _img(src.parent / "extrafanart" / f"old{i}.jpg", "red")
+    meta = Metadata(number="STARS-160", extrafanart_urls={"dmm": [f"https://s/e{i}.jpg" for i in range(1, 4)]})
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", meta, _PartialClient())
+
+    assert len(list(paths.extrafanart_dir.iterdir())) == 1
+    assert _near(next(paths.extrafanart_dir.iterdir()), (0, 0, 255))
+    assert result.legacy_resources == []
+
+
+@pytest.mark.asyncio
+async def test_no_client_uses_cached_online_resources(resource_store: ResourceStore, tmp_path: Path):
+    """L1: 没有 web_client 时线上缓存里有的资源照用, 不用旧的."""
+    assert await resource_store.acquire("https://s/t.jpg", cast("WebClient", _Client())) is not None
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-thumb.jpg", "red")
+    meta = Metadata(number="STARS-160", thumb_urls=["https://s/t.jpg"])
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", meta, None)
+
+    assert _near(paths.thumb, (0, 0, 255))
+    assert "thumb" not in result.legacy_resources
+
+
+@pytest.mark.asyncio
+async def test_legacy_stills_skip_hidden_and_non_images_and_keep_extension(
+    resource_store: ResourceStore, tmp_path: Path
+):
+    """L3 / L4: ._xxx 与伪装成图片的非图片不复制; png 保持 .png."""
+    src = _source(tmp_path)
+    d = src.parent / "extrafanart"
+    d.mkdir()
+    (d / "._fanart1.jpg").write_bytes(b"appledouble")
+    (d / "fake.jpg").write_text("not an image")
+    Image.new("RGB", (100, 80), "red").save(d / "a.png")
+    _img(d / "b.jpg")
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", Metadata(number="STARS-160"), None)
+
+    assert sorted(p.name for p in paths.extrafanart_dir.iterdir()) == ["fanart1.png", "fanart2.jpg"]
+    assert result.legacy_resources == ["extrafanart"]
+
+
+@pytest.mark.asyncio
+async def test_second_run_does_not_report_legacy(resource_store: ResourceStore, tmp_path: Path):
+    """L6: 新位置已齐全 (重跑 / 原地) 时不误报用了旧资源."""
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-poster.jpg", "green", (379, 538))
+    meta = Metadata(number="STARS-160")
+    first, _ = await _run(resource_store, src, tmp_path / "out", meta, None)
+    assert first.legacy_resources == ["poster"]
+    second, _ = await _run(resource_store, src, tmp_path / "out", meta, None, move_mode=MoveMode.COPY)
+    assert second.legacy_resources == []
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="只在大小写不敏感的文件系统上成立")
+@pytest.mark.asyncio
+async def test_in_place_case_only_difference(resource_store: ResourceStore, tmp_path: Path):
+    root = tmp_path / "lib"
+    meta = Metadata(number="STARS-160")
+    video = root / "STARS-160" / "STARS-160.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"movie")
+    paths = resolve_paths(_lib(root), meta, ext="mp4", source_path=video)
+    _img(video.parent / paths.poster.name.lower(), "green", (379, 538))
+    _img(paths.thumb)
+    _img(paths.fanart)
+
+    result, _ = await _run(resource_store, video, root, meta, None, move_mode=MoveMode.MOVE)
+
+    assert result.legacy_resources == []
+    assert len([p for p in video.parent.iterdir() if p.name.lower().endswith("-poster.jpg")]) == 1
+
+
+@pytest.mark.asyncio
+async def test_test_mode_journals_legacy_copies_and_undo_restores(
+    resource_store: ResourceStore, tmp_path: Path, test_mode_journal
+):
+    """测试模式: 旧资源复制进账本; 全部还原后新位置清掉, 源文件还在."""
+    from amane.library.undo import undo_fs_entry
+
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-poster.jpg", "green", (379, 538))
+    (src.parent / "STARS-160-trailer.mp4").write_bytes(b"old-trailer")
+    _img(src.parent / "extrafanart" / "fanart1.jpg")
+    root = tmp_path / "out"
+
+    result, paths = await _run(resource_store, src, root, Metadata(number="STARS-160"), None)
+
+    assert result.outcome is PlaceOutcome.PLACED
+    recorded = {Path(str(e.path)).name for e in test_mode_journal.effective_entries() if getattr(e, "path", None)}
+    assert {paths.poster.name, paths.trailer.name, "fanart1.jpg"} <= recorded
+
+    for entry in reversed(test_mode_journal.effective_entries()):
+        undo_fs_entry(entry)
+
+    assert not paths.poster.exists()
+    assert not paths.trailer.exists()
+    assert not (paths.extrafanart_dir / "fanart1.jpg").exists()
+    assert (src.parent / "STARS-160-poster.jpg").exists()
+    assert (src.parent / "STARS-160-trailer.mp4").read_bytes() == b"old-trailer"
+    assert (src.parent / "extrafanart" / "fanart1.jpg").exists()
