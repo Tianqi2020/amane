@@ -16,6 +16,7 @@ from enum import StrEnum
 
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField
+from ..parsing.actor_name import split_actor_aliases
 from ..utils.name_key import match_key
 from .models import AggregatedMetadata
 
@@ -410,17 +411,18 @@ CONSISTENT_TITLE_RATIO = 0.8
 """标题相似度 (去标点后) 不低于它也算吻合."""
 
 _CONSISTENT_MIN_TITLE_LEN = 6
-_WILDCARDS = "●○◯〇＊*"
-_PAREN = re.compile(r"[（(]([^）)]*)[）)]")
+_WILDCARD_CHARS = "●○◯＊*"
+_WILDCARD = "◆"  # norm_text 会把 * 当标点去掉, 所以先把遮挡字符换成它不会动的符号
+_NUMBER = re.compile(r"[0-9一二三四五六七八九十]")
 
 type ActorKeys = Mapping[str, int]
 """名字 → 演员 id (``Repository.actor_ids_by_name``); 缺省按比对键."""
 
 
 def actor_name_variants(name: str) -> list[str]:
-    """演员名及括号里的旧名: ``夏向ここの（寺田ここの）`` -> 夏向ここの, 寺田ここの."""
-    main = _PAREN.sub("", name).strip()
-    return [n for n in [main, *(m.strip() for m in _PAREN.findall(name))] if n]
+    """演员名及括号里的旧名 / 别名: ``夏向ここの（寺田ここの）`` -> 夏向ここの, 寺田ここの (用 ``split_actor_aliases`` 拆)."""
+    canonical, aliases = split_actor_aliases(name)
+    return [n for n in [canonical, *aliases] if n]
 
 
 def snapshot_actor_names(snapshot: Mapping[str, object]) -> set[str]:
@@ -438,23 +440,33 @@ def _actor_keys(snapshot: Mapping[str, object], ids: ActorKeys | None) -> set[st
     return {f"#{ids[n]}" if ids is not None and n in ids else match_key(n) for n in snapshot_actor_names(snapshot)}
 
 
+def _mask_wildcards(title: str) -> str:
+    return "".join(_WILDCARD if ch in _WILDCARD_CHARS else ch for ch in title)
+
+
 def _title_consistent(nfo_title: str | None, site_title: str | None) -> bool:
-    """标题互相包含 / 相似度够高; ``●○＊`` 这类站点遮挡字符当通配."""
+    """标题互相包含 / 相似度够高; ``●○＊`` 这类站点遮挡字符当通配.
+
+    相似度那一项要求两边的数字 (含汉数字) 逐个相同: 「第2章」与「第3章」只差一个数字, 相似度很高但不是同一部.
+    """
     if not nfo_title or not site_title:
         return False
-    a, b = norm_text(nfo_title), norm_text(site_title)
+    a, b = norm_text(_mask_wildcards(nfo_title)), norm_text(_mask_wildcards(site_title))
     if min(len(a), len(b)) < _CONSISTENT_MIN_TITLE_LEN:
         return False
     if a in b or b in a:
         return True
     for pattern_src, other in ((a, b), (b, a)):
-        if any(ch in pattern_src for ch in _WILDCARDS):
-            regex = "".join("." if ch in _WILDCARDS else re.escape(ch) for ch in pattern_src)
+        if _WILDCARD in pattern_src:
+            regex = "".join("." if ch == _WILDCARD else re.escape(ch) for ch in pattern_src)
             if re.search(regex, other):
                 return True
-    plain_a = "".join("." if ch in _WILDCARDS else ch for ch in a)
-    plain_b = "".join("." if ch in _WILDCARDS else ch for ch in b)
-    return difflib.SequenceMatcher(None, plain_a, plain_b).ratio() >= CONSISTENT_TITLE_RATIO
+    if _NUMBER.findall(a) != _NUMBER.findall(b):
+        return False
+    return (
+        difflib.SequenceMatcher(None, a.replace(_WILDCARD, "."), b.replace(_WILDCARD, ".")).ratio()
+        >= CONSISTENT_TITLE_RATIO
+    )
 
 
 def _int(value: object) -> int | None:
@@ -493,7 +505,7 @@ def split_sites_by_nfo(
     """把网上各站点 (快照键去掉语言后缀) 分成 (与 NFO 一致的, 其余的); 一个站点任一语言快照一致即算一致.
 
     给了视频文件时长 (秒) 时再核对一次: 站点给出的时长与文件不吻合的不算一致; 若被丢的站点里有时长与文件吻合的,
-    说明文件站在它那边, 不该改用 NFO 一边的站点, 返回 (空, 全部).
+    且一致的站点里没有与文件吻合的, 说明文件站在被丢的站那边, 不该改用 NFO 一边的站点, 返回 (空, 全部).
     """
     consistent: set[str] = set()
     runtimes: dict[str, list[int]] = {}
@@ -511,7 +523,8 @@ def split_sites_by_nfo(
         def matches_file(site: str) -> bool:
             return any(abs(rt - minutes) <= CONSISTENT_RUNTIME_GAP_MINUTES for rt in runtimes.get(site, []))
 
-        if any(matches_file(site) for site in sites - consistent):
+        # 文件只与被丢的站吻合、与一致的站都不吻合: 文件站在被丢那边, 不改用 NFO 一边的站点.
+        if any(matches_file(site) for site in sites - consistent) and not any(matches_file(s) for s in consistent):
             return set(), sites
         consistent = {s for s in consistent if not runtimes.get(s) or matches_file(s)}
     return consistent, sites - consistent

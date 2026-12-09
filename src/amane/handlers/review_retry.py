@@ -206,9 +206,6 @@ def _online_source(review: NfoFieldReview, raw: Mapping[str, Any]) -> str | None
     return next((site for site in raw if site != NFO_SOURCE), None)
 
 
-_genders_from_raw = genders_from_raw
-
-
 class ReviewRetryService:
     def __init__(
         self,
@@ -576,6 +573,17 @@ class ReviewRetryService:
         ):
             # 判「不是这部」且把握够高, 而网上有多个站点仍与 NFO 一致: 记录不动 (仍待审), 提交带旧 NFO 的重刮,
             # 刮削会只用与 NFO 一致的站点重新聚合并再比对 (``ScrapeHandler._import_legacy_nfo``).
+            # 提交前先在这条待审上记 NARROWED: 不管那次重刮成不成, 再点重试都不会重复重刮.
+            marked = await self._repo.settle_identity_review(
+                review_id,
+                snapshot_updated_at=review.updated_at,
+                snapshot_metadata_id=review.metadata_id,
+                finding=dataclasses.replace(
+                    finding, difference_reasons=[*finding.difference_reasons, str(DifferenceReason.NARROWED)]
+                ),
+            )
+            if marked is None:
+                return result(NfoRetryOutcome.SKIPPED)
             task_id = await self._submit_rescrape(meta.number, meta.content_type, media.id, sink)
             if task_id is not None:
                 sink.rescrape.append(task_id)

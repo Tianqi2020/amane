@@ -587,9 +587,11 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
     assert meta.runtime == 100 and meta.actors == ["演员甲"]
-    assert set(meta.raw) >= {"dmm", "javdb", "javbus", "local_nfo"}
+    # 被丢的 dmm 不进库里的快照, 记入排除名单; 一致的站点保留.
+    assert set(meta.raw) >= {"javdb", "javbus", "local_nfo"} and "dmm" not in meta.raw
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.identity_held is False
+    assert "dmm" in [e.site for e in result.result.excluded_sources]
     # 字段审核理由里写明改用与丢弃的站点.
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=20)
     assert rows and all("已改用 javbus、javdb 的数据, 丢弃 dmm" in r.review.reason for r in rows)
@@ -613,3 +615,98 @@ async def test_identity_no_with_single_consistent_site_still_holds(
 
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.verdict is IdentityVerdict.NO
+
+
+@pytest.mark.asyncio
+async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reasons(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    from amane.aggregate.models import AggregateResult
+
+    class SilentReasons(IdentityFake):
+        async def adjudicate(self, number, conflicts):
+            return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, reason="") for c in conflicts}
+
+    adjudicator = SilentReasons(SameFilm.NO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+
+    def snap(crawler_meta: dict) -> dict:
+        return MediaMetadata.model_validate(crawler_meta).model_dump()
+
+    bundle = snap({"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300})
+    same = snap({"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100})
+    result = AggregateResult(
+        metadata=AggregatedMetadata(
+            number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300
+        ),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw={"dmm": bundle, "javdb": same, "javbus": same},
+        log="",
+        excluded_sources=[
+            {"site": "earlier", "conflicts_with": ["javdb"], "dimensions": ["date"], "needs_review": False}
+        ],
+    )
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="日本語タイトル", actors=[FilmActor(name="演员甲")], runtime=100
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw={k: v for k, v in raw.items() if k in sites},
+            log="",
+            excluded_sources=[
+                {"site": "second", "conflicts_with": ["javdb"], "dimensions": ["title"], "needs_review": False}
+            ],
+        )
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+
+    assert not isinstance(summary, str)
+    _, outcome = summary
+    # 两次的排除记录都在, 被丢的 dmm 也记入; 库里的快照只含一致的站 (+ NFO), 不含 dmm.
+    assert [e["site"] for e in result.excluded_sources] == ["earlier", "second", "dmm"]
+    assert set(result.raw) == {"javdb", "javbus", "local_nfo"}
+    # 标题仍冲突且没有裁决理由: 理由保持空, 不只剩一句「已改用…」.
+    assert outcome.reviews and all(r.reason == "" for r in outcome.reviews)
+
+
+@pytest.mark.asyncio
+async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback_rule(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    class Failing:
+        async def adjudicate(self, number, conflicts):
+            return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, failed=True) for c in conflicts}
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=Failing(),
+    )
+    nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "乙"]})
+    online = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "丙"]})
+    meta = AggregatedMetadata(number="ABC-123", actors=[FilmActor(name="甲"), FilmActor(name="丙")])
+
+    _, _, outcome = await handler._judge_against_nfo("ABC-123", nfo, meta, {"javdb": online.model_dump()}, None, 0.8)
+
+    [review] = outcome.reviews
+    assert review.field is F.ACTORS and review.status is NfoReviewStatus.PENDING
+    assert review.reason == "" and not review.reason.startswith("兜底规则:")

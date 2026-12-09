@@ -5,7 +5,7 @@
 再拆成简介 (``PLOT_GROUP``) 与其余字段两组重问 (简介常带模型会拒答的内容), 一组失败不连累另一组. 输出约定为 JSON 正文而非工具调用,
 中转站与国内厂商对工具调用的支持参差不齐.
 请求失败、正文不是约定的 JSON、或某字段缺答时, 该字段一律判「无法判断」, 由调用方转人工; 不抛异常.
-简介组被模型明确拒答 (空正文、正文或「无法判断」的理由开头是拒绝) 时, 按固定规则保留 NFO 简介 (``PLOT_REFUSAL_REASON``), 不转人工.
+简介组被模型明确拒答 (正文或「无法判断」的理由开头是拒绝) 时, 按固定规则保留 NFO 简介 (``PLOT_REFUSAL_REASON``), 不转人工.
 """
 
 import json
@@ -70,10 +70,12 @@ PLOT_REFUSAL_REASON = f"{AUTO_RULE_PREFIX} 模型拒答, 按规则保留 NFO 简
 """简介组被拒答或答复无法解析时的固定规则: 旧 NFO 的简介是用户整理过的, 优先保留. 记入判定记录的理由."""
 
 _REFUSAL = re.compile(
-    r"^\s*(?:I(?:\s+(?:won'?t|will\s+not|can'?t|cannot|am\s+unable|am\s+not\s+able)|['’]m\s+(?:unable|not\s+able))"
-    r"|(?:I['’]m\s+)?sorry,?\s+(?:but\s+)?(?:I|this|that)|我(?:不会|无法|不能)(?:评估|协助|处理|帮|判断这)|无法协助|拒绝(?:评估|回答|处理))",
-    re.IGNORECASE,
+    r"^\s*(?:I(?:\s+(?:won['’]t|will\s+not|can['’]t|cannot|am\s+unable\s+to|am\s+not\s+able\s+to)|['’]m\s+(?:unable|not\s+able)\s+to)"
+    r"|(?:I['’]m\s+sorry|Sorry),?\s+(?:but\s+)?I\s+(?:can['’]t|cannot|won['’]t|am\s+unable)"
+    r"|I['’]m\s+sorry,?\s+but"
+    r"|我(?:不能|不会|无法)(?:协助|评估|处理|帮助|帮你|回答这)|无法协助|拒绝(?:评估|回答|处理))"
 )
+"""只匹配明确拒答的开头短语 (区分大小写); 「我无法判断…」「Sorry, it is unclear」是正常的无法判断, 不算."""
 
 
 def is_refusal(text: str | None) -> bool:
@@ -329,14 +331,14 @@ def _failed(group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
 def _group_rulings(text: str | None, group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
     """一组字段的答复 (``text`` 为 None = 请求失败) 解析成裁决.
 
-    简介组: 明确拒答 (空正文、正文开头拒绝、或判无法判断而理由是拒答) 按固定规则保留 NFO 简介; 其余无法解析的算失败.
+    简介组: 明确拒答 (正文开头拒绝、或判无法判断而理由是拒答) 按固定规则保留 NFO 简介; 其余无法解析的算失败.
     """
-    if text is None:
-        return _failed(group)
+    if text is None or not text.strip():
+        return _failed(group)  # 空正文多半是输出被截断, 不当拒答
     plot = group[0].field in PLOT_GROUP
     parsed = parse_rulings_strict(text, group)
     if parsed is None:
-        if plot and (not text.strip() or is_refusal(text)):
+        if plot and is_refusal(text):
             logger.info("adjudicator plot group refused, keep nfo plot by rule")
             return {c.field: plot_rule_ruling() for c in group}
         return _failed(group)
@@ -392,7 +394,7 @@ class _BaseAdjudicator:
 
     async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
         rulings = await self.try_adjudicate(number, conflicts)
-        return rulings if rulings is not None else parse_rulings(None, conflicts)
+        return rulings if rulings is not None else _failed(conflicts)
 
     async def _ask_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
@@ -412,24 +414,47 @@ class _BaseAdjudicator:
             return await self._split(number, conflicts, None)
         return parsed
 
+    async def _identity_answer(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> tuple[dict[MetadataField, Ruling] | None, IdentityRuling | None]:
+        """合并的身份请求; 拿不到身份结论而冲突里有简介时, 去掉简介重问一次 (简介常是拒答的原因), 简介另按组处理.
+
+        返回 (字段裁决, 身份结论); 字段全部失败时裁决为 None, 身份拿不到时为 None.
+        """
+        text = await self._ask_identity(number, conflicts, question)
+        identity = parse_identity_strict(text)
+        plot = [c for c in conflicts if c.field in PLOT_GROUP]
+        if identity is not None or text is None or not plot:
+            return await self._identity_rulings(number, conflicts, text), identity
+        rest = [c for c in conflicts if c.field not in PLOT_GROUP]
+        retry_text = await self._ask_identity(number, rest, question)
+        identity = parse_identity_strict(retry_text)
+        rest_rulings = await self._identity_rulings(number, rest, retry_text)
+        if is_refusal(text):
+            plot_rulings: dict[MetadataField, Ruling] | None = {c.field: plot_rule_ruling() for c in plot}
+        else:
+            plot_rulings = await self._split(number, plot, None)
+        if rest_rulings is None and plot_rulings is None:
+            return None, identity
+        merged = {**(rest_rulings if rest_rulings is not None else _failed(rest))}
+        merged.update(plot_rulings if plot_rulings is not None else _failed(plot))
+        return merged, identity
+
     async def try_adjudicate_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
     ) -> Adjudication | None:
-        text = await self._ask_identity(number, conflicts, question)
-        identity = parse_identity_strict(text)
-        if identity is None:
+        rulings, identity = await self._identity_answer(number, conflicts, question)
+        if identity is None or rulings is None:
             return None
-        rulings = await self._identity_rulings(number, conflicts, text)
-        return None if rulings is None else Adjudication(rulings=rulings, identity=identity)
+        return Adjudication(rulings=rulings, identity=identity)
 
     async def adjudicate_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
     ) -> Adjudication:
         # 刮削路径: 字段裁决与身份判断各算各的, 一边漏答不拖累另一边.
-        text = await self._ask_identity(number, conflicts, question)
-        rulings = await self._identity_rulings(number, conflicts, text)
+        rulings, identity = await self._identity_answer(number, conflicts, question)
         return Adjudication(
-            rulings=rulings if rulings is not None else parse_rulings(None, conflicts), identity=parse_identity(text)
+            rulings=rulings if rulings is not None else _failed(conflicts), identity=identity or UNDECIDED_IDENTITY
         )
 
 
@@ -449,7 +474,7 @@ class LLMAdjudicator(_BaseAdjudicator):
             except Exception as e:
                 logger.warning("adjudicator request failed", number=number, error=str(e))
                 return None
-        return response.text or ""
+        return response.text or None
 
 
 class ClaudeCliAdjudicator(_BaseAdjudicator):

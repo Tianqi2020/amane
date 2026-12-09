@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..aggregate.reconcile import FieldComparison, FieldValue, base_site
+from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
 from ..enums import ActorGender, MetadataField
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
 from ..utils.name_key import match_key
@@ -59,12 +59,26 @@ def _key(name: str, ids: Mapping[str, int]) -> str:
     return f"#{actor_id}" if actor_id is not None else match_key(name)
 
 
-def _keys(value: FieldValue | None, ids: Mapping[str, int]) -> set[str]:
-    return {_key(n, ids) for n in _names(value)}
+type Groups = list[set[str]]
+"""每个演员名一组比对键 (名字本身与括号里的旧名 / 别名, 与 ``narrow`` 同一套拆法): ``新名（旧名）`` 与 ``旧名`` 能对上."""
+
+
+def _groups(value: FieldValue | None, ids: Mapping[str, int]) -> Groups:
+    return [{_key(v, ids) for v in actor_name_variants(n)} for n in _names(value)]
+
+
+def _overlap(a: Groups, b: Groups) -> bool:
+    return any(x & y for x in a for y in b)
+
+
+def _same_people(a: Groups, b: Groups) -> bool:
+    """两份名单每个人都能在对方找到同一人 (别名归一后相同)."""
+    return bool(a) and bool(b) and all(any(x & y for y in b) for x in a) and all(any(x & y for x in a) for y in b)
 
 
 def _all_names(c: FieldComparison) -> set[str]:
-    return {*_names(c.nfo), *_names(c.online), *(n for v in c.evidence.values() for n in _names(v))}
+    names = {*_names(c.nfo), *_names(c.online), *(n for v in c.evidence.values() for n in _names(v))}
+    return {v for n in names for v in actor_name_variants(n)} | names
 
 
 def _rule(reason: str) -> Ruling:
@@ -73,10 +87,15 @@ def _rule(reason: str) -> Ruling:
 
 def alias_rule(c: FieldComparison, ids: Mapping[str, int]) -> Ruling | None:
     """规则 1: 别名归一后两边名单相同 -> 保留 NFO."""
-    nfo_keys = _keys(c.nfo, ids)
-    if not nfo_keys or nfo_keys != _keys(c.online, ids):
+    nfo_groups, online_groups = _groups(c.nfo, ids), _groups(c.online, ids)
+    if not _same_people(nfo_groups, online_groups):
         return None
-    pairs = [f"{a} = {b}" for a in _names(c.nfo) for b in _names(c.online) if a != b and _key(a, ids) == _key(b, ids)]
+    pairs = [
+        f"{a} = {b}"
+        for a in _names(c.nfo)
+        for b in _names(c.online)
+        if a != b and _overlap(_groups([a], ids), _groups([b], ids))
+    ]
     return _rule(f"演员别名表认为两边是同一批人 ({'; '.join(pairs)}), 保留 NFO")
 
 
@@ -85,17 +104,17 @@ def fallback_rule(c: FieldComparison, ids: Mapping[str, int], genders: Mapping[s
     nfo_names = _names(c.nfo)
     if nfo_names and all(genders.get(n) == ActorGender.MALE for n in nfo_names):
         return None
-    nfo_keys = _keys(c.nfo, ids)
-    if not nfo_keys & _keys(c.online, ids):
+    nfo_groups = _groups(c.nfo, ids)
+    if not _overlap(nfo_groups, _groups(c.online, ids)):
         return None
-    by_site: dict[str, list[set[str]]] = {}
+    by_site: dict[str, list[Groups]] = {}
     for source, value in c.evidence.items():
         if isinstance(value, list):
-            by_site.setdefault(base_site(source), []).append(_keys(value, ids))
+            by_site.setdefault(base_site(source), []).append(_groups(value, ids))
     if len(by_site) == 1:
         origin = next(iter(by_site))
         return _rule(f"演员只有 {origin} 一个来源与旧 NFO 冲突, 保留 NFO")
-    agree = {site for site, lists in by_site.items() if any(k == nfo_keys for k in lists)}
+    agree = {site for site, lists in by_site.items() if any(_same_people(nfo_groups, g) for g in lists)}
     if agree and len(agree) >= len(by_site) - len(agree):
         return _rule(
             f"{'、'.join(sorted(agree))} 的演员与旧 NFO 一致 (一致 {len(agree)} 站, 不一致 {len(by_site) - len(agree)} 站), 保留 NFO"
