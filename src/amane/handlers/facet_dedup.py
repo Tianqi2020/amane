@@ -91,7 +91,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         await self._merge_same_key(run, entities, declined)
         if payload.kind != FacetKind.ACTOR:
             await self.report_progress(1, 3, "查找相近的写法")
-            remaining = await self._repo.list_facet_dedup_entities(payload.kind)
+            held = {name for draft, _counts in run.pending for name in draft.names}
+            remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
         await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
         run.result.pending = len(run.pending)
@@ -100,7 +101,14 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
     @staticmethod
     def _declined(names: Sequence[str], declined: Sequence[frozenset[str]]) -> bool:
+        """这一组完全落在某次判过的集合里: 不再提出."""
         return any(frozenset(names) <= known for known in declined)
+
+    @staticmethod
+    def _overlaps_declined(names: Sequence[str], declined: Sequence[frozenset[str]]) -> bool:
+        """组里至少两个名字同属某次判过「不是同一个」的集合: 不自动合并, 整组交人工."""
+        wanted = frozenset(names)
+        return any(len(wanted & known) >= 2 for known in declined)
 
     async def _merge_same_key(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
@@ -124,6 +132,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 reason="写法只差空格、全半角、大小写或标点",
                 source=FacetDedupSource.KEY,
             )
+            if self._overlaps_declined(names, declined):
+                run.pending.append((draft, {e.name: e.count for e in group}))
+                continue
             await self._auto_merge(run, draft, names[0])
 
     async def _auto_merge(self, run: _Run, draft: FacetGroupDraft, canonical: str) -> bool:
@@ -201,7 +212,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             source=FacetDedupSource.LLM,
         )
         consumed.update(draft.names)
-        if self._config.auto_merge and group.confidence >= self._config.min_confidence:
+        if (
+            self._config.auto_merge
+            and group.confidence >= self._config.min_confidence
+            and not self._overlaps_declined(draft.names, declined)
+        ):
             await self._auto_merge(run, draft, members[0].name)
         else:
             run.pending.append((draft, {e.name: e.count for e in members}))
