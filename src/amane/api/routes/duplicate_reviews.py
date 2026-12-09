@@ -241,6 +241,7 @@ async def _resolve_locked(
 
     task_ids: list[int] = []
     if queue_organize:
+        # 重复复核由整理本身产生, 处理后接着整理, 不看 Library.auto_organize (它只管刮削侧的后续整理).
         task = await repo.create_task(
             TaskType.ORGANIZE, OrganizePayload(library_id=media_library_id, media_file_ids=[media_id])
         )
