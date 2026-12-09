@@ -36,7 +36,10 @@ class CookieImportError(ValueError):
 
 class CookieSkipReason(StrEnum):
     DOMAIN_MISMATCH = "domain_mismatch"
+    """domain 与站点不符, 或是公共后缀 / 比站点注册域更短的域 (``.com``、``co.jp``)."""
     INVALID = "invalid"
+    OVERRIDDEN = "overridden"
+    """同名 cookie 在父域与子域 (或同域) 各有一份, 这一份被另一份覆盖; 更具体的域生效, 同域后出现的生效."""
 
 
 class CookieStatus(StrEnum):
@@ -72,6 +75,21 @@ class ImportResult:
     skipped: list[SkippedCookie]
 
 
+# 二级后缀: ``co.jp`` / ``com.tw`` 一类, 注册域取三段 (无公共后缀表依赖的近似).
+_SECOND_LEVEL = frozenset({"co", "com", "ne", "or", "ac", "go", "org", "net", "gr", "ed"})
+
+
+def registered_domain(host: str) -> str:
+    """主机名的注册域: ``www.dmm.co.jp`` → ``dmm.co.jp``; IP 与单段主机原样返回."""
+    host = host.lower().rstrip(".")
+    labels = host.split(".")
+    if len(labels) <= 2 or all(label.isdigit() for label in labels):
+        return host
+    if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
 def site_hosts(urls: Iterable[str | None]) -> frozenset[str]:
     """站点入口地址 (profile 与 ``base_url``) 的主机名."""
     hosts: set[str] = set()
@@ -83,13 +101,28 @@ def site_hosts(urls: Iterable[str | None]) -> frozenset[str]:
 
 
 def domain_matches(domain: str | None, hosts: Iterable[str]) -> bool:
-    """cookie 的 domain 与站点主机相同或是其父域; 无 domain 视为本站."""
+    """cookie 的 domain 是站点主机本身, 或是它的父域且不短于注册域; 无 domain 视为本站.
+
+    公共后缀 (``.com``、``co.jp``) 与其它比注册域更短的 domain 不收: 站内请求按注册域及子域附加 cookie,
+    这样的 cookie 导入后会被当成本站的.
+    """
     if domain is None:
         return True
     bare = domain.lower().lstrip(".")
     if not bare:
         return False
-    return any(host == bare or host.endswith("." + bare) for host in hosts)
+    for host in hosts:
+        if host == bare:
+            return True
+        floor = registered_domain(host)
+        if host.endswith("." + bare) and (bare == floor or bare.endswith("." + floor)):
+            return True
+    return False
+
+
+def _specificity(item: ParsedCookie) -> int:
+    """domain 越长越具体; 没有 domain (本站) 最具体. 同名时更具体的一份生效."""
+    return len(item.domain.lstrip(".")) if item.domain else 1 << 30
 
 
 def import_cookies(text: str, hosts: Iterable[str]) -> ImportResult:
@@ -114,7 +147,14 @@ def import_cookies(text: str, hosts: Iterable[str]) -> ImportResult:
         if isinstance(item, SkippedCookie):
             skipped.append(item)
         elif domain_matches(item.domain, hosts):
-            kept[item.name] = item
+            earlier = kept.get(item.name)
+            if earlier is None or _specificity(item) >= _specificity(earlier):
+                kept[item.name] = item
+                loser = earlier
+            else:
+                loser = item
+            if loser is not None:
+                skipped.append(SkippedCookie(loser.name, loser.domain, CookieSkipReason.OVERRIDDEN))
         else:
             skipped.append(SkippedCookie(item.name, item.domain, CookieSkipReason.DOMAIN_MISMATCH))
     if not kept:

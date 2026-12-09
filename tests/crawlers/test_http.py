@@ -28,6 +28,7 @@ def mock_web():
 def mock_browser():
     browser = AsyncMock()
     browser.resolve = MagicMock(return_value=(BrowserBackendName.CAMOUFOX,))
+    browser.has_usable_backend = MagicMock(return_value=True)
     return browser
 
 
@@ -290,7 +291,7 @@ async def test_auto_source_without_browser_reports_challenge(mock_web):
 @pytest.mark.asyncio
 async def test_auto_source_with_disabled_backend_reports_challenge(mock_web):
     browser = MagicMock()
-    browser.resolve.return_value = ()
+    browser.has_usable_backend.return_value = False
     browser.get_page = AsyncMock()
     client = HttpClient(web=mock_web, browser=browser)
     view = client.for_source("minnano", SiteConfig())
