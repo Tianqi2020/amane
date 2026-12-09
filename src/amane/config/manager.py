@@ -1359,6 +1359,26 @@ def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
     return ["studio", "publisher", "actor"]
 
 
+class UnmaskConfig(SettingsModel):
+    """刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``."""
+
+    enabled: bool = Field(
+        default=True,
+        description="刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    lexicon_auto: bool = Field(
+        default=True,
+        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    maker_masks: bool = Field(
+        default=True,
+        description="也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1599,6 +1619,7 @@ class HotSettings(SettingsModel):
         return data
 
     scraping: ScrapingConfig = ScrapingConfig()
+    unmask: UnmaskConfig = UnmaskConfig()
     rating: RatingConfig = RatingConfig()
     media_server: MediaServerConfig = MediaServerConfig()
     nfo: NfoConfig = NfoConfig()
