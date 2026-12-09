@@ -49,3 +49,5 @@ class AggregateResult:
     sites_queried: list[str]
     raw: dict[str, dict]
     log: str
+    warnings: list[str] = field(default_factory=list)
+    """聚合期发现的数据质量提示 (如演员可能不全); 只进日志与返回值, 不入库."""
