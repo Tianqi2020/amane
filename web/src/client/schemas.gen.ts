@@ -4118,6 +4118,13 @@ export const FacetNameSourcesItemSchema = {
             type: 'object',
             title: 'Sources'
         },
+        inferred_sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Inferred Sources'
+        },
         films: {
             items: {
                 $ref: '#/components/schemas/FacetNameFilmItem'
@@ -4130,6 +4137,7 @@ export const FacetNameSourcesItemSchema = {
     required: [
         'total',
         'sources',
+        'inferred_sources',
         'films'
     ],
     title: 'FacetNameSourcesItem'

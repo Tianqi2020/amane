@@ -2438,6 +2438,12 @@ export type FacetNameSourcesItem = {
         [key: string]: number;
     };
     /**
+     * Inferred Sources
+     */
+    inferred_sources: {
+        [key: string]: number;
+    };
+    /**
      * Films
      */
     films: Array<FacetNameFilmItem>;
