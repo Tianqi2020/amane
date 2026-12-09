@@ -123,6 +123,11 @@
       "ok": "成功",
       "cache_hit": "缓存"
     },
+    "fallback": {
+      "fallback_conflict": "兜底来源 {{site}} 的结果已丢弃: 与 {{main}} 等不是同一部 ({{dimensions}}), 未补任何字段",
+      "fallback_unsure": "兜底来源 {{site}} 的结果已丢弃: 与前两段结果一致的维度不足两个, 比不出是不是同一部, 未补任何字段",
+      "fallback_no_reference": "兜底来源 {{site}} 的结果已丢弃: 前两段没有可比的日期 / 时长 / 演员 / 标题, 未补任何字段"
+    },
     "excludedSeparator": "、",
     "disputed": "存疑 (未排除, 已记身份待审): {{site}} 与 {{main}} 等不是同一部 ({{dimensions}})",
     "excluded": "已排除: {{site}} (与 {{main}} 等不是同一部: {{dimensions}})",
