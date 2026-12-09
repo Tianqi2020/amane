@@ -18,6 +18,7 @@ import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 import structlog
@@ -43,6 +44,33 @@ _REPARSE_POINT_ATTRIBUTE: int = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
 class DiscardError(Exception):
     """弃置 / 撤销中的可预期失败; 文字面向用户, 会写进任务错误信息."""
+
+
+class ArchiveState(StrEnum):
+    """压缩包现在的状态. 判不出来 (盘符不在、共享断开) 不能当成缺失: 缺失会让用户只清状态, 记录一丢压缩包就没人指向了."""
+
+    PRESENT = "present"
+    MISSING = "missing"
+    UNREACHABLE = "unreachable"
+
+
+def archive_state(archive_path: str, archive_root: str) -> ArchiveState:
+    """压缩包在不在; 同步, 调用方放进线程.
+
+    找不到文件时, 先确认等待上传文件夹 (``archive_root``) 和压缩包路径的盘符 / 共享根都能访问, 任一不能访问
+    (含 ``archive_root`` 没设置) 就是 ``UNREACHABLE``, 只有这些都正常而文件不在才算 ``MISSING``.
+    """
+    path = Path(archive_path)
+    try:
+        if path.is_file():
+            return ArchiveState.PRESENT
+        if not archive_root or not Path(archive_root).is_dir():
+            return ArchiveState.UNREACHABLE
+        if path.anchor and not Path(path.anchor).is_dir():
+            return ArchiveState.UNREACHABLE
+    except OSError:
+        return ArchiveState.UNREACHABLE
+    return ArchiveState.MISSING
 
 
 @dataclass(frozen=True, slots=True)

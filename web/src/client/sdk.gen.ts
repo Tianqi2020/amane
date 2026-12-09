@@ -464,7 +464,7 @@ export const discardMetadataBatch = <ThrowOnError extends boolean = false>(optio
 /**
  * Get Discard Archives
  *
- * 弃置记录里每个压缩包现在是否还在原位置.
+ * 弃置记录里每个压缩包现在的状态: 在原位置 / 缺失 / 无法访问 (盘符或共享未连接, 判不了, 不能当成缺失).
  */
 export const getDiscardArchives = <ThrowOnError extends boolean = false>(options: Options<GetDiscardArchivesData, ThrowOnError>): RequestResult<GetDiscardArchivesResponses, GetDiscardArchivesErrors, ThrowOnError> => (options.client ?? client).get<GetDiscardArchivesResponses, GetDiscardArchivesErrors, ThrowOnError>({ url: '/api/metadata/{metadata_id}/discard/archives', ...options });
 
