@@ -24,10 +24,13 @@ __all__ = [
     "Genre",
     "GenreCanonicalizer",
     "GenreKind",
+    "HitSource",
     "MappingRef",
     "Outcome",
     "SeedMapping",
     "genre_key",
+    "learned_genre",
+    "learned_kind",
     "load_genres",
     "load_seed",
 ]
@@ -39,6 +42,18 @@ _NAME_PARTS = re.compile(r"[、・･·]")
 class GenreKind(StrEnum):
     CONTENT = "content"
     ATTR = "attr"
+
+
+class HitSource(StrEnum):
+    """一次判定命中的来源 (统计用)."""
+
+    TABLE = "table"
+    """类别表名字比对 (含学到的别名并入表内代码)."""
+    SEED = "seed"
+    MANUAL = "manual"
+    LLM = "llm"
+    LEARNED = "learned"
+    """从 JavLibrary 作品页学到的隐藏类别."""
 
 
 class Outcome(StrEnum):
@@ -96,6 +111,34 @@ class Decision:
     code: str | None = None
     """映射到的类别; 未知 / 待判时是建议的类别 (复合类别名拆出的部分命中, 不自动映射)."""
     translate: bool = False
+    source: HitSource | None = None
+    """命中的来源; 未知 / 待判为 ``None``."""
+
+
+_ATTR_NAME = re.compile(
+    r"(?<![a-z0-9])(?:ai|vr|4k|8k|hd|uhd|3d|dvd|vhs|umd|blu-?ray|r-?1[58])(?![a-z0-9])|生成|ＡＩ|ＶＲ",
+    re.IGNORECASE,
+)
+
+
+def learned_kind(name: str) -> GenreKind:
+    """学到的类别按名字判属性类: AI 生成、媒体格式 (VR / 4K / HD / Blu-ray 等)、R-15 / R-18 当属性, 其余是内容类."""
+    return GenreKind.ATTR if _ATTR_NAME.search(name) else GenreKind.CONTENT
+
+
+def learned_genre(code: str, name: str, kind: GenreKind) -> Genre:
+    """学到的类别 → 同一结构的类别: 日 / 英 / 简中显示名都用作品页给的名字, 繁中按字形转换."""
+    return Genre(
+        code=code,
+        ja=name,
+        zh=name,
+        zh_tw=name,
+        en=name,
+        group="learned",
+        kind=kind,
+        zh_cn_name=name,
+        zh_tw_name=to_target_glyphs(name, Language.ZH_TW),
+    )
 
 
 def genre_key(name: str) -> str:
@@ -157,6 +200,7 @@ class GenreCanonicalizer:
         self._overrides = overrides or {}
         self._manual = manual_names or {}
         self._genres = {genre.code: genre for genre in load_genres()}
+        self._learned: set[str] = set()
         self._seed = {genre_key(row.alias): MappingRef(row.action, row.code, row.keep_name) for row in load_seed()}
         for row in load_seed():
             if row.action is GenreMappingAction.KEEP and row.keep_name:
@@ -178,6 +222,24 @@ class GenreCanonicalizer:
             for name in names:
                 self._by_name.setdefault(genre_key(name), genre.code)
         self._add_name_parts()
+
+    def add_learned(self, genre: Genre) -> bool:
+        """把学到的类别并入类别表的视图: 认得它的名字与代码. 代码已在表里 (内置或已并入) 时不动, 返回 ``False``."""
+        if genre.code in self._genres:
+            return False
+        self._genres[genre.code] = genre
+        self._learned.add(genre.code)
+        for name in (genre.zh_cn_name, genre.zh_tw_name, self.display_name(genre.code)):
+            self._by_name.setdefault(genre_key(name), genre.code)
+        return True
+
+    def add_alias(self, name: str, code: str) -> None:
+        """作品页上表内类别的写法 (类别表里没有收录的名字) 也认作该类别; 名字已有归属时不动."""
+        if code in self._genres:
+            self._by_name.setdefault(genre_key(name), code)
+
+    def is_learned(self, code: str) -> bool:
+        return code in self._learned
 
     def _add_name_parts(self) -> None:
         """复合类别名 (``寝取り、寝取られ`` 等) 按「、」「・」拆出的各部分也能命中该类别.
@@ -253,9 +315,21 @@ class GenreCanonicalizer:
                 members = [keep_name, *self._keep_groups.get(keep_name, [])]
                 return next((m for m in members if m.isascii() and any(c.isalpha() for c in m)), tag)
 
+    def _ref_source(self, key: str, ref: MappingRef) -> HitSource:
+        """已知映射的来源: 库里的人工行 / 大模型行, 其余 (种子、规则) 算种子."""
+        row = self._mappings.get(key)
+        if row is ref:
+            match ref.origin:
+                case GenreMappingOrigin.MANUAL:
+                    return HitSource.MANUAL
+                case GenreMappingOrigin.LLM:
+                    return HitSource.LLM
+        return HitSource.SEED
+
     def decide(self, tag: str) -> Decision:
         key = genre_key(tag)
         ref = self._lookup(key)
+        source = self._ref_source(key, ref) if ref is not None else None
         if ref is None:
             code = self._by_name.get(key)
             if code is None:
@@ -263,17 +337,22 @@ class GenreCanonicalizer:
                     return Decision(Outcome.PLAIN, tag)
                 return Decision(Outcome.UNKNOWN, tag, self._parts.get(key), translate=True)
             ref = MappingRef(GenreMappingAction.MAP, code)
+            source = HitSource.LEARNED if code in self._learned else HitSource.TABLE
         match ref.action:
             case GenreMappingAction.ATTR:
-                return Decision(Outcome.ATTR, None)
+                return Decision(Outcome.ATTR, None, source=source)
             case GenreMappingAction.MAP:
                 if ref.code is None or ref.code not in self._genres:
                     return Decision(Outcome.UNKNOWN, tag, translate=True)
                 if self._genres[ref.code].kind is GenreKind.ATTR:
-                    return Decision(Outcome.ATTR, None, ref.code)
-                return Decision(Outcome.MAPPED, self.display_name(ref.code), ref.code)
+                    return Decision(Outcome.ATTR, None, ref.code, source=source)
+                if ref.code in self._learned:
+                    source = HitSource.LEARNED
+                return Decision(Outcome.MAPPED, self.display_name(ref.code), ref.code, source=source)
             case GenreMappingAction.KEEP:
                 name = self.keep_name(ref.keep_name, tag) if ref.keep_name else tag
-                return Decision(Outcome.KEPT, name, translate=is_chinese_target(self._target) and has_kana(name))
+                return Decision(
+                    Outcome.KEPT, name, translate=is_chinese_target(self._target) and has_kana(name), source=source
+                )
             case _:
                 return Decision(Outcome.REVIEW, tag, ref.code, translate=True)
