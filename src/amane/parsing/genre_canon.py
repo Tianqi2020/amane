@@ -21,6 +21,7 @@ from ..utils.name_key import match_key
 from .file_info import is_protected_vr_spelling
 
 __all__ = [
+    "LEARNED_MAPPING_REASON",
     "Decision",
     "Genre",
     "GenreCanonicalizer",
@@ -43,6 +44,10 @@ _NAME_PARTS = re.compile(r"[、・･·]")
 class GenreKind(StrEnum):
     CONTENT = "content"
     ATTR = "attr"
+
+
+LEARNED_MAPPING_REASON = "JavLibrary 作品页代码"
+"""作品页类别代码写下的映射行的理由 (按类别表名字比对算 table 命中)."""
 
 
 class HitSource(StrEnum):
@@ -102,6 +107,7 @@ class MappingRef:
     code: str | None = None
     keep_name: str | None = None
     origin: GenreMappingOrigin = GenreMappingOrigin.SEED
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,6 +348,8 @@ class GenreCanonicalizer:
                     return HitSource.MANUAL
                 case GenreMappingOrigin.LLM:
                     return HitSource.LLM
+                case GenreMappingOrigin.RULE if ref.reason == LEARNED_MAPPING_REASON:
+                    return HitSource.TABLE
         return HitSource.SEED
 
     def decide(self, tag: str) -> Decision:
@@ -376,8 +384,11 @@ class GenreCanonicalizer:
                         return Decision(Outcome.PLAIN, tag)
                     source = HitSource.LEARNED
                     if self._target in (Language.JP, Language.EN):
-                        # 学到的类别只有中文名: 非中文目标语言回退原标签, 交上层翻译 (失败就留原标签).
-                        return Decision(Outcome.KEPT, tag, ref.code, translate=True, source=source)
+                        # 学到的类别只有中文名: 非中文目标语言回退原标签, 交上层翻译 (失败就留原标签);
+                        # 写法已不是中文名的 (翻译后的目标语言写法) 原样保留, 不再翻译.
+                        genre = self._genres[ref.code]
+                        is_zh = key in {genre_key(genre.zh_cn_name), genre_key(genre.zh_tw_name)}
+                        return Decision(Outcome.KEPT, tag, ref.code, translate=is_zh, source=source)
                 return Decision(Outcome.MAPPED, self.display_name(ref.code), ref.code, source=source)
             case GenreMappingAction.KEEP:
                 name = self.keep_name(ref.keep_name, tag) if ref.keep_name else tag

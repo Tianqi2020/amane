@@ -322,3 +322,55 @@ def test_learned_genres_migration_up_and_down(tmp_path) -> None:  # type: ignore
     command.downgrade(cfg, "c5e8a7d1b3f2")
     with engine.connect() as conn:
         assert "learned_genres" not in inspect(conn).get_table_names()
+
+
+class _FakeTranslator:
+    """把「测试隐藏类别」译成日文; 记调用次数."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def translate(self, text: str, target: Language, field: object = None, *, use_cache: bool = True) -> str:
+        self.calls += 1
+        return {"测试隐藏类别": "テスト隠しカテゴリ"}.get(text, text)
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_japanese_target_translated_learned_genre_does_not_reach_review(repo: Repository) -> None:
+    translator = _FakeTranslator()
+    first = GenreCanonService(repo, Language.JP, [], translator=translator)  # type: ignore[arg-type]
+    out = await first.canonicalize(["测试隐藏类别"], "T-090", [HIDDEN])
+    assert out.tags == ["テスト隠しカテゴリ"] and not out.failed
+    # 第二次收敛 (库里已是日文写法): 不进待审、不再翻译、不记翻译失败.
+    second = GenreCanonService(repo, Language.JP, [], translator=translator)  # type: ignore[arg-type]
+    calls = translator.calls
+    again = await second.canonicalize(["テスト隠しカテゴリ"], "T-091")
+    assert again.tags == ["テスト隠しカテゴリ"] and not again.failed
+    assert translator.calls == calls and not second.failed
+    assert second.pending_judge({"テスト隠しカテゴリ": 1}) == {}
+    reviews = {r.source_name for r in await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])}
+    assert "テスト隠しカテゴリ" not in reviews and "测试隐藏类别" not in reviews
+
+
+async def test_learned_and_mapping_rows_are_one_transaction(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = type(repo)._write_learned_mapping
+
+    async def boom(self: object, session: object, name: str, code: str) -> bool:
+        raise RuntimeError("mapping write failed")
+
+    monkeypatch.setattr(type(repo), "_write_learned_mapping", boom)
+    with pytest.raises(RuntimeError):
+        await repo.add_learned_genres([("zzqq", "测试隐藏类别", "content")], "T-1")
+    monkeypatch.setattr(type(repo), "_write_learned_mapping", original)
+    assert await repo.list_learned_genres() == []
+    assert not await repo.get_genre_mappings([genre_key("测试隐藏类别")])
+
+
+async def test_learned_mapping_rows_count_as_table_hits(repo: Repository) -> None:
+    genre = next(g for g in load_genres() if g.kind is GenreKind.CONTENT)
+    await _service(repo).canonicalize(["作品页另一种写法"], "T-095", [(genre.code, "作品页另一种写法")])
+    service = _service(repo, record=False)
+    await service.resolve(["作品页另一种写法"])
+    assert service.hit_counts(["作品页另一种写法"])["table"] == 1

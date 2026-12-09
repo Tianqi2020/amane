@@ -3740,15 +3740,9 @@ export const FacetDedupResultSchema = {
             default: 0
         },
         pending: {
-            anyOf: [
-                {
-                    type: 'integer'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Pending'
+            type: 'integer',
+            title: 'Pending',
+            default: 0
         },
         skipped: {
             type: 'integer',
