@@ -1,0 +1,165 @@
+"""分类重名查重: 请大模型把「写法不同的同一个实体」分成组.
+
+只允许在输入的名字里分组, 不允许编写新名字: 组内每个名字都必须在输入里, ``canonical`` 必须是组内名字之一.
+输出约定为 JSON 正文 (与旧 NFO 裁决同理, 不用工具调用). 请求失败或正文格式不对时整批作废, 记日志, 不抛异常.
+"""
+
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+import structlog
+from aiolimiter import AsyncLimiter
+from httpx2 import AsyncClient, Timeout
+from pydantic import BaseModel, Field, ValidationError
+from pydantic_ai.direct import model_request
+from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
+from pydantic_ai.models import Model
+
+from ..config import NfoImportConfig
+from ..db.models import FacetKind
+from .model import build_model
+
+logger = structlog.get_logger()
+
+_TIMEOUT = 180.0
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
+
+_KIND_LABEL: dict[FacetKind, str] = {
+    FacetKind.STUDIO: "片商",
+    FacetKind.PUBLISHER: "发行商",
+    FacetKind.SERIES: "系列",
+}
+
+SYSTEM_PROMPT = """你在整理日本成人影片库里的{label}名单. 名单里有些名字其实是同一个{label}的不同写法
+(全半角、大小写、空格、括号、简称与全称、旧名与新名、中日文译写等).
+
+任务: 找出名单里「同一个{label}」的分组. 要求:
+- 只能使用名单里出现的名字, 不得编写新名字; names 里每个名字都必须原样出自名单;
+- 每组至少 2 个名字; 一个名字只能出现在一组里;
+- 没有把握的不要分组: 名字相近但可能是不同{label}的 (例如编号不同的子品牌、同一厂牌下的不同系列) 不要合并;
+- canonical 是组内最适合作为标准名的那个名字 (必须是 names 之一), 拿不准就留空串;
+- confidence 是 0 到 1 的把握程度, 如实给分; reason 一句话说明依据.
+名单每行格式: 名字 | 影片数 | 常见番号前缀 (番号前缀只作参考, 同一实体的前缀通常有重叠).
+"请特别判断"部分给出了几组候选, 对它们也要明确判断是否同一个: 是就成组, 不是就不要出现在输出里.
+
+只输出一个 JSON 对象, 不要任何其它文字:
+{{"groups": [{{"names": ["名字甲", "名字乙"], "canonical": "名字甲", "confidence": 0.0, "reason": "<一句话理由>"}}]}}
+没有任何同名组时 groups 给空数组.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class DedupItem:
+    """送给大模型的一个名字: 影片数与前几个番号前缀."""
+
+    name: str
+    count: int
+    prefixes: tuple[str, ...] = ()
+
+
+class FacetGroup(BaseModel):
+    """大模型认为是同一个实体的一组名字."""
+
+    names: list[str] = Field(min_length=2)
+    canonical: str | None = None
+    confidence: float = Field(default=0, ge=0, le=1)
+    reason: str = ""
+
+
+class _RawGroup(BaseModel):
+    names: list[str]
+    canonical: str | None = None
+    confidence: float = Field(default=0, ge=0, le=1)
+    reason: str = ""
+
+
+class _RawAnswer(BaseModel):
+    groups: list[_RawGroup]
+
+
+class FacetGrouper(Protocol):
+    async def group(
+        self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
+    ) -> list[FacetGroup] | None:
+        """返回分组; 请求失败或答复格式不对返回 ``None`` (整批作废)."""
+        ...
+
+
+def build_user_prompt(items: Sequence[DedupItem], hints: Sequence[Sequence[str]]) -> str:
+    lines = ["名单:"]
+    lines.extend(f"{item.name} | {item.count} | {','.join(item.prefixes)}" for item in items)
+    if hints:
+        lines.append("")
+        lines.append("请特别判断这些候选 (每行是一组, 名字用 | 隔开):")
+        lines.extend(" | ".join(group) for group in hints)
+    return "\n".join(lines)
+
+
+def parse_groups(text: str | None, allowed: Sequence[str]) -> list[FacetGroup] | None:
+    """解析正文. 格式不对返回 ``None``; 单组不合规 (名字不在输入里、不足 2 个、与前面的组重叠) 只丢该组."""
+    if not text:
+        return None
+    match = _JSON_BLOCK.search(_THINK.sub("", text))
+    if match is None:
+        logger.warning("facet dedup answer has no json", answer=text[:200])
+        return None
+    try:
+        answer = _RawAnswer.model_validate(json.loads(match.group()))
+    except (ValueError, ValidationError) as e:
+        logger.warning("facet dedup answer invalid", error=str(e)[:300])
+        return None
+    known = set(allowed)
+    used: set[str] = set()
+    groups: list[FacetGroup] = []
+    for raw in answer.groups:
+        names = list(dict.fromkeys(raw.names))
+        if len(names) < 2 or any(name not in known for name in names) or used.intersection(names):
+            logger.warning("facet dedup group dropped", names=raw.names[:6])
+            continue
+        used.update(names)
+        canonical = raw.canonical if raw.canonical in names else None
+        groups.append(FacetGroup(names=names, canonical=canonical, confidence=raw.confidence, reason=raw.reason))
+    return groups
+
+
+class LLMFacetGrouper:
+    def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
+        self._model = model
+        self._limiter = AsyncLimiter(1, 1 / rate_limit)
+
+    async def group(
+        self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
+    ) -> list[FacetGroup] | None:
+        label = _KIND_LABEL.get(kind)
+        if label is None:
+            raise ValueError(f"facet kind {kind} 不支持大模型查重")
+        messages: list[ModelMessage] = [
+            ModelRequest(
+                parts=[
+                    SystemPromptPart(content=SYSTEM_PROMPT.format(label=label)),
+                    UserPromptPart(content=build_user_prompt(items, hints)),
+                ]
+            )
+        ]
+        async with self._limiter:
+            try:
+                response = await model_request(self._model, messages)
+            except Exception as e:
+                logger.warning("facet dedup request failed", kind=str(kind), error=str(e))
+                return None
+        return parse_groups(response.text, [item.name for item in items])
+
+
+def build_facet_grouper(config: NfoImportConfig, *, proxy: str | None = None) -> LLMFacetGrouper | None:
+    """未启用或缺密钥时返回 ``None``: 调用方只做确定性合并."""
+    if not config.llm_enabled or not config.api_key:
+        return None
+    http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
+    model = build_model(
+        config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
+    )
+    return LLMFacetGrouper(model, rate_limit=config.rate_limit)
