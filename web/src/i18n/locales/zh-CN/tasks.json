@@ -198,6 +198,8 @@
       "tagsDeleted": "删除标签 {{value}}",
       "translationsDeleted": "删除译名 {{value}}",
       "nfoSyncTasks": "NFO 同步任务 {{value}}",
+      "reviewsCleaned": "清洗审核记录 {{value}}",
+      "gluedBlocked": "拆出名被规则屏蔽 {{value}}",
       "gluedUnknownSkipped": "无依据未拆 {{value}}"
     },
     "tagRepair": {
