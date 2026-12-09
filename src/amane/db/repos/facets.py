@@ -25,6 +25,9 @@ from ..models import (
     ActorUserTag,
     Comment,
     Director,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetDedupStatus,
     FacetKind,
     FacetRule,
     FacetSortField,
@@ -595,6 +598,22 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 change = await rename_scalar_facet(session, SCALAR_FACETS[kind], facet_id, new_name)
             else:
                 raise ValueError(f"unknown facet kind: {kind}")
+            if kind == FacetKind.ACTOR:
+                for renamed in change.renames:
+                    # 用户亲手定的展示名: 留一条标记, sougouwiki 之后不再改它 (``facet_name_pinned``).
+                    session.add(
+                        FacetDedupReview(
+                            kind=kind,
+                            names=[renamed.old, renamed.new],
+                            counts={},
+                            suggested_canonical=renamed.new,
+                            reason="用户手动改了展示名",
+                            source=FacetDedupSource.MANUAL,
+                            status=FacetDedupStatus.RENAMED,
+                            decided_canonical=renamed.new,
+                            decided_at=_utcnow(),
+                        )
+                    )
             await session.commit()
             return change
 
