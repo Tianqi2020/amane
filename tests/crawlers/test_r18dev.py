@@ -4,6 +4,8 @@
 因 r18dev 是无 HTTP 的 SQL 爬虫, 不使用 TOML 数据驱动, 直接测试映射层.
 """
 
+from datetime import date
+
 import pytest
 
 from amane.crawlers.r18dev.mapper import _generate_gallery, to_metadata
@@ -139,7 +141,7 @@ class TestContentIdCandidates:
 _DIGITAL = R18Video(
     content_id="ssis00497",
     service_code="digital",
-    release_date="2022-08-19",
+    release_date=date(2022, 8, 19),
     runtime_mins=120,
     jacket_full_url="digital/video/ssis00497/ssis00497pl",
     jacket_thumb_url="digital/video/ssis00497/ssis00497ps",
@@ -150,7 +152,7 @@ _MONO = R18Video(
     content_id="ssis497",
     service_code="mono",
     dvd_id="SSIS-497",
-    release_date="2022-08-23",
+    release_date=date(2022, 8, 23),
     jacket_full_url="mono/movie/adult/ssis497/ssis497pl",
     jacket_thumb_url="mono/movie/adult/ssis497/ssis497ps",
 )
@@ -193,7 +195,9 @@ class TestPickRows:
         if expected is None:
             assert picked is None
         else:
-            assert (picked[0]["content_id"], picked[1]["content_id"] if picked[1] else None) == expected
+            assert picked is not None
+            main, mono = picked
+            assert (main["content_id"], mono["content_id"] if mono else None) == expected
 
     def test_reused_dvd_id_pairs_only_the_same_film(self):
         """AAD-004: 同一 dvd_id 被 2004 年动画 (厂商 40002) 与 2009 年作品 (厂商 40025) 复用."""
@@ -204,7 +208,9 @@ class TestPickRows:
         ]
         picked = pick_rows(rows, ["aad00004", "aad004", "aad4"])
         assert picked is not None
-        assert (picked[0]["content_id"], picked[1]["content_id"]) == ("24aad00004", "24aad004")
+        main, mono = picked
+        assert mono is not None
+        assert (main["content_id"], mono["content_id"]) == ("24aad00004", "24aad004")
 
     def test_multiple_digital_rows_prefer_the_one_with_a_mono_partner(self):
         """MOON-026: 2011 年的『華と蛇』配信行 (最早发行, 排在前) 与 2024 年的配信行 + 通販行同号; 取能配上通販行的那条."""
@@ -294,6 +300,6 @@ class TestReleaseKinds:
         assert meta.thumb_urls[0].endswith("mono/movie/ssis497/ssis497pl.jpg")
 
     def test_unknown_service_keeps_plain_release(self):
-        video = R18Video(content_id="x", service_code="rental", release_date="2020-01-02")
+        video = R18Video(content_id="x", service_code="rental", release_date=date(2020, 1, 2))
         meta = to_metadata(R18VideoDetail(video=video), "X-1")
         assert (meta.release, meta.release_physical, meta.release_digital) == ("2020-01-02", None, None)
