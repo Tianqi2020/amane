@@ -27,6 +27,15 @@ def _same_seed(row: GenreMapping, seed: SeedMapping) -> bool:
     )
 
 
+def _replaceable_by_seed(row: GenreMapping) -> bool:
+    """来源为种子的行, 或「刚记下」的待判占位 (规则写的 review、把握度 0, 还没有人或大模型判过)."""
+    return row.origin is GenreMappingOrigin.SEED or (
+        row.origin is GenreMappingOrigin.RULE
+        and row.action is GenreMappingAction.REVIEW
+        and row.confidence == PENDING_CONFIDENCE
+    )
+
+
 class GenresRepoMixin(RepositoryMixinBase):
     async def get_genre_mappings(self, keys: Sequence[str]) -> dict[str, GenreMapping]:
         """按映射比对键 (``genre_key``) 批量取映射行."""
@@ -59,7 +68,7 @@ class GenresRepoMixin(RepositoryMixinBase):
                         match_key=key, source_name=seed.alias, action=seed.action, origin=GenreMappingOrigin.SEED
                     )
                     existing[key] = row
-                elif row.origin is not GenreMappingOrigin.SEED or _same_seed(row, seed):
+                elif not _replaceable_by_seed(row) or _same_seed(row, seed):
                     continue
                 row.source_name = seed.alias
                 row.action = seed.action
@@ -71,6 +80,12 @@ class GenresRepoMixin(RepositoryMixinBase):
                 row.updated_at = _utcnow()
                 session.add(row)
                 touched += 1
+            # 当前种子里已经没有的种子行 (种子随版本删改) 一并删掉, 旧版本留下的映射不再生效.
+            current = {genre_key(seed.alias) for seed in rows}
+            for key, row in existing.items():
+                if row.id is not None and row.origin is GenreMappingOrigin.SEED and key not in current:
+                    await session.delete(row)
+                    touched += 1
             await session.commit()
             return touched
 
