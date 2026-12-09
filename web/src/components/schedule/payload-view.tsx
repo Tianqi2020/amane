@@ -143,7 +143,14 @@ function summaryParts(payload: SchedulePayload, t: Translate): string[] {
         );
       }
       if (payload.window_end != null) {
-        parts.push(t("schedules:payload.poster_upscale.windowEnd", { time: payload.window_end }));
+        parts.push(
+          payload.window_start != null
+            ? t("schedules:payload.poster_upscale.window", {
+                start: payload.window_start,
+                end: payload.window_end,
+              })
+            : t("schedules:payload.poster_upscale.windowEnd", { time: payload.window_end }),
+        );
       }
       if (payload.force) {
         parts.push(t("schedules:payload.poster_upscale.force"));
@@ -259,6 +266,10 @@ function factRows(payload: SchedulePayload, t: Translate): { label: string; valu
         {
           label: t("tasks:submit.poster_upscale.limit.label"),
           value: payload.limit == null ? t("schedules:payload.unset") : formatNumber(payload.limit),
+        },
+        {
+          label: t("tasks:submit.poster_upscale.window_start.label"),
+          value: payload.window_start ?? t("schedules:payload.unset"),
         },
         {
           label: t("tasks:submit.poster_upscale.window_end.label"),

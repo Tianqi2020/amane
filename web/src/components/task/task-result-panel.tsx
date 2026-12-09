@@ -255,7 +255,8 @@ function PosterUpscaleCounts({
   result: Extract<TaskResult, { type: "poster_upscale" }>;
 }) {
   const { t } = useTranslation("tasks");
-  const failedTotal = (result.failed ?? 0) + (result.place_failed ?? 0);
+  const failedTotal =
+    (result.failed ?? 0) + (result.place_failed ?? 0) + (result.repair_failed ?? 0);
   if (result.enabled === false) {
     return (
       <Badge variant="light" color="yellow">
@@ -270,9 +271,29 @@ function PosterUpscaleCounts({
           {t("result.posterUpscale.stopped", { value: result.remaining })}
         </Badge>
       )}
-      {(result.restore_failed ?? 0) > 0 && (
+      {(result.repaired ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.repaired", { value: result.repaired })}
+        </Badge>
+      )}
+      {(result.recropped ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.recropped", { value: result.recropped })}
+        </Badge>
+      )}
+      {(result.place_pending ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.placePending", { value: result.place_pending })}
+        </Badge>
+      )}
+      {result.stop_reason === "outside_window" && (
         <Badge variant="light" color="gray">
-          {t("result.posterUpscale.restoreFailed", { value: result.restore_failed })}
+          {t("result.posterUpscale.outsideWindow")}
+        </Badge>
+      )}
+      {result.stop_reason === "gpu_busy" && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.gpuBusy")}
         </Badge>
       )}
       <Badge variant="light" color="teal">

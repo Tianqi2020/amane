@@ -170,7 +170,11 @@
     },
     "posterUpscale": {
       "stopped": "到时停止, 剩 {{value}}",
-      "restoreFailed": "无法取回原图 {{value}}",
+      "repaired": "取回原图 {{value}}",
+      "recropped": "重新裁切 {{value}}",
+      "placePending": "待重新放图 {{value}}",
+      "outsideWindow": "不在运行窗口内, 未运行",
+      "gpuBusy": "显存被翻译占用, 已停下",
       "disabled": "超分未启用, 未运行",
       "upscaled": "已超分 {{value}}",
       "placed": "更新库内海报 {{value}}",
@@ -500,6 +504,10 @@
       "limit": {
         "label": "数量上限",
         "description": "单次最多尝试超分的海报数; 留空不限"
+      },
+      "window_start": {
+        "label": "开始时刻",
+        "description": "本机时间 HH:MM (例 02:00), 须与截止时刻一起填; 开跑时与每张之前不在 [开始, 截止) 内就停, 可跨午夜. 留空不限"
       },
       "window_end": {
         "label": "截止时刻",
