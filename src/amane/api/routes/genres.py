@@ -3,11 +3,11 @@
 import structlog
 from fastapi import APIRouter, HTTPException
 
-from ...db.models import FacetKind
+from ...db.models import FacetKind, GenreMapping
 from ...db.repo_types import MetadataFacetChange
 from ...enums import GenreMappingAction, GenreMappingOrigin, Language
 from ...handlers.genre_canon import GenreCanonService, genre_display_name, tag_target
-from ...parsing.genre_canon import Genre, GenreCanonicalizer, GenreKind, Outcome, genre_key, load_genres
+from ...parsing.genre_canon import Genre, GenreKind, Outcome, genre_key, load_genres, load_seed
 from ...utils.name_key import match_key
 from ..deps import ConfigDep, RepoDep
 from ..models.genres import (
@@ -162,32 +162,79 @@ async def reset_genre_name(code: str, repo: RepoDep, config: ConfigDep) -> Genre
 
 @router.get("/reviews")
 async def list_genre_reviews(repo: RepoDep, config: ConfigDep) -> GenreReviewListResponse:
-    """待审映射: 待判的标签 (判定前按原名保留为独立分类). 按影片数倒序."""
-    from_rows = await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
+    """待审映射: 待判的标签 (判定前按原名保留为独立分类). 同一个标签只出一行 (原文行并入译名行), 按影片数倒序."""
+    target = tag_target(config.hot)
+    rows = await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
+    by_key = {row.match_key: row for row in rows}
+    translated = await repo.get_tag_translations([match_key(row.source_name) for row in rows], target)
+    merged_into: dict[str, str] = {}
+    """被并入的行 (按键) → 并入哪一行."""
+    for row in rows:
+        # 原文行并入译名行; 译名表里原文译成的名字也有待审行时同样并入它.
+        for raw in row.raw_names:
+            key = genre_key(raw)
+            if key != row.match_key and key in by_key:
+                merged_into.setdefault(key, row.match_key)
+        if (tr := translated.get(match_key(row.source_name))) is not None:
+            key = genre_key(tr.translated)
+            if key != row.match_key and key in by_key:
+                merged_into.setdefault(row.match_key, key)
+    groups: dict[str, list[GenreMapping]] = {}
+    for row in rows:
+        head = row.match_key
+        seen = {head}
+        while head in merged_into and merged_into[head] not in seen:
+            head = merged_into[head]
+            seen.add(head)
+        groups.setdefault(head, []).append(row)
     counts: dict[str, int] = {}
     for entity in await repo.list_facet_dedup_entities(FacetKind.TAG):
         key = genre_key(entity.name)
         counts[key] = counts.get(key, 0) + entity.count
-    canon = GenreCanonicalizer(tag_target(config.hot))
-    items = [
-        GenreReviewItem(
-            source_name=row.source_name,
-            film_count=counts.get(row.match_key, 0),
-            suggested_code=row.code,
-            suggested_name=canon.display_name(row.code) if canon.known_code(row.code) and row.code else None,
-            confidence=row.confidence,
-            reason=row.reason,
-            origin=row.origin,
+    canon = await GenreCanonService(repo, target, [], record_unknown=False).canonicalizer()
+    items: list[GenreReviewItem] = []
+    for head, members in groups.items():
+        row = by_key[head]
+        names = [m.source_name for m in members if m is not row]
+        raws = list(dict.fromkeys([*row.raw_names, *names, *(r for m in members for r in m.raw_names)]))
+        raws = [raw for raw in raws if genre_key(raw) != head]
+        keys = {head, *(genre_key(raw) for raw in raws)}
+        items.append(
+            GenreReviewItem(
+                source_name=row.source_name,
+                raw_names=raws,
+                film_count=sum(counts.get(key, 0) for key in keys),
+                suggested_code=row.code,
+                suggested_name=canon.display_name(row.code) if canon.known_code(row.code) and row.code else None,
+                confidence=row.confidence,
+                reason=row.reason,
+                origin=row.origin,
+            )
         )
-        for row in from_rows
-    ]
     items.sort(key=lambda item: (-item.film_count, item.source_name))
     return GenreReviewListResponse(items=items, total=len(items))
 
 
+async def _keep_group(repo: RepoDep, source_name: str, keep_as: str | None) -> str:
+    """保留组的规范名: 没指定自成一组; 指定的必须是已有的组 (内置种子或库里别的保留行)."""
+    if keep_as is None or genre_key(keep_as) == genre_key(source_name):
+        return source_name
+    known = {row.keep_name for row in load_seed() if row.action is GenreMappingAction.KEEP and row.keep_name}
+    known.update(
+        row.keep_name for row in await repo.list_genre_mappings(actions=[GenreMappingAction.KEEP]) if row.keep_name
+    )
+    match = next((name for name in known if genre_key(name) == genre_key(keep_as)), None)
+    if match is None:
+        raise HTTPException(status_code=400, detail="保留组不存在 (只能并入已有的保留组)")
+    return match
+
+
 @router.put("/mappings", status_code=204)
 async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep) -> None:
-    """人工判定一个标签写法 (写成手动行, 之后自动写入不再覆盖). 对库里已有影片的生效由 ``genre_canonicalize`` 任务按标签重算."""
+    """人工判定一个标签写法 (写成手动行, 之后自动写入不再覆盖). 对库里已有影片的生效由 ``genre_canonicalize`` 任务按标签重算.
+
+    待审行记的是翻译后的名字: 同一判定也写到它的原文上 (影片上可能还是原文, 没有译名时下次刮削也照办).
+    """
     if req.action is GenreMappingAction.REVIEW:
         raise HTTPException(status_code=400, detail="不能把标签判回待审")
     code: str | None = None
@@ -198,11 +245,18 @@ async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep) -> None:
         if genre.kind is GenreKind.ATTR:
             raise HTTPException(status_code=400, detail="属性类不是分类, 请选「属性丢弃」")
         code = genre.code
-    await repo.set_genre_mapping(
-        req.source_name.strip(),
-        req.action,
-        GenreMappingOrigin.MANUAL,
-        code=code,
-        keep_name=req.source_name.strip() if req.action is GenreMappingAction.KEEP else None,
-        reason="人工判定",
-    )
+    source = req.source_name.strip()
+    keep_name = await _keep_group(repo, source, req.keep_as) if req.action is GenreMappingAction.KEEP else None
+    names = [source]
+    existing = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))
+    if existing is not None:
+        names.extend(existing.raw_names)
+    for name in dict.fromkeys(names):
+        await repo.set_genre_mapping(
+            name,
+            req.action,
+            GenreMappingOrigin.MANUAL,
+            code=code,
+            keep_name=keep_name,
+            reason="人工判定",
+        )

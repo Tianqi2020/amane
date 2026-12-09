@@ -57,6 +57,9 @@ class GenreNameResponse(BaseModel):
 
 class GenreReviewItem(BaseModel):
     source_name: str
+    """库里落的名字 (翻译后); 判定按它记."""
+    raw_names: list[str] = Field(default_factory=list)
+    """它是从哪些原文翻出来的; 改判会一并写到这些原文上, 生效时按它们一并找影片."""
     film_count: int
     suggested_code: str | None = None
     suggested_name: str | None = None
@@ -74,3 +77,6 @@ class GenreMappingRequest(BaseModel):
     source_name: str = Field(min_length=1)
     action: GenreMappingAction = Field(description="map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃")
     code: str | None = Field(default=None, description="action 为 map 时的类别代码")
+    keep_as: str | None = Field(
+        default=None, description="action 为 keep 时并入哪个已有的保留组 (组的规范名); 空表示自成一组"
+    )

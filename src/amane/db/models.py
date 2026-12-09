@@ -812,6 +812,10 @@ class GenreMapping(SQLModel, table=True):
     origin: GenreMappingOrigin = Field(index=True)
     confidence: float = Field(default=1.0)
     reason: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    raw_names: list[str] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
+    )
+    """这个落库名字是从哪些原文翻出来的 (待审行: 影片上可能还留着原文, 改判生效时按原文一并找影片)."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

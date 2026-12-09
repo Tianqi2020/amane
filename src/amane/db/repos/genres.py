@@ -5,15 +5,26 @@ from collections.abc import Sequence
 
 from sqlmodel import col, select
 
-from ...enums import GenreMappingAction, GenreMappingOrigin
+from ...enums import GenreMappingAction, GenreMappingOrigin, MetadataField
 from ...parsing.genre_canon import SeedMapping, genre_key
 from ..models import GenreMapping, GenreNameOverride, Metadata, MetadataTag, Tag, TagTranslation
-from ..repo_types import GenreEvidence, TagFilmRaw, _utcnow
+from ..repo_types import GenreEvidence, GenreReviewDraft, TagFilmRaw, _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 _PENDING_REASON = "库里出现但类别表与种子都没有收录"
 PENDING_CONFIDENCE = 0.0
 """新记下的未知标签: 来源为规则、把握度 0, 表示还没有人或大模型判过."""
+
+
+def _same_seed(row: GenreMapping, seed: SeedMapping) -> bool:
+    return (row.action, row.code, row.keep_name, row.confidence, row.reason, row.source_name) == (
+        seed.action,
+        seed.code,
+        seed.keep_name,
+        seed.confidence,
+        seed.reason,
+        seed.alias,
+    )
 
 
 class GenresRepoMixin(RepositoryMixinBase):
@@ -34,60 +45,72 @@ class GenresRepoMixin(RepositoryMixinBase):
             return list((await session.exec(stmt)).all())
 
     async def seed_genre_mappings(self, rows: Sequence[SeedMapping]) -> int:
-        """灌入内置种子: 只补库里没有的比对键 (手动、规则与大模型已写下的行不覆盖); 返回新增行数."""
+        """灌入内置种子: 库里没有的比对键补上, 来源为种子的行按当前内置值更新 (种子随版本修订); 其它来源
+        (手动、规则、大模型) 的行不动. 返回新增与改动的行数."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            existing = set((await session.exec(select(col(GenreMapping.match_key)))).all())
-            added = 0
-            for row in rows:
-                key = genre_key(row.alias)
-                if key in existing:
+            existing = {row.match_key: row for row in (await session.exec(select(GenreMapping))).all()}
+            touched = 0
+            for seed in rows:
+                key = genre_key(seed.alias)
+                row = existing.get(key)
+                if row is None:
+                    row = GenreMapping(
+                        match_key=key, source_name=seed.alias, action=seed.action, origin=GenreMappingOrigin.SEED
+                    )
+                    existing[key] = row
+                elif row.origin is not GenreMappingOrigin.SEED or _same_seed(row, seed):
                     continue
-                existing.add(key)
-                session.add(
-                    GenreMapping(
-                        match_key=key,
-                        source_name=row.alias,
-                        action=row.action,
-                        code=row.code,
-                        keep_name=row.keep_name,
-                        origin=GenreMappingOrigin.SEED,
-                        confidence=row.confidence,
-                        reason=row.reason,
-                    )
-                )
-                added += 1
+                row.source_name = seed.alias
+                row.action = seed.action
+                row.code = seed.code
+                row.keep_name = seed.keep_name
+                row.origin = GenreMappingOrigin.SEED
+                row.confidence = seed.confidence
+                row.reason = seed.reason
+                row.updated_at = _utcnow()
+                session.add(row)
+                touched += 1
             await session.commit()
-            return added
+            return touched
 
-    async def add_genre_reviews(self, names: Sequence[str]) -> int:
-        """未知标签记成待判映射 (``review``, 来源规则, 把握度 0); 已有行的不动. 返回新增行数."""
+    async def add_genre_reviews(self, drafts: Sequence[GenreReviewDraft]) -> int:
+        """未知标签记成待判映射 (``review``, 来源规则, 把握度 0; 名字是落库后的名字, 原文记在 ``raw_names``).
+
+        已有行的不改判定, 只把新出现的原文补进 ``raw_names``. 返回新增行数.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             added = 0
-            seen: set[str] = set()
-            for part in chunks(list(dict.fromkeys(names))):
-                keys = {genre_key(name): name for name in part}
-                have = set(
-                    await session.exec(
-                        select(col(GenreMapping.match_key)).where(col(GenreMapping.match_key).in_(list(keys)))
-                    )
-                )
-                for key, name in keys.items():
-                    if key in have or key in seen:
-                        continue
-                    seen.add(key)
-                    session.add(
-                        GenreMapping(
+            by_key: dict[str, list[GenreReviewDraft]] = {}
+            for draft in drafts:
+                by_key.setdefault(genre_key(draft.name), []).append(draft)
+            for part in chunks(list(by_key)):
+                have = {
+                    row.match_key: row
+                    for row in await session.exec(select(GenreMapping).where(col(GenreMapping.match_key).in_(part)))
+                }
+                for key in part:
+                    group = by_key[key]
+                    raws = [d.raw for d in group if d.raw and genre_key(d.raw) != key]
+                    row = have.get(key)
+                    if row is None:
+                        first = group[0]
+                        row = GenreMapping(
                             match_key=key,
-                            source_name=name,
+                            source_name=first.name,
                             action=GenreMappingAction.REVIEW,
+                            code=next((d.code for d in group if d.code), None),
                             origin=GenreMappingOrigin.RULE,
                             confidence=PENDING_CONFIDENCE,
-                            reason=_PENDING_REASON,
+                            reason=next((d.reason for d in group if d.reason), _PENDING_REASON),
                         )
-                    )
-                    added += 1
+                        added += 1
+                    new_raws = [raw for raw in dict.fromkeys(raws) if raw not in row.raw_names]
+                    if row.id is not None and not new_raws:
+                        continue
+                    row.raw_names = [*row.raw_names, *new_raws]
+                    session.add(row)
             await session.commit()
             return added
 
@@ -149,15 +172,21 @@ class GenresRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (
                 await session.exec(
-                    select(col(Metadata.id), col(Metadata.number), col(Metadata.tags))
+                    select(col(Metadata.id), col(Metadata.number), col(Metadata.tags), col(Metadata.locked_fields))
                     .where(col(Metadata.id) > after_id)
                     .order_by(col(Metadata.id))
                     .limit(limit)
                 )
             ).all()
         return [
-            TagFilmRaw(metadata_id=meta_id, tags=list(tags or []), raw_tags=[], number=number)
-            for meta_id, number, tags in rows
+            TagFilmRaw(
+                metadata_id=meta_id,
+                tags=list(tags or []),
+                raw_tags=[],
+                number=number,
+                tags_locked=str(MetadataField.TAGS) in (locked or []),
+            )
+            for meta_id, number, tags, locked in rows
             if meta_id is not None
         ]
 

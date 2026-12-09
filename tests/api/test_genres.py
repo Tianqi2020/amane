@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import TaskType
+from amane.db.repo_types import GenreReviewDraft
 from amane.enums import GenreMappingAction, GenreMappingOrigin
 from amane.parsing.genre_canon import genre_key, load_genres
 
@@ -130,3 +131,38 @@ async def test_review_list_and_manual_decision(client: AsyncClient, repo: Reposi
 )
 async def test_decision_rejects_invalid_requests(client: AsyncClient, body: dict[str, str]) -> None:
     assert (await client.put("genres/mappings", json=body)).status_code in (400, 404, 422)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_review_rows_of_the_same_tag_merge_and_judgement_reaches_raw_names(
+    client: AsyncClient, repo: Repository
+) -> None:
+    await repo.upsert_metadata("GNC-1", tags=["秘密写法"])
+    await repo.upsert_metadata("GNC-2", tags=["ひみつの写法"])  # 影片上还留着原文
+    await repo.add_genre_reviews([GenreReviewDraft("秘密写法", "ひみつの写法")])
+    await repo.add_genre_reviews([GenreReviewDraft("ひみつの写法")])  # 另一条路径按原文记过一行
+
+    listed = (await client.get("genres/reviews")).json()
+
+    assert listed["total"] == 1  # 同一个标签只出一行
+    item = listed["items"][0]
+    assert (item["source_name"], item["raw_names"], item["film_count"]) == ("秘密写法", ["ひみつの写法"], 2)
+
+    done = await client.put("genres/mappings", json={"source_name": "秘密写法", "action": "map", "code": NTR})
+    assert done.status_code == 204
+    rows = await repo.get_genre_mappings([genre_key("秘密写法"), genre_key("ひみつの写法")])
+    assert {r.source_name: (r.action, r.origin) for r in rows.values()} == {
+        "秘密写法": (GenreMappingAction.MAP, GenreMappingOrigin.MANUAL),
+        "ひみつの写法": (GenreMappingAction.MAP, GenreMappingOrigin.MANUAL),
+    }
+    assert (await client.get("genres/reviews")).json()["total"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keep_can_join_an_existing_group_only(client: AsyncClient, repo: Repository) -> None:
+    ok = await client.put("genres/mappings", json={"source_name": "某种奇幻", "action": "keep", "keep_as": "奇幻"})
+    assert ok.status_code == 204
+    row = (await repo.get_genre_mappings([genre_key("某种奇幻")]))[genre_key("某种奇幻")]
+    assert (row.action, row.keep_name) == (GenreMappingAction.KEEP, "奇幻")
+    bad = await client.put("genres/mappings", json={"source_name": "某种奇幻", "action": "keep", "keep_as": "没有的组"})
+    assert bad.status_code == 400

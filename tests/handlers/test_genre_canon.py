@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import select
 
 from amane.config import HotSettings
 from amane.db.models import GenreMapping, Metadata, MetadataTag, Tag, TagTranslation, TaskType
@@ -187,10 +188,7 @@ async def test_llm_round_one_and_two(repo: Repository) -> None:
             GenreVerdict(tag="乙写法", action=GenreMappingAction.KEEP, confidence=0.5, reason="拿不准"),
             GenreVerdict(tag="丙写法", action=GenreMappingAction.ATTR, confidence=0.6, reason="像属性"),
         ],
-        [
-            GenreVerdict(tag="乙写法", action=GenreMappingAction.KEEP, confidence=0.75, reason="证据足"),
-            GenreVerdict(tag="丙写法", action=GenreMappingAction.ATTR, confidence=0.6, reason="仍拿不准"),
-        ],
+        [GenreVerdict(tag="乙写法", action=GenreMappingAction.KEEP, confidence=0.75, reason="证据足")],
     )
 
     outcome = await _handler(repo, judge=judge).handle(GenreCanonicalizePayload())
@@ -198,12 +196,13 @@ async def test_llm_round_one_and_two(repo: Repository) -> None:
     assert outcome.result is not None
     assert outcome.result.llm_decided == 2 and outcome.result.pending_review == 1
     assert [with_evidence for _, with_evidence in judge.calls] == [False, True]
-    assert [item.name for item in judge.calls[1][0]] == ["乙写法", "丙写法"]
+    # 大模型说「属性丢弃」的一律只进待审, 不再追问第二轮, 也不删标签.
+    assert [item.name for item in judge.calls[1][0]] == ["乙写法"]
     assert await _tags_of(repo, "AAA-001") == ["凌辱", "乙写法", "丙写法", "巨乳"]
     rows = await repo.get_genre_mappings([genre_key(n) for n in ("甲写法", "乙写法", "丙写法")])
     assert rows[genre_key("甲写法")].origin is GenreMappingOrigin.LLM
     assert (
-        rows[genre_key("丙写法")].action is GenreMappingAction.REVIEW and "仍拿不准" in rows[genre_key("丙写法")].reason
+        rows[genre_key("丙写法")].action is GenreMappingAction.REVIEW and "属性丢弃" in rows[genre_key("丙写法")].reason
     )
 
 
@@ -248,6 +247,109 @@ async def test_seed_does_not_overwrite_existing_rows(repo: Repository) -> None:
 
     await repo.set_genre_mapping("羞辱", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="羞辱")
     added = await repo.seed_genre_mappings(load_seed())
-    assert added == 350
+    assert added == 352
     row: GenreMapping = (await repo.get_genre_mappings([genre_key("羞辱")]))[genre_key("羞辱")]
     assert row.origin is GenreMappingOrigin.MANUAL and row.action is GenreMappingAction.KEEP
+
+
+async def test_llm_verdict_not_counted_when_a_manual_row_exists(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["甲写法"]})
+    await repo.set_genre_mapping("甲写法", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="甲写法")
+    code = next(g.code for g in load_genres() if g.ja == "凌辱")
+    judge = FakeJudge([GenreVerdict(tag="甲写法", action=GenreMappingAction.MAP, code=code, confidence=0.95)])
+    outcome = await _handler(repo, judge=judge).handle(GenreCanonicalizePayload())
+    assert outcome.result is not None and outcome.result.llm_decided == 0 and not judge.calls
+    assert await _tags_of(repo, "AAA-001") == ["甲写法"]
+
+
+async def test_films_with_locked_tags_are_skipped(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["寝取", "高清"], "AAA-002": ["寝取"]})
+    async with repo._write_session() as session:
+        meta = (await session.exec(select(Metadata).where(Metadata.number == "AAA-001"))).one()
+        meta.locked_fields = [str(MetadataField.TAGS)]
+        session.add(meta)
+        await session.commit()
+    outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
+    assert outcome.result is not None
+    assert (outcome.result.skipped_locked, outcome.result.films_changed) == (1, 1)
+    assert await _tags_of(repo, "AAA-001") == ["寝取", "高清"]
+    assert await _tags_of(repo, "AAA-002") == ["NTR"]
+
+
+async def test_glued_four_p_is_counted_as_split_not_dropped(repo: Repository) -> None:
+    await _seed(repo, {"AAA-001": ["巨乳·4P"]})
+    outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
+    assert outcome.result is not None
+    assert (outcome.result.split, outcome.result.attr_dropped) == (1, 0)
+    assert await _tags_of(repo, "AAA-001") == ["巨乳", "多P"]
+
+
+class DictTranslator:
+    """翻译器替身: 按字典翻, 记下每次调用的原文."""
+
+    def __init__(self, table: dict[str, str]) -> None:
+        self.table = table
+        self.calls: list[str] = []
+
+    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+        self.calls.append(text)
+        return self.table[text]
+
+
+async def test_translation_is_batched_and_translated_name_is_recorded_with_raw(repo: Repository) -> None:
+    translator = DictTranslator({"ひみつの写法": "秘密写法", "ないしょの写法": "内绪写法"})
+    service = GenreCanonService(repo, Language.ZH_CN, [], translator=translator)
+
+    outcome = await service.canonicalize(["ひみつの写法", "ないしょの写法", "ひみつの写法"])
+
+    assert outcome.tags == ["秘密写法", "内绪写法"]
+    assert sorted(translator.calls) == ["ないしょの写法", "ひみつの写法"]
+    rows = await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
+    assert {(r.source_name, tuple(r.raw_names)) for r in rows} == {
+        ("秘密写法", ("ひみつの写法",)),
+        ("内绪写法", ("ないしょの写法",)),
+    }
+    assert not await repo.get_genre_mappings([genre_key("ひみつの写法")])  # 原文不单独记一行
+
+
+async def test_translated_name_that_is_already_mapped_is_followed(repo: Repository) -> None:
+    code = next(g.code for g in load_genres() if g.ja == "凌辱")
+    await repo.set_genre_mapping("秘密写法", GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code)
+    await repo.set_genre_mapping("废写法", GenreMappingAction.ATTR, GenreMappingOrigin.MANUAL)
+    await repo.set_genre_mapping("规范写法", GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL, keep_name="规范写法")
+    translator = DictTranslator({"ひみつの写法": "秘密写法", "すたれた写法": "废写法", "きまった写法": "规范写法"})
+    service = GenreCanonService(repo, Language.ZH_CN, [], translator=translator)
+
+    outcome = await service.canonicalize(["ひみつの写法", "すたれた写法", "きまった写法"])
+
+    assert outcome.tags == ["凌辱", "规范写法"]
+    assert not await repo.list_genre_mappings(actions=[GenreMappingAction.REVIEW])
+
+
+async def test_final_names_go_through_governance_rules(repo: Repository) -> None:
+    from amane.db.models import FacetKind, FacetRule, FacetRuleAction
+
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="NTR", action=FacetRuleAction.BLOCK))
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="多P", action=FacetRuleAction.ALIAS, target_name="群交"))
+        await session.commit()
+
+    outcome = await GenreCanonService(repo, Language.ZH_CN, []).canonicalize(["寝取", "3P・4P", "巨乳"])
+
+    assert outcome.tags == ["群交", "巨乳"]  # 被屏蔽的不写, 别名按规则改走
+
+
+async def test_targeted_run_finds_films_by_raw_name_of_a_review_row(repo: Repository) -> None:
+    from amane.db.repo_types import GenreReviewDraft
+
+    await _seed(repo, {"AAA-001": ["ひみつの写法", "巨乳"], "AAA-002": ["別の写法"]})
+    code = next(g.code for g in load_genres() if g.ja == "凌辱")
+    await repo.add_genre_reviews([GenreReviewDraft("秘密写法", "ひみつの写法")])
+    for name in ("秘密写法", "ひみつの写法"):
+        await repo.set_genre_mapping(name, GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code)
+
+    outcome = await _handler(repo).handle(GenreCanonicalizePayload(tags=["秘密写法"], use_llm=False))
+
+    assert outcome.result is not None and outcome.result.films_changed == 1
+    assert await _tags_of(repo, "AAA-001") == ["凌辱", "巨乳"]
+    assert await _tags_of(repo, "AAA-002") == ["別の写法"]
