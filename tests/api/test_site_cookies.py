@@ -128,3 +128,37 @@ async def test_login_test_unsupported_site_and_no_cookie(client: HttpxClient) ->
     assert (body["state"], body["reason"]) == (None, "unsupported")
     body = (await client.post("config/sites/javlibrary/cookies/test")).json()
     assert (body["state"], body["reason"]) == ("unknown", "no_cookie")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_cookie_value_edit_drops_stale_expiry(
+    client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """手工改同名 cookie 的值, 旧过期时间同步作废: 新值照常发送, 没改的项过期记录保留 (Q72)."""
+    text = _export(_c("dm", expirationDate=PAST), _c("keep", expirationDate=FUTURE), _c("tmp", expirationDate=FUTURE))
+    await client.post("config/sites/javlibrary/cookies/import", json={"text": text})
+
+    def site_entry() -> dict[str, Any]:
+        return app.state.runtime.config.hot.scraping.site_config["javlibrary"].model_dump(mode="json")
+
+    entry = site_entry()
+    entry["cookie"] = {**entry["cookie"], "dm": "NEW-VALUE"}  # dm 改值; tmp 值与过期记录原样带回
+    patched = await client.patch("config", json={"scraping": {"site_config": {"javlibrary": entry}}})
+    assert patched.status_code == 200, patched.text
+
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    assert site.cookie["dm"] == "NEW-VALUE"
+    assert site.cookie_expires == {"keep": float(FUTURE), "tmp": float(FUTURE)}
+
+    seen = _stub(app, monkeypatch, '<a href="logout.php">x</a>')
+    body = (await client.post("config/sites/javlibrary/cookies/test")).json()
+    assert "dm" in body["sent_cookies"]
+    assert seen == [{"dm": "NEW-VALUE", "keep": SECRET, "tmp": SECRET}]
+
+    # 导入自己写的新过期时间不受影响: 值变了而且过期时间也变了.
+    await client.post(
+        "config/sites/javlibrary/cookies/import",
+        json={"text": _export({**_c("dm", expirationDate=FUTURE), "value": "IMPORTED"}), "mode": "merge"},
+    )
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    assert site.cookie["dm"] == "IMPORTED" and site.cookie_expires["dm"] == float(FUTURE)
