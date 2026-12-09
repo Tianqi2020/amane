@@ -87,7 +87,7 @@ def test_page_number(number: str, expected: str | None) -> None:
         ("GVH-801", True),
         ("gvh801", True),
         ("TKGVH-801", True),
-        ("AA-001", True),
+        ("AA-001", False),  # 两字母与泛用短前缀 (占比 <95%) 不进内置表, 用户可走 extra_number_prefixes
         ("SSIS-001", False),
         ("GV-801", False),  # 前缀必须整段相等
         ("", False),
@@ -98,3 +98,19 @@ def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool)
 
     assert crawler.accepts(SearchQuery(number=number)) is accepted
     web.get_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_page_with_other_number_is_rejected() -> None:
+    """站点把入参转到相近番号的另一部时, 页面自报的品番与请求不一致就是未命中."""
+    crawler, _ = _crawler("gvh-801.html")
+
+    assert await crawler.fetch(SearchQuery(number="GVH-802")) is None
+
+
+@pytest.mark.asyncio
+async def test_page_without_number_cell_is_rejected() -> None:
+    crawler, web = _crawler("gvh-801.html")
+    web.get_text.return_value = web.get_text.return_value.replace("GVH-801", "")
+
+    assert await crawler.fetch(SearchQuery(number="GVH-801")) is None

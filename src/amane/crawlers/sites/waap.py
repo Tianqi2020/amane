@@ -16,7 +16,7 @@ itemcode 不统一 (``1DT-VDD050`` / ``DTSL001`` / ``ECB173``), 因此先检索 
 from __future__ import annotations
 
 import re
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, unquote, urljoin
 
 from parsel import Selector
 
@@ -85,6 +85,11 @@ class WaapCrawler(Crawler):
 
         number = fields.get("品番", ("", []))[0]
         if not number or number == _NO_VALUE:
+            return None
+        # 检索已按 itemcode 核对过一次; 详情页自报的品番 (``1DT-VDD050`` / ``DTSL001``) 再核一次.
+        wanted = re.search(r"itemcode=([A-Za-z0-9-]+)", url)
+        if wanted is None or _identity(_ITEMCODE, number) != _identity(_ITEMCODE, unquote(wanted.group(1))):
+            self.logger.warning("number mismatch", url=url, found=number)
             return None
 
         title = _clean(" ".join(html.xpath('//ul[@id="pan_list"]/li[last()]//text()').getall()))

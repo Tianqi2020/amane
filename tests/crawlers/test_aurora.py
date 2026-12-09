@@ -132,3 +132,20 @@ def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool)
 
     assert crawler.accepts(SearchQuery(number=number)) is accepted
     assert requested == []
+
+
+@pytest.mark.asyncio
+async def test_product_with_other_number_is_rejected() -> None:
+    """页面自报的作品番号与请求不一致 (站点转到相近品番) 是未命中."""
+    crawler, _ = _crawler(["a", "b", _page("product.html")])
+
+    assert await crawler.fetch(SearchQuery(number="APAO-998")) is None
+
+
+@pytest.mark.asyncio
+async def test_product_without_parsable_number_is_rejected() -> None:
+    page = _page("product.html").replace('<a href="/shop/-/list/p/type=1/lbl=APAO/">APAO</a> -999', "未定")
+    assert "未定" in page
+    crawler, _ = _crawler(["a", "b", page])
+
+    assert await crawler.fetch(SearchQuery(number="APAO-999")) is None

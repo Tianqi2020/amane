@@ -1,7 +1,8 @@
 """DEEP'S 官网: 作品页解析, 不存在判定, 番号写法, 番号路由.
 
-夹具是真实页面, 只裁掉与解析无关的页头页脚与被注释掉的推荐区 (保留 ``<main>`` 内的作品区, 不改任何字段); 网络一律假通道.
-采集: ``curl -x http://127.0.0.1:25970 "https://deeps.net/item/detail.php?mmgo-020"`` (2026-12-09).
+``dveh-999.html`` 是手作的最小页面: 只复刻真实页面的 DOM 结构 (``main`` 内 ``table.t1/t2/t3``、``figure.jacket``、
+``ul.sample_img``、``div.item_content``), 值全是虚构的 (真实作品的题材与简介不适合入库); ``missing.html`` 是真实不存在页
+(``curl -x http://127.0.0.1:25970 "https://deeps.net/item/detail.php?dvdms-99999"``, 2026-12-09). 网络一律假通道.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.sites.deeps import DeepsCrawler, page_slug
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deeps"
-URL = "https://deeps.net/item/detail.php?mmgo-020"
+URL = "https://deeps.net/item/detail.php?dveh-999"
 
 
 def _crawler(page: str) -> tuple[DeepsCrawler, AsyncMock]:
@@ -27,31 +28,22 @@ def _crawler(page: str) -> tuple[DeepsCrawler, AsyncMock]:
 
 @pytest.mark.asyncio
 async def test_hit_parses_all_fields() -> None:
-    crawler, web = _crawler("mmgo-020.html")
+    crawler, web = _crawler("dveh-999.html")
 
-    result = await crawler.fetch(SearchQuery(number="MMGO-020"))
+    result = await crawler.fetch(SearchQuery(number="DVEH-999"))
 
-    # 简介是站点原文整段, 只核对首尾与长度, 其余字段全等.
-    assert result is not None
-    assert result.plot is not None
-    assert result.plot.startswith("お待たせしました！素人ナンパの殿堂マジックミラーシリーズBESTの登場です！")
-    assert result.plot.endswith("２枚組10時間の永久保存版です！")
-    assert len(result.plot) == 219
     assert result == MediaMetadata(
-        number="MMGO-020",
-        title=(
-            "素人ナンパAV No.１宣言！ＭＭ号＆マジックミラー便 2024年下半期に乗車した本物素人娘 総勢120人の中から極上素人娘50人を厳選収録!! "
-            "プレミアム作品集 ２枚組10時間永久保存版スペシャル!!"
-        ),
+        number="DVEH-999",
+        title="テスト作品 ベスト集",
         studio="ディープス",
-        release="2026-11-03",
-        release_physical="2026-11-03",
-        runtime=600,
-        tags=["素人", "素人顔出し", "【ベスト・総集編】"],
-        series="ザ・マジックミラー／MM号（旧称：マジックミラー号）",
-        plot=result.plot if result else None,
-        thumb_urls=["https://deeps.net/item/img/mmgo/mmgo-020.jpg"],
-        extrafanart=[f"https://deeps.net/item/sample/mmgo/mmgo-020-{i:04d}.jpg" for i in range(1, 11)],
+        release="2026-05-08",
+        release_physical="2026-05-08",
+        runtime=240,
+        tags=["ドラマ", "ベスト・総集編"],
+        series="テストシリーズ",
+        plot="架空のテスト作品の紹介文です。\n二段落目の紹介文です。",
+        thumb_urls=["https://deeps.net/item/img/dveh/dveh-999.jpg"],
+        extrafanart=[f"https://deeps.net/item/sample/dveh/dveh-999-{i:04d}.jpg" for i in range(1, 4)],
         source_url=URL,
     )
     # 出演栏是企划描述、监督栏是制作公司: 都不进 actors / directors.
@@ -63,6 +55,22 @@ async def test_hit_parses_all_fields() -> None:
 
 
 @pytest.mark.asyncio
+async def test_page_with_other_number_is_rejected() -> None:
+    """站点把入参转到相近番号的另一部时, 页面自报的品番与请求不一致就是未命中."""
+    crawler, _ = _crawler("dveh-999.html")
+
+    assert await crawler.fetch(SearchQuery(number="DVEH-998")) is None
+
+
+@pytest.mark.asyncio
+async def test_page_without_parsable_number_is_rejected() -> None:
+    crawler, web = _crawler("dveh-999.html")
+    web.get_text.return_value = web.get_text.return_value.replace("DVEH-999 / 3,180", "品番未定 /")
+
+    assert await crawler.fetch(SearchQuery(number="DVEH-999")) is None
+
+
+@pytest.mark.asyncio
 async def test_missing_page_returns_none() -> None:
     """不存在的番号回 200 与「廃盤もしくは存在しません」, 没有作品信息表."""
     crawler, _ = _crawler("missing.html")
@@ -71,9 +79,9 @@ async def test_missing_page_returns_none() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("number", ["MMGO-020", "mmgo020", "MMGO-20", "MMGO 020", "mmgo_020"])
+@pytest.mark.parametrize("number", ["DVEH-999", "dveh999", "DVEH 999", "dveh_999"])
 async def test_number_spellings_hit_same_page(number: str) -> None:
-    crawler, web = _crawler("mmgo-020.html")
+    crawler, web = _crawler("dveh-999.html")
 
     assert await crawler._search(SearchQuery(number=number)) == URL
     web.get_text.assert_not_awaited()
@@ -94,7 +102,7 @@ def test_page_slug_rejects_unshaped_numbers(number: str) -> None:
 
 @pytest.mark.asyncio
 async def test_unshaped_number_sends_no_request() -> None:
-    crawler, web = _crawler("mmgo-020.html")
+    crawler, web = _crawler("dveh-999.html")
 
     assert await crawler.fetch(SearchQuery(number="DVMM")) is None
     web.get_text.assert_not_awaited()
@@ -106,7 +114,7 @@ async def test_unshaped_number_sends_no_request() -> None:
         ("DVDMS-026", True),
         ("dvmm453", True),
         ("TKDVEH-005", True),
-        ("MMGO-020", True),
+        ("DVEH-999", True),
         ("SSIS-001", False),
         ("MIDV-001", False),
         ("DVD-001", False),  # 前缀必须整段相等, 不按开头匹配
@@ -114,7 +122,7 @@ async def test_unshaped_number_sends_no_request() -> None:
     ],
 )
 def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool) -> None:
-    crawler, web = _crawler("mmgo-020.html")
+    crawler, web = _crawler("dveh-999.html")
 
     assert crawler.accepts(SearchQuery(number=number)) is accepted
     web.get_text.assert_not_awaited()
