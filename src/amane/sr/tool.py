@@ -46,6 +46,19 @@ def get_preset_meta(preset: SrPreset) -> PresetMeta:
     return _PRESET_META[preset]
 
 
+def run_scale(preset: SrPreset, outscale: int) -> int:
+    """传给工具 ``-s`` 的倍率; 与目标倍率 ``outscale`` 不同时由 ``sr.post`` 用 Lanczos 缩放到目标.
+
+    realesrgan 的模型都是 4 倍原生, 一律按 4 跑: 实测 ncnn 版 ``-s 2`` 配 realesrgan-x4plus 会把图块拼错位, 不可用;
+    waifu2x 取其支持的倍率里不小于目标的最小一档, 目标是 3 时跑 4 再缩.
+    """
+    pm = _PRESET_META[preset]
+    if pm.tool == SrTool.REALESRGAN:
+        return pm.scale
+    supported = sorted(_TOOL_META[pm.tool].scales)
+    return next((s for s in supported if s >= outscale), supported[-1])
+
+
 ANY_ARCH = "any"
 """架构键通配: 该平台上各架构共用同一个包."""
 

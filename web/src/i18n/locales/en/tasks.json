@@ -89,7 +89,8 @@
     "test_mode_undo": "Undo test mode",
     "series_refresh": "Series works",
     "facet_dedup": "Find duplicates",
-    "nfo_field_sync": "Sync NFO names"
+    "nfo_field_sync": "Sync NFO names",
+    "poster_upscale": "Upscale posters"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -206,6 +207,13 @@
       "failed_one": "result.testModeUndo.failed",
       "failed_other": "result.testModeUndo.failed"
     },
+    "posterUpscale": {
+      "disabled": "Upscaling is off; not run",
+      "upscaled": "Upscaled {{value}}",
+      "placed": "Library posters updated {{value}}",
+      "skipped": "Skipped {{value}}",
+      "failed": "Failed {{value}}"
+    },
     "seriesRefreshed": "Refreshed {{value}}",
     "seriesNewWorks": "New works {{value}}",
     "seriesResolved": "Series linked {{value}}",
@@ -254,7 +262,8 @@
       "test_mode_undo": "Undo test mode",
       "series_refresh": "Series works",
       "facet_dedup": "Find duplicates",
-      "nfo_field_sync": "Sync NFO names"
+      "nfo_field_sync": "Sync NFO names",
+      "poster_upscale": "Upscale posters"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -512,6 +521,24 @@
       "force": {
         "label": "Force overwrite",
         "description": "Overwrite existing images and person fields on the media server"
+      }
+    },
+    "poster_upscale": {
+      "library_id": {
+        "label": "Library",
+        "description": "Only films in this library; leave empty for all libraries"
+      },
+      "media_file_ids": {
+        "label": "Media files",
+        "description": "Only the posters of these media files; leave empty for no limit"
+      },
+      "limit": {
+        "label": "Limit",
+        "description": "Most posters to attempt in one run; leave empty for no limit"
+      },
+      "force": {
+        "label": "Ignore upscaled mark",
+        "description": "Upscale already upscaled posters once more (size and byte thresholds still apply; originals are not kept, so this enlarges the current image again)"
       }
     },
     "series_refresh": {

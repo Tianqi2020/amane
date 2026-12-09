@@ -23,6 +23,8 @@ from ...handlers import (
     NfoFieldSyncResult,
     OrganizePayload,
     OrganizeResult,
+    PosterUpscalePayload,
+    PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
     RefreshPayload,
@@ -68,6 +70,7 @@ TaskResultPayload = Annotated[
     | SemanticIndexResult
     | SemanticBenchmarkResult
     | SeriesRefreshResult
+    | PosterUpscaleResult
     | TestModeUndoResult
     | DiscardResult
     | DiscardRestoreResult
@@ -305,6 +308,10 @@ class SeriesRefreshSubmission(SeriesRefreshPayload):
     type: Literal["series_refresh"]
 
 
+class PosterUpscaleSubmission(PosterUpscalePayload):
+    type: Literal["poster_upscale"]
+
+
 class FacetDedupSubmission(FacetDedupPayload):
     type: Literal["facet_dedup"]
 
@@ -351,6 +358,7 @@ TaskSubmission = Annotated[
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
     | SeriesRefreshSubmission
+    | PosterUpscaleSubmission
     | FacetDedupSubmission,
     Field(discriminator="type"),
 ]
@@ -362,7 +370,8 @@ RoutineSubmission = Annotated[
     | R18ImportSubmission
     | RescrapeSubmission
     | SemanticIndexSubmission
-    | SeriesRefreshSubmission,
+    | SeriesRefreshSubmission
+    | PosterUpscaleSubmission,
     Field(discriminator="type"),
 ]
 
