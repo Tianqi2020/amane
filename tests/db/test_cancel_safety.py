@@ -2,39 +2,92 @@
 
 import asyncio
 import random
+import time
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from amane.db.repos.base import ShieldedSession, run_uncancellable
+import amane.db.shielded as shielded
+from amane.db.engine import create_async_engine_from_path
+from amane.db.profiling import DbLogPolicy
+from amane.db.shielded import new_session, run_uncancellable
+
+_SLOW_CTE = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000000) SELECT count(*) FROM c"
 
 
-async def _writer(engine, *, rows: int) -> None:
-    async with ShieldedSession(engine, expire_on_commit=False) as session:
+async def _writer(engine: AsyncEngine, *, rows: int, slow: bool = False) -> None:
+    """一个事务写两行; 事务内穿插会话与连接两条路径的语句, 末尾提交."""
+    async with new_session(engine) as session:
+        await session.execute(text("INSERT INTO t VALUES (1)"))
         await session.execute(text("INSERT INTO t VALUES (1)"))
         connection = await session.connection()
         for _ in range(rows):
             await connection.exec_driver_sql("SELECT * FROM t")
             await session.execute(text("SELECT * FROM t"))
+        if slow:
+            await session.execute(text(_SLOW_CTE))
         await session.commit()
 
 
-@pytest.mark.asyncio(loop_scope="function")
-async def test_cancel_mid_write_transaction_leaves_no_lock(tmp_path: Path) -> None:
-    """随机时刻取消写事务, 取消后另一连接立即可写; 事务要么整体提交要么整体回滚."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'c.db'}", connect_args={"timeout": 0.5})
+async def _engine(tmp_path: Path, kind: str) -> AsyncEngine:
+    if kind == "plain":
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'c.db'}", connect_args={"timeout": 0.5})
+    else:  # 生产同构: 迁移后的库, busy_timeout 与慢路径监听都在
+        engine = await create_async_engine_from_path(tmp_path / "prod.db", policy=DbLogPolicy())
     async with engine.begin() as conn:
         await conn.exec_driver_sql("CREATE TABLE t(x)")
+    return engine
+
+
+async def _count(engine: AsyncEngine) -> int:
+    async with engine.connect() as conn:
+        return int((await conn.exec_driver_sql("SELECT count(*) FROM t")).scalar_one())
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("kind", ["plain", "production"])
+@pytest.mark.parametrize("double_cancel", [False, True])
+async def test_cancel_mid_write_transaction_leaves_no_lock(tmp_path: Path, kind: str, double_cancel: bool) -> None:
+    """随机时刻取消 (含连续两次) 写事务: 取消后另一连接立即可写; 事务整体提交或整体回滚, 不留半截."""
+    engine = await _engine(tmp_path, kind)
     rng = random.Random(7)
-    for _ in range(60):
+    before = 0
+    for _ in range(40):
         task = asyncio.create_task(_writer(engine, rows=5))
         await asyncio.sleep(rng.random() * 0.006)
         task.cancel()
+        if double_cancel:
+            await asyncio.sleep(0)
+            task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        async with engine.begin() as conn:  # 遗留写锁时这里等满 0.5s 后抛 database is locked
+        after = await _count(engine)
+        assert after - before in (0, 2), "事务只能整体提交或整体回滚"
+        before = after
+        async with engine.begin() as conn:  # 遗留写锁时这里等满忙等超时后抛 database is locked
             await conn.exec_driver_sql("INSERT INTO t VALUES (2)")
+        before += 1
+    await engine.dispose()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_slow_statement_outlives_grace_and_still_releases_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消时语句仍在跑且超过宽限: 继续等它结束 (不放弃取消屏蔽), 之后另一连接立即可写."""
+    monkeypatch.setattr(shielded, "CANCEL_GRACE_S", 0.05)
+    engine = await _engine(tmp_path, "production")
+    task = asyncio.create_task(_writer(engine, rows=1, slow=True))
+    await asyncio.sleep(0.3)  # 慢 CTE 已在执行
+    t0 = time.monotonic()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - t0 > 0.05, "取消应等语句结束, 而不是立即送达"
+    assert await _count(engine) == 0  # 取消送达在提交之前: 整体回滚
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql("INSERT INTO t VALUES (2)")
     await engine.dispose()
 
 
@@ -55,3 +108,15 @@ async def test_run_uncancellable_defers_cancel_until_done() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert finished is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_run_uncancellable_gives_up_on_a_hung_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """非 SQLite 的挂死 (永不结束的操作) 在上限后才被取消, 关停不会无限等."""
+    monkeypatch.setattr(shielded, "CANCEL_GRACE_S", 0.02)
+    monkeypatch.setattr(shielded, "CANCEL_WAIT_LIMIT_S", 0.1)
+    task = asyncio.create_task(run_uncancellable(asyncio.Event().wait()))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)

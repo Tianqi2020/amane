@@ -254,6 +254,44 @@ async def _note_intent_problem(
     await worklog.record(WorkResult.FAILED, number=number, source=intent.source_path, dest=intent.dest_path, note=note)
 
 
+async def _carry_over_subtitles(
+    repo: Repository,
+    media: MediaFile,
+    intent: OrganizeIntent,
+    source_library: Library | None,
+    dest_library: Library | None,
+    safe_dirs: Sequence[Path] | None,
+) -> None:
+    """视频已挪、字幕还留在源目录 (整理被强杀在中途): 把它们按模板落到视频旁 (失败只记警告).
+
+    补排的整理在目标已就位时从视频新位置找字幕, 找不到留在源目录的那些, 所以要在这里补上.
+    """
+    if source_library is None or media.metadata_id is None:
+        return
+    try:
+        sources = await discover_subtitles(Path(intent.source_path), source_library.subtitle_extensions)
+        if not sources:
+            return
+        metadata = await repo.get_metadata(media.metadata_id)
+        if metadata is None:
+            return
+        target = dest_library if dest_library is not None else source_library
+        file_info = parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle)
+        await place_subtitles(
+            sources,
+            video_source=Path(intent.source_path),
+            video_dest=Path(media.path),
+            library=target,
+            metadata=metadata,
+            file_info=file_info,
+            mode=MoveMode(intent.move_mode) if intent.move_mode else MoveMode.MOVE,
+            safe_dirs=safe_dirs,
+            actor_genders=await repo.get_actor_genders(metadata.actors),
+        )
+    except Exception as exc:
+        logger.warning("organize intent: carrying over subtitles failed", media_file_id=media.id, error=str(exc))
+
+
 async def reconcile_organize_intent(
     repo: Repository, intent: OrganizeIntent, *, safe_dirs: Sequence[Path] | None = None
 ) -> IntentOutcome:
@@ -371,6 +409,7 @@ async def reconcile_organize_intent(
     )
     refreshed = await repo.get_media_file(media_id)
     if refreshed is not None:
+        await _carry_over_subtitles(repo, refreshed, intent, source_library, dest_library, safe_dirs)
         try:
             await repo.enqueue_organize(OrganizePayload(library_id=refreshed.library_id, media_file_ids=[media_id]))
         except Exception as exc:
