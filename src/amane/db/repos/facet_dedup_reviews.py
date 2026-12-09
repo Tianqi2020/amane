@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
@@ -13,6 +13,7 @@ from ..models import (
     Actor,
     ActorAlias,
     FacetDedupReview,
+    FacetDedupSource,
     FacetDedupStatus,
     FacetKind,
     Metadata,
@@ -45,6 +46,7 @@ from .facet_helpers import (
     rename_scalar_facet,
     restore_facet_values,
     revert_rule_changes,
+    swap_actor_display_name,
 )
 
 DEDUP_KINDS: tuple[FacetKind, ...] = (
@@ -55,6 +57,24 @@ DEDUP_KINDS: tuple[FacetKind, ...] = (
     FacetKind.TAG,
 )
 _UNDOABLE = (FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.MERGED)
+
+
+async def _void_sougouwiki_pending(
+    session: AsyncSession, kind: FacetKind, gone: Collection[str], *, keep_id: int | None = None
+) -> None:
+    """改名或并掉之后, 涉及已不存在的名字 (``gone``) 的 sougouwiki 待审行作废; ``keep_id`` 那一行不动."""
+    if not gone:
+        return
+    stmt = select(FacetDedupReview).where(
+        col(FacetDedupReview.kind) == kind,
+        col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+        col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+    )
+    for row in (await session.exec(stmt)).all():
+        if row.id != keep_id and not set(row.names).isdisjoint(gone):
+            await session.delete(row)
+
+
 _PREFIX_RE = re.compile(r"[A-Za-z]+")
 _PREFIX_LIMIT = 3
 
@@ -227,6 +247,16 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             )
             return [frozenset(names) for names in (await session.exec(stmt)).all()]
 
+    async def facet_name_pinned(self, kind: FacetKind, name: str) -> bool:
+        """用户亲手把某个实体改成了 ``name`` (``status=renamed`` 的标记行); 自动来源不再改动这个展示名."""
+        async with self._session() as session:
+            stmt = select(FacetDedupReview.id).where(
+                col(FacetDedupReview.kind) == kind,
+                col(FacetDedupReview.status) == FacetDedupStatus.RENAMED,
+                col(FacetDedupReview.decided_canonical) == name,
+            )
+            return (await session.exec(stmt)).first() is not None
+
     async def replace_pending_facet_dedup(
         self, kind: FacetKind, drafts: Sequence[tuple[FacetGroupDraft, dict[str, int]]]
     ) -> list[FacetDedupReview]:
@@ -235,9 +265,26 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(session)
             await session.exec(
                 sqla_delete(FacetDedupReview).where(
-                    col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+                    col(FacetDedupReview.kind) == kind,
+                    col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                    col(FacetDedupReview.source) != FacetDedupSource.SOUGOUWIKI,
                 )
             )
+            # sougouwiki 的待审行由演员刮削与存量核对逐条追加, 查重不重算它们; 只清掉过时的:
+            # 名字已对不上现存的展示名, 或这次查重给出了同一组名字.
+            fresh = {frozenset(draft.names) for draft, _counts in drafts}
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == kind,
+                col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+            )
+            for row in (await session.exec(stmt)).all():
+                wanted = set(row.names)
+                if frozenset(wanted) in fresh or len(await _entities_by_name(session, kind, list(wanted))) < len(
+                    wanted
+                ):
+                    await session.delete(row)
+            await session.flush()
             rows = [
                 FacetDedupReview(
                     kind=draft.kind,
@@ -256,6 +303,93 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             for row in rows:
                 await session.refresh(row)
             return rows
+
+    async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
+        """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            wanted = frozenset(draft.names)
+            known = (
+                await session.exec(
+                    select(FacetDedupReview.names, FacetDedupReview.status).where(
+                        col(FacetDedupReview.kind) == draft.kind,
+                        col(FacetDedupReview.status).in_(
+                            [FacetDedupStatus.PENDING, FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE]
+                        ),
+                    )
+                )
+            ).all()
+            for names, status in known:
+                if (status is FacetDedupStatus.PENDING and frozenset(names) == wanted) or (
+                    status is not FacetDedupStatus.PENDING and wanted <= frozenset(names)
+                ):
+                    return None
+            found = await _entities_by_name(session, draft.kind, draft.names)
+            if len(found) < len(wanted):
+                return None
+            counts: dict[str, int] = {}
+            for name, entity in found.items():
+                assert entity.id is not None
+                item = await get_facet(session, draft.kind, entity.id)
+                counts[name] = item.count if item is not None else 0
+            row = FacetDedupReview(
+                kind=draft.kind,
+                names=list(draft.names),
+                counts={name: counts[name] for name in draft.names},
+                suggested_canonical=draft.suggested_canonical,
+                confidence=draft.confidence,
+                reason=draft.reason,
+                source=draft.source,
+                status=FacetDedupStatus.PENDING,
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def rename_actor_with_review(
+        self, actor_id: int, new_name: str, draft: FacetGroupDraft
+    ) -> FacetGroupMerge | None:
+        """切换演员展示名 (旧名进别名, 影片出演者批量改写), 并在同一事务里记一条已自动合并的审核行供撤销.
+
+        演员不存在、名字没变或新名已是另一个演员的展示名时返回 ``None``, 什么都不写.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            actor = await session.get(Actor, actor_id)
+            if actor is None or actor.name == new_name:
+                return None
+            if (await _entities_by_name(session, FacetKind.ACTOR, [new_name])).get(new_name) is not None:
+                return None
+            old_name = actor.name
+            item = await get_facet(session, FacetKind.ACTOR, actor_id)
+            films = item.count if item is not None else 0
+            change = await rename_link_facet(session, LINK_FACETS[FacetKind.ACTOR], actor_id, new_name)
+            record = MergeRecord(
+                canonical=new_name,
+                sources=[old_name],
+                renamed_from=old_name,
+                changes=change.changes,
+                rule_changes=change.rule_changes,
+            )
+            row = FacetDedupReview(
+                kind=FacetKind.ACTOR,
+                names=[old_name, new_name],
+                counts={old_name: films, new_name: films},
+                suggested_canonical=new_name,
+                confidence=draft.confidence,
+                reason=draft.reason,
+                source=draft.source,
+                status=FacetDedupStatus.AUTO_MERGED,
+                decided_canonical=new_name,
+                affected=record.model_dump(mode="json"),
+                decided_at=_utcnow(),
+            )
+            session.add(row)
+            await _void_sougouwiki_pending(session, FacetKind.ACTOR, [old_name])
+            await session.commit()
+            await session.refresh(row)
+            return FacetGroupMerge(review=row, change=change)
 
     async def reject_facet_dedup(self, review_id: int) -> FacetDedupReview | None:
         """记为「不是同一个」. 不存在返回 None; 不是待审抛 ``ValueError``."""
@@ -362,6 +496,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             row.affected = record.model_dump(mode="json")
             row.decided_at = now
             session.add(row)
+            await _void_sougouwiki_pending(session, kind, record.sources, keep_id=existing.id if existing else None)
             await session.commit()
             await session.refresh(row)
             return FacetGroupMerge(review=row, change=combined)
@@ -412,12 +547,19 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 if record.renamed_from and canonical_entity is not None:
                     taken = await _entities_by_name(session, kind, [record.renamed_from])
                     if record.renamed_from not in taken:
-                        await session.exec(
-                            sqla_delete(ActorAlias).where(
-                                col(ActorAlias.actor_id) == canonical_entity.id,
-                                col(ActorAlias.name) == record.renamed_from,
+                        if review.source is FacetDedupSource.SOUGOUWIKI and record.sources == [record.renamed_from]:
+                            # sougouwiki 的改名是展示名与别名互换; 撤销换回去, 新名仍挂在别名里 (改名前的状态).
+                            assert isinstance(canonical_entity, Actor)
+                            await swap_actor_display_name(
+                                session, canonical_entity, record.canonical, record.renamed_from
                             )
-                        )
+                        else:
+                            await session.exec(
+                                sqla_delete(ActorAlias).where(
+                                    col(ActorAlias.actor_id) == canonical_entity.id,
+                                    col(ActorAlias.name) == record.renamed_from,
+                                )
+                            )
                         canonical_entity.name = record.renamed_from
                         canonical_entity.updated_at = _utcnow()
                         session.add(canonical_entity)

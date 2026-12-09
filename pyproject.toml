@@ -115,6 +115,8 @@ unresolved-import = "ignore"
 testpaths = ["tests"]
 pythonpath = ["tests"]
 asyncio_mode = "strict"
+# 单个测试超过 10 分钟时打印所有线程调用栈 (不中止), 卡死时能看出是哪个测试、停在哪一行.
+faulthandler_timeout = 600
 
 [tool.coverage.run]
 source = ["amane"]

@@ -477,6 +477,7 @@
   },
   "dedup": {
     "find": "查找重复",
+    "actorHint": "会逐个演员到 sougouwiki 核对艺名: 改成最新艺名、并入重复的演员, 演员多时可能较久.",
     "submitted": "已开始查找重复.",
     "openReviews": "去审核页「分类重名」查看"
   },

@@ -25,6 +25,13 @@ class ActorMetadata(BaseModel):
     source_url: str | None = None
     # 源站相对路径; 存入 raw 便于溯源, 不参与聚合标量.
     content_path: str | None = None
+    # 以下三项只进 raw, 不参与聚合标量: 演员改名与同名判定由演员刮削处理读它们 (见 sougouwiki).
+    current_name: str | None = None
+    """来源认为的最新艺名."""
+    film_numbers: list[str] = Field(default_factory=list)
+    """来源页面列出的作品番号 (大写), 用于确认页面与库里的演员是同一人."""
+    fetched_at: str | None = None
+    """取到该快照的 UTC 时间 (ISO 8601), 存量核对据此判断快照是否过期."""
 
     @field_validator("name")
     @classmethod
