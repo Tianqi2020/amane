@@ -120,7 +120,6 @@ class NagaeCrawler(Crawler):
             html, '//div[@class="product-artwork"]//a/@href', '//div[@class="product-artwork"]//img/@src'
         )
         gallery = extract_all_texts(html, '//div[contains(@class,"psgal")]//figure//a/@href')
-        trailer = extract_text(html, '//dl[contains(@class,"product-sample")]//iframe/@src')
 
         return MediaMetadata(
             number=matched,
@@ -136,6 +135,5 @@ class NagaeCrawler(Crawler):
             poster_urls=[urljoin(url, poster)] if poster else [],
             thumb_urls=[urljoin(url, cover)] if cover else [],
             extrafanart=[urljoin(url, g) for g in gallery],
-            trailer_urls=[trailer] if trailer else [],
             source_url=url,
         )
