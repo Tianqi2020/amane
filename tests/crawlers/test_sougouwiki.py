@@ -31,8 +31,8 @@ BASE = "https://seesaawiki.jp"
 
 
 def _page(name: str) -> str:
-    # 真实页面是 EUC-JP; 个别字节不合法, 与爬虫同样按替换处理.
-    return gzip.decompress((FIXTURES / f"{name}.html.gz").read_bytes()).decode("euc-jp", "replace")
+    # 站点字节是 eucJP-ms (含 NEC 选定扩展), 严格按 euc_jis_2004 解码不报错.
+    return gzip.decompress((FIXTURES / f"{name}.html.gz").read_bytes()).decode("euc_jis_2004")
 
 
 def _url(name: str) -> str:
@@ -72,6 +72,8 @@ _URL_CASES: list[tuple[str, str, str | None]] = [
     ("只有空白", "   ", None),
     ("EUC-JP 编码不了的字符", "Aika😀", None),
     ("简体字不在 EUC-JP 里", "关晓彤", None),
+    ("异体字换成常用字再编码", "髙橋ひとみ", "%B9%E2%B6%B6%A4%D2%A4%C8%A4%DF"),
+    ("异体字换不了的仍是空", "髙😀", None),
 ]
 
 
@@ -132,6 +134,9 @@ _CURRENT_CASES: list[tuple[str, list[str], str, list[SougouWork], str]] = [
     ("按日期而不是页面顺序取最新", ["旧", "新"], "旧", [_work("2001/01/01", "旧 旧"), _work("2024/01/01", "新")], "旧"),
     ("页面名不在标题里", ["旧", "新"], "别名", [_work("2024/01/01", "新")], "新"),
     ("全半角与大小写折叠", ["Aika", "新"], "新", [_work("2024/01/01", "ＡＩＫＡ ａｉｋａ")], "Aika"),
+    ("短名不吃长名", ["彩伽", "河北彩伽"], "彩伽", [_work("2024/01/01", "河北彩伽 河北彩伽", ("彩伽",))], "河北彩伽"),
+    ("短名自己出现仍计数", ["彩伽", "河北彩伽"], "彩伽", [_work("2024/01/01", "河北彩伽", ("彩伽", "彩伽"))], "彩伽"),
+    ("长短名相互包含只算最长", ["彩", "彩伽", "河北彩伽"], "彩", [_work("2024/01/01", "河北彩伽 彩伽")], "彩伽"),
 ]
 
 
