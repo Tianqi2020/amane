@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import structlog
 
+from ..db.models import FacetKind
+from ..db.repo_types import FacetChange, TagTranslationSnapshot
 from ..db.repository import Repository
 from ..enums import Language, MetadataField
 from ..llm.protocol import Translator
@@ -121,3 +123,27 @@ class TagTranslator:
         # 并发刮削同一个新标签时只有一行落表, 其余读回已有的那一行, 译名以表为准.
         row = await self._repo.add_tag_translation(source, translated, target)
         return row.translated
+
+
+async def follow_tag_translations(
+    repo: Repository, kind: FacetKind, change: FacetChange, *, review_id: int | None = None
+) -> None:
+    """标签改名或合并后, 译名表里译名为旧名的行跟着改成新名, 之后刮削同一个原文得到的就是新名.
+
+    给了 ``review_id`` (重名合并) 时, 把被改的行改动前的值记进审核行, 撤销时还原.
+    译名表跟随只是顺带: 任何失败只记警告, 不挡住后面的 NFO 同步.
+    """
+    if kind is not FacetKind.TAG:
+        return
+    changed: list[TagTranslationSnapshot] = []
+    for rename in change.renames:
+        try:
+            changed.extend(await repo.follow_tag_translation_rename(rename.old, rename.new))
+        except Exception as e:
+            logger.warning("tag translation follow failed", old=rename.old, new=rename.new, error=str(e))
+    if review_id is None or not changed:
+        return
+    try:
+        await repo.record_facet_dedup_translation_rows(review_id, changed)
+    except Exception as e:
+        logger.warning("tag translation snapshot not recorded", review_id=review_id, error=str(e))

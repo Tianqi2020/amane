@@ -10,7 +10,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...enums import Language
 from ...utils.name_key import match_key
 from ..models import FacetKind, Tag, TagTranslation
-from ..repo_types import FacetChange, FacetRename, MetadataFacetChange, TagTranslationChange, _utcnow
+from ..repo_types import (
+    FacetChange,
+    FacetRename,
+    MetadataFacetChange,
+    TagTranslationChange,
+    TagTranslationSnapshot,
+    _utcnow,
+)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet
 
@@ -136,8 +143,12 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
 
         返回改动的行数. 之后刮削同一个原文得到的就是用户改后的名字.
         """
+        return len(await self.follow_tag_translation_rename(old_name, new_name))
+
+    async def follow_tag_translation_rename(self, old_name: str, new_name: str) -> list[TagTranslationSnapshot]:
+        """同 ``sync_tag_translation_rename``, 返回被改的行改动前的值 (重名合并据此支持撤销)."""
         if old_name == new_name:
-            return 0
+            return []
         async with self._write_session() as session:
             await acquire_write_lock(session)
             # 按比对键匹配: 库里的标签可能是另一种字形的写法, 译名表里仍是原来的写法.
@@ -147,6 +158,11 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 for row in (await session.exec(select(TagTranslation))).all()
                 if match_key(row.translated) == old_key
             ]
+            snapshots = [
+                TagTranslationSnapshot(id=row.id, translated=row.translated, manual=row.manual)
+                for row in rows
+                if row.id is not None
+            ]
             now = _utcnow()
             for row in rows:
                 row.translated = new_name
@@ -154,7 +170,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 row.updated_at = now
                 session.add(row)
             await session.commit()
-            return len(rows)
+            return snapshots
 
 
 async def _move_library_tag(session: AsyncSession, old_name: str, new_name: str) -> FacetChange | None:

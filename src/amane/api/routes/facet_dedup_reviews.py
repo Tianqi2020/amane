@@ -7,7 +7,9 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FacetDedupReview, FacetDedupStatus, FacetKind
 from ...handlers.nfo_field_sync import reverse_sync_payloads
+from ...handlers.tag_translation import follow_tag_translations
 from ...parsing import is_vr_tag
+from ...utils.glyphs import to_target_glyphs
 from ..deps import ConfigDep, RepoDep
 from ..models.facet_dedup_reviews import (
     FacetDedupActionResponse,
@@ -62,6 +64,7 @@ async def merge_facet_dedup_review(
     """把这一组写法并成 ``canonical`` (组内某个写法, 或自填新名); 开了 NFO 同步时提交同步任务.
 
     ``names`` 只合并组里的一部分时至少要两个; 新名字落在影片最多的那个实体上并把其余并入.
+    标签翻译开着且目标是中文时, 标签的标准名会转成目标字形 (合并写下的别名不会是「中文 → 日文」).
     已处理的项返回 409; 组里的实体已被别处合并掉、不够合并时也返回 409, 请重新查重.
     """
     review = await repo.get_facet_dedup_review(review_id)
@@ -77,12 +80,16 @@ async def merge_facet_dedup_review(
         raise HTTPException(status_code=422, detail="要合并的写法必须是这一组里的至少两个")
     if review.kind == FacetKind.TAG and any(is_vr_tag(name) for name in names) and not is_vr_tag(canonical):
         raise HTTPException(status_code=422, detail="这一组里有 VR 的固定写法, 标准名必须选它")
+    glyph_target = config.hot.tag_glyph_target()
+    if review.kind == FacetKind.TAG and glyph_target is not None and not is_vr_tag(canonical):
+        canonical = to_target_glyphs(canonical, glyph_target)
     try:
         merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     if merged is None:
         raise HTTPException(status_code=409, detail="这一组的名字已经变了, 请重新查找重复")
+    await follow_tag_translations(repo, review.kind, merged.change, review_id=review_id)
     task_ids = await submit_change_sync(repo, config, review.kind, merged.change, reorganize=req.reorganize)
     logger.info("facet dedup merged", review_id=review_id, kind=review.kind, canonical=canonical, sync_tasks=task_ids)
     return FacetDedupActionResponse(review=_item(merged.review), sync_task_ids=task_ids)
