@@ -73,6 +73,9 @@ from .media import (
     to_media_file_response,
 )
 from .metadata import (
+    CompletenessEntry,
+    CompletenessStatsItem,
+    CompletenessStatsResponse,
     CropPosterRequest,
     DiscardArchiveStatus,
     FilePhaseSummary,
@@ -121,6 +124,14 @@ from .schedules import (
     ScheduleUpdateRequest,
 )
 from .semantic import SemanticDiagnosticsResponse, SemanticModelCounts, SemanticStatusResponse
+from .site_cookies import (
+    CookieImportRequest,
+    CookieImportResponse,
+    CookieItemResponse,
+    CookieListResponse,
+    CookieSkippedResponse,
+    CookieTestResponse,
+)
 from .system import DesktopResponse, ReleaseResponse
 from .task_groups import (
     TaskGroupClearRequest,
@@ -152,6 +163,7 @@ from .tasks import (
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
     SeriesRefreshSubmission,
+    TagTranslateLeftoverSubmission,
     TagTranslationRepairSubmission,
     TaskBatchAction,
     TaskBatchRequest,
@@ -168,6 +180,7 @@ from .tasks import (
     TaskWorkerHoldRequest,
     TaskWorkerResponse,
     UpscaleSubmission,
+    VideoInfoBackfillSubmission,
 )
 from .test_mode import (
     TestModeClearResiduesResponse,
@@ -200,9 +213,18 @@ __all__ = [
     "CommentCreateRequest",
     "CommentResponse",
     "CommentUpdateRequest",
+    "CompletenessEntry",
+    "CompletenessStatsItem",
+    "CompletenessStatsResponse",
     "ConnectivityCheckRequest",
     "ConnectivityItemResponse",
     "ConnectivityReportResponse",
+    "CookieImportRequest",
+    "CookieImportResponse",
+    "CookieItemResponse",
+    "CookieListResponse",
+    "CookieSkippedResponse",
+    "CookieTestResponse",
     "CropAvatarRequest",
     "CropBoxRequest",
     "CropPosterRequest",
@@ -304,6 +326,7 @@ __all__ = [
     "SemanticModelCounts",
     "SemanticStatusResponse",
     "SeriesRefreshSubmission",
+    "TagTranslateLeftoverSubmission",
     "TagTranslationRepairSubmission",
     "TaskBatchAction",
     "TaskBatchRequest",
@@ -338,6 +361,7 @@ __all__ = [
     "UserTagResponse",
     "UserTagsCreateRequest",
     "UserTagsCreateResponse",
+    "VideoInfoBackfillSubmission",
     "normalize_feed_group",
     "path_template_schema",
     "to_media_file_response",

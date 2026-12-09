@@ -10,12 +10,14 @@ from amane.utils.path import (
     is_name_surrogate,
     is_name_surrogate_dir,
     is_resolved_path,
+    link_target,
     nfc_path,
     path_forms,
     path_is_under,
     resolved_path,
+    strip_extended_prefix,
 )
-from tests.helpers import make_junction
+from tests.helpers import make_junction, requires_symlink
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="此测试不适用于 Windows")
@@ -179,6 +181,7 @@ def test_existing_disk_path_tries_nfd(tmp_path: Path) -> None:
 
 
 class TestResolvedPath:
+    @requires_symlink
     def test_alias_resolves_to_target(self, tmp_path: Path) -> None:
         real = tmp_path / "real"
         real.mkdir()
@@ -218,6 +221,7 @@ class TestNameSurrogate:
         assert is_name_surrogate(directory.lstat()) is False
         assert is_name_surrogate_dir(directory) is False
 
+    @requires_symlink
     def test_symlinked_directory_is_not_surrogate(self, tmp_path: Path) -> None:
         """目录符号链接由 ``S_ISLNK`` 覆盖, 不走这一支."""
         real = tmp_path / "real"
@@ -239,3 +243,38 @@ class TestNameSurrogate:
 
         assert is_name_surrogate(link.lstat()) is True
         assert is_name_surrogate_dir(link) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (r"\\?\C:\a\b", r"C:\a\b"),
+        (r"\\?\UNC\host\share\f", r"\\host\share\f"),
+        (r"\\?\Volume{1234}\f", r"\\?\Volume{1234}\f"),
+        (r"C:\a\b", r"C:\a\b"),
+        ("/usr/lib", "/usr/lib"),
+        ("rel/target", "rel/target"),
+    ],
+)
+def test_strip_extended_prefix(text: str, expected: str) -> None:
+    assert strip_extended_prefix(text) == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 专有")
+def test_link_target_of_junction_has_no_extended_prefix(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "jn"
+    make_junction(link, real)
+
+    assert link_target(link) == real
+
+
+@requires_symlink
+def test_link_target_of_symlink_equals_given_target(tmp_path: Path) -> None:
+    real = tmp_path / "real.bin"
+    real.write_bytes(b"x")
+    link = tmp_path / "link.bin"
+    link.symlink_to(real)
+
+    assert link_target(link) == real

@@ -42,7 +42,7 @@ async def test_list(client: AsyncClient, repo: Repository) -> None:
     item = body["items"][0]
     assert (item["number"], item["verdict"], item["confidence"], item["reason"]) == (NUMBER, "no", 0.8, "演员不同")
     assert item["path"].endswith(f"{NUMBER}.mp4") and item["file_duration"] == 6000
-    assert item["differences"] == [{"field": "actors", "nfo": ["甲"], "online": ["乙"]}]
+    assert item["differences"] == [{"field": "actors", "nfo": ["甲"], "online": ["乙"], "site": None}]
     assert (await client.get("identity-reviews", params={"status": "resolved"})).json()["total"] == 0
     assert (await client.get("identity-reviews", params={"status": "bogus"})).status_code == 422
 
@@ -82,3 +82,19 @@ async def test_resolve_errors(client: AsyncClient, repo: Repository, stop_worker
     assert (await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "nope"})).status_code == 422
     assert (await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "same"})).status_code == 200
     assert (await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "same"})).status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_same_reuses_queued_organize(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    from amane.handlers import OrganizePayload
+
+    review_id, media_id = await _seed(repo, auto_organize=True)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+    queued = await repo.create_task(
+        TaskType.ORGANIZE, OrganizePayload(library_id=media.library_id, media_file_ids=[media_id])
+    )
+    resp = await client.post(f"identity-reviews/{review_id}/resolve", json={"action": "same"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["organize_task_ids"] == [queued.id]
+    assert len(await repo.list_tasks(task_types=[TaskType.ORGANIZE])) == 1

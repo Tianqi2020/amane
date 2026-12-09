@@ -19,6 +19,7 @@ import {
   IconSparkles,
   IconTrashX,
   IconUser,
+  IconVideo,
   IconZoomExclamation,
 } from "@tabler/icons-react";
 import type {
@@ -54,8 +55,10 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   series_refresh: IconBooks,
   facet_dedup: IconArrowMerge,
   nfo_field_sync: IconFileText,
+  video_info_backfill: IconVideo,
   poster_upscale: IconArrowsDiagonal,
   tag_translation_repair: IconLanguage,
+  tag_translate_leftover: IconLanguage,
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {
