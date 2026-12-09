@@ -157,7 +157,7 @@ class TestExecuteOrganize:
         assert dest.is_file() and not dest.is_symlink()
         assert not src.exists()
 
-        # SYMLINK 模式在同一位置会撞上 EEXIST: 记失败, 原来的符号链接保持原样.
+        # SYMLINK 模式同样按空闲处理 (台账 Q75): 断链被换成指向源的新符号链接.
         src2 = tmp_path / "MIDV-124.mp4"
         src2.write_text("content")
         target_dir2 = tmp_path / "output2"
@@ -172,8 +172,8 @@ class TestExecuteOrganize:
             mode=MoveMode.SYMLINK,
         )
 
-        assert result2.outcome is PlaceOutcome.FAILED
-        assert dest2.is_symlink()
+        assert result2.outcome is PlaceOutcome.PLACED
+        assert dest2.is_symlink() and dest2.resolve() == src2.resolve()
         assert src2.exists()
 
     @pytest.mark.parametrize("mode", list(MoveMode))
