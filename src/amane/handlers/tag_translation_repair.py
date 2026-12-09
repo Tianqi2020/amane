@@ -9,7 +9,7 @@ import structlog
 
 from ..config import HotSettings
 from ..db.models import FacetKind, TaskType
-from ..db.repo_types import FacetChange, FacetDedupEntity, FacetRename
+from ..db.repo_types import FacetChange, FacetDedupEntity, FacetRename, MechanicalTagTranslation, MetadataFacetChange
 from ..db.repository import Repository
 from ..enums import Language
 from ..parsing import is_vr_tag
@@ -51,19 +51,20 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         if target is None:
             return TaskResult(success=False, error="标签翻译未开启, 或标签的目标语言不是中文")
         run = _Run()
-        await self.report_progress(0, 5, "清理译名表")
-        repaired = await self._repo.delete_mechanical_tag_translations(target)
-        run.result.translations_deleted = len(repaired.deleted)
-        run.result.alias_rules_deleted = repaired.deleted_rules
+        # 先改库里的标签, 最后才删译名行: 中途失败重跑时, 要改回的清单仍在表里.
+        await self.report_progress(0, 5, "清理别名规则")
+        run.result.alias_rules_deleted = await self._repo.delete_non_target_tag_alias_rules(target)
+        rows = await self._repo.list_mechanical_tag_translations()
 
         await self.report_progress(1, 5, "改回被误译的标签")
-        await self._revert_wrong_translations(run, target, repaired.deleted)
+        await self._revert_wrong_translations(run, target, rows)
         await self.report_progress(2, 5, "标签改到目标字形")
         await self._normalize(run, target)
         await self.report_progress(3, 5, "合并同键标签")
         await self._merge_same_key(run, target)
 
-        await self.report_progress(4, 5, "提交 NFO 同步")
+        await self.report_progress(4, 5, "清理译名表并提交 NFO 同步")
+        run.result.translations_deleted = await self._repo.delete_tag_translations([row.id for row in rows])
         run.result.tags_changed = len(run.changed_tags)
         run.result.metadata_affected = len(run.metadata_ids)
         run.result.nfo_sync_tasks = await self._queue_sync(run)
@@ -71,40 +72,101 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         return TaskResult(success=True, result=run.result)
 
     async def _move(self, run: _Run, old: str, new: str) -> None:
-        change = await self._repo.move_library_tag(old, new)
+        alias_target = await self._repo.tag_alias_target(new)
+        if alias_target is not None and alias_target != new:
+            # 新名会被别名规则改走, 改了也会被改回去.
+            run.result.rule_skipped += 1
+            logger.warning("tag repair move skipped by alias rule", old=old, new=new, rule_target=alias_target)
+            return
+        try:
+            change = await self._repo.move_library_tag(old, new, keep_vr=True)
+        except Exception as e:
+            run.result.move_failed += 1
+            logger.warning("tag repair move failed", old=old, new=new, error=str(e))
+            return
         if change is None:
             return
         run.add(change)
         await follow_tag_translations(self._repo, FacetKind.TAG, change, mark_manual=False)
 
-    async def _revert_wrong_translations(self, run: _Run, target: Language, deleted: list[tuple[str, str]]) -> None:
-        """被删译名行的译名在库里还有标签时, 改回原文的目标字形."""
-        sources: dict[str, set[str]] = defaultdict(set)
-        for source, translated in deleted:
-            glyph = to_target_glyphs(source, target)
-            if match_key(translated) != match_key(glyph) and translated != glyph:
-                sources[translated].add(glyph)
-        still_defined = {match_key(name) for name in (await self._repo.tag_translation_map(target)).values()}
-        present: dict[str, list[str]] = defaultdict(list)
-        for entity in await self._repo.list_facet_dedup_entities(FacetKind.TAG):
-            present[entity.match_key].append(entity.name)
-        for translated, glyphs in sorted(sources.items()):
-            key = match_key(translated)
-            if key not in present or key in still_defined:
+    async def _revert_wrong_translations(
+        self, run: _Run, target: Language, rows: list[MechanicalTagTranslation]
+    ) -> None:
+        """被误译的标签按片改回: 只动原文含被删行原文、不含其译名的影片, 且只改这些片的标签."""
+        sources: dict[str, dict[str, str]] = defaultdict(dict)  # 译名 → {原文比对键: 原文的目标字形}
+        for row in rows:
+            glyph = to_target_glyphs(row.source, target)
+            if match_key(row.translated) != match_key(glyph) and row.translated != glyph:
+                sources[row.translated][match_key(row.source)] = glyph
+        if not sources:
+            return
+        deleting = {row.id for row in rows}
+        still_defined = {
+            match_key(translated)
+            for translation_id, translated in await self._repo.tag_translation_rows(target)
+            if translation_id not in deleting
+        }
+        every_source = {row.source for row in rows} | {to_target_glyphs(row.source, target) for row in rows}
+        wanted: dict[str, dict[str, str]] = {}
+        for translated, by_key in sorted(sources.items()):
+            if match_key(translated) in still_defined:
                 # 译名还是别的原文的译名 (如假名标签的正确译名), 不改.
                 continue
-            if len(glyphs) != 1:
+            if translated in every_source:
+                # 这个写法本身就是另一个被删行的原文或其目标字形: 无法分辨哪些片是被误译的.
                 run.result.ambiguous_skipped += 1
-                logger.warning("tag translation revert is ambiguous", translated=translated, sources=sorted(glyphs))
+                logger.warning("tag translation revert is ambiguous", translated=translated)
                 continue
-            await self._move(run, present[key][0], next(iter(glyphs)))
+            wanted[match_key(translated)] = by_key
+        if not wanted:
+            return
+        reverted: dict[tuple[str, str], list[int]] = defaultdict(list)  # (旧名, 新名) → 影片
+        values: list[MetadataFacetChange] = []
+        for film in await self._repo.list_tag_films_by_keys(set(wanted)):
+            raw_keys = {match_key(tag) for tag in film.raw_tags}
+            new_tags = list(film.tags)
+            renames: list[tuple[str, str]] = []
+            for tag in film.tags:
+                by_key = wanted.get(match_key(tag))
+                if by_key is None:
+                    continue
+                if not raw_keys:
+                    run.result.unverifiable_skipped += 1
+                    continue
+                if match_key(tag) in raw_keys:
+                    continue  # 原文里本来就有这个写法: 正当标签
+                glyphs = {glyph for key, glyph in by_key.items() if key in raw_keys}
+                if len(glyphs) > 1:
+                    run.result.ambiguous_skipped += 1
+                    continue
+                if glyphs:
+                    glyph = next(iter(glyphs))
+                    new_tags = [glyph if t == tag else t for t in new_tags]
+                    renames.append((tag, glyph))
+            if renames:
+                values.append(
+                    MetadataFacetChange(
+                        metadata_id=film.metadata_id, before=list(dict.fromkeys(new_tags)), after=film.tags
+                    )
+                )
+                for rename in renames:
+                    reverted[rename].append(film.metadata_id)
+        applied = {change.metadata_id for change in await self._repo.set_film_tags(values)}
+        for (old, new), metadata_ids in sorted(reverted.items()):
+            done = [metadata_id for metadata_id in metadata_ids if metadata_id in applied]
+            if done:
+                run.add(FacetChange(renames=[FacetRename(kind=FacetKind.TAG, old=old, new=new)], metadata_ids=done))
+        run.result.films_reverted = len(applied)
 
     @staticmethod
     def _desired(name: str, target: Language, table: dict[str, str]) -> str:
         if is_vr_tag(name):
             return name
         if has_kana(name):
-            return table.get(match_key(name), name)
+            translated = table.get(match_key(name))
+            if translated is None:
+                return name
+            return translated if has_kana(translated) else to_target_glyphs(translated, target)
         return to_target_glyphs(name, target)
 
     async def _normalize(self, run: _Run, target: Language) -> None:

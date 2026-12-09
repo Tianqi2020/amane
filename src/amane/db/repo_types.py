@@ -277,13 +277,21 @@ class TagTranslationChange(BaseModel):
 
 
 @dataclass(frozen=True)
-class TagTranslationRepair:
-    """删掉不该进表的自动译名的结果."""
+class MechanicalTagTranslation:
+    """一行可清理的自动译名."""
 
-    deleted: list[tuple[str, str]]
-    """被删译名行的 (原文, 译名)."""
-    deleted_rules: int
-    """随之删除的别名规则数."""
+    id: int
+    source: str
+    translated: str
+
+
+@dataclass(frozen=True)
+class TagFilmRaw:
+    """一部影片的标签真值, 以及各刮削站点原始快照里的标签原文."""
+
+    metadata_id: int
+    tags: list[str]
+    raw_tags: list[str]
 
 
 class FacetDedupEntity(BaseModel):
