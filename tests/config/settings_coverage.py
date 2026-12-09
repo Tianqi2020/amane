@@ -298,6 +298,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_CRON_LOCAL}::test_reenabled_schedule_recomputes_next_run_and_does_not_fire",
         "tests/api/test_schedules_edit.py::test_reenable_recomputes_stale_next_run",
     ),
+    "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
+    "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
+    "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
+    "sr.jpeg_quality": ("tests/sr/test_post.py::test_jpeg_quality_controls_size",),
     "schedule.payload.cleanup": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.r18_import": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
@@ -308,6 +312,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
 
 EXEMPT: dict[str, str] = {
     "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",
+    "sr.tile": "超分工具的分块大小, 只影响显存占用与速度; 实测不改变输出画质 (无接缝).",
     "worker.poll_interval": "领取任务的轮询间隔, 只影响延迟, 不改变处理结果; 界面隐藏, 测试夹具把它压到下限以缩短等待.",
     "library.name": "库名称只用于显示与自动建去向库时取名, 不参与任何处理分支.",
     "schedule.name": "计划名称只用于显示, 不参与触发与任务载荷.",
