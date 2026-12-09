@@ -14,6 +14,7 @@ from ..aggregate import (
     compile_priority,
 )
 from ..aggregate.reconcile import FieldValue, Verdict, assess_difference, reconcile
+from ..config import NfoConfig
 from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
@@ -500,7 +501,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rec.info("legacy nfo not found", video=video_path)
             return "视频旁没有找到旧 NFO"
         nfo_path, content = found
-        nfo = parse_nfo(content, number)
+        nfo = parse_nfo(content, number, tag_rules=[self._config.nfo.tags, NfoConfig().tags])
         if nfo is None:
             rec.warning("legacy nfo unparsable", path=str(nfo_path))
             return f"旧 NFO 无法解析: {nfo_path}"

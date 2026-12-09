@@ -11631,6 +11631,89 @@ export const NfoTagElementSchema = {
     description: '标签写入 NFO 的元素. Emby 把 ``<genre>`` 与 ``<tag>`` 分别显示为类型与标签, 两者都写会出现两份.'
 } as const;
 
+export const NfoTagRepairResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'nfo_tag_repair',
+            title: 'Type',
+            default: 'nfo_tag_repair'
+        },
+        films_changed: {
+            type: 'integer',
+            title: 'Films Changed',
+            default: 0
+        },
+        marks_removed: {
+            type: 'integer',
+            title: 'Marks Removed',
+            default: 0
+        },
+        prefixes_removed: {
+            type: 'integer',
+            title: 'Prefixes Removed',
+            default: 0
+        },
+        promos_removed: {
+            type: 'integer',
+            title: 'Promos Removed',
+            default: 0
+        },
+        glued_split: {
+            type: 'integer',
+            title: 'Glued Split',
+            default: 0
+        },
+        glued_unknown_skipped: {
+            type: 'integer',
+            title: 'Glued Unknown Skipped',
+            default: 0
+        },
+        tags_deleted: {
+            type: 'integer',
+            title: 'Tags Deleted',
+            default: 0
+        },
+        glued_blocked: {
+            type: 'integer',
+            title: 'Glued Blocked',
+            default: 0
+        },
+        reviews_cleaned: {
+            type: 'integer',
+            title: 'Reviews Cleaned',
+            default: 0
+        },
+        translations_deleted: {
+            type: 'integer',
+            title: 'Translations Deleted',
+            default: 0
+        },
+        nfo_sync_tasks: {
+            type: 'integer',
+            title: 'Nfo Sync Tasks',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'NfoTagRepairResult'
+} as const;
+
+export const NfoTagRepairSubmissionSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'nfo_tag_repair',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'NfoTagRepairSubmission'
+} as const;
+
 export const NfoTagRuleSchema = {
     properties: {
         element: {
@@ -17093,6 +17176,11 @@ export const TagTranslationRepairResultSchema = {
             type: 'integer',
             title: 'Move Failed',
             default: 0
+        },
+        films_deduped: {
+            type: 'integer',
+            title: 'Films Deduped',
+            default: 0
         }
     },
     type: 'object',
@@ -17328,6 +17416,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/FacetDedupSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/NfoTagRepairSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/VideoInfoBackfillSubmission'
                     },
                     {
@@ -17345,6 +17436,7 @@ export const TaskBatchSubmitRequestSchema = {
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
+                        nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
                         poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                         r18_import: '#/components/schemas/R18ImportSubmission',
@@ -18345,6 +18437,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/NfoTagRepairResult'
+                        },
+                        {
                             $ref: '#/components/schemas/VideoInfoBackfillResult'
                         },
                         {
@@ -18365,6 +18460,7 @@ export const TaskResponseSchema = {
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
+                            nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
@@ -18558,6 +18654,7 @@ export const TaskTypeSchema = {
         'video_info_backfill',
         'poster_upscale',
         'tag_translation_repair',
+        'nfo_tag_repair',
         'tag_translate_leftover'
     ],
     title: 'TaskType'
