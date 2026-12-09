@@ -227,6 +227,13 @@
       "metadataAffected": "影片 {{value}}",
       "nfoSyncTasks": "NFO 同步任务 {{value}}",
       "backup": "备份: {{value}}",
+      "nfoSyncDisabled": "NFO 同步已关闭, 本次改名不会写进 NFO",
+      "status": {
+        "planned": "将改",
+        "changed": "已改",
+        "failed": "失败",
+        "skipped": "跳过"
+      },
       "merge": "并入",
       "films": "{{count}} 部"
     }

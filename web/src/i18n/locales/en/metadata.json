@@ -530,7 +530,8 @@
     "leftover": "Translate leftover tags",
     "leftoverDryRun": "Dry run (list only)",
     "leftoverTitle": "Translate library tags that still contain kana",
-    "leftoverBody": "Finds library tags that still contain kana and have no row in the table, and translates them with the same translator the scraper uses (no re-scrape). Usable translations are stored in the table (automatic) and the library tags are renamed, merging when the new name already exists; affected NFO files are then rewritten (controlled by the NFO rewrite setting). Translations that still contain kana, and failures, are left alone and listed in the task result. The database is backed up first. Requires LLM translation enabled and tag translation on.",
+    "leftoverBody": "Finds library tags that still contain kana and have no row in the table, and translates them with the same translator the scraper uses (no re-scrape). Usable translations are stored in the table (automatic) and the library tags are renamed, merging when the new name already exists; affected NFO files are then rewritten (controlled by the NFO rewrite setting). Translations that still contain kana, and failures, are left alone and listed in the task result. The database is backed up first. Promotion names, glued tags and file-attribute tags are not translated. Run the dry run first and clean up junk tags before translating for real. Requires LLM translation enabled and tag translation on.",
+    "leftoverDryRunSubmitted": "Dry run submitted; see the task page for the result.",
     "leftoverSubmitted": "Translate task submitted; see the task page for the result."
   }
 }
