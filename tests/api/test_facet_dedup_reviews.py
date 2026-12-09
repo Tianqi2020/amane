@@ -320,3 +320,31 @@ async def test_tag_merge_converts_canonical_to_target_glyph_and_translation_foll
     assert [(r.source_name, r.target_name) for r in rules] == [("不倫", "不伦")]
     rows, _ = await repo.list_tag_translations(search=None, offset=0, limit=10)
     assert [(r.source, r.translated) for r in rows] == [("浮気", "不伦")]
+
+
+async def test_tag_merge_rejects_kana_canonical_when_group_has_kana_free_member(
+    app: FastAPI, client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    from amane.db.models import Tag
+    from amane.enums import Language, MetadataField
+
+    async with repo._write_session() as session:
+        session.add_all([Tag(name="中出し"), Tag(name="内射")])
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.TAG,
+        names=["中出し", "内射"],
+        suggested_canonical="内射",
+        confidence=0.6,
+        reason="像",
+        source=FacetDedupSource.LLM,
+    )
+    [row] = await repo.replace_pending_facet_dedup(FacetKind.TAG, [(draft, {"中出し": 1, "内射": 1})])
+    hot = app.state.runtime.config.hot
+    hot.llm.enabled, hot.llm.api_key, hot.llm.translate_fields = True, "k", [MetadataField.TAGS]
+    hot.scraping.field_language = {MetadataField.TAGS: Language.ZH_CN}
+
+    rejected = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "中出し"})
+
+    assert rejected.status_code == 400, rejected.text
+    assert (await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "内射"})).status_code == 200

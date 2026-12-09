@@ -271,6 +271,9 @@ async def test_manual_tag_write_is_not_aligned(repo: Repository) -> None:
         pytest.param({"不倫": 5}, ["時間停止"], ["時間停止"], id="没有同键实体原样"),
         pytest.param({"ＶＲ": 5, "VR": 1}, ["ｖｒ"], ["VR"], id="VR 规则不变"),
         pytest.param({"3P・4P": 1}, ["3P、4P"], ["3P・4P"], id="拉丁标签照常归并"),
+        pytest.param(
+            {"キャバ嬢・風俗嬢": 1}, ["キャバ嬢･風俗嬢"], ["キャバ嬢･風俗嬢"], id="含假名的不算目标字形, 不归并"
+        ),
     ],
 )
 async def test_chinese_target_only_aligns_tags_to_target_glyph_entities(

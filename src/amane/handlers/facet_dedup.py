@@ -18,7 +18,7 @@ from ..db.repository import Repository
 from ..enums import Language
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from ..parsing import is_vr_tag
-from ..utils.glyphs import to_target_glyphs
+from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
@@ -37,7 +37,7 @@ _PAREN = re.compile(r"^(.+)\((.+)\)$")
 
 
 def _is_target_glyph(name: str, target: Language | None) -> bool:
-    return target is None or to_target_glyphs(name, target) == name
+    return target is None or is_target_glyph(name, target)
 
 
 def _ranked(
