@@ -64,7 +64,8 @@ from ..organize import (
 )
 from ..organize.duplicates import nfo_version
 from ..organize.link import create_video_link
-from ..organize.misfit import is_misfit
+from ..organize.misfit import is_misfit, is_series_entry
+from ..organize.path_templates import single_library_series_template_error
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..utils.path import existing_disk_path as existing_disk_path_sync
@@ -1340,6 +1341,21 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     # 路径模板、库根、NFO 与资源复制取去向库; payload 显式给出的值优先.
                     target_library = dest_library if dest_library is not None else library
+                    if not is_series_entry(metadata.series) and (
+                        series_error := single_library_series_template_error(target_library)
+                    ):
+                        # 已存在的违规库: 不落盘, 免得写出 Unknown 系列目录.
+                        logger.warning("organize failed", path=path_str, error=series_error)
+                        failed += 1
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.FAILED,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"{target_library.name}: {series_error}",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
                     write_nfo = target_library.write_nfo if payload.write_nfo is None else payload.write_nfo
                     copy_resources = (
                         target_library.copy_resources if payload.copy_resources is None else payload.copy_resources

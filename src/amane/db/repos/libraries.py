@@ -23,6 +23,7 @@ from ...library import (
 from ...organize.path_templates import (
     VIDEO_TEMPLATE_DEFAULT,
     normalize_link_template,
+    single_library_series_template_error,
     validate_extrafanart_name_template,
     validate_path_template,
 )
@@ -326,6 +327,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 organize_target_id=lib.organize_target_id,
                 misfit_target_id=lib.misfit_target_id,
             )
+            if (series_error := single_library_series_template_error(lib)) is not None:
+                raise ValueError(series_error)
             await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()
@@ -517,6 +520,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     organize_target_id=lib.organize_target_id,
                     misfit_target_id=lib.misfit_target_id,
                 )
+            if (series_error := single_library_series_template_error(lib)) is not None:
+                raise ValueError(series_error)
             await _make_target_dirs(to_make)
             session.add(lib)
             await session.commit()
