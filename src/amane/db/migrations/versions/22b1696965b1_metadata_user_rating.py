@@ -1,7 +1,7 @@
 """metadata user rating
 
 Revision ID: 22b1696965b1
-Revises: aaeaf5996ffa
+Revises: ce11ed57f4a7
 Create Date: 2026-12-08 19:37:42.295089
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "22b1696965b1"
-down_revision: str | None = "aaeaf5996ffa"
+down_revision: str | None = "ce11ed57f4a7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
