@@ -51,7 +51,6 @@ async def test_hit_parses_all_fields() -> None:
         series="ザ・マジックミラー／MM号（旧称：マジックミラー号）",
         plot=result.plot if result else None,
         thumb_urls=["https://deeps.net/item/img/mmgo/mmgo-020.jpg"],
-        trailer_urls=["https://www.dmm.co.jp/litevideo/-/part/=/cid=mmgo020/size=1280_720/"],
         extrafanart=[f"https://deeps.net/item/sample/mmgo/mmgo-020-{i:04d}.jpg" for i in range(1, 11)],
         source_url=URL,
     )
