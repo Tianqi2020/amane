@@ -145,6 +145,47 @@ async def test_locked_japanese_title_edited_by_user_stays(
 
 
 @pytest.mark.asyncio
+async def test_locked_digital_release_replaced_by_physical_on_legacy_import(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    await _stored(repo, title=JA_TITLE, release="2021-07-13", locked=[F.RELEASE])
+    media_id = await _media(repo, tmp_path, with_nfo=True)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert (meta.release, meta.release_physical, meta.release_digital) == ("2021-07-22", "2021-07-22", "2021-07-13")
+
+
+@pytest.mark.asyncio
+async def test_locked_release_kept_without_legacy_import(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    await _stored(repo, title=JA_TITLE, release="2021-07-13", locked=[F.RELEASE])
+    media_id = await _media(repo, tmp_path, with_nfo=False)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.release == "2021-07-13" and F.RELEASE in meta.locked_fields
+
+
+@pytest.mark.asyncio
+async def test_locked_release_with_other_date_stays(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """库里的日期不是网上的配信日 (用户改过): 不碰."""
+    await _stored(repo, title=JA_TITLE, release="2020-01-01", locked=[F.RELEASE])
+    media_id = await _media(repo, tmp_path, with_nfo=True)
+
+    await _handler(repo, resource_store, _config(title_language=Language.JP), Online()).handle(_payload(media_id))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.release == "2020-01-01"
+
+
+@pytest.mark.asyncio
 async def test_title_taken_from_legacy_nfo_is_not_translated(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
