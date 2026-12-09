@@ -33,6 +33,7 @@ from amane.organize.template import (
     actress_names,
 )
 from amane.parsing import ContentType, parse_file_info
+from tests.helpers import requires_symlink
 
 
 @pytest.fixture
@@ -664,6 +665,7 @@ class TestSourceVariables:
         )
         assert sub == media / "A" / "C.mp4.srt"
 
+    @requires_symlink
     def test_raw_relpath_keeps_lexical_source_path(self, media: Path):
         """库内符号链接子目录按字面路径计算: 解析后路径与源路径不同, 结果仍取源路径形式."""
         target = media / "A"
@@ -775,6 +777,7 @@ class TestPathTraversalProtection:
         assert result.thumb == media / "StudioX" / "ABC-123" / "thumb.jpg"
         assert result.nfo == media / "StudioX" / "ABC-123" / "ABC-123.nfo"
 
+    @requires_symlink
     def test_in_library_file_symlink_keeps_lexical_video_dir(self, media: Path):
         """dest 已是指向库内源文件的符号链接时, {video_dir} 仍是 dest 所在目录."""
         media.mkdir()
@@ -791,6 +794,7 @@ class TestPathTraversalProtection:
         assert result.thumb == dest_dir / "thumb.jpg"
         assert result.nfo == dest_dir / "ABC-123.nfo"
 
+    @requires_symlink
     def test_dir_symlink_escaping_library_rejected(self, media: Path, etc: Path):
         """库内目录项指向库外时, 相对模板跟随后逃逸, 拒绝."""
         media.mkdir()
@@ -800,6 +804,7 @@ class TestPathTraversalProtection:
         with pytest.raises(ValueError, match="路径越界"):
             resolve_paths(wp, _meta(), ext="mp4")
 
+    @requires_symlink
     def test_file_symlink_to_outside_rejected(self, media: Path, etc: Path):
         """dest 文件符号链接指向库外时拒绝."""
         media.mkdir()
@@ -907,6 +912,7 @@ class TestResolvePathsLink:
         with pytest.raises(ValueError, match="库根之外"):
             resolve_paths(wp, _meta(), ext="mp4")
 
+    @requires_symlink
     def test_existing_link_to_library_video_keeps_link_outside(self, media: Path, other: Path):
         """库外链接文件已指向库内视频时, 它自身仍判为库外.
 
@@ -931,6 +937,7 @@ class TestResolvePathsLink:
         assert second.link == first.link
         assert second.link.resolve() == first.video.resolve()
 
+    @requires_symlink
     def test_link_dir_symlink_into_library_rejected(self, media: Path, other: Path):
         """链接父目录是指向库内的符号链接时仍拒绝: 判定完整解析父目录链."""
         inside = media / "links"
