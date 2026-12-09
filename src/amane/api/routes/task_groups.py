@@ -46,6 +46,7 @@ def _item(
     worker_paused: bool,
     organize_held: bool = False,
     awaiting_review: int = 0,
+    translation_failed: int = 0,
 ) -> TaskGroupItem:
     assert group.id is not None
     phases = stats.phases
@@ -69,6 +70,7 @@ def _item(
         # 整理在等放行: worker 暂停, 或整理类型被闸门挡住 (worker.held_types), 且组内有排队的整理.
         organize_waiting=(worker_paused or organize_held) and phases[TaskPhase.ORGANIZE].queued > 0,
         awaiting_review=awaiting_review,
+        translation_failed=translation_failed,
     )
 
 
@@ -87,10 +89,19 @@ async def list_task_groups(
     stats = await repo.task_group_stats([g.id for g in groups if g.id is not None])
     paused = runtime.worker.is_paused
     held = TaskType.ORGANIZE in config.hot.worker.held_types
-    reviews = await repo.pending_review_counts_by_group([g.id for g in groups if g.id is not None])
+    group_ids = [g.id for g in groups if g.id is not None]
+    reviews = await repo.pending_review_counts_by_group(group_ids)
+    translation_failed = await repo.translation_failed_counts_by_group(group_ids)
     return TaskGroupListResponse(
         items=[
-            _item(g, stats[g.id], worker_paused=paused, organize_held=held, awaiting_review=reviews.get(g.id, 0))
+            _item(
+                g,
+                stats[g.id],
+                worker_paused=paused,
+                organize_held=held,
+                awaiting_review=reviews.get(g.id, 0),
+                translation_failed=translation_failed.get(g.id, 0),
+            )
             for g in groups
             if g.id is not None
         ],
@@ -171,12 +182,14 @@ async def get_task_group(group_id: int, repo: RepoDep, runtime: RuntimeDep, conf
         raise HTTPException(status_code=404, detail="任务分组不存在")
     stats = await repo.task_group_stats([group_id])
     reviews = await repo.pending_review_counts_by_group([group_id])
+    translation_failed = await repo.translation_failed_counts_by_group([group_id])
     return _item(
         group,
         stats[group_id],
         worker_paused=runtime.worker.is_paused,
         organize_held=TaskType.ORGANIZE in config.hot.worker.held_types,
         awaiting_review=reviews.get(group_id, 0),
+        translation_failed=translation_failed.get(group_id, 0),
     )
 
 
@@ -189,12 +202,19 @@ async def list_task_group_tasks(
     view: Annotated[
         Literal["films", "all"], Query(description="films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务")
     ] = "films",
+    translation_failed: Annotated[bool, Query(description="只列翻译失败 (影片仍是原文) 的刮削任务")] = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> TaskGroupTaskListResponse:
     if await repo.get_task_group(group_id) is None:
         raise HTTPException(status_code=404, detail="任务分组不存在")
     tasks, total = await repo.list_group_tasks(
-        group_id, statuses=status, phase=phase, films_only=view == "films", limit=limit, offset=offset
+        group_id,
+        statuses=status,
+        phase=phase,
+        films_only=view == "films",
+        translation_failed=translation_failed,
+        limit=limit,
+        offset=offset,
     )
     return TaskGroupTaskListResponse(items=await _decorate_tasks(repo, tasks, TaskListItem), total=total)

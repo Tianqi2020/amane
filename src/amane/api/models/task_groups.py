@@ -46,6 +46,8 @@ class TaskGroupItem(BaseModel):
     """按该组最近完成速率估算; 样本不足或最近没有任务完成 (暂停 / 卡住) 时为空."""
     organize_waiting: bool = False
     """整理在等放行: 组内有排队的整理任务且 worker 暂停."""
+    translation_failed: int = 0
+    """组内翻译失败 (翻译服务出错, 影片仍是原文) 的刮削任务数."""
     awaiting_review: int = 0
     """整理被身份审核 / 查重 / 系列文件夹审核拦下、仍待人工处理的审核数 (按拦下时记的组聚合)."""
 
