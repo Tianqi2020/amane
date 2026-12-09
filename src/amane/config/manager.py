@@ -1398,6 +1398,17 @@ class HotSettings(BaseModel):
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
+    def tag_glyph_target(self) -> Language | None:
+        """标签翻译已开启且标签的目标语言是中文时返回该语言, 否则 ``None``.
+
+        开启条件与刮削翻译一致: 大模型已启用并配了密钥, 且 ``llm.translate_fields`` 含标签.
+        写库归并与查重据此只认目标字形的标签写法 (见 ``utils/glyphs.py``).
+        """
+        if not (self.llm.enabled and self.llm.api_key and MetadataField.TAGS in self.llm.translate_fields):
+            return None
+        target = self.scraping.field_language.get(MetadataField.TAGS)
+        return target if target in (Language.ZH_CN, Language.ZH_TW) else None
+
 
 def _unwrap(annotation: Any) -> Any:
     """剥掉 ``Annotated`` 与 (可选的) ``Union`` / ``X | None``: 只剩一个非 None 成员时返回它, 否则原样返回."""
