@@ -5,6 +5,7 @@ WebClient / 爬虫 / 插件 / Recorder 共用这一组类型, 避免 crawlers �
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -151,6 +152,9 @@ def classify_block(text: str, *, failure: RequestFailure | None = None) -> Failu
     return None
 
 
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
 def _classify_text(text: str) -> FailureReason | None:
     lower = text.lower()
     if "not available in your region" in lower or "お住まいの地域からはご利用になれません" in text:
@@ -168,7 +172,9 @@ def _classify_text(text: str) -> FailureReason | None:
         return FailureReason.CLOUDFLARE_BLOCKED
     if "driver-verify" in lower:
         return FailureReason.AGE_VERIFICATION
-    if "年齢認証" in text or "age verification" in lower:
+    # 正常页面也会在 HTML 注释里写「年齢認証」(GloryQuest、WAAP 的 ``<!--年齢認証JS-->``), 只看注释以外的正文.
+    visible = _HTML_COMMENT.sub("", text) if "<!--" in text else text
+    if "年齢認証" in visible or "age verification" in visible.lower():
         return FailureReason.AGE_VERIFICATION
     return None
 
