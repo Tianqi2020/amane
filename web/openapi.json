@@ -14239,7 +14239,15 @@
                   "dmm",
                   "javdb",
                   "javbus",
-                  "official"
+                  "official",
+                  "faleno",
+                  "dahlia",
+                  "deeps",
+                  "gloryquest",
+                  "nagae",
+                  "waap",
+                  "mousouzoku",
+                  "aurora"
                 ],
                 "chinese": [
                   "iqqtv",
@@ -14338,6 +14346,21 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "aurora": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
                 "avbase": {
                   "browser_backend": [],
                   "cookie": {},
@@ -14399,6 +14422,21 @@
                   "use_proxy": true
                 },
                 "dahlia": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "deeps": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -14534,6 +14572,21 @@
                   "use_proxy": true
                 },
                 "giga": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "gloryquest": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -14728,7 +14781,37 @@
                   "use_browser": "auto",
                   "use_proxy": true
                 },
+                "mousouzoku": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
                 "muramura": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "nagae": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -14804,6 +14887,21 @@
                   "use_proxy": true
                 },
                 "theporndb": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "extra_number_prefixes": [],
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "waap": {
                   "browser_backend": [],
                   "cookie": {},
                   "extra_number_prefixes": [],
@@ -22880,11 +22978,13 @@
                   "10musume",
                   "1pondo",
                   "airav",
+                  "aurora",
                   "avbase",
                   "avsox",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22893,6 +22993,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -22904,12 +23005,15 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "mousouzoku",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "waap",
                   "xcity"
                 ]
               },
@@ -22931,11 +23035,13 @@
                   "10musume",
                   "1pondo",
                   "airav",
+                  "aurora",
                   "avbase",
                   "avsox",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22944,6 +23050,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -22955,12 +23062,15 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "mousouzoku",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "waap",
                   "xcity"
                 ]
               },
@@ -22982,11 +23092,13 @@
                   "10musume",
                   "1pondo",
                   "airav",
+                  "aurora",
                   "avbase",
                   "avsox",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
+                  "deeps",
                   "dmm",
                   "faleno",
                   "fc2",
@@ -22995,6 +23107,7 @@
                   "freejavbt",
                   "getchu",
                   "giga",
+                  "gloryquest",
                   "h0930",
                   "h4610",
                   "heyzo",
@@ -23006,12 +23119,15 @@
                   "kin8",
                   "local_nfo",
                   "mgstage",
+                  "mousouzoku",
                   "muramura",
+                  "nagae",
                   "official",
                   "pacopacomama",
                   "prestige",
                   "r18dev",
                   "theporndb",
+                  "waap",
                   "xcity"
                 ]
               },
@@ -24552,7 +24668,15 @@
             "x-visible-keys": [
               "giga",
               "prestige",
-              "mgstage"
+              "mgstage",
+              "faleno",
+              "dahlia",
+              "deeps",
+              "gloryquest",
+              "nagae",
+              "waap",
+              "mousouzoku",
+              "aurora"
             ]
           },
           "extra_number_prefixes": {
@@ -24565,7 +24689,15 @@
             "x-visible-keys": [
               "giga",
               "prestige",
-              "mgstage"
+              "mgstage",
+              "faleno",
+              "dahlia",
+              "deeps",
+              "gloryquest",
+              "nagae",
+              "waap",
+              "mousouzoku",
+              "aurora"
             ]
           },
           "rate_limit": {
@@ -24610,11 +24742,13 @@
           "10musume",
           "1pondo",
           "airav",
+          "aurora",
           "avbase",
           "avsox",
           "c0930",
           "caribbeancom",
           "dahlia",
+          "deeps",
           "dmm",
           "faleno",
           "fc2",
@@ -24624,6 +24758,7 @@
           "getchu",
           "gfriends",
           "giga",
+          "gloryquest",
           "h0930",
           "h4610",
           "heyzo",
@@ -24636,12 +24771,15 @@
           "local_nfo",
           "mgstage",
           "minnano",
+          "mousouzoku",
           "muramura",
+          "nagae",
           "official",
           "pacopacomama",
           "prestige",
           "r18dev",
           "theporndb",
+          "waap",
           "wikipedia",
           "xcity"
         ],
