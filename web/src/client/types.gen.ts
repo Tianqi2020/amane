@@ -8121,6 +8121,10 @@ export type TagTranslationRepairResult = {
      */
     alias_rules_deleted?: number;
     /**
+     * Deleted Alias Rules
+     */
+    deleted_alias_rules?: Array<string>;
+    /**
      * Tags Changed
      */
     tags_changed?: number;
