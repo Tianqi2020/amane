@@ -76,6 +76,30 @@ async def test_scrape_enqueues_actor_tasks_for_unscraped_actors(repo: Repository
     assert {f.key for f in actor_scrapes} == {f"actor-scrape:{a.id}" for a in actors.values()}
 
 
+@pytest.mark.parametrize(
+    ("case", "raw", "enqueued"),
+    [
+        ("只有艺名核对留下的 sougouwiki 快照仍要刮", {"sougouwiki": {"fetched_at": "2026-12-01T00:00:00+00:00"}}, True),
+        ("有别站快照就不再刮", {"minnano": {"gender": "female"}, "sougouwiki": {"fetched_at": "x"}}, False),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scrape_only_name_check_snapshot_does_not_count_as_scraped(
+    repo: Repository, case: str, raw: dict[str, dict[str, object]], enqueued: bool
+):
+    handler = _make_handler(repo, ["Actor A"], auto_scrape=True)
+    payload = ScrapePayload(number="MIDV-123", media_file_id=None, content_type=ContentType.CENSORED)
+    await handler.handle(payload)
+    actor = (await repo.get_actors_by_names(["Actor A"]))[0]
+    assert actor.id is not None
+    await repo.update_actor(actor.id, raw=raw)
+
+    result = await handler.handle(payload)
+
+    actor_scrapes = [f for f in (result.followups or []) if f.task_type == TaskType.ACTOR_SCRAPE]
+    assert (len(actor_scrapes) == 1) is enqueued, case
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_scrape_skips_actors_with_raw(repo: Repository, tmp_path: Path):
     """已刮过的 Actor (raw 非空) 不进入 followups; 未刮过的照常描述."""
