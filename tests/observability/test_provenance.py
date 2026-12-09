@@ -84,6 +84,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("整理查重不进指纹", {("nfo", "duplicate_check"): False}, set()),
     ("插件启用", {("plugins",): {"demo": {"enabled": False, "config": {}}}}, {S.AGGREGATE}),
     ("r18 数据库名", {("r18", "db_name"): "other"}, {S.AGGREGATE}),
+    ("打码还原", {("unmask", "maker_masks"): False}, {S.AGGREGATE}),
     ("r18 导入超时不进指纹", {("r18", "read_timeout"): 5}, set()),
     ("助理设置不进指纹", {("agent", "model"): "other"}, set()),
 ]
