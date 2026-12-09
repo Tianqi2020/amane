@@ -3,12 +3,14 @@
 两处端点暴露同一组 query 参数: 列表使用这些参数分页, 语义检索使用它们将候选集限制在筛选结果内.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import HTTPException, Query
 
 from ...db.repo_types import MetadataMatchGroup
+from ...enums import CompletenessItem
 from ...parsing import ContentType, Mosaic, canonical_definition
 from ...utils.collections import unique_ids
 
@@ -33,6 +35,19 @@ class MetadataFilters:
     definition: str | None = None
     content_type: ContentType | None = None
     saved_query_id: int | None = None
+    #: 缺其中任一项即命中.
+    missing: list[CompletenessItem] | None = None
+    #: 缺任意必需项 (必需项取自设置, 由路由展开成 ``missing``).
+    missing_required: bool = False
+    #: 只看「没刮到」: 排除来源本来就没有的缺项.
+    missing_unscraped: bool = False
+
+    def missing_items(self, required: Sequence[CompletenessItem]) -> list[CompletenessItem]:
+        """要检查「缺」的项: 显式指定的, 加上 ``missing_required`` 展开的必需项."""
+        wanted = set(self.missing or ())
+        if self.missing_required:
+            wanted.update(required)
+        return [item for item in CompletenessItem if item in wanted]
 
     @property
     def active(self) -> bool:
@@ -56,6 +71,8 @@ class MetadataFilters:
                 self.definition is not None,
                 self.content_type is not None,
                 self.saved_query_id is not None,
+                self.missing,
+                self.missing_required,
             )
         )
 
@@ -116,6 +133,15 @@ async def parse_metadata_filters(
     saved_query_id: Annotated[
         int | None, Query(description="Saved query preset id; AND with other filters via SQL subquery")
     ] = None,
+    missing: Annotated[
+        list[CompletenessItem] | None, Query(description="Filter entries missing any of these information items")
+    ] = None,
+    missing_required: Annotated[
+        bool, Query(description="Filter entries missing any required information item (see completeness.required)")
+    ] = False,
+    missing_unscraped: Annotated[
+        bool, Query(description="With missing / missing_required: ignore items no source provides")
+    ] = False,
 ) -> MetadataFilters:
     filters = MetadataFilters(
         actor_id=actor_id,
@@ -136,6 +162,9 @@ async def parse_metadata_filters(
         definition=definition,
         content_type=content_type,
         saved_query_id=saved_query_id,
+        missing=missing,
+        missing_required=missing_required,
+        missing_unscraped=missing_unscraped,
     )
     _enforce_id_limits(filters)
     return filters
