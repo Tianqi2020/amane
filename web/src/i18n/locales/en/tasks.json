@@ -208,6 +208,8 @@
       "failed_other": "result.testModeUndo.failed"
     },
     "posterUpscale": {
+      "stopped": "Stopped, {{value}} left",
+      "restoreFailed": "Original not restorable {{value}}",
       "disabled": "Upscaling is off; not run",
       "upscaled": "Upscaled {{value}}",
       "placed": "Library posters updated {{value}}",
@@ -536,9 +538,17 @@
         "label": "Limit",
         "description": "Most posters to attempt in one run; leave empty for no limit"
       },
+      "window_end": {
+        "label": "Window end",
+        "description": "Local time HH:MM (e.g. 08:00); stops after the current poster and continues next run. Leave empty for no limit"
+      },
+      "deadline": {
+        "label": "Absolute deadline",
+        "description": "Absolute deadline (ISO 8601); the earlier of this and the window end applies"
+      },
       "force": {
         "label": "Ignore upscaled mark",
-        "description": "Upscale already upscaled posters once more (size and byte thresholds still apply; originals are not kept, so this enlarges the current image again)"
+        "description": "Redo already upscaled posters whose settings (preset, scale, format, quality) differ from the current ones, always from the original; identical ones are left alone"
       }
     },
     "series_refresh": {

@@ -8,7 +8,6 @@
 import asyncio
 import hashlib
 import re
-import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -46,7 +45,7 @@ _PLACEHOLDER_PATH_MARKERS: tuple[str, ...] = ("/now_printing/", "/noimage.")
 
 
 def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
-    """判裁切用的尺寸: 超分就地放大盘上字节, 按记录的倍率除回超分前的尺寸.
+    """判裁切用的尺寸. 原图与超分成品分开存, 盘上是原图就直接量; 只有早先就地覆盖的旧资源才按记录的倍率除回.
 
     只量盘上那份会让超分过的图在下次物化时按放大后的高度比较, 有缓存时阈值失效. 超分输出是
     精确整数倍, 除回与当初记下等价, 且对升级前就已超分的行同样成立.
@@ -57,6 +56,8 @@ def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
     if size is None:
         return None
     sr = (record.meta or {}).get("sr")
+    if isinstance(sr, dict) and "file" in sr:
+        return size  # 原图与成品分开存: 盘上就是超分前的尺寸
     scale = sr.get("scale") if isinstance(sr, dict) else None
     if not isinstance(scale, int) or scale <= 0:
         return size
@@ -398,11 +399,12 @@ class ResourceStore:
         *,
         force: bool = False,
     ) -> UpscaleOutcome:
-        """就地超分, 原图另存一份 (``orig_dir``, 路径记在 ``meta["sr"]["orig"]``); 重新超分永远从原图出发.
+        """超分, 成品另存 (``sr_dir``), Resource 的文件始终是来源原图, 重新超分永远从原图出发.
 
-        ``sr`` 标记的判据是该标记所指的那份字节仍在盘上; 磁盘已被换掉 (例如重新下载) 时盘上就是新的原图,
-        按未超分处理, 原图随之重新留存 — 标记与内容因此不会永久不一致.
-        已超分的记录: 默认跳过; ``force`` 时以留存的原图为输入, 没有原图返回 ``NO_ORIGINAL``.
+        成品的路径、尺寸、哈希与所用参数记在 ``meta["sr"]``, 并记下做它时原图的哈希 (``src_sha256``);
+        原图之后被换掉 (重新下载) 时成品即失效, 按未超分处理.
+        默认跳过已有有效成品的资源, ``force`` 时照原图重做. 早先就地覆盖原图的旧资源 (标记没有成品路径)
+        盘上已无原图: 默认跳过, ``force`` 返回 ``NO_ORIGINAL``, 由调用方先 ``restore_original``.
         """
         async with self._serialized(resource.url):
             # 调用方的 Resource 可能已过期 (并发调用刚改过), 标记与哈希一律按锁内重读的行判定.
@@ -415,23 +417,19 @@ class ResourceStore:
             if not src.exists():
                 logger.warning("upscale source missing", url=record.url, path=str(src))
                 return UpscaleOutcome.SKIPPED
+            if self.is_legacy_upscaled(record):
+                return UpscaleOutcome.NO_ORIGINAL if force else UpscaleOutcome.SKIPPED
+            if self.is_upscaled(record) and not force:
+                return UpscaleOutcome.SKIPPED
 
+            fmt = str(sr_args.get("output_format", "jpg"))
+            target = self._sr_target(record, fmt)
+            target.parent.mkdir(parents=True, exist_ok=True)
             # 临时文件按调用命名: 同一路径的并发超分不共用半截文件.
-            tmp = src.with_name(f"{src.stem}.{uuid4().hex}.sr_tmp{src.suffix}")
+            tmp = target.with_name(f"{target.stem}.{uuid4().hex}.sr_tmp{target.suffix}")
             try:
                 try:
-                    marker = (record.meta or {}).get("sr")
-                    marked = isinstance(marker, dict) and self._matches_record(src, record)
-                    if marked and not force:
-                        return UpscaleOutcome.SKIPPED
-                    if marked:
-                        orig = self.original_path(record)
-                        if orig is None:
-                            return UpscaleOutcome.NO_ORIGINAL
-                        source, orig_info = orig, dict(marker["orig"])  # type: ignore[index]
-                    else:
-                        source, orig_info = src, None
-                    ok = await producer(source, tmp)
+                    ok = await producer(src, tmp)
                 except Exception as exc:
                     logger.warning("upscale in place error", url=record.url, error=str(exc))
                     return UpscaleOutcome.FAILED
@@ -439,84 +437,94 @@ class ResourceStore:
                     logger.warning("upscale producer failed", url=record.url)
                     return UpscaleOutcome.FAILED
 
-                try:
-                    if orig_info is None:
-                        orig_info = self._keep_original(record, src)
-                except OSError as exc:
-                    logger.warning("keep original failed", url=record.url, error=str(exc))
-                    return UpscaleOutcome.FAILED
-
-                # 输出格式由超分配置决定, 在写入排队前量取暂存产物.
-                size = tmp.stat().st_size
-                content_hash = self._hash_file(tmp)
-                mime = detect_media_type(tmp)
-                new_meta = {**(record.meta or {}), "sr": {**sr_args, "orig": orig_info}}
+                old = self.sr_path(record)
+                info = self._sr_file_info(tmp, target)
+                new_meta = {**(record.meta or {}), "sr": {**sr_args, "src_sha256": record.content_hash, "file": info}}
                 async with self._write_session() as session:
                     result = await session.exec(select(Resource).where(Resource.url == record.url))
                     row = result.first()
                     if row is None:
                         return UpscaleOutcome.SKIPPED
-                    row.size = size
-                    row.content_hash = content_hash
-                    row.mime_type = mime
                     row.meta = new_meta
                     session.add(row)
                     await session.flush()
                     try:
-                        tmp.replace(src)
+                        tmp.replace(target)
                     except OSError as exc:
                         logger.warning("upscale in place error", url=record.url, error=str(exc))
                         return UpscaleOutcome.FAILED
                     await session.commit()
+                if old is not None and old != target:
+                    old.unlink(missing_ok=True)  # 输出格式换了: 旧格式的成品不再被记录引用
                 return UpscaleOutcome.UPSCALED
             finally:
                 tmp.unlink(missing_ok=True)
 
     @property
-    def orig_dir(self) -> Path:
-        """超分前原图的存放处: 与 ``resources`` 同级的 ``resources-orig``, 在数据目录内, 不进媒体库."""
-        return self._base_dir.with_name(f"{self._base_dir.name}-orig")
+    def sr_dir(self) -> Path:
+        """超分成品的存放处: 与 ``resources`` 同级的 ``resources-sr``, 在数据目录内, 不进媒体库."""
+        return self._base_dir.with_name(f"{self._base_dir.name}-sr")
 
-    def original_path(self, record: Resource) -> Path | None:
-        """留存的原图; 记录没有登记或文件不在盘上返回 None."""
-        sr = (record.meta or {}).get("sr")
-        orig = sr.get("orig") if isinstance(sr, dict) else None
-        rel = orig.get("path") if isinstance(orig, dict) else None
-        if not isinstance(rel, str) or not rel:
-            return None
-        path = self.orig_dir / rel
-        return path if path.is_file() else None
-
-    def _orig_target(self, record: Resource) -> Path:
+    def _sr_target(self, record: Resource, fmt: str) -> Path:
         h = _url_hash(record.url)
-        return self.orig_dir / h[:2] / f"{h}{Path(record.file_path).suffix}"
+        return self.sr_dir / h[:2] / f"{h}.{fmt}"
 
-    def _keep_original(self, record: Resource, source: Path) -> dict:
-        """把 ``source`` 复制为原图 (先写临时名再改名), 返回登记在 ``meta["sr"]["orig"]`` 的描述."""
-        target = self._orig_target(record)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        part = target.with_name(f"{target.stem}.{uuid4().hex}.part{target.suffix}")
-        try:
-            shutil.copyfile(source, part)
-            part.replace(target)
-        finally:
-            part.unlink(missing_ok=True)
-        return self._orig_info(target)
-
-    def _orig_info(self, path: Path) -> dict:
-        size = probe_size(path)
+    def _sr_file_info(self, produced: Path, target: Path) -> dict:
+        size = probe_size(produced)
         return {
-            "path": path.relative_to(self.orig_dir).as_posix(),
-            "size": path.stat().st_size,
+            "path": target.relative_to(self.sr_dir).as_posix(),
+            "size": produced.stat().st_size,
             "width": size[0] if size else None,
             "height": size[1] if size else None,
-            "sha256": self._hash_file(path),
+            "sha256": self._hash_file(produced),
+            "mime": detect_media_type(produced),
         }
 
-    async def restore_original(self, resource: Resource, client: WebClient) -> str | None:
-        """已超分却没有留存原图的资源: 从 ``Resource.url`` 重新下载原图并登记. 成功返回 None, 否则返回原因.
+    def sr_path(self, record: Resource) -> Path | None:
+        """有效的超分成品: 登记过、文件在盘上且大小对得上、并且是由现在这份原图做出的."""
+        sr = (record.meta or {}).get("sr")
+        info = sr.get("file") if isinstance(sr, dict) else None
+        if not isinstance(info, dict) or not isinstance(info.get("path"), str):
+            return None
+        if sr.get("src_sha256") != record.content_hash:  # type: ignore[union-attr]
+            return None
+        path = self.sr_dir / info["path"]
+        try:
+            return path if path.stat().st_size == info.get("size") else None
+        except OSError:
+            return None
 
-        复用获取通道的占位图识别; 派生资源 (裁切产物) 没有可下载的来源, 不处理. 盘上的超分结果不动.
+    def is_upscaled(self, record: Resource) -> bool:
+        """有有效的超分成品."""
+        return self.sr_path(record) is not None
+
+    def is_legacy_upscaled(self, record: Resource) -> bool:
+        """早先版本就地覆盖原图的旧资源: 有 ``sr`` 标记、没有成品路径, 盘上那份就是超分结果, 原图已不在."""
+        sr = (record.meta or {}).get("sr")
+        return isinstance(sr, dict) and "file" not in sr and self._matches_record(self.full_path(record), record)
+
+    def served(self, record: Resource) -> tuple[Path, str | None]:
+        """对外提供 (展示、整理落盘) 的那份文件与它的内容哈希: 有有效成品用成品, 否则是原图."""
+        product = self.sr_path(record)
+        if product is None:
+            return self.full_path(record), record.content_hash
+        return product, record.meta["sr"]["file"].get("sha256")
+
+    async def preferred(self, url: str, path: Path) -> Path:
+        """``acquire`` 得到的原图 ``path`` 换成它的超分成品 (有效时); 没有记录或成品时原样返回."""
+        token = internal_url_hash(url)
+        if token is not None:
+            found = await self.get_by_url_hash(token)
+            record = found[0] if found else None
+        else:
+            record = await self.get_by_url(url)
+        return self.served(record)[0] if record is not None else path
+
+    async def restore_original(self, resource: Resource, client: WebClient) -> str | None:
+        """早先就地覆盖了原图的旧资源: 从 ``Resource.url`` 重新下载原图写回原位, 记录改回「未超分」.
+
+        成功返回 None, 否则返回原因 (资源保持原状). 复用获取通道的占位图识别; 派生资源 (裁切产物)
+        没有可下载的来源, 不处理. 之后按当前设置重新超分 (旧结果无从保留为成品: 参数未知且不一定可信).
         """
         url = resource.url
         if not url.startswith(("http://", "https://")):
@@ -526,29 +534,29 @@ class ResourceStore:
                 record = (await session.exec(select(Resource).where(Resource.url == url))).first()
             if record is None:
                 return "资源记录已不存在"
-            if not isinstance((record.meta or {}).get("sr"), dict):
-                return "资源没有超分记录"
-            if self.original_path(record) is not None:
+            if not self.is_legacy_upscaled(record):
                 return None
             if _is_placeholder_url(await client.resolve_final_url(url)):
                 return "上游已把该图换成占位图"
-            target = self._orig_target(record)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            part = target.with_name(f"{target.stem}.{uuid4().hex}.part{target.suffix}")
+            dest = self.full_path(record)
+            part = dest.with_name(f"{dest.stem}.{uuid4().hex}.part{dest.suffix}")
             try:
                 if not await client.download(url, part):
                     return "重新下载失败"
-                if not is_image_mime(detect_media_type(part)):
+                mime = detect_media_type(part)
+                if not is_image_mime(mime):
                     return "下载到的不是图片"
                 async with self._write_session() as session:
                     row = (await session.exec(select(Resource).where(Resource.url == url))).first()
                     if row is None:
                         return "资源记录已不存在"
-                    part.replace(target)
-                    sr = dict((row.meta or {}).get("sr") or {})
-                    sr["orig"] = self._orig_info(target)
-                    row.meta = {**(row.meta or {}), "sr": sr}
+                    row.size = part.stat().st_size
+                    row.content_hash = self._hash_file(part)
+                    row.mime_type = mime
+                    row.meta = {k: v for k, v in (row.meta or {}).items() if k != "sr"}
                     session.add(row)
+                    await session.flush()
+                    part.replace(dest)
                     await session.commit()
                 return None
             finally:
@@ -604,10 +612,10 @@ class ResourceStore:
             await session.delete(record)
             await session.flush()
             path.unlink(missing_ok=True)
-            orig = self.original_path(record)
-            if orig is not None:
-                freed += orig.stat().st_size
-                orig.unlink(missing_ok=True)
+            product = self.sr_path(record)
+            if product is not None:
+                freed += product.stat().st_size
+                product.unlink(missing_ok=True)
             await session.commit()
             return freed
 
@@ -642,10 +650,6 @@ class ResourceStore:
             for chunk in iter(lambda: f.read(8192), b""):
                 h.update(chunk)
         return h.hexdigest()
-
-    def is_upscaled(self, record: Resource) -> bool:
-        """「已超分」: 记录带 ``sr`` 标记, 且盘上仍是该标记所指的那份字节."""
-        return bool(record.meta and "sr" in record.meta and self._matches_record(self.full_path(record), record))
 
     def _matches_record(self, path: Path, record: Resource) -> bool:
         """路径上的字节是否仍是 ``record`` 记的那份."""
