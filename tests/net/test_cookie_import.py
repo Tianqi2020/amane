@@ -11,6 +11,7 @@ from amane.net.cookie_import import (
     CookieSkipReason,
     CookieStatus,
     cookie_status,
+    domain_matches,
     import_cookies,
     live_cookies,
     site_hosts,
@@ -127,3 +128,63 @@ def test_status_and_live_cookies() -> None:
     assert cookie_status(NOW + 8 * DAY, NOW) is CookieStatus.VALID
     cookie = {"old": "1", "new": "2", "manual": "3"}
     assert live_cookies(cookie, {"old": NOW - 5, "new": NOW + 99 * DAY}, NOW) == {"new": "2", "manual": "3"}
+
+
+@pytest.mark.parametrize(
+    ("domain", "hosts", "ok"),
+    [
+        # 公共后缀与比注册域更短的 domain 一律不收 (Cookie 导出里偶见 .com 这类噪声).
+        (".com", ["www.javlibrary.com"], False),
+        ("com", ["www.javlibrary.com"], False),
+        ("jp", ["www.dmm.co.jp"], False),
+        (".jp", ["www.dmm.co.jp"], False),
+        (".co.jp", ["www.dmm.co.jp"], False),
+        ("co.jp", ["www.dmm.co.jp"], False),
+        # 注册域本身、其子域、站点主机本身都收.
+        (".dmm.co.jp", ["www.dmm.co.jp"], True),
+        ("dmm.co.jp", ["www.dmm.co.jp"], True),
+        ("www.dmm.co.jp", ["www.dmm.co.jp"], True),
+        (".javlibrary.com", ["www.javlibrary.com"], True),
+        ("www.javlibrary.com", ["javlibrary.com"], False),  # 子域的 cookie 不属于父域主机
+        ("localhost", ["localhost"], True),
+        ("", ["www.javlibrary.com"], False),
+        (None, ["www.javlibrary.com"], True),
+    ],
+)
+def test_domain_matches_rejects_public_suffixes(domain: str | None, hosts: list[str], ok: bool) -> None:
+    assert domain_matches(domain, hosts) is ok
+
+
+def test_public_suffix_cookie_is_skipped_not_imported() -> None:
+    text = json.dumps(
+        [
+            {"domain": ".com", "name": "noise", "value": "1"},
+            {"domain": ".javlibrary.com", "name": "dm", "value": "2"},
+        ]
+    )
+    got = import_cookies(text, HOSTS)
+    assert [c.name for c in got.cookies] == ["dm"]
+    assert [(s.name, s.domain, s.reason) for s in got.skipped] == [("noise", ".com", CookieSkipReason.DOMAIN_MISMATCH)]
+    with pytest.raises(CookieImportError) as exc:
+        import_cookies(json.dumps([{"domain": ".com", "name": "noise", "value": "1"}]), HOSTS)
+    assert exc.value.code == "no_match"
+
+
+def test_same_name_in_parent_and_subdomain_reports_overridden_copy() -> None:
+    """父域与子域各一份同名 cookie: 更具体的子域那份生效, 被覆盖的那份列入 skipped (与文件里的先后无关)."""
+    for order in (("parent", "sub"), ("sub", "parent")):
+        items = {
+            "parent": {"domain": ".javlibrary.com", "name": "dm", "value": "P"},
+            "sub": {"domain": "www.javlibrary.com", "name": "dm", "value": "S"},
+        }
+        got = import_cookies(json.dumps([items[k] for k in order]), HOSTS)
+        assert [(c.name, c.value, c.domain) for c in got.cookies] == [("dm", "S", "www.javlibrary.com")]
+        assert [(s.name, s.domain, s.reason) for s in got.skipped] == [
+            ("dm", ".javlibrary.com", CookieSkipReason.OVERRIDDEN)
+        ]
+        assert "P" not in repr(got.skipped)  # 跳过项不带值
+
+    # 同域重名: 后出现的覆盖先出现的.
+    same = json.dumps([{"domain": ".javlibrary.com", "name": "a", "value": "1"}] * 2)
+    got = import_cookies(same, HOSTS)
+    assert len(got.cookies) == 1 and [s.reason for s in got.skipped] == [CookieSkipReason.OVERRIDDEN]

@@ -146,6 +146,7 @@
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wikipedia": "wikipedia",
@@ -192,6 +193,7 @@
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
               "wikipedia": "wikipedia",
@@ -261,6 +263,7 @@
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wikipedia": "wikipedia",
@@ -307,6 +310,7 @@
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
               "wikipedia": "wikipedia",
@@ -386,6 +390,7 @@
           "official": "official",
           "prestige": "prestige",
           "r18dev": "r18dev",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
           "waap": "waap",
           "wikipedia": "wikipedia",
@@ -558,6 +563,7 @@
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wikipedia": "wikipedia",
@@ -604,6 +610,7 @@
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
               "wikipedia": "wikipedia",
@@ -1217,6 +1224,7 @@
           "javdb": "javdb",
           "minnano": "minnano",
           "mousouzoku": "mousouzoku",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
           "waap": "waap",
           "wikipedia": "wikipedia"
@@ -1227,6 +1235,7 @@
             "javdb": "javdb",
             "minnano": "minnano",
             "mousouzoku": "mousouzoku",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
             "wikipedia": "wikipedia"
@@ -1430,6 +1439,10 @@
         "label": "合并后同步改写 NFO",
         "description": "合并或改名后, 自动改写受影响影片 NFO 里的名字 (制作商、发行商、系列、演员)"
       },
+      "actor_name_check": {
+        "label": "查重时核对演员艺名",
+        "description": "演员查重时逐个到 sougouwiki 核对艺名, 改成最新艺名并处理重复的演员; 每个演员约需几秒, 演员多时较久"
+      },
       "llm_auto_merge_kinds": {
         "label": "大模型自动合并的分类",
         "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
@@ -1493,7 +1506,7 @@
       "merge": "合并到原有 Cookie"
     },
     "imported": "已导入 {{total}} 项",
-    "skipped": "已跳过 (域名不符或格式不对): {{items}}",
+    "skipped": "已跳过 (域名不符、格式不对或被同名 Cookie 覆盖): {{items}}",
     "importFailed": "导入失败",
     "testFailed": "测试登录失败",
     "expired": "以下 Cookie 已过期, 不再发送, 请重新导入: {{names}}",

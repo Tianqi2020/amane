@@ -208,7 +208,15 @@
       "pending": "待审 {{value}} 组",
       "skipped": "跳过 {{value}} 组",
       "llmUnconfigured": "未配置大模型, 只做了确定性合并",
-      "llmFailed": "大模型没有返回可用结果, 部分候选只能交给人工确认"
+      "llmFailed": "大模型没有返回可用结果, 部分候选只能交给人工确认",
+      "nameChecked": "核对艺名 {{value}} 个",
+      "nameRenamed": "改成最新艺名 {{value}} 个",
+      "nameMerged": "并入重复演员 {{value}} 个",
+      "namePending": "艺名待审 {{value}} 组",
+      "nameNotFound": "没找到 {{value}} 个",
+      "nameFailed": "请求失败 {{value}} 个",
+      "nameCheckStopped": "连续请求失败, 已提前结束艺名核对; 失败的下次查重会再核对",
+      "nameCheckUnavailable": "sougouwiki 来源不可用, 没有核对艺名"
     },
     "nfoSync": {
       "patched": "已改写 {{value}}",

@@ -33,6 +33,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
+from .actor_stage_name import is_actor_scraped
 from .duration_review import check_durations, release_completed_copy
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import source_identity_finding, update_identity
@@ -117,8 +118,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
 
-        # 聚合 (站点、网络、字段语言、旧 NFO 门槛) 用任务开始时这一份, 同一部片不混用; 翻译与图片两步各自再取.
-        start_hot = self._hot()
+        # 聚合 (站点路由、字段语言、旧 NFO 门槛) 与旧 NFO 裁决器同站点工厂一样是处理器构造时那一代, 用 ``_config`` 而不经
+        # HotSource (工厂不会随之换代, 混用会让路由与站点实例对不上); 只有翻译与图片两步各自再取最新的.
+        start_hot = self._config
         start_translator = self._current_translator()
         content_type = payload.content_type
         progress_total = len(SCALAR_FIELDS) + _PROGRESS_POST_STEPS
@@ -382,7 +384,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     "organize for completed copy failed", media_file_id=payload.media_file_id, exc_info=True
                 )
 
-        # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为任务开始时的, 翻译 / 图片为各自开始时的).
+        # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为构造时那一代, 翻译 / 图片为各自开始时的).
         step_runs = (
             (translator is not None, ProvenanceStage.TRANSLATE, translate_hot),
             (images_materialized, ProvenanceStage.IMAGES, images_hot),
@@ -392,7 +394,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ProvenanceStage.AGGREGATE: start_hot,
             **{stage: step_hot for ran, stage, step_hot in step_runs if ran},
         }
-        await record_provenance_by_stage(self._repo, meta.id, used)
+        # 本次没跑的可选步骤: 旧记录对应的结果已不在库里 (图片物化失败时库里已换回原始地址), 删掉, 否则一直算作受影响
+        # 且重做也消不掉. aggregate 每次都记; nfo_write 归整理, 不动.
+        skipped = [stage for ran, stage, _ in step_runs if not ran]
+        await record_provenance_by_stage(self._repo, meta.id, used, drop=skipped)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors)
@@ -628,7 +633,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """为尚未刮削的影片演员描述 ACTOR_SCRAPE 后继; 失败不阻断主流程.
 
         ``meta.actors`` 已是 FacetRule 后的规范名, 与 sync_metadata_facets 创建的 Actor 对应, 缺失名静默跳过.
-        跳过 ``Actor.raw`` 非空者 (站点快照可复用).
+        跳过已有站点快照者 (快照可复用); 只有 sougouwiki 的艺名核对快照不算.
         ``priority=-1``: 批量产生的演员任务不能抢占影片任务.
         """
         if not self._hot().actor_scraping.auto_scrape or not actor_names:
@@ -643,7 +648,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     priority=-1,
                 )
                 for actor in actors
-                if actor.id is not None and not actor.raw
+                if actor.id is not None and not is_actor_scraped(actor.raw)
             ]
         except Exception:
             current().warning("failed to build actor scrape followups", actors=actor_names)
