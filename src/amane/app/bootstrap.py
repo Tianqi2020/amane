@@ -19,6 +19,7 @@ from ..db.profiling import DbLogPolicy
 from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LibraryTaskLocks
+from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
@@ -30,7 +31,7 @@ from ..release import ReleaseChecker
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.service import WatcherService
-from ..scheduler.worker import AsyncWorker
+from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
@@ -211,7 +212,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
-    requeued, failed = await repo.recover_interrupted_tasks()
+    # 先对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径), 再放回被中断的整理任务重跑.
+    committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
+    if committed or cleared or kept:
+        logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    requeued, failed = await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN)
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
 

@@ -50,6 +50,9 @@ WORK_LOG_FILENAME = "_amane整理记录.csv"
 WORK_PROGRESS_FILENAME = "_amane整理进度.txt"
 WORK_FILENAMES = frozenset({WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME})
 
+# 跨卷挪动时目标目录里的临时文件 (``.<名字>.amane-part``): 复制完整、落盘后才改成正式名; 扫描、监控与清理一律忽略.
+PART_SUFFIX = ".amane-part"
+
 POINTER_EXTENSIONS = frozenset({".strm"})
 """路径指针: 在扫描扩展名里 (当正片入口), 但内容是地址而不是视频字节, 大小过滤不按它算."""
 
@@ -177,8 +180,8 @@ def is_in_reserved_dir(path: Path) -> bool:
 
 
 def is_work_file(path: Path) -> bool:
-    """整理工作文件 (按文件名, 不看目录): 扫描、监控与清理清单一律忽略."""
-    return path.name in WORK_FILENAMES
+    """整理工作文件与跨卷挪动的临时文件 (按文件名, 不看目录): 扫描、监控与清理清单一律忽略."""
+    return path.name in WORK_FILENAMES or path.name.endswith(PART_SUFFIX)
 
 
 @in_thread

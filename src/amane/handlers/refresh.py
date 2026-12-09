@@ -135,8 +135,9 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                     logger.info("remove invalid db entries", count=len(missing))
                     for media in missing:
                         assert media.id is not None
-                        await self._repo.delete_media_file(media.id)
-                    removed += len(missing)
+                        # 路径已被整理改走、或有未收尾整理意图的行不删 (同一写事务里核对).
+                        if await self._repo.delete_missing_media_file(media.id, media.path):
+                            removed += 1
 
         media_files = await self._repo.list_media_files(
             library_id=payload.library_id, status=payload.scrape, limit=None

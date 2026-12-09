@@ -31,6 +31,7 @@ class Repository(
     repos.MediaRepoMixin,
     repos.MetadataRepoMixin,
     repos.NfoReviewsRepoMixin,
+    repos.OrganizeIntentsRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
     repos.SeriesCatalogsRepoMixin,

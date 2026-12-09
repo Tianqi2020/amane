@@ -27,8 +27,9 @@ logger = structlog.get_logger()
 
 CANCEL_ERROR = "已由用户取消"
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
-# 优雅关停时放回队列的类型: 只读网络、重跑无副作用. 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回.
-REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
+# 优雅关停时放回队列的类型: 重跑无副作用 (刮削只读网络; 整理按库内记录逐个文件收尾, 重跑只处理没整理完的).
+# 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回.
+REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE, TaskType.ORGANIZE)
 
 _DEFAULT_SHUTDOWN_TIMEOUT = 0
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
@@ -57,6 +58,7 @@ class AsyncWorker:
         event_bus: EventBus | None = None,
         log_dir: Path | None = None,
         get_hot: Callable[[], HotSettings] | None = None,
+        external_active: Callable[[], int] | None = None,
     ):
         self._repo = repo
         self._handlers = handlers
@@ -77,6 +79,8 @@ class AsyncWorker:
         self._event_bus = event_bus
         self._log_dir = log_dir
         self._get_hot = get_hot
+        # 其它 (已退役、仍在排空的) worker 正在跑的任务数; 认领时计入并发上限, 重建期间总数不超限.
+        self._external_active = external_active
         self._active_recorders: dict[int, Recorder] = {}  # 未 finalize 的 Recorder, shutdown 时关闭
         self._cleanup_tasks: set[asyncio.Task[bool]] = set()  # 取消兜底写入, 保持引用
         self._paused = False
@@ -199,6 +203,10 @@ class AsyncWorker:
             self._cleanup_tasks.add(cleanup)
             cleanup.add_done_callback(self._cleanup_tasks.discard)
 
+    def _has_capacity(self) -> bool:
+        external = self._external_active() if self._external_active is not None else 0
+        return self._semaphore._value > 0 and len(self._active_tasks) + external < self._concurrency
+
     async def _run_loop(self) -> None:
         logger.info("worker started", concurrency=self._concurrency, poll_interval=self._poll_interval)
 
@@ -212,7 +220,7 @@ class AsyncWorker:
                     continue
 
             # 未暂停且有空闲容量时认领
-            if not self._paused and self._semaphore._value > 0:
+            if not self._paused and self._has_capacity():
                 task = await self._repo.claim_next_task()
                 if task is not None:
                     if self._start_interval > 0:

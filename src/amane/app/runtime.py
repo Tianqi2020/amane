@@ -72,6 +72,9 @@ logger = structlog.get_logger()
 PROXY_DOWNLOAD_CONCURRENCY = 16
 """``GET /resources/proxy`` 的并发上限. 每个请求都起一次出站下载, 该端点由用户点击触发, 需要端点级上限."""
 
+REBUILD_INERT_SECTIONS = {"logging", "test_mode", "library_defaults"}
+"""改动即时生效 (见 ``_apply_instant_settings``) 或只被 API 层读取的热配置分区: 只改它们不重建 worker 与网络栈."""
+
 
 @dataclass
 class NetworkStack:
@@ -253,6 +256,8 @@ class AppRuntime:
     _retire_tasks: set[asyncio.Task[None]] = field(default_factory=set, repr=False)
     _closing: bool = field(default=False, repr=False)
     _stopped: bool = field(default=False, repr=False)
+    # 上次重建所依据的热配置指纹 (不含即时生效的分区); ``apply_rebuild(skip_if_unchanged=True)`` 据此跳过无关改动.
+    _rebuilt_hot_key: str | None = field(default=None, repr=False)
 
     @property
     def running_task_count(self) -> int:
@@ -260,6 +265,7 @@ class AppRuntime:
         return self.worker.active_count + sum(entry.worker.active_count for entry in self._retiring)
 
     def __post_init__(self) -> None:
+        self._rebuilt_hot_key = self._hot_key()
         if self._r18_config is None:
             self._r18_config = self.config.hot.r18.model_copy(deep=True)
         if self._rating_config is None:
@@ -289,6 +295,15 @@ class AppRuntime:
         network = self.config.hot.network
         return (network.browser.model_copy(deep=True), network.proxy)
 
+    def _hot_key(self) -> str:
+        """重建所依赖的热配置指纹: 去掉改动即时生效、与 worker / 处理器 / 网络栈无关的分区."""
+        return self.config.hot.model_dump_json(exclude=REBUILD_INERT_SECTIONS)
+
+    def _apply_instant_settings(self) -> None:
+        hot = self.config.hot
+        logging.getLogger("amane").setLevel(hot.logging.level)
+        get_journal().set_active(hot.test_mode.enabled)
+
     def _rebuild(self) -> None:
         """重建依赖热配置的对象. 调用方必须持有 ``_rebuild_lock`` (见 ``apply_rebuild``).
 
@@ -299,8 +314,8 @@ class AppRuntime:
         paused = self.worker.is_paused
 
         # 日志级别即时生效, 无需重建
-        logging.getLogger("amane").setLevel(hot.logging.level)
-        get_journal().set_active(hot.test_mode.enabled)
+        self._apply_instant_settings()
+        self._rebuilt_hot_key = self._hot_key()
 
         # r18 配置变更时重建只读引擎与新句柄; 旧句柄随退役 worker 释放
         if hot.r18 != self._r18_config:
@@ -357,6 +372,7 @@ class AppRuntime:
                 semantic=self.semantic,
             ),
             concurrency=hot.worker.concurrency,
+            external_active=self._retiring_active_count,
             poll_interval=hot.worker.poll_interval,
             start_interval=hot.worker.start_interval,
             shutdown_timeout=hot.worker.shutdown_timeout,
@@ -388,11 +404,21 @@ class AppRuntime:
             self.playback_state.reset()
         self.playback_factory = current_playback
 
-    async def apply_rebuild(self) -> None:
-        """串行化 rebuild 与 worker 替换; 旧资源由退役流程在 worker 排空后释放."""
+    async def apply_rebuild(self, *, skip_if_unchanged: bool = False) -> bool:
+        """串行化 rebuild 与 worker 替换; 旧资源由退役流程在 worker 排空后释放.
+
+        ``skip_if_unchanged``: 热配置里与 worker / 处理器 / 网络栈有关的部分没变 (只改了日志级别、
+        测试模式开关这类即时生效的分区, 或提交了相同的值) 时不重建, 只应用即时生效的设置.
+        每次重建都会让旧 worker 带着在跑的任务退役、新 worker 再认领一批, 无关改动不该付这个代价.
+        返回是否真的重建了.
+        """
         async with self._rebuild_lock:
             self._ensure_open()
+            if skip_if_unchanged and self._hot_key() == self._rebuilt_hot_key:
+                self._apply_instant_settings()
+                return False
             await self._apply_rebuild_unlocked()
+            return True
 
     async def reload_plugins(self) -> PluginManager:
         """Rediscover drop-ins under ``plugins/sources`` and rebuild the scrape stack."""
@@ -473,6 +499,10 @@ class AppRuntime:
         if task is not None:
             with suppress(asyncio.CancelledError):
                 await task
+
+    def _retiring_active_count(self) -> int:
+        """退役 worker 仍在跑的任务数: 计入当前 worker 的并发上限, 重建期间总在跑数不超过 concurrency."""
+        return sum(entry.worker.active_count for entry in self._retiring)
 
     def _retire_worker(self, worker: AsyncWorker, r18: R18Handle | None, browser: BrowserPool | None) -> None:
         entry = RetiringWorker(worker=worker, r18=r18, browser=browser)

@@ -734,3 +734,50 @@ async def test_worker_start_interval_not_counted_while_paused(repo: Repository) 
     await recv(worker, 1)
     await stop_worker(worker)
     assert handler.starts[1] - handler.starts[0] >= 1.2  # 暂停 0.8s 不计入, 总间隔约 0.8 + 0.6
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_shutdown_keeps_organize_running_for_requeue(repo: Repository) -> None:
+    """关停取消整理任务时不标失败: 保持 RUNNING, 由关停清扫放回队列 (含等库锁、还没挪动的任务)."""
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.ORGANIZE: handler}, poll_interval=0.05, shutdown_timeout=0)
+    t = await repo.create_task(TaskType.ORGANIZE, payload={"library_id": 1})
+    assert t.id is not None
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+
+    worker.retire()
+    await worker.wait_stopped()
+    await worker.shutdown_active()
+
+    fetched = await repo.get_task(t.id)
+    assert fetched is not None and fetched.status == TaskStatus.RUNNING and fetched.error is None
+    assert await repo.recover_interrupted_tasks(worker_module.REQUEUE_ON_SHUTDOWN) == (1, 0)
+    requeued = await repo.get_task(t.id)
+    assert requeued is not None and requeued.status == TaskStatus.QUEUED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_external_active_counts_toward_concurrency(repo: Repository) -> None:
+    """重建期间退役 worker 仍在跑的任务计入新 worker 的并发上限."""
+    handler = BlockingHandler()
+    external = [2]
+    worker = AsyncWorker(
+        repo=repo,
+        handlers={TaskType.SCRAPE: handler},
+        concurrency=2,
+        poll_interval=0.02,
+        external_active=lambda: external[0],
+    )
+    t = await repo.create_task(TaskType.SCRAPE, payload={"number": "CAP-1"})
+    assert t.id is not None
+    worker.start()
+    await asyncio.sleep(0.3)
+    assert not handler.started.is_set()
+    assert worker.active_count == 0
+
+    external[0] = 1
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    handler.release.set()
+    worker.retire()
+    await worker.drain()
