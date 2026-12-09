@@ -44,6 +44,7 @@ from .facet_helpers import (
     rename_scalar_facet,
     restore_facet_values,
     revert_rule_changes,
+    swap_actor_display_name,
 )
 
 DEDUP_KINDS: tuple[FacetKind, ...] = (
@@ -212,6 +213,16 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 col(FacetDedupReview.status).in_([FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE]),
             )
             return [frozenset(names) for names in (await session.exec(stmt)).all()]
+
+    async def facet_name_pinned(self, kind: FacetKind, name: str) -> bool:
+        """用户亲手把某个实体改成了 ``name`` (``status=renamed`` 的标记行); 自动来源不再改动这个展示名."""
+        async with self._session() as session:
+            stmt = select(FacetDedupReview.id).where(
+                col(FacetDedupReview.kind) == kind,
+                col(FacetDedupReview.status) == FacetDedupStatus.RENAMED,
+                col(FacetDedupReview.decided_canonical) == name,
+            )
+            return (await session.exec(stmt)).first() is not None
 
     async def replace_pending_facet_dedup(
         self, kind: FacetKind, drafts: Sequence[tuple[FacetGroupDraft, dict[str, int]]]
@@ -471,12 +482,18 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 if record.renamed_from and canonical_entity is not None:
                     taken = await _entities_by_name(session, kind, [record.renamed_from])
                     if record.renamed_from not in taken:
-                        await session.exec(
-                            sqla_delete(ActorAlias).where(
-                                col(ActorAlias.actor_id) == canonical_entity.id,
-                                col(ActorAlias.name) == record.renamed_from,
+                        if review.source is FacetDedupSource.SOUGOUWIKI and record.sources == [record.renamed_from]:
+                            # sougouwiki 的改名是展示名与别名互换; 撤销换回去, 新名仍挂在别名里 (改名前的状态).
+                            await swap_actor_display_name(
+                                session, canonical_entity, record.canonical, record.renamed_from
                             )
-                        )
+                        else:
+                            await session.exec(
+                                sqla_delete(ActorAlias).where(
+                                    col(ActorAlias.actor_id) == canonical_entity.id,
+                                    col(ActorAlias.name) == record.renamed_from,
+                                )
+                            )
                         canonical_entity.name = record.renamed_from
                         canonical_entity.updated_at = _utcnow()
                         session.add(canonical_entity)

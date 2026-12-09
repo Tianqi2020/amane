@@ -3503,7 +3503,8 @@ export const FacetDedupSourceSchema = {
         'key',
         'rule',
         'llm',
-        'sougouwiki'
+        'sougouwiki',
+        'manual'
     ],
     title: 'FacetDedupSource'
 } as const;
@@ -3515,7 +3516,8 @@ export const FacetDedupStatusSchema = {
         'merged',
         'rejected',
         'auto_merged',
-        'undone'
+        'undone',
+        'renamed'
     ],
     title: 'FacetDedupStatus'
 } as const;

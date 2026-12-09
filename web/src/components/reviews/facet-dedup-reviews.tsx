@@ -60,6 +60,7 @@ const SOURCE_I18N_KEY = exhaustiveRecord<FacetDedupSource>()({
   rule: "facetDedup.source.rule",
   llm: "facetDedup.source.llm",
   sougouwiki: "facetDedup.source.sougouwiki",
+  manual: "facetDedup.source.manual",
 } as const satisfies Record<FacetDedupSource, ParseKeys<"nfoReviews">>);
 
 const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
@@ -68,6 +69,7 @@ const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
   rejected: "facetDedup.status.rejected",
   auto_merged: "facetDedup.status.auto_merged",
   undone: "facetDedup.status.undone",
+  renamed: "facetDedup.status.renamed",
 } as const satisfies Record<FacetDedupStatus, ParseKeys<"nfoReviews">>);
 
 /** 默认标准名: 大模型或规则给的建议, 没有就取影片数最多的写法. */

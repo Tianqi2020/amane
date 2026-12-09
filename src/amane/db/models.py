@@ -1032,6 +1032,8 @@ class FacetDedupStatus(StrEnum):
     """人工判定不是同一个."""
     AUTO_MERGED = "auto_merged"
     UNDONE = "undone"
+    RENAMED = "renamed"
+    """用户手动改过演员展示名的记录 (``source=manual``): 不进审核页, 只让 sougouwiki 之后不再改动这个展示名."""
 
 
 class FacetDedupSource(StrEnum):
@@ -1042,6 +1044,8 @@ class FacetDedupSource(StrEnum):
     LLM = "llm"
     SOUGOUWIKI = "sougouwiki"
     """演员刮削 / 存量核对时, sougouwiki 页面标题里同一人的其它艺名与最新艺名."""
+    MANUAL = "manual"
+    """用户的手动操作留下的记录 (目前只有改演员展示名)."""
 
 
 class FacetDedupReview(SQLModel, table=True):
