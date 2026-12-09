@@ -359,15 +359,33 @@ async def test_eligibility_does_not_propagate_through_added_people() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rename_and_real_addition_in_same_group() -> None:
-    """M-B: 同一组里既有改名又有真补人: 一一对应的改名先排除, 只让多出的部分投票."""
+@pytest.mark.parametrize("order", [["神納花", "X"], ["X", "神納花"]], ids=["rename_first", "addition_first"])
+async def test_rename_and_real_addition_in_same_group(order: list[str]) -> None:
+    """M-B / N-1: 同组既有改名又有真补人. 有来源 (LIB) 同时列出「没对上的人」管野しずか 和 X -> X 不可能是改名,
+    神納花 才是改名; 与多出者在名单里的前后无关 (javbus 习惯把新增的人排最前)."""
     DB = "javdb"
     res = await _run(
-        [DMM, DB, BUS],
-        {DMM: ["a", "b", "管野しずか"], DB: ["a", "b", "神納花", "X"], BUS: ["a", "b", "神納花", "X"]},
+        [DMM, DB, BUS, LIB],
+        {
+            DMM: ["a", "b", "管野しずか"],
+            DB: ["a", "b", *order],
+            BUS: ["a", "b", *order],
+            LIB: ["a", "b", "管野しずか", "X"],
+        },
     )
     assert [a.name for a in res.metadata.actors] == ["a", "b", "管野しずか", "X"]
-    assert set(res.actor_sources["X"]) == {DB, BUS}
+    assert {DB, BUS, LIB} <= set(res.actor_sources["X"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [["X", "R"], ["R", "X"]], ids=["x_first", "r_first"])
+async def test_tie_without_evidence_adds_nobody_and_warns(order: list[str]) -> None:
+    """N-1: dmm [A, Cold], javbus 与 javdb 都 [A, X, R] (R 是 Cold 新艺名): 平票且没有来源同时列出 Cold 与候选人 ->
+    分不出谁是改名, 都不补入 (不猜), 记一条 warning; 与名单前后无关."""
+    DB = "javdb"
+    res = await _run([DMM, DB, BUS], {DMM: ["A", "Cold"], DB: ["A", *order], BUS: ["A", *order]})
+    assert [a.name for a in res.metadata.actors] == ["A", "Cold"]
+    assert any("分不清" in w for w in res.warnings)
 
 
 @pytest.mark.asyncio
@@ -410,3 +428,25 @@ def test_javlibrary_ten_not_adopted_still_warns() -> None:
     }
     assert len(actor_completeness_warnings(raw, "dmm", 1)) == 1
     assert actor_completeness_warnings(raw, "dmm", 12) == []
+
+
+def test_javlibrary_ten_with_zero_overlap_with_primary_does_not_warn() -> None:
+    """L-1: javlibrary 恰 10 人但与主选名单零交集 (误配) 时不提示「可能不全」."""
+    raw = {
+        "dmm": {"actors": [{"name": "甲"}]},
+        "javlibrary": {"actors": [{"name": f"别人{i}"} for i in range(10)]},
+    }
+    assert actor_completeness_warnings(raw, "dmm", 1, ["甲"]) == []
+    raw["javlibrary"]["actors"][0]["name"] = "甲"
+    assert len(actor_completeness_warnings(raw, "dmm", 1, ["甲"])) == 1
+
+
+def test_small_superset_records_other_sites_listing_the_person() -> None:
+    """M-4: 小超集也把同样列了此人的其他站记进 added_by."""
+    f = ActorGender.FEMALE
+    sources = [
+        (OFF, [FilmActor(name="甲", gender=f)]),
+        (R18, [FilmActor(name="甲", gender=f), FilmActor(name="乙", gender=f)]),
+        (BUS, [FilmActor(name="甲", gender=f), FilmActor(name="乙", gender=f)]),
+    ]
+    assert set(merge_actor_lists(sources).added_by["乙"]) == {R18, BUS}
