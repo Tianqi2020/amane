@@ -54,8 +54,7 @@ import {
   LINK_MODES,
 } from "@/lib/exhaustive-maps";
 import classes from "./library-form.module.css";
-import { templateCatalogFromPlaceholders } from "./template-highlight";
-import { templateUsesPlaceholder } from "./template-highlight";
+import { templateCatalogFromPlaceholders, templateUsesPlaceholder } from "./template-highlight";
 import { TemplateInput } from "./template-input";
 
 /** 创建/编辑共用: 宽屏两列, 窄屏仍单列. */
