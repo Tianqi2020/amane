@@ -12,7 +12,7 @@ from amane.handlers.file import execute_file_operations
 from amane.media import ResourceStore
 from amane.net.http import WebClient
 from amane.organize import MoveMode, PlaceOutcome, resolve_paths
-from amane.organize.legacy_assets import find_legacy_assets
+from amane.organize.legacy_assets import LegacyContext, find_legacy_assets, snapshot_titles, sole_title, title_keys
 from amane.parsing import ContentType, parse_file_info
 
 _KEEP = [False]
@@ -578,3 +578,133 @@ async def test_test_mode_journals_legacy_copies_and_undo_restores(
     assert (src.parent / "STARS-160-poster.jpg").exists()
     assert (src.parent / "STARS-160-trailer.mp4").read_bytes() == b"old-trailer"
     assert (src.parent / "extrafanart" / "fanart1.jpg").exists()
+
+
+# ---- 第 2 轮 ----
+
+
+def test_traces_of_moved_title_still_count(tmp_path: Path):
+    """H2 遗留: 另一部片的视频已被移走, 它的 .nfo / 带前缀的图 / 字幕还在, 目录里就不是「只有这一部」."""
+    d = tmp_path / "src" / "flat"
+    d.mkdir(parents=True)
+    (d / "BBB-002.mp4").write_bytes(b"b")
+    _img(d / "poster.jpg", "green")
+    meta = Metadata(number="BBB-002")
+    assert find_legacy_assets(d / "BBB-002.mp4", meta, None).poster == d / "poster.jpg"
+    for trace in ("AAA-001.nfo", "AAA-001-poster.jpg", "AAA-001.zh.srt", "AAA-001-trailer.mp4"):
+        for other in d.glob("AAA-001*"):
+            other.unlink()
+        (d / trace).write_bytes(b"x")
+        assert find_legacy_assets(d / "BBB-002.mp4", meta, None).poster is None, trace
+
+
+@pytest.mark.asyncio
+async def test_move_mode_sequential_titles_do_not_claim_shared_poster(resource_store: ResourceStore, tmp_path: Path):
+    """移动模式依次整理同目录两部片: A 走后目录只剩 B, B 也不认领共用 poster.jpg (快照 + 痕迹)."""
+    d = tmp_path / "src" / "flat"
+    d.mkdir(parents=True)
+    a, b = d / "AAA-001.mp4", d / "BBB-002.mp4"
+    a.write_bytes(b"a")
+    b.write_bytes(b"b")
+    _img(d / "poster.jpg", "green")
+    snapshot = snapshot_titles({d}, [".mp4"])
+    ctx = LegacyContext(frozenset({".mp4"}), snapshot)
+
+    for video, number in ((a, "AAA-001"), (b, "BBB-002")):
+        result, paths = await _run(
+            resource_store,
+            video,
+            tmp_path / "out",
+            Metadata(number=number),
+            None,
+            move_mode=MoveMode.MOVE,
+            legacy_context=ctx,
+        )
+        assert result.outcome is PlaceOutcome.PLACED
+        assert not paths.poster.exists()
+        assert result.legacy_resources == []
+    assert not a.exists() and not b.exists()
+
+
+def test_snapshot_alone_blocks_claim(tmp_path: Path):
+    """没有任何痕迹时, 任务开始时的快照也足以挡住共用文件."""
+    d = tmp_path / "src" / "flat"
+    d.mkdir(parents=True)
+    (d / "BBB-002.mp4").write_bytes(b"b")
+    _img(d / "poster.jpg")
+    meta = Metadata(number="BBB-002")
+    known = {k: frozenset({"aaa-001", "bbb-002"}) for k in snapshot_titles({d})}
+    assert find_legacy_assets(d / "BBB-002.mp4", meta, None, known_titles=known).poster is None
+    assert find_legacy_assets(d / "BBB-002.mp4", meta, None).poster is not None
+
+
+def test_segment_suffix_needs_separator_or_digit(tmp_path: Path):
+    d = tmp_path / "x"
+    d.mkdir()
+    (d / "abcd123.mp4").write_bytes(b"1")
+    (d / "abcd456.mp4").write_bytes(b"2")
+    assert not sole_title(d, d / "abcd123.mp4")
+    (d / "abcd456.mp4").unlink()
+    (d / "abcd123.mp4").unlink()
+    (d / "ABC-123.mp4").write_bytes(b"1")
+    (d / "ABC-123cd2.mp4").write_bytes(b"2")
+    (d / "ABC-123-CD3.mp4").write_bytes(b"3")
+    assert sole_title(d, d / "ABC-123.mp4")
+
+
+def test_configured_video_extensions_count(tmp_path: Path):
+    d = tmp_path / "x"
+    d.mkdir()
+    (d / "AAA-001.mp4").write_bytes(b"1")
+    (d / "BBB-002.xyzv").write_bytes(b"2")
+    assert sole_title(d, d / "AAA-001.mp4")
+    assert not sole_title(d, d / "AAA-001.mp4", [".xyzv"])
+    assert title_keys(d, [".xyzv"]) == {"aaa-001", "bbb-002"}
+
+
+@pytest.mark.asyncio
+async def test_existing_thumb_prefers_legacy_fanart(resource_store: ResourceStore, tmp_path: Path):
+    """L-c: 新位置有 thumb 缺 fanart 时, 有旧 fanart 就用旧 fanart."""
+    root = tmp_path / "out"
+    src = _source(tmp_path)
+    _img(src.parent / "STARS-160-fanart.jpg", "yellow")
+    meta = Metadata(number="STARS-160")
+    paths = resolve_paths(_lib(root), meta, ext="mp4", source_path=src)
+    _img(paths.thumb, "red")
+    _img(paths.poster, "green")
+    result, _ = await _run(resource_store, src, root, meta, None)
+    assert _near(paths.fanart, (255, 255, 0))
+    assert _near(paths.thumb, (255, 0, 0))
+    assert result.legacy_resources == ["fanart"]
+
+
+@pytest.mark.asyncio
+async def test_existing_thumb_fanart_follows_watermark_setting(resource_store: ResourceStore, tmp_path: Path):
+    """L-c: 没有旧 fanart 时, 只有没开封面角标才用新位置的 thumb 补 fanart."""
+    for enabled in (False, True):
+        root = tmp_path / f"out{enabled}"
+        src = tmp_path / f"s{enabled}" / "STARS-160" / "STARS-160.mp4"
+        src.parent.mkdir(parents=True)
+        src.write_bytes(b"movie")
+        meta = Metadata(number="STARS-160")
+        paths = resolve_paths(_lib(root), meta, ext="mp4", source_path=src)
+        _img(paths.thumb, "red")
+        _img(paths.poster, "green")
+        await _run(resource_store, src, root, meta, None, config=_hot(watermark=WatermarkConfig(enabled=enabled)))
+        assert paths.fanart.exists() is (not enabled)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["PNG", "WEBP"])
+async def test_legacy_non_jpeg_images_converted_to_jpeg(resource_store: ResourceStore, tmp_path: Path, fmt: str):
+    src = _source(tmp_path)
+    Image.new("RGB", (800, 538), "red").save(src.parent / f"STARS-160-thumb.{fmt.lower()}", fmt)
+    Image.new("RGB", (379, 538), "green").save(src.parent / f"STARS-160-poster.{fmt.lower()}", fmt)
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", Metadata(number="STARS-160"), None)
+
+    for target in (paths.thumb, paths.poster, paths.fanart):
+        with Image.open(target) as img:
+            assert img.format == "JPEG"
+    assert (src.parent / f"STARS-160-thumb.{fmt.lower()}").exists()
+    assert set(result.legacy_resources) == {"thumb", "poster"}
