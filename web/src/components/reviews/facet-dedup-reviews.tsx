@@ -1,0 +1,400 @@
+import {
+  Badge,
+  Box,
+  Button,
+  Checkbox,
+  Group,
+  Radio,
+  SegmentedControl,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ParseKeys } from "i18next";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  listFacetDedupReviewsOptions,
+  listFacetDedupReviewsQueryKey,
+  mergeFacetDedupReviewMutation,
+  rejectFacetDedupReviewMutation,
+  undoFacetDedupReviewMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type {
+  FacetDedupReviewItem,
+  FacetDedupSource,
+  FacetDedupStatus,
+  FacetKind,
+} from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
+import { extractErrorMessage } from "@/lib/api-error";
+import { confirm, confirmWithCheckbox } from "@/lib/confirm";
+import { exhaustiveRecord } from "@/lib/exhaustive";
+
+const PAGE_SIZE = 50;
+type View = "pending" | "history";
+const VIEWS = ["pending", "history"] as const satisfies readonly View[];
+const VIEW_STATUSES: Record<View, FacetDedupStatus[]> = {
+  pending: ["pending"],
+  history: ["merged", "auto_merged"],
+};
+/** 自填新名的单选值; 组内写法不会与它重名 (写法里不会出现这个控制字符). */
+const CUSTOM = "\u0000custom";
+
+const KIND_I18N_KEY = exhaustiveRecord<FacetKind>()({
+  actor: "facetDedup.kinds.actor",
+  director: "facetDedup.kinds.director",
+  tag: "facetDedup.kinds.tag",
+  studio: "facetDedup.kinds.studio",
+  publisher: "facetDedup.kinds.publisher",
+  series: "facetDedup.kinds.series",
+  user_tag: "facetDedup.kinds.user_tag",
+} as const satisfies Record<FacetKind, ParseKeys<"nfoReviews">>);
+
+const SOURCE_I18N_KEY = exhaustiveRecord<FacetDedupSource>()({
+  key: "facetDedup.source.key",
+  rule: "facetDedup.source.rule",
+  llm: "facetDedup.source.llm",
+} as const satisfies Record<FacetDedupSource, ParseKeys<"nfoReviews">>);
+
+const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
+  pending: "facetDedup.status.pending",
+  merged: "facetDedup.status.merged",
+  rejected: "facetDedup.status.rejected",
+  auto_merged: "facetDedup.status.auto_merged",
+  undone: "facetDedup.status.undone",
+} as const satisfies Record<FacetDedupStatus, ParseKeys<"nfoReviews">>);
+
+/** 默认标准名: 大模型或规则给的建议, 没有就取影片数最多的写法. */
+function defaultCanonical(item: FacetDedupReviewItem): string {
+  if (item.suggested_canonical != null && item.names.includes(item.suggested_canonical)) {
+    return item.suggested_canonical;
+  }
+  return item.names.reduce((best, name) =>
+    (item.counts[name] ?? 0) > (item.counts[best] ?? 0) ? name : best,
+  );
+}
+
+/** 待审标签上的待审数量. */
+export function useFacetDedupPendingCount(): number {
+  const { data } = useQuery(
+    listFacetDedupReviewsOptions({ query: { status: ["pending"], offset: 0, limit: 1 } }),
+  );
+  return data?.total ?? 0;
+}
+
+/** 分类重名审核: 查重任务拿不准的几组写法, 以及已合并组的历史 (可撤销). */
+export function FacetDedupReviews() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const [view, setView] = useState<View>("pending");
+  const [page, setPage] = useState(1);
+
+  const { data, isLoading } = useQuery(
+    listFacetDedupReviewsOptions({
+      query: { status: VIEW_STATUSES[view], offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+    }),
+  );
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+
+  const onError = (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: "red",
+    });
+  // 成败都重取: 409 说明别处已处理过这一组.
+  const onSettled = () =>
+    queryClient.invalidateQueries({ queryKey: listFacetDedupReviewsQueryKey() });
+
+  const merge = useMutation({
+    ...mergeFacetDedupReviewMutation(),
+    onSuccess: (res) => {
+      notifications.show({ message: t("facetDedup.merged"), color: "teal" });
+      if (res.skipped != null && res.skipped > 0) {
+        notifications.show({
+          message: t("facetDedup.mergeSkipped", { num: res.skipped }),
+          color: "yellow",
+        });
+      }
+    },
+    onError,
+    onSettled,
+  });
+  const reject = useMutation({
+    ...rejectFacetDedupReviewMutation(),
+    onSuccess: () => notifications.show({ message: t("facetDedup.rejected"), color: "teal" }),
+    onError,
+    onSettled,
+  });
+  const undo = useMutation({
+    ...undoFacetDedupReviewMutation(),
+    onSuccess: () => notifications.show({ message: t("facetDedup.undone"), color: "teal" }),
+    onError,
+    onSettled,
+  });
+  const busy = merge.isPending || reject.isPending || undo.isPending;
+
+  async function doMerge(
+    item: FacetDedupReviewItem,
+    canonical: string,
+    names: string[],
+    all: boolean,
+  ) {
+    const { ok, checked } = await confirmWithCheckbox({
+      title: t("facetDedup.confirmMergeTitle"),
+      message: (
+        <Stack gap="xs">
+          <Text size="sm">
+            {t("facetDedup.confirmMerge", { num: names.length, name: canonical })}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {t("facetDedup.syncNote")}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {t("facetDedup.reorganizeWarning")}
+          </Text>
+        </Stack>
+      ),
+      confirmLabel: t("facetDedup.actions.merge"),
+      danger: false,
+      confirmColor: "orange",
+      checkbox: { label: t("facetDedup.reorganizeLabel") },
+    });
+    if (!ok) return;
+    merge.mutate({
+      path: { review_id: item.id },
+      body: all ? { canonical, reorganize: checked } : { canonical, names, reorganize: checked },
+    });
+  }
+
+  async function doUndo(item: FacetDedupReviewItem) {
+    const ok = await confirm({
+      title: t("facetDedup.actions.undo"),
+      message: t("facetDedup.confirmUndo", { name: item.decided_canonical ?? "" }),
+      confirmLabel: t("facetDedup.actions.undo"),
+      danger: false,
+      confirmColor: "orange",
+    });
+    if (ok) undo.mutate({ path: { review_id: item.id } });
+  }
+
+  return (
+    <Stack gap="md">
+      <SegmentedControl
+        w="fit-content"
+        value={view}
+        onChange={(v) => {
+          const next = VIEWS.find((s) => s === v);
+          if (next == null) return;
+          setView(next);
+          setPage(1);
+        }}
+        data={VIEWS.map((v) => ({ value: v, label: t(`facetDedup.view.${v}`) }))}
+      />
+      {items.length === 0 && !isLoading ? (
+        <Text c="dimmed" ta="center" py="xl">
+          {t(view === "pending" ? "facetDedup.emptyPending" : "facetDedup.emptyHistory")}
+        </Text>
+      ) : (
+        <Box style={{ overflowX: "auto" }}>
+          <Table verticalSpacing="sm" highlightOnHover miw={900}>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th w={90}>{t("facetDedup.columns.kind")}</Table.Th>
+                <Table.Th>
+                  {t(view === "pending" ? "facetDedup.columns.names" : "facetDedup.columns.result")}
+                </Table.Th>
+                <Table.Th w={240}>{t("facetDedup.columns.verdict")}</Table.Th>
+                <Table.Th w={220}>{t("columns.actions")}</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {items.map((item) =>
+                item.status === "pending" ? (
+                  <PendingRow
+                    key={item.id}
+                    item={item}
+                    busy={busy}
+                    onMerge={(canonical, names, all) => void doMerge(item, canonical, names, all)}
+                    onReject={() => reject.mutate({ path: { review_id: item.id } })}
+                  />
+                ) : (
+                  <HistoryRow
+                    key={item.id}
+                    item={item}
+                    busy={busy}
+                    onUndo={() => void doUndo(item)}
+                  />
+                ),
+              )}
+            </Table.Tbody>
+          </Table>
+        </Box>
+      )}
+      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
+    </Stack>
+  );
+}
+
+function Verdict({ item }: { item: FacetDedupReviewItem }) {
+  const { t } = useTranslation("nfoReviews");
+  return (
+    <Stack gap={2}>
+      <Badge size="sm" variant="light" w="fit-content">
+        {t(SOURCE_I18N_KEY[item.source])}
+      </Badge>
+      {item.confidence != null && (
+        <Text size="xs" c="dimmed">
+          {t("confidence", { value: item.confidence.toFixed(2) })}
+        </Text>
+      )}
+      {item.reason !== "" && (
+        <Text size="xs" c="dimmed" style={{ wordBreak: "break-word" }}>
+          {item.reason}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function PendingRow({
+  item,
+  busy,
+  onMerge,
+  onReject,
+}: {
+  item: FacetDedupReviewItem;
+  busy: boolean;
+  onMerge: (canonical: string, names: string[], all: boolean) => void;
+  onReject: () => void;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const [picked, setPicked] = useState(() => defaultCanonical(item));
+  const [custom, setCustom] = useState("");
+  const [included, setIncluded] = useState<ReadonlySet<string>>(() => new Set(item.names));
+
+  const names = item.names.filter((n) => included.has(n));
+  // 标准名被取消勾选时退回第一个仍勾选的写法.
+  const effective = picked === CUSTOM || included.has(picked) ? picked : (names[0] ?? CUSTOM);
+  const canonical = effective === CUSTOM ? custom.trim() : effective;
+  const canMerge = names.length >= 2 && canonical !== "";
+
+  function toggle(name: string, on: boolean) {
+    const next = new Set(included);
+    if (on) next.add(name);
+    else next.delete(name);
+    setIncluded(next);
+  }
+
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Text size="sm">{t(KIND_I18N_KEY[item.kind])}</Text>
+      </Table.Td>
+      <Table.Td>
+        <Radio.Group value={effective} onChange={setPicked}>
+          <Stack gap={6}>
+            {item.names.map((name) => (
+              <Group key={name} gap="xs" wrap="nowrap">
+                <Checkbox
+                  size="xs"
+                  aria-label={t("facetDedup.includeName", { name })}
+                  checked={included.has(name)}
+                  onChange={(e) => toggle(name, e.currentTarget.checked)}
+                />
+                <Radio
+                  size="xs"
+                  value={name}
+                  disabled={!included.has(name)}
+                  label={
+                    <Text size="sm" span style={{ wordBreak: "break-word" }}>
+                      {name}{" "}
+                      <Text span size="xs" c="dimmed">
+                        {t("facetDedup.count", { num: item.counts[name] ?? 0 })}
+                      </Text>
+                    </Text>
+                  }
+                />
+              </Group>
+            ))}
+            <Group gap="xs" wrap="nowrap">
+              <Radio size="xs" value={CUSTOM} label={t("facetDedup.custom")} />
+              <TextInput
+                size="xs"
+                value={custom}
+                placeholder={t("facetDedup.customPlaceholder")}
+                onChange={(e) => {
+                  setCustom(e.currentTarget.value);
+                  setPicked(CUSTOM);
+                }}
+              />
+            </Group>
+          </Stack>
+        </Radio.Group>
+        {names.length < 2 && (
+          <Text size="xs" c="orange" mt={4}>
+            {t("facetDedup.needTwo")}
+          </Text>
+        )}
+      </Table.Td>
+      <Table.Td>
+        <Verdict item={item} />
+      </Table.Td>
+      <Table.Td>
+        <Group gap={4}>
+          <Button
+            size="compact-xs"
+            variant="light"
+            disabled={busy || !canMerge}
+            onClick={() => onMerge(canonical, names, names.length === item.names.length)}
+          >
+            {t("facetDedup.actions.merge")}
+          </Button>
+          <Button size="compact-xs" variant="default" disabled={busy} onClick={onReject}>
+            {t("facetDedup.actions.reject")}
+          </Button>
+        </Group>
+      </Table.Td>
+    </Table.Tr>
+  );
+}
+
+function HistoryRow({
+  item,
+  busy,
+  onUndo,
+}: {
+  item: FacetDedupReviewItem;
+  busy: boolean;
+  onUndo: () => void;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const merged = item.merged_names.length > 0 ? item.merged_names : item.names;
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Text size="sm">{t(KIND_I18N_KEY[item.kind])}</Text>
+      </Table.Td>
+      <Table.Td>
+        <Text size="sm" style={{ wordBreak: "break-word" }}>
+          {merged.join(" / ")} → {item.decided_canonical ?? ""}
+        </Text>
+        <Badge size="sm" variant="light" mt={2}>
+          {t(STATUS_I18N_KEY[item.status])}
+        </Badge>
+      </Table.Td>
+      <Table.Td>
+        <Verdict item={item} />
+      </Table.Td>
+      <Table.Td>
+        <Button size="compact-xs" variant="light" disabled={busy} onClick={onUndo}>
+          {t("facetDedup.actions.undo")}
+        </Button>
+      </Table.Td>
+    </Table.Tr>
+  );
+}
