@@ -651,6 +651,14 @@
         "label": "刮削时自动读取旧 NFO",
         "description": "刮削媒体库里的文件时, 自动读取视频旁的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削"
       },
+      "provider": {
+        "label": "裁决方式",
+        "description": "api: 用下面的 API 密钥与端点; claude_cli: 调用本机已登录订阅的 Claude Code (claude -p), 不需要密钥",
+        "options": {
+          "api": "API",
+          "claude_cli": "本机 Claude Code"
+        }
+      },
       "llm_enabled": {
         "label": "大模型裁决冲突",
         "description": "旧 NFO 与网上数据不一致时由大模型判断; 关闭或缺密钥时冲突全部转人工审核"
@@ -679,6 +687,21 @@
       "min_confidence": {
         "label": "转人工的把握阈值",
         "description": "大模型给出的把握程度 (0–1) 低于此值时转人工审核"
+      },
+      "cli_path": {
+        "label": "claude 路径",
+        "description": "留空则在 PATH 中查找 claude"
+      },
+      "cli_max_concurrency": {
+        "label": "claude 并发数",
+        "description": "同时运行的 claude 进程数 (1–16)"
+      },
+      "cli_timeout": {
+        "label": "claude 超时 (秒)"
+      },
+      "cli_workdir": {
+        "label": "claude 工作目录",
+        "description": "须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli"
       }
     },
     "network": {
