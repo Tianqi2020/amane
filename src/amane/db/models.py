@@ -916,7 +916,7 @@ class NfoReviewChoice(StrEnum):
     UNION = "union"
     """仅列表字段: 两边合并去重."""
     CUSTOM = "custom"
-    """人工另填的值."""
+    """人工另填的值; 或大模型选了「多数站的值」(值由各站原值重算, 见 ``FieldComparison.majority``)."""
 
 
 RULE_REASON_PREFIX = "规则:"
