@@ -95,6 +95,57 @@ class TestFollowupReuse:
         )
         assert child.id != queued.id
 
+    async def _legacy(self, repo: Repository, ids: list[int], *, with_parent: bool, **opts: object) -> Task:
+        """PR 62 之前的整理载荷: 没有 skip_organized 键."""
+        payload = OrganizePayload(library_id=1, media_file_ids=ids).model_dump(mode="json")
+        del payload["skip_organized"]
+        payload.update(opts)
+        parent_id = await _claimed_scrape(repo) if with_parent else None
+        if parent_id is None:
+            return await repo.create_task(TaskType.ORGANIZE, payload)
+        [child] = await repo.complete_task_with_followups(
+            parent_id, None, [("organize:x", TaskType.ORGANIZE, payload, -1)]
+        )
+        return child
+
+    async def test_legacy_auto_organize_with_scrape_parent_is_reused(self, repo: Repository) -> None:
+        legacy = await self._legacy(repo, [7], with_parent=True)
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id == legacy.id
+        assert child.payload["skip_organized"] is True
+        assert child.root_task_id == scrape_id
+
+    async def test_legacy_without_parent_is_not_reused(self, repo: Repository) -> None:
+        legacy = await self._legacy(repo, [7], with_parent=False)
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id != legacy.id
+
+    async def test_legacy_with_different_options_is_not_reused(self, repo: Repository) -> None:
+        legacy = await self._legacy(repo, [7], with_parent=True, prune_empty_dirs=False)
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id != legacy.id
+
+    async def test_explicit_false_with_scrape_parent_is_not_reused(self, repo: Repository) -> None:
+        parent_id = await _claimed_scrape(repo)
+        payload = OrganizePayload(library_id=1, media_file_ids=[7], skip_organized=False).model_dump(mode="json")
+        [manual] = await repo.complete_task_with_followups(
+            parent_id, None, [("organize:x", TaskType.ORGANIZE, payload, -1)]
+        )
+        scrape_id = await _claimed_scrape(repo)
+        [child] = await repo.complete_task_with_followups(
+            scrape_id, None, [("organize:7", TaskType.ORGANIZE, _organize([7]), -1)]
+        )
+        assert child.id != manual.id
+
     async def test_overlapping_scope_is_reused_and_scopes_merge(self, repo: Repository) -> None:
         stale = await repo.create_task(TaskType.ORGANIZE, _auto([7, 8]))
         scrape_id = await _claimed_scrape(repo)

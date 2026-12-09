@@ -99,7 +99,8 @@ async def _reusable_queued_organize(
 ) -> Task | None:
     """可被刮削后继接管的排队整理 (最早的一条): 同库、文件范围有交集, 且只限「刮削派生的自动整理」.
 
-    旧任务的载荷须带 ``skip_organized`` (自动整理后继独有的标志), 新载荷也须带; 并且 ``library_id`` /
+    旧任务的载荷须带 ``skip_organized`` (自动整理后继独有的标志), 新载荷也须带; 例外: PR 62 之前建的旧版自动整理
+    载荷没有该键 (不是显式 False), 只要有刮削类 (SCRAPE / RESCRAPE) 父任务入边且选项一致也算; 并且 ``library_id`` /
     ``path`` / ``write_nfo`` / ``copy_resources`` / ``prune_empty_dirs`` 都与新载荷一致. 手动 / 批量提交与
     分类改名同步 (``nfo_field_sync``) 建的整理有自己的选项与意图, 绝不被接管; 不满足就新建.
     """
@@ -118,16 +119,51 @@ async def _reusable_queued_organize(
         if candidate_id in exclude:
             continue
         task = await session.get(Task, candidate_id)
-        if task is not None and _same_auto_organize(task.payload or {}, payload):
+        if task is None:
+            continue
+        old = task.payload or {}
+        if _same_auto_organize(old, payload) or (
+            "skip_organized" not in old
+            and _same_auto_organize({**old, "skip_organized": True}, payload, defaults=True)
+            and await _has_scrape_parent(session, candidate_id)
+        ):
             return task
     return None
 
 
+async def _has_scrape_parent(session: AsyncSession, task_id: int) -> bool:
+    """有入边来自刮削类父任务 (SCRAPE / RESCRAPE): 旧版 (无 ``skip_organized`` 键) 自动整理的出身证明."""
+    found = (
+        await session.exec(
+            select(col(TaskLink.id))
+            .join(Task, col(Task.id) == col(TaskLink.parent_task_id))
+            .where(col(TaskLink.child_task_id) == task_id, col(Task.type).in_((TaskType.SCRAPE, TaskType.RESCRAPE)))
+            .limit(1)
+        )
+    ).first()
+    return found is not None
+
+
 _AUTO_ORGANIZE_KEYS = ("library_id", "path", "write_nfo", "copy_resources", "prune_empty_dirs")
+# OrganizePayload 各键的缺省值: 旧载荷缺键时按它与新载荷比较 (db 层不反向依赖 handlers, 故在此镜像).
+_AUTO_ORGANIZE_DEFAULTS: dict[str, object] = {
+    "path": "",
+    "write_nfo": None,
+    "copy_resources": None,
+    "prune_empty_dirs": True,
+}
 
 
-def _same_auto_organize(old: dict[str, object], new: dict[str, object]) -> bool:
-    return old.get("skip_organized") is True and all(old.get(k) == new.get(k) for k in _AUTO_ORGANIZE_KEYS)
+def _same_auto_organize(old: dict[str, object], new: dict[str, object], *, defaults: bool = False) -> bool:
+    """``defaults`` 为真时旧载荷缺的选项键按 OrganizePayload 缺省值比较 (旧版载荷不带 skip_organized 等后加字段)."""
+    if old.get("skip_organized") is not True:
+        return False
+    if not defaults:
+        return all(old.get(k) == new.get(k) for k in _AUTO_ORGANIZE_KEYS)
+    return all(
+        old.get(k, _AUTO_ORGANIZE_DEFAULTS.get(k)) == new.get(k, _AUTO_ORGANIZE_DEFAULTS.get(k))
+        for k in _AUTO_ORGANIZE_KEYS
+    )
 
 
 def _retarget_organize(task: Task, payload: dict[str, object], priority: int, root_id: int, group: int) -> None:
