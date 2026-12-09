@@ -189,6 +189,42 @@ async def test_organize_then_undo_restores_tree(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_undo_round_trip_moves_restores_db_path_matching_disk(
+    repo: Repository, tmp_path: Path, test_mode_journal: ChangeJournal
+) -> None:
+    """同一文件 A→B、B→A、A→B 往返: 每条 MEDIA_PATH 只配一条 MOVE, 撤回后数据库路径与磁盘一致 (都在 A)."""
+    root = tmp_path / "lib"
+    a, b = root / "a" / "V.mp4", root / "b" / "V.mp4"
+    a.parent.mkdir(parents=True)
+    b.parent.mkdir(parents=True)
+    a.write_bytes(b"video")
+    library = await repo.create_library(name="t", path=str(root))
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path=str(a))
+    assert media.id is not None
+    for src, dst in [(a, b), (b, a), (a, b)]:
+        fsops.move(src, dst, library_root=root)
+        seq = test_mode_journal.begin(
+            JournalOp.MEDIA_PATH,
+            path=src,
+            dest=dst,
+            library_root=root,
+            media_file_id=media.id,
+            library_id=library.id,
+        )
+        write = await repo.update_media_file_path(media.id, str(dst))
+        test_mode_journal.done(seq, ok=write.updated is not None)
+    assert b.exists() and not a.exists()
+
+    result = await TestModeUndoHandler(repo, library_locks=LibraryTaskLocks()).handle(TestModeUndoPayload())
+
+    assert result.result is not None and (result.result.skipped, result.result.failed) == (0, 0)
+    assert a.exists() and not b.exists()
+    row = await repo.get_media_file(media.id)
+    assert row is not None and row.path == str(a)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_organize_keeps_nfo_version_for_duplicate_check(world: _World, test_mode_journal: ChangeJournal) -> None:
     """旧 NFO 标「流出」、文件名没有标记: 整理改名后旧 NFO 留在原目录, 查重仍按流出版判."""
     from amane.organize.duplicates import DuplicateVersion, file_version
