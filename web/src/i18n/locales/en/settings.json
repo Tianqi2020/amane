@@ -17,6 +17,7 @@
     "watermark": "Watermark",
     "semantic": "Semantic Search",
     "feature_tags": "Feature tags",
+    "completeness": "Completeness",
     "library_defaults": "Library templates",
     "test_mode": "Test mode",
     "discard": "Discard",
@@ -25,7 +26,8 @@
   "sections": {
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
-    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged"
+    "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
+    "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -1336,6 +1338,31 @@
       "favorite": {
         "label": "Favorite tag",
         "description": "User tag used to mark favorited titles and actors"
+      }
+    },
+    "completeness": {
+      "required": {
+        "label": "Required items",
+        "description": "Entries missing any of these count as incomplete",
+        "$": {
+          "options": {
+            "title": "Title",
+            "plot": "Plot",
+            "release": "Release date",
+            "runtime": "Runtime",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "directors": "Directors",
+            "actors": "Actors",
+            "tags": "Tags",
+            "rating": "Rating",
+            "thumb": "Cover",
+            "poster": "Poster",
+            "extrafanart": "Stills",
+            "trailer": "Trailer"
+          }
+        }
       }
     },
     "test_mode": {
