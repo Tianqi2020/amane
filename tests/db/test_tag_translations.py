@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import FacetKind
+from amane.db.models import FacetKind, Tag
 from amane.db.repo_types import FacetRename
 from amane.enums import Language
 
@@ -125,3 +125,28 @@ async def test_sync_rename_from_facet_page(repo: Repository) -> None:
     rows = {r.source: r for r in (await repo.list_tag_translations(search=None, offset=0, limit=50))[0]}
     assert rows["巨乳"].translated == "丰满" and rows["巨乳"].manual is True
     assert rows["美脚"].translated == "美腿" and rows["美脚"].manual is False
+
+
+async def test_set_translation_merges_same_key_library_tags(repo: Repository) -> None:
+    """库里同时有同键的两个写法 (繁体与简体): 都并进新译名, 改名记录用库里实际的旧名."""
+    row = await repo.add_tag_translation("痴漢", "痴汉", Language.ZH_CN)
+    assert row.id
+    await repo.upsert_metadata("TTK-1", tags=["痴漢"])
+    await repo.upsert_metadata("TTK-2", tags=["痴汉"])  # 归一回「痴漢」, 先让库里确有简体实体再测:
+    async with repo._session() as session:
+        session.add(Tag(name="痴汉"))
+        await session.commit()
+    change = await repo.set_tag_translation(row.id, "色狼")
+    assert change is not None and change.facet is not None
+    assert sorted((r.old, r.new) for r in change.facet.renames) == sorted([("痴漢", "色狼"), ("痴汉", "色狼")])
+    for number in ("TTK-1", "TTK-2"):
+        film = await repo.get_metadata_by_number(number)
+        assert film is not None and film.tags == ["色狼"]
+    assert [i.name for i in (await repo.list_facets(FacetKind.TAG, search="痴"))[0]] == []
+
+
+async def test_sync_rename_matches_translations_by_key(repo: Repository) -> None:
+    await repo.add_tag_translation("痴漢", "痴汉", Language.ZH_CN)
+    assert await repo.sync_tag_translation_rename("痴漢", "色狼") == 1
+    rows = (await repo.list_tag_translations(search=None, offset=0, limit=10))[0]
+    assert [(r.translated, r.manual) for r in rows] == [("色狼", True)]

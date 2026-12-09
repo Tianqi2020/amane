@@ -101,3 +101,22 @@ async def test_renaming_tag_on_facet_page_updates_translation_row(client: AsyncC
     rows = {i["source"]: i for i in (await client.get("tag-translations")).json()["items"]}
     assert rows["ハーレム"]["translated"] == "后宫物" and rows["ハーレム"]["manual"] is True
     assert rows["ミニ系"]["translated"] == "娇小" and rows["ミニ系"]["manual"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_patch_follows_library_tag_with_different_glyphs(client: AsyncClient, repo: Repository) -> None:
+    """库里早有繁体写法的标签, 译名表里是简体写法 (比对键相同): 改译名仍要改到库里的标签并提交 NFO 同步."""
+    row = await repo.add_tag_translation("痴漢", "痴汉", Language.ZH_CN)
+    await repo.upsert_metadata("TTA-K1", tags=["痴漢"])
+    await repo.upsert_metadata("TTA-K2", tags=["痴汉", "剧情"])  # 写库归一回库里已有的「痴漢」
+
+    resp = await client.patch(f"tag-translations/{row.id}", json={"translated": "色狼"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["changed_metadata"] == 2 and len(body["sync_task_ids"]) == 1
+    task = await repo.get_task(body["sync_task_ids"][0])
+    assert task is not None
+    assert [(r["old"], r["new"]) for r in task.payload["renames"]] == [("痴漢", "色狼")]
+    for number, expected in [("TTA-K1", ["色狼"]), ("TTA-K2", ["色狼", "剧情"])]:
+        film = await repo.get_metadata_by_number(number)
+        assert film is not None and film.tags == expected
