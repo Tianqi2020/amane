@@ -106,3 +106,13 @@
 > 判据取字符证据, 不用 ASCII 白名单: 假名判日文, 汉字判中文, 其余含字母的文本走 LLM, 无字母 (数字 / 符号 / emoji) 不翻译. 禁止以 ASCII 白名单判定英文 — 弯引号、破折号与变音字母会落入中文分支, 静默跳过翻译.
 >
 > 踩坑: 假名区间不得覆盖中点 U+30FB, 中文标题常用它分隔, 覆盖会把中文判成日文而误翻译.
+
+## 本机翻译服务的启停
+
+`src/amane/llm/local_service.py::LocalServiceManager` (进程层 `service_process.py`, 接口 `api/routes/llm_service.py`) 只响应界面操作, 禁止加任何「需要时自动拉起」.
+
+- 命令只来自 `llm.local_service` 配置, 请求体不接受命令或参数; 仅 `llm.base_url` 主机为 127.0.0.1 / localhost / ::1 时可用.
+- 服务必须脱离 Amane 进程树 (开发版重启按父进程号杀整棵树): Windows 经 WMI `Win32_Process.Create`, POSIX 用新会话.
+- 中止前核对监听端口的进程是配置的可执行文件, 对不上拒绝; 先温和结束再强制, 连子进程.
+- 「会用 LLM 的任务」口径取 `sr/gpu_guard.py::llm_task_types`; 状态 `warn_not_running` 驱动前端全局「翻译服务未运行」提示.
+- `log_file` 须以 `.log` 结尾、不含 `..`、不在数据目录里; 日志接口在管理关着时 403. Windows 上服务拿当前用户的登录环境 (系统加用户变量, 同双击快捷方式), 不继承 Amane 进程里另设的变量, POSIX 继承. 脚本里的命令行与工作目录只以 base64 传给 PowerShell, 不拼进引号.
