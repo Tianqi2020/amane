@@ -1,7 +1,8 @@
 """旧 NFO 与网上聚合结果的逐字段比对.
 
 只做规则层: 两边归一后一致、或只有一边有值的字段直接定值; 两边都有值且不同的字段标成冲突,
-交给上层 (LLM 判定, 再不行转人工). 本模块纯函数, 不读配置与数据库.
+交给上层 (LLM 判定, 再不行转人工); 发行日期与 ``OrderRule`` 指定的字段由规则定值 (``Verdict.RULED``), 不交给上层.
+本模块纯函数, 不读配置与数据库.
 网上取值以聚合结果为准 (字段链首个非空值, 分类字段已按治理规则折叠); 各站原值只作为判定证据.
 """
 
@@ -14,8 +15,9 @@ from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
+from ..config.manager import validate_order_fields
 from ..crawlers.models import MediaMetadata
-from ..enums import MetadataField
+from ..enums import MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.name_key import match_key
 from .models import AggregatedMetadata
@@ -50,7 +52,7 @@ class Verdict(StrEnum):
     ONLINE_ONLY = "online_only"
     CONFLICT = "conflict"
     RULED = "ruled"
-    """两边都有值且不同, 但字段有确定的取舍规则 (发行日期), 不交给大模型: 取值见 ``decided``."""
+    """两边都有值且不同, 但字段有确定的取舍规则 (发行日期、``OrderRule`` 指定的字段), 不交给大模型: 取值见 ``decided``."""
 
 
 @dataclass(frozen=True)
@@ -248,14 +250,55 @@ def compare_release(
     )
 
 
+NFO_SITE = str(SiteName.LOCAL_NFO)
+
+
+@dataclass(frozen=True)
+class OrderRule:
+    """旧 NFO 与网上不一致时按「来源顺序」定值的规则: ``fields`` 里的冲突字段不交给大模型.
+
+    ``route`` 是该类型**剔除旧 NFO 之前**的完整来源顺序. 网上值的排位是它的来源站 (去掉语言后缀) 在 ``route``
+    里的下标, 不在其中 (插件等) 排在 ``route`` 之后; 旧 NFO 的排位是 ``local_nfo`` 的下标, 不在 ``route`` 里时
+    排在最后. 排位小的一方胜出.
+    """
+
+    fields: frozenset[MetadataField]
+    route: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        validate_order_fields(self.fields)
+
+    @property
+    def nfo_rank(self) -> int:
+        return self.route.index(NFO_SITE) if NFO_SITE in self.route else len(self.route) + 1
+
+    def online_rank(self, source: str | None) -> int:
+        site = base_site(source) if source else None
+        return self.route.index(site) if site in self.route else len(self.route)
+
+
+def rule_by_order(c: FieldComparison, order: OrderRule, source: str | None) -> FieldComparison:
+    """冲突字段按来源顺序定值: 整份取一方 (列表字段不合并)."""
+    site = base_site(source) if source else "网上来源"
+    if order.online_rank(source) < order.nfo_rank:
+        decided, rule = c.online, f"按来源顺序: {site} 排在旧 NFO 之前"
+    elif NFO_SITE in order.route:
+        decided, rule = c.nfo, f"按来源顺序: 旧 NFO 排在 {site} 之前"
+    else:
+        decided, rule = c.nfo, f"按来源顺序: 旧 NFO 不在来源顺序中, 排在 {site} 之后"
+    return dataclasses.replace(c, verdict=Verdict.RULED, decided=decided, rule=rule)
+
+
 def reconcile(
     nfo: MediaMetadata,
     online: AggregatedMetadata | None,
     site_results: Mapping[str, MediaMetadata] | None = None,
+    order: OrderRule | None = None,
 ) -> list[FieldComparison]:
     """``online`` 为 None 表示网上一个来源都没有结果, 此时全部字段取 NFO.
 
     ``site_results`` 是网上各站的原始结果 (不含旧 NFO 自身), 用于给冲突字段附上逐站证据.
+    ``order`` 给出时, 其 ``fields`` 里判成冲突的字段改为 ``Verdict.RULED``, 按来源顺序取一方.
     """
     out: list[FieldComparison] = []
     for name in RECONCILE_FIELDS:
@@ -268,14 +311,15 @@ def reconcile(
         if name is MetadataField.RELEASE:
             out.append(compare_release(nfo_value if isinstance(nfo_value, str) else None, online, evidence))
             continue
-        out.append(
-            compare_field(
-                name,
-                nfo_value,
-                _field_value(online, name) if online is not None else None,
-                evidence,
-            )
+        compared = compare_field(
+            name,
+            nfo_value,
+            _field_value(online, name) if online is not None else None,
+            evidence,
         )
+        if order is not None and compared.verdict is Verdict.CONFLICT and name in order.fields:
+            compared = rule_by_order(compared, order, online.field_sources.get(str(name)) if online else None)
+        out.append(compared)
     return out
 
 
