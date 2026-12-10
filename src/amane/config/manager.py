@@ -125,6 +125,19 @@ def _languages_schema(schema: dict[str, Any]) -> None:
     schema["x-visible-keys"] = _SITES_WITH_LANGUAGES
 
 
+#: 各内容类型默认兜底来源 (第三段, 见 ``SourceTrait.RESCUE``): 不进 ``content_routes`` 与字段链, 单独存放, 顺序即请求顺序.
+#: 单独成项的原因: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 ``content_routes`` 落盘, 之后新增的默认站不会自动带上.
+_DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
+    ContentType.CENSORED: [
+        SiteName.WAYBACK_DMM,
+        SiteName.WAYBACK_OFFICIAL,
+        SiteName.AVWIKI,
+        SiteName.SOUGOUWIKI_FILM,
+        SiteName.MINNANO_FILM,
+        SiteName.AVBASE,
+    ],
+}
+
 #: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级).
 _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.CENSORED: [
@@ -539,6 +552,14 @@ class SiteConfig(SettingsModel):
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
+    # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
+    SiteName.WAYBACK_DMM: {"use_proxy": False, "rate_limit": 0.25},
+    SiteName.WAYBACK_OFFICIAL: {"use_proxy": False, "rate_limit": 0.25},
+    # 兜底来源 wiki 类: AV-wiki 直连可达, 素人系総合 wiki 的作品查询 (25960 出口被站方按 IP 403) 直连, 各约每 5 秒一次;
+    # みんなのAV 作品页每 6 秒一次 (与演员资料来源合计由主机门保证).
+    SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
+    SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
@@ -581,6 +602,19 @@ class ScrapingConfig(SettingsModel):
     )
     """该类型实际请求的站点 ⊆ 此表; field_priority 只在表内重排."""
 
+    rescue_routes: dict[ContentType, list[str]] = Field(
+        default_factory=lambda: {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType},
+        json_schema_extra=kv(
+            {
+                "x-frozen-keys": True,
+                **{f"v-{k}": v for k, v in site_list_value_schema(FILM_METADATA_SITES, ordered=True).items()},
+            }
+        ),
+    )
+    """该类型的兜底来源 (第三段, 兜底来源只补空字段): 前两段缺关键字段时按此顺序请求. 不是 ``content_routes`` 的一部分,
+    也不进字段链; ``field_priority`` 里写了这些站会被忽略, ``field_blacklist[字段]`` 里列了的站不能补该字段.
+    路由里带 ``SourceTrait.RESCUE`` 的站 (插件声明) 也算兜底来源, 接在这份列表后面."""
+
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
         json_schema_extra=kv(
@@ -621,6 +655,13 @@ class ScrapingConfig(SettingsModel):
             v, {ct: [str(site) for site in _DEFAULT_CONTENT_ROUTES.get(ct, [])] for ct in ContentType}
         )
 
+    @field_validator("rescue_routes", mode="before")
+    @classmethod
+    def _complete_rescue_routes(cls, v: Any) -> Any:
+        return _complete_frozen_dict(
+            v, {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType}
+        )
+
     @field_validator("field_language", mode="before")
     @classmethod
     def _complete_field_language(cls, v: Any) -> Any:
@@ -647,6 +688,14 @@ class ScrapingConfig(SettingsModel):
         allowed = frozenset(FILM_METADATA_SITES)
         for ct, sites in v.items():
             assert_sites_allowed(sites, allowed, field=f"content_routes.{ct}", allow_external=True)
+        return v
+
+    @field_validator("rescue_routes")
+    @classmethod
+    def _film_rescue_routes(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
+        allowed = frozenset(FILM_METADATA_SITES)
+        for ct, sites in v.items():
+            assert_sites_allowed(sites, allowed, field=f"rescue_routes.{ct}", allow_external=True)
         return v
 
     @model_validator(mode="before")

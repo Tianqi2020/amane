@@ -129,12 +129,16 @@ def _scrape_configs() -> tuple[HotSettings, HotSettings]:
     old = _with(
         base,
         llm={"translate_fields": [], "api_key": None},
-        scraping={"crop_poster": False, "content_routes": {"censored": ["javdb"]}},
+        scraping={"crop_poster": False, "content_routes": {"censored": ["javdb"]}, "rescue_routes": {"censored": []}},
     )
     new = _with(
         old,
         llm={"translate_fields": ["title"], "api_key": "sk-SECRET-VALUE"},
-        scraping={"crop_poster": True, "content_routes": {"censored": ["javdb", "dmm"]}},
+        scraping={
+            "crop_poster": True,
+            "content_routes": {"censored": ["javdb", "dmm"]},
+            "rescue_routes": {"censored": []},
+        },
     )
     return old, new
 

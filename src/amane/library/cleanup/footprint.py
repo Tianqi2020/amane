@@ -355,7 +355,12 @@ class _Attribution:
             return self.exclusive(item) and not self._tree_blocked(product, excluded=frozenset())
         if self.exclusive(item):
             return True
+        # 别片名取产物所在目录与本片视频目录两处: 产物在子目录 (如 ``{link_dir}/art/{video_name}-poster.jpg``) 时,
+        # 视频目录里的同名别片也会渲染到同一个产物上. 任一处读不到就不收.
         rivals = self.rival_stems(product.parent, item)
+        if rivals is not None and path_key(product.parent) != path_key(directory):
+            beside = self.rival_stems(directory, item)
+            rivals = None if beside is None else [*rivals, *beside]
         return rivals is not None and _claims_name(product.name, video.stem, rivals)
 
     def exclusive(self, item: MediaFile) -> bool:

@@ -30,8 +30,11 @@ from ..models import (
     ActorBatchAction,
     ActorBatchRequest,
     ActorBatchResponse,
+    ActorFieldReviewResponse,
     ActorGenderBatchRequest,
     ActorGenderBatchResponse,
+    ActorIdentityRecordResponse,
+    ActorIdentityResponse,
     ActorListResponse,
     ActorLocksRequest,
     ActorOverviewSourceResponse,
@@ -267,6 +270,19 @@ async def get_actor(actor_id: int, repo: RepoDep, config: ConfigDep) -> ActorRes
     response = await _detail_response(repo, actor)
     favorites = await favorited_ids(repo, config.hot, [actor_id], scope="actor")
     return response.model_copy(update={"is_favorite": actor_id in favorites})
+
+
+@router.get("/{actor_id}/identity")
+async def get_actor_identity(actor_id: int, repo: RepoDep) -> ActorIdentityResponse:
+    """演员各站点结果的身份核对判定与依据、多来源取值无法定论的待审行 (只读)."""
+    if await repo.get_actor(actor_id) is None:
+        raise HTTPException(status_code=404, detail="演员不存在")
+    records = await repo.list_actor_identity_records(actor_id)
+    reviews = await repo.list_actor_field_reviews(actor_id=actor_id)
+    return ActorIdentityResponse(
+        records=[to_resp(ActorIdentityRecordResponse, record) for record in records],
+        reviews=[to_resp(ActorFieldReviewResponse, review) for review in reviews],
+    )
 
 
 @router.patch("/{actor_id}")

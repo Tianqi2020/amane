@@ -669,10 +669,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         bypass_locks: bool = False,
         tag_glyph_target: Language | None = None,
+        align_keys: bool | None = None,
     ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
         """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
 
         ``bypass_locks``: AUTO 写入 (名字按比对键对齐) 但不跳过锁定列, 写入的列并入锁定集 —— 供已被锁定的字段由程序改值.
+        ``align_keys``: 名字是否按比对键归到已有实体; 省略时 AUTO 归一、MANUAL 保留用户写的. 人工在字段审核里选定的值不是「用户键入的名字」,
+        由 ``resolve_nfo_review`` 显式打开, 免得选了 NFO 里的写法 (``北條麻妃``) 就在库里新建一个与已有演员同键的实体.
         """
         before = _image_signature(metadata)
         locked = _locked_fields_of(metadata)
@@ -731,7 +734,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         session.add(metadata)
         await session.flush()
         rules_by_kind = await load_all_rules(session)
-        align_keys = mode is WriteMode.AUTO
+        if align_keys is None:
+            align_keys = mode is WriteMode.AUTO
         await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
         await apply_facet_rules_to_metadata(
             session, metadata, rules_by_kind, align_keys=align_keys, tag_glyph_target=tag_glyph_target
@@ -845,7 +849,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if metadata is None:
                 return None
             before = await self._write_metadata_fields(
-                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL
+                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL, align_keys=True
             )
             review.status = NfoReviewStatus.MANUAL
             review.choice = choice
