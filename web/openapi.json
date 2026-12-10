@@ -3334,7 +3334,7 @@
           "facet-dedup-reviews"
         ],
         "summary": "List Facet Dedup Reviews",
-        "description": "按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.",
+        "description": "按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.\n\n``with_sources`` 开着时, 待审项带上每个写法的文字 / 语言判断和各站来源计数 (``name_info``): 一个请求带齐整页,\n不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 语言用的站点集合另用\n``SELECT DISTINCT`` 只扫前 200 部影片; 结果在内存里缓存 5 分钟. 这时 ``limit`` 最大 50.",
         "operationId": "list_facet_dedup_reviews",
         "parameters": [
           {
@@ -3393,6 +3393,16 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "with_sources",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "With Sources"
             }
           }
         ],
@@ -8455,7 +8465,7 @@
           "tasks"
         ],
         "summary": "Get Task Record",
-        "description": "导出任务记录 (zip). 默认脱敏; include_secrets=true 需本地存在 .secrets.hot.json.",
+        "description": "导出任务记录 (zip). 永远是脱敏记录: 任务目录不保存密钥原值 (Q116), 没有带密钥导出.",
         "operationId": "get_task_record",
         "parameters": [
           {
@@ -8466,18 +8476,6 @@
               "type": "integer",
               "title": "Task Id"
             }
-          },
-          {
-            "name": "include_secrets",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "description": "Include plaintext cookies/tokens from local secrets snapshot",
-              "default": false,
-              "title": "Include Secrets"
-            },
-            "description": "Include plaintext cookies/tokens from local secrets snapshot"
           }
         ],
         "responses": {
@@ -13716,6 +13714,12 @@
             "title": "Reorganize",
             "description": "同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)",
             "default": false
+          },
+          "confirm_unverified": {
+            "type": "boolean",
+            "title": "Confirm Unverified",
+            "description": "待审项的 ``unverified_site`` 不为空 (建议没有别的来源核实) 时必须为 true, 否则 409",
+            "default": false
           }
         },
         "type": "object",
@@ -13901,6 +13905,24 @@
               }
             ],
             "title": "Decided At"
+          },
+          "name_info": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FacetNameBrief"
+            },
+            "type": "object",
+            "title": "Name Info"
+          },
+          "unverified_site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unverified Site"
           }
         },
         "type": "object",
@@ -14063,6 +14085,45 @@
           "source_ids"
         ],
         "title": "FacetMergeRequest"
+      },
+      "FacetNameBrief": {
+        "properties": {
+          "script": {
+            "$ref": "#/components/schemas/NameScript"
+          },
+          "script_basis": {
+            "type": "string",
+            "title": "Script Basis"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "inferred_sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Inferred Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "script",
+          "script_basis",
+          "total",
+          "sources",
+          "inferred_sources"
+        ],
+        "title": "FacetNameBrief",
+        "description": "列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读)."
       },
       "FacetNameFilmItem": {
         "properties": {
@@ -21297,6 +21358,20 @@
         ],
         "title": "MoveMode",
         "description": "整理时将源文件写入模板路径的方式."
+      },
+      "NameScript": {
+        "type": "string",
+        "enum": [
+          "ja",
+          "zh_hans",
+          "zh_hant",
+          "zh",
+          "en",
+          "han",
+          "mixed",
+          "other"
+        ],
+        "title": "NameScript"
       },
       "NetworkConfig": {
         "properties": {

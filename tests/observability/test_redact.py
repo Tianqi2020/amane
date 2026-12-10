@@ -6,7 +6,7 @@ import pytest
 
 from amane.config.manager import HotSettings
 from amane.observability.models import REDACTION_PLACEHOLDER
-from amane.observability.redact import hot_slice_for_task, needs_secrets_file, redact_dsn, redact_hot, redact_proxy
+from amane.observability.redact import hot_slice_for_task, redact_dsn, redact_hot, redact_proxy
 
 # 每个凭据字段一个唯一标记串, 便于在序列化结果里定位漏脱敏的字段.
 MARKERS: tuple[str, ...] = (
@@ -59,33 +59,6 @@ def secret_hot() -> HotSettings:
     hot.nfo_import.api_key = MARKERS[9]
     hot.discard.previous_passwords = [MARKERS[10]]
     return hot
-
-
-@pytest.mark.parametrize(
-    ("dump", "expected"),
-    [
-        pytest.param({}, False, id="空配置"),
-        pytest.param({"scraping": {"site_config": {"javdb": {"cookie": {}}}}}, False, id="空 cookie"),
-        pytest.param({"scraping": {"site_config": {"javdb": {"cookie": {"a": "b"}}}}}, True, id="有 cookie"),
-        pytest.param({"llm": {"api_key": "k"}}, True, id="llm 密钥"),
-        pytest.param({"llm": {"api_key": None}}, False, id="llm 密钥为空"),
-        pytest.param({"nfo_import": {"api_key": "n"}}, True, id="旧 NFO 裁决密钥"),
-        pytest.param({"nfo_import": {"api_key": None}}, False, id="旧 NFO 裁决密钥为空"),
-        pytest.param({"media_server": {"api_key": "m"}}, True, id="媒体服务器密钥"),
-        pytest.param({"media_server": {"api_key": None}}, False, id="媒体服务器密钥为空"),
-        pytest.param({"r18": {"dsn": "postgresql://u:p@h/db"}}, True, id="r18 dsn"),
-        pytest.param({"r18": {"read_password": "default"}}, False, id="默认读密码不算密钥"),
-        pytest.param({"network": {"proxy": "http://u:p@h:1"}}, True, id="代理带凭据"),
-        pytest.param({"network": {"proxy": "http://h:1"}}, False, id="代理不带凭据"),
-        pytest.param({"agent": {"api_key": "a"}}, True, id="助手密钥"),
-        pytest.param({"discard": {"password": "p"}}, True, id="弃置 rar 密码"),
-        pytest.param({"discard": {"password": ""}}, False, id="弃置 rar 密码为空"),
-        pytest.param({"discard": {"password": "", "previous_passwords": ["old"]}}, True, id="弃置 rar 历史密码"),
-        pytest.param({"plugins": {"acme.fake": {"config": {"api_token": "secret"}}}}, True, id="插件密钥"),
-    ],
-)
-def test_needs_secrets_file(dump: dict, expected: bool):
-    assert needs_secrets_file(dump) is expected
 
 
 @pytest.mark.parametrize(

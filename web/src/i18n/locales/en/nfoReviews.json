@@ -257,6 +257,21 @@
     "undoneSkipped": "Undone, but {{num}} titles were changed afterwards and were not restored",
     "undoneNothing": "No titles were restored: all {{num}} were changed afterwards (or no longer use the merged name); only the alias rules were reverted",
     "confirmUndoNoSync": "Only titles that still use \"{{name}}\" are restored; later manual edits stay. Undo?",
+    "script": {
+      "ja": "JA",
+      "zh_hans": "Hans",
+      "zh_hant": "Hant",
+      "zh": "ZH",
+      "en": "EN",
+      "han": "Han",
+      "mixed": "Mixed",
+      "other": "Other"
+    },
+    "unverified": {
+      "badge": "Suggested from a {{site}} alias; not verified by any other source",
+      "hint": "This suggestion comes only from an alias / another stage name on {{site}} with no other source backing it; a shared alias can belong to different people, so check before merging.",
+      "confirm": "This merge suggestion rests on an alias / another stage name from a single site ({{site}}); the identity is not verified and they may be different people. Merge anyway?"
+    },
     "sources": {
       "show": "Sources",
       "hide": "Hide sources",
