@@ -97,6 +97,7 @@
     "confirmDifferentFilms": "\"{{number}}\" will be split into two entries: the file being organized is moved to the other entry (created if missing; the displayed number stays the same), and both files are scraped again, each identified by the old NFO beside it. Continue?",
     "yearLabel": "Year of this film",
     "yearHint": "Required when the old NFO beside the held file has no year; when filled, it takes precedence and distinguishes the new entry.",
+    "yearInvalid": "The year must be empty or four digits (1900-2100); nothing was submitted",
     "scrapeQueued": "Queued {{num}} scrape tasks",
     "gone": "No longer in the library",
     "yes": "Yes",
