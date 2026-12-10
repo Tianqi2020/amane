@@ -12,7 +12,7 @@ from amane.config import HotSettings, ScrapingConfig
 from amane.crawlers.models import MediaMetadata, SearchHint, SearchQuery
 from amane.crawlers.sites.local_nfo import LocalNfoCrawler
 from amane.db.models import Metadata
-from amane.enums import SiteName
+from amane.enums import Language, MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.parsing import ContentType
 
@@ -45,8 +45,12 @@ class Factory:
         return {n: self._crawlers[n] for n in names if n in self._crawlers}
 
 
-def _handler(repo: Repository, store: ResourceStore, site: FilmSite) -> ScrapeHandler:
+def _handler(
+    repo: Repository, store: ResourceStore, site: FilmSite, *, title_language: Language | None = None
+) -> ScrapeHandler:
     config = HotSettings(scraping=ScrapingConfig(content_routes={ContentType.CENSORED: [SiteName.JAVDB]}))
+    if title_language is not None:
+        config.scraping.field_language = {MetadataField.TITLE: title_language}
     factory = Factory({"javdb": site, "local_nfo": LocalNfoCrawler(MagicMock())})
     return ScrapeHandler(repo=repo, factory=factory, resource_store=store, pipeline_config=config)
 
@@ -172,3 +176,21 @@ async def test_metadata_level_rescrape_uses_payload_variant(repo: Repository, re
 def test_variant_not_serialized_when_empty() -> None:
     assert "variant" not in _payload().model_dump(mode="json")
     assert _payload(variant="2").model_dump(mode="json")["variant"] == "2"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stale_lock_released_on_scraped_sibling_only(repo: Repository, resource_store: ResourceStore) -> None:
+    """刮兄弟条目时只解它自己的过时锁 (旧译文标题), 主条目的锁不动."""
+    zh_title = "这是测试作品的标题"
+    main, other = await _siblings(repo)
+    for meta in (main, other):
+        assert meta.id is not None
+        await repo.upsert_metadata(NUMBER, variant=meta.variant, title=zh_title)
+        await repo.set_metadata_locks(meta.id, [MetadataField.TITLE])
+    handler = _handler(repo, resource_store, FilmSite(2009, "二〇〇九年のテスト作品"), title_language=Language.JP)
+    result = await handler.handle(_payload(variant="2009"))
+    assert result.success, result.error
+    sibling = await repo.get_metadata_by_number(NUMBER, "2009")
+    assert sibling is not None and sibling.title == "二〇〇九年のテスト作品"
+    kept = await repo.get_metadata_by_number(NUMBER)
+    assert kept is not None and kept.title == zh_title and str(MetadataField.TITLE) in kept.locked_fields

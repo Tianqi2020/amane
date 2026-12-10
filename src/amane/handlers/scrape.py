@@ -359,6 +359,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧导入 / 旧译文留下的锁.
         await self._release_stale_locks(
             payload.number,
+            variant,
             result.metadata,
             translate_hot.scraping.field_language,
             legacy is not None,
@@ -399,7 +400,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核并解锁 (没导入成功什么也不动), 之后 upsert 才写得进被解锁的字段.
         cleared_reviews = 0
         if payload.reimport_reset and legacy is not None:
-            existing = await self._repo.get_metadata_by_number(payload.number)
+            existing = await self._repo.get_metadata_by_number(payload.number, variant)
             if existing is not None and existing.id is not None:
                 cleared_reviews = await self._repo.clear_stale_field_reviews([existing.id], may_unlock=import_untouched)
                 current().info("stale field reviews cleared", metadata_id=existing.id, cleared=cleared_reviews)
@@ -715,6 +716,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def _release_stale_locks(
         self,
         number: str,
+        variant: str,
         new: AggregatedMetadata,
         field_language: FieldLanguage,
         from_legacy_import: bool,
@@ -726,7 +728,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
           这是旧译文, 不是用户改的. 用户手改的纯汉字日文标题三条都不满足, 保持锁定.
         - 发行日期: 旧 NFO 导入的刮削里, 库里的日期等于配信日而本次取到的实体发售日与之不同: 规则取实体日, 当初的锁来自旧导入.
         """
-        existing = await self._repo.get_metadata_by_number(number)
+        existing = await self._repo.get_metadata_by_number(number, variant)
         if existing is None or existing.id is None or not existing.locked_fields:
             return
         stale: set[str] = set()
