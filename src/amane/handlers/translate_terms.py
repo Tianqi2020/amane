@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 
 from ..utils.language import has_han
 
-__all__ = ["actor_terms", "known_names_in", "usable_term"]
+__all__ = ["actor_terms", "known_names_in", "split_parenthetical", "usable_term"]
 
 _MIN_GLOBAL_LEN = 3
 
@@ -50,3 +51,14 @@ def actor_terms(
     optional += known_names_in(text, known_aliases)
     required = [*dict.fromkeys(required)]
     return required, [*dict.fromkeys(n for n in optional if n not in required)]
+
+
+_PAREN = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<inner>[^()（）]+)[)）]$")
+
+
+def split_parenthetical(name: str) -> tuple[str, str | None]:
+    """``本名（别名）`` 拆成 ``(本名, 别名)``; 没有括号时别名为 ``None``."""
+    match = _PAREN.match(name.strip())
+    if match is None:
+        return name.strip(), None
+    return match["base"].strip(), match["inner"].strip()

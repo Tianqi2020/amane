@@ -42,6 +42,10 @@ class GuardedText:
     optional: frozenset[int] = frozenset()
     """``terms`` 里允许译文省略的下标 (别名: 模型常把括号里的读音别名并掉, 不算改名)."""
 
+    def missing(self, translated: str) -> list[str]:
+        """必需名字 (原文写法) 里没有原样出现在译文中的."""
+        return [t for i, t in enumerate(self.terms) if i not in self.optional and t not in translated]
+
     def restore(self, translated: str) -> str | None:
         """把译文里的占位符还原成原名. 必需名字的占位符丢失、或出现陌生编号时返回 ``None`` (视为译文不合格)."""
         if not self.terms:
@@ -65,25 +69,33 @@ class GuardedText:
         return restored
 
 
+def _tolerant(term: str) -> str:
+    """名字的匹配式: 字间允许一个空格 (维基写成「水谷 あおい」), 匹配到的原样写法就是占位符还原的内容."""
+    return "[ 　]?".join(re.escape(ch) for ch in term)
+
+
 def protect(text: str, terms: Iterable[str], optional: Iterable[str] = ()) -> GuardedText:
     """把 ``terms`` (必需保留) 与 ``optional`` (别名, 可被译文省略) 里出现在 ``text`` 的名字换成占位符
-    (同名同号, 长名优先, 不重叠); 一个都没出现则原样返回."""
+    (长名优先, 不重叠, 同一写法同号); 名字字间带一个空格的写法也认, 还原时保持原文写法. 一个都没出现则原样返回."""
     required_set = {t.strip() for t in terms if t and t.strip()}
     optional_set = {t.strip() for t in optional if t and t.strip()} - required_set
-    present = sorted({t for t in required_set | optional_set if t in text}, key=lambda t: (-len(t), t))
-    if not present:
+    names = sorted(required_set | optional_set, key=lambda t: (-len(t), t))
+    pattern = re.compile("|".join(f"(?P<g{i}>{_tolerant(t)})" for i, t in enumerate(names))) if names else None
+    if pattern is None or not pattern.search(text):
         return GuardedText(text)
-    pattern = re.compile("|".join(re.escape(t) for t in present))
     order: dict[str, int] = {}
+    is_optional: dict[str, bool] = {}
 
     def repl(match: re.Match[str]) -> str:
-        name = match.group(0)
-        index = order.setdefault(name, len(order) + 1)
+        surface = match.group(0)
+        base = names[int(str(match.lastgroup)[1:])]
+        index = order.setdefault(surface, len(order) + 1)
+        is_optional[surface] = base not in required_set
         return f"{_OPEN}T{index}{_CLOSE}"
 
     guarded = pattern.sub(repl, text)
-    names = tuple(sorted(order, key=order.__getitem__))
-    return GuardedText(guarded, names, frozenset(i for i, n in enumerate(names) if n not in required_set))
+    surfaces = tuple(sorted(order, key=order.__getitem__))
+    return GuardedText(guarded, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
 
 
 def missing_terms(source: str, translated: str, terms: Iterable[str]) -> list[str]:
