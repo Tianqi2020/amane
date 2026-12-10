@@ -321,3 +321,49 @@ async def test_claim_failure_is_not_recorded_as_claimed() -> None:
     pages, entries = _calls(web)
     assert pages == [SEARCH, SEARCH, SEARCH]
     assert entries == [ENTRY] * 5
+
+
+def _card(href: str, text: str) -> str:
+    return f'<div class="thumBox"><a href="{href}"><img src="/img/x.jpg" alt="{text}"></a><p>{text}</p></div>'
+
+
+def _search_page(*cards: str) -> str:
+    return f"<html><body>{''.join(cards)}</body></html>"
+
+
+@pytest.mark.asyncio
+async def test_search_takes_card_with_matching_number_not_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """关键字检索带回相近品番的别的作品: 取品番对得上的那张卡, 不无条件取首条."""
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    page = _search_page(
+        _card("/product/index.php?product_id=1", "THPA-170 other"), _card("/product/index.php?product_id=2", "THPA-17")
+    )
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
+    assert await crawler._search(SearchQuery("THPA-17")) == "https://www.giga-web.jp/product/index.php?product_id=2"
+
+
+@pytest.mark.asyncio
+async def test_search_returns_none_when_no_card_matches(monkeypatch: pytest.MonkeyPatch) -> None:
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    page = _search_page(_card("/product/index.php?product_id=1", "THPA-170 other"))
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
+    assert await crawler._search(SearchQuery("THPA-17")) is None
+
+
+@pytest.mark.asyncio
+async def test_search_matches_zero_padded_number_for_unlisted_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """兜底放行时查询前缀不在站内前缀表里, 仍按查询自己的前缀读卡片品番."""
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    page = _search_page(
+        _card("/product/index.php?product_id=1", "NEWX-002"), _card("/product/index.php?product_id=2", "NEWX-001")
+    )
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
+    assert await crawler._search(SearchQuery("NEWX-1")) == "https://www.giga-web.jp/product/index.php?product_id=2"
+
+
+@pytest.mark.asyncio
+async def test_search_without_readable_numbers_keeps_first_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    page = _search_page(_card("/product/index.php?product_id=9", "no number here"))
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
+    assert await crawler._search(SearchQuery("THPA-17")) == "https://www.giga-web.jp/product/index.php?product_id=9"
