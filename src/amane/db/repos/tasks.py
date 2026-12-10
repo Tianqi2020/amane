@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
@@ -615,6 +615,26 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
         self._notify_groups([group])
         return [slot for slot in slots if slot is not None]
+
+    async def undo_scrape_submission(self, created: Sequence[int], restored: Mapping[int, dict[str, object]]) -> None:
+        """撤销一次 ``submit_scrape_tasks``: 新建的任务删掉, 被覆盖的任务恢复原载荷; 只动仍在排队 (QUEUED) 的行,
+        已被 worker 认领的不碰. 单个事务."""
+        async with self._write_session() as session:
+            for task_id in created:
+                task = await session.get(Task, task_id)
+                if task is not None and task.status is TaskStatus.QUEUED:
+                    await session.exec(
+                        sqla_delete(TaskLink).where(
+                            (col(TaskLink.parent_task_id) == task_id) | (col(TaskLink.child_task_id) == task_id)
+                        )
+                    )
+                    await session.delete(task)
+            for task_id, payload in restored.items():
+                task = await session.get(Task, task_id)
+                if task is not None and task.status is TaskStatus.QUEUED:
+                    task.payload = payload
+                    session.add(task)
+            await session.commit()
 
     async def queued_scrape_legacy_nfo(self, media_ids: Sequence[int]) -> dict[int, bool]:
         """这些文件各自最早一条 QUEUED 刮削任务载荷里的 ``legacy_nfo``; 没有排队任务的文件不在结果里."""

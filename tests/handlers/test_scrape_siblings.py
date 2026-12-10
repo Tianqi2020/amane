@@ -348,3 +348,23 @@ async def test_ambiguous_scrape_keeps_existing_identity_review(
     assert result.success
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_empty_sibling_with_unresolved_review_is_not_an_attach_target(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """没绑任何文件的兄弟条目、同号还有未结的重复审核: 新文件不自动归进去 (拆分要用户确认), 归主条目."""
+    main, other = await _siblings(repo)
+    assert main.id is not None
+    held_id = await _video(repo, tmp_path, "held", None, meta_id=main.id)
+    old_id = await _video(repo, tmp_path, "old", None, meta_id=main.id)
+    held, old = await repo.get_media_file(held_id), await repo.get_media_file(old_id)
+    assert held is not None and old is not None
+    await repo.hold_duplicate(held_id, old_id, main.id, held.path, old.path)
+    media_id = await _video(repo, tmp_path, "new", 2009)
+    result = await _handler(repo, resource_store, FilmSite(2015, "主条目的片")).handle(_payload(media_id))
+    assert result.success, result.error
+    media = await repo.get_media_file(media_id)
+    assert media is not None and media.metadata_id == main.id
+    assert other.id is not None
