@@ -38,6 +38,8 @@ _READING_SEPARATOR_RE = re.compile(r"[/／]")
 _FIGURE_RE = re.compile(r"(?<![A-Za-z])(?P<key>[TBWH])\s*(?P<value>\d+)", re.IGNORECASE)
 _CUP_RE = re.compile(r"([A-Z]+)カップ", re.IGNORECASE)
 _ACTRESS_HREF_RE = re.compile(r"actress\d+\.html", re.IGNORECASE)
+_WORK_DATE_RE = re.compile(r"^(\d{4})/(\d{2})/(\d{2})$")
+_MAX_TITLES = 100
 
 
 class MinnanoActorCrawler(ActorCrawler):
@@ -155,6 +157,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         or page_url
     )
 
+    titles, oldest, truncated = _parse_works(html)
     return ActorMetadata(
         name=name,
         aliases=aliases,
@@ -168,7 +171,32 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         image_urls=image_urls,
         source_url=source,
         provider_ids={"minnano": source} if source else {},
+        film_titles=titles,
+        # 作品表分页 (「次へ」); 站点不给番号, 只给标题与发售日.
+        films_complete=not truncated
+        and not html.xpath('//div[contains(@class,"pagination")]//a[normalize-space()="次へ"]'),
+        films_oldest=oldest,
     )
+
+
+def _parse_works(html: Selector) -> tuple[list[str], str | None, bool]:
+    """出演作品表的作品标题 (原文, 去重保序, 最多 ``_MAX_TITLES`` 个)、留下的作品里最早的发售日 (``YYYY-MM-DD``)、是否被截断."""
+    dated: dict[str, str | None] = {}
+    for row in html.xpath('//table[contains(@class,"tbllist") and contains(@class,"av")]//tr[td]'):
+        title = normalize_name(extract_text(row, './/h3[contains(@class,"ttl")]/a/text()') or "")
+        if not title:
+            continue
+        date = None
+        for cell in row.xpath('./td[@align="center"]/text()').getall():
+            match = _WORK_DATE_RE.match(cell.strip())
+            if match:
+                date = "-".join(match.groups())
+                break
+        if dated.get(title) is None:
+            dated[title] = date
+    kept = list(dated)[:_MAX_TITLES]
+    dates = [d for t in kept if (d := dated[t])]
+    return kept, (min(dates) if dates else None), len(dated) > len(kept)
 
 
 def _parse_name_line(raw: str, tags: frozenset[str]) -> tuple[str, list[str]]:

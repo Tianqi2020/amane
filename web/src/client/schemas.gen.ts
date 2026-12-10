@@ -90,6 +90,67 @@ export const ActorFieldSchema = {
     description: '演员人物档案的可锁字段; 除 ``ALIASES`` 外取值与 Actor 列名同形.'
 } as const;
 
+export const ActorFieldReviewResponseSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        },
+        candidates: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Candidates'
+        },
+        kept_value: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kept Value'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'field',
+        'kind',
+        'status',
+        'candidates',
+        'reason',
+        'updated_at'
+    ],
+    title: 'ActorFieldReviewResponse',
+    description: '多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做).'
+} as const;
+
 export const ActorGenderSchema = {
     type: 'string',
     enum: [
@@ -146,6 +207,94 @@ export const ActorGenderBatchResponseSchema = {
         'missing'
     ],
     title: 'ActorGenderBatchResponse'
+} as const;
+
+export const ActorIdentityRecordResponseSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        evidence: {
+            type: 'string',
+            title: 'Evidence'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        },
+        common_films: {
+            type: 'integer',
+            title: 'Common Films'
+        },
+        listed_films: {
+            type: 'integer',
+            title: 'Listed Films'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        detail: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Detail'
+        },
+        snapshot_fetched_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshot Fetched At'
+        },
+        assessed_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Assessed At'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'evidence',
+        'status',
+        'common_films',
+        'listed_films',
+        'reason',
+        'detail',
+        'assessed_at'
+    ],
+    title: 'ActorIdentityRecordResponse',
+    description: '一个站点结果的身份核对判定与依据 (只读).'
+} as const;
+
+export const ActorIdentityResponseSchema = {
+    properties: {
+        records: {
+            items: {
+                $ref: '#/components/schemas/ActorIdentityRecordResponse'
+            },
+            type: 'array',
+            title: 'Records'
+        },
+        reviews: {
+            items: {
+                $ref: '#/components/schemas/ActorFieldReviewResponse'
+            },
+            type: 'array',
+            title: 'Reviews'
+        }
+    },
+    type: 'object',
+    required: [
+        'records',
+        'reviews'
+    ],
+    title: 'ActorIdentityResponse'
 } as const;
 
 export const ActorListResponseSchema = {
