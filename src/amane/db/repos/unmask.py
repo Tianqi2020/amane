@@ -24,6 +24,7 @@ class UnmaskRepoMixin(RepositoryMixinBase):
                         restored=record.restored,
                         spans=[span.model_dump(mode="json") for span in record.spans],
                         pending=record.pending,
+                        lexicon_version=record.lexicon_version,
                         updated_at=now,
                     )
                 )
