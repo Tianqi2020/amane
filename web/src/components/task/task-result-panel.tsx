@@ -121,6 +121,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
       return <TagTranslateLeftoverCounts result={result} />;
+    case "actor_overview_translate":
+      return <ActorOverviewTranslateCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
@@ -520,6 +522,38 @@ function TagTranslationRepairCounts({
           ),
       )}
     </Group>
+  );
+}
+
+function ActorOverviewTranslateCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "actor_overview_translate" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const badges = [
+    ["requested", result.requested ?? 0, "gray"],
+    ["translated", result.translated ?? 0, "teal"],
+    ["skipped", result.skipped ?? 0, "gray"],
+    ["unchanged", result.unchanged ?? 0, "gray"],
+    ["failed", result.failed ?? 0, "yellow"],
+  ] as const;
+  const failures = result.failures ?? [];
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        {badges.map(([key, value, color]) => (
+          <Badge key={key} variant="light" color={color}>
+            {t(`result.actorOverview.${key}`, { value })}
+          </Badge>
+        ))}
+      </Group>
+      {failures.map((line) => (
+        <Text key={line} size="xs" c="yellow">
+          {line}
+        </Text>
+      ))}
+    </Stack>
   );
 }
 

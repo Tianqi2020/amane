@@ -86,7 +86,8 @@
     "poster_upscale": "补做海报超分",
     "tag_translation_repair": "修复标签译名",
     "tag_translate_leftover": "翻译残留标签",
-    "nfo_tag_repair": "清理旧 NFO 标签"
+    "nfo_tag_repair": "清理旧 NFO 标签",
+    "actor_overview_translate": "翻译演员简介"
   },
   "loadMoreChildren": "加载更多 ({{count}})",
   "logView": {
@@ -316,6 +317,13 @@
         "invalid_output": "没有得到可用译文",
         "other": "翻译出错"
       }
+    },
+    "actorOverview": {
+      "requested": "选中 {{value}}",
+      "translated": "已译 {{value}}",
+      "skipped": "无需翻译 {{value}}",
+      "unchanged": "无变化 {{value}}",
+      "failed": "失败 {{value}}"
     }
   },
   "status": {
@@ -353,7 +361,8 @@
       "poster_upscale": "补做海报超分",
       "tag_translation_repair": "修复标签译名",
       "tag_translate_leftover": "翻译残留标签",
-      "nfo_tag_repair": "清理旧 NFO 标签"
+      "nfo_tag_repair": "清理旧 NFO 标签",
+      "actor_overview_translate": "翻译演员简介"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -703,6 +712,32 @@
       "dry_run": {
         "label": "只试跑",
         "description": "只翻译并列出清单, 不写译名表、不改库、不备份"
+      }
+    },
+    "actor_overview_translate": {
+      "actor_ids": {
+        "label": "演员 ID",
+        "description": "留空表示全部有简介的演员"
+      },
+      "force": {
+        "label": "重新翻译",
+        "description": "忽略翻译记录与缓存, 全部重做; 关闭时只处理没翻译过或上次失败的"
+      },
+      "force_lang": {
+        "label": "按来源语言翻译",
+        "description": "手动指定来源语言 (ja 日文 / en 英文), 覆盖判定; 隐含重新翻译, 必须指定演员",
+        "options": {
+          "ja": "日文",
+          "en": "英文"
+        }
+      },
+      "confirm_all": {
+        "label": "确认全部重新翻译",
+        "description": "演员 ID 为空且重新翻译时必须开启, 确认对全部有简介的演员重做 (耗时长)"
+      },
+      "push_after": {
+        "label": "翻译后推送",
+        "description": "处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用)"
       }
     }
   },

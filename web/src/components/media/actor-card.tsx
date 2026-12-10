@@ -1,5 +1,11 @@
 import { AspectRatio, Box, Card, Center, Group, Stack, Text } from "@mantine/core";
-import { IconCalendar, IconGenderFemale, IconGenderMale, IconMovie } from "@tabler/icons-react";
+import {
+  IconCalendar,
+  IconGenderFemale,
+  IconGenderMale,
+  IconLanguageOff,
+  IconMovie,
+} from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -80,6 +86,14 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
             <Box pos="absolute" top={6} left={6}>
               <OverlayChip title={t(genderChip.label)} aria-label={t(genderChip.label)}>
                 <genderChip.Icon size={12} color={genderChip.color} />
+              </OverlayChip>
+            </Box>
+          )}
+          {item.overview_translation_status === "failed" && (
+            <Box pos="absolute" bottom={6} left={6}>
+              <OverlayChip title={t("browse.overviewTranslation.failedTitle")}>
+                <IconLanguageOff size={12} color="var(--mantine-color-red-4)" />
+                <OverlayChipLabel>{t("browse.overviewTranslation.failedShort")}</OverlayChipLabel>
               </OverlayChip>
             </Box>
           )}

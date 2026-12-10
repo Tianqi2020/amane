@@ -8,9 +8,11 @@
 简介组被模型明确拒答 (正文或「无法判断」的理由开头是拒绝) 时, 按固定规则保留 NFO 简介 (``PLOT_REFUSAL_REASON``), 不转人工.
 """
 
+import functools
+import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -24,10 +26,12 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, U
 from pydantic_ai.models import Model
 
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
+from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import MetadataField
 from .claude_cli import ClaudeCliClient, build_cli_client
 from .model import build_model
+from .rulings import CallSignature, RulingRecord, RulingStore, current_scope, current_task_id, redact_url
 
 logger = structlog.get_logger()
 
@@ -362,16 +366,116 @@ def split_groups(conflicts: Sequence[FieldComparison]) -> list[list[FieldCompari
     return [g for g in (rest, plot) if g]
 
 
+PROMPT_VERSION = hashlib.sha256((SYSTEM_PROMPT + "\x00" + IDENTITY_SYSTEM_PROMPT).encode("utf-8")).hexdigest()[:12]
+"""提示词模板版本 (两段 system 提示词的摘要). 只记进留存; 复用与否看包含完整提示词的键."""
+
+
+@functools.cache
+def _code_version() -> str:
+    """git 提交号 (打包版取构建时写入的), 取不到时退回包版本."""
+    try:
+        return code_version()
+    except Exception:
+        return "unknown"
+
+
+@dataclass(frozen=True)
+class LlmAnswer:
+    text: str | None
+    model: str | None = None
+    """实际作答的模型 (Claude CLI 从结果的 modelUsage 读); 读不到为 None."""
+
+
+def _field_names(group: Sequence[FieldComparison]) -> list[str]:
+    return [str(c.field) for c in group]
+
+
+def _fields_ok(text: str, group: Sequence[FieldComparison]) -> bool:
+    """字段组答复可留存: 能严格解析且不含拒答 (拒答可能只是这一次被拦, 下次重问)."""
+    parsed = parse_rulings_strict(text, group)
+    return parsed is not None and not _refused(parsed)
+
+
 class _BaseAdjudicator:
     """提示词与解析共用; 子类只实现 ``_ask``.
+
+    配了留存 (``keep_rulings``) 时, 每次请求先按「模型标识 + 调用参数 + 完整提示词」查留存, 有就直接用, 不调用模型;
+    当前裁决上下文要求强制重问 (``RulingScope.force``) 时照常调用, 能用的新答复追加留存并取代同键旧答复 (见 ``rulings``).
 
     默认一部片的全部冲突字段 (含简介) 合成一次请求; 只有答复为空 / 无法解析 / 含拒答时, 才拆成「简介」与「其余」两组重问,
     一组失败不连累另一组 (失败组的裁决带 ``failed``).
     """
 
+    _store: RulingStore | None = None
+    _signature: CallSignature | None = None
+
+    def keep_rulings(self, store: RulingStore | None, signature: CallSignature) -> None:
+        """启用答复留存; ``store`` 为 None 时不留存也不复用."""
+        self._store = store
+        self._signature = signature
+
     async def _ask(self, number: str, system: str, user: str) -> str | None:
         """发一次请求取正文; 失败返回 None."""
         raise NotImplementedError
+
+    async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
+        """发一次请求; 子类能读出实际作答的模型时覆盖它."""
+        return LlmAnswer(await self._ask(number, system, user))
+
+    async def _ask_kept(
+        self,
+        number: str,
+        system: str,
+        user: str,
+        *,
+        fields: Sequence[str],
+        kind: str,
+        accept: Callable[[str], bool],
+    ) -> str | None:
+        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``accept`` 认可的答复追加留存."""
+        store, signature = self._store, self._signature
+        if store is None or signature is None:
+            return (await self._ask_answer(number, system, user)).text
+        scope = current_scope()
+        key = signature.key(system, user)
+        if scope is None or not scope.force:
+            try:
+                kept = await store.get_current(key)
+            except Exception:
+                logger.warning("llm ruling lookup failed", number=number, exc_info=True)
+                kept = None
+            if kept is not None:
+                logger.info("adjudicator reused kept ruling", number=number, kind=kind, ruling_id=kept.id)
+                return kept.response
+        answer = await self._ask_answer(number, system, user)
+        text = answer.text
+        if text is None or not text.strip() or not accept(text):
+            return text
+        record = RulingRecord(
+            key=key,
+            signature=signature,
+            model_resolved=answer.model,
+            system=system,
+            user=user,
+            prompt_version=PROMPT_VERSION,
+            code_version=_code_version(),
+            kind=kind,
+            fields=fields,
+            number=number,
+            media_file_id=scope.media_file_id if scope is not None else None,
+            metadata_id=scope.metadata_id if scope is not None else None,
+            task_id=current_task_id(),
+            response=text,
+        )
+        try:
+            new_id = await store.append(record)
+        except Exception:
+            logger.warning("llm ruling keep failed", number=number, exc_info=True)
+            return text
+        if scope is not None:
+            scope.store = store
+            scope.recorded.append(new_id)
+        return text
 
     async def _split(
         self, number: str, conflicts: Sequence[FieldComparison], first_text: str | None
@@ -382,7 +486,14 @@ class _BaseAdjudicator:
         for group in groups:
             text = first_text if len(groups) == 1 and first_text is not None else None
             if text is None:
-                text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, group))
+                text = await self._ask_kept(
+                    number,
+                    SYSTEM_PROMPT,
+                    build_user_prompt(number, group),
+                    fields=_field_names(group),
+                    kind="fields",
+                    accept=lambda t, g=group: _fields_ok(t, g),
+                )
             out.update(_group_rulings(text, group))
         return None if out and all(r.failed for r in out.values()) else out
 
@@ -391,7 +502,14 @@ class _BaseAdjudicator:
     ) -> dict[MetadataField, Ruling] | None:
         if not conflicts:
             return {}
-        text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, conflicts))
+        text = await self._ask_kept(
+            number,
+            SYSTEM_PROMPT,
+            build_user_prompt(number, conflicts),
+            fields=_field_names(conflicts),
+            kind="fields",
+            accept=lambda t: _fields_ok(t, conflicts),
+        )
         if text is None:
             return None
         parsed = parse_rulings_strict(text, conflicts)
@@ -408,7 +526,14 @@ class _BaseAdjudicator:
     ) -> str | None:
         head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
         user = f"{head}\n{build_identity_block(number, question)}\n"
-        return await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
+        return await self._ask_kept(
+            number,
+            SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT,
+            user,
+            fields=[*_field_names(conflicts), "identity"],
+            kind="identity",
+            accept=lambda t: parse_identity_strict(t) is not None,
+        )
 
     async def _identity_rulings(
         self, number: str, conflicts: Sequence[FieldComparison], text: str | None
@@ -493,19 +618,49 @@ class ClaudeCliAdjudicator(_BaseAdjudicator):
     async def _ask(self, number: str, system: str, user: str) -> str | None:
         return await self._client.ask(number, system, user)
 
+    async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
+        answer = await self._client.ask_answer(number, system, user)
+        return LlmAnswer(answer.text, answer.model)
+
+
+def call_signature(config: NfoImportConfig) -> CallSignature:
+    """留存键里的调用身份: 方式与设置里的模型名 (CLI 的别名如 opus 原样记; 实际作答的具体模型另记 ``model_resolved``).
+
+    两种方式都没有设温度、种子、思考开关等参数 (用服务端默认), 参数里只记会换掉作答方的接口地址.
+    接口地址可能带凭据 (``user:pass@``、``?key=``): 落库的只留去掉这些后的地址, 原值只以摘要进键; 不含 api_key.
+    设置里的模型名若是别名 (如 ``opus``), 别名改指新模型后仍复用旧答复 (``model_resolved`` 记了实际作答的模型);
+    换模型后要重判, 用审核页「重试」或刮削载荷 ``readjudicate``.
+    """
+    if config.provider is NfoLlmProvider.CLAUDE_CLI:
+        return CallSignature(model=f"claude_cli/{config.model or 'default'}")
+    base_url = config.base_url or ""
+    return CallSignature(
+        model=f"{config.api_type}/{config.model}", params={"base_url": redact_url(base_url)}, key_extra=base_url
+    )
+
 
 def build_adjudicator(
-    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
+    config: NfoImportConfig,
+    *,
+    proxy: str | None = None,
+    cli_client: ClaudeCliClient | None = None,
+    store: RulingStore | None = None,
 ) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
-    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把冲突全部转人工."""
+    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把冲突全部转人工. 给了 ``store`` 时答复按输入留存与复用."""
     if not config.llm_enabled:
         return None
     if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return ClaudeCliAdjudicator(cli_client or build_cli_client(config))
+        adjudicator: LLMAdjudicator | ClaudeCliAdjudicator = ClaudeCliAdjudicator(
+            cli_client or build_cli_client(config)
+        )
+        adjudicator.keep_rulings(store, call_signature(config))
+        return adjudicator
     if not config.api_key:
         return None
     http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
     model = build_model(
         config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
     )
-    return LLMAdjudicator(model, rate_limit=config.rate_limit)
+    adjudicator = LLMAdjudicator(model, rate_limit=config.rate_limit)
+    adjudicator.keep_rulings(store, call_signature(config))
+    return adjudicator
