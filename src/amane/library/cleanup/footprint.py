@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ...organize.path_templates import resolve_paths
+from ...organize.path_templates import resolve_companion_paths
 from ...parsing import parse_file_info
 from ...utils.path import existing_disk_path, is_name_surrogate_dir, path_is_under, path_key
 from ...utils.threads import in_thread
@@ -122,9 +122,14 @@ def build_footprint(
             return
         entries.append(entry)
 
+    # 每个目录里索引着哪些影片: 附属文件落在别的影片的视频目录里时不属于这一项 (同号两部片各有自己的目录).
+    dir_owners: dict[str, set[int | None]] = {}
+    for indexed_item in indexed:
+        dir_owners.setdefault(path_key(Path(indexed_item.path).parent), set()).add(indexed_item.metadata_id)
+
     for item in items:
         add(Path(item.path), indexed_file=True)
-        _add_products(library, item, metas, add=add, notices=notices)
+        _add_products(library, item, metas, add=add, notices=notices, dir_owners=dir_owners)
         if not include_work_dir:
             _add_subtitles(library, Path(item.path), add=add)
             continue
@@ -186,18 +191,19 @@ def _add_products(
     *,
     add: _Add,
     notices: list[FootprintNotice],
+    dir_owners: Mapping[str, set[int | None]],
 ) -> None:
-    """按路径模板反解刮削产物: 产物位置由模板决定, 与视频文件名没有对应关系."""
+    """按路径模板反解刮削产物: 模板按视频**当前位置**渲染 (已整理的文件, 产物跟着现有视频走; 同号两部片各在各的目录),
+    并丢掉落在别的影片的视频目录里的路径, 清单里不会出现属于别的条目的文件."""
     metadata = metas.get(item.metadata_id) if item.metadata_id is not None else None
     if metadata is None:
         return
     source = Path(item.path)
     try:
-        paths = resolve_paths(
+        paths = resolve_companion_paths(
             library,
             metadata,
-            ext=source.suffix.lstrip("."),
-            source_path=source,
+            source,
             file_info=replace(parse_file_info(item.path), definition=item.definition),
             safe_dirs=None,
         )
@@ -206,8 +212,21 @@ def _add_products(
         return
     for product in (paths.nfo, paths.thumb, paths.poster, paths.fanart, paths.trailer, paths.extrafanart_dir):
         # 模板产物本来就可能没写过, 只收磁盘上已有的, 缺失不值得提示.
-        if existing_disk_path(product, follow_symlinks=False) is not None:
-            add(product)
+        if existing_disk_path(product, follow_symlinks=False) is None:
+            continue
+        if _in_other_film_dir(product, source, item.metadata_id, dir_owners):
+            continue
+        add(product)
+
+
+def _in_other_film_dir(
+    product: Path, video: Path, metadata_id: int | None, dir_owners: Mapping[str, set[int | None]]
+) -> bool:
+    """产物在这部片自己的视频目录之外, 且正好放在索引着别的影片的视频目录里."""
+    if path_is_under(product, video.parent):
+        return False
+    owners = dir_owners.get(path_key(product.parent))
+    return bool(owners and owners - {metadata_id})
 
 
 def _add_subtitles(library: Library, video: Path, *, add: _Add) -> None:

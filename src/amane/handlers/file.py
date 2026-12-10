@@ -17,6 +17,7 @@ from PIL import Image
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent
 from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
+from ..db.siblings import folder_label
 from ..enums import ActorGender, DownloadableResource, LinkMode
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -296,6 +297,22 @@ async def _carry_over_subtitles(
             safe_dirs=safe_dirs,
             actor_genders=actor_genders,
         )
+        # 同号两部片撞名时视频落在「番号 (区分)」目录: 链接位置跟着视频走, 不能按未加区分的模板算.
+        siblings = await repo.list_metadata_by_number(metadata.number)
+        label = folder_label(metadata, siblings) if len(siblings) > 1 else None
+        if label is not None and path_key(paths.video.parent) != path_key(Path(media.path).parent):
+            shifted = resolve_paths(
+                target,
+                metadata,
+                ext=Path(media.path).suffix.lstrip("."),
+                file_info=file_info,
+                source_path=source,
+                safe_dirs=safe_dirs,
+                actor_genders=actor_genders,
+                number_dir=f"{metadata.number} ({label})",
+            )
+            if path_key(shifted.video.parent) == path_key(Path(media.path).parent):
+                paths = shifted
         conflicts = await place_subtitles(
             sources,
             video_source=source,
@@ -802,10 +819,12 @@ async def _paths_avoiding_sibling(
     """目标被同号兄弟条目的文件占用时, 把目标路径里番号那一段目录替换为「番号 (variant)」重算一次.
 
     只在这一种撞名时改: 占用者是别的文件, 或重算后仍被占用, 都原样返回, 由整理照旧记 CONFLICT.
-    本条目没有 variant 时取发行年份; 也没有年份就无从区分. 文件名与 NFO 里的番号不变.
+    后缀见 ``folder_label``: variant 是年份就用它, 否则取发行年份, 两者都没有或年份已被同号别的条目占用时取 variant 序号;
+    都没有就无从区分. 文件名与 NFO 里的番号不变.
     """
-    label = metadata.variant or (metadata.release or "")[:4]
-    if not label or len(await repo.list_metadata_by_number(metadata.number)) < 2:
+    siblings = await repo.list_metadata_by_number(metadata.number)
+    label = folder_label(metadata, siblings) if len(siblings) > 1 else None
+    if label is None:
         return paths
     source = await existing_disk_path(Path(media_file.path))
     if source is None:
