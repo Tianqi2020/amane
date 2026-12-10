@@ -71,6 +71,7 @@
     "rescrape": "重新刮削",
     "scan_invalid": "扫描无效文件",
     "delete": "删除",
+    "legacy_cleanup": "清除旧文件",
     "discard": "弃置影片",
     "discard_restore": "撤销弃置",
     "semantic_index": "语义索引",
@@ -141,6 +142,15 @@
     },
     "detail": {
       "unknown": "原因未知"
+    },
+    "legacyCleanup": {
+      "moved": "已挪进回收目录 {{count}} 个文件 ({{size}})",
+      "films": "{{count}} 部片",
+      "dirsRemoved": "删除空目录 {{count}} 个",
+      "excluded": "取消勾选 {{count}} 部",
+      "skipped": "跳过 {{count}} 个",
+      "failed": "失败 {{count}} 个",
+      "batches": "回收批次 (到媒体库的清理 → 回收目录还原): {{batches}}"
     },
     "organize": {
       "organized": "已整理 {{count}}",
@@ -346,6 +356,7 @@
       "rescrape": "重新刮削",
       "scan_invalid": "扫描无效文件",
       "delete": "删除",
+      "legacy_cleanup": "清除旧文件",
       "discard": "弃置影片",
       "discard_restore": "撤销弃置",
       "semantic_index": "语义索引",
@@ -573,6 +584,20 @@
       "patterns": {
         "label": "匹配模式",
         "description": "覆盖媒体库设置"
+      }
+    },
+    "legacy_cleanup": {
+      "library_id": {
+        "label": "媒体库",
+        "description": "要清除旧文件的源媒体库"
+      },
+      "preview_id": {
+        "label": "预览标识",
+        "description": "媒体库页面的预览产出; 手动填写不会命中任何预览, 任务会失败"
+      },
+      "exclude": {
+        "label": "不清除的影片",
+        "description": "预览里取消勾选的影片 (媒体文件 ID)"
       }
     },
     "delete": {
