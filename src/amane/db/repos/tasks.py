@@ -616,6 +616,26 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return [slot for slot in slots if slot is not None]
 
+    async def queued_scrape_tasks_for_files(self, media_ids: Sequence[int]) -> list[Task]:
+        """这些文件的 QUEUED 刮削任务 (载荷 ``media_file_id`` 命中), 按 id 升序. 过滤在 SQL 里做, 不读其它排队行."""
+        if not media_ids:
+            return []
+        extracted = func.json_extract(col(Task.payload), "$.media_file_id")
+        found: list[Task] = []
+        async with self._session() as session:
+            for chunk in chunks(sorted(set(media_ids))):
+                stmt = (
+                    select(Task)
+                    .where(
+                        col(Task.type) == TaskType.SCRAPE,
+                        col(Task.status) == TaskStatus.QUEUED,
+                        extracted.in_(chunk),
+                    )
+                    .order_by(col(Task.id).asc())
+                )
+                found.extend((await session.exec(stmt)).all())
+        return sorted(found, key=lambda task: task.id or 0)
+
     async def undo_scrape_submission(self, created: Sequence[int], restored: Mapping[int, dict[str, object]]) -> None:
         """撤销一次 ``submit_scrape_tasks``: 新建的任务删掉, 被覆盖的任务恢复原载荷; 只动仍在排队 (QUEUED) 的行,
         已被 worker 认领的不碰. 单个事务."""

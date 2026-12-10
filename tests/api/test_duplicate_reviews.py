@@ -530,23 +530,23 @@ async def test_different_films_reuses_queued_scrape(
 async def test_different_films_failure_after_queueing_revokes_tasks_and_sibling(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """实测 D: 刮削已排队后标记审核失败: 这次建的任务撤掉, 被覆盖的排队任务恢复原载荷, 新建的空兄弟条目删掉."""
+    """实测 D: 入队已提交后才失败 (入队调用自己抛出, 不知道做到哪一步): 按入队前后的差别认, 这次建的任务撤掉,
+    被覆盖的排队任务恢复原载荷, 新建的空兄弟条目删掉, 审核项回到待处理."""
     seed = await _seed(repo, tmp_path)
     _year_nfo(seed.new, 2009)
     [(queued, _)] = await repo.submit_scrape_tasks(
         [ScrapePayload(number=NUMBER, media_file_id=seed.old_id, use_cache={CacheKind.metadata})]
     )
     original = dict((await repo.get_task(queued.id or 0)).payload)  # type: ignore[union-attr]
-    real = repo.resolve_duplicate
-    calls = {"n": 0}
+    before = await repo.get_duplicate_review(seed.review_id)
+    assert before is not None
+    real = repo.submit_scrape_tasks
 
-    async def flaky(*args: object, **kwargs: object):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise RuntimeError("boom")
-        return await real(*args, **kwargs)  # type: ignore[arg-type]
+    async def commits_then_fails(*args: object, **kwargs: object):
+        await real(*args, **kwargs)  # type: ignore[arg-type]
+        raise RuntimeError("boom")
 
-    monkeypatch.setattr(repo, "resolve_duplicate", flaky)
+    monkeypatch.setattr(repo, "submit_scrape_tasks", commits_then_fails)
     with pytest.raises(RuntimeError, match="boom"):
         await client.post(seed.url, json={"action": "different_films"})
     tasks = await repo.find_tasks(task_types=[TaskType.SCRAPE])
@@ -557,6 +557,114 @@ async def test_different_films_failure_after_queueing_revokes_tasks_and_sibling(
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
     review = await repo.get_duplicate_review(seed.review_id)
     assert review is not None and review.status is DuplicateReviewStatus.PENDING
+    assert (review.resolution, review.updated_at) == (None, before.updated_at)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_tasks_exist_only_after_review_resolved(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """排刮削任务时审核项已经标成已处理: worker 认领到任务时, 审核结论已定 (刮削侧凭「审核未结」挡空兄弟条目)."""
+    seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
+    real = repo.submit_scrape_tasks
+    seen: list[object] = []
+
+    async def spy(*args: object, **kwargs: object):
+        review = await repo.get_duplicate_review(seed.review_id)
+        assert review is not None
+        seen.append((review.status, review.resolution))
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(repo, "submit_scrape_tasks", spy)
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    assert seen == [(DuplicateReviewStatus.RESOLVED, DuplicateResolution.DIFFERENT_FILMS)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_different_films_review_failure_touches_nothing(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """标记审核项本身失败: 还没建条目、没改绑定、没排任务, 什么都不用撤."""
+    seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
+
+    async def broken(*args: object, **kwargs: object):
+        raise RuntimeError("boom")
+
+    async def never(*args: object, **kwargs: object):
+        raise AssertionError("审核结论未定前不该入队")
+
+    monkeypatch.setattr(repo, "resolve_duplicate", broken)
+    monkeypatch.setattr(repo, "submit_scrape_tasks", never)
+    with pytest.raises(RuntimeError, match="boom"):
+        await client.post(seed.url, json={"action": "different_films"})
+    assert await repo.find_tasks(task_types=[TaskType.SCRAPE]) == []
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
+    new_media = await repo.get_media_file(seed.new_id)
+    assert new_media is not None and new_media.metadata_id == seed.meta_id
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None and review.status is DuplicateReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("broken_step", ["undo_scrape_submission", "rebind", "delete_metadata", "reopen_duplicate"])
+async def test_different_films_undo_keeps_going_past_a_failed_step(
+    client: AsyncClient,
+    repo: Repository,
+    tmp_path: Path,
+    stop_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+    broken_step: str,
+) -> None:
+    """撤回的某一步自己也失败: 记日志, 后面的步骤照做, 抛出的仍是原始异常."""
+    seed = await _seed(repo, tmp_path)
+    _year_nfo(seed.new, 2009)
+    real_submit = repo.submit_scrape_tasks
+
+    async def commits_then_fails(*args: object, **kwargs: object):
+        await real_submit(*args, **kwargs)  # type: ignore[arg-type]
+        raise RuntimeError("boom")
+
+    async def undo_failure(*args: object, **kwargs: object):
+        raise OSError("undo step failed")
+
+    monkeypatch.setattr(repo, "submit_scrape_tasks", commits_then_fails)
+    if broken_step == "rebind":
+        real_update = repo.update_media_file
+
+        async def rebind_fails(media_id: int, **kwargs: object):
+            if kwargs.get("metadata_id") == seed.meta_id:
+                raise OSError("undo step failed")
+            return await real_update(media_id, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(repo, "update_media_file", rebind_fails)
+    else:
+        monkeypatch.setattr(repo, broken_step, undo_failure)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await client.post(seed.url, json={"action": "different_films"})
+
+    tasks = await repo.find_tasks(task_types=[TaskType.SCRAPE])
+    assert (tasks != []) is (broken_step == "undo_scrape_submission")
+    new_media = await repo.get_media_file(seed.new_id)
+    assert new_media is not None
+    rows = await repo.list_metadata_by_number(NUMBER)
+    if broken_step == "rebind":
+        # 文件还绑在兄弟条目上, 兄弟条目因此不是空的, 留着.
+        assert [m.variant for m in rows] == ["", "2009"]
+        assert new_media.metadata_id == rows[1].id
+    else:
+        assert new_media.metadata_id == seed.meta_id
+        expected = ["", "2009"] if broken_step == "delete_metadata" else [""]
+        assert [m.variant for m in rows] == expected
+    review = await repo.get_duplicate_review(seed.review_id)
+    assert review is not None
+    expected_status = (
+        DuplicateReviewStatus.RESOLVED if broken_step == "reopen_duplicate" else DuplicateReviewStatus.PENDING
+    )
+    assert review.status is expected_status
 
 
 @pytest.mark.asyncio(loop_scope="function")

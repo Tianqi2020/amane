@@ -5872,6 +5872,7 @@ export const FootprintNoticeKindSchema = {
         'outside_root',
         'work_dir_is_root',
         'work_dir_multiple',
+        'work_dir_shared',
         'template_error'
     ],
     title: 'FootprintNoticeKind',
