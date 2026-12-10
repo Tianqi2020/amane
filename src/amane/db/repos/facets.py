@@ -727,38 +727,66 @@ class FacetsRepoMixin(RepositoryMixinBase):
             return await list_actor_aliases(session, actor_id)
 
     async def actor_entities_by_names(self, names: Collection[str]) -> dict[str, tuple[frozenset[int], ActorGender]]:
-        """批量只读: 名字 → (演员实体 id, 已知性别), 供聚合判断不同艺名是否同一人.
+        """批量只读: 名字 → (演员实体 id, 已知性别), 供聚合判断不同艺名是否同一人. 没命中的名字不出现在结果里.
 
-        每批两条查询 (展示名 ``Actor.name IN`` 与别名 ``ActorAlias.name IN``); 展示名命中优先于别名命中.
-        命中多个实体时不给 id (歧义不猜), 性别只在这些实体全是男时给男. 没命中的名字不出现.
+        展示名命中与别名命中的实体合起来算 (新旧艺名两行实体互为别名时, 如 Nia 是 A 的展示名、又是 B 的别名). 命中多个实体时,
+        只有这些实体能连成一个整体 (一个实体的展示名是另一个的别名) 才给全部 id; 互不相干的多个实体是同名异人, 不给 id (歧义不猜),
+        性别只在这些实体全是男时给男. 见 ``actor_entities_with_ambiguity``.
         """
+        found = await self.actor_entities_with_ambiguity(names)
+        return {name: (ids, gender) for name, (ids, gender, _) in found.items()}
+
+    async def actor_entities_with_ambiguity(
+        self, names: Collection[str]
+    ) -> dict[str, tuple[frozenset[int], ActorGender, bool]]:
+        """名字 → (实体 id, 已知性别, 是否同名异人). 每批三条查询 (展示名、别名、命中实体的别名)."""
         unique = list(dict.fromkeys(n for n in names if n))
         if not unique:
             return {}
-        by_name: dict[str, list[Actor]] = {}
-        by_alias: dict[str, list[Actor]] = {}
+        hits: dict[str, dict[int, Actor]] = {}
         async with self._session() as session:
             for batch in chunks(unique):
                 for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
-                    by_name.setdefault(actor.name, []).append(actor)
+                    if actor.id is not None:
+                        hits.setdefault(actor.name, {})[actor.id] = actor
                 alias_stmt = (
                     select(ActorAlias.name, Actor)
                     .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
                     .where(col(ActorAlias.name).in_(batch))
                 )
                 for alias, actor in (await session.exec(alias_stmt)).all():
-                    by_alias.setdefault(alias, []).append(actor)
-        out: dict[str, tuple[frozenset[int], ActorGender]] = {}
+                    if actor.id is not None:
+                        hits.setdefault(alias, {})[actor.id] = actor
+            multi = {i for found in hits.values() if len(found) > 1 for i in found}
+            aliases_of: dict[int, set[str]] = {}
+            for batch in chunks(sorted(multi)):
+                rows = await session.exec(
+                    select(col(ActorAlias.actor_id), col(ActorAlias.name)).where(col(ActorAlias.actor_id).in_(batch))
+                )
+                for actor_id, alias in rows.all():
+                    aliases_of.setdefault(actor_id, set()).add(alias)
+        out: dict[str, tuple[frozenset[int], ActorGender, bool]] = {}
         for name in unique:
-            found = {a.id: a for a in (by_name.get(name) or by_alias.get(name) or []) if a.id is not None}
+            found = hits.get(name)
             if not found:
                 continue
             if len(found) == 1:
                 ((actor_id, actor),) = found.items()
-                out[name] = (frozenset({actor_id}), actor.gender)
+                out[name] = (frozenset({actor_id}), actor.gender, False)
+                continue
+            genders = {a.gender for a in found.values()}
+            male = genders == {ActorGender.MALE}
+            if _one_person(found, aliases_of):
+                gender = (
+                    ActorGender.MALE
+                    if male
+                    else ActorGender.FEMALE
+                    if ActorGender.FEMALE in genders and ActorGender.MALE not in genders
+                    else ActorGender.UNKNOWN
+                )
+                out[name] = (frozenset(found), gender, False)
             else:
-                male = all(a.gender == ActorGender.MALE for a in found.values())
-                out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN)
+                out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN, True)
         return out
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
@@ -1183,3 +1211,21 @@ def _json_strings(value: object) -> list[object]:
     except ValueError:
         return []
     return parsed if isinstance(parsed, list) else []
+
+
+def _one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:
+    """同名命中的几个实体是不是同一个人: 一个实体的展示名是另一个实体的别名就连在一起, 全部连成一个整体才算."""
+    ids = list(found)
+    parent = {i: i for i in ids}
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a in ids:
+        for b in ids:
+            if a != b and found[a].name in aliases_of.get(b, ()):
+                parent[root(a)] = root(b)
+    return len({root(i) for i in ids}) == 1

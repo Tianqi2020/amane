@@ -1171,7 +1171,7 @@ class CostarRecord(SQLModel, table=True):
     """共演的名字 (第一个给出他的来源里的写法)."""
     status: CostarStatus = Field(index=True)
     reason: str | None = None
-    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous``; 其余为空."""
+    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空."""
     sources: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     """给出他的来源键."""
     groups: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))

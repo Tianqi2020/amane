@@ -2785,6 +2785,30 @@ export const CookieTestResponseSchema = {
     title: 'CookieTestResponse'
 } as const;
 
+export const CostarDecisionResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'adopted',
+                'revoked',
+                'removed'
+            ],
+            title: 'Status'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'status'
+    ],
+    title: 'CostarDecisionResponse'
+} as const;
+
 export const CostarEntrySchema = {
     properties: {
         name: {
@@ -2805,7 +2829,9 @@ export const CostarEntrySchema = {
                     type: 'string',
                     enum: [
                         'single_source',
-                        'identity_ambiguous'
+                        'identity_ambiguous',
+                        'identity_suspect',
+                        'approved'
                     ]
                 },
                 {
@@ -2843,6 +2869,142 @@ export const CostarEntrySchema = {
     ],
     title: 'CostarEntry',
     description: '名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``).'
+} as const;
+
+export const CostarItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'adopted',
+                'pending',
+                'revoked'
+            ],
+            title: 'Status'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'single_source',
+                        'identity_ambiguous',
+                        'identity_suspect',
+                        'approved'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        sources: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sources',
+            default: []
+        },
+        groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Groups',
+            default: []
+        },
+        written: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Written',
+            default: {}
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'metadata_id',
+        'name',
+        'status',
+        'updated_at'
+    ],
+    title: 'CostarItem',
+    description: '名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``).'
+} as const;
+
+export const CostarListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/CostarItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'CostarListResponse'
+} as const;
+
+export const CostarStatusSchema = {
+    type: 'string',
+    enum: [
+        'adopted',
+        'pending',
+        'revoked'
+    ],
+    title: 'CostarStatus'
 } as const;
 
 export const CropAvatarRequestSchema = {
@@ -11477,76 +11639,6 @@ export const MetadataBatchScrapeResponseSchema = {
     title: 'MetadataBatchScrapeResponse'
 } as const;
 
-export const MetadataCostarResponseSchema = {
-    properties: {
-        name: {
-            type: 'string',
-            title: 'Name'
-        },
-        status: {
-            type: 'string',
-            enum: [
-                'adopted',
-                'pending',
-                'revoked'
-            ],
-            title: 'Status'
-        },
-        reason: {
-            anyOf: [
-                {
-                    type: 'string',
-                    enum: [
-                        'single_source',
-                        'identity_ambiguous'
-                    ]
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Reason'
-        },
-        sources: {
-            items: {
-                type: 'string'
-            },
-            type: 'array',
-            title: 'Sources',
-            default: []
-        },
-        groups: {
-            items: {
-                type: 'string'
-            },
-            type: 'array',
-            title: 'Groups',
-            default: []
-        },
-        written: {
-            additionalProperties: {
-                type: 'string'
-            },
-            type: 'object',
-            title: 'Written',
-            default: {}
-        },
-        updated_at: {
-            type: 'string',
-            format: 'date-time',
-            title: 'Updated At'
-        }
-    },
-    type: 'object',
-    required: [
-        'name',
-        'status',
-        'updated_at'
-    ],
-    title: 'MetadataCostarResponse',
-    description: '名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``).'
-} as const;
-
 export const MetadataCostarRevokeRequestSchema = {
     properties: {
         name: {
@@ -11567,7 +11659,7 @@ export const MetadataCostarsResponseSchema = {
     properties: {
         items: {
             items: {
-                $ref: '#/components/schemas/MetadataCostarResponse'
+                $ref: '#/components/schemas/CostarItem'
             },
             type: 'array',
             title: 'Items'

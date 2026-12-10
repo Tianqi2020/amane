@@ -191,7 +191,7 @@ class CostarEntry(BaseModel):
     name: str
     status: Literal["adopted", "pending"]
     """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
-    reason: Literal["single_source", "identity_ambiguous"] | None = None
+    reason: Literal["single_source", "identity_ambiguous", "identity_suspect", "approved"] | None = None
     """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
     sources: list[str] = Field(default_factory=list)
     """给出他的来源键."""

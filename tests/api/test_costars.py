@@ -46,3 +46,29 @@ async def test_records_replace_per_scrape_and_revoked_rows_stay(repo: Repository
 
     assert (await client.post(f"metadata/{meta.id}/costars/revoke", json={"name": "无此人"})).status_code == 404
     assert (await client.get("metadata/99999/costars")).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cross_film_pending_list_adopt_revoke_and_unrevoke(repo: Repository, client: AsyncClient) -> None:
+    a = await repo.upsert_metadata(number="ABC-123", title="甲片")
+    b = await repo.upsert_metadata(number="ABC-124", title="乙片")
+    assert a.id is not None and b.id is not None
+    await repo.replace_costar_records(a.id, [_entry("甲", "pending", "single_source"), _entry("乙", "adopted")])
+    await repo.replace_costar_records(b.id, [_entry("丙", "pending", "identity_ambiguous")])
+
+    page = (await client.get("costars", params={"status": "pending", "limit": 1})).json()
+    assert page["total"] == 2 and [(i["number"], i["name"]) for i in page["items"]] == [("ABC-123", "甲")]
+    rest = (await client.get("costars", params={"status": "pending", "offset": 1})).json()["items"]
+    assert [(i["number"], i["reason"]) for i in rest] == [("ABC-124", "identity_ambiguous")]
+
+    pid = page["items"][0]["id"]
+    assert (await client.post(f"costars/{pid}/adopt")).json() == {"id": pid, "status": "adopted"}
+    assert await repo.approved_costar_names(a.id) == ["甲"]
+    assert (await client.post(f"costars/{rest[0]['id']}/revoke")).json()["status"] == "revoked"
+    assert (await client.get("costars", params={"status": "pending"})).json()["total"] == 0
+
+    rid = rest[0]["id"]
+    assert (await client.post(f"costars/{pid}/unrevoke")).status_code == 409  # 不是撤回状态
+    assert (await client.post(f"costars/{rid}/unrevoke")).json() == {"id": rid, "status": "removed"}
+    assert (await client.post("costars/99999/adopt")).status_code == 404
+    assert (await client.post("costars/99999/unrevoke")).status_code == 404

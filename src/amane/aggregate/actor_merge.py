@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..utils.name_key import match_key
 
 # javlibrary 每部最多只列 10 位演员 (实测 DAZD-323 实际 53 人、KWBD-446 实际 64 人, 页面没有「更多」); 恰为这个数时名单可能被截断.
 JAVLIBRARY_ACTOR_DISPLAY_CAP = 10
@@ -224,8 +225,13 @@ def _pick_renamed(
     return {*sure, *tie}
 
 
-def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:
-    """交叉验证步骤 (规则 4): 把被至少两个有资格的站点组独立给出的、当前名单之外的人补进 ``current``."""
+def _vote_extras(
+    ctx: _Context, current: Sequence[FilmActor], warnings: list[str]
+) -> list[tuple[FilmActor, set[str], set[str]]]:
+    """当前名单之外的人按站点组投票的结果 (规则 4 的前半): (人, 给出他的站点组, 给出他的来源键), 不看票数够不够.
+
+    每个组里先排除与「没对上的当前名单人数」一一对应的改名 / 别名差异 (``_pick_renamed``), 只让多出的部分上榜.
+    """
     matcher = ctx.matcher
     per_group: dict[str, list[tuple[str, FilmActor]]] = {}
     for key, actors in ctx.sources:
@@ -267,7 +273,12 @@ def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, 
                     break
             else:
                 pending.append((item, {group}, set(keys)))
-    for item, groups, keys in pending:
+    return pending
+
+
+def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:
+    """交叉验证步骤 (规则 4): 把被至少两个有资格的站点组独立给出的、当前名单之外的人补进 ``current``."""
+    for item, groups, keys in _vote_extras(ctx, current, warnings):
         if len(groups) >= ACTOR_MIN_INDEPENDENT_SOURCES:
             current.append(item.model_copy())
             support.setdefault(item.name, set()).update(keys)
@@ -331,6 +342,49 @@ def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
 NON_INDEPENDENT_SITES = frozenset({"local_nfo"})
 
 
+class _LinkedMatcher(_Matcher):
+    """共演核实用的同一人比对: 在 ``_Matcher`` 之上补三件事, 用于「名单之外的人是不是其实已在名单里」.
+
+    - 繁简异体、标点与全半角按 ``utils/name_key.match_key`` 折叠 (波多野结衣 / 波多野結衣);
+    - 任一来源里的括号别名都当作同一人的证据: ``X（Y）`` 出现过, 别处单写 ``Y`` 就是 ``X`` (传递);
+    - 演员库实体 id 沿用 ``identity`` (展示名与别名命中的 id 已由查询合并).
+    """
+
+    def __init__(self, identity: Mapping[str, ActorEntity], names: Sequence[str]) -> None:
+        super().__init__(identity)
+        self._parent: dict[str, str] = {}
+        for name in names:
+            found = sorted(self._base_keys(name))
+            for other in found[1:]:
+                self._union(found[0], other)
+
+    def _base_keys(self, name: str) -> frozenset[str]:
+        pieces = self.pieces(name)
+        found = {key for piece in pieces for key in (match_key(piece), gender_key(piece)) if key}
+        for piece in pieces:
+            entity = self.identity.get(piece)
+            if entity is not None:
+                found.update(f"#{i}" for i in entity.ids)
+        return frozenset(found)
+
+    def _root(self, key: str) -> str:
+        while (parent := self._parent.get(key, key)) != key:
+            self._parent[key] = self._parent.get(parent, parent)
+            key = parent
+        return key
+
+    def _union(self, a: str, b: str) -> None:
+        ra, rb = self._root(a), self._root(b)
+        if ra != rb:
+            self._parent[rb] = ra
+
+    def keys(self, name: str) -> frozenset[str]:
+        cached = self._keys.get(name)
+        if cached is None:
+            cached = self._keys[name] = frozenset(self._root(key) for key in self._base_keys(name))
+        return cached
+
+
 @dataclass(frozen=True)
 class ExtraCostar:
     """主名单之外、某些来源列了的非男共演 (``find_extra_costars``)."""
@@ -342,7 +396,7 @@ class ExtraCostar:
     groups: tuple[str, ...]
     """给出他的站点组 (独立来源数 = 组数)."""
     ambiguous: bool = False
-    """名字在演员库里对应多个实体 (同名异人), 身份核对定不下."""
+    """名字在演员库里对应多个互不相干的实体 (同名异人), 身份核对定不下."""
 
     @property
     def sources(self) -> tuple[str, ...]:
@@ -355,47 +409,44 @@ def find_extra_costars(
     identity: Mapping[str, ActorEntity] | None = None,
     ignore: Sequence[str] = (),
 ) -> list[ExtraCostar]:
-    """名单已定 (``current``) 之后, 各来源 (``sources``, 按顺序) 里不在名单中的非男共演.
+    """名单已定 (``current``) 之后, 各来源 (``sources``, 按顺序) 里「真多出来」的非男共演.
 
-    - 旧 NFO (``NON_INDEPENDENT_SITES``) 不算来源; 与 ``current`` 一个人都不共有的名单当误配, 不计.
-    - 男优 (任一来源或演员库标男) 不列; 已在名单里的 (名字写法、括号别名、演员库别名) 不列; 同一人不同写法合成一项.
+    分组与改名配对直接用主合并的 ``_vote_extras``: 来源名单里没对上的名单人数与多出的人数一一对应时是改名 / 别名差异
+    (如 dmm 写 木下ひまり、别的站写 花沢ひまり), 这些人不当候选. 其余沿用主合并的资格与男优口径:
+
+    - 旧 NFO (``NON_INDEPENDENT_SITES``) 不算来源; 与 ``current`` 一个人都不共有的名单当误配, 不计 (资格只看 ``current``, 不随补入传递).
+    - 男优 (任一来源或演员库标男) 不列; 已在名单里的不列 (``_LinkedMatcher``: 写法、繁简、括号别名、演员库实体).
     - ``groups`` 按站点组 (``site_group``) 计: dmm 与 r18dev 一组, 同站各语言节点一组.
-    - ``ambiguous``: 任一写法在演员库里命中多个实体.
+    - ``ambiguous``: 任一写法在演员库里命中多个互不相干的实体.
     - ``ignore``: 不再列出的名字 (用户撤回过的补入), 按同一人比对.
     """
-    matcher = _Matcher(identity or {})
-    usable = [
-        (key, actors)
-        for key, actors in sources
-        if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES and _shares_person(matcher, current, actors)
-    ]
+    usable = [(key, actors) for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
+    names = [item.name for actors in (current, *(a for _, a in usable)) for item in actors if item.name]
+    matcher = _LinkedMatcher(identity or {}, names)
     genders = _Genders([*usable, ("current", current)], matcher)
-    found: list[tuple[FilmActor, dict[str, str]]] = []
-    for key, actors in usable:
-        for item in actors:
-            if not item.name or genders.of(item.name) == ActorGender.MALE:
-                continue
-            if _find(matcher, item, current) is not None or any(matcher.same(item.name, name) for name in ignore):
-                continue
-            for known, written in found:
-                if matcher.same(known.name, item.name):
-                    written.setdefault(key, item.name)
-                    break
-            else:
-                found.append((item, {key: item.name}))
-    return [
-        ExtraCostar(
-            actor=item.model_copy(),
-            written=written,
-            groups=tuple(dict.fromkeys(site_group(key) for key in written)),
-            ambiguous=any(
-                (entity := matcher.identity.get(piece)) is not None and entity.ambiguous
-                for name in written.values()
-                for piece in matcher.pieces(name)
-            ),
+    ctx = _Context(usable, matcher, genders, current)
+    voted = _vote_extras(ctx, current, [])
+    out: list[ExtraCostar] = []
+    for item, groups, keys in voted:
+        if any(matcher.same(item.name, name) for name in ignore):
+            continue
+        written: dict[str, str] = {}
+        for key, actors in usable:
+            if key in keys:
+                written[key] = next(a.name for a in actors if matcher.same(a.name, item.name))
+        out.append(
+            ExtraCostar(
+                actor=item.model_copy(),
+                written=written,
+                groups=tuple(dict.fromkeys(site_group(key) for key in written)),
+                ambiguous=any(
+                    (entity := matcher.identity.get(piece)) is not None and entity.ambiguous
+                    for name in written.values()
+                    for piece in matcher.pieces(name)
+                ),
+            )
         )
-        for item, written in found
-    ]
+    return out
 
 
 # 只收女优的演员资料站: 演员资料里有它们的快照, 说明该站按女优收录过此人.

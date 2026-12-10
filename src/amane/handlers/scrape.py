@@ -277,14 +277,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 fields={name: sorted(str(f) for f in fields) for name, fields in rescue_fields.items()},
             )
 
+        # 共演补充 (Q142): 演员字段锁定时不补人也不记录 (同 ``record_unmask``); 否则带上用户撤回 / 采纳过的名字.
         suppressed_costars: list[str] = []
+        approved_costars: list[str] = []
+        costar_on = False
         if rescue_sites and start_hot.scraping.costar_supplement:
-            # 用户撤回过的补入共演: 重刮不再补, 也不再进待审.
             existing = (
                 db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
             )
-            if existing is not None and existing.id is not None:
+            costar_on = existing is None or str(MetadataField.ACTORS) not in existing.locked_fields
+            if costar_on and existing is not None and existing.id is not None:
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
+                approved_costars = await self._repo.approved_costar_names(existing.id)
+
+        async def check_costar_identity(names: Collection[str]) -> dict[str, str]:
+            return await self._repo.costar_identity_check(names, payload.number)
 
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
@@ -334,8 +341,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             rescue_sites=rescue_sites,
             rescue_fields=rescue_fields,
             load_actor_identity=self._load_actor_identity,
-            costar_supplement=start_hot.scraping.costar_supplement,
+            costar_supplement=costar_on,
             suppressed_costars=suppressed_costars,
+            approved_costars=approved_costars,
+            check_costar_identity=check_costar_identity,
         )
 
         if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
@@ -1111,8 +1120,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
-        found = await self._repo.actor_entities_by_names(names)
-        return {name: ActorEntity(ids=ids, gender=gender, ambiguous=not ids) for name, (ids, gender) in found.items()}
+        found = await self._repo.actor_entities_with_ambiguity(names)
+        return {
+            name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+            for name, (ids, gender, ambiguous) in found.items()
+        }
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.
