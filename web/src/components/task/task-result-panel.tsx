@@ -19,6 +19,7 @@ import type {
   SiteOutcomeRecord,
   TranslationFailure,
 } from "@/client/types.gen";
+import { formatFileSize } from "@/lib/utils";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -93,6 +94,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           <EmptyHint visible={!failed} />
         </>
       );
+    case "legacy_cleanup":
+      return <LegacyCleanupCounts result={result} />;
     case "semantic_benchmark":
       return <BenchmarkFigures result={result} />;
     case "actor_push":
@@ -892,6 +895,70 @@ function EmptyHint({ visible }: { visible: boolean }) {
     <Text size="sm" c="dimmed">
       {t("result.successEmpty")}
     </Text>
+  );
+}
+
+function LegacyCleanupCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "legacy_cleanup" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const skips = result.skips ?? [];
+  const batches = result.batches ?? [];
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        <Badge color="teal" variant="light">
+          {t("result.legacyCleanup.moved", {
+            count: result.moved ?? 0,
+            size: formatFileSize(result.moved_bytes ?? 0),
+          })}
+        </Badge>
+        {(result.films ?? 0) > 0 ? (
+          <Badge color="blue" variant="light">
+            {t("result.legacyCleanup.films", { count: result.films })}
+          </Badge>
+        ) : null}
+        {(result.dirs_removed ?? 0) > 0 ? (
+          <Badge color="gray" variant="light">
+            {t("result.legacyCleanup.dirsRemoved", { count: result.dirs_removed })}
+          </Badge>
+        ) : null}
+        {(result.excluded ?? 0) > 0 ? (
+          <Badge color="gray" variant="light">
+            {t("result.legacyCleanup.excluded", { count: result.excluded })}
+          </Badge>
+        ) : null}
+        {(result.skipped ?? 0) > 0 ? (
+          <Badge color="yellow" variant="light">
+            {t("result.legacyCleanup.skipped", { count: result.skipped })}
+          </Badge>
+        ) : null}
+        {(result.failed ?? 0) > 0 ? (
+          <Badge color="red" variant="light">
+            {t("result.legacyCleanup.failed", { count: result.failed })}
+          </Badge>
+        ) : null}
+      </Group>
+      {batches.length > 0 ? (
+        <Text size="xs" c="dimmed">
+          {t("result.legacyCleanup.batches", { batches: batches.join(", ") })}
+        </Text>
+      ) : null}
+      {skips.length > 0 ? (
+        <ScrollArea.Autosize mah={200}>
+          <Stack gap={2}>
+            {skips.map((skip) => (
+              <Text key={`${skip.reason}:${skip.number}:${skip.path}`} size="xs" c="orange">
+                {skip.number ?? ""} {skip.path ?? ""} - {skip.reason}
+                {skip.detail ? ` (${skip.detail})` : ""}
+              </Text>
+            ))}
+          </Stack>
+        </ScrollArea.Autosize>
+      ) : null}
+    </Stack>
   );
 }
 
