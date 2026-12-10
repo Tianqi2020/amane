@@ -3460,6 +3460,113 @@ export const DiscardConfigSchema = {
     description: '弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走.'
 } as const;
 
+export const DiscardMovieNfoItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        folder: {
+            type: 'string',
+            title: 'Folder',
+            default: ''
+        },
+        outcome: {
+            $ref: '#/components/schemas/MirrorOutcome'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'outcome'
+    ],
+    title: 'DiscardMovieNfoItem'
+} as const;
+
+export const DiscardMovieNfoResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'discard_movie_nfo',
+            title: 'Type',
+            default: 'discard_movie_nfo'
+        },
+        written: {
+            type: 'integer',
+            title: 'Written',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        skipped_busy: {
+            type: 'integer',
+            title: 'Skipped Busy',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        emby_nfo_folders: {
+            type: 'integer',
+            title: 'Emby Nfo Folders',
+            default: 0
+        },
+        foreign_folders: {
+            type: 'integer',
+            title: 'Foreign Folders',
+            default: 0
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/DiscardMovieNfoItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'DiscardMovieNfoResult'
+} as const;
+
 export const DiscardRecordSchema = {
     properties: {
         reasons: {
@@ -3527,6 +3634,19 @@ export const DiscardRestoreResultSchema = {
             type: 'string',
             title: 'Nfo',
             default: 'no_nfo'
+        },
+        movie_nfo: {
+            type: 'string',
+            title: 'Movie Nfo',
+            default: 'not_found'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '需要用户注意的提示, 如 movie.nfo 没删掉的原因'
         }
     },
     type: 'object',
@@ -3570,6 +3690,19 @@ export const DiscardResultSchema = {
             type: 'string',
             title: 'Nfo',
             default: 'no_nfo'
+        },
+        movie_nfo: {
+            type: 'string',
+            title: 'Movie Nfo',
+            default: 'no_nfo'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因'
         },
         leftovers: {
             items: {
@@ -12866,6 +12999,24 @@ export const MetadataUserTagsResponseSchema = {
     title: 'MetadataUserTagsResponse'
 } as const;
 
+export const MirrorOutcomeSchema = {
+    type: 'string',
+    enum: [
+        'written',
+        'unchanged',
+        'no_nfo',
+        'skipped_multi',
+        'skipped_foreign',
+        'skipped_source',
+        'skipped_busy',
+        'removed',
+        'not_found',
+        'not_mirror',
+        'failed'
+    ],
+    title: 'MirrorOutcome'
+} as const;
+
 export const MosaicSchema = {
     type: 'string',
     enum: [
@@ -21342,6 +21493,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/DiscardRestoreResult'
                         },
                         {
+                            $ref: '#/components/schemas/DiscardMovieNfoResult'
+                        },
+                        {
                             $ref: '#/components/schemas/FacetDedupResult'
                         },
                         {
@@ -21372,6 +21526,7 @@ export const TaskResponseSchema = {
                             cleanup: '#/components/schemas/CleanupResult',
                             delete: '#/components/schemas/DeleteResult',
                             discard: '#/components/schemas/DiscardResult',
+                            discard_movie_nfo: '#/components/schemas/DiscardMovieNfoResult',
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
@@ -21575,7 +21730,8 @@ export const TaskTypeSchema = {
         'genre_canonicalize',
         'tag_translate_leftover',
         'actor_overview_translate',
-        'legacy_cleanup'
+        'legacy_cleanup',
+        'discard_movie_nfo'
     ],
     title: 'TaskType'
 } as const;
@@ -22131,6 +22287,7 @@ export const TrashBatchKindSchema = {
         'restore',
         'poster_upscale',
         'legacy_cleanup',
+        'discard',
         'unknown'
     ],
     title: 'TrashBatchKind'

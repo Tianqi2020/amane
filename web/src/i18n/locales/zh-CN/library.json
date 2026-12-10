@@ -54,7 +54,8 @@
       "restore": "还原",
       "poster_upscale": "海报超分",
       "legacy_cleanup": "清除旧文件",
-      "unknown": "其它"
+      "unknown": "其它",
+      "discard": "弃置"
     }
   },
   "legacyCleanup": {

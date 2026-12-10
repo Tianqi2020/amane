@@ -29,6 +29,7 @@ import {
 } from "@/components/provenance/affected-films-card";
 import { isHidden, resolveSchema } from "@/components/schema-form/schema";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
+import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config";
@@ -216,6 +217,7 @@ function SettingsPage() {
                   ) : null}
                   {key === "test_mode" ? <TestModeCard /> : null}
                   {key === "llm" ? <LlmServiceCard /> : null}
+                  {key === "discard" ? <DiscardMovieNfoCard /> : null}
                   <SchemaForm
                     schema={sectionSchema}
                     prefix={key}

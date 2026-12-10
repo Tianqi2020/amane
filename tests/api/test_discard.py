@@ -672,3 +672,34 @@ async def test_unreachable_details_by_cause(
     assert (state["state"], state["cause"]) == ("unreachable", "root_missing")
     missing = await client.post(f"metadata/{gone.id}/discard/restore", json={"clear_only": True})
     assert "等待上传文件夹不存在" in missing.json()["detail"]
+
+
+# ---- 补齐已弃置影片的 movie.nfo
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_movie_nfo_is_a_user_triggered_task(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    first = await client.post("metadata/discard/movie-nfo/backfill")
+
+    assert first.status_code == 202, first.text
+    task = await repo.get_task(first.json()["task_id"])
+    assert task is not None and task.type == TaskType.DISCARD_MOVIE_NFO and task.status == TaskStatus.QUEUED
+    again = await client.post("metadata/discard/movie-nfo/backfill")
+    assert again.status_code == 409  # 已有同类任务在排队
+    generic = await client.post("tasks", json={"type": "discard_movie_nfo"})
+    assert generic.status_code == 422  # 不进通用提交入口
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_refused_while_test_mode_undo_is_active(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    from amane.handlers import TestModeUndoPayload
+
+    await repo.create_task(task_type=TaskType.TEST_MODE_UNDO, payload=TestModeUndoPayload())
+
+    response = await client.post("metadata/discard/movie-nfo/backfill")
+
+    assert response.status_code == 409 and "撤回" in response.json()["detail"]

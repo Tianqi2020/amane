@@ -189,7 +189,13 @@ class TestSubmitTask:
         missing = (
             set(TaskType)
             - covered
-            - {TaskType.TEST_MODE_UNDO, TaskType.DISCARD, TaskType.DISCARD_RESTORE, TaskType.NFO_FIELD_SYNC}
+            - {
+                TaskType.TEST_MODE_UNDO,
+                TaskType.DISCARD,
+                TaskType.DISCARD_RESTORE,
+                TaskType.DISCARD_MOVIE_NFO,
+                TaskType.NFO_FIELD_SYNC,
+            }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
 
