@@ -24,7 +24,7 @@ from amane.media.resource_store import (
 )
 from amane.net.egress import EgressPolicy
 from amane.net.http import RateLimiters, WebClient
-from tests.helpers import make_junction, requires_symlink
+from tests.helpers import make_junction, requires_symlink, stub_web_session
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -557,7 +557,7 @@ def _stub_client(
 ) -> tuple[WebClient, _StubSession]:
     client = WebClient(limiters=RateLimiters(default_rate=100))
     session = _StubSession(final_url=final_url, content=content, statuses=statuses)
-    monkeypatch.setattr(client, "_session", session)
+    stub_web_session(monkeypatch, client, session)
     return client, session
 
 
@@ -874,7 +874,7 @@ class TestAcquireConcurrency:
                 return await super().request(method, url, **kwargs)
 
         ok_client = WebClient(limiters=RateLimiters(default_rate=100))
-        monkeypatch.setattr(ok_client, "_session", GatedSession(final_url=_REQUEST, content=b"jpeg-bytes"))
+        stub_web_session(monkeypatch, ok_client, GatedSession(final_url=_REQUEST, content=b"jpeg-bytes"))
         fail_client, _ = _stub_client(monkeypatch, final_url=_REQUEST, statuses={"GET": 403})
 
         failing = asyncio.create_task(resource_store.acquire(_REQUEST, fail_client))
@@ -910,7 +910,7 @@ class TestAcquireConcurrency:
                 return await super().request(method, url, **kwargs)
 
         client = WebClient(limiters=RateLimiters(default_rate=100))
-        monkeypatch.setattr(client, "_session", GatedSession(final_url=_REQUEST, content=b"jpeg-bytes"))
+        stub_web_session(monkeypatch, client, GatedSession(final_url=_REQUEST, content=b"jpeg-bytes"))
 
         first = asyncio.create_task(resource_store.acquire(_REQUEST, client))
         second = asyncio.create_task(resource_store.acquire(_REQUEST, client))

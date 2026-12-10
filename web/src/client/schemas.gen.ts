@@ -6667,7 +6667,9 @@ export const HotSettingsSchema = {
             default: {
                 enabled: true,
                 lexicon_auto: true,
-                maker_masks: true
+                maker_masks: true,
+                tags: true,
+                minor_words: false
             }
         },
         rating: {
@@ -6921,6 +6923,8 @@ export const HotSettingsSchema = {
                 poll_interval: 2,
                 start_interval: 0,
                 shutdown_timeout: 3,
+                start_interval_exempt_types: [],
+                type_concurrency: {},
                 held_types: []
             }
         },
@@ -20200,6 +20204,20 @@ export const UnmaskConfigSchema = {
             description: '也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)',
             default: true,
             'x-apply': 'new_items'
+        },
+        tags: {
+            type: 'boolean',
+            title: 'Tags',
+            description: '补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补',
+            default: true,
+            'x-apply': 'new_items'
+        },
+        minor_words: {
+            type: 'boolean',
+            title: 'Minor Words',
+            description: '涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码',
+            default: false,
+            'x-apply': 'new_items'
         }
     },
     additionalProperties: false,
@@ -20778,6 +20796,25 @@ export const WorkerConfigSchema = {
             title: 'Shutdown Timeout',
             default: 3,
             'x-hidden': true
+        },
+        start_interval_exempt_types: {
+            items: {
+                $ref: '#/components/schemas/TaskType'
+            },
+            type: 'array',
+            title: 'Start Interval Exempt Types'
+        },
+        type_concurrency: {
+            additionalProperties: {
+                type: 'integer',
+                maximum: 64,
+                minimum: 1
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/TaskType'
+            },
+            type: 'object',
+            title: 'Type Concurrency'
         },
         held_types: {
             items: {
