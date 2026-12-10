@@ -4,7 +4,7 @@
 字段链是聚合真值, 单源字段取值顺序与多源字段拼接顺序都由它决定.
 执行: 未声明依赖的节点并发请求, 声明 ``SourceTrait.NEEDS_PARTIAL`` 的来源在第二段并发请求;
 段间把已定值的单源字段与第一段已抓到的图片地址交给第二段 (只读). 单源字段沿链取第一个非空值, 链上存在未处理节点时中断该字段.
-声明 ``SourceTrait.FALLBACK`` 的兜底来源不进字段链: 前两段与字段装配结束后按需作为第三段请求, 见 ``fallback``.
+声明 ``SourceTrait.RESCUE`` 的兜底来源不进字段链: 前两段与字段装配结束后按需作为第三段请求, 见 ``rescue``.
 不在 crawlers 映射中的站点标成已处理空结果, 不写入 failed / sites_queried, 也不调用 invoke_source.
 """
 
@@ -40,7 +40,7 @@ from .actor_merge import (
     merge_actor_lists,
 )
 from .disagreement import find_field_disagreements
-from .fallback import judge_fallback, missing_fields, resolved_view, triggers
+from .rescue import judge_rescue, missing_fields, resolved_view, triggers
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
@@ -172,15 +172,15 @@ async def aggregate(
     multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
-    fallback_sites: frozenset[SourceName] = frozenset(),
+    rescue_sites: frozenset[SourceName] = frozenset(),
     load_actor_identity: LoadActorIdentity | None = None,
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
 
     # 兜底来源不进字段链, 否则它们在链上的未处理节点会中断字段取值; 它能补哪些字段仍按字段链 (含用户字段黑名单) 定.
-    fallback_fields = _fallback_fields(field_priority, fallback_sites)
-    graph = build_graph(_without_sites(field_priority, fallback_sites), fl, multi_lang_sites=multi_lang_sites)
+    rescue_fields = _rescue_fields(field_priority, rescue_sites)
+    graph = build_graph(_without_sites(field_priority, rescue_sites), fl, multi_lang_sites=multi_lang_sites)
     current().debug("fetch graph built", graph=str(graph))
     state = await execute_graph(
         graph,
@@ -190,8 +190,8 @@ async def aggregate(
         on_progress=on_progress,
         deferred_sites=deferred_sites,
         load_rules=load_rules,
-        fallback_sites=fallback_sites,
-        fallback_fields=fallback_fields,
+        rescue_sites=rescue_sites,
+        rescue_fields=rescue_fields,
         load_actor_identity=load_actor_identity,
     )
 
@@ -250,7 +250,7 @@ def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName])
     return {field: [site for site in field_priority[field] if str(site) not in drop] for field in ALL_FIELDS}
 
 
-def _fallback_fields(
+def _rescue_fields(
     field_priority: FieldPriority, sites: Collection[SourceName]
 ) -> dict[str, frozenset[MetadataField]]:
     """各兜底站允许补的字段: 它出现在哪些字段链上. 字段黑名单已把它从对应链上剔除, 第三段同样不能用它补这些字段."""
@@ -367,8 +367,8 @@ async def execute_graph(
     on_progress: ProgressCallback | None = None,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
-    fallback_sites: frozenset[SourceName] = frozenset(),
-    fallback_fields: Mapping[str, Collection[MetadataField]] | None = None,
+    rescue_sites: frozenset[SourceName] = frozenset(),
+    rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     load_actor_identity: LoadActorIdentity | None = None,
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
@@ -433,17 +433,17 @@ async def execute_graph(
         await _report_progress(on_progress, state, fallback_nodes, field_total)
 
     _assemble_aggregate_fields(graph, state)
-    await _guarded_fallback(
+    await _guarded_rescue(
         graph,
         state,
         query,
         crawlers,
         snapshots,
-        fallback_sites,
+        rescue_sites,
         load_rules=load_rules,
         queried=queried,
         rules=rules,
-        fallback_fields=fallback_fields,
+        rescue_fields=rescue_fields,
     )
     _fill_actor_genders(state.result, state.usable)
     state.disagreements = find_field_disagreements(
@@ -1283,37 +1283,37 @@ async def _fetch_one(
     return node, _normalize_source_text(fetched)
 
 
-async def _guarded_fallback(
+async def _guarded_rescue(
     graph: FetchGraph,
     state: ExecutionState,
     query: SearchQuery,
     crawlers: Mapping[str, CrawlerLike],
     snapshots: Mapping[SourceKey, dict],
-    fallback_sites: Collection[SourceName],
+    rescue_sites: Collection[SourceName],
     *,
     load_rules: LoadRules | None,
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
-    fallback_fields: Mapping[str, Collection[MetadataField]] | None = None,
+    rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
 ) -> None:
     """第三段不影响前两段: 任何意外都只记日志, 已定的取值保持原样.
 
-    ``fallback_fields`` 是各兜底站允许补的字段 (按字段链与黑名单); 省略时不限. 一个字段都不许补的站不请求.
+    ``rescue_fields`` 是各兜底站允许补的字段 (按字段链与黑名单); 省略时不限. 一个字段都不许补的站不请求.
     """
     allowed = {
-        str(site): frozenset(ALL_FIELDS if fallback_fields is None else fallback_fields.get(str(site), ()))
-        for site in fallback_sites
+        str(site): frozenset(ALL_FIELDS if rescue_fields is None else rescue_fields.get(str(site), ()))
+        for site in rescue_sites
     }
     names = sorted(name for name, fields in allowed.items() if name in crawlers and fields)
     if not names:
         return
     try:
-        await _run_fallback(graph, state, query, crawlers, snapshots, names, load_rules, queried, rules, allowed)
+        await _run_rescue(graph, state, query, crawlers, snapshots, names, load_rules, queried, rules, allowed)
     except Exception:
-        current().exception("fallback phase failed", number=query.number, sites=names)
+        current().exception("rescue phase failed", number=query.number, sites=names)
 
 
-async def _run_fallback(
+async def _run_rescue(
     graph: FetchGraph,
     state: ExecutionState,
     query: SearchQuery,
@@ -1333,7 +1333,7 @@ async def _run_fallback(
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES)
     if not reasons:
         return
-    current().info("fallback triggered", number=query.number, triggers=[str(r) for r in reasons], sites=list(names))
+    current().info("rescue triggered", number=query.number, triggers=[str(r) for r in reasons], sites=list(names))
     partial = copy.deepcopy(state.result)
     nodes = [FetchNode(site=name, lang=None) for name in names]
     for node in _drop_unrouted(state, nodes, query, crawlers, snapshots, partial):
@@ -1345,13 +1345,13 @@ async def _run_fallback(
             state.failed.append(key)
             continue
         state.fetched[key] = data
-        verdict = judge_fallback(node.site, data, _fallback_references(graph, state))
+        verdict = judge_rescue(node.site, data, _rescue_references(graph, state))
         if not verdict.accepted:
             exclusion = verdict.to_exclusion()
             exclusion.cache_keys.append(key)
             state.excluded[key] = exclusion
             current().warning(
-                "fallback result discarded",
+                "rescue result discarded",
                 site=node.site,
                 number=query.number,
                 reason=str(verdict.reason),
@@ -1361,21 +1361,21 @@ async def _run_fallback(
             )
             continue
         current().info(
-            "fallback result accepted", site=node.site, number=query.number, agree=[str(d) for d in verdict.agree]
+            "rescue result accepted", site=node.site, number=query.number, agree=[str(d) for d in verdict.agree]
         )
-        await _fill_from_fallback(graph, state, node, data, load_rules, queried, rules, allowed[node.site])
+        await _fill_from_rescue(graph, state, node, data, load_rules, queried, rules, allowed[node.site])
         if not missing_fields(state.result):
             return
 
 
-def _fallback_references(graph: FetchGraph, state: ExecutionState) -> list[SiteView]:
+def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteView]:
     """兜底结果的参照: 前两段主群各站的视图; 没有主群 (全空或身份未定) 时用已定值标量合成一个."""
     main = set(state.main_sites)
     views = build_views((node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in main)
     return views or resolved_view(state.result)
 
 
-async def _fill_from_fallback(
+async def _fill_from_rescue(
     graph: FetchGraph,
     state: ExecutionState,
     node: FetchNode,

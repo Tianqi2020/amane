@@ -139,7 +139,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.WAAP,
         SiteName.MOUSOUZOKU,
         SiteName.AURORA,
-        # 兜底来源 (第三段): 不参与字段链, 只在前两段缺关键字段时请求, 见 ``SourceTrait.FALLBACK``.
+        # 兜底来源 (第三段): 不参与字段链, 只在前两段缺关键字段时请求, 见 ``SourceTrait.RESCUE``.
         SiteName.WAYBACK_DMM,
         SiteName.WAYBACK_OFFICIAL,
     ],
