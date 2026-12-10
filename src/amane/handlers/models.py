@@ -1001,3 +1001,34 @@ class TagTranslateLeftoverResult(BaseModel):
     nfo_sync_disabled: bool = False
     """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
     items: list[TagTranslateLeftoverItem] = Field(default_factory=list)
+
+
+# --- ACTOR OVERVIEW TRANSLATE ---
+
+
+class ActorOverviewTranslatePayload(BaseModel):
+    """翻译演员简介 (不重新抓取). 原文与译文分层存放, 见 ``ActorOverviewTranslation``; 目标语言取影片简介的设置."""
+
+    actor_ids: list[int] = Field(
+        default_factory=list, description="要处理的演员 ID; 空表示全部有简介的演员 (按 force 决定处理哪些)"
+    )
+    force: bool = Field(
+        default=False,
+        description="重新翻译: 不看翻译记录的状态、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员",
+    )
+
+
+class ActorOverviewTranslateResult(BaseModel):
+    type: Literal[TaskType.ACTOR_OVERVIEW_TRANSLATE] = TaskType.ACTOR_OVERVIEW_TRANSLATE
+    requested: int = 0
+    """本次选中的演员数."""
+    translated: int = 0
+    """翻译成功、简介已换成译文的演员数 (含沿用已有译文的)."""
+    skipped: int = 0
+    """无需翻译 (已是中文等) 的演员数."""
+    failed: int = 0
+    """需要翻译但没拿到译文的演员数, 简介保留原文并记 ``failed``."""
+    unchanged: int = 0
+    """简介已是译文、无事可做 (或中途被改动、被锁定) 的演员数."""
+    failures: list[str] = Field(default_factory=list)
+    """失败明细 (演员: 原因), 有上限."""

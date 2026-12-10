@@ -240,7 +240,32 @@
       "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日"
     },
     "tagFilms": "影片",
-    "tagActors": "演员"
+    "tagActors": "演员",
+    "overviewTranslation": {
+      "filterLabel": "简介翻译",
+      "filter": {
+        "failed": "翻译失败",
+        "pending": "未翻译",
+        "ok": "已翻译",
+        "skipped": "无需翻译"
+      },
+      "queued": "已提交简介翻译任务",
+      "batch": "补译简介",
+      "batchPending": "翻译未处理和失败的简介",
+      "batchPendingDesc": "只翻译、不重新抓取; 已翻译的不动",
+      "batchAll": "全部重新翻译",
+      "batchAllDesc": "忽略已有译文, 跳过缓存重新请求模型, 耗时较长",
+      "failedTitle": "简介翻译失败",
+      "failedBody": "没有拿到译文, 当前显示的是站点原文 (原因: {{kind}}). ",
+      "failedShort": "翻译失败",
+      "retranslate": "重新翻译",
+      "original": "原文",
+      "translated": "译文",
+      "showOriginal": "查看原文",
+      "showTranslated": "查看译文",
+      "sourceLine": "来源 {{site}} · 抓取于 {{fetched}}",
+      "modelLine": "模型 {{model}} · 翻译于 {{at}}"
+    }
   },
   "view": {
     "grid": "海报",

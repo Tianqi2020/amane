@@ -139,6 +139,130 @@ export type ActorLocksRequest = {
 };
 
 /**
+ * ActorOverviewFilter
+ *
+ * 演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介但还没有记录」.
+ */
+export type ActorOverviewFilter = 'ok' | 'failed' | 'skipped' | 'pending';
+
+/**
+ * ActorOverviewTranslateResult
+ */
+export type ActorOverviewTranslateResult = {
+    /**
+     * Type
+     */
+    type?: 'actor_overview_translate';
+    /**
+     * Requested
+     */
+    requested?: number;
+    /**
+     * Translated
+     */
+    translated?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Failures
+     */
+    failures?: Array<string>;
+};
+
+/**
+ * ActorOverviewTranslateSubmission
+ */
+export type ActorOverviewTranslateSubmission = {
+    /**
+     * Actor Ids
+     *
+     * 要处理的演员 ID; 空表示全部有简介的演员 (按 force 决定处理哪些)
+     */
+    actor_ids?: Array<number>;
+    /**
+     * Force
+     *
+     * 重新翻译: 不看翻译记录的状态、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员
+     */
+    force?: boolean;
+    /**
+     * Type
+     */
+    type: 'actor_overview_translate';
+};
+
+/**
+ * ActorOverviewTranslationResponse
+ *
+ * 简介的翻译记录. ``source_*`` 是站点原文 (第一层, 不被译文覆盖); 其余是译文的复现信息 (第二层).
+ * ``overview`` 是显示值: 翻译成功时是译文, 否则就是原文.
+ */
+export type ActorOverviewTranslationResponse = {
+    status: OverviewTranslationStatus;
+    /**
+     * Source Text
+     *
+     * 站点原文
+     */
+    source_text: string;
+    /**
+     * Source Site
+     *
+     * 原文来自的站点
+     */
+    source_site?: string | null;
+    /**
+     * Source Fetched At
+     *
+     * 原文的抓取时间 (UTC ISO 8601)
+     */
+    source_fetched_at?: string | null;
+    target_lang?: Language | null;
+    /**
+     * Model
+     *
+     * 翻译用的模型
+     */
+    model?: string | null;
+    /**
+     * Prompt Digest
+     *
+     * 翻译提示词摘要; 提示词变了摘要就变
+     */
+    prompt_digest?: string | null;
+    /**
+     * Translated At
+     *
+     * 最近一次翻译尝试的时间 (成功或失败)
+     */
+    translated_at?: string | null;
+    /**
+     * Error Kind
+     *
+     * 失败原因, 仅 failed
+     */
+    error_kind?: string | null;
+    /**
+     * Error Status Code
+     */
+    error_status_code?: number | null;
+    /**
+     * Attempts
+     */
+    attempts?: number;
+};
+
+/**
  * ActorPushResult
  */
 export type ActorPushResult = {
@@ -271,8 +395,18 @@ export type ActorResponse = {
     cup?: string | null;
     /**
      * Overview
+     *
+     * 简介显示值: 翻译成功时是译文, 否则是原文
      */
     overview?: string | null;
+    /**
+     * 简介翻译状态; 没有翻译记录, 或简介已被改动而与记录对不上时为空
+     */
+    overview_translation_status?: OverviewTranslationStatus | null;
+    /**
+     * 简介翻译记录 (原文、来源、模型等), 仅详情
+     */
+    overview_translation?: ActorOverviewTranslationResponse | null;
     /**
      * Tagline
      */
@@ -6583,6 +6717,11 @@ export type OrphanKindReport = {
 };
 
 /**
+ * OverviewTranslationStatus
+ */
+export type OverviewTranslationStatus = 'ok' | 'failed' | 'skipped';
+
+/**
  * PathTemplatePlaceholder
  */
 export type PathTemplatePlaceholder = {
@@ -9703,7 +9842,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -10326,6 +10465,8 @@ export type TaskResponse = {
     } & ActorScrapeResult) | ({
         type: 'actor_push';
     } & ActorPushResult) | ({
+        type: 'actor_overview_translate';
+    } & ActorOverviewTranslateResult) | ({
         type: 'rescrape';
     } & RescrapeResult) | ({
         type: 'semantic_index';
@@ -10451,7 +10592,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate';
 
 /**
  * TaskWorkerHoldRequest
@@ -14041,6 +14182,12 @@ export type ListActorsData = {
          */
         user_tag_match?: 'all' | 'any';
         /**
+         * Overview Translation
+         *
+         * 按简介翻译状态筛选: ok 已翻译, failed 翻译失败, skipped 无需翻译, pending 有简介但还没处理过
+         */
+        overview_translation?: ActorOverviewFilter | null;
+        /**
          * Saved Query Id
          *
          * Saved query preset id; AND with other filters via SQL subquery
@@ -14325,6 +14472,36 @@ export type ScrapeActorResponses = {
 };
 
 export type ScrapeActorResponse = ScrapeActorResponses[keyof ScrapeActorResponses];
+
+export type TranslateActorOverviewData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/translate-overview';
+};
+
+export type TranslateActorOverviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TranslateActorOverviewError = TranslateActorOverviewErrors[keyof TranslateActorOverviewErrors];
+
+export type TranslateActorOverviewResponses = {
+    /**
+     * Successful Response
+     */
+    202: TaskResponse;
+};
+
+export type TranslateActorOverviewResponse = TranslateActorOverviewResponses[keyof TranslateActorOverviewResponses];
 
 export type CreateUserTagsData = {
     body: UserTagsCreateRequest;
@@ -15724,6 +15901,8 @@ export type SubmitTaskData = {
     } & ActorScrapeSubmission) | ({
         type: 'actor_push';
     } & ActorPushSubmission) | ({
+        type: 'actor_overview_translate';
+    } & ActorOverviewTranslateSubmission) | ({
         type: 'rescrape';
     } & RescrapeSubmission) | ({
         type: 'semantic_index';

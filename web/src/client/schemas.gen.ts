@@ -186,6 +186,211 @@ export const ActorLocksRequestSchema = {
     description: '整体替换锁定字段集合.'
 } as const;
 
+export const ActorOverviewFilterSchema = {
+    type: 'string',
+    enum: [
+        'ok',
+        'failed',
+        'skipped',
+        'pending'
+    ],
+    title: 'ActorOverviewFilter',
+    description: '演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介但还没有记录」.'
+} as const;
+
+export const ActorOverviewTranslateResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'actor_overview_translate',
+            title: 'Type',
+            default: 'actor_overview_translate'
+        },
+        requested: {
+            type: 'integer',
+            title: 'Requested',
+            default: 0
+        },
+        translated: {
+            type: 'integer',
+            title: 'Translated',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        failures: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Failures'
+        }
+    },
+    type: 'object',
+    title: 'ActorOverviewTranslateResult'
+} as const;
+
+export const ActorOverviewTranslateSubmissionSchema = {
+    properties: {
+        actor_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Actor Ids',
+            description: '要处理的演员 ID; 空表示全部有简介的演员 (按 force 决定处理哪些)'
+        },
+        force: {
+            type: 'boolean',
+            title: 'Force',
+            description: '重新翻译: 不看翻译记录的状态、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'actor_overview_translate',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'ActorOverviewTranslateSubmission'
+} as const;
+
+export const ActorOverviewTranslationResponseSchema = {
+    properties: {
+        status: {
+            $ref: '#/components/schemas/OverviewTranslationStatus'
+        },
+        source_text: {
+            type: 'string',
+            title: 'Source Text',
+            description: '站点原文'
+        },
+        source_site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Site',
+            description: '原文来自的站点'
+        },
+        source_fetched_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Fetched At',
+            description: '原文的抓取时间 (UTC ISO 8601)'
+        },
+        target_lang: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/Language'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        model: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Model',
+            description: '翻译用的模型'
+        },
+        prompt_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Prompt Digest',
+            description: '翻译提示词摘要; 提示词变了摘要就变'
+        },
+        translated_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Translated At',
+            description: '最近一次翻译尝试的时间 (成功或失败)'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Kind',
+            description: '失败原因, 仅 failed'
+        },
+        error_status_code: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Status Code'
+        },
+        attempts: {
+            type: 'integer',
+            title: 'Attempts',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'status',
+        'source_text'
+    ],
+    title: 'ActorOverviewTranslationResponse',
+    description: '简介的翻译记录. ``source_*`` 是站点原文 (第一层, 不被译文覆盖); 其余是译文的复现信息 (第二层).\n``overview`` 是显示值: 翻译成功时是译文, 否则就是原文.'
+} as const;
+
 export const ActorPushResultSchema = {
     properties: {
         type: {
@@ -404,7 +609,30 @@ export const ActorResponseSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Overview'
+            title: 'Overview',
+            description: '简介显示值: 翻译成功时是译文, 否则是原文'
+        },
+        overview_translation_status: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/OverviewTranslationStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介翻译状态; 没有翻译记录, 或简介已被改动而与记录对不上时为空'
+        },
+        overview_translation: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewTranslationResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介翻译记录 (原文、来源、模型等), 仅详情'
         },
         tagline: {
             anyOf: [
@@ -12680,6 +12908,16 @@ export const OrphanKindReportSchema = {
     title: 'OrphanKindReport'
 } as const;
 
+export const OverviewTranslationStatusSchema = {
+    type: 'string',
+    enum: [
+        'ok',
+        'failed',
+        'skipped'
+    ],
+    title: 'OverviewTranslationStatus'
+} as const;
+
 export const PathTemplatePlaceholderSchema = {
     properties: {
         name: {
@@ -18004,6 +18242,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/ActorPushSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/ActorOverviewTranslateSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/RescrapeSubmission'
                     },
                     {
@@ -18040,6 +18281,7 @@ export const TaskBatchSubmitRequestSchema = {
                 discriminator: {
                     propertyName: 'type',
                     mapping: {
+                        actor_overview_translate: '#/components/schemas/ActorOverviewTranslateSubmission',
                         actor_push: '#/components/schemas/ActorPushSubmission',
                         actor_scrape: '#/components/schemas/ActorScrapeSubmission',
                         cleanup: '#/components/schemas/CleanupSubmission',
@@ -19052,6 +19294,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/ActorPushResult'
                         },
                         {
+                            $ref: '#/components/schemas/ActorOverviewTranslateResult'
+                        },
+                        {
                             $ref: '#/components/schemas/RescrapeResult'
                         },
                         {
@@ -19100,6 +19345,7 @@ export const TaskResponseSchema = {
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
+                            actor_overview_translate: '#/components/schemas/ActorOverviewTranslateResult',
                             actor_push: '#/components/schemas/ActorPushResult',
                             actor_scrape: '#/components/schemas/ActorScrapeResult',
                             cleanup: '#/components/schemas/CleanupResult',
@@ -19305,7 +19551,8 @@ export const TaskTypeSchema = {
         'tag_translation_repair',
         'nfo_tag_repair',
         'genre_canonicalize',
-        'tag_translate_leftover'
+        'tag_translate_leftover',
+        'actor_overview_translate'
     ],
     title: 'TaskType'
 } as const;
