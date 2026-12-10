@@ -152,21 +152,19 @@ def compile_priority(
     return defaultdict(lambda: list(route_list), overrides)
 
 
-TEXT_ANCHOR_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.PLOT)
-"""受首选来源 (``scraping.text_anchor_sites``) 约束的字段."""
-
-
 def anchor_priority(
-    prefer: Mapping[MetadataField, Sequence[SourceName]], anchors: Sequence[SourceName]
+    prefer: Mapping[MetadataField, Sequence[SourceName]],
+    preferred_sites: Sequence[SourceName],
+    preferred_fields: Collection[MetadataField],
 ) -> dict[MetadataField, list[SourceName]]:
-    """``prefer`` 的副本, 其中标题与简介的优先站点前置 ``anchors`` (首选来源排在全局 field_priority 之前).
+    """``prefer`` 的副本, 其中 ``preferred_fields`` 各字段的优先站点前置 ``preferred_sites`` (首选来源排在全局 field_priority 之前).
 
     结果仍交给 ``compile_priority`` 编译: 与 route 求交、黑名单剔除与去重都在那里完成.
     """
     out = {field: list(sites) for field, sites in prefer.items()}
-    if anchors:
-        for field in TEXT_ANCHOR_FIELDS:
-            out[field] = [*anchors, *out.get(field, [])]
+    if preferred_sites:
+        for field in preferred_fields:
+            out[field] = [*preferred_sites, *out.get(field, [])]
     return out
 
 

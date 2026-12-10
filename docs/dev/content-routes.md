@@ -17,7 +17,7 @@
 
 | 类型 | 意图 | 不纳入默认表 |
 |------|------|----------|
-| censored | 片商官网与按前缀路由的专属站 → FANZA / MGS → r18dev → JavLibrary → JavBus / JavDB → 旧 NFO; 标题与简介首选 DMM (`text_anchor_sites`) | iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前); kin8 等对任意番号发 HTTP 的单厂牌站 |
+| censored | 片商官网与按前缀路由的专属站 → FANZA / MGS → r18dev → JavLibrary → JavBus / JavDB → 旧 NFO; 默认首选 DMM (`preferred_sites`) | iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前); kin8 等对任意番号发 HTTP 的单厂牌站 |
 | uncensored | 有独立无碼区的索引 + 无碼专站 | — |
 | fc2 | javdb 分类 + 专用索引 + 官方电子市场 + BT 与在线看索引排在链尾 | fc2club (跳转镜像不稳定) |
 | chinese | 有國產区的中文站第一, 综合 / BT 兜底 | javdb 当第一源 |

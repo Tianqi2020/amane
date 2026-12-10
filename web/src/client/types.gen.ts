@@ -6189,7 +6189,7 @@ export type NfoFieldSyncResult = {
 /**
  * NfoImportConfig
  *
- * 旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+ * 旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.
  *
  * 未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
  */
@@ -8577,11 +8577,17 @@ export type ScrapingConfig = {
         [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
-     * Text Anchor Sites
+     * Preferred Sites
      */
-    text_anchor_sites?: {
+    preferred_sites?: {
         [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
+    /**
+     * Preferred Fields
+     *
+     * 首选来源适用的字段
+     */
+    preferred_fields?: Array<MetadataField>;
     /**
      * Field Priority
      */

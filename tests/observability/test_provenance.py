@@ -66,7 +66,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("类型路由", {("scraping", "content_routes", "censored"): ["dmm"]}, {S.AGGREGATE}),
     ("字段优先级", {("scraping", "field_priority"): {"title": ["dmm"]}}, {S.AGGREGATE}),
     ("字段排除", {("scraping", "field_blacklist"): {"title": ["javdb"]}}, {S.AGGREGATE}),
-    ("标题简介首选来源", {("scraping", "text_anchor_sites", "censored"): ["javdb"]}, {S.AGGREGATE}),
+    ("标题简介首选来源", {("scraping", "preferred_sites", "censored"): ["javdb"]}, {S.AGGREGATE}),
     ("标题目标语言", {("scraping", "field_language", "title"): "jp"}, {S.AGGREGATE, S.TRANSLATE}),
     ("导演目标语言", {("scraping", "field_language", "directors"): "jp"}, {S.AGGREGATE}),
     ("下载资源", {("scraping", "download_resources"): ["thumb"]}, {S.IMAGES}),

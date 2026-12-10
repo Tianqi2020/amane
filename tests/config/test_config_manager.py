@@ -515,21 +515,47 @@ class TestSourceOrderSettings:
         with pytest.raises(ValidationError, match="order_fields"):
             NfoImportConfig.model_validate({"order_fields": ["not_a_field"]})
 
+    def test_preferred_fields_default_and_validation(self):
+        assert ScrapingConfig().preferred_fields == [
+            MetadataField.TITLE,
+            MetadataField.PLOT,
+            MetadataField.TAGS,
+            MetadataField.SERIES,
+            MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.PUBLISHER,
+            MetadataField.RUNTIME,
+        ]
+        cfg = ScrapingConfig.model_validate({"preferred_fields": ["studio", "title", "studio"]})
+        assert cfg.preferred_fields == [MetadataField.STUDIO, MetadataField.TITLE]
+        assert ScrapingConfig.model_validate({"preferred_fields": []}).preferred_fields == []
+
+    @pytest.mark.parametrize("bad", ["actors", "release", "poster_urls", "score"])
+    def test_preferred_fields_rejects_unsupported_field(self, bad: str):
+        with pytest.raises(ValidationError, match=f"字段 {bad} 不能设首选来源"):
+            ScrapingConfig.model_validate({"preferred_fields": ["title", bad]})
+
+    def test_preferable_fields_are_scalar_fields_without_actors_and_release(self):
+        from amane.aggregate import SCALAR_FIELDS
+        from amane.config.manager import PREFERABLE_FIELDS
+
+        assert set(PREFERABLE_FIELDS) == set(SCALAR_FIELDS) - {MetadataField.ACTORS, MetadataField.RELEASE}
+
     def test_text_anchor_default_and_completion(self):
-        defaults = ScrapingConfig().text_anchor_sites
+        defaults = ScrapingConfig().preferred_sites
         assert defaults[ContentType.CENSORED] == ["dmm"]
         assert all(defaults[ct] == [] for ct in ContentType if ct is not ContentType.CENSORED)
         # 部分给出时补全其余类型; 空列表保留 (关闭首选来源); 未知类型丢弃.
         cfg = ScrapingConfig.model_validate(
-            {"text_anchor_sites": {"censored": [], "amateur": ["mgstage"], "bogus": ["dmm"]}}
+            {"preferred_sites": {"censored": [], "amateur": ["mgstage"], "bogus": ["dmm"]}}
         )
-        assert set(cfg.text_anchor_sites) == set(ContentType)
-        assert cfg.text_anchor_sites[ContentType.CENSORED] == []
-        assert cfg.text_anchor_sites[ContentType.AMATEUR] == [SiteName.MGSTAGE]
+        assert set(cfg.preferred_sites) == set(ContentType)
+        assert cfg.preferred_sites[ContentType.CENSORED] == []
+        assert cfg.preferred_sites[ContentType.AMATEUR] == [SiteName.MGSTAGE]
 
     def test_text_anchor_rejects_non_film_site(self):
-        with pytest.raises(ValidationError, match="text_anchor_sites"):
-            ScrapingConfig.model_validate({"text_anchor_sites": {"censored": ["minnano"]}})
+        with pytest.raises(ValidationError, match="preferred_sites"):
+            ScrapingConfig.model_validate({"preferred_sites": {"censored": ["minnano"]}})
 
     def test_local_nfo_is_valid_route_member(self):
         cfg = ScrapingConfig.model_validate({"content_routes": {"fc2": ["javdb", "local_nfo"]}})

@@ -6393,7 +6393,7 @@ export const HotSettingsSchema = {
                         'freejavbt'
                     ]
                 },
-                text_anchor_sites: {
+                preferred_sites: {
                     amateur: [],
                     censored: [
                         'dmm'
@@ -6404,6 +6404,16 @@ export const HotSettingsSchema = {
                     uncensored: [],
                     western: []
                 },
+                preferred_fields: [
+                    'title',
+                    'plot',
+                    'tags',
+                    'series',
+                    'directors',
+                    'studio',
+                    'publisher',
+                    'runtime'
+                ],
                 field_priority: {},
                 field_blacklist: {},
                 field_language: {
@@ -12261,7 +12271,7 @@ export const NfoImportConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'NfoImportConfig',
-    description: '旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.'
+    description: '旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.\n\n未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.'
 } as const;
 
 export const NfoLlmProviderSchema = {
@@ -16007,7 +16017,7 @@ export const ScrapingConfigSchema = {
             title: 'Content Routes',
             'x-frozen-keys': true
         },
-        text_anchor_sites: {
+        preferred_sites: {
             additionalProperties: {
                 items: {
                     type: 'string',
@@ -16061,8 +16071,16 @@ export const ScrapingConfigSchema = {
                 $ref: '#/components/schemas/ContentType'
             },
             type: 'object',
-            title: 'Text Anchor Sites',
+            title: 'Preferred Sites',
             'x-frozen-keys': true
+        },
+        preferred_fields: {
+            items: {
+                $ref: '#/components/schemas/MetadataField'
+            },
+            type: 'array',
+            title: 'Preferred Fields',
+            description: '首选来源适用的字段'
         },
         field_priority: {
             additionalProperties: {
