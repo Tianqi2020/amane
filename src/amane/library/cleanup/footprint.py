@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -22,7 +23,7 @@ from ...organize.path_templates import resolve_companion_paths
 from ...parsing import parse_file_info
 from ...utils.path import existing_disk_path, is_name_surrogate_dir, path_is_under, path_key
 from ...utils.threads import in_thread
-from ..rules import DEFAULT_SUBTITLE_EXTENSIONS
+from ..rules import DEFAULT_SUBTITLE_EXTENSIONS, MEDIA_EXTENSIONS
 from .inventory import (
     MAX_INVENTORY_ENTRIES,
     CleanupInventory,
@@ -122,14 +123,16 @@ def build_footprint(
             return
         entries.append(entry)
 
-    # 每个目录里索引着哪些影片: 附属文件落在别的影片的视频目录里时不属于这一项 (同号两部片各有自己的目录).
+    # 每个目录里索引着哪些影片: 视频目录里还有别的影片时, 目录级的附属文件 (poster / fanart ...) 不知属于谁.
     dir_owners: dict[str, set[int | None]] = {}
+    indexed_keys: set[str] = set()
     for indexed_item in indexed:
         dir_owners.setdefault(path_key(Path(indexed_item.path).parent), set()).add(indexed_item.metadata_id)
+        indexed_keys.add(path_key(indexed_item.path))
 
     for item in items:
         add(Path(item.path), indexed_file=True)
-        _add_products(library, item, metas, add=add, notices=notices, dir_owners=dir_owners)
+        _add_products(library, item, metas, add=add, notices=notices, dir_owners=dir_owners, indexed_keys=indexed_keys)
         if not include_work_dir:
             _add_subtitles(library, Path(item.path), add=add)
             continue
@@ -192,9 +195,14 @@ def _add_products(
     add: _Add,
     notices: list[FootprintNotice],
     dir_owners: Mapping[str, set[int | None]],
+    indexed_keys: set[str],
 ) -> None:
-    """按路径模板反解刮削产物: 模板按视频**当前位置**渲染 (已整理的文件, 产物跟着现有视频走; 同号两部片各在各的目录),
-    并丢掉落在别的影片的视频目录里的路径, 清单里不会出现属于别的条目的文件."""
+    """按路径模板反解刮削产物: 模板按视频**当前位置**渲染 (已整理的文件, 产物跟着现有视频走; 同号两部片各在各的目录).
+
+    只收严格在本片视频目录之下的产物; 目录之外与目录本身一概不收 (留下残留可以, 误删别的影片不行).
+    视频目录里还有别的影片时, 只收文件名以本片视频名开头的文件, poster / fanart / extrafanart 这类共用名字跳过.
+    目录类产物 (剧照) 里有任何影片文件也不收.
+    """
     metadata = metas.get(item.metadata_id) if item.metadata_id is not None else None
     if metadata is None:
         return
@@ -214,19 +222,47 @@ def _add_products(
         # 模板产物本来就可能没写过, 只收磁盘上已有的, 缺失不值得提示.
         if existing_disk_path(product, follow_symlinks=False) is None:
             continue
-        if _in_other_film_dir(product, source, item.metadata_id, dir_owners):
+        if not _is_own_product(product, source, item.metadata_id, dir_owners, indexed_keys):
             continue
         add(product)
 
 
-def _in_other_film_dir(
-    product: Path, video: Path, metadata_id: int | None, dir_owners: Mapping[str, set[int | None]]
+def _has_other_video(directory: Path, video: Path, metadata_id: int | None, *, dir_owners, indexed_keys) -> bool:
+    """目录里除本片外还有别的影片文件: 索引着别的条目 / 未绑定的, 或磁盘上有没进索引的影片文件."""
+    if dir_owners.get(path_key(directory), set()) - {metadata_id}:
+        return True
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return True
+    return any(
+        child.suffix.lower() in MEDIA_EXTENSIONS
+        and path_key(child) != path_key(video)
+        and path_key(child) not in indexed_keys
+        for child in children
+    )
+
+
+def _is_own_product(
+    product: Path,
+    video: Path,
+    metadata_id: int | None,
+    dir_owners: Mapping[str, set[int | None]],
+    indexed_keys: set[str],
 ) -> bool:
-    """产物在这部片自己的视频目录之外, 且正好放在索引着别的影片的视频目录里."""
-    if path_is_under(product, video.parent):
+    """产物确属本片: 见 ``_add_products``."""
+    directory = video.parent
+    if path_key(product) == path_key(directory) or not path_is_under(product, directory):
         return False
-    owners = dir_owners.get(path_key(product.parent))
-    return bool(owners and owners - {metadata_id})
+    is_dir = product.is_dir() and not product.is_symlink()
+    if is_dir:
+        # 目录整树删除: 里面有影片文件就不收.
+        for _root, _dirs, files in os.walk(product):
+            if any(Path(name).suffix.lower() in MEDIA_EXTENSIONS for name in files):
+                return False
+    if _has_other_video(directory, video, metadata_id, dir_owners=dir_owners, indexed_keys=indexed_keys):
+        return not is_dir and product.name.casefold().startswith(video.stem.casefold())
+    return True
 
 
 def _add_subtitles(library: Library, video: Path, *, add: _Add) -> None:
