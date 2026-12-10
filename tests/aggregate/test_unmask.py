@@ -308,8 +308,14 @@ def test_legacy_nfo_guess_uses_plain_source() -> None:
         (DEFAULT, "J●制服", {"javbus": "JK制服"}, "J●制服", S.REVIEW, "K"),
         (UnmaskOptions(minor_words=True), "中●生の娘", {}, "中学生の娘", S.APPLIED, None),
         (UnmaskOptions(minor_words=True), "J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED, None),
-        # 不涉及的词照常.
+        # 首字母打码的 JC / JS (r18dev 里「●C」「●S」) 与男子中生 / 男子高生同样留给人定.
+        (DEFAULT, "元●Cの娘", {}, "元●Cの娘", S.REVIEW, "J"),
+        (DEFAULT, "現役●Sの娘", {}, "現役●Sの娘", S.REVIEW, "J"),
+        (DEFAULT, "男子中●と", {}, "男子中●と", S.REVIEW, "生"),
+        (UnmaskOptions(minor_words=True), "元●Cの娘", {}, "元JCの娘", S.APPLIED, None),
+        # 不涉及的词照常; 「●S」前是汉字时是别的词 (陵辱SEX), 不当 JS.
         (DEFAULT, "痴●電車", {}, "痴漢電車", S.APPLIED, None),
+        (DEFAULT, "恫喝陵●SEX", {}, "恫喝陵辱SEX", S.APPLIED, None),
     ],
 )
 def test_minor_words(
