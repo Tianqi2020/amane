@@ -426,7 +426,11 @@ _DEFINITE_MISS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_MET
 
 
 def _has_definite_miss(state: ExecutionState) -> bool:
-    """通用站里是否至少有一个给出了确定的「没有」. 当前没有任务记录器 (拿不到失败原因) 时按有处理."""
+    """已查询的站里是否至少有一个给出了确定的「没有」. 当前没有任务记录器 (拿不到失败原因) 时按有处理.
+
+    统计的是所有查过的站, 不只通用站: r18dev 这类本地库断网时也会答「没有」, 所以它单独不足以说明
+    网络是通的; 这条只是排除「全部是网络 / 过盾 / 年龄验证类错误」的情形, 不是网络可用的证明.
+    """
     if get_recorder() is None:
         return True
     return any(
@@ -441,7 +445,7 @@ def _fallback_candidates(
     """要兜底放行的节点; 不满足条件返回空列表 (并记一条日志说明为什么没放行).
 
     条件: 有按前缀被跳过的专属站; 所有来源都没有可用结果; 番号取得出前缀 (取不出多半不是厂牌番号, 放出去只会乱搜);
-    通用站至少有一个给出确定的「没有」 (全是网络 / 过盾类错误时不是前缀表的问题); 站点设置没关兜底.
+    已查询的站 (含 r18dev 这类本地库) 至少有一个给出确定的「没有」 (全是网络 / 过盾类错误时不是前缀表的问题); 站点设置没关兜底.
     """
     if not state.skipped_by_prefix or any(state.usable.values()):
         return []
@@ -510,7 +514,7 @@ async def _fallback_round(
     for node in nodes:
         current().note_fallback_route(node.cache_key)
     state.fallback_hits = [node.cache_key for node in nodes if state.fetched.get(node.cache_key) is not None]
-    _mark_fallback_disputes(state, nodes)
+    _mark_fallback_disputes(state, nodes, query.number)
     rules = await _load_rules(load_rules, graph, state, queried, base=rules)
     await _load_actor_identity(load_actor_identity, graph, state)
     _resolve_scalars(graph, state, rules)
@@ -539,7 +543,7 @@ def _discard_mismatched(state: ExecutionState, nodes: Sequence[FetchNode], query
         )
 
 
-def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode]) -> None:
+def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode], number: str) -> None:
     """兜底站取到了结果: 它是唯一来源, 没有别的站印证 (含前缀表没收这个厂牌), 记成存疑待审, 不走自动整理."""
     keys_by_site: dict[str, list[str]] = {}
     for node in nodes:
@@ -555,7 +559,8 @@ def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode]) -
             conflicts_with=[],
             dimensions=[FALLBACK_DIMENSION],
             comparisons={},
-            differences=[],
+            # 带 site 的差异行: 身份待审按它判断「这个站上次标出过」, 下次重刮没有存疑时才会自动清掉.
+            differences=[{"site": site, "field": FALLBACK_DIMENSION, "nfo": None, "online": number}],
             needs_review=True,
             cache_keys=keys,
         )
