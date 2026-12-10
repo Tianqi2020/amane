@@ -307,6 +307,8 @@ class Resolution:
     reasons: dict[str, str] = field(default_factory=dict)
     alias_only_sites: frozenset[str] = frozenset()
     """采用了、但身份只靠页面别名撑着 (页面主名不是这个演员, 没有作品证据) 的站: 未核实, 调用方记待审."""
+    alias_only_reasons: dict[str, str] = field(default_factory=dict)
+    """``alias_only_sites`` 里靠生日与可信来源一致才没被判 HELD 的站及说明."""
     female_evidence: str | None = None
     """性别未知而放行的女优站里, 作品核对通过 (``CONFIRMED``) 的第一个站: 调用方据此把性别回填为女性."""
 
@@ -389,6 +391,7 @@ def resolve_site_results(
         for s in sites
     }
     alias_only: set[str] = set()
+    alias_only_reasons: dict[str, str] = {}
     for site in list(live):
         a = res.assessments[site]
         if a.evidence is Evidence.CONFIRMED:
@@ -399,20 +402,34 @@ def resolve_site_results(
             continue
         meta = live[site]
         group = source_group(site)
-        birthday_agrees = bool(meta.birthday) and any(
-            other.birthday == meta.birthday for s, other in live.items() if source_group(s) != group
-        )
-        if birthday_agrees:
-            continue
         zero_overlap = a.listed > 0 and a.window >= 1
-        if zero_overlap or (site in disputed) or site in counter_sites:
+        if zero_overlap or site in counter_sites:
             res.status[site] = SiteStatus.HELD
             res.reasons[site] = "页面主名不是这个演员, 展示名只出现在页面别名里, 没有作品证据" + (
                 "且库里窗口内的影片一部都对不上" if zero_overlap else ""
             )
-        else:
-            alias_only.add(site)
+            continue
+        if site in disputed:
+            # 生日与可信来源一致只用来抵消冲突, 不能跳过上面的作品检查; 两个孤立的页面不能互相佐证.
+            backer = next(
+                (
+                    s
+                    for s, other in live.items()
+                    if source_group(s) != group
+                    and meta.birthday
+                    and other.birthday == meta.birthday
+                    and _vouched(s, other, evidence, display_keys, known)
+                ),
+                None,
+            )
+            if backer is None:
+                res.status[site] = SiteStatus.HELD
+                res.reasons[site] = "页面主名不是这个演员, 展示名只出现在页面别名里, 没有作品证据, 取值与别的来源冲突"
+                continue
+            alias_only_reasons[site] = f"身份只靠别名, 生日与 {backer} 一致"
+        alias_only.add(site)
     res.alias_only_sites = frozenset(alias_only)
+    res.alias_only_reasons = alias_only_reasons
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     votes = vote_fields(usable, evidence, order=order, preferred=prefer)
@@ -491,6 +508,22 @@ def known_name_origins(aliases: Iterable[str], stored: Mapping[str, ActorMetadat
         alias: frozenset(site for site, meta in stored.items() if identity_key(alias) in _identity_keys(meta))
         for alias in aliases
     }
+
+
+def _vouched(
+    site: str,
+    meta: ActorMetadata,
+    evidence: Mapping[str, Evidence],
+    display_keys: set[str],
+    known: Mapping[str, frozenset[str]],
+) -> bool:
+    """这个来源本身可信, 能给别的站佐证: 有作品 CONFIRMED, 或页面主名是库里的展示名 / 可信的已有别名."""
+    if evidence.get(site) is Evidence.CONFIRMED:
+        return True
+    if not meta.name:
+        return False
+    key = identity_key(meta.name)
+    return key in display_keys or (key in known and _trusted(key, known[key], source_group(site)))
 
 
 def _trusted(key: str, origin: frozenset[str], group: str) -> bool:
