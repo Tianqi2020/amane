@@ -31,7 +31,7 @@ from .models import (
     TaskSnapshot,
     TaskSummary,
 )
-from .redact import hot_slice_for_task, needs_secrets_file, redact_hot
+from .redact import hot_slice_for_task, redact_hot
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -156,6 +156,8 @@ class Recorder:
         root = task_dir_for(log_dir, task.id)
         root.mkdir(parents=True, exist_ok=True)
         (root / "summary.json").unlink(missing_ok=True)  # id 复用时删除残留刮削摘要
+        # 旧版本在这里写过明文密钥旁路文件 (Q116); 任务目录从此不存任何密钥原值, id 复用时顺手清掉旧文件.
+        (root / SECRETS_HOT_FILENAME).unlink(missing_ok=True)
         rec = cls(root, task.id)
         rec._task_id_token = _task_id_ctx.set(task.id)
         rec._recorder_token = _recorder_ctx.set(rec)
@@ -164,8 +166,6 @@ class Recorder:
         task_type = str(task.type)
         hot_dump = hot_slice_for_task(hot.model_dump(mode="json"), task_type)
         rec._write_json(root / "config.hot.json", redact_hot(hot_dump))
-        if needs_secrets_file(hot_dump):
-            rec._write_json(root / SECRETS_HOT_FILENAME, hot_dump)
         return rec
 
     def debug(self, event: str, **kwargs: Any) -> None:
