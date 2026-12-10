@@ -658,6 +658,10 @@ export type ActorScrapeResult = {
      */
     failed_sites: Array<string>;
     /**
+     * Stale Sites
+     */
+    stale_sites?: Array<string>;
+    /**
      * Image Count
      */
     image_count: number;
@@ -9166,6 +9170,10 @@ export type ScrapeResult = {
      * Failed Sites
      */
     failed_sites: Array<string>;
+    /**
+     * Stale Sites
+     */
+    stale_sites?: Array<string>;
     /**
      * Outcomes
      */

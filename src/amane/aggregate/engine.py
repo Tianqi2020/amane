@@ -75,6 +75,7 @@ from .rescue import (
     resolved_view,
     triggers,
 )
+from .stale import REASON_AMBIGUOUS, REASON_CLUE_MISMATCH, is_failure_reason, stale_reason
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -231,6 +232,8 @@ async def aggregate(
             raw={},
             log="",
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
+            clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
+            stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -272,6 +275,8 @@ async def aggregate(
         field_disagreements=state.disagreements,
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
+        clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
+        stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -372,6 +377,10 @@ class ExecutionState:
     disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
     """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
+    stale_fallback: set[SourceKey] = _f(default_factory=set)
+    """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
+    clue_mismatch: set[SourceKey] = _f(default_factory=set)
+    """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
     skipped_by_prefix: list[FetchNode] = _f(default_factory=list)
     """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
     fallback_sites: list[SourceKey] = _f(default_factory=list)
@@ -802,7 +811,20 @@ async def _fetch_phase(
         nodes = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial_result)
     if not nodes:
         return
-    results = await asyncio.gather(*(_fetch_one(node, query, crawlers, snapshots, partial_result) for node in nodes))
+    results = await asyncio.gather(
+        *(
+            _fetch_one(
+                node,
+                query,
+                crawlers,
+                snapshots,
+                partial_result,
+                clue_mismatch=state.clue_mismatch,
+                stale_fallback=state.stale_fallback,
+            )
+            for node in nodes
+        )
+    )
     for node, data in results:
         cache_key = node.cache_key
         state.fetched[cache_key] = data
@@ -1311,6 +1333,8 @@ async def _fetch_one(
     db_cache: Mapping[SourceKey, dict],
     partial_result: AggregatedMetadata | None,
     failures: dict[SourceKey, FailureReason] | None = None,
+    clue_mismatch: set[SourceKey] | None = None,
+    stale_fallback: set[SourceKey] | None = None,
 ) -> tuple[FetchNode, MediaMetadata | None]:
     """取一个节点. ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
     site, lang = node.site, node.lang
@@ -1330,18 +1354,40 @@ async def _fetch_one(
                 cached = db_cache[key_candidate]
                 break
 
+    # 带 _stale 的旧快照 (aggregate/stale.py): 同号分不清 / 线索对不上留下的可能属于另一部片, 不当缓存复用, 重新请求;
+    # 因失败留下的是最后一次取到的数据, 缓存模式也先重新请求一次, 请求不到才退回用它 (保留标记, 记入 stale_fallback).
+    retry_first = False
     if cached:
+        stale = stale_reason(cached)
+        if stale in (REASON_AMBIGUOUS, REASON_CLUE_MISMATCH):
+            cached = None
+        elif stale is not None and is_failure_reason(stale):
+            retry_first = True
+
+    def _use_cached(*, hit: bool) -> tuple[FetchNode, MediaMetadata | None] | None:
         try:
-            meta = MediaMetadata(**cached)
-            current().note_cache_hit(node.cache_key)
-            if _contradicts_hint(site, meta, query):
-                return node, None
-            return node, _normalize_source_text(meta)
+            meta = MediaMetadata(**cached or {})
         except TypeError:
             current().warning("reuse snapshot failed, refetch", site=site, lang=lang)
+            return None
+        # 线索判定先于缓存命中记账: 对不上的快照不算命中 (库里按线索对不上标旧, 不是原样保留).
+        if _contradicts_hint(site, meta, query):
+            if clue_mismatch is not None:
+                clue_mismatch.add(node.cache_key)
+            return node, None
+        if hit:
+            current().note_cache_hit(node.cache_key)
+        elif stale_fallback is not None:
+            stale_fallback.add(node.cache_key)
+        return node, _normalize_source_text(meta)
+
+    if cached and not retry_first and (reused := _use_cached(hit=True)) is not None:
+        return reused
 
     crawler = crawlers.get(site)
     if crawler is None:
+        if retry_first and (reused := _use_cached(hit=False)) is not None:
+            return reused
         return node, None
 
     async def _fetch() -> MediaMetadata | None:
@@ -1353,11 +1399,19 @@ async def _fetch_one(
             raise
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
         if found is not None and _contradicts_hint(site, found, query):
+            if clue_mismatch is not None:
+                clue_mismatch.add(node.cache_key)
             return None
         return found
 
     fetched = await invoke_source(node.cache_key, _fetch)
     if fetched is None:
+        if (
+            retry_first
+            and node.cache_key not in (clue_mismatch or ())
+            and (reused := _use_cached(hit=False)) is not None
+        ):
+            return reused
         return node, None
     return node, _normalize_source_text(fetched)
 
@@ -1502,7 +1556,16 @@ async def _collect_rescue(
         # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
         with bind_queue_clock(clocks[node.cache_key]):
             tasks[node.cache_key] = asyncio.create_task(
-                _fetch_one(node, query, crawlers, snapshots, partial, failures=failures)
+                _fetch_one(
+                    node,
+                    query,
+                    crawlers,
+                    snapshots,
+                    partial,
+                    failures=failures,
+                    clue_mismatch=state.clue_mismatch,
+                    stale_fallback=state.stale_fallback,
+                )
             )
     timed_out: list[SourceKey] = []
     try:

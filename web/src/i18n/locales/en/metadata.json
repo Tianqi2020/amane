@@ -525,7 +525,8 @@
     "changedCount_other": "{{count}} field(s) changed",
     "loadImages": "Load images",
     "loadAllImages": "Load all images",
-    "useAll": "Use all from {{source}}"
+    "useAll": "Use all from {{source}}",
+    "staleSource": "stale"
   },
   "lock": {
     "manage": "Field Locks",
