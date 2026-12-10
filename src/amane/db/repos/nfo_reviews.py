@@ -3,11 +3,12 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from sqlalchemy import and_, or_
-from sqlmodel import col, delete, func, select
+from sqlmodel import col, delete, func, select, update
 
 from ...enums import MetadataField
 from ...parsing import ContentType
 from ..models import (
+    LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
     Actor,
     ActorAlias,
@@ -23,7 +24,7 @@ from ..models import (
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
-def _is_rule_decided(review: NfoFieldReview) -> bool:
+def is_rule_decided(review: NfoFieldReview) -> bool:
     """规则定值的行 (``legacy_nfo.apply_import`` 的 ``RULED`` 分支): 导入时没有加锁, 清行时也不解锁."""
     return (
         review.status is NfoReviewStatus.LLM
@@ -136,8 +137,12 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 out.update({alias: next(iter(ids)) for alias, ids in hits.items() if len(ids) == 1})
         return out
 
-    async def replace_nfo_reviews(self, metadata_id: int, reviews: Sequence[NfoFieldReview]) -> None:
+    async def replace_nfo_reviews(
+        self, metadata_id: int, reviews: Sequence[NfoFieldReview], *, keep: Collection[MetadataField] = ()
+    ) -> None:
         """替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行.
+
+        ``keep`` 里的字段 (本次规则要定值、但锁保持着的字段) 的旧行原样保留, 同字段的新行不再插入.
 
         人工处理过的行 (``MANUAL``, 含已不再冲突的字段) 原样保留, 同字段的新行不再插入: 用户选定的取值不被重刮改写.
         用户事后手动解锁该字段时, 重刮会写入新值, 但不再出待审行.
@@ -154,14 +159,27 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     )
                 ).all()
             )
-            await session.exec(
-                delete(NfoFieldReview).where(
-                    col(NfoFieldReview.metadata_id) == metadata_id,
-                    col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
-                )
+            kept = set(keep)
+            stmt = delete(NfoFieldReview).where(
+                col(NfoFieldReview.metadata_id) == metadata_id,
+                col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
             )
+            if kept:
+                stmt = stmt.where(col(NfoFieldReview.field).not_in(kept))
+                # 保留的待审行写明原因: 没有它「重新裁决」会把它当成没经过大模型的行反复选中.
+                await session.exec(
+                    update(NfoFieldReview)
+                    .where(
+                        col(NfoFieldReview.metadata_id) == metadata_id,
+                        col(NfoFieldReview.field).in_(kept),
+                        col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
+                        col(NfoFieldReview.reason) == "",
+                    )
+                    .values(reason=LOCKED_FIELD_NOTE)
+                )
+            await session.exec(stmt)
             for review in reviews:
-                if review.field in manual:
+                if review.field in manual or review.field in kept:
                     continue
                 review.metadata_id = metadata_id
                 session.add(review)
@@ -175,7 +193,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         - 只删 ``PENDING`` / ``LLM`` (大模型的判定也可能是错的); ``MANUAL`` 行保留.
         - 解锁: 旧 NFO 导入会给冲突字段加锁, 不解锁新一轮判定就写不进去. 被清行的字段, 在该片同字段没有 ``MANUAL`` 行、
           且 ``may_unlock`` (``legacy_nfo.import_untouched``: 值与来源仍是导入写下的样子) 为真时从 ``locked_fields`` 去掉; 拿不准的保持锁定.
-          规则定值的行 (``_is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
+          规则定值的行 (``is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
         - 身份审核不动: 暂扣保持到重刮经 ``record_identity`` 重新判定.
         不动条目字段值、``raw`` 旧 NFO 快照、评分 / 标签 / 译文缓存.
         """
@@ -217,7 +235,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         meta is not None
                         and (row.metadata_id, row.field) not in manual
                         and str(row.field) in (meta.locked_fields or [])
-                        and not _is_rule_decided(row)
+                        and not is_rule_decided(row)
                         and may_unlock(meta, row)
                     ):
                         meta.locked_fields = [f for f in meta.locked_fields if f != str(row.field)]
