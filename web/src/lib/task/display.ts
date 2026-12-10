@@ -48,6 +48,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   rescrape: IconRepeat,
   scan_invalid: IconZoomExclamation,
   delete: IconTrashX,
+  legacy_cleanup: IconEraser,
   discard: IconArchive,
   discard_restore: IconArchiveOff,
   semantic_index: IconSparkles,

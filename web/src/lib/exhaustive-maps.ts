@@ -51,6 +51,7 @@ export type SubmittableTaskType = TaskPayload["type"];
 /** 面板专用类型: 由页内面板发起, 不出现在手动提交入口. */
 export type PanelOnlyTaskType =
   | "delete"
+  | "legacy_cleanup"
   | "semantic_benchmark"
   | "facet_dedup"
   | "nfo_tag_repair"
@@ -126,6 +127,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "rescrape",
   "scan_invalid",
   "delete",
+  "legacy_cleanup",
   "discard",
   "discard_restore",
   "semantic_index",

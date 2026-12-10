@@ -53,7 +53,52 @@
       "duplicate": "重复影片处理",
       "restore": "还原",
       "poster_upscale": "海报超分",
+      "legacy_cleanup": "清除旧文件",
       "unknown": "其它"
+    }
+  },
+  "legacyCleanup": {
+    "tooltip": "清除整理后留在源目录里的旧文件",
+    "title": "清除旧文件",
+    "disabled": "「清除旧文件」默认关闭. 请先到 设置 → 清除旧文件 打开「允许清除旧文件」",
+    "openSettings": "去设置",
+    "scanning": "正在核对整理记录与磁盘上的旧文件…",
+    "summaryFilms": "{{count}} 部片",
+    "summaryFiles": "{{count}} 个文件",
+    "summarySkipped": "跳过 {{films}} 部片 / {{files}} 个文件",
+    "nothing": "没有可清除的旧文件",
+    "moreFilms": "另有 {{count}} 部片未在此列出, 会一并清除",
+    "filmFiles": "{{count}} 个文件",
+    "reportedTitle": "不清除的影片与文件",
+    "confirmNote": "确认后只把上面勾选的文件挪进源库的回收目录 (可还原); 旧 NFO 会先在数据目录留一份底. 挪走前会再核对一次, 预览之后变过的文件会跳过.",
+    "selected": "已选 {{count}} 部片, 约 {{size}}",
+    "confirm": "挪进回收目录",
+    "started": "清除任务已提交",
+    "kinds": {
+      "nfo": "NFO",
+      "image": "图片",
+      "trailer": "预告片",
+      "emby": "Emby 生成",
+      "extrafanart": "剧照",
+      "actors": "演员头像"
+    },
+    "reasons": {
+      "media_missing": "库里已没有这部片",
+      "not_current": "影片之后又被挪动过",
+      "video_missing": "去向的视频不在磁盘上",
+      "nfo_missing": "新 NFO 不在磁盘上",
+      "source_video_present": "源视频仍在原处",
+      "source_dir_missing": "源目录不存在",
+      "outside_library": "不在库内",
+      "library_missing": "媒体库不存在",
+      "subtitle_left": "留下了本该随视频移走的字幕",
+      "newer_than_organize": "整理之后才修改过, 可能是你后放的",
+      "shared_directory": "目录里不止一部片, 不认领无前缀文件",
+      "library_root": "位于库根, 不认领无前缀文件",
+      "link": "符号链接, 不跟随",
+      "nfo_retain_failed": "旧 NFO 留底失败",
+      "changed": "预览之后文件变了",
+      "move_failed": "挪动失败"
     }
   },
   "columns": {
