@@ -375,6 +375,7 @@
         "timeout": "翻译服务超时",
         "http_error": "翻译服务返回错误 {{status}}",
         "invalid_output": "没有得到可用译文",
+        "names_altered": "译文改动了人名或专名",
         "other": "翻译出错"
       }
     },

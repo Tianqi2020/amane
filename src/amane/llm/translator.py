@@ -22,6 +22,7 @@ from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
 from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
 from .model import build_model
+from .term_guard import PLACEHOLDER_NOTE, has_placeholders
 
 logger = structlog.get_logger()
 
@@ -55,7 +56,7 @@ _FIELD_HINT: dict[MetadataField, str] = {
 
 ACTOR_OVERVIEW_HINT = (
     "这是一位演员的个人简介 (来自百科的人物介绍), 完整通顺地翻译全部内容. "
-    "人名、作品名、公司名等专有名词保持原写法 (汉字写法可照用), 不要增删或臆造内容."
+    "人名、作品名、公司名等专有名词必须保持原写法: 假名人名不要转写成汉字, 日文汉字不要改成简体字, 不要增删或臆造内容."
 )
 """演员简介的字段说明: 用于 ``translate_overview``, 与影片简介分开 (译文缓存键含提示词, 两者互不命中)."""
 
@@ -138,6 +139,8 @@ class LLMTranslator:
                 system_prompt=self._system_prompt,
                 field_prompts=self._field_prompts,
             )
+            if has_placeholders(text):
+                system = f"{system} {PLACEHOLDER_NOTE}"
             # 同一文本的并发翻译合并为一次请求: 分集并发刮削时各任务拿到同一译文, 不因采样漂移.
             # 缓存读取也放在合并范围内: 若在登记之外读取, 命中与登记之间仍可能各自请求一次.
             return await self._coalescer.run(
@@ -162,9 +165,10 @@ class LLMTranslator:
 
     def overview_prompt(self, target: Language) -> str:
         """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响)."""
-        return build_system_prompt(
+        base = build_system_prompt(
             target, MetadataField.PLOT, system_prompt=self._system_prompt, hint=ACTOR_OVERVIEW_HINT
         )
+        return f"{base} {PLACEHOLDER_NOTE}"
 
     def overview_prompt_digest(self, target: Language) -> str:
         """``overview_prompt`` 的摘要 (SHA-256 前 12 位), 写进翻译记录, 提示词变了摘要就变."""
