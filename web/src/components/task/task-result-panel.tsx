@@ -981,7 +981,10 @@ function ExcludedSources({
         <Text key={item.site} size="sm" c="orange">
           {t(excludedKey(item, disputed), {
             site: item.site,
-            main: (item.conflicts_with ?? []).join(", "),
+            main: (item.conflicts_with ?? [])
+              // 没有主群时参照是前两段已定值合成的内部视图, 不显示内部名.
+              .map((name) => (name === "resolved" ? t("result.resolvedReference") : name))
+              .join(", "),
             dimensions: (item.dimensions ?? [])
               .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
               .join(t("result.excludedSeparator")),
@@ -1073,11 +1076,17 @@ function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string
   }
 }
 
+/** 提示里的取值可能是整段简介: 截断到 80 字. */
+function clip(text: string, limit = 80): string {
+  const chars = Array.from(text);
+  return chars.length > limit ? `${chars.slice(0, limit).join("")}...` : text;
+}
+
 function rescueNoteText(t: TFunction<"tasks">, note: RescueNote): string {
   const field = rescueFieldName(t, note.field);
   const chosen = note.chosen ?? (note.sites ?? [])[0] ?? "";
   const values = (note.sites ?? [])
-    .map((site) => `${site}: ${JSON.stringify(note.values?.[site] ?? null)}`)
+    .map((site) => `${site}: ${clip(JSON.stringify(note.values?.[site] ?? null))}`)
     .join("; ");
   switch (note.kind) {
     case "single_source":

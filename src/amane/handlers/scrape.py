@@ -29,7 +29,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.rescue import evidence_raw
+from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
 from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
@@ -156,9 +156,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._partial_sources = frozenset(d.id for d in catalog if SourceTrait.NEEDS_PARTIAL in d.traits)
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
         self._rescue_sources = frozenset(d.id for d in catalog if SourceTrait.RESCUE in d.traits)
-        self._rescue_route_ids = frozenset(
-            str(site) for sites in pipeline_config.scraping.rescue_routes.values() for site in sites
-        )
         # 兜底来源声明的「只补这些字段」; 没声明 (空) 的站可补全部字段.
         self._rescue_field_limits = {
             d.id: frozenset(MetadataField(name) for name in d.rescue_fields if name in MetadataField._value2member_map_)
@@ -606,15 +603,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             followups=[*actor_followups, *organize_followups],
         )
 
-    @property
-    def _rescue_ids(self) -> frozenset[str]:
-        """兜底来源的站名: 来源目录声明了 RESCUE 特性的, 加上本次 ``rescue_routes`` 里的站 (插件站也在内)."""
-        return self._rescue_sources | self._rescue_route_ids
-
     def _evidence(self, result: AggregateResult) -> dict[str, dict]:
         """拿各站快照互相印证 (旧 NFO 比对等) 用的 raw: 兜底站的快照只剩被采用的字段."""
         return evidence_raw(
-            result.raw, result.field_sources, rescue_ids=self._rescue_ids, added_actors=result.actor_sources
+            result.raw,
+            result.field_sources,
+            rescue_ids=self._rescue_sources,
+            added_actors=result.actor_sources,
+            final_actors=[a.name for a in result.metadata.actors],
         )
 
     async def _rescue_fields(
@@ -861,7 +857,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ):
             nfo_snapshot = nfo.model_dump()
             # 兜底站不计票 (否则它们能凑够「几个站与 NFO 一致」触发窄化), 也不在被丢弃的名单里.
-            voters = {k: v for k, v in result.raw.items() if base_site(k) not in self._rescue_ids}
+            voters = {k: v for k, v in result.raw.items() if not is_rescue_snapshot(k, v, self._rescue_sources)}
             names = snapshot_actor_names(nfo_snapshot).union(*(snapshot_actor_names(v) for v in voters.values()))
             ids = await self._repo.actor_ids_by_name(names)
             consistent, others = split_sites_by_nfo(nfo_snapshot, voters, actor_ids=ids, file_duration=file_duration)
@@ -895,6 +891,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.excluded_sources = list(merged.values())
                     result.identity_disputes = narrowed.identity_disputes
                     result.field_disagreements = narrowed.field_disagreements
+                    # 窄化重聚合不跑第三段: 原先靠兜底来源补上的字段随之消失, 任务结果不能再显示它们被采用.
+                    result.actor_sources = dict(narrowed.actor_sources)
+                    result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
+                    for entry in result.rescue_report:
+                        if entry.get("status") == "accepted":
+                            entry.update(status="unused", reason="narrowed", fields=[])
                     comparisons, conflicts, outcome = await self._judge_against_nfo(
                         number,
                         nfo,

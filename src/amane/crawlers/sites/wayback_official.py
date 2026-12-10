@@ -20,7 +20,7 @@ from urllib.parse import urljoin
 
 from parsel import Selector
 
-from ...enums import SiteName
+from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
@@ -109,6 +109,11 @@ def parse_kmp_page(text: str, url: str) -> MediaMetadata | None:
     )
 
 
+def _missing(detail: str) -> SourceError:
+    """站内查无此片 (软 404 / 品番对不上): 引擎记成「没有」, 不记失败站."""
+    return SourceError(FailureReason.NOT_FOUND, detail=detail)
+
+
 class WaybackOfficialCrawler(Crawler):
     """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
 
@@ -124,6 +129,22 @@ class WaybackOfficialCrawler(Crawler):
             base_url="https://web.archive.org",
             urls=["https://archive.org"],
             traits=frozenset({SourceTrait.RESCUE}),
+            # 官网旧页 (Will 集团 / KMP) 解析得出的字段.
+            rescue_fields=frozenset(
+                {
+                    MetadataField.TITLE,
+                    MetadataField.PLOT,
+                    MetadataField.ACTORS,
+                    MetadataField.DIRECTORS,
+                    MetadataField.TAGS,
+                    MetadataField.SERIES,
+                    MetadataField.RELEASE,
+                    MetadataField.RUNTIME,
+                    MetadataField.PUBLISHER,
+                    MetadataField.STUDIO,
+                    MetadataField.THUMB_URLS,
+                }
+            ),
         )
 
     def _original_url(self, query: SearchQuery) -> str | None:
@@ -164,17 +185,19 @@ class WaybackOfficialCrawler(Crawler):
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         match = _ORIGINAL_URL.search(url)
         if match is None:
-            return None
+            raise _missing("不是存档地址")
         original = match.group(2)
         snapshot = Snapshot(original, match.group(1))
         text = await fetch_snapshot_html(self.client, snapshot)
         if original.startswith(KMP_ORIGIN):
             kmp = parse_kmp_page(text, original)
-            return attach_snapshot(kmp, snapshot) if kmp is not None else None
+            if kmp is None:
+                raise _missing("存档页不是该作品的详情页")
+            return attach_snapshot(kmp, snapshot)
         parsed = OfficialCrawler.parse_detail_page(text, original)
         if parsed is None:
-            return None
+            raise _missing("存档页不是该作品的详情页")
         # 官网页面里的品番是首个必须对上的字段: 软 404 页没有品番 (解析为 ``None``), 别的作品页的品番与网址不符.
         if canonical_number(parsed.number) != canonical_number(original.rstrip("/").rsplit("/", 1)[-1]):
-            return None
+            raise _missing("存档页品番与网址不符")
         return attach_snapshot(parsed, snapshot)

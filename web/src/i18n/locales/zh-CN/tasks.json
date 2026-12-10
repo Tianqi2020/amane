@@ -135,6 +135,7 @@
     "warningsTitle": "提示",
     "rescueSummary": "兜底来源 (第三段): 已请求 {{requested}}; 采用 {{accepted}}",
     "rescueNone": "无",
+    "resolvedReference": "前两段已定的取值",
     "rescueField": {
       "title": "标题",
       "actors": "演员",
@@ -161,7 +162,8 @@
       "skipReason": {
         "nothing_to_fill": "它能补的字段都已有值",
         "no_allowed_fields": "字段黑名单或锁定字段已把它能补的字段减光",
-        "number_routing": "按番号 / 参照信息判定不该查"
+        "number_routing": "按番号 / 参照信息判定不该查",
+        "no_reference": "前两段完全没有可比的数据, 无从核对身份"
       }
     },
     "rescueNote": {
