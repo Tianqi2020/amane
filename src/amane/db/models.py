@@ -950,25 +950,43 @@ class NfoFieldReview(SQLModel, table=True):
 
 
 class UnmaskRecord(SQLModel, table=True):
-    """影片一个文本字段的打码 (和谐) 还原记录: 每处的判定、依据与待审项. 每部每字段一行, 重刮时整行替换.
+    """影片一个字段的打码 (和谐) 还原记录: 每处的判定、依据与待审项. 只追加: 重刮再判时这部原有的当前行标
+    ``superseded_at``、新结果另起一行; 与当前行完全相同的结果不重复写. ``superseded_at`` 为空的是当前有效的.
 
-    形状见 ``aggregate/unmask.py::FieldUnmask``; ``original`` / ``restored`` 是日文原文还原前后 (简介入库的是译文).
+    形状见 ``aggregate/unmask.py::FieldUnmask`` (``field=tags`` 时见 ``aggregate/unmask_tags.py::TagRestore``);
+    ``original`` / ``restored`` 是日文原文还原前后 (简介入库的是译文).
     """
 
     __tablename__ = "unmask_records"  # type: ignore[assignment]
-    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_unmask_records_metadata_field"),)
+    __table_args__ = (
+        # 每部每字段至多一条当前行 (部分唯一索引, 已取代的不算).
+        Index(
+            "uq_unmask_records_current",
+            "metadata_id",
+            "field",
+            unique=True,
+            sqlite_where=text("superseded_at IS NULL"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    """条目 id (不是番号)."""
     field: MetadataField
     original: str
+    original_hash: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """``original`` 的 sha256 前 16 位 (十六进制), 按原文查同一份输入算过的记录."""
     restored: str
     spans: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     pending: int = Field(default=0, index=True)
     """待审处数."""
     lexicon_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
     """判定时用的词表版本 (词表文件摘要); 词表改了据此找出按旧词表算的记录重算."""
-    updated_at: datetime = Field(default_factory=_utcnow)
+    code_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """判定时的 amane 版本."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    superseded_at: datetime | None = Field(default=None, index=True)
+    """被后来的判定取代的时间; 为空的是当前有效的记录."""
 
 
 class SeriesFolderReviewStatus(StrEnum):
