@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlmodel import col, func, select
 
@@ -120,6 +121,23 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(review)
             return review
+
+    async def reopen_duplicate(self, review_id: int, *, updated_at: datetime) -> None:
+        """撤回一次 ``resolve_duplicate``: 改回待处理, 清掉处理结果, 更新时间还原为处理前的值.
+
+        只在处理的后续步骤失败、整个处理撤回时用; 路径快照不动 (撤回的那次处理没有改它).
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(DuplicateReview, review_id)
+            if review is None:
+                return
+            review.status = DuplicateReviewStatus.PENDING
+            review.resolution = None
+            review.approved_other_ids = None
+            review.updated_at = updated_at
+            session.add(review)
+            await session.commit()
 
     async def list_duplicate_reviews(
         self,
