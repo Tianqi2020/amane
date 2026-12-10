@@ -45,3 +45,12 @@ def test_optional_terms_may_be_dropped_but_required_may_not() -> None:
     assert guarded.restore("⟦T1⟧是女优。") == "水谷あおい是女优。"  # 读音别名被并掉: 允许
     assert guarded.restore("⟦T2⟧是女优。") is None  # 本名丢了: 不允许
     assert protect("あおいは女優", ["あおい"], ["あおい"]).terms == ("あおい",)  # 同名以必需为准
+
+
+def test_name_written_with_a_space_is_protected_and_restored_as_written() -> None:
+    guarded = protect("水谷 あおい（みずたに あおい）は女優。水谷あおいも。", ["水谷あおい"], ["みずたにあおい"])
+    assert guarded.terms == ("水谷 あおい", "みずたに あおい", "水谷あおい")
+    assert guarded.text == "⟦T1⟧（⟦T2⟧）は女優。⟦T3⟧も。"
+    assert guarded.restore("⟦T1⟧是女优。⟦T3⟧也是。") == "水谷 あおい是女优。水谷あおい也是。"
+    assert guarded.missing("水谷 あおい是女优。") == ["水谷あおい"]  # 必需的另一写法不在译文里
+    assert guarded.missing("水谷 あおい和水谷あおい") == []
