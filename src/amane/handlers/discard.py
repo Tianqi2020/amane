@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from contextlib import AsyncExitStack
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,7 +22,8 @@ from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata
 from ..library import discard as files
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
-from ..media.nfo_marks import FileMarksNfoOutcome, patch_nfo_discard_mark
+from ..media.movie_nfo import MirrorOutcome, MirrorResult, ensure_movie_nfo, remove_movie_nfo
+from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
@@ -37,7 +38,13 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["DiscardHandler", "DiscardRestoreHandler", "build_tool"]
+__all__ = [
+    "DiscardHandler",
+    "DiscardRestoreHandler",
+    "MovieNfoBackfillEntry",
+    "backfill_movie_nfo",
+    "build_tool",
+]
 
 
 async def _in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
@@ -81,7 +88,7 @@ async def _lock_libraries(stack: AsyncExitStack, locks: LibraryTaskLocks, librar
 
 async def _nfo_mark(
     video: Path, library: Library | None, config: HotSettings, *, discarded: bool
-) -> FileMarksNfoOutcome:
+) -> FileMarksNfoResult:
     """给视频旁的 NFO 加 / 去「弃置」标签; 失败只记日志 (NFO 不是弃置的前提)."""
     try:
         result = await patch_nfo_discard_mark(
@@ -93,20 +100,84 @@ async def _nfo_mark(
         )
     except Exception:
         logger.warning("discard nfo mark failed", video=str(video), exc_info=True)
-        return FileMarksNfoOutcome.FAILED
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED)
     if result.outcome is FileMarksNfoOutcome.FAILED:
         logger.warning("discard nfo mark failed", video=str(video), reason=result.reason)
     else:
         logger.info("discard nfo mark", video=str(video), outcome=str(result.outcome))
-    return result.outcome
+    return result
 
 
-def _combine(outcomes: Sequence[FileMarksNfoOutcome]) -> str:
+def _combine(results: Sequence[FileMarksNfoResult]) -> str:
     """多个 NFO 的结果合成一个取值: 有失败报失败, 有改动报改动, 否则取第一个 (没有 NFO 时为 no_nfo)."""
+    outcomes = [result.outcome for result in results]
     for wanted in (FileMarksNfoOutcome.FAILED, FileMarksNfoOutcome.CHANGED):
         if wanted in outcomes:
             return str(wanted)
     return str(outcomes[0]) if outcomes else str(FileMarksNfoOutcome.NO_NFO)
+
+
+def _combine_mirror(results: Sequence[MirrorResult]) -> str:
+    """多个文件夹的 movie.nfo 结果合成一个取值: 失败 > 写入 > 第一个 (没有时为 no_nfo)."""
+    outcomes = [result.outcome for result in results]
+    for wanted in (MirrorOutcome.FAILED, MirrorOutcome.WRITTEN, MirrorOutcome.REMOVED):
+        if wanted in outcomes:
+            return str(wanted)
+    return str(outcomes[0]) if outcomes else str(MirrorOutcome.NO_NFO)
+
+
+def _mirror_notes(results: Sequence[MirrorResult]) -> list[str]:
+    """没补上 movie.nfo 的原因与 Emby 自建 NFO 的提示 (去重, 保序)."""
+    notes: list[str] = []
+    for result in results:
+        if result.reason and result.outcome not in (MirrorOutcome.WRITTEN, MirrorOutcome.UNCHANGED):
+            notes.append(f"{result.path}: {result.reason}" if result.path else result.reason)
+        notes.extend(result.warnings)
+    return list(dict.fromkeys(notes))
+
+
+async def _ensure_movie_nfos(
+    pairs: Sequence[tuple[Path, Library | None, Path | None]],
+) -> list[MirrorResult]:
+    """每个影片文件夹补写一次 ``movie.nfo``; ``pairs`` 是 (原视频路径, 所属库, 刚处理过的 NFO). 失败只记日志."""
+    results: list[MirrorResult] = []
+    done: set[Path] = set()
+    for video, library, source in pairs:
+        if video.parent in done:
+            continue
+        done.add(video.parent)
+        try:
+            result = await ensure_movie_nfo(
+                video,
+                trailer_pattern=library.trailer_pattern if library is not None else None,
+                library_root=Path(library.path) if library is not None else None,
+                source=source,
+            )
+        except Exception:
+            logger.warning("discard movie nfo failed", video=str(video), exc_info=True)
+            result = MirrorResult(outcome=MirrorOutcome.FAILED, reason="补写 movie.nfo 出错, 详见日志")
+        if result.emby_nfos:
+            logger.warning("emby nfo blocks movie.nfo", folder=str(video.parent), nfos=result.emby_nfos)
+        results.append(result)
+    return results
+
+
+async def _remove_movie_nfos(
+    folders: Sequence[tuple[Path, Library | None]],
+) -> list[MirrorResult]:
+    """撤销弃置: 删掉每个影片文件夹里 Amane 写的 ``movie.nfo``. 失败只记日志 (副本不是撤销的前提)."""
+    results: list[MirrorResult] = []
+    done: set[Path] = set()
+    for folder, library in folders:
+        if folder in done:
+            continue
+        done.add(folder)
+        try:
+            results.append(await remove_movie_nfo(folder, library_root=Path(library.path) if library else None))
+        except Exception:
+            logger.warning("discard restore movie nfo failed", folder=str(folder), exc_info=True)
+            results.append(MirrorResult(outcome=MirrorOutcome.FAILED, reason="删除 movie.nfo 出错, 详见日志"))
+    return results
 
 
 def _load_record(metadata: Metadata, *, strict: bool) -> DiscardRecord:
@@ -262,17 +333,26 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         leftovers = await asyncio.to_thread(files.delete_staged, staged, plans)
         for problem in leftovers:
             logger.error("discard staged file not removed", detail=problem)
-        outcomes = [
+        marks = [
             await _nfo_mark(plan.source.video, libraries.get(plan.source.library_id), self._hot, discarded=True)
             for plan in plans
         ]
+        # 正片挪走、NFO 加过标签之后, 影片文件夹里若只剩这一部片, 补一份 movie.nfo (Emby 才读得到完整元数据).
+        mirrors = await _ensure_movie_nfos(
+            [
+                (plan.source.video, libraries.get(plan.source.library_id), mark.path)
+                for plan, mark in zip(plans, marks, strict=True)
+            ]
+        )
         await self.report_progress(total, total, "")
         result = DiscardResult(
             metadata_id=payload.metadata_id,
             archives=[str(plan.archive) for plan in plans],
             moved_files=len(staged),
             bytes_moved=sum(plan.total_size for plan in plans),
-            nfo=_combine(outcomes),
+            nfo=_combine(marks),
+            movie_nfo=_combine_mirror(mirrors),
+            notes=_mirror_notes(mirrors),
             leftovers=leftovers,
         )
         logger.info("discard done", metadata_id=payload.metadata_id, archives=len(plans), moved=len(staged))
@@ -344,16 +424,27 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 )
             if check.state is not files.ArchiveState.MISSING:
                 raise files.DiscardError(check.describe(archive.archive_path, archive_root))
-        outcomes = [
+        present = [
+            archive for archive in record.archives if await asyncio.to_thread(Path(archive.video.path).parent.is_dir)
+        ]
+        # 先删 movie.nfo 副本, 再去标签: 反过来的话去标签会先把副本同步一遍.
+        mirrors = await _remove_movie_nfos(
+            [(Path(archive.video.path).parent, libraries.get(archive.library_id)) for archive in present]
+        )
+        marks = [
             await _nfo_mark(Path(archive.video.path), libraries.get(archive.library_id), self._hot, discarded=False)
-            for archive in record.archives
-            if await asyncio.to_thread(Path(archive.video.path).parent.is_dir)
+            for archive in present
         ]
         await self._repo.clear_metadata_discard(payload.metadata_id)
         logger.info("discard state cleared without restoring files", metadata_id=payload.metadata_id)
         return TaskResult(
             True,
-            result=DiscardRestoreResult(metadata_id=payload.metadata_id, cleared_only=True, nfo=_combine(outcomes)),
+            result=DiscardRestoreResult(
+                metadata_id=payload.metadata_id,
+                cleared_only=True,
+                nfo=_combine(marks),
+                movie_nfo=_combine_mirror(mirrors) if mirrors else str(MirrorOutcome.NOT_FOUND),
+            ),
         )
 
     async def _extract_and_place(
@@ -416,7 +507,11 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         for archive in record.archives:
             await self._register(archive, libraries[archive.library_id], payload.metadata_id)
             restored.extend(member.path for member in archive.members)
-        outcomes = [
+        # 正片已放回: 先删 movie.nfo 副本 (正片在了, 不再需要), 再去标签.
+        mirrors = await _remove_movie_nfos(
+            [(Path(archive.video.path).parent, libraries[archive.library_id]) for archive in record.archives]
+        )
+        marks = [
             await _nfo_mark(Path(archive.video.path), libraries[archive.library_id], self._hot, discarded=False)
             for archive in record.archives
         ]
@@ -425,7 +520,12 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         logger.info("discard restore done", metadata_id=payload.metadata_id, restored=len(restored))
         return TaskResult(
             True,
-            result=DiscardRestoreResult(metadata_id=payload.metadata_id, restored=restored, nfo=_combine(outcomes)),
+            result=DiscardRestoreResult(
+                metadata_id=payload.metadata_id,
+                restored=restored,
+                nfo=_combine(marks),
+                movie_nfo=_combine_mirror(mirrors),
+            ),
         )
 
     async def _register(self, archive: DiscardedArchive, library: Library, metadata_id: int) -> None:
@@ -437,3 +537,92 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             await finalize_media_file(self._repo, media.id, metadata_id)
         except Exception:
             logger.exception("discard restore register failed", video=str(video))
+
+
+@dataclass(frozen=True, slots=True)
+class MovieNfoBackfillEntry:
+    """补齐 movie.nfo 时一部弃置片的一个文件夹的结果."""
+
+    metadata_id: int
+    number: str
+    folder: str
+    outcome: MirrorOutcome
+    reason: str | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+_BACKFILL_PAGE = 500
+
+
+async def backfill_movie_nfo(repo: Repository, *, library_locks: LibraryTaskLocks) -> list[MovieNfoBackfillEntry]:
+    """给弃置记录里仍处于弃置状态的影片补写 ``movie.nfo`` (只能由用户经接口触发; 不联网、不改数据库).
+
+    逐部影片、逐个原视频所在文件夹处理, 规则同弃置当时的补写 (只剩这一部片才写、别人写的 movie.nfo 不覆盖).
+    库里有整理 / 删除 / 弃置任务持锁时那个文件夹跳过并写明原因.
+    """
+    libraries: dict[int, Library | None] = {}
+    entries: list[MovieNfoBackfillEntry] = []
+    offset = 0
+    while True:
+        page, _ = await repo.list_metadata(discarded=True, offset=offset, limit=_BACKFILL_PAGE)
+        if not page:
+            break
+        offset += len(page)
+        for metadata in page:
+            assert metadata.id is not None
+            entries.extend(await _backfill_one(repo, library_locks, metadata, libraries))
+        if len(page) < _BACKFILL_PAGE:
+            break
+    return entries
+
+
+async def _backfill_one(
+    repo: Repository,
+    locks: LibraryTaskLocks,
+    metadata: Metadata,
+    libraries: dict[int, Library | None],
+) -> list[MovieNfoBackfillEntry]:
+    assert metadata.id is not None
+    try:
+        record = DiscardRecord.model_validate(metadata.discard or {})
+    except ValidationError:
+        return [
+            MovieNfoBackfillEntry(
+                metadata.id, metadata.number, "", MirrorOutcome.FAILED, reason="弃置记录已损坏, 不知道原视频位置"
+            )
+        ]
+    entries: list[MovieNfoBackfillEntry] = []
+    seen: set[Path] = set()
+    for archive in record.archives:
+        video = Path(archive.video.path)
+        if video.parent in seen:
+            continue
+        seen.add(video.parent)
+        if archive.library_id not in libraries:
+            libraries[archive.library_id] = await repo.get_library(archive.library_id)
+        library = libraries[archive.library_id]
+        lock = await locks.get(archive.library_id)
+        if lock.locked():
+            entries.append(
+                MovieNfoBackfillEntry(
+                    metadata.id,
+                    metadata.number,
+                    str(video.parent),
+                    MirrorOutcome.FAILED,
+                    reason="该库有整理 / 删除 / 弃置任务正在执行, 已跳过, 请稍后重试",
+                )
+            )
+            continue
+        async with lock:
+            results = await _ensure_movie_nfos([(video, library, None)])
+        entries.extend(
+            MovieNfoBackfillEntry(
+                metadata.id, metadata.number, str(video.parent), result.outcome, result.reason, result.warnings
+            )
+            for result in results
+        )
+    if not entries:
+        entries.append(
+            MovieNfoBackfillEntry(metadata.id, metadata.number, "", MirrorOutcome.NO_NFO, reason="弃置记录里没有视频")
+        )
+    return entries

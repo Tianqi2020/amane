@@ -3527,6 +3527,11 @@ export const DiscardRestoreResultSchema = {
             type: 'string',
             title: 'Nfo',
             default: 'no_nfo'
+        },
+        movie_nfo: {
+            type: 'string',
+            title: 'Movie Nfo',
+            default: 'not_found'
         }
     },
     type: 'object',
@@ -3570,6 +3575,19 @@ export const DiscardResultSchema = {
             type: 'string',
             title: 'Nfo',
             default: 'no_nfo'
+        },
+        movie_nfo: {
+            type: 'string',
+            title: 'Movie Nfo',
+            default: 'no_nfo'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因'
         },
         leftovers: {
             items: {
@@ -12853,6 +12871,104 @@ export const MoveModeSchema = {
     ],
     title: 'MoveMode',
     description: '整理时将源文件写入模板路径的方式.'
+} as const;
+
+export const MovieNfoBackfillItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        folder: {
+            type: 'string',
+            title: 'Folder',
+            description: '影片文件夹 (原视频所在目录); 弃置记录损坏或没有视频时为空'
+        },
+        outcome: {
+            type: 'string',
+            title: 'Outcome',
+            description: 'written 补写 / unchanged 已是最新 / skipped_multi 文件夹里还有别的影片 / skipped_foreign 已有别人写的 movie.nfo / skipped_source 来源 NFO 不能用 / no_nfo 找不到 NFO 或文件夹 / failed 失败'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        notes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Notes',
+            description: '提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'folder',
+        'outcome'
+    ],
+    title: 'MovieNfoBackfillItem'
+} as const;
+
+export const MovieNfoBackfillResponseSchema = {
+    properties: {
+        written: {
+            type: 'integer',
+            title: 'Written',
+            description: '补写 (或改写) 的文件夹数'
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            description: '已经是最新、不用动的文件夹数'
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            description: '跳过的文件夹数 (原因见各条)'
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            description: '失败的文件夹数'
+        },
+        emby_nfo_warnings: {
+            type: 'integer',
+            title: 'Emby Nfo Warnings',
+            description: '检测到 Emby 自建 NFO 的文件夹数: 请关掉 Emby 的 NFO 保存器并删除它们'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/MovieNfoBackfillItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'written',
+        'unchanged',
+        'skipped',
+        'failed',
+        'emby_nfo_warnings',
+        'items'
+    ],
+    title: 'MovieNfoBackfillResponse',
+    description: '给已弃置的影片补写 movie.nfo 的结果.'
 } as const;
 
 export const NameScriptSchema = {
