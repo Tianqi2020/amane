@@ -2,6 +2,7 @@
   "title": "Settings",
   "tabs": {
     "scraping": "Movie Scraping",
+    "unmask": "Unmasking",
     "rating": "Rating",
     "media_server": "Media server",
     "nfo": "NFO",
@@ -1457,6 +1458,20 @@
             "tag": "Tag"
           }
         }
+      }
+    },
+    "unmask": {
+      "enabled": {
+        "label": "Restore masked words",
+        "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list; unclear cases go to review. The evidence for each restored word is kept on the film"
+      },
+      "lexicon_auto": {
+        "label": "Fill from the word list when no source has it",
+        "description": "When no other source has the plain text, fill it if only one word from the list fits (or a context rule decides); when off these go to review too"
+      },
+      "maker_masks": {
+        "label": "Also restore makers' own masks",
+        "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
       }
     }
   },
