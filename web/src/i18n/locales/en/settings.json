@@ -550,8 +550,8 @@
         }
       },
       "content_routes": {
-        "label": "Type Routes",
-        "description": "Sources and default priority by content type",
+        "label": "Source order (by type)",
+        "description": "Which sites are queried for each content type and in what order; sites listed first are used first. Drag the legacy NFO within the list to change its position; when it is not listed it ranks last. Default order: studio site > DMM, MGS > JavLibrary > JavBus, JavDB > legacy NFO",
         "options": {
           "censored": "Censored",
           "uncensored": "Uncensored",
@@ -786,6 +786,151 @@
             }
           }
         }
+      },
+      "preferred_sites": {
+        "label": "Preferred sources (by type)",
+        "description": "When these sites have a value they are used first, which keeps the wording consistent across similar films (censored defaults to DMM); when a site has no entry, matched the wrong film, returns garbled text, or its masked words cannot be restored, the source order applies",
+        "options": {
+          "censored": "Censored",
+          "uncensored": "Uncensored",
+          "chinese": "Chinese",
+          "western": "Western",
+          "fc2": "FC2",
+          "amateur": "Amateur",
+          "hentai": "Hentai"
+        },
+        "$": {
+          "options": {
+            "airav": "airav",
+            "aurora": "aurora",
+            "avbase": "avbase",
+            "avsox": "avsox",
+            "c0930": "c0930",
+            "dahlia": "dahlia",
+            "deeps": "deeps",
+            "dmm": "dmm",
+            "faleno": "faleno",
+            "fc2": "fc2",
+            "fc2club": "fc2club",
+            "fc2ppvdb": "fc2ppvdb",
+            "freejavbt": "freejavbt",
+            "getchu": "getchu",
+            "gfriends": "gfriends",
+            "giga": "giga",
+            "gloryquest": "gloryquest",
+            "h0930": "h0930",
+            "h4610": "h4610",
+            "iqqtv": "iqqtv",
+            "jav321": "jav321",
+            "javbus": "javbus",
+            "javdb": "javdb",
+            "javlibrary": "javlibrary",
+            "kin8": "kin8",
+            "local_nfo": "Legacy NFO",
+            "mgstage": "mgstage",
+            "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
+            "official": "official",
+            "prestige": "prestige",
+            "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
+            "theporndb": "theporndb",
+            "waap": "waap",
+            "wayback_dmm": "Archive: DMM",
+            "wayback_official": "Archive: Official",
+            "avwiki": "AV-wiki",
+            "sougouwiki_film": "Wiki: Amateur Sougou",
+            "minnano_film": "Minnano AV: Film",
+            "wikipedia": "wikipedia",
+            "xcity": "xcity",
+            "1pondo": "1pondo",
+            "caribbeancom": "caribbeancom",
+            "10musume": "10musume",
+            "pacopacomama": "pacopacomama",
+            "muramura": "muramura",
+            "nagae": "nagae",
+            "heyzo": "heyzo"
+          },
+          "$": {
+            "options": {
+              "airav": "airav",
+              "aurora": "aurora",
+              "avbase": "avbase",
+              "avsox": "avsox",
+              "c0930": "c0930",
+              "dahlia": "dahlia",
+              "deeps": "deeps",
+              "dmm": "dmm",
+              "faleno": "faleno",
+              "fc2": "fc2",
+              "fc2club": "fc2club",
+              "fc2ppvdb": "fc2ppvdb",
+              "freejavbt": "freejavbt",
+              "getchu": "getchu",
+              "gfriends": "gfriends",
+              "giga": "giga",
+              "gloryquest": "gloryquest",
+              "h0930": "h0930",
+              "h4610": "h4610",
+              "iqqtv": "iqqtv",
+              "jav321": "jav321",
+              "javbus": "javbus",
+              "javdb": "javdb",
+              "javlibrary": "javlibrary",
+              "kin8": "kin8",
+              "local_nfo": "Legacy NFO",
+              "mgstage": "mgstage",
+              "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
+              "official": "official",
+              "prestige": "prestige",
+              "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
+              "theporndb": "theporndb",
+              "waap": "waap",
+              "wayback_dmm": "Archive: DMM",
+              "wayback_official": "Archive: Official",
+              "avwiki": "AV-wiki",
+              "sougouwiki_film": "Wiki: Amateur Sougou",
+              "minnano_film": "Minnano AV: Film",
+              "wikipedia": "wikipedia",
+              "xcity": "xcity",
+              "1pondo": "1pondo",
+              "caribbeancom": "caribbeancom",
+              "10musume": "10musume",
+              "pacopacomama": "pacopacomama",
+              "muramura": "muramura",
+              "nagae": "nagae",
+              "heyzo": "heyzo"
+            }
+          }
+        }
+      },
+      "preferred_fields": {
+        "label": "Fields that use preferred sources",
+        "description": "Which fields take the preferred sources' value first; other fields follow the source order. Actors and release date do not apply",
+        "options": {
+          "title": "Title",
+          "tags": "Tags",
+          "runtime": "Runtime",
+          "directors": "Directors",
+          "series": "Series",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "plot": "Plot"
+        },
+        "$": {
+          "options": {
+            "title": "Title",
+            "tags": "Tags",
+            "runtime": "Runtime",
+            "directors": "Directors",
+            "series": "Series",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "plot": "Plot"
+          }
+        }
       }
     },
     "media_server": {
@@ -881,7 +1026,7 @@
       },
       "llm_enabled": {
         "label": "Resolve conflicts with an LLM",
-        "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"
+        "description": "Ask an LLM when a legacy NFO disagrees with scraped data (except fields decided by source order, and the release date); when off or without a key, every conflict goes to manual review"
       },
       "api_key": {
         "label": "API key",
@@ -910,6 +1055,32 @@
       "min_confidence": {
         "label": "Confidence threshold",
         "description": "Rulings below this confidence (0–1) go to manual review"
+      },
+      "order_fields": {
+        "label": "Fields decided by source order",
+        "description": "When a legacy NFO disagrees with scraped data, these fields are decided directly by the source order without asking an LLM. Actors and release date have dedicated rules and are not selectable",
+        "options": {
+          "title": "Title",
+          "tags": "Tags",
+          "runtime": "Runtime",
+          "directors": "Directors",
+          "series": "Series",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "plot": "Plot"
+        },
+        "$": {
+          "options": {
+            "title": "Title",
+            "tags": "Tags",
+            "runtime": "Runtime",
+            "directors": "Directors",
+            "series": "Series",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "plot": "Plot"
+          }
+        }
       },
       "cli_path": {
         "label": "claude path",

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from amane.aggregate import SCALAR_FIELDS
 from amane.app.bootstrap import build_safe_dirs
 from amane.config import (
     SAFE_DIRS_ALLOW_ALL,
@@ -21,12 +22,13 @@ from amane.config import (
     MediaServerConfig,
     NetworkConfig,
     NfoConfig,
+    NfoImportConfig,
     ScrapingConfig,
     SiteConfig,
     WatermarkConfig,
     WorkerConfig,
 )
-from amane.config.manager import LANG_METADATA_FIELD_SET
+from amane.config.manager import LANG_METADATA_FIELD_SET, PREFERABLE_FIELDS
 from amane.enums import (
     ApiType,
     BrowserBackendName,
@@ -464,7 +466,87 @@ class TestScrapingPriorityMigration:
         assert SiteName.FC2PPVDB in routes[ContentType.FC2]
         # 官方电子市场下架的作品只剩索引站在线看站收录, airav 排在 fc2 路线的链尾
         assert routes[ContentType.FC2][-1] == SiteName.AIRAV
-        assert SiteName.OFFICIAL in routes[ContentType.CENSORED]
+        censored = routes[ContentType.CENSORED]
+        # 厂商官网在前, DMM / MGS 之后依次是 r18dev、JavLibrary、JavBus、JavDB.
+        assert censored[0] == SiteName.OFFICIAL
+        order = [SiteName.OFFICIAL, SiteName.DMM, SiteName.MGSTAGE, SiteName.R18DEV, SiteName.JAVLIBRARY]
+        order += [SiteName.JAVBUS, SiteName.JAVDB]
+        assert [site for site in censored if site in order] == order
+        assert routes[ContentType.UNCENSORED][0] == SiteName.ONEPONDO
+        assert routes[ContentType.AMATEUR] == [SiteName.MGSTAGE, SiteName.DMM, SiteName.JAVDB, SiteName.JAVBUS]
+        assert routes[ContentType.FC2][0] == SiteName.FC2
+        # 默认路由都不含旧 NFO: 它不在列表里时排在最后, 普通刮削不把视频旁的 NFO 当来源.
+        for content_type in ContentType:
+            assert SiteName.LOCAL_NFO not in routes[content_type]
+
+
+_DEFAULT_ORDER_FIELDS = [
+    MetadataField.TITLE,
+    MetadataField.PLOT,
+    MetadataField.TAGS,
+    MetadataField.SERIES,
+    MetadataField.DIRECTORS,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.RUNTIME,
+]
+
+
+class TestSourceOrderSettings:
+    def test_field_lists_default(self):
+        assert NfoImportConfig().order_fields == _DEFAULT_ORDER_FIELDS
+        assert ScrapingConfig().preferred_fields == _DEFAULT_ORDER_FIELDS
+
+    @pytest.mark.parametrize("model", [NfoImportConfig, ScrapingConfig])
+    def test_field_lists_dedup_keep_order_and_allow_empty(self, model):
+        key = "order_fields" if model is NfoImportConfig else "preferred_fields"
+        cfg = model.model_validate({key: ["studio", "title", "studio"]})
+        assert getattr(cfg, key) == [MetadataField.STUDIO, MetadataField.TITLE]
+        assert getattr(model.model_validate({key: []}), key) == []
+
+    @pytest.mark.parametrize(
+        ("model", "key", "bad", "message"),
+        [
+            (NfoImportConfig, "order_fields", "actors", "字段 actors 不能按来源顺序定值 \(演员有专门规则"),
+            (NfoImportConfig, "order_fields", "release", "字段 release 不能按来源顺序定值 \(发行日期"),
+            (NfoImportConfig, "order_fields", "poster_urls", "字段 poster_urls 不能按来源顺序定值"),
+            (NfoImportConfig, "order_fields", "score", "字段 score 不能按来源顺序定值"),
+            (NfoImportConfig, "order_fields", "not_a_field", "order_fields"),
+            (ScrapingConfig, "preferred_fields", "actors", "字段 actors 不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "release", "字段 release 不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "poster_urls", "字段 poster_urls 不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "score", "字段 score 不能设首选来源"),
+            (ScrapingConfig, "preferred_sites", {"censored": ["minnano"]}, "preferred_sites"),
+            (ScrapingConfig, "preferred_sites", {"censored": ["local_nfo"]}, "旧 NFO 不能作首选来源"),
+        ],
+    )
+    def test_invalid_settings_are_rejected(self, model, key, bad, message):
+        value = bad if isinstance(bad, dict) else ["title", bad]
+        with pytest.raises(ValidationError, match=message):
+            model.model_validate({key: value})
+
+    def test_preferable_fields_match_scalar_fields(self):
+        assert set(PREFERABLE_FIELDS) == set(SCALAR_FIELDS) - {MetadataField.ACTORS, MetadataField.RELEASE}
+
+    def test_preferred_sites_default_and_completion(self):
+        defaults = ScrapingConfig().preferred_sites
+        assert defaults[ContentType.CENSORED] == ["dmm"]
+        assert all(defaults[ct] == [] for ct in ContentType if ct is not ContentType.CENSORED)
+        # 部分给出时补全其余类型; 空列表保留 (关闭首选来源); 未知类型丢弃.
+        cfg = ScrapingConfig.model_validate(
+            {"preferred_sites": {"censored": [], "amateur": ["mgstage"], "bogus": ["dmm"]}}
+        )
+        assert set(cfg.preferred_sites) == set(ContentType)
+        assert cfg.preferred_sites[ContentType.CENSORED] == []
+        assert cfg.preferred_sites[ContentType.AMATEUR] == [SiteName.MGSTAGE]
+
+    def test_local_nfo_is_valid_route_member(self):
+        cfg = ScrapingConfig.model_validate({"content_routes": {"fc2": ["javdb", "local_nfo"]}})
+        assert cfg.content_routes[ContentType.FC2] == [SiteName.JAVDB, SiteName.LOCAL_NFO]
+
+    def test_default_routes_only_use_film_sites(self):
+        # 默认表里每个站都是合法的影片来源 (含 local_nfo), 校验不抛错.
+        ScrapingConfig.model_validate(ScrapingConfig().model_dump(mode="json"))
 
 
 class TestFrozenKeyDictCompleteness:

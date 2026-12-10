@@ -5,13 +5,16 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, Body, HTTPException, Query
 
+from ...aggregate.reconcile import OrderRule
 from ...config import NfoConfig
 from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
 from ...db.repos import NfoReviewRow
 from ...enums import MetadataField
+from ...handlers.genre_canon import tag_target
 from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...handlers.review_retry import AdjudicatorUnavailable, ReviewRetryService
+from ...parsing import ContentType
 from ..deps import RepoDep, RuntimeDep
 from ..models.nfo_reviews import (
     NfoReadjudicateRequest,
@@ -162,6 +165,12 @@ async def readjudicate_nfo_reviews(
     )
 
 
+def _order_rule(runtime: RuntimeDep, content_type: ContentType) -> OrderRule:
+    """该类型当前的来源顺序规则 (与刮削同口径)."""
+    hot = runtime.config.hot
+    return OrderRule(frozenset(hot.nfo_import.order_fields), tuple(hot.scraping.content_routes.get(content_type, ())))
+
+
 def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
     if runtime.review_retry is None:
         runtime.review_retry = ReviewRetryService(
@@ -170,6 +179,9 @@ def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
             lambda: runtime.config.hot.nfo_import.min_confidence,
             lambda field, value, number: runtime.translate_value(field, value, number),
             get_tag_rules=lambda: [runtime.config.hot.nfo.tags, NfoConfig().tags],
+            get_order_rule=lambda content_type: _order_rule(runtime, content_type),
+            get_tag_target=lambda: tag_target(runtime.config.hot),
+            get_translator=lambda: runtime.hot_source.translator() if runtime.hot_source is not None else None,
         )
     return runtime.review_retry
 
