@@ -326,6 +326,22 @@ def test_minor_words(
         assert "未成年" in span.reason
 
 
+@pytest.mark.parametrize(
+    ("value", "others", "method", "word"),
+    [
+        ("中●生の娘", {}, M.LEXICON, "中学生"),
+        ("小●生の娘", {}, M.CONTEXT, "小学生"),
+        ("中●生の娘", {"javbus": "中学生の娘"}, M.SOURCE, "中学生"),
+    ],
+)
+def test_minor_words_every_path(value: str, others: dict[str, str], method: UnmaskMethod, word: str) -> None:
+    """词表唯一、上下文、来源明文三条路径定下的未成年词都进审核, 不改原值."""
+    got, [span] = unmask_text(value, others, DEFAULT)
+    assert (got, span.status, span.method, span.fill) == (value, S.REVIEW, method, None)
+    assert span.suggestion == "学"
+    assert f"「{word}」" in span.reason
+
+
 def test_unattested_pattern_goes_to_review() -> None:
     """词表补字只认 r18dev 全库标题里出现够 ``MIN_ATTESTED`` 部的打码样式: 「●馴染」只出现过一部, 留给人定."""
     got, [span] = unmask_text("近所に住む○馴染みのお兄ちゃん", {}, DEFAULT)
