@@ -3545,6 +3545,11 @@ export const DiscardMovieNfoResultSchema = {
             title: 'Emby Nfo Folders',
             default: 0
         },
+        foreign_folders: {
+            type: 'integer',
+            title: 'Foreign Folders',
+            default: 0
+        },
         items: {
             items: {
                 $ref: '#/components/schemas/DiscardMovieNfoItem'
@@ -22237,6 +22242,7 @@ export const TrashBatchKindSchema = {
         'restore',
         'poster_upscale',
         'legacy_cleanup',
+        'discard',
         'unknown'
     ],
     title: 'TrashBatchKind'

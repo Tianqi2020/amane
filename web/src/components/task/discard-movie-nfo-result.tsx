@@ -32,6 +32,11 @@ export function DiscardMovieNfoResultView({ result }: { result: DiscardMovieNfoR
           </Badge>
         )}
       </Group>
+      {(result.foreign_folders ?? 0) > 0 && (
+        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />}>
+          {t("result.discardMovieNfo.foreignNfo", { value: result.foreign_folders ?? 0 })}
+        </Alert>
+      )}
       {embyFolders > 0 && (
         <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />}>
           {t("result.discardMovieNfo.embyNfo", { value: embyFolders })}

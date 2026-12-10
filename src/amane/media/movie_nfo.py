@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import uuid
 from collections.abc import Iterable
@@ -36,6 +37,10 @@ _UTF8_BOM = b"\xef\xbb\xbf"
 _MARK_RE = re.compile(r'<!-- amane-movie-nfo source="([^"]*)" -->')
 _MARK_LINE_RE = re.compile(_MARK_RE.pattern + r"[ \t]*(?:\r?\n)?")
 _XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>[ \t]*(?:\r?\n)?")
+FOREIGN_REASON = (
+    "已有不是 Amane 写的 movie.nfo, 不覆盖也不收编. Emby 会读这份 movie.nfo, 看不到 Amane 的元数据和「弃置」标签; "
+    "确认不需要后删掉或改名它, 再点补写"
+)
 EMBY_NFO_WARNING = "检测到 Emby 自建 NFO {names}, 会挡住 movie.nfo, 请关掉 Emby 的 NFO 保存器并删除它"
 
 
@@ -48,9 +53,9 @@ class MirrorOutcome(StrEnum):
     SKIPPED_MULTI = "skipped_multi"
     """文件夹里还有别的片 (视频或旧刮削痕迹) 或就是库根, movie.nfo 只能属于一部片, 不写."""
     SKIPPED_FOREIGN = "skipped_foreign"
-    """已有 movie.nfo 且不是 Amane 写的 (或来源另有其文件), 不覆盖、不收编."""
+    """已有 movie.nfo 且不是 Amane 写的 (或来源另有其文件), 不覆盖、不收编. Emby 会读这份 movie.nfo, 读不到 Amane 的元数据与「弃置」标签."""
     SKIPPED_SOURCE = "skipped_source"
-    """来源 NFO 本身就叫 movie.nfo、是 Emby 自建的 (预告片的 NFO) 或不是 UTF-8, 不拿它当副本."""
+    """来源 NFO 本身就叫 movie.nfo (Emby 已能读到)、是 Emby 自建的 (预告片的 NFO) 或不是 UTF-8, 不拿它当副本."""
     SKIPPED_BUSY = "skipped_busy"
     """库里有整理 / 删除 / 弃置任务在跑, 这次跳过."""
     REMOVED = "removed"
@@ -117,11 +122,19 @@ def is_emby_nfo(nfo: Path, trailer_pattern: str | None) -> bool:
 
 
 def _scan(folder: Path) -> list[Path] | None:
-    """文件夹里的普通文件 (一次目录扫描, 后面的判断都用它); 读不了为 None."""
+    """文件夹里的普通文件 (一次目录扫描, 后面的判断都用它; 是不是文件用列目录带回的信息, 不逐个 stat); 读不了为 None."""
     try:
-        return [p for p in folder.iterdir() if p.is_file()]
+        with os.scandir(folder) as entries:
+            return [folder / entry.name for entry in entries if _entry_is_file(entry)]
     except OSError:
         return None
+
+
+def _entry_is_file(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_file()
+    except OSError:
+        return False
 
 
 def _is_nfo(path: Path) -> bool:
@@ -211,10 +224,12 @@ def _store(
             return MirrorResult(
                 outcome=MirrorOutcome.SKIPPED_FOREIGN,
                 path=target,
-                reason="已有不是 Amane 写的 movie.nfo, 不覆盖也不收编",
+                reason=FOREIGN_REASON,
                 emby_nfos=emby,
             )
-        if owner != source.name and any(path_key(p) == path_key(source.with_name(owner)) for p in files):
+        if owner.casefold() != source.name.casefold() and any(
+            path_key(p) == path_key(source.with_name(owner)) for p in files
+        ):
             return MirrorResult(
                 outcome=MirrorOutcome.SKIPPED_FOREIGN,
                 path=target,
@@ -260,6 +275,16 @@ def ensure_movie_nfo(
     emby = sorted(p.name for p in files if _is_nfo(p) and is_emby_nfo(p, trailer_pattern))
     nfo = source if source is not None else _locate_source(video, files, trailer_pattern)
     if nfo is None:
+        sole = next((p for p in files if is_movie_nfo_name(p.name)), None)
+        if sole is not None and not any(_is_nfo(p) and not is_movie_nfo_name(p.name) for p in files):
+            existing = _read(sole)
+            if existing is not None and mirror_source_name(existing) is None:
+                return MirrorResult(
+                    outcome=MirrorOutcome.SKIPPED_SOURCE,
+                    path=sole,
+                    reason="影片 NFO 本身就是 movie.nfo, Emby 已能读到",
+                    emby_nfos=emby,
+                )
         return MirrorResult(outcome=MirrorOutcome.NO_NFO, reason="找不到影片的 NFO", emby_nfos=emby)
     if is_movie_nfo_name(nfo.name):
         return MirrorResult(
@@ -306,6 +331,9 @@ def sync_after_write(nfo: Path, *, library_root: Path | None = None) -> MirrorRe
     if is_movie_nfo_name(nfo.name):
         return None
     try:
+        # 绝大多数文件夹没有副本: 先只列文件名 (不 stat、不读内容), 没有 movie.nfo 就直接返回.
+        if not any(is_movie_nfo_name(name) for name in os.listdir(nfo.parent)):  # noqa: PTH208 -- 只要文件名, 不要 Path 对象
+            return None
         files = _scan(nfo.parent)
         if files is None:
             return None

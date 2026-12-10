@@ -2083,6 +2083,10 @@ export type DiscardMovieNfoResult = {
      */
     emby_nfo_folders?: number;
     /**
+     * Foreign Folders
+     */
+    foreign_folders?: number;
+    /**
      * Items
      */
     items?: Array<DiscardMovieNfoItem>;
@@ -12131,7 +12135,7 @@ export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'discard' | 'unknown';
 
 /**
  * TrashBatchListing

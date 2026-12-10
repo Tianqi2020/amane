@@ -566,6 +566,8 @@ class DiscardMovieNfoResult(BaseModel):
     failed: int = 0
     emby_nfo_folders: int = 0
     """检测到 Emby 自建 NFO 的文件夹数: 请关掉 Emby 的 NFO 保存器并删除它们."""
+    foreign_folders: int = 0
+    """已有不是 Amane 写的 movie.nfo 而没补写的文件夹数: Emby 会读它, 看不到 Amane 的元数据与「弃置」标签."""
     items: list[DiscardMovieNfoItem] = Field(default_factory=list)
     truncated: bool = False
 

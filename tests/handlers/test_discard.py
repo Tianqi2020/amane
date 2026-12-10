@@ -775,7 +775,7 @@ async def test_restore_keeps_foreign_movie_nfo(repo: Repository, tmp_path: Path,
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_clear_only_removes_movie_nfo(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+async def test_clear_only_keeps_movie_nfo_without_discard_tag(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
     case = await _make(repo, tmp_path, fake_rar)
     assert (await case.discard().handle(case.payload())).success is True
     for archive in case.archives():
@@ -784,8 +784,9 @@ async def test_clear_only_removes_movie_nfo(repo: Repository, tmp_path: Path, fa
     result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id or 0, clear_only=True))
 
     assert result.success is True, result.error
-    assert result.result is not None and result.result.movie_nfo == "removed"
-    assert not (case.folder / "movie.nfo").exists()
+    assert result.result is not None and result.result.movie_nfo == "unchanged"
+    mirror = (case.folder / "movie.nfo").read_text(encoding="utf-8")  # 文件没放回, 副本留着, 只是去掉「弃置」标签
+    assert "弃置" not in mirror and "<title>" in mirror
 
 
 @pytest.mark.asyncio(loop_scope="function")

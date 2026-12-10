@@ -85,7 +85,9 @@ async def test_backfill_writes_skips_and_reports(repo: Repository, tmp_path: Pat
     assert by_number["AAA-001"].outcome is MirrorOutcome.WRITTEN and by_number["AAA-001"].notes
     assert by_number["BBB-001"].outcome is MirrorOutcome.SKIPPED_MULTI and by_number["BBB-001"].reason
     assert by_number["CCC-001"].outcome is MirrorOutcome.SKIPPED_FOREIGN
+    assert "Emby 会读这份 movie.nfo" in (by_number["CCC-001"].reason or "")
     assert (result.written, result.skipped, result.failed, result.emby_nfo_folders) == (1, 2, 0, 1)
+    assert result.foreign_folders == 1
     assert "<title>T</title>" in (a / "movie.nfo").read_text(encoding="utf-8")
     assert not (b / "movie.nfo").exists() and not (d / "movie.nfo").exists()
     assert (c / "movie.nfo").read_text(encoding="utf-8") == "<movie><title>别人写的</title></movie>"
@@ -154,3 +156,30 @@ async def test_backfill_leaves_sole_movie_nfo_alone(repo: Repository, tmp_path: 
 
     assert result.written == 0 and result.skipped == 1
     assert (folder / "Movie.nfo").read_text(encoding="utf-8") == NFO
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_sole_movie_nfo_reports_skipped_source(repo: Repository, tmp_path: Path) -> None:
+    library, root = await _library(repo, tmp_path)
+    folder = root / "AAA-001"
+    await _discarded(repo, library, folder, "AAA-001")
+    (folder / "movie.nfo").write_text(NFO, encoding="utf-8")  # 影片唯一的 NFO 就叫 movie.nfo, 没有 AAA-001.nfo
+
+    result = await _run(repo)
+
+    assert [i.outcome for i in result.items] == [MirrorOutcome.SKIPPED_SOURCE]
+    assert "Emby 已能读到" in (result.items[0].reason or "")
+    assert (folder / "movie.nfo").read_text(encoding="utf-8") == NFO
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_processes_every_discarded_film_once(repo: Repository, tmp_path: Path) -> None:
+    library, root = await _library(repo, tmp_path)
+    for i in range(1, 4):
+        folder = root / f"AAA-00{i}"
+        await _discarded(repo, library, folder, f"AAA-00{i}")
+        (folder / f"AAA-00{i}.nfo").write_text(NFO, encoding="utf-8")
+
+    result = await _run(repo)
+
+    assert result.written == 3 and result.skipped == 0

@@ -690,3 +690,16 @@ async def test_backfill_movie_nfo_is_a_user_triggered_task(
     assert again.status_code == 409  # 已有同类任务在排队
     generic = await client.post("tasks", json={"type": "discard_movie_nfo"})
     assert generic.status_code == 422  # 不进通用提交入口
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_refused_while_test_mode_undo_is_active(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    from amane.handlers import TestModeUndoPayload
+
+    await repo.create_task(task_type=TaskType.TEST_MODE_UNDO, payload=TestModeUndoPayload())
+
+    response = await client.post("metadata/discard/movie-nfo/backfill")
+
+    assert response.status_code == 409 and "撤回" in response.json()["detail"]
