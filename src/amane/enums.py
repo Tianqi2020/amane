@@ -288,6 +288,7 @@ class TaskType(StrEnum):
     NFO_TAG_REPAIR = "nfo_tag_repair"
     GENRE_CANONICALIZE = "genre_canonicalize"
     TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"
+    ACTOR_OVERVIEW_TRANSLATE = "actor_overview_translate"
 
 
 class GenreMappingAction(StrEnum):

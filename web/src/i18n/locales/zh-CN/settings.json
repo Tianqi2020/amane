@@ -893,7 +893,8 @@
           "genre_canonicalize": "收敛标签",
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
-          "nfo_tag_repair": "清理旧 NFO 标签"
+          "nfo_tag_repair": "清理旧 NFO 标签",
+          "actor_overview_translate": "翻译演员简介"
         },
         "$": {
           "options": {
@@ -921,13 +922,14 @@
             "genre_canonicalize": "收敛标签",
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
-            "nfo_tag_repair": "清理旧 NFO 标签"
+            "nfo_tag_repair": "清理旧 NFO 标签",
+            "actor_overview_translate": "翻译演员简介"
           }
         }
       },
       "type_concurrency": {
         "label": "按类型的并发上限",
-        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」），没列出的类型只受「并发数」限制，默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效",
+        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」），没列出的类型只受「并发数」限制，默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效内置默认另限演员简介翻译为 1（本机模型一次翻一段）；这里列出同一类型则以这里为准。",
         "options": {
           "scrape": "刮削",
           "organize": "整理",
@@ -984,7 +986,8 @@
           "genre_canonicalize": "收敛标签",
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
-          "nfo_tag_repair": "清理旧 NFO 标签"
+          "nfo_tag_repair": "清理旧 NFO 标签",
+          "actor_overview_translate": "翻译演员简介"
         },
         "$": {
           "options": {
@@ -1012,7 +1015,8 @@
             "genre_canonicalize": "收敛标签",
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
-            "nfo_tag_repair": "清理旧 NFO 标签"
+            "nfo_tag_repair": "清理旧 NFO 标签",
+            "actor_overview_translate": "翻译演员简介"
           }
         }
       },
