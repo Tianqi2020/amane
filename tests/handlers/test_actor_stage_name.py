@@ -54,14 +54,18 @@ def _hot(*, sync_nfo: bool = True, push: bool = False) -> HotSettings:
     return hot
 
 
-def _meta(*, names: list[str], current: str | None, films: list[str], page_name: str | None = None) -> ActorMetadata:
-    return ActorMetadata(name=page_name or names[0], aliases=names, current_name=current, film_numbers=films)
+def _meta(
+    *, names: list[str], current: str | None, films: list[str], page_name: str | None = None, complete: bool = False
+) -> ActorMetadata:
+    return ActorMetadata(
+        name=page_name or names[0], aliases=names, current_name=current, film_numbers=films, films_complete=complete
+    )
 
 
 async def _actor(repo: Repository, name: str, numbers: list[str]) -> int:
     """演员各出演 ``numbers`` 里的影片 (每部影片只有这一位演员); 返回演员 id."""
     for number in numbers:
-        await repo.upsert_metadata(number, actors=[name])
+        await repo.upsert_metadata(number, actors=[name], release="2020-01-01")
     return await _female(repo, name)
 
 
@@ -105,15 +109,15 @@ def test_common_film_count(library: list[str], listed: list[str], expected: int)
 
 @pytest.mark.asyncio
 async def test_gate_drops_result_without_common_films(repo: Repository) -> None:
-    actor_id = await _actor(repo, "同名人", ["MY-1"])
-    meta = _meta(names=["同名人", "别的艺名"], current="别的艺名", films=["OTHER-1", "OTHER-2"])
+    actor_id = await _actor(repo, "同名人", ["MY-1", "MY-2", "MY-3"])
+    meta = _meta(names=["同名人", "别的艺名"], current="别的艺名", films=["OTHER-1", "OTHER-2"], complete=True)
 
     await _scrape(repo, _hot(), actor_id, meta)
 
     assert await _name(repo, actor_id) == "同名人"
     assert await repo.get_actor_aliases(actor_id) == []
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and "sougouwiki" not in actor.raw
+    assert actor is not None and actor.raw["sougouwiki"]["name"]  # 原始结果保留, 但不采用
     assert (await repo.list_facet_dedup_reviews())[1] == 0
 
 
@@ -370,18 +374,22 @@ async def test_holder_of_latest_name_needs_solo_films_too(repo: Repository) -> N
 async def test_gate_ignores_films_shared_with_another_title_name(
     repo: Repository, case: str, second_actor_films: list[str], dropped: bool
 ) -> None:
-    await repo.upsert_metadata("SHARED-1", actors=["甲", "乙"])
+    cast: dict[str, dict[str, object]] = {
+        "dmm": {"actors": [{"name": "甲甲甲"}, {"name": "乙乙乙"}]}
+    }  # 同一来源快照的同一份名单里并列
+    await repo.upsert_metadata("SHARED-1", actors=["甲甲甲", "乙乙乙"], raw=cast)
     for number in second_actor_films:
-        await repo.upsert_metadata(number, actors=["甲"])
-    actor_id = await _female(repo, "甲")
-    await _female(repo, "乙")
-    meta = _meta(names=["甲", "乙"], current=None, films=["SHARED-1", *second_actor_films])
+        await repo.upsert_metadata(number, actors=["甲甲甲"])
+    actor_id = await _female(repo, "甲甲甲")
+    await _female(repo, "乙乙乙")
+    meta = _meta(names=["甲甲甲", "乙乙乙"], current=None, films=["SHARED-1", *second_actor_films])
 
     await _scrape(repo, _hot(), actor_id, meta)
 
     actor = await repo.get_actor(actor_id)
     assert actor is not None
-    assert ("sougouwiki" not in actor.raw) is dropped, case
+    records = {r.site: r for r in await repo.list_actor_identity_records(actor_id)}
+    assert (records["sougouwiki"].status == "foreign") is dropped, case
 
 
 @pytest.mark.parametrize(
