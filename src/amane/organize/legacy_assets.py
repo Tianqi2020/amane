@@ -30,7 +30,27 @@ TRAILER_EXTENSIONS = (".mp4", ".mkv", ".webm", ".m4v", ".mov", ".avi", ".flv", "
 EXTRAFANART_DIRNAME = "extrafanart"
 
 _DIGITS = re.compile(r"(\d+)")
-VIDEO_EXTENSIONS = (".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".flv", ".webm", ".rmvb", ".iso", ".strm")
+VIDEO_EXTENSIONS = (
+    ".mp4",
+    ".mkv",
+    ".avi",
+    ".wmv",
+    ".mov",
+    ".m4v",
+    ".ts",
+    ".m2ts",
+    ".mts",
+    ".flv",
+    ".webm",
+    ".rmvb",
+    ".rm",
+    ".mpg",
+    ".mpeg",
+    ".vob",
+    ".3gp",
+    ".iso",
+    ".strm",
+)
 # cd / part / pt 前必须是分隔符或数字: abcd123 与 abcd456 是两部片, ABC-123cd2 与 ABC-123 是同一部.
 _SEGMENT_SUFFIX_RE = re.compile(r"(?i)(?:[-_. ](?:cd|part|pt)\d+|(?<=\d)(?:cd|part|pt)\d+|[-_. ](?:uc|ch|c|u))$")
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".idx")
@@ -165,13 +185,19 @@ def _dotted(ext: str) -> str:
     return ext if ext.startswith(".") else f".{ext}"
 
 
+def video_extension_set(configured: Iterable[str] = ()) -> frozenset[str]:
+    """设置里的视频扩展名 ∪ 内置常见视频扩展名 (小写, 带点): 判断「目录里还有没有别的视频」要用并集, 设置里没列的
+    格式 (``.MKV``、``.rmvb`` ...) 也是视频."""
+    return frozenset({_dotted(ext) for ext in configured} | set(VIDEO_EXTENSIONS))
+
+
 def title_keys(
     directory: Path, video_extensions: Iterable[str] = (), subtitle_extensions: Iterable[str] = ()
 ) -> frozenset[str]:
     """目录里出现过的片 (按番号归并后的名字): 现有视频, 以及旧刮削留下的痕迹 -- ``X.nfo``、带前缀的
     ``X-poster`` / ``-thumb`` / ``-fanart`` / ``-trailer``、字幕 ``X.srt`` / ``X.zh.srt``. 视频被移走后
     痕迹还在, 所以后一部片不会因为目录里只剩自己而认领共用文件. 读不了目录时返回空集合."""
-    exts = {e.lower() for e in video_extensions} | set(VIDEO_EXTENSIONS)
+    exts = video_extension_set(video_extensions)
     sub_exts = {_dotted(e) for e in subtitle_extensions} | set(SUBTITLE_EXTENSIONS)
     keys: set[str] = set()
     try:
