@@ -138,6 +138,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
+## `unmask` (Hot)
+
+`enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`minor_words` (默认关; 涉及未成年的词 中学生、JK、ロリ 等不论依据一律进审核、标题里保持打码, 打开后照常还原). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
+
 ## `video_info` (Hot)
 
 `probe_concurrency` (默认 2, 1 到 8, 「补读视频信息」同时读的文件数)、`duration_tolerance_percent` (默认 10, 0 到 100, 占标称片长的百分比)、`duration_tolerance_minutes` (默认 5, 0 到 600). 片长容差取两者算出的较大值; 保存后后台按新值重判已有的「片长不符」审核. 口径与触发时机见 [task-system.md](task-system.md) 片长核对.
