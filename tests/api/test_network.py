@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
 
-from amane.enums import BrowserBackendName
+from amane.enums import BrowserBackendName, SiteName
 from amane.net.backends import BackendProbe, ConnectedBrowser
 from amane.net.browser import DEFAULT_BACKEND_ORDER
 from amane.net.errors import FailureKind, RequestError, RequestFailure
@@ -63,6 +63,10 @@ async def test_network_check(client: HttpxClient, app: FastAPI, monkeypatch: pyt
     探测范围, 判定与原因分类在各自实现层覆盖 (tests/crawlers/test_connectivity.py 与 tests/net);
     这里只钉住端点特有的部分: 始终 200, 逐来源条目字段, 以及未探测时哪些字段为空.
     """
+    # javlibrary 声明 needs_browser: 它的探测经浏览器后端, 不走被替换的出站通道, 会真实联网; 这里不探它.
+    routes = app.state.runtime.config.hot.scraping.content_routes
+    for content_type, sites in routes.items():
+        routes[content_type] = [site for site in sites if site != SiteName.JAVLIBRARY]
     # 省略 body 与空对象走同一分支: 探测当前热配置真正会请求的全部来源.
     for body in (None, {}):
         urls = _stub_transport(app, monkeypatch, _ok)

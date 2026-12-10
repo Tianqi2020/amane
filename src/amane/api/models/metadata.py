@@ -37,6 +37,8 @@ class MetadataListItem(BaseModel):
 
     id: int
     number: str
+    variant: str = ""
+    """同号不同片的区分值 (年份或序号), 主条目为空; 只读, 只用于详情页在番号旁区分显示."""
     content_type: ContentType
     title: str | None = None
     actors: list[str] = []
@@ -113,6 +115,7 @@ PartialMetadata = create_partial_model(
     ignore_fields=(
         "id",
         "number",
+        "variant",
         "content_type",
         "created_at",
         "updated_at",

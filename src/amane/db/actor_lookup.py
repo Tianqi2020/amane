@@ -1,6 +1,7 @@
 """名字→演员的唯一解析入口 (``resolve_actor_by_name``).
 
-展示名精确命中优先; 否则别名唯命中; 再否则 (仅刮削路径、名字含汉字或假名) 展示名或别名的比对键唯命中; 歧义或无命中时以该名字本身 get-or-create
+展示名精确命中优先; 否则别名唯命中; 再否则 (仅刮削路径、名字含汉字或假名) 展示名或别名的比对键唯命中
+(只命中展示名、且有多个同键重复实体时取影片最多的); 歧义或无命中时以该名字本身 get-or-create
 展示名实体, 禁止归给任一共享候选. block 判定不在此层, 由调用方在解析前后各查一次.
 """
 
@@ -10,13 +11,13 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import event
 from sqlalchemy.orm import Mapper, Session, SessionTransaction, object_session
-from sqlmodel import col, select
+from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
-from .models import Actor, ActorAlias
+from .models import Actor, ActorAlias, MetadataActor
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -100,6 +101,9 @@ async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: boo
         by_name = (await session.exec(select(Actor.id).where(Actor.match_key == key))).all()
         by_alias = (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.match_key == key))).all()
         key_ids = {int(i) for i in by_name if i is not None} | {int(i) for i in by_alias}
+        if not by_alias and len(key_ids) > 1:
+            # 已有的重复实体 (展示名只差写法) 不能再引出第三个: 取影片最多的, 打平取 id 最小; 别名也命中的仍按歧义处理.
+            key_ids = {await _fullest_actor_id(session, key_ids)}
         if len(key_ids) == 1:
             actor = await session.get(Actor, next(iter(key_ids)))
             if actor is not None:
@@ -109,6 +113,19 @@ async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: boo
     session.add(actor)
     await session.flush()
     return actor
+
+
+async def _fullest_actor_id(session: AsyncSession, actor_ids: set[int]) -> int:
+    """影片最多的演员 id, 打平取 id 最小."""
+    rows = (
+        await session.exec(
+            select(MetadataActor.actor_id, func.count())
+            .where(col(MetadataActor.actor_id).in_(sorted(actor_ids)))
+            .group_by(col(MetadataActor.actor_id))
+        )
+    ).all()
+    counts = {int(actor_id): int(n) for actor_id, n in rows}
+    return min(actor_ids, key=lambda actor_id: (-counts.get(actor_id, 0), actor_id))
 
 
 async def lookup_actors_by_name(session: AsyncSession, name: str) -> list[Actor]:

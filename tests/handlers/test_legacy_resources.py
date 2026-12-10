@@ -301,6 +301,43 @@ def test_source_library_templates_are_honored(tmp_path: Path):
     assert find_legacy_assets(src, Metadata(number="STARS-160"), None).poster is None
 
 
+def test_actress_template_uses_actor_genders(tmp_path: Path):
+    """源库模板里的 {actress} 按传入的性别表跳过男优."""
+    from amane.enums import ActorGender
+
+    src = _source(tmp_path)
+    _img(src.parent / "FemaleName.jpg")
+    lib = Library(name="s", path=str(tmp_path / "src"), poster_template="{video_dir}/{actress}.jpg")
+    meta = Metadata(number="STARS-160", actors=["MaleName", "FemaleName"])
+    assert find_legacy_assets(src, meta, lib).poster is None
+    genders = {"MaleName": ActorGender.MALE}
+    assert find_legacy_assets(src, meta, lib, actor_genders=genders).poster == src.parent / "FemaleName.jpg"
+
+
+@pytest.mark.asyncio
+async def test_organize_passes_actor_genders_to_legacy_lookup(resource_store: ResourceStore, tmp_path: Path):
+    """整理时源库模板的 {actress} 用调用方给的性别表: execute_file_operations 一路传到旧资源查找."""
+    from amane.enums import ActorGender
+
+    src = _source(tmp_path)
+    _img(src.parent / "FemaleName.jpg", "green", (379, 538))
+    source_lib = Library(name="s", path=str(tmp_path / "src"), poster_template="{video_dir}/{actress}.jpg")
+    meta = Metadata(number="STARS-160", actors=["MaleName", "FemaleName"], poster_urls=["https://s/p.jpg"])
+
+    result, paths = await _run(
+        resource_store,
+        src,
+        tmp_path / "out",
+        meta,
+        _Client("fail"),
+        source_library=source_lib,
+        actor_genders={"MaleName": ActorGender.MALE},
+    )
+
+    assert "poster" in result.legacy_resources
+    assert _near(paths.poster, (0, 128, 0))
+
+
 def test_empty_files_are_not_legacy(tmp_path: Path):
     src = _source(tmp_path)
     (src.parent / "poster.jpg").write_bytes(b"")

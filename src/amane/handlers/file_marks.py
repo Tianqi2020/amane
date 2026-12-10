@@ -213,7 +213,7 @@ async def render_companion_paths(
     safe_dirs: Sequence[Path] | None,
 ) -> ResolvedPaths:
     """按整理模板渲染视频旁附属文件的位置 (图片与 NFO 共用); 模板渲染失败抛 ``ValueError``."""
-    actor_genders = await repo.get_actor_genders(metadata.actors)
+    actor_genders = await repo.get_film_actor_genders(metadata)
     return resolve_companion_paths(
         library, metadata, video, file_info=file_info, safe_dirs=safe_dirs, actor_genders=actor_genders
     )

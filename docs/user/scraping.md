@@ -114,28 +114,35 @@
 | fc2 | adult.contents.fc2.com | FC2 | | FC2 官方市场; 已下架的商品视为无此番号 |
 | airav | airav.io | FC2、国产 | | 中文标题 |
 | iqqtv | iqqbl.com | 国产 | | 国产第一来源; 按「字段语言偏好」请求对应语言的页面 |
-| mgstage | mgstage.com | 素人 | | 素人第一来源; 素人影片不记录站内化名为演员 |
+| mgstage | mgstage.com | 有码、素人 | | 素人第一来源; 素人影片不记录站内化名为演员 |
 | theporndb | theporndb.net | 欧美 | :material-check: | 需要 API Token, 未填写时跳过; 有媒体文件时按文件指纹匹配 |
 | getchu | getchu.com | 动漫 | | 动漫第一来源 |
-| r18dev | 本地 PostgreSQL 镜像 | | | 离线数据源, 见 [r18.dev](#r18dev) |
+| r18dev | 本地 PostgreSQL 镜像 | 有码 | | 离线数据源, 见 [r18.dev](#r18dev) |
 | jav321 | jav321.com | | | DMM 目录镜像 |
-| javlibrary | javlibrary.com | | | 经常出现 Cloudflare 验证页 |
+| javlibrary | javlibrary.com | 有码 | | 经常出现 Cloudflare 验证页 |
 | avbase | avbase.net | | :material-check: | 受 Cloudflare 保护, 通常需要 [浏览器渲染](network.md#browser) |
 | xcity | xcity.jp | | | 内容与 DMM 重叠 |
-| prestige | prestige-av.com | | | 单一制作商; 带特典的版本与通常版视为同一部影片; 首次刮削会先下载站点商品目录 |
-| faleno | faleno.jp | | | 单一制作商, 含 maryGOLD 与 JimmyScandal; 按番号前缀路由 |
-| dahlia | dahlia-av.jp | | | 单一制作商; 按番号前缀路由 |
-| deeps | deeps.net | | | 单一制作商 (DEEP'S); 按番号前缀路由; 不写出演者 (站内出演栏是企划描述) |
-| gloryquest | gloryquest.tv | | | 单一制作商 (グローリークエスト); 按番号前缀路由; 站内只有较新的作品 |
-| nagae | nagae-style.com | | | 单一制作商 (ながえスタイル); 按番号前缀路由; 每部两次请求 (检索 + 详情) |
-| waap | waap.co.jp | | | ワープエンタテインメント集团 (ドリームチケット / NON / 光夜蝶 等); 按番号前缀路由; 每部两次请求; 只有发売月, 不写发行日 |
-| mousouzoku | mousouzoku-av.com | | | 妄想族 / エマニエル / AVS collector's 三集团; 按番号前缀路由 |
-| aurora | aurora-pro.com | | | オーロラプロジェクト・アネックス; 按番号前缀路由; 自动完成年龄确认, 同一时刻只处理一个请求 |
-| giga | giga-web.jp | | | 单一制作商; 自动完成年龄确认, 同一时刻只处理一个请求 |
+| prestige | prestige-av.com | 有码 | | 单一制作商; 带特典的版本与通常版视为同一部影片; 首次刮削会先下载站点商品目录 |
+| faleno | faleno.jp | 有码 | | 单一制作商, 含 maryGOLD 与 JimmyScandal; 按番号前缀路由 |
+| dahlia | dahlia-av.jp | 有码 | | 单一制作商; 按番号前缀路由 |
+| deeps | deeps.net | 有码 | | 单一制作商 (DEEP'S); 按番号前缀路由; 不写出演者 (站内出演栏是企划描述) |
+| gloryquest | gloryquest.tv | 有码 | | 单一制作商 (グローリークエスト); 按番号前缀路由; 站内只有较新的作品 |
+| nagae | nagae-style.com | 有码 | | 单一制作商 (ながえスタイル); 按番号前缀路由; 每部两次请求 (检索 + 详情) |
+| waap | waap.co.jp | 有码 | | ワープエンタテインメント集团 (ドリームチケット / NON / 光夜蝶 等); 按番号前缀路由; 每部两次请求; 只有发売月, 不写发行日 |
+| mousouzoku | mousouzoku-av.com | 有码 | | 妄想族 / エマニエル / AVS collector's 三集团; 按番号前缀路由 |
+| aurora | aurora-pro.com | 有码 | | オーロラプロジェクト・アネックス; 按番号前缀路由; 自动完成年龄确认, 同一时刻只处理一个请求 |
+| giga | giga-web.jp | 有码 | | 单一制作商; 自动完成年龄确认, 同一时刻只处理一个请求 |
 | kin8 | kin8tengoku.com | | | 单一制作商, 番号形如 `KIN8-1234`, 类型为欧美 |
 | fc2club | fc2club.top | | | 跳转镜像, 访问不稳定 |
+| wayback_dmm | web.archive.org | 有码 | | 兜底来源「存档：DMM」: 网页存档里的 DMM 旧详情页, 见下方说明 |
+| wayback_official | web.archive.org | 有码 | | 兜底来源「存档：官网」: 网页存档里的制作商官网旧页 (Will / Outvision 集团与 KMP), 见下方说明 |
+| avwiki | av-wiki.net | 有码 | | 兜底来源「AV-wiki」: 按番号取的作品页, 见下方说明 |
+| sougouwiki_film | seesaawiki.jp | 有码 | | 兜底来源「wiki：素人系総合」: 素人系総合 wiki 的演员页 / 厂牌号段表, 见下方说明 |
+| minnano_film | minnano-av.com | 有码 | | 兜底来源「みんなのAV：作品」: 经演员页找到的作品页, 见下方说明 |
 
 giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录或离线片商库), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
+
+**兜底来源** wayback_dmm / wayback_official 不参与普通的取值顺序: 只在前两段结束后, DMM 没有查到、或简介 / 封面 / 剧照 / 演员仍有空缺时才发请求 (每部最多几次存档查询与一次取页, 直连、每 4 秒一次). 取回的页面要先与其它站的日期、时长、演员、标题核对, 至少两项一致且没有冲突才算同一部影片, 否则丢弃并在任务结果里写明原因 (不进审核); 通过的只补空着的字段, 字段来源显示「存档：DMM」「存档：官网」, 不覆盖已有的值. 存档里的 DMM 页只到 2020 年前后, 官网页要看存档有没有留着. 兜底来源在设置里单独一项「兜底来源（第三段）」(`rescue_routes`), 默认有码 wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase, 已保存过类型路由的设置也照样生效. **所有适用的兜底来源都会请求** (不再是补到第一个就停), 取回的结果先各自核对身份, 再互相印证后才采用: 演员取至少两个来源都有的名字, 只有一个来源给出时照用但在任务结果里提示「单一来源」, 几个来源的名单完全没有共同名字就都不采用; 日期、时长、标题等一致就用最靠前的来源, 不一致也用最靠前的并提示「字段分歧」. 演员核对只看非男优: 前两段只有男优时, 演员这一项不参与是否同一部的判断. sougouwiki_film 和 minnano_film 通过演员页找作品, 演员页必须列出本次番号才算命中, 同名不同人不会混入. 任务结果面板会逐站列出采用 / 未采用 / 没查到 / 出错 / 超时及字段来源. 兜底来源只补空字段 (多个兜底站给了同一字段时, 多数一致的优先, 其次按顺序最靠前的), 要与其它站至少两项 (日期 / 时长 / 演员 / 标题) 一致且没有冲突才采用; **avbase 只补演员** (名单里没有一个非男优时才请求, 男优不补). 存档来源在原始数据里记存档页网址与存档时间. 字段黑名单里列了某兜底站, 它就不能补该字段.
 
 ### 演员站点
 
@@ -149,24 +156,35 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 | sougouwiki | 资料来源 | 女 | seesaawiki.jp 上的素人系総合 wiki, 只提供艺名与作品番号, 用来判断演员改名; 限速约每 3 秒一次 |
 | gfriends | 头像来源 | 女 | GitHub 上的 gFriends 头像仓库 |
 
-## 类型路由 {#content-routes}
+## 类型路由与来源顺序 {#content-routes}
 
-「设置 → 影片刮削 → 类型路由」为每种内容类型设置一条有序站点列表. 它有两个作用:
+「设置 → 影片刮削 → 来源顺序 (按类型)」为每种内容类型设置一条有序站点列表. 它有三个作用:
 
 - **决定请求哪些站点**: 刮削只请求该类型路由中的站点. 字段优先级与字段排除不会增加请求.
-- **决定默认取值顺序**: 未单独设置的字段按路由顺序取值.
+- **决定默认取值顺序**: 未单独设置的字段按路由顺序取值, 排在前面的先用.
+- **决定旧 NFO 的位置**: 旧 NFO (`local_nfo`) 可放入列表并拖动调整位置; 导入旧 NFO 时, 它与网上来源不一致的字段按列表先后定值, 见 [从旧 NFO 导入](media-server.md#legacy-nfo). 不在列表里时排在最后.
 
-默认值:
+默认值 (同一档内按所列顺序):
 
 | 类型 | 默认路由 |
 |------|----------|
-| 有码 | dmm → javdb → javbus → official |
-| 无码 | javdb → javbus → avsox → freejavbt → 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo |
-| FC2 | javdb → fc2ppvdb → fc2 → freejavbt → airav |
+| 有码 | official → faleno → dahlia → deeps → gloryquest → nagae → waap → mousouzoku → aurora → giga → prestige → dmm → mgstage → r18dev → javlibrary → javbus → javdb |
+| 无码 | 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo → javdb → javbus → avsox → freejavbt |
+| FC2 | fc2 → fc2ppvdb → javdb → freejavbt → airav |
 | 国产 | iqqtv → javdb → airav → freejavbt |
 | 素人 | mgstage → dmm → javdb → javbus |
 | 欧美 | theporndb → javdb → freejavbt |
 | 动漫 | getchu → dmm → javdb |
+
+默认顺序为厂商官网 > DMM、MGS > JavLibrary > JavBus、JavDB, 默认路由不含旧 NFO (它排在最后, 不会被当作来源回灌). 片商专属站按番号前缀路由, 前缀不符的番号不发请求. 已保存过设置的用户不受默认值变化影响.
+
+### 首选来源 {#text-anchor}
+
+「设置 → 影片刮削 → 首选来源 (按类型)」为每种类型列出优先取值的站点 (默认只有有码类型的 dmm), 使同类影片的写法一致; 「首选来源适用的字段」决定哪些字段先取它们的值 (默认标题、简介、标签、系列、导演、制作商、发行商、时长, 不含演员与发行日期), 其余字段仍按来源顺序. 首选来源排在字段优先级之前, 并与类型路由求交: 不在路由中的站点无效, 被字段排除的站点同样不采用. 首选来源没有收录该片、被站级身份核对排除、返回乱码或与目标语言不符时, 按来源顺序取下一个站点.
+
+### 打码还原不了时换来源 {#unmask-swap}
+
+标题或简介里仍有无法还原的打码时, 按该字段的取值顺序改用第一个没有打码、且通过乱码与语言检查的来源, 并在任务结果的提示中记录原来源与新来源. 所有来源都有打码时保持原值并进入打码审核. 系列不做此处理. 导入旧 NFO 时只处理「按来源顺序定的字段」, 且取值按旧 NFO 在列表里的位置: 排在旧 NFO 之前的来源都有打码时改用旧 NFO 的值; 取值来自旧 NFO 的字段与已锁定的字段不换.
 
 把某个类型的路由清空即关闭该类型的刮削, 此时该类型的刮削任务失败并提示「没有可用来源」. 已禁用或未安装的插件来源可以留在路由中, 刮削时跳过.
 
@@ -180,7 +198,7 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 可设置的字段: 标题、演员、标签、发行日期、时长、导演、系列、制作商、发行商、剧情、海报、封面、预告片、剧照、评分.
 
 !!! example "示例"
-    有码影片使用默认路由 dmm → javdb → javbus → official, 并设置:
+    有码影片使用默认路由 dmm → javdb → javbus → official (兜底来源不参与字段优先级), 并设置:
 
     - 字段优先级 → 标题: javdb, airav
     - 字段排除 → 演员: dmm
@@ -408,7 +426,7 @@ r18dev 是离线数据源: r18.dev 以 PostgreSQL 数据包的形式发布完整
 2. 在「设置 → r18」中填写「PostgreSQL 连接串」(形如 `postgresql://user:pass@host:5432`) 与「数据包地址」(r18.dev 发布的数据包下载地址).
 3. 确认可以执行 `psql`: Docker 镜像已包含; 桌面版与源码安装需要自行安装 PostgreSQL 客户端, 不在 PATH 中时填写「psql 路径」.
 4. 在「任务 → 提交任务」中提交「R18 导入」. 需要定期更新时, 在「定时任务」中创建 R18 导入任务.
-5. 把 `r18dev` 加入需要的类型路由 (例如有码). r18dev 不在默认路由中.
+5. 默认只有有码路由包含 `r18dev`; 其它类型需要时手工加入类型路由.
 
 | 设置项 | 默认 | 说明 |
 |--------|------|------|

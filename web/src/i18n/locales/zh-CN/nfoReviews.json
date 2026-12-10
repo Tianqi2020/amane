@@ -94,6 +94,11 @@
     "resolved": "已处理",
     "confirmReplace": "库里已有的文件「{{path}}」会被挪进它所在库的 .amane_trash 回收目录 (可手动还原); 它所在的番号文件夹里没有别的视频时, 整个文件夹 (含 NFO、图片等) 一起挪进回收目录. 本次整理的文件继续整理. 确定?",
     "confirmKeepOld": "本次整理的文件「{{path}}」会被挪进它所在库的 .amane_trash 回收目录 (可手动还原); 它所在的番号文件夹里没有别的视频时, 整个文件夹一起挪进回收目录. 确定?",
+    "confirmDifferentFilms": "「{{number}}」会拆成两个条目: 本次整理的文件重新绑定到另一个条目 (没有就新建, 显示的番号不变), 两个文件都会重新刮削, 刮削时按各自旁边的旧 NFO 认定是哪一部片. 确定?",
+    "yearLabel": "这部片的年份",
+    "yearHint": "被拦下的文件旁的旧 NFO 里读不出年份时必须填; 填了就以这里为准, 用作新条目的区分.",
+    "yearInvalid": "年份只能留空或填 4 位数字 (1900-2100), 未提交",
+    "scrapeQueued": "已提交 {{num}} 个刮削任务",
     "gone": "已不在库中",
     "yes": "有",
     "no": "无",
@@ -105,7 +110,8 @@
       "replace": "已用新的替换",
       "keep_old": "已保留旧的",
       "keep_both": "两个都留",
-      "source_changed": "情况已变化"
+      "source_changed": "情况已变化",
+      "different_films": "已分别录入"
     },
     "actions": {
       "replace": "用新的替换",
@@ -114,7 +120,9 @@
       "groupCopies": "同一部片的多个备份",
       "groupMistake": "其中一个是误录",
       "onlyExisting": "只要库里已有的",
-      "onlyNew": "只要新的"
+      "onlyNew": "只要新的",
+      "groupDifferent": "同番号的两部不同的片",
+      "differentFilms": "两部都是真的，分别录入"
     },
     "file": {
       "new": "本次整理的文件",
@@ -265,6 +273,7 @@
       "show": "来源",
       "hide": "收起来源",
       "legacyNfo": "旧 NFO",
+      "manual": "手改",
       "more": "另有 {{num}} 部未列出",
       "inferred": "推断 (该字段的主取值站):",
       "inferredHint": "各站快照里都没有这个写法 (含经别名规则或译名改写前的原文), 只能确定这个字段在该片里主要取自哪个站",

@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...db.models import DuplicateResolution, DuplicateReviewStatus
 from ...organize.duplicates import ContentDifference, DuplicateVersion, NfoSummary, VersionSource
@@ -62,16 +62,23 @@ class DuplicateAction(StrEnum):
     """被拦下的文件移入回收目录."""
     KEEP_BOTH = "keep_both"
     """两个都留, 被拦下的文件继续整理."""
+    DIFFERENT_FILMS = "different_films"
+    """两部都是真的, 分别录入: 被拦下的文件绑到同号的另一个条目 (没有就新建), 两个文件都重新刮削."""
 
 
 class DuplicateResolveRequest(BaseModel):
     action: DuplicateAction
+    year: int | None = Field(default=None, ge=1900, le=2100)
+    """仅 ``different_films``: 被拦下的这部片的年份. 它旁边的旧 NFO 读不出年份时必须给, 否则 409; 给了就以它为准."""
 
 
 class DuplicateResolveResponse(BaseModel):
     review: DuplicateReviewItem
     organize_task_ids: list[int]
-    """放行后为被拦下的文件入队的整理任务; ``keep_old`` 时为空."""
+    """放行后为被拦下的文件入队的整理任务; ``keep_old`` 与 ``different_films`` 时为空
+    (后者的整理由刮削成功后的自动整理接上)."""
+    scrape_task_ids: list[int] = []
+    """``different_films`` 为两个文件入队的刮削任务; 其余动作为空."""
 
 
 class DuplicateMismatchResponse(BaseModel):
