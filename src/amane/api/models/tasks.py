@@ -18,8 +18,17 @@ from ...handlers import (
     DeleteResult,
     DiscardRestoreResult,
     DiscardResult,
+    FacetDedupPayload,
+    FacetDedupResult,
+    GenreCanonicalizePayload,
+    GenreCanonicalizeResult,
+    NfoFieldSyncResult,
+    NfoTagRepairPayload,
+    NfoTagRepairResult,
     OrganizePayload,
     OrganizeResult,
+    PosterUpscalePayload,
+    PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
     RefreshPayload,
@@ -34,9 +43,15 @@ from ...handlers import (
     SemanticIndexResult,
     SeriesRefreshPayload,
     SeriesRefreshResult,
+    TagTranslateLeftoverPayload,
+    TagTranslateLeftoverResult,
+    TagTranslationRepairPayload,
+    TagTranslationRepairResult,
     TestModeUndoResult,
     UpscalePayload,
     UpscaleResult,
+    VideoInfoBackfillPayload,
+    VideoInfoBackfillResult,
 )
 from ...parsing import ContentType, infer_content_type, parse_file_info
 
@@ -65,9 +80,17 @@ TaskResultPayload = Annotated[
     | SemanticIndexResult
     | SemanticBenchmarkResult
     | SeriesRefreshResult
+    | PosterUpscaleResult
     | TestModeUndoResult
     | DiscardResult
-    | DiscardRestoreResult,
+    | DiscardRestoreResult
+    | FacetDedupResult
+    | NfoFieldSyncResult
+    | NfoTagRepairResult
+    | GenreCanonicalizeResult
+    | VideoInfoBackfillResult
+    | TagTranslationRepairResult
+    | TagTranslateLeftoverResult,
     Field(discriminator="type"),
 ]
 """任务结果按任务类型判别; 各成员自带 `type` 字面量, 前端据此收窄."""
@@ -92,6 +115,15 @@ class TaskListItem(BaseModel):
     """TaskLink 出边数. 树节点是否可展开看这个."""
     child_status: TaskChildStatusCounts = Field(default_factory=TaskChildStatusCounts)
     """折叠节点据此标失败/运行数, 不必展开整层."""
+    pending_descendants: int = 0
+    """仍排队/运行中的后裔数 (含多层). 仅对已完成/失败的任务计算, 其余为 0;
+    大于 0 时「清除」会跳过该任务."""
+    failed_descendants: int = 0
+    """失败的后裔数 (含多层); 计算范围同 pending_descendants. 大于 0 且没有一并清除时「清除」会跳过该任务."""
+    translation_failed: bool = False
+    """刮削任务: 翻译服务出错、有字段仍是原文 (详情的结果里列出字段与原因)."""
+    translation_failed_descendants: int = 0
+    """翻译失败的后裔刮削任务数 (含多层); 计算范围同 pending_descendants."""
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -156,6 +188,13 @@ class TaskBatchRequest(BaseModel):
 class TaskBatchResponse(BaseModel):
     affected: int = 0
     skipped: int = 0
+    """未处理的总数 = skipped_status + skipped_pending_descendants + skipped_failed_descendants (delete 时)."""
+    skipped_status: int = 0
+    """状态不适用该操作 (如删除排队中的任务)."""
+    skipped_pending_descendants: int = 0
+    """仅 delete: 还有排队/运行中的后续任务, 为保住链根而跳过."""
+    skipped_failed_descendants: int = 0
+    """仅 delete: 后续任务有失败且本次没一起清除, 为保住链根而跳过."""
     missing: int = 0
     submitted: int = 0
     task_ids: list[int] = Field(default_factory=list)
@@ -164,6 +203,11 @@ class TaskBatchResponse(BaseModel):
 
 class TaskWorkerResponse(BaseModel):
     paused: bool
+    held_types: list[TaskType] = Field(default_factory=list, description="被挡住 (不认领) 的任务类型")
+
+
+class TaskWorkerHoldRequest(BaseModel):
+    types: list[TaskType] = Field(min_length=1, description="要挡住 / 放行的任务类型")
 
 
 class TaskResumeStatus(BaseModel):
@@ -300,6 +344,34 @@ class SeriesRefreshSubmission(SeriesRefreshPayload):
     type: Literal["series_refresh"]
 
 
+class PosterUpscaleSubmission(PosterUpscalePayload):
+    type: Literal["poster_upscale"]
+
+
+class FacetDedupSubmission(FacetDedupPayload):
+    type: Literal["facet_dedup"]
+
+
+class VideoInfoBackfillSubmission(VideoInfoBackfillPayload):
+    type: Literal["video_info_backfill"]
+
+
+class TagTranslationRepairSubmission(TagTranslationRepairPayload):
+    type: Literal["tag_translation_repair"]
+
+
+class NfoTagRepairSubmission(NfoTagRepairPayload):
+    type: Literal["nfo_tag_repair"]
+
+
+class GenreCanonicalizeSubmission(GenreCanonicalizePayload):
+    type: Literal["genre_canonicalize"]
+
+
+class TagTranslateLeftoverSubmission(TagTranslateLeftoverPayload):
+    type: Literal["tag_translate_leftover"]
+
+
 class SemanticIndexSubmission(BaseModel):
     type: Literal["semantic_index"]
     limit: int | None = Field(default=None, ge=1, description="单次最多处理的条目数; 空表示全库")
@@ -341,7 +413,14 @@ TaskSubmission = Annotated[
     | RescrapeSubmission
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission
-    | SeriesRefreshSubmission,
+    | SeriesRefreshSubmission
+    | PosterUpscaleSubmission
+    | FacetDedupSubmission
+    | NfoTagRepairSubmission
+    | GenreCanonicalizeSubmission
+    | VideoInfoBackfillSubmission
+    | TagTranslationRepairSubmission
+    | TagTranslateLeftoverSubmission,
     Field(discriminator="type"),
 ]
 
@@ -352,7 +431,8 @@ RoutineSubmission = Annotated[
     | R18ImportSubmission
     | RescrapeSubmission
     | SemanticIndexSubmission
-    | SeriesRefreshSubmission,
+    | SeriesRefreshSubmission
+    | PosterUpscaleSubmission,
     Field(discriminator="type"),
 ]
 
@@ -362,6 +442,25 @@ class TaskBatchSubmitRequest(BaseModel):
 
     submissions: list[TaskSubmission] = Field(min_length=1, max_length=1000)
     """上限是单次请求的任务条数, 与既有批量端点的 id 列表同口径."""
+
+
+class RetranslateRequest(BaseModel):
+    library_id: int | None = Field(default=None, description="只处理该库; 缺省为全部库")
+    dry_run: bool = Field(default=False, description="只统计并列出番号, 不建任务")
+
+
+class RetranslateResponse(BaseModel):
+    """简介仍含日文假名 (译文失败留原文) 的影片, 以及补救刮削的提交结果."""
+
+    matched: int
+    """简介没翻成、有关联文件的文件数."""
+    numbers: list[str]
+    """涉及的番号 (去重, 按文件顺序)."""
+    submitted: int = 0
+    """实际入队的刮削任务数; dry_run 时为 0."""
+    overwritten: int = 0
+    """其中覆盖了既有排队刮削任务载荷的条数."""
+    task_ids: list[int] = Field(default_factory=list)
 
 
 class TaskBatchSubmitResponse(BaseModel):

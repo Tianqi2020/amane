@@ -11,6 +11,7 @@ import {
 import {
   IconArrowLeft,
   IconArrowRight,
+  IconChecks,
   IconFilter,
   IconRefresh,
   IconSearch,
@@ -44,6 +45,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ListDefaultActions } from "@/components/common/list-default-actions";
 import { PageSizeSelect } from "@/components/common/page-size-select";
+import { SelectionBar } from "@/components/common/selection-bar";
 import { SortMenu } from "@/components/common/sort-menu";
 import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet-group";
 import {
@@ -51,8 +53,14 @@ import {
   type FilePhaseFilters,
   type HasFilesFilter,
 } from "@/components/media/facet-filter-controls";
+import {
+  type CompletenessFilter,
+  type CompletenessMode,
+} from "@/components/media/completeness-filter";
 import { MetaTable } from "@/components/media/meta-table";
+import { BatchDiscardActions } from "@/components/metadata/batch-discard";
 import { PosterGrid } from "@/components/media/poster-grid";
+import { useIdSelection } from "@/hooks/use-id-selection";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { EMBEDDING_KINDS, FACET_KINDS } from "@/lib/exhaustive-maps";
@@ -127,6 +135,22 @@ function MetaIndexPage() {
     definition: search.definition ?? null,
     content_type: search.content_type ?? null,
   };
+  // 切到「缺指定项」但还没勾选任何项时地址上没有可据以判断的参数, 模式暂存在本地.
+  const [itemsModePending, setItemsModePending] = useState(false);
+  const completenessMode: CompletenessMode =
+    search.missing != null || itemsModePending
+      ? "items"
+      : search.missing_required != null
+        ? "required"
+        : "any";
+  const completeness: CompletenessFilter = {
+    mode: completenessMode,
+    items: search.missing ?? [],
+    unscrapedOnly: search.missing_unscraped != null,
+  };
+  const completenessActive =
+    completenessMode === "required" ||
+    (completenessMode === "items" && completeness.items.length > 0);
   const phaseActive =
     filePhase.has_subtitle !== null ||
     filePhase.uncensored !== null ||
@@ -145,6 +169,7 @@ function MetaIndexPage() {
       vr !== null ||
       discarded !== null ||
       phaseActive ||
+      completenessActive ||
       libraryIds.length > 0 ||
       search.match_any != null,
   );
@@ -173,6 +198,9 @@ function MetaIndexPage() {
     mosaic: filePhase.mosaic ?? undefined,
     definition: filePhase.definition ?? undefined,
     content_type: filePhase.content_type ?? undefined,
+    missing: completenessMode === "items" ? search.missing : undefined,
+    missing_required: completenessMode === "required" ? true : undefined,
+    missing_unscraped: completenessActive && completeness.unscrapedOnly ? true : undefined,
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -251,6 +279,10 @@ function MetaIndexPage() {
   });
 
   const gridItems = useMemo(() => flattenUniquePages(gridQuery.data?.pages), [gridQuery.data]);
+  // 网格的多选 (表格视图自带多选, 见 MetaTable); 筛选条件变了就清空, 免得对屏幕外的影片批量操作.
+  const [selectMode, setSelectMode] = useState(false);
+  const gridSelection = useIdSelection(selectionScope);
+  const gridSelectedItems = gridItems.filter((item) => gridSelection.selected.has(item.id));
   const total = isList ? (listQuery.data?.total ?? 0) : (gridQuery.data?.pages[0]?.total ?? 0);
   const semanticHits = useMemo(() => {
     const map = new Map<number, SemanticHitInfo>();
@@ -390,6 +422,19 @@ function MetaIndexPage() {
     });
   }
 
+  function setCompletenessFilter(value: CompletenessFilter) {
+    setItemsModePending(value.mode === "items");
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        missing: value.mode === "items" && value.items.length > 0 ? value.items : undefined,
+        missing_required: value.mode === "required" ? "true" : undefined,
+        missing_unscraped: value.mode !== "any" && value.unscrapedOnly ? "true" : undefined,
+        page: 1,
+      }),
+    });
+  }
+
   function handleSort(field: MetadataSortField) {
     void navigate({
       search: (prev) => {
@@ -409,6 +454,7 @@ function MetaIndexPage() {
     vr !== null ||
     discarded !== null ||
     phaseActive ||
+    completenessActive ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
     search.kind != null ||
@@ -524,6 +570,20 @@ function MetaIndexPage() {
               <IconFilter size={16} />
             </HintedActionIcon>
           )}
+          {!isList && (
+            <HintedActionIcon
+              variant={selectMode ? "filled" : "default"}
+              size={36}
+              aria-pressed={selectMode}
+              onClick={() => {
+                if (selectMode) gridSelection.clear();
+                setSelectMode(!selectMode);
+              }}
+              label={selectMode ? t("batchDiscard.selectModeExit") : t("batchDiscard.selectMode")}
+            >
+              <IconChecks size={16} />
+            </HintedActionIcon>
+          )}
           {search.sort_by === "random" && !semanticMode && (
             <HintedActionIcon
               variant="default"
@@ -605,6 +665,8 @@ function MetaIndexPage() {
           onDiscardedChange={setDiscardedFilter}
           filePhase={filePhase}
           onFilePhaseChange={setFilePhaseFilter}
+          completeness={completeness}
+          onCompletenessChange={setCompletenessFilter}
         />
       }
     >
@@ -697,7 +759,7 @@ function MetaIndexPage() {
           {discarded !== null && (
             <BrowseFilterChip
               color="orange"
-              label={`${t("search.discarded")}: ${discarded ? t("search.yes") : t("search.no")}`}
+              label={t(discarded ? "search.discardedOnly" : "search.discardedExclude")}
               onRemove={() => setDiscardedFilter(null)}
             />
           )}
@@ -736,6 +798,17 @@ function MetaIndexPage() {
               onRemove={() => setFilePhaseFilter({ ...filePhase, content_type: null })}
             />
           )}
+          {completenessActive && (
+            <BrowseFilterChip
+              color="yellow"
+              label={`${t("completeness.section")}: ${
+                completenessMode === "required"
+                  ? t("completeness.modes.required")
+                  : completeness.items.map((item) => t(`completeness.items.${item}`)).join(" / ")
+              }${completeness.unscrapedOnly ? ` (${t("completeness.unscrapedOnly")})` : ""}`}
+              onRemove={() => setCompletenessFilter({ ...completeness, mode: "any" })}
+            />
+          )}
         </BrowseFilterSummary>
       )}
 
@@ -757,8 +830,34 @@ function MetaIndexPage() {
         />
       ) : (
         <>
+          {selectMode && (
+            <SelectionBar count={gridSelection.selected.size}>
+              <Button
+                size="xs"
+                variant="light"
+                disabled={gridItems.length === 0}
+                onClick={() => gridSelection.toggleAll(gridItems.map((item) => item.id))}
+              >
+                {t("batchDiscard.selectAllLoaded")}
+              </Button>
+              <Button
+                size="xs"
+                variant="default"
+                disabled={gridSelection.selected.size === 0}
+                onClick={gridSelection.clear}
+              >
+                {t("batchDiscard.clearSelection")}
+              </Button>
+              <BatchDiscardActions items={gridSelectedItems} onSubmitted={gridSelection.clear} />
+            </SelectionBar>
+          )}
           <PosterGrid
             layout="adaptive"
+            selection={
+              selectMode
+                ? { selected: gridSelection.selected, onToggle: gridSelection.toggleOne }
+                : undefined
+            }
             items={gridItems}
             loading={!seedReady || (gridQuery.isLoading && gridItems.length === 0)}
             emptyMessage={t("empty")}

@@ -4,10 +4,16 @@
 浏览器并保持; ``always`` 一律渲染; ``off`` 一律直连. 判定集中在 ``RenderPolicy``, 派生视图共享已切换的
 scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路径一律直连.
 ``get_json`` / ``get_bytes`` / ``download`` 永远直连, 不走 HTML 拦截启发式.
+
+``for_source`` 派生的视图带该来源的默认 cookie (``SiteConfig.cookie``): 视图上所有携带 cookie 的请求
+(含浏览器渲染与连通性探测) 在调用方未给时用默认值, 给了时按键合并, 调用方的同名键优先. 爬虫实现不必逐处传参.
+已过期的默认 cookie (``SiteConfig.cookie_expires``) 在每次请求发出前剔除, 不随时间推移才失效的设置重建.
+视图同时把站点代理 (``SiteConfig.proxy``) 随渲染请求交给浏览器通道; 直连请求的代理由 ``WebClient`` 按 host 解析.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -15,12 +21,18 @@ from urllib.parse import urlparse
 import structlog
 
 from ..enums import BrowserMode
+from ..net.challenge import ChallengeMemory, cookie_signature
 from ..net.connectivity import ConnectivityOutcome, probe_get
+from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
+from .login_probe import LoginProbe, LoginState, detect_login_state
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from pathlib import Path
+
+    from curl_cffi.requests import Response
+    from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
     from ..enums import BrowserBackendName
@@ -29,30 +41,43 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
+
+def _site_domains(urls: Iterable[str | None]) -> frozenset[str]:
+    domains: set[str] = set()
+    for url in urls:
+        host = urlparse(url).hostname if url else None
+        if host:
+            domains.add(registered_domain(host))
+    return frozenset(domains)
+
+
 # 渲染路径收尾前的网络静默上限: 挑战页与长轮询页面永远不会 idle, 到点就按当前正文继续.
 _NETWORK_IDLE_TIMEOUT_MS = 3000.0
 
 
 @dataclass
 class RenderPolicy:
-    """按来源的浏览器策略; 派生视图共享同一个 ``switched`` 集合."""
+    """按来源的浏览器策略; 派生视图共享同一份 ``memory`` (已确认被质询挡住的来源, 带过期与 cookie 签名)."""
 
     mode: BrowserMode
-    switched: set[str]
+    memory: ChallengeMemory
     available: Callable[[], bool]
 
-    def should_render(self, scope: str) -> bool:
+    def should_render(self, scope: str, signature: str = "", *, preset: bool = False) -> bool:
+        """``preset``: 视图自己的「已知必须过盾」, 不进共享记忆."""
         if self.mode is BrowserMode.ALWAYS:
             return True
-        return self.mode is BrowserMode.AUTO and scope in self.switched
+        return self.mode is BrowserMode.AUTO and (preset or self.memory.active(scope, signature))
 
-    def escalate(self, scope: str, reason: FailureReason | None) -> bool:
-        """直连结果命中 Cloudflare 挑战且策略允许时, 记下该 scope 并返回 True."""
-        if reason is not FailureReason.CLOUDFLARE_CHALLENGE:
+    def can_escalate(self) -> bool:
+        """直连遇质询时调用方是否能转浏览器: 只有 auto 且有可用后端才能, 此时直连层可以对质询快速失败."""
+        return self.mode is BrowserMode.AUTO and self.available()
+
+    def escalate(self, scope: str, reason: FailureReason | None, signature: str = "") -> bool:
+        """直连结果命中 Cloudflare 挑战且策略允许时, 记下该 scope (与当前 cookie 签名) 并返回 True."""
+        if reason is not FailureReason.CLOUDFLARE_CHALLENGE or not self.can_escalate():
             return False
-        if self.mode is not BrowserMode.AUTO or not self.available():
-            return False
-        self.switched.add(scope)
+        self.memory.add(scope, signature)
         return True
 
 
@@ -68,26 +93,53 @@ class HttpClient:
         browser_mode: BrowserMode = BrowserMode.AUTO,
         browser_backend: Sequence[BrowserBackendName] | None = None,
         browser_timeout: float = 30000.0,
-        browser_required: set[str] | None = None,
+        browser_required: ChallengeMemory | None = None,
+        needs_browser: bool = False,
+        default_cookies: Mapping[str, str] | None = None,
+        default_cookie_expires: Mapping[str, float] | None = None,
+        browser_proxy: str | None = None,
+        cookie_domains: frozenset[str] = frozenset(),
+        login_probe: LoginProbe | None = None,
     ):
         self._web = web
+        self._default_cookies = dict(default_cookies or {})
+        self._cookie_expires = dict(default_cookie_expires or {})
+        self._warned_expired: set[str] = set()
+        self._login_probe = login_probe
+        self._warned_logged_out = False
+        self._cookie_domains = cookie_domains
+        self._browser_proxy = browser_proxy
         self._browser = browser
         self._source = source
         self._browser_backend = tuple(browser_backend) if browser_backend else None
         self._browser_timeout = browser_timeout
         self._policy = RenderPolicy(
             mode=browser_mode,
-            switched=browser_required if browser_required is not None else set(),
-            available=lambda: browser is not None and bool(browser.resolve(browser_backend)),
+            memory=browser_required if browser_required is not None else ChallengeMemory(),
+            available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
         )
+        self._needs_browser = needs_browser
 
     @property
     def web_client(self) -> WebClient:
         """Shared low-level client exposed to trusted source plugins."""
         return self._web
 
-    def for_source(self, source: str, config: SiteConfig | None) -> HttpClient:
-        """派生绑定来源的视图; 无来源配置时返回原对象."""
+    def for_source(
+        self,
+        source: str,
+        config: SiteConfig | None,
+        urls: Iterable[str] = (),
+        login_probe: LoginProbe | None = None,
+        *,
+        needs_browser: bool = False,
+    ) -> HttpClient:
+        """派生绑定来源的视图; 无来源配置时返回原对象.
+
+        ``urls`` 是来源自身的入口地址 (profile), 与配置的 ``base_url`` 一起决定站点域名, 见 ``_merge_cookies``.
+        ``needs_browser`` 是 profile 声明的「已知必须过盾」: ``auto`` 下该视图直接走浏览器, 省掉每次先直连被拦的往返.
+        这只是视图自己的标志, 不写进共享记忆; 来源配了有效 cf_clearance 时不预切换 (直连可能放行), 命中质询才切换.
+        """
         if config is None:
             return self
         return HttpClient(
@@ -97,7 +149,106 @@ class HttpClient:
             browser_mode=config.use_browser,
             browser_backend=config.browser_backend,
             browser_timeout=self._browser_timeout,
-            browser_required=self._policy.switched,
+            browser_required=self._policy.memory,
+            needs_browser=needs_browser,
+            default_cookies=config.cookie,
+            default_cookie_expires=config.cookie_expires,
+            browser_proxy=config.proxy,
+            cookie_domains=_site_domains([*urls, config.base_url]),
+            login_probe=login_probe,
+        )
+
+    def _valid_default_cookies(self) -> dict[str, str]:
+        gone = expired_names(self._cookie_expires, time.time())
+        return {k: v for k, v in self._default_cookies.items() if k not in gone}
+
+    def _signature(self) -> str:
+        """当前视图有效默认 cookie 的签名: 质询记忆只在 cookie 不变时有效."""
+        return cookie_signature(self._valid_default_cookies())
+
+    def _preset(self) -> bool:
+        """profile 声明已知被挡, 且没有有效 cf_clearance 可能让直连放行: 一开始就走浏览器."""
+        return (
+            self._needs_browser
+            and self._policy.mode is BrowserMode.AUTO
+            and "cf_clearance" not in self._valid_default_cookies()
+            and self._policy.available()
+        )
+
+    def _should_render(self, scope: str) -> bool:
+        return self._policy.should_render(scope, self._signature(), preset=self._preset())
+
+    def _merge_cookies(self, url: str, cookies: Mapping[str, str] | None) -> dict[str, str] | None:
+        """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``.
+
+        默认 cookie 只发给站点域名 (入口地址与 ``base_url`` 的注册域) 及其子域; 其它主机 (图片 CDN、第三方)
+        不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 在站外照发, 但爬虫普遍传 ``cookies=self.cookies``
+        (已含配置的值): 站外 URL 上与默认 cookie 同名且同值的项一并剔除, 配置的值不外泄.
+        """
+        if not self._default_cookies:
+            return dict(cookies) if cookies else None
+        if not self._covers(url):
+            outside = {k: v for k, v in (cookies or {}).items() if self._default_cookies.get(k) != v}
+            return outside or None
+        now = time.time()
+        gone = expired_names(self._cookie_expires, now)
+        if gone:
+            self._warn_expired(gone)
+        defaults = {k: v for k, v in self._default_cookies.items() if k not in gone}
+        # 来源实例构造时的 cookie 副本 (``Crawler.cookies``) 也会带上已过期的同值项, 一并去掉.
+        given = {k: v for k, v in (cookies or {}).items() if not (k in gone and v == self._default_cookies.get(k))}
+        return {**defaults, **given} or None
+
+    def cookie_names(self, url: str, cookies: Mapping[str, str] | None = None) -> list[str]:
+        """请求 ``url`` 时实际会带上的 cookie 名 (已剔除过期项, 只有名字)."""
+        return sorted(self._merge_cookies(url, cookies) or {})
+
+    def _note_login_state(self, url: str, html: str) -> None:
+        """配了 cookie 的来源, 页面上却只见未登录标记时警告一次 (cookie 失效或被站点拒绝)."""
+        probe = self._login_probe
+        if probe is None or self._warned_logged_out or not self._default_cookies or not self._covers(url):
+            return
+        state, marker = detect_login_state(html, probe)
+        if state is LoginState.LOGGED_OUT:
+            self._warned_logged_out = True
+            logger.warning(
+                "site cookie configured but page looks logged out",
+                source=self._source,
+                marker=marker,
+                cookies=sorted(self._default_cookies),
+            )
+
+    def _warn_expired(self, names: frozenset[str]) -> None:
+        """每个来源每个 cookie 只警告一次, 日志只含名字."""
+        fresh = names - self._warned_expired
+        if fresh:
+            self._warned_expired |= fresh
+            logger.warning("site cookie expired, not sent", source=self._source, cookies=sorted(fresh))
+
+    def _covers(self, url: str) -> bool:
+        if not self._cookie_domains:
+            return True
+        host = (urlparse(url).hostname or "").lower()
+        return any(host == domain or host.endswith("." + domain) for domain in self._cookie_domains)
+
+    async def request(
+        self,
+        method: HttpMethod,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
+        allow_redirects: bool = True,
+        max_attempts: int | None = None,
+    ) -> Response:
+        """需要读取响应头的单次请求 (年龄确认、ETag 探测); 默认 cookie 与其它入口一致."""
+        return await self._web.request(
+            method,
+            url,
+            headers=headers,
+            cookies=self._merge_cookies(url, cookies),
+            allow_redirects=allow_redirects,
+            max_attempts=max_attempts,
         )
 
     async def get_text(
@@ -108,7 +259,9 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
     ) -> str:
-        return await self._web.get_text(url, headers=headers, cookies=cookies, encoding=encoding)
+        return await self._web.get_text(
+            url, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
+        )
 
     async def get_html(
         self,
@@ -120,14 +273,64 @@ class HttpClient:
         wait_for: str | None = None,
     ) -> str:
         """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
+        text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
+        self._note_login_state(url, text)
+        return text
+
+    async def _get_html(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None,
+        cookies: dict[str, str] | None,
+        encoding: str,
+        wait_for: str | None,
+    ) -> str:
         scope = self._scope(url)
-        if self._policy.should_render(scope):
+        signature = self._signature()
+        if self._policy.mode is BrowserMode.ALWAYS or self._preset():
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
+        if self._policy.memory.active(scope, signature) and self._policy.mode is BrowserMode.AUTO:
+            try:
+                return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
+            except RequestError as exc:
+                if exc.reason is FailureReason.CLOUDFLARE_CHALLENGE:
+                    raise
+                # 后端不可用 / 取页失败 (不是质询没过): 忘掉记忆, 直连试一次, 此次不再转浏览器.
+                logger.warning("browser fetch failed, falling back to direct", source=scope, error=exc.message)
+                self._policy.memory.discard(scope)
+                return await self._direct_html(
+                    url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for, may_escalate=False
+                )
+        return await self._direct_html(
+            url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for, may_escalate=True
+        )
+
+    async def _direct_html(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None,
+        cookies: dict[str, str] | None,
+        encoding: str,
+        wait_for: str | None,
+        may_escalate: bool,
+    ) -> str:
+        scope = self._scope(url)
+        signature = self._signature()
+        # 只有调用方真能转浏览器时, 直连层才对质询快速失败 (否则换指纹 / 重试照旧).
+        fast = may_escalate and self._policy.can_escalate()
         try:
-            text = await self.get_text(url, headers=headers, cookies=cookies, encoding=encoding)
+            text = await self._web.get_text(
+                url,
+                headers=headers,
+                cookies=self._merge_cookies(url, cookies),
+                encoding=encoding,
+                challenge_fails_fast=fast,
+            )
         except RequestError as exc:
             # Cloudflare 挑战页常以 403 返回, 直连层把它当 HTTP 失败抛出; 正文判定已写进 ``reason``.
-            if self._policy.escalate(scope, exc.reason):
+            if may_escalate and self._policy.escalate(scope, exc.reason, signature):
                 return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
             raise
         reason = classify_block(text)
@@ -135,7 +338,7 @@ class HttpClient:
             if wait_for is not None:
                 logger.debug("wait_for ignored on direct response", url=url, selector=wait_for)
             return text
-        if self._policy.escalate(scope, reason):
+        if may_escalate and self._policy.escalate(scope, reason, signature):
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
         raise SourceError(reason, detail=url)
 
@@ -149,7 +352,9 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
-        text = await self._web.post_text(url, data=data, headers=headers, cookies=cookies, encoding=encoding)
+        text = await self._web.post_text(
+            url, data=data, headers=headers, cookies=self._merge_cookies(url, cookies), encoding=encoding
+        )
         reason = classify_block(text)
         if reason is not None:
             raise SourceError(reason, detail=url)
@@ -162,10 +367,16 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.get_json(url, headers=headers, cookies=cookies)
+        return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(url, cookies))
 
-    async def get_bytes(self, url: str, *, headers: dict[str, str] | None = None) -> bytes:
-        return await self._web.get_bytes(url, headers=headers)
+    async def get_bytes(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
+    ) -> bytes:
+        return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(url, cookies))
 
     async def post_json(
         self,
@@ -173,8 +384,9 @@ class HttpClient:
         *,
         json: Any,
         headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
     ) -> Any:
-        return await self._web.post_json(url, json=json, headers=headers)
+        return await self._web.post_json(url, json=json, headers=headers, cookies=self._merge_cookies(url, cookies))
 
     async def _render(
         self,
@@ -194,12 +406,13 @@ class HttpClient:
             url,
             scope=self._scope(url),
             backend=self._browser_backend,
-            cookies=cookies,
+            cookies=self._merge_cookies(url, cookies),
             headers=headers,
             wait_for=wait_for,
             timeout=timeout if timeout is not None else self._browser_timeout,
             # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
             network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
+            proxy=self._browser_proxy,
         )
         if html is None:
             raise RequestError(
@@ -215,10 +428,16 @@ class HttpClient:
     ) -> ConnectivityOutcome:
         """按本视图的请求形态探测: 渲染视图经浏览器, 否则单次 HTTP GET; auto 命中挑战后切换."""
         scope = self._scope(url)
-        if self._policy.should_render(scope):
+        if self._should_render(scope):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
-        outcome = await probe_get(self._web, url, cookies=cookies, headers=headers)
-        if self._policy.escalate(scope, outcome.reason):
+        outcome = await probe_get(
+            self._web,
+            url,
+            cookies=self._merge_cookies(url, cookies),
+            headers=headers,
+            challenge_fails_fast=self._policy.can_escalate(),
+        )
+        if self._policy.escalate(scope, outcome.reason, self._signature()):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
         return outcome
 

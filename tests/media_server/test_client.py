@@ -20,7 +20,7 @@ from amane.media_server import (
     normalize_person_name,
 )
 
-_CONFIG = MediaServerConfig(kind="jellyfin", url="http://media.local:8096/", api_key="secret")
+_CONFIG = MediaServerConfig(url="http://media.local:8096/", api_key="secret")
 
 
 def _person_dto(

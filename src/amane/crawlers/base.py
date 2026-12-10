@@ -7,8 +7,11 @@ import structlog
 
 from ..enums import ActorGender
 from ..net.connectivity import ConnectivityOutcome
+from ..net.cookie_import import live_cookies
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
+from . import number_routing
 from .http import HttpClient
+from .login_probe import LoginProbe
 
 if TYPE_CHECKING:
     from ..aggregate.engine import CrawlerLike
@@ -39,6 +42,13 @@ class CrawlerProfile:
     # 与 capabilities (来源提供什么) 分开.
     traits: frozenset[SourceTrait] = field(default_factory=frozenset)
     genders: frozenset[ActorGender] | None = None
+    # 片商专属站的内置番号前缀表; ``None`` = 不按番号路由 (通用站). 用户可经站点设置补充或关闭, 见 ``number_routing``.
+    number_prefixes: frozenset[str] | None = None
+    # 登录探测声明; ``None`` = 该站不支持「测试登录」. 见 ``login_probe``.
+    login_probe: LoginProbe | None = None
+    # 该站点已知被 Cloudflare 质询挡住: ``use_browser=auto`` 时一开始就走浏览器 / solver, 不先直连试探 (白费一次
+    # 403 加请求). 来源配了 cookie 时仍先直连, 导入的 cf_clearance 可能让直连放行. 见 ``HttpClient.for_source``.
+    needs_browser: bool = False
 
     def effective_capabilities(self) -> frozenset[SourceCapability]:
         return self.capabilities or frozenset({SourceCapability.FILM_METADATA})
@@ -83,7 +93,7 @@ class Crawler(ABC):
         if self.config.base_url:
             self.base_url = self.config.base_url.rstrip("/")
 
-        for k, v in self.config.cookie.items():
+        for k, v in live_cookies(self.config.cookie, self.config.cookie_expires, time.time()).items():
             self.cookies[k] = v
 
     @property
@@ -112,6 +122,33 @@ class Crawler(ABC):
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
+
+    def routes_by_prefix(self) -> bool:
+        """是否按番号前缀路由 (专属站且站点设置没关 ``route_by_number``): 引擎只对这类被跳过的站做兜底放行."""
+        if self._profile.number_prefixes is None:
+            return False
+        config = self.config
+        return config is None or config.route_by_number
+
+    def fallback_enabled(self) -> bool:
+        """站点设置 ``fallback_route`` (默认开): 其它来源全无结果时允许被兜底放行."""
+        config = self.config
+        return config is None or config.fallback_route
+
+    def accepts(self, query: SearchQuery) -> bool:
+        """该来源是否值得为这个番号发请求; 聚合引擎对返回 ``False`` 的来源跳过 (不记失败, 不发任何请求).
+
+        通用站恒为真. 片商专属站按番号前缀路由: 前缀在内置表或站点设置 ``extra_number_prefixes`` 内才查;
+        站点设置 ``route_by_number`` 为 ``False`` 时不限制.
+        """
+        builtin = self._profile.number_prefixes
+        if builtin is None:
+            return True
+        config = self.config
+        if config is not None and not config.route_by_number:
+            return True
+        extra = config.extra_number_prefixes if config is not None else ()
+        return number_routing.matches(query.number, builtin, extra)
 
     async def check_connectivity(self) -> ConnectivityOutcome:
         """连通性自检: 缺省 GET ``base_url``, 用与刮削相同的视图 (渲染来源经浏览器, 其余直接请求).

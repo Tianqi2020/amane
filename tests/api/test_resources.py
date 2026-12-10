@@ -227,7 +227,6 @@ class TestProxyImage:
         secret = b'{"AccessKeyId": "secret"}'
         store = app.state.runtime.resource_store
         web_client = AsyncMock()
-        web_client.resolve_final_url = AsyncMock(side_effect=lambda url, **_: url)
 
         async def download(_url: str, dest: Path, **_kwargs: object) -> bool:
             dest.write_bytes(secret)

@@ -4,19 +4,34 @@
 否则下一次普通刮削会用网上值覆盖, 判定白做. 人工审核经 ``update_metadata(MANUAL)`` 写入, 不受锁影响.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from ..aggregate.models import AggregatedMetadata
-from ..aggregate.reconcile import DifferenceAssessment, FieldComparison, FieldValue, Verdict
+from ..aggregate.reconcile import (
+    DifferenceAssessment,
+    FieldComparison,
+    FieldValue,
+    Verdict,
+    majority_site,
+    majority_value,
+)
 from ..crawlers.models import FilmActor
-from ..db.models import IdentityVerdict, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from ..db.models import RULE_REASON_PREFIX, IdentityVerdict, Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from ..db.repo_types import MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
+from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
+
+NARROWED_NOTE_PREFIX = "已改用 "
+"""按与 NFO 一致的站点重新聚合后, 写进审核理由的那一行的开头 (``narrowed_note``); 重试据此认出「真的重新聚合过」."""
+
+
+def narrowed_note(kept: Iterable[str], dropped: Iterable[str]) -> str:
+    return f"{NARROWED_NOTE_PREFIX}{'、'.join(sorted(kept))} 的数据, 丢弃 {'、'.join(sorted(dropped))}"
 
 
 @dataclass
@@ -72,10 +87,15 @@ _CHOICE: dict[Choice, NfoReviewChoice] = {
     Choice.NFO: NfoReviewChoice.NFO,
     Choice.ONLINE: NfoReviewChoice.ONLINE,
     Choice.UNION: NfoReviewChoice.UNION,
+    # 多数站的值既不是 NFO 值也不是聚合的网上值, 库里没有对应的候选类别: 记为 CUSTOM, 值由 ``FieldComparison.majority`` 重算.
+    Choice.MAJORITY: NfoReviewChoice.CUSTOM,
 }
 
 
-def chosen_value(choice: NfoReviewChoice, nfo: FieldValue, online: FieldValue) -> FieldValue:
+def chosen_value(
+    choice: NfoReviewChoice, nfo: FieldValue, online: FieldValue, majority: FieldValue | None = None
+) -> FieldValue:
+    """``majority`` 是多数站的值 (``FieldComparison.majority``); 有它时 ``CUSTOM`` 取它."""
     match choice:
         case NfoReviewChoice.NFO:
             return nfo
@@ -86,7 +106,56 @@ def chosen_value(choice: NfoReviewChoice, nfo: FieldValue, online: FieldValue) -
                 raise ValueError("union applies to list fields only")
             return union_values(online, nfo)
         case NfoReviewChoice.CUSTOM:
-            raise ValueError("custom value has no candidate")
+            if majority is None:
+                raise ValueError("custom value has no candidate")
+            return majority
+
+
+def clean_chosen_tags(
+    field: MetadataField, value: FieldValue, rule_sets: Iterable[NfoTagRules], number: str
+) -> FieldValue:
+    """选定的候选值写库前再洗一遍标签: 旧记录里存的可能是还没清洗的生成型 / 拼坏标签; 其它字段与非列表值原样."""
+    if field is MetadataField.TAGS and isinstance(value, list):
+        return clean_imported_tags(value, rule_sets, number)
+    return value
+
+
+_FIELD_COLUMN = {"extrafanart": "extrafanart_urls", "score": "scores"}
+"""锁字段名与 ``Metadata`` 列名不同的两个; 其余同名."""
+
+
+def import_untouched(meta: Metadata, review: NfoFieldReview) -> bool:
+    """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过): 此时该字段的锁来自导入, 重新导入前可以解开.
+
+    人工写入不记 ``field_sources``, 无法直接认出; 改用「值仍等于导入写入的值」判定:
+    沿用旧 NFO (待审 / 选 NFO) 要求来源仍是旧 NFO 且值等于 ``nfo_value``; 选网上的值要求值等于 ``online_value``;
+    取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过, 保持锁定.
+    """
+    field = str(review.field)
+    current = getattr(meta, _FIELD_COLUMN.get(field, field), None)
+    from_nfo = (meta.field_sources or {}).get(field) == NFO_SOURCE
+    match review.choice:
+        case NfoReviewChoice.ONLINE:
+            return current == review.online_value
+        case NfoReviewChoice.UNION:
+            nfo, online = review.nfo_value, review.online_value
+            if not (isinstance(nfo, list) and isinstance(online, list)):
+                return False
+            return from_nfo and current == chosen_value(NfoReviewChoice.UNION, nfo, online)
+        case NfoReviewChoice.NFO | None:
+            return from_nfo and current == review.nfo_value
+        case NfoReviewChoice.CUSTOM:
+            # 只认大模型选「多数站的值」留下的行: 值等于用证据重算的多数站值, 来源仍是给出它的站点. 人工另填的 (MANUAL) 不算.
+            if review.status is not NfoReviewStatus.LLM or review.nfo_value is None or review.online_value is None:
+                return False
+            majority = majority_value(review.field, review.nfo_value, review.online_value, review.evidence)
+            if majority is None:
+                return False
+            return current == majority and (meta.field_sources or {}).get(field) == majority_site(
+                review.evidence, majority
+            )
+        case _:
+            return False
 
 
 def apply_import(
@@ -124,19 +193,21 @@ def apply_import(
                         online_value=c.online,
                         evidence=dict(c.evidence),
                         confidence=None,
-                        reason=f"规则: {c.rule}",
+                        reason=f"{RULE_REASON_PREFIX} {c.rule}",
                     )
                 )
             case Verdict.CONFLICT:
                 assert c.nfo is not None and c.online is not None
                 ruling = rulings.get(c.field)
                 decided = (
-                    ruling is not None and ruling.choice is not Choice.UNDECIDED and ruling.confidence >= min_confidence
+                    ruling is not None
+                    and ruling.choice is not Choice.UNDECIDED
+                    and (ruling.rule or ruling.confidence >= min_confidence)
                 )
                 if decided:
                     assert ruling is not None
                     choice: NfoReviewChoice | None = _CHOICE[ruling.choice]
-                    value = chosen_value(_CHOICE[ruling.choice], c.nfo, c.online)
+                    value = chosen_value(_CHOICE[ruling.choice], c.nfo, c.online, c.majority)
                     status = NfoReviewStatus.LLM
                 else:
                     # 待人工期间沿用旧 NFO: 媒体服务器里看到的与导入前一致.
@@ -144,7 +215,11 @@ def apply_import(
                     value = c.nfo
                     status = NfoReviewStatus.PENDING
                 set_field(meta, c.field, value)
-                if choice is not NfoReviewChoice.ONLINE:
+                if choice is NfoReviewChoice.CUSTOM:
+                    site = majority_site(c.evidence, value)
+                    if site is not None:
+                        meta.field_sources[str(c.field)] = site
+                elif choice is not NfoReviewChoice.ONLINE:
                     meta.field_sources[str(c.field)] = NFO_SOURCE
                 outcome.locked.add(c.field)
                 outcome.reviews.append(
@@ -157,12 +232,21 @@ def apply_import(
                         online_value=c.online,
                         evidence=dict(c.evidence),
                         confidence=ruling.confidence
-                        if ruling is not None and ruling.choice is not Choice.UNDECIDED
+                        if ruling is not None and ruling.choice is not Choice.UNDECIDED and not ruling.rule
                         else None,
-                        reason=ruling.reason if ruling is not None else "",
+                        reason=_reason(ruling, value, choice),
                     )
                 )
     return outcome
+
+
+def _reason(ruling: Ruling | None, value: FieldValue, choice: NfoReviewChoice | None) -> str:
+    """判定记录的理由; 选了「多数站的值」时附上该值, 界面上能看到它的来历."""
+    if ruling is None:
+        return ""
+    if choice is NfoReviewChoice.CUSTOM:
+        return f"{ruling.reason} [多数站的值: {value}]".strip()
+    return ruling.reason
 
 
 def metadata_update(name: MetadataField, value: FieldValue) -> MetadataFields:
@@ -229,6 +313,24 @@ def difference_summary(comparisons: Sequence[FieldComparison]) -> list[dict[str,
     return out
 
 
+IDENTITY_QUESTION_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, *_IDENTITY_SHOWN)
+"""交给大模型的身份问题涉及的字段 (``adjudicator.build_identity_block`` 取同一组)."""
+
+
+def identity_context(comparisons: Sequence[FieldComparison], shown: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """身份问题涉及、却没进差异摘要的字段 (两边一致或只有一边有值) 的两边取值, 带 ``context`` 标记.
+
+    与差异摘要存在同一列里, 让手动重试能原样重建当时的身份问题; 界面只显示没有标记的项.
+    """
+    listed = {str(item["field"]) for item in shown}
+    by_field = {c.field: c for c in comparisons}
+    return [
+        {"field": str(name), "nfo": c.nfo, "online": c.online, "context": True}
+        for name in IDENTITY_QUESTION_FIELDS
+        if str(name) not in listed and (c := by_field.get(name)) is not None
+    ]
+
+
 def judge_identity(
     assessment: DifferenceAssessment,
     comparisons: Sequence[FieldComparison],
@@ -253,11 +355,12 @@ def judge_identity(
         return None
     else:
         verdict, confidence, reason = IdentityVerdict.LOW_CONFIDENCE, identity.confidence, identity.reason
+    shown = difference_summary(comparisons)
     return IdentityFinding(
         verdict=verdict,
         confidence=confidence,
         reason=reason,
         file_duration=file_duration,
         difference_reasons=[str(r) for r in assessment.reasons],
-        differences=difference_summary(comparisons),
+        differences=[*shown, *identity_context(comparisons, shown)],
     )

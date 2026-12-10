@@ -2,20 +2,25 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NoReturn
 
-from sqlalchemy import Boolean, Column, Index, String, Text, UniqueConstraint, exists, func, or_, text
-from sqlalchemy.orm import Mapped
+from sqlalchemy import Boolean, Column, Index, String, Text, UniqueConstraint, event, exists, func, or_, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Mapped, Mapper
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import JSON, Field, SQLModel, col, select
 
 from ..enums import (
     ActorGender,
     DownloadableResource,
+    GenreMappingAction,
+    GenreMappingOrigin,
+    Language,
     LibraryAutomation,
     LibraryIngest,
     LibrarySeriesKind,
     LinkMode,
     MetadataField,
     MoveMode,
+    TaskType,
 )
 from ..library import (
     DEFAULT_SUBTITLE_EXTENSIONS,
@@ -28,10 +33,15 @@ from ..library import (
 from ..organize.path_templates import VIDEO_TEMPLATE_DEFAULT, ExtrafanartNameTemplate, PathTemplate
 from ..organize.strm_content import StrmContentTemplate
 from ..parsing import VR_TAGS, ContentType, Mosaic, StereoFormat, is_vr
+from ..utils.name_key import match_key as compute_match_key
 
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+# 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
+TASK_CANCEL_ERROR = "已由用户取消"
 
 
 class MediaFileStatus(StrEnum):
@@ -41,24 +51,26 @@ class MediaFileStatus(StrEnum):
     SKIP = "skip"
 
 
-class TaskType(StrEnum):
-    SCRAPE = "scrape"
-    ORGANIZE = "organize"
-    REFRESH = "refresh"
-    CLEANUP = "cleanup"
-    UPSCALE = "upscale"
-    R18_IMPORT = "r18_import"
-    ACTOR_SCRAPE = "actor_scrape"
-    RESCRAPE = "rescrape"
-    SCAN_INVALID = "scan_invalid"
-    DELETE = "delete"
-    SEMANTIC_INDEX = "semantic_index"
-    SEMANTIC_BENCHMARK = "semantic_benchmark"
-    ACTOR_PUSH = "actor_push"
-    TEST_MODE_UNDO = "test_mode_undo"
-    SERIES_REFRESH = "series_refresh"
-    DISCARD = "discard"
-    DISCARD_RESTORE = "discard_restore"
+class TaskGroupKind(StrEnum):
+    """请求分组的来源: 一次用户请求 (或一次定时运行) 派生的全部任务归一组."""
+
+    SCAN = "scan"
+    SUBMIT = "submit"
+    BATCH_SUBMIT = "batch_submit"
+    RESUME = "resume"
+    RETRY = "retry"
+    READJUDICATE = "readjudicate"
+    RETRANSLATE = "retranslate"
+    SCHEDULE = "schedule"
+    LOOSE = "loose"
+    HISTORY = "history"
+
+
+class TaskGroupStatus(StrEnum):
+    """组内仍有排队 / 运行中的任务为 ACTIVE, 否则 FINISHED. 缓存值, 以组内任务实际状态为准."""
+
+    ACTIVE = "active"
+    FINISHED = "finished"
 
 
 class RoutineType(StrEnum):
@@ -68,6 +80,7 @@ class RoutineType(StrEnum):
     RESCRAPE = "rescrape"
     SEMANTIC_INDEX = "semantic_index"
     SERIES_REFRESH = "series_refresh"
+    POSTER_UPSCALE = "poster_upscale"
 
 
 class TaskStatus(StrEnum):
@@ -395,8 +408,26 @@ def metadata_number_matches(number: Mapped[str]) -> ColumnElement[bool]:
     return col(Metadata.number).collate("NOCASE") == number
 
 
+class TaskGroup(SQLModel, table=True):
+    """一次请求一行: 任务页的列表单位. 归属只认 ``Task.group_id``, 不按任务号推断 (任务号会被复用)."""
+
+    __tablename__ = "task_groups"  # type: ignore[assignment]
+    # 清空后的组行会被删除: 禁止复用 id, 否则被删组的残留引用 (审核行里记的组号) 会指到别的请求.
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: TaskGroupKind = Field(index=True)
+    title: str = Field(default="")
+    """展示用的对象名 (库名 / 计划名 / 数量等); 来源的文案由前端按 kind 本地化."""
+    params: dict = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """发起参数摘要 (只放排查用的标量, 不放完整载荷)."""
+    status: TaskGroupStatus = Field(default=TaskGroupStatus.ACTIVE, index=True)
+    created_at: datetime = Field(default_factory=_utcnow, index=True)
+
+
 class Task(SQLModel, table=True):
     __tablename__ = "tasks"  # type: ignore[assignment]
+    __table_args__ = (Index("ix_tasks_group_status_finished", "group_id", "status", "finished_at"),)
 
     id: int | None = Field(default=None, primary_key=True)
     type: TaskType = Field(index=True)
@@ -408,6 +439,9 @@ class Task(SQLModel, table=True):
     priority: int = Field(default=0)
     # 链根 id: 根任务指向自己, 裸任务为 None. 按此列一次取出整链.
     root_task_id: int | None = Field(default=None, index=True)
+    # 所属请求分组 (``task_groups.id``, 不建外键: 与 root_task_id 同样, 免去 SQLite 重建大表).
+    # 后继任务继承父任务的组; 迁移前的存量任务归「历史任务」组.
+    group_id: int | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=_utcnow)
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -425,6 +459,11 @@ class TaskLink(SQLModel, table=True):
     key: str = Field(nullable=False)
     """父内后继语义键; UNIQUE(parent, key) 保证同父同名一条边."""
     created_at: datetime = Field(default_factory=_utcnow)
+
+
+def default_copy_resources() -> list[DownloadableResource]:
+    """新建库的 ``copy_resources`` 默认值: 全部资源, 不含预告片. 库创建的各条路径共用."""
+    return [r for r in DownloadableResource if r != DownloadableResource.trailer]
 
 
 class Library(SQLModel, table=True):
@@ -471,7 +510,7 @@ class Library(SQLModel, table=True):
     """ORGANIZE 时在视频同目录发现字幕的扩展名列表; 空列表关闭."""
     write_nfo: bool = Field(default=True)
     copy_resources: list[DownloadableResource] = Field(
-        default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
+        default_factory=default_copy_resources,
         sa_column=Column(JSON, nullable=False),
     )
     trailer_pattern: TrailerPattern = Field(default=DEFAULT_TRAILER_PATTERN, sa_column=Column(String, nullable=False))
@@ -498,6 +537,8 @@ class Schedule(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str | None = None
     cron: str = Field(nullable=False)
+    cron_local: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    """cron 的时区口径: 真按本机时间 (含夏令时) 解释, 假按 UTC. 迁移前的行为假, 新建行为真; 持久化格式契约."""
     task_type: RoutineType = Field()
     payload: dict = Field(default_factory=dict, sa_column=Column(JSON))
     enabled: bool = Field(default=True)
@@ -590,16 +631,18 @@ class Resource(SQLModel, table=True):
 # --- 分类索引 (爬取侧投影) ---
 #
 # Metadata 上 JSON/标量列仍是刮削与 NFO 真值; 下列实体 + 关联表是查询投影.
-# Actor 为一等人物实体 (孤儿保留): name 为展示名, 别名行在 ActorAlias; 跨名屏蔽见 FacetRule(block).
+# Actor 为一等人物实体 (孤儿保留, 仅 ``POST /maintenance/orphans`` 清理无资料且用户没动过的): name 为展示名, 别名行在 ActorAlias; 跨名屏蔽见 FacetRule(block).
 
 
 class Actor(SQLModel, table=True):
-    """人物元数据宿主; 无影片关联时保留. name 为展示名 (全局唯一); 别名见 ActorAlias."""
+    """人物元数据宿主; 无影片关联时保留 (孤儿清理只删无资料、用户没动过的). name 为展示名 (全局唯一); 别名见 ActorAlias."""
 
     __tablename__ = "actors"  # type: ignore[assignment]
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
 
     gender: ActorGender = Field(default=ActorGender.UNKNOWN, index=True)
     birthday: str | None = None
@@ -636,13 +679,15 @@ class ActorAlias(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", nullable=False, index=True)
     name: str = Field(nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     position: int = Field(default=0)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
 class Director(SQLModel, table=True):
-    """无影片关联时不自动删除."""
+    """无影片关联时不自动删除 (孤儿清理只删没收藏的; 见 ``db/repos/orphans.py``)."""
 
     __tablename__ = "directors"  # type: ignore[assignment]
 
@@ -660,6 +705,8 @@ class Tag(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     # 用户手工状态, 与刮削投影正交: 投影重建只按 name get-or-create.
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
@@ -671,6 +718,8 @@ class Studio(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -681,6 +730,8 @@ class Publisher(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -691,6 +742,8 @@ class Series(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, nullable=False, index=True)
+    #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
+    match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
@@ -721,6 +774,64 @@ class FacetRule(SQLModel, table=True):
     action: FacetRuleAction = Field()
     target_name: str | None = Field(default=None)
     created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class TagTranslation(SQLModel, table=True):
+    """标签译名表: 同一个原文 (按比对键) 在同一目标语言下固定同一个译名.
+
+    只存影片类型标签的译名; ``Metadata.tags`` 里是译文, 原文留在 ``raw`` 的站点快照里.
+    """
+
+    __tablename__ = "tag_translations"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("source_key", "target_lang", name="uq_tag_translations_key_lang"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    source: str = Field(nullable=False, index=True)
+    """规范原文: 第一次翻译时的写法."""
+    source_key: str = Field(nullable=False, index=True)
+    """``utils/name_key.py::match_key(source)``."""
+    translated: str = Field(nullable=False, index=True)
+    target_lang: Language = Field(nullable=False)
+    manual: bool = Field(default=False, nullable=False)
+    """用户改过; 为假表示翻译器给出的译名."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class GenreMapping(SQLModel, table=True):
+    """标签写法到 JavLibrary 类别表的映射; 同一个比对键 (先折新字体) 只有一行, 手动行优先且不被自动写入覆盖."""
+
+    __tablename__ = "genre_mappings"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    match_key: str = Field(nullable=False, unique=True, index=True)
+    """``parsing/genre_canon.py::genre_key(source_name)``."""
+    source_name: str = Field(nullable=False)
+    action: GenreMappingAction = Field(index=True)
+    code: str | None = Field(default=None)
+    """``map`` 的类别代码; ``review`` 时是建议类别 (不生效)."""
+    keep_name: str | None = Field(default=None)
+    """``keep`` 的规范名."""
+    origin: GenreMappingOrigin = Field(index=True)
+    confidence: float = Field(default=1.0)
+    reason: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    raw_names: list[str] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
+    )
+    """这个落库名字是从哪些原文翻出来的 (待审行: 影片上可能还留着原文, 改判生效时按原文一并找影片)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class GenreNameOverride(SQLModel, table=True):
+    """用户在界面改的类别中文显示名, 覆盖内置值; 删行即恢复默认."""
+
+    __tablename__ = "genre_name_overrides"  # type: ignore[assignment]
+
+    code: str = Field(primary_key=True)
+    zh_cn: str | None = Field(default=None)
+    zh_tw: str | None = Field(default=None)
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -809,7 +920,11 @@ class NfoReviewChoice(StrEnum):
     UNION = "union"
     """仅列表字段: 两边合并去重."""
     CUSTOM = "custom"
-    """人工另填的值."""
+    """人工另填的值; 或大模型选了「多数站的值」(值由各站原值重算, 见 ``FieldComparison.majority``)."""
+
+
+RULE_REASON_PREFIX = "规则:"
+"""规则定值的字段审核 (``LLM`` 状态、``confidence`` 为空) 的 ``reason`` 前缀; 这类行不加锁."""
 
 
 class NfoFieldReview(SQLModel, table=True):
@@ -835,6 +950,28 @@ class NfoFieldReview(SQLModel, table=True):
     """大模型给出的把握程度; 未经大模型时为 None."""
     reason: str = ""
     created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class UnmaskRecord(SQLModel, table=True):
+    """影片一个文本字段的打码 (和谐) 还原记录: 每处的判定、依据与待审项. 每部每字段一行, 重刮时整行替换.
+
+    形状见 ``aggregate/unmask.py::FieldUnmask``; ``original`` / ``restored`` 是日文原文还原前后 (简介入库的是译文).
+    """
+
+    __tablename__ = "unmask_records"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_unmask_records_metadata_field"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    field: MetadataField
+    original: str
+    restored: str
+    spans: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    pending: int = Field(default=0, index=True)
+    """待审处数."""
+    lexicon_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """判定时用的词表版本 (词表文件摘要); 词表改了据此找出按旧词表算的记录重算."""
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -870,6 +1007,8 @@ class SeriesFolderReview(SQLModel, table=True):
     """``PENDING`` 时为 None."""
     approved_series: str | None = None
     """``ACCEPT_NEW`` 时记下批准的系列值; 系列再变就不再算批准."""
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的整理所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -915,6 +1054,8 @@ class DuplicateReview(SQLModel, table=True):
     """``PENDING`` 时为 None."""
     approved_other_ids: list[int] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     """``KEEP_BOTH`` 时记下批准时的全部候选 id; 之后出现新的候选就重新拦下."""
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的整理所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -935,6 +1076,17 @@ class IdentityVerdict(StrEnum):
     """大模型判定是同一部, 但把握低于 ``nfo_import.min_confidence``."""
     UNAVAILABLE = "unavailable"
     """没有可用的大模型裁决器."""
+    DURATION = "duration"
+    """片长核对没过: 文件实际时长之和与影片标称片长 (``Metadata.runtime``) 相差超出容差. 与旧 NFO 导入无关, 不送大模型重试."""
+
+
+class IdentityReviewKind(StrEnum):
+    """身份审核的来源; 同一个文件可以同时有两种, 各管各的."""
+
+    NFO = "nfo"
+    """旧 NFO 导入没能确认视频就是刮到的这部片."""
+    DURATION = "duration"
+    """一份副本 (多段 CD 合计) 的实际片长与标称片长不符; 审核挂在这份副本编号最小的文件上, 门卡拦这份副本的全部文件."""
 
 
 class IdentityResolution(StrEnum):
@@ -945,12 +1097,14 @@ class IdentityResolution(StrEnum):
 
 
 class IdentityReview(SQLModel, table=True):
-    """旧 NFO 与网上数据差别很大, 且没能确认视频是刮到的这部片: 暂不整理, 待人工确认; 每个文件只有一行."""
+    """视频是不是刮到的这部片没能确认 (旧 NFO 与网上差别很大, 或实际片长与标称片长不符): 暂不整理, 待人工确认; 每个文件每种来源 (``kind``) 只有一行."""
 
     __tablename__ = "identity_reviews"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("media_file_id", "kind", name="uq_identity_reviews_media_file_kind"),)
 
     id: int | None = Field(default=None, primary_key=True)
-    media_file_id: int = Field(foreign_key="media_files.id", unique=True, ondelete="CASCADE")
+    media_file_id: int = Field(foreign_key="media_files.id", ondelete="CASCADE")
+    kind: IdentityReviewKind = Field(default=IdentityReviewKind.NFO)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
     verdict: IdentityVerdict
     confidence: float | None = None
@@ -965,8 +1119,14 @@ class IdentityReview(SQLModel, table=True):
     """差异摘要: 每项 ``{"field", "nfo", "online"}``."""
     status: IdentityReviewStatus = Field(index=True)
     resolution: IdentityResolution | None = None
+    group_id: int | None = Field(default=None, index=True)
+    """拦下它的任务所属的请求分组 (任务页按组聚合「等审核」); 放行后建的整理回到这一组."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+INTENT_MOVING = "move"
+INTENT_SIDECARS_PENDING = "sidecars_pending"
 
 
 class OrganizeIntent(SQLModel, table=True):
@@ -988,7 +1148,77 @@ class OrganizeIntent(SQLModel, table=True):
     dest_library_id: int | None = None
     move_mode: str | None = None
     """挪动方式 (``MoveMode`` 的值): 对账时只有「移动」才会补删源, 复制 / 链接方式两边都在是正常状态."""
+    phase: str = Field(default="move", sa_column_kwargs={"server_default": "move"})
+    """``move``: 挪动前写入, 路径提交后清除. ``sidecars_pending``: 对账已把路径补提交, 但 NFO / 链接 / 图片 / 字幕
+    还没写全, 记录保留到补排的整理成功落盘才清除 (用户在启动询问里丢弃补排的整理也不会丢掉这个标记, 下次启动再排)."""
     created_at: datetime = Field(default_factory=_utcnow)
+
+
+class ScrapeProvenance(SQLModel, table=True):
+    """影片的刮削来历: 各步骤最近一次执行时的设置指纹与代码版本; 每部影片一行.
+
+    步骤表与指纹口径见 ``observability/provenance.py``; 各步骤独立更新, 没执行过的步骤没有条目.
+    """
+
+    __tablename__ = "scrape_provenance"  # type: ignore[assignment]
+
+    metadata_id: int = Field(primary_key=True, foreign_key="metadata.id", ondelete="CASCADE")
+    code_version: str
+    """最近一次写入时的代码版本 (``build_info.code_version``)."""
+    task_id: int | None = None
+    """最近一次写入的任务; 任务行清理后仍保留该编号."""
+    updated_at: datetime = Field(default_factory=_utcnow)
+    stages: dict[str, dict[str, Any]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """步骤 -> ``{fingerprint, at, task_id, code_version}``."""
+    values: dict[str, dict[str, Any]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """步骤 -> 该步骤用到的设置值 (脱敏, 键为展平的叶子路径)."""
+
+
+class FacetDedupStatus(StrEnum):
+    PENDING = "pending"
+    MERGED = "merged"
+    """人工确认合并."""
+    REJECTED = "rejected"
+    """人工判定不是同一个."""
+    AUTO_MERGED = "auto_merged"
+    UNDONE = "undone"
+    RENAMED = "renamed"
+    """用户手动改过演员展示名的记录 (``source=manual``): 不进审核页, 只让 sougouwiki 之后不再改动这个展示名."""
+
+
+class FacetDedupSource(StrEnum):
+    KEY = "key"
+    """比对键相同, 确定性合并."""
+    RULE = "rule"
+    """规则候选 (括号拆分、前后缀), 没有大模型判定."""
+    LLM = "llm"
+    SOUGOUWIKI = "sougouwiki"
+    """演员刮削 / 存量核对时, sougouwiki 页面标题里同一人的其它艺名与最新艺名."""
+    MANUAL = "manual"
+    """用户的手动操作留下的记录 (目前只有改演员展示名)."""
+
+
+class FacetDedupReview(SQLModel, table=True):
+    """分类重名查重发现的一组「写法不同的同一个实体」; 自动合并与待人工确认的都在这里留一行."""
+
+    __tablename__ = "facet_dedup_reviews"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: FacetKind = Field(index=True)
+    names: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    counts: dict[str, int] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """名字 → 提出时的影片数快照."""
+    suggested_canonical: str | None = None
+    confidence: float | None = None
+    reason: str = ""
+    source: FacetDedupSource
+    status: FacetDedupStatus = Field(index=True)
+    decided_canonical: str | None = None
+    """实际合并成的标准名; 待审与已驳回为 None."""
+    affected: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """合并时被改写的影片与旧值 / 新值, 以及写下的别名来源, 供撤销; 形状见 ``db/repo_types.py::MergeRecord``."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    decided_at: datetime | None = None
 
 
 class AgentSessionStatus(StrEnum):
@@ -1066,6 +1296,8 @@ class SeriesCatalog(SQLModel, table=True):
     """最近一次刷新的错误; 成功则清空."""
     initialized: bool = Field(default=False, nullable=False)
     """首次刷新已完成. 之后新出现的作品才标 ``is_new``."""
+    subscribed_at: datetime | None = None
+    """订阅时间; 有值表示已订阅, 订阅的清单随每周刷新检查新片."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -1097,3 +1329,15 @@ class SeriesCatalogWork(SQLModel, table=True):
     first_seen_at: datetime = Field(default_factory=_utcnow)
     is_new: bool = Field(default=False, nullable=False)
     in_source: bool = Field(default=True, nullable=False)
+
+
+def _sync_match_key(
+    _mapper: Mapper[Any], _connection: Connection, target: Actor | ActorAlias | Tag | Studio | Publisher | Series
+) -> None:
+    target.match_key = compute_match_key(target.name)
+
+
+# 比对键随名字写入 / 改名自动维护: 所有经 ORM 的创建与改名路径 (含批量 ``add_all``) 都不必各自记得写它.
+for _keyed in (Actor, ActorAlias, Tag, Studio, Publisher, Series):
+    event.listen(_keyed, "before_insert", _sync_match_key)
+    event.listen(_keyed, "before_update", _sync_match_key)

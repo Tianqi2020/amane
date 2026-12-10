@@ -28,6 +28,7 @@ def mock_web():
 def mock_browser():
     browser = AsyncMock()
     browser.resolve = MagicMock(return_value=(BrowserBackendName.CAMOUFOX,))
+    browser.has_usable_backend = MagicMock(return_value=True)
     return browser
 
 
@@ -290,7 +291,7 @@ async def test_auto_source_without_browser_reports_challenge(mock_web):
 @pytest.mark.asyncio
 async def test_auto_source_with_disabled_backend_reports_challenge(mock_web):
     browser = MagicMock()
-    browser.resolve.return_value = ()
+    browser.has_usable_backend.return_value = False
     browser.get_page = AsyncMock()
     client = HttpClient(web=mock_web, browser=browser)
     view = client.for_source("minnano", SiteConfig())
@@ -376,3 +377,16 @@ async def test_check_auto_switches_on_challenge_and_stays(mock_web, mock_browser
 
     assert second.status is ConnectivityStatus.OK
     mock_web.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [None, "http://127.0.0.1:25980"], ids=["no_site_proxy", "site_proxy"])
+async def test_render_hands_site_proxy_to_browser(mock_web, mock_browser, proxy):
+    view = HttpClient(web=mock_web, browser=mock_browser).for_source(
+        "javdb", SiteConfig(use_browser=BrowserMode.ALWAYS, proxy=proxy)
+    )
+    mock_browser.get_page.return_value = ("<html><body>ok</body></html>", None)
+
+    await view.get_html("https://javdb.com/search")
+
+    assert mock_browser.get_page.await_args.kwargs["proxy"] == proxy

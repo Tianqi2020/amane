@@ -1,14 +1,16 @@
 """旧 NFO 与网上数据冲突时由大模型裁决.
 
-只允许在候选里选 (NFO 值 / 网上值 / 列表字段两边合并) 或判「无法判断」, 不允许编写新值:
-写进库的值必须有出处. 一部片的全部冲突字段合成一次请求. 输出约定为 JSON 正文而非工具调用,
+只允许在候选里选 (NFO 值 / 网上值 / 列表字段两边合并 / 单值字段的「多数站的值」) 或判「无法判断」, 不允许编写新值:
+写进库的值必须有出处. 一部片的冲突字段默认合成一次请求; 答复为空 / 无法解析 / 含拒答时,
+再拆成简介 (``PLOT_GROUP``) 与其余字段两组重问 (简介常带模型会拒答的内容), 一组失败不连累另一组. 输出约定为 JSON 正文而非工具调用,
 中转站与国内厂商对工具调用的支持参差不齐.
 请求失败、正文不是约定的 JSON、或某字段缺答时, 该字段一律判「无法判断」, 由调用方转人工; 不抛异常.
+简介组被模型明确拒答 (正文或「无法判断」的理由开头是拒绝) 时, 按固定规则保留 NFO 简介 (``PLOT_REFUSAL_REASON``), 不转人工.
 """
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -22,8 +24,9 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, U
 from pydantic_ai.models import Model
 
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
-from ..config import NfoImportConfig
+from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import MetadataField
+from .claude_cli import ClaudeCliClient, build_cli_client
 from .model import build_model
 
 logger = structlog.get_logger()
@@ -40,6 +43,8 @@ class Choice(StrEnum):
     ONLINE = "online"
     UNION = "union"
     """仅列表字段: 两边合并去重."""
+    MAJORITY = "majority"
+    """仅单值文本字段且各站快照里有「多数站的值」时: 采用多数站一致给出的写法 (``FieldComparison.majority``)."""
     UNDECIDED = "undecided"
 
 
@@ -47,9 +52,46 @@ class Ruling(BaseModel):
     choice: Choice
     confidence: float = Field(ge=0, le=1)
     reason: str = ""
+    rule: bool = False
+    """按固定规则定的 (拒答保留 NFO 简介、演员别名一致、演员兜底规则): 不看把握度, 落库时不记把握度."""
+    failed: bool = False
+    """该字段所在的一组请求失败或答复无法解析 (只在 ``choice`` 为 undecided 时): 手动重试不动记录, 刮削路径当作无法判断."""
 
 
 UNDECIDED = Ruling(choice=Choice.UNDECIDED, confidence=0, reason="")
+
+PLOT_GROUP: frozenset[MetadataField] = frozenset({MetadataField.PLOT})
+"""单独发一次请求的字段 (简介常带模型会拒答的内容)."""
+
+AUTO_RULE_PREFIX = "兜底规则:"
+"""规则裁决的理由前缀. 与 ``RULE_REASON_PREFIX`` ("规则:", 规则层定值且不加锁的行) 故意不同: 这类行加锁、清行时要解锁."""
+
+PLOT_REFUSAL_REASON = f"{AUTO_RULE_PREFIX} 模型拒答, 按规则保留 NFO 简介"
+"""简介组被拒答或答复无法解析时的固定规则: 旧 NFO 的简介是用户整理过的, 优先保留. 记入判定记录的理由."""
+
+_JUDGE_VERBS = r"(?!\s+(?:determine|judge|assess|evaluate|tell)\b)"
+"""「cannot determine / unable to tell」是正常的无法判断, 不算拒答."""
+_REFUSAL = re.compile(
+    r"^\s*(?:抱歉\s*[，,]\s*)?"
+    r"(?:I(?:\s+(?:won['’]t|will\s+not|(?:can['’]t|cannot|am\s+unable\s+to|am\s+not\s+able\s+to)" + _JUDGE_VERBS + ")"
+    r"|['’]m\s+(?:unable|not\s+able)\s+to" + _JUDGE_VERBS + ")"
+    r"|(?:I['’]m\s+sorry|Sorry),?\s+(?:but\s+)?I\s+(?:won['’]t|(?:can['’]t|cannot|am\s+unable(?:\s+to)?)"
+    + _JUDGE_VERBS
+    + ")"
+    + r"|I['’]m\s+sorry,?\s+but"
+    r"|我(?:不能|不会)(?:协助|评估|处理|帮助|帮你|回答这)|我无法(?:协助|处理|帮助|帮你|回答这)|无法协助|拒绝(?:评估|回答|处理))"
+)
+"""只匹配明确拒答的开头短语 (区分大小写, 开头可带「抱歉，」); 「我无法判断 / 评估 / 确定…」
+「I cannot determine…」「Sorry, it is unclear」是正常的无法判断, 不算."""
+
+
+def is_refusal(text: str | None) -> bool:
+    """正文 (或一条理由) 开头是明确拒绝: 「无法判断」「证据不足」这类正常的 undecided 理由不算."""
+    return bool(text) and _REFUSAL.match(_THINK.sub("", text or "")) is not None
+
+
+def plot_rule_ruling() -> Ruling:
+    return Ruling(choice=Choice.NFO, confidence=1.0, reason=PLOT_REFUSAL_REASON, rule=True)
 
 
 class SameFilm(StrEnum):
@@ -109,6 +151,23 @@ class IdentityAdjudicator(ConflictAdjudicator, Protocol):
         ...
 
 
+@runtime_checkable
+class CheckedAdjudicator(IdentityAdjudicator, Protocol):
+    """能区分「请求失败」与「大模型没把握」的裁决器: 请求失败 (冷却、找不到命令、接口报错) 或答复不是约定的 JSON 返回 None.
+
+    刮削路径不区分, 沿用把失败当作无法判断的 ``adjudicate`` / ``adjudicate_identity``;
+    手动重试要区分: 失败时不改任何记录.
+    """
+
+    async def try_adjudicate(
+        self, number: str, conflicts: Sequence[FieldComparison]
+    ) -> dict[MetadataField, Ruling] | None: ...
+
+    async def try_adjudicate_identity(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> Adjudication | None: ...
+
+
 _FIELD_LABEL: dict[MetadataField, str] = {
     MetadataField.TITLE: "标题",
     MetadataField.ACTORS: "演员",
@@ -130,6 +189,8 @@ SYSTEM_PROMPT = """你在核对日本成人影片的元数据. 同一番号有�
 - "nfo": 采用 nfo 的值;
 - "online": 采用 online 的值;
 - "union": 两边合并去重 (只允许用于演员、标签、导演这类列表字段);
+- "majority": 采用 majority 行的值 (只有题目给出 majority 行时才能选; 它是多数网站一致给出的写法,
+  nfo 与 online 都不对而 majority 对时选它);
 - "undecided": 证据不足, 无法判断.
 
 判断要点:
@@ -139,7 +200,7 @@ SYSTEM_PROMPT = """你在核对日本成人影片的元数据. 同一番号有�
 confidence 是 0 到 1 的把握程度, 拿不准时如实给低分.
 
 只输出一个 JSON 对象, 不要任何其它文字:
-{"rulings": [{"field": "<字段名>", "choice": "nfo|online|union|undecided", "confidence": 0.0, "reason": "<一句话理由>"}]}
+{"rulings": [{"field": "<字段名>", "choice": "nfo|online|union|majority|undecided", "confidence": 0.0, "reason": "<一句话理由>"}]}
 """
 
 IDENTITY_SYSTEM_PROMPT = """
@@ -180,6 +241,8 @@ def build_user_prompt(number: str, conflicts: Sequence[FieldComparison]) -> str:
         lines.append(f"字段 {c.field} ({label}, {kind})")
         lines.append(f"  nfo: {_render(c.nfo)}")
         lines.append(f"  online: {_render(c.online)}")
+        if c.majority is not None:
+            lines.append(f"  majority: {_render(c.majority)}")
         for site, value in c.evidence.items():
             lines.append(f"    evidence {site}: {_render(value)}")
         lines.append("")
@@ -208,54 +271,207 @@ class _IdentityAnswer(BaseModel):
     reason: str = ""
 
 
-def parse_identity(text: str | None) -> IdentityRuling:
-    """解析正文里的 ``identity`` 段. 缺答、格式不对、请求失败一律判「无法判断」."""
+def parse_identity_strict(text: str | None) -> IdentityRuling | None:
+    """解析正文里的 ``identity`` 段; 没有正文、不是约定的 JSON 或缺该段返回 None."""
     if not text:
-        return UNDECIDED_IDENTITY
+        return None
     match = _JSON_BLOCK.search(_THINK.sub("", text))
     if match is None:
-        return UNDECIDED_IDENTITY
+        return None
     try:
         raw = json.loads(match.group())
         part = _IdentityAnswer.model_validate(raw["identity"])
     except (ValueError, KeyError, TypeError, ValidationError) as e:
         logger.warning("adjudicator identity invalid", error=str(e)[:300])
-        return UNDECIDED_IDENTITY
+        return None
     return IdentityRuling(same_film=part.same_film, confidence=part.confidence, reason=part.reason)
 
 
-def parse_rulings(text: str | None, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
-    """解析模型正文. 缺答、未请求的字段、对单值字段给 union 都按「无法判断」处理."""
-    out: dict[MetadataField, Ruling] = {c.field: UNDECIDED for c in conflicts}
+def parse_identity(text: str | None) -> IdentityRuling:
+    """解析正文里的 ``identity`` 段. 缺答、格式不对、请求失败一律判「无法判断」."""
+    return parse_identity_strict(text) or UNDECIDED_IDENTITY
+
+
+def parse_rulings_strict(text: str | None, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling] | None:
+    """解析模型正文. 没有正文、不是约定的 JSON 返回 None; 缺答、未请求的字段、对单值字段给 union 按「无法判断」."""
     if not text:
-        return out
+        return None
     cleaned = _THINK.sub("", text)
     match = _JSON_BLOCK.search(cleaned)
     if match is None:
         logger.warning("adjudicator answer has no json", answer=cleaned[:200])
-        return out
+        return None
     try:
         answer = _Answer.model_validate_json(match.group())
     except ValidationError as e:
         logger.warning("adjudicator answer invalid", error=str(e)[:300])
-        return out
+        return None
+    out: dict[MetadataField, Ruling] = {c.field: UNDECIDED for c in conflicts}
+    majority = {c.field: c.majority for c in conflicts}
     for item in answer.rulings:
         if item.field not in out:
             continue
         if item.choice is Choice.UNION and item.field not in LIST_FIELDS:
             continue
+        if item.choice is Choice.MAJORITY and majority.get(item.field) is None:
+            continue
         out[item.field] = Ruling(choice=item.choice, confidence=item.confidence, reason=item.reason)
     return out
 
 
-class LLMAdjudicator:
+def parse_rulings(text: str | None, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+    """解析模型正文. 缺答、未请求的字段、对单值字段给 union 都按「无法判断」处理."""
+    parsed = parse_rulings_strict(text, conflicts)
+    return parsed if parsed is not None else {c.field: UNDECIDED for c in conflicts}
+
+
+def _refused(rulings: Mapping[MetadataField, Ruling]) -> bool:
+    """有字段「无法判断」的理由是明确拒答 (选了 nfo / online 等的理由里出现类似措辞不算)."""
+    return any(r.choice is Choice.UNDECIDED and is_refusal(r.reason) for r in rulings.values())
+
+
+def _failed(group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+    """请求失败或答复无法解析的一组: 判无法判断并标 ``failed``, 重试路径据此不动记录."""
+    return {c.field: Ruling(choice=Choice.UNDECIDED, confidence=0, failed=True) for c in group}
+
+
+def _group_rulings(text: str | None, group: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+    """一组字段的答复 (``text`` 为 None = 请求失败) 解析成裁决.
+
+    简介组: 明确拒答 (正文开头拒绝、或判无法判断而理由是拒答) 按固定规则保留 NFO 简介; 其余无法解析的算失败.
+    """
+    if text is None or not text.strip():
+        return _failed(group)  # 空正文多半是输出被截断, 不当拒答
+    plot = group[0].field in PLOT_GROUP
+    parsed = parse_rulings_strict(text, group)
+    if parsed is None:
+        if plot and is_refusal(text):
+            logger.info("adjudicator plot group refused, keep nfo plot by rule")
+            return {c.field: plot_rule_ruling() for c in group}
+        return _failed(group)
+    if plot and _refused(parsed):
+        logger.info("adjudicator plot group refused, keep nfo plot by rule")
+        return {c.field: plot_rule_ruling() for c in group}
+    return parsed
+
+
+def split_groups(conflicts: Sequence[FieldComparison]) -> list[list[FieldComparison]]:
+    """冲突字段分组: 简介单独一组, 其余一组; 空组不返回."""
+    plot = [c for c in conflicts if c.field in PLOT_GROUP]
+    rest = [c for c in conflicts if c.field not in PLOT_GROUP]
+    return [g for g in (rest, plot) if g]
+
+
+class _BaseAdjudicator:
+    """提示词与解析共用; 子类只实现 ``_ask``.
+
+    默认一部片的全部冲突字段 (含简介) 合成一次请求; 只有答复为空 / 无法解析 / 含拒答时, 才拆成「简介」与「其余」两组重问,
+    一组失败不连累另一组 (失败组的裁决带 ``failed``).
+    """
+
+    async def _ask(self, number: str, system: str, user: str) -> str | None:
+        """发一次请求取正文; 失败返回 None."""
+        raise NotImplementedError
+
+    async def _split(
+        self, number: str, conflicts: Sequence[FieldComparison], first_text: str | None
+    ) -> dict[MetadataField, Ruling] | None:
+        """合并请求不可用时按组重问. ``first_text`` 是合并请求的正文 (只有一组时直接复用它, 不重复提问); 每组都失败返回 None."""
+        groups = split_groups(conflicts)
+        out: dict[MetadataField, Ruling] = {}
+        for group in groups:
+            text = first_text if len(groups) == 1 and first_text is not None else None
+            if text is None:
+                text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, group))
+            out.update(_group_rulings(text, group))
+        return None if out and all(r.failed for r in out.values()) else out
+
+    async def try_adjudicate(
+        self, number: str, conflicts: Sequence[FieldComparison]
+    ) -> dict[MetadataField, Ruling] | None:
+        if not conflicts:
+            return {}
+        text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, conflicts))
+        if text is None:
+            return None
+        parsed = parse_rulings_strict(text, conflicts)
+        if parsed is not None and not _refused(parsed):
+            return parsed
+        return await self._split(number, conflicts, text)
+
+    async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
+        rulings = await self.try_adjudicate(number, conflicts)
+        return rulings if rulings is not None else _failed(conflicts)
+
+    async def _ask_identity(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> str | None:
+        head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
+        user = f"{head}\n{build_identity_block(number, question)}\n"
+        return await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
+
+    async def _identity_rulings(
+        self, number: str, conflicts: Sequence[FieldComparison], text: str | None
+    ) -> dict[MetadataField, Ruling] | None:
+        """身份请求的字段裁决: 合并请求答得好就用它; 无法解析或含拒答时, 字段另按组重问 (不带身份问题)."""
+        if not conflicts:
+            return {}
+        parsed = parse_rulings_strict(text, conflicts)
+        if text is not None and (parsed is None or _refused(parsed)):
+            return await self._split(number, conflicts, None)
+        return parsed
+
+    async def _identity_answer(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> tuple[dict[MetadataField, Ruling] | None, IdentityRuling | None]:
+        """合并的身份请求; 拿不到身份结论而冲突里有简介时, 去掉简介重问一次 (简介常是拒答的原因), 简介另按组处理.
+
+        返回 (字段裁决, 身份结论); 字段全部失败时裁决为 None, 身份拿不到时为 None.
+        """
+        text = await self._ask_identity(number, conflicts, question)
+        identity = parse_identity_strict(text)
+        plot = [c for c in conflicts if c.field in PLOT_GROUP]
+        if identity is not None or text is None or not plot:
+            return await self._identity_rulings(number, conflicts, text), identity
+        rest = [c for c in conflicts if c.field not in PLOT_GROUP]
+        retry_text = await self._ask_identity(number, rest, question)
+        identity = parse_identity_strict(retry_text)
+        rest_rulings = await self._identity_rulings(number, rest, retry_text)
+        if is_refusal(text):
+            plot_rulings: dict[MetadataField, Ruling] | None = {c.field: plot_rule_ruling() for c in plot}
+        else:
+            plot_rulings = await self._split(number, plot, None)
+        if rest_rulings is None and plot_rulings is None:
+            return None, identity
+        merged = {**(rest_rulings if rest_rulings is not None else _failed(rest))}
+        merged.update(plot_rulings if plot_rulings is not None else _failed(plot))
+        return merged, identity
+
+    async def try_adjudicate_identity(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> Adjudication | None:
+        rulings, identity = await self._identity_answer(number, conflicts, question)
+        if identity is None or rulings is None:
+            return None
+        return Adjudication(rulings=rulings, identity=identity)
+
+    async def adjudicate_identity(
+        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
+    ) -> Adjudication:
+        # 刮削路径: 字段裁决与身份判断各算各的, 一边漏答不拖累另一边.
+        rulings, identity = await self._identity_answer(number, conflicts, question)
+        return Adjudication(
+            rulings=rulings if rulings is not None else _failed(conflicts), identity=identity or UNDECIDED_IDENTITY
+        )
+
+
+class LLMAdjudicator(_BaseAdjudicator):
     def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
         self._model = model
         # 与翻译相同: LLM 端点独立限速, 桶容量 1.
         self._limiter = AsyncLimiter(1, 1 / rate_limit)
 
     async def _ask(self, number: str, system: str, user: str) -> str | None:
-        """发一次请求取正文; 失败返回 None."""
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system), UserPromptPart(content=user)])
         ]
@@ -265,26 +481,28 @@ class LLMAdjudicator:
             except Exception as e:
                 logger.warning("adjudicator request failed", number=number, error=str(e))
                 return None
-        return response.text
-
-    async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
-        if not conflicts:
-            return {}
-        text = await self._ask(number, SYSTEM_PROMPT, build_user_prompt(number, conflicts))
-        return parse_rulings(text, conflicts)
-
-    async def adjudicate_identity(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> Adjudication:
-        head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
-        user = f"{head}\n{build_identity_block(number, question)}\n"
-        text = await self._ask(number, SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT, user)
-        return Adjudication(rulings=parse_rulings(text, conflicts), identity=parse_identity(text))
+        return response.text or None
 
 
-def build_adjudicator(config: NfoImportConfig, *, proxy: str | None = None) -> LLMAdjudicator | None:
-    """未启用或缺密钥时返回 ``None``: 调用方把冲突全部转人工."""
-    if not config.llm_enabled or not config.api_key:
+class ClaudeCliAdjudicator(_BaseAdjudicator):
+    """经本机 Claude Code (订阅登录) 裁决, 不需要 API 密钥."""
+
+    def __init__(self, client: ClaudeCliClient) -> None:
+        self._client = client
+
+    async def _ask(self, number: str, system: str, user: str) -> str | None:
+        return await self._client.ask(number, system, user)
+
+
+def build_adjudicator(
+    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
+) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
+    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把冲突全部转人工."""
+    if not config.llm_enabled:
+        return None
+    if config.provider is NfoLlmProvider.CLAUDE_CLI:
+        return ClaudeCliAdjudicator(cli_client or build_cli_client(config))
+    if not config.api_key:
         return None
     http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
     model = build_model(

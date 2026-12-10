@@ -1,19 +1,15 @@
 """测试刮削期资源管线 materialize_images (选源/裁剪/就地超分)."""
 
-import asyncio
-import contextlib
 from typing import TYPE_CHECKING, cast
 
 import pytest
-import sqlalchemy.exc
 from PIL import Image
 
 from amane.config import HotSettings, ScrapingConfig, SrConfig
 from amane.enums import DownloadableResource
-from amane.media import CropRotation, ResourceStore, manual_crop_image, materialize_images
+from amane.media import CropRotation, ResourceStore, UpscaleOutcome, manual_crop_image, materialize_images
 from amane.media import pipeline as pipeline_mod
 from amane.parsing import ContentType
-from tests.helpers import LOAD_TOLERANT_TIMEOUT, await_for
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -53,12 +49,6 @@ class FakeClient:
             exif[274] = orientation
             img.save(dest, exif=exif)
         return True
-
-    async def get_filesize(self, url: str, **kwargs) -> int | None:
-        return None
-
-    async def resolve_final_url(self, url: str, **kwargs) -> str:
-        return url
 
 
 @pytest.mark.asyncio
@@ -174,46 +164,6 @@ async def test_poster_external_when_candidate_tall(resource_store: ResourceStore
 
 
 @pytest.mark.asyncio
-async def test_poster_size_probed_before_cover_upscale(
-    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """裁切判据按封面超分前的尺寸: 超分会把封面放大数倍, 拿超分后的高度比会把来源海报一概判矮.
-
-    封面 1000x706, 海报 422x600, 阈值 0.5: 600 / 706 ≈ 0.85 高于阈值, 应当保留来源海报.
-    """
-    from amane.sr.run import SrResult
-
-    async def fake_run_sr(inp: Path, out: Path, cfg: object, data_dir: Path, **kwargs: object) -> SrResult:
-        with Image.open(inp) as img:
-            Image.new("RGB", (img.width * 2, img.height * 2), "green").save(out)
-        return SrResult(success=True, output=out)
-
-    monkeypatch.setattr(pipeline_mod, "run_SR", fake_run_sr)
-
-    client = FakeClient({"https://s/t.jpg": (1000, 706), "https://s/p.jpg": (422, 600)})
-    cfg = HotSettings(
-        sr=SrConfig(enabled=True),
-        scraping=ScrapingConfig(field_priority={}, poster_crop_skip_ratio=0.5),
-    )
-
-    out = await materialize_images(
-        ["https://s/p.jpg"],
-        ["https://s/t.jpg"],
-        [],
-        resource_store,
-        cast("WebClient", client),
-        cfg,
-        tmp_path,
-        content_type=ContentType.CENSORED,
-    )
-
-    assert out.poster_urls == ["https://s/p.jpg"]  # 来源海报保留, 没有从封面裁切
-    thumb = await resource_store.get_by_url("https://s/t.jpg")
-    assert thumb is not None and thumb.meta is not None and "sr" in thumb.meta
-    assert Image.open(resource_store.full_path(thumb)).size == (2000, 1412)  # 封面仍照常超分
-
-
-@pytest.mark.asyncio
 async def test_no_poster_source_crops_from_thumb(resource_store: ResourceStore, tmp_path: Path):
     """无 poster 候选 → 从 thumb 裁剪 (内部 URL)."""
     client = FakeClient({"https://s/t.jpg": (800, 538)})
@@ -306,22 +256,26 @@ async def test_empty_sources(resource_store: ResourceStore, tmp_path: Path):
     assert out.trailer_urls == []
 
 
+async def _upscale_2x(store: ResourceStore, locator: str) -> None:
+    """模拟批量超分任务对一份资源的就地放大 (2x, 记 sr 标记)."""
+    record = await store.get_by_url(locator)
+    assert record is not None
+
+    async def producer(src: Path, out: Path) -> bool:
+        with Image.open(src) as img:
+            Image.new("RGB", (img.width * 2, img.height * 2), "green").save(out)
+        return True
+
+    assert await store.upscale_in_place(record, {"scale": 2}, producer) is UpscaleOutcome.UPSCALED
+
+
 @pytest.mark.asyncio
-async def test_eager_sr_overwrites(resource_store: ResourceStore, tmp_path: Path, monkeypatch):
-    """sr.enabled 时, 低质图被就地超分 (meta 打 sr 标记)."""
-    from amane.sr.run import SrResult
-
-    async def fake_run_sr(inp, out, cfg, data_dir, **kwargs):
-        Image.new("RGB", (1600, 1076), "green").save(out)
-        return SrResult(success=True, output=out)
-
-    monkeypatch.setattr(pipeline_mod, "run_SR", fake_run_sr)
-
-    client = FakeClient({"https://s/t.jpg": (800, 538)})  # max=800 < 1200 → 超分
-    cfg = HotSettings()
-    cfg.sr.enabled = True
+async def test_scrape_never_upscales(resource_store: ResourceStore, tmp_path: Path):
+    """刮削主流程不再超分: 即使 sr.enabled, 低质图也原样落盘, 不打 sr 标记 (由 poster_upscale 任务补做)."""
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://s/p.jpg": (400, 600)})
+    cfg = HotSettings(sr=SrConfig(enabled=True))
     out = await materialize_images(
-        [],
+        ["https://s/p.jpg"],
         ["https://s/t.jpg"],
         [],
         resource_store,
@@ -330,137 +284,30 @@ async def test_eager_sr_overwrites(resource_store: ResourceStore, tmp_path: Path
         tmp_path,
         content_type=ContentType.CENSORED,
     )
-
-    thumb_res = await resource_store.get_by_url("https://s/t.jpg")
-    assert thumb_res is not None
-    assert thumb_res.meta is not None and "sr" in thumb_res.meta
-    assert out.thumb_urls == ["https://s/t.jpg"]  # URL 不变 (就地覆盖)
-
-
-class _GatedClient:
-    """伪 WebClient: 下载开始时登记并停住, 由调用方放行 — 钉住「判缓存 → 落盘」的窗口.
-
-    只有首次下载过闸: 后续下载直接落盘, 于是「谁在什么时候覆盖了同一路径」可被断言."""
-
-    def __init__(self, sizes: dict[str, tuple[int, int]], gate: asyncio.Future[None]):
-        self._sizes = sizes
-        self._gate = gate
-        self.downloaded: list[str] = []
-
-    async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
-        first = not self.downloaded
-        self.downloaded.append(url)
-        if first:
-            await self._gate  # 停在这里时缓存里还没有这条记录
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", self._sizes[url], "blue").save(dest)
-        return True
-
-    async def get_filesize(self, url: str, **kwargs: object) -> int | None:
-        return None
-
-    async def resolve_final_url(self, url: str, **kwargs: object) -> str:
-        return url
+    assert out.thumb_urls == ["https://s/t.jpg"]
+    for url, size in (("https://s/t.jpg", (800, 538)), ("https://s/p.jpg", (400, 600))):
+        record = await resource_store.get_by_url(url)
+        assert record is not None and "sr" not in record.meta
+        assert Image.open(resource_store.full_path(record)).size == size
+    assert not hasattr(pipeline_mod, "run_SR")
 
 
 @pytest.mark.asyncio
-async def test_concurrent_materialize_keeps_sr_result(
-    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """同一 URL 被两个影片任务并发物化: 后到的调用不得覆盖先落盘的超分结果.
-
-    第一个任务的下载停在闸门上 (缓存里还没有这条记录), 第二个任务同时越过缓存判据. 放行后第一个
-    任务走完下载 / 落库 / 超分, 第二个任务若仍去下载, 就把超分结果覆盖回原图, 其落库被 url UNIQUE
-    拒绝 — 磁盘退回原图而记录仍记 sr 标记.
-    """
-    from amane.config import ScrapingConfig
-    from amane.sr.run import SrResult
-
-    calls = 0
-
-    async def fake_run_sr(inp, out, cfg, data_dir, **kwargs):
-        nonlocal calls
-        calls += 1
-        Image.new("RGB", (1600, 1076), "green").save(out)
-        return SrResult(success=True, output=out)
-
-    monkeypatch.setattr(pipeline_mod, "run_SR", fake_run_sr)
-
-    gate = asyncio.get_running_loop().create_future()
-    client = _GatedClient({"https://s/t.jpg": (800, 538)}, gate)
-    cfg = HotSettings(
-        sr=SrConfig(enabled=True, max_bytes_threshold=64 * 1024),
-        scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb], field_priority={}),
-    )
-
-    async def run() -> None:
-        # 重复下载的落库被 url UNIQUE 拒绝: 文件已覆盖, 记录没写成 — 正是本用例要暴露的路径.
-        with contextlib.suppress(sqlalchemy.exc.IntegrityError):
-            await materialize_images(
-                [],
-                ["https://s/t.jpg"],
-                [],
-                resource_store,
-                cast("WebClient", client),
-                cfg,
-                tmp_path,
-                content_type=ContentType.CENSORED,
-            )
-
-    async def first_download_started() -> bool:
-        return bool(client.downloaded)
-
-    async def sr_done() -> bool:
-        return calls == 1
-
-    first = asyncio.create_task(run())
-    second = asyncio.create_task(run())
-    try:
-        await await_for(first_download_started, timeout=LOAD_TOLERANT_TIMEOUT)
-        gate.set_result(None)
-        # 等下载方完成超分再收尾: 覆盖点若存在, 就落在「磁盘已是超分结果」之后.
-        await await_for(sr_done, timeout=LOAD_TOLERANT_TIMEOUT)
-        await asyncio.gather(first, second)
-    finally:
-        if not gate.done():
-            gate.set_result(None)
-        await asyncio.gather(first, second, return_exceptions=True)
-
-    record = await resource_store.get_by_url("https://s/t.jpg")
-    assert record is not None
-    disk = resource_store.full_path(record)
-    assert record.meta is not None and "sr" in record.meta
-    assert resource_store._hash_file(disk) == record.content_hash
-    assert Image.open(disk).size == (1600, 1076)  # 磁盘是超分结果, 不是后写的原图
-    assert client.downloaded == ["https://s/t.jpg"]  # 记录写完即命中, 不重复下载
-    assert calls == 1
-
-
-@pytest.mark.asyncio
-async def test_posters_cached_after_upscale_still_skip_crop(
-    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+async def test_posters_cached_after_upscale_still_skip_crop(resource_store: ResourceStore, tmp_path: Path):
     """缓存回来的已超分封面仍按超分前的尺寸判定, 判据不能只在首次刮削成立.
 
     封面 1000x706 会被超分 (最长边 < 1200), 海报 700x1200 不会. 第二轮起封面在盘上已是
     2000x1412, 若只量盘上那份, 1200/1412 ≈ 0.85 会被判成偏矮而裁切.
     """
-    from amane.sr.run import SrResult
-
-    async def fake_run_sr(inp: Path, out: Path, cfg: object, data_dir: Path, **kwargs: object) -> SrResult:
-        with Image.open(inp) as img:
-            Image.new("RGB", (img.width * 2, img.height * 2), "green").save(out)
-        return SrResult(success=True, output=out)
-
-    monkeypatch.setattr(pipeline_mod, "run_SR", fake_run_sr)
-
     client = FakeClient({"https://s/t.jpg": (1000, 706), "https://s/p.jpg": (700, 1200)})
     cfg = HotSettings(
         sr=SrConfig(enabled=True),
         scraping=ScrapingConfig(field_priority={}, poster_crop_skip_ratio=0.9),
     )
 
-    for _ in range(2):
+    for rnd in range(2):
+        if rnd == 1:
+            await _upscale_2x(resource_store, "https://s/t.jpg")  # 两轮之间任务把封面放大
         out = await materialize_images(
             ["https://s/p.jpg"],
             ["https://s/t.jpg"],
@@ -479,24 +326,13 @@ async def test_posters_cached_after_upscale_still_skip_crop(
 
 
 @pytest.mark.asyncio
-async def test_short_poster_cached_after_upscale_still_crops(
-    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+async def test_short_poster_cached_after_upscale_still_crops(resource_store: ResourceStore, tmp_path: Path):
     """候选已被超分并缓存时仍按超分前的尺寸判矮: 盘上放大版会让它冒充够高而漏裁.
 
     首轮没有封面, 候选 400x600 走到「不裁」分支被超分成 800x1200 并缓存. 次轮来了一张
     1300x900 的封面 (最长边 ≥ 1200, 不超分): 判据若量盘上那份, 1200/900 ≈ 1.33 判成够高,
     而来源比例 600/900 ≈ 0.67 本该裁切.
     """
-    from amane.sr.run import SrResult
-
-    async def fake_run_sr(inp: Path, out: Path, cfg: object, data_dir: Path, **kwargs: object) -> SrResult:
-        with Image.open(inp) as img:
-            Image.new("RGB", (img.width * 2, img.height * 2), "green").save(out)
-        return SrResult(success=True, output=out)
-
-    monkeypatch.setattr(pipeline_mod, "run_SR", fake_run_sr)
-
     client = FakeClient({"https://s/t.jpg": (1300, 900), "https://s/p.jpg": (400, 600)})
     cfg = HotSettings(
         sr=SrConfig(enabled=True),
@@ -514,10 +350,13 @@ async def test_short_poster_cached_after_upscale_still_crops(
         tmp_path,
         content_type=ContentType.CENSORED,
     )
+    await _upscale_2x(resource_store, "https://s/p.jpg")
     poster = await resource_store.get_by_url("https://s/p.jpg")
     assert poster is not None and poster.meta is not None
-    assert poster.meta["sr"]["scale"] == 2  # 判裁切按它除回 400x600
-    assert Image.open(resource_store.full_path(poster)).size == (800, 1200)
+    assert poster.meta["sr"]["scale"] == 2
+    assert Image.open(resource_store.full_path(poster)).size == (400, 600)  # 盘上仍是原图, 成品另存
+    product = resource_store.sr_path(poster)
+    assert product is not None and Image.open(product).size == (800, 1200)
 
     # 次轮封面到位, 候选命中缓存: 判据须用来源比例而不是盘上放大版.
     out = await materialize_images(

@@ -7,13 +7,14 @@
 import pytest
 from pydantic import ValidationError
 
-from amane.config import LLMConfig
+from amane.config import HotSettings, LLMConfig
 from amane.config.manager import PROMPT_MAX_LENGTH
 from amane.enums import Language, MetadataField
 from amane.llm import TARGET_LANG_PLACEHOLDER, build_system_prompt
 
 _TITLE_HINT = "这是一部影片的标题, 翻译应简洁自然, 保留专有名词与番号."
 _PLOT_HINT = "这是一部影片的简介, 完整通顺地翻译全部内容."
+_TAGS_HINT = "这是影片的类型标签, 是简短的词或短语. 按影片类型的通用叫法翻译, 保持短语形式, 不要解释. 输入可能已是中文, 已是自然的简体中文就原样输出."
 _OUTPUT_CONSTRAINT = "只输出译文本身, 不要解释、不要引号、不要附加任何内容."
 
 
@@ -30,6 +31,8 @@ _ZH_TW = _instruction("繁體中文")
     [
         # 未配置: 指令 + 内置字段说明 + 输出约束
         (Language.ZH_CN, MetadataField.TITLE, None, None, f"{_ZH} {_TITLE_HINT} {_OUTPUT_CONSTRAINT}"),
+        # 标签有内置说明: 短语级、不解释
+        (Language.ZH_CN, MetadataField.TAGS, None, None, f"{_ZH} {_TAGS_HINT} {_OUTPUT_CONSTRAINT}"),
         # 无内置说明的字段: 不追加空说明, 也不留下多余空格
         (Language.ZH_CN, MetadataField.SCORE, None, None, f"{_ZH} {_OUTPUT_CONSTRAINT}"),
         # 自定义指令: 占位符替换为目标语言名
@@ -131,3 +134,40 @@ def test_llm_config_accepts_max_length_prompt() -> None:
     cfg = LLMConfig(system_prompt=at_limit, field_prompts={MetadataField.TITLE: at_limit})
     assert cfg.system_prompt == at_limit
     assert cfg.field_prompts[MetadataField.TITLE] == at_limit
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param({}, [MetadataField.TITLE, MetadataField.PLOT], id="默认只翻标题与简介"),
+        pytest.param({"translate_fields": ["title", "tags"]}, [MetadataField.TITLE, MetadataField.TAGS], id="可选标签"),
+        pytest.param({"translate_fields": ["tags", "tags"]}, [MetadataField.TAGS], id="重复去掉"),
+    ],
+)
+def test_llm_config_translate_fields(payload: dict, expected: list[MetadataField]) -> None:
+    assert LLMConfig.model_validate(payload).translate_fields == expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param(
+            {"translate_fields": ["title", "series", "tags", "series"]},
+            [MetadataField.TITLE, MetadataField.TAGS],
+            id="系列不翻译, 已勾的在加载时去掉",
+        ),
+        pytest.param({"translate_fields": ["series", "actors", "score"]}, [], id="全是不支持的字段得到空"),
+    ],
+)
+def test_unsupported_translate_fields_rejected_but_dropped_on_load(
+    payload: dict, expected: list[MetadataField]
+) -> None:
+    with pytest.raises(ValidationError):
+        LLMConfig.model_validate(payload)
+    assert HotSettings.load_lenient({"llm": payload}).llm.translate_fields == expected
+
+
+def test_llm_config_translate_fields_schema_lists_only_supported() -> None:
+    schema = LLMConfig.model_json_schema()
+    ref = schema["properties"]["translate_fields"]["items"]["$ref"]
+    assert sorted(schema["$defs"][ref.rsplit("/", 1)[-1]]["enum"]) == ["plot", "tags", "title"]

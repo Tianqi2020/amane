@@ -2,6 +2,7 @@
   "title": "设置",
   "tabs": {
     "scraping": "影片刮削",
+    "unmask": "打码还原",
     "rating": "综合评分",
     "media_server": "媒体服务器",
     "nfo": "NFO",
@@ -17,14 +18,19 @@
     "watermark": "水印",
     "semantic": "语义检索",
     "feature_tags": "功能标签",
+    "completeness": "信息完整度",
     "library_defaults": "默认模板",
     "test_mode": "测试模式",
-    "discard": "弃置"
+    "discard": "弃置",
+    "facet_dedup": "重名查重",
+    "video_info": "片长核对"
   },
   "sections": {
-    "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值",
+    "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值; 已写出的 NFO 不会随之改写",
+    "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
-    "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变"
+    "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
+    "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -110,10 +116,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -123,6 +131,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -134,10 +143,13 @@
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -145,15 +157,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -163,6 +178,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -174,10 +190,13 @@
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -185,6 +204,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -213,10 +233,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -226,6 +248,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -237,10 +260,13 @@
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -248,15 +274,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -266,6 +295,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -277,10 +307,13 @@
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -288,6 +321,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -326,10 +360,12 @@
         "description": "按站点单独设置",
         "options": {
           "airav": "airav",
+          "aurora": "aurora",
           "avbase": "avbase",
           "avsox": "avsox",
           "c0930": "c0930",
           "dahlia": "dahlia",
+          "deeps": "deeps",
           "dmm": "dmm",
           "faleno": "faleno",
           "fc2": "fc2",
@@ -339,6 +375,7 @@
           "getchu": "getchu",
           "gfriends": "gfriends",
           "giga": "giga",
+          "gloryquest": "gloryquest",
           "h0930": "h0930",
           "h4610": "h4610",
           "iqqtv": "iqqtv",
@@ -350,10 +387,13 @@
           "local_nfo": "旧 NFO",
           "mgstage": "mgstage",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
           "official": "official",
           "prestige": "prestige",
           "r18dev": "r18dev",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia",
           "xcity": "xcity",
           "1pondo": "1pondo",
@@ -361,6 +401,7 @@
           "10musume": "10musume",
           "pacopacomama": "pacopacomama",
           "muramura": "muramura",
+          "nagae": "nagae",
           "heyzo": "heyzo"
         },
         "$": {
@@ -410,6 +451,18 @@
           "api_token": {
             "label": "API Token",
             "description": "该站点专用的访问凭据"
+          },
+          "route_by_number": {
+            "label": "按番号路由",
+            "description": "只有番号前缀落在内置前缀表或下方补充前缀内才查该站; 关闭则每部片都查"
+          },
+          "fallback_route": {
+            "label": "兜底放行",
+            "description": "其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该站 (结果须核对番号, 并记为待审)"
+          },
+          "extra_number_prefixes": {
+            "label": "补充前缀",
+            "description": "并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号"
           },
           "official_routes": {
             "label": "制作商路由",
@@ -462,6 +515,10 @@
                 "en": "英文"
               }
             }
+          },
+          "cookie_expires": {
+            "label": "Cookie 过期时间",
+            "description": "由「导入 Cookie」写入, 不在界面编辑"
           }
         }
       },
@@ -480,10 +537,12 @@
         "$": {
           "options": {
             "airav": "airav",
+            "aurora": "aurora",
             "avbase": "avbase",
             "avsox": "avsox",
             "c0930": "c0930",
             "dahlia": "dahlia",
+            "deeps": "deeps",
             "dmm": "dmm",
             "faleno": "faleno",
             "fc2": "fc2",
@@ -493,6 +552,7 @@
             "getchu": "getchu",
             "gfriends": "gfriends",
             "giga": "giga",
+            "gloryquest": "gloryquest",
             "h0930": "h0930",
             "h4610": "h4610",
             "iqqtv": "iqqtv",
@@ -504,10 +564,13 @@
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
             "official": "official",
             "prestige": "prestige",
             "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -515,15 +578,18 @@
             "10musume": "10musume",
             "pacopacomama": "pacopacomama",
             "muramura": "muramura",
+            "nagae": "nagae",
             "heyzo": "heyzo"
           },
           "$": {
             "options": {
               "airav": "airav",
+              "aurora": "aurora",
               "avbase": "avbase",
               "avsox": "avsox",
               "c0930": "c0930",
               "dahlia": "dahlia",
+              "deeps": "deeps",
               "dmm": "dmm",
               "faleno": "faleno",
               "fc2": "fc2",
@@ -533,6 +599,7 @@
               "getchu": "getchu",
               "gfriends": "gfriends",
               "giga": "giga",
+              "gloryquest": "gloryquest",
               "h0930": "h0930",
               "h4610": "h4610",
               "iqqtv": "iqqtv",
@@ -544,10 +611,13 @@
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
               "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
               "official": "official",
               "prestige": "prestige",
               "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
+              "waap": "waap",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -555,6 +625,7 @@
               "10musume": "10musume",
               "pacopacomama": "pacopacomama",
               "muramura": "muramura",
+              "nagae": "nagae",
               "heyzo": "heyzo"
             }
           }
@@ -563,13 +634,6 @@
     },
     "media_server": {
       "label": "媒体服务器",
-      "kind": {
-        "label": "类型",
-        "options": {
-          "emby": "Emby",
-          "jellyfin": "Jellyfin"
-        }
-      },
       "url": {
         "label": "地址",
         "description": "服务器地址, 含协议、端口与可选子路径"
@@ -651,13 +715,21 @@
         "label": "刮削时自动读取旧 NFO",
         "description": "刮削媒体库里的文件时, 自动读取视频旁的旧 NFO 并与网上数据比对 (等同批量「导入旧 NFO」); 找不到旧 NFO 时照常刮削"
       },
+      "provider": {
+        "label": "裁决方式",
+        "description": "api: 用下面的 API 密钥与端点; claude_cli: 调用本机已登录订阅的 Claude Code (claude -p), 不需要密钥",
+        "options": {
+          "api": "API",
+          "claude_cli": "本机 Claude Code"
+        }
+      },
       "llm_enabled": {
         "label": "大模型裁决冲突",
         "description": "旧 NFO 与网上数据不一致时由大模型判断; 关闭或缺密钥时冲突全部转人工审核"
       },
       "api_key": {
         "label": "API 密钥",
-        "description": "上游服务的密钥; 只保存在本机配置"
+        "description": "上游服务的密钥; 只保存在本地配置. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "api_type": {
         "label": "API 类型",
@@ -665,20 +737,38 @@
           "chat": "Chat",
           "response": "Responses",
           "anthropic": "Anthropic"
-        }
+        },
+        "description": "接口类型. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "base_url": {
-        "label": "API 端点"
+        "label": "API 端点",
+        "description": "API 端点. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "model": {
         "label": "模型"
       },
       "rate_limit": {
-        "label": "每秒请求上限"
+        "label": "每秒请求上限",
+        "description": "每秒请求数. 裁决方式为 API 时使用; 分类查重始终使用这组设置"
       },
       "min_confidence": {
         "label": "转人工的把握阈值",
         "description": "大模型给出的把握程度 (0–1) 低于此值时转人工审核"
+      },
+      "cli_path": {
+        "label": "claude 路径",
+        "description": "留空则在 PATH 中查找 claude"
+      },
+      "cli_max_concurrency": {
+        "label": "claude 并发数",
+        "description": "同时运行的 claude 进程数 (1–16)"
+      },
+      "cli_timeout": {
+        "label": "claude 超时 (秒)"
+      },
+      "cli_workdir": {
+        "label": "claude 工作目录",
+        "description": "须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli"
       }
     },
     "network": {
@@ -744,25 +834,13 @@
           "description": "直连复用所用代理; 留空不走代理(与 solver 同出口)"
         }
       },
-      "chunked_threshold": {
-        "label": "分块阈值",
-        "description": "超过该大小(字节)时分块下载"
-      },
-      "chunk_size": {
-        "label": "分块大小",
-        "description": "每个分块的大小(字节)"
-      },
-      "concurrency": {
-        "label": "下载并发数",
-        "description": "最大并行分块下载数"
-      },
       "rate_limits": {
         "label": "速率限制",
-        "description": "按 Host (如 javdb.com) 限制请求速率, 优先级高于站点配置"
+        "description": "按主机名 (如 javdb.com) 限制每秒请求数, 须大于 0. 优先级高于站点设置; 填入带协议或端口的地址时会自动规整为主机名"
       },
       "default_rate_limit": {
-        "label": "默认速率限制",
-        "description": "未设置网站默认请求速率"
+        "label": "默认请求速率",
+        "description": "只对没有在「请求速率」和站点设置里单独配置过的主机生效 (如图片 CDN); 多数站点自带默认限速, 不受此项影响"
       }
     },
     "worker": {
@@ -787,6 +865,157 @@
         "label": "启动间隔",
         "description": "认领并启动一个任务后, 等待此秒数再认领下一个, 0 表示不等"
       },
+      "held_types": {
+        "label": "挡住的任务类型",
+        "description": "列在这里的任务类型不被认领（排队的留在队列里，已在运行的不受影响），即时生效。用于只放行一部分任务；也可在任务页放行",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
+          "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
+        },
+        "$": {
+          "options": {
+            "scrape": "刮削",
+            "organize": "整理",
+            "refresh": "扫描",
+            "cleanup": "清理",
+            "upscale": "超分",
+            "r18_import": "R18 导入",
+            "actor_scrape": "演员资料",
+            "rescrape": "重新刮削",
+            "scan_invalid": "扫描失效",
+            "delete": "删除",
+            "semantic_index": "语义索引",
+            "semantic_benchmark": "语义基准",
+            "actor_push": "演员推送",
+            "test_mode_undo": "撤销测试模式",
+            "series_refresh": "系列刷新",
+            "discard": "弃置",
+            "discard_restore": "弃置恢复",
+            "facet_dedup": "分类去重",
+            "nfo_field_sync": "NFO 字段同步",
+            "poster_upscale": "补做海报超分",
+            "tag_translation_repair": "修复译名与标签",
+            "genre_canonicalize": "收敛标签",
+            "video_info_backfill": "补读视频信息",
+            "tag_translate_leftover": "翻译残留标签",
+            "nfo_tag_repair": "清理旧 NFO 标签"
+          }
+        }
+      },
+      "type_concurrency": {
+        "label": "按类型的并发上限",
+        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」），没列出的类型只受「并发数」限制，默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
+          "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
+        }
+      },
+      "start_interval_exempt_types": {
+        "label": "不受启动间隔限制的任务类型",
+        "description": "列在这里的任务类型认领时不等「启动间隔」（默认为空，所有类型都要等）。例如选整理：整理几乎不联网，可连续认领，刮削仍按间隔、不会被整理推迟；仍受并发上限约束，即时生效",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
+          "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
+        },
+        "$": {
+          "options": {
+            "scrape": "刮削",
+            "organize": "整理",
+            "refresh": "扫描",
+            "cleanup": "清理",
+            "upscale": "超分",
+            "r18_import": "R18 导入",
+            "actor_scrape": "演员资料",
+            "rescrape": "重新刮削",
+            "scan_invalid": "扫描失效",
+            "delete": "删除",
+            "semantic_index": "语义索引",
+            "semantic_benchmark": "语义基准",
+            "actor_push": "演员推送",
+            "test_mode_undo": "撤销测试模式",
+            "series_refresh": "系列刷新",
+            "discard": "弃置",
+            "discard_restore": "弃置恢复",
+            "facet_dedup": "分类去重",
+            "nfo_field_sync": "NFO 字段同步",
+            "poster_upscale": "补做海报超分",
+            "tag_translation_repair": "修复译名与标签",
+            "genre_canonicalize": "收敛标签",
+            "video_info_backfill": "补读视频信息",
+            "tag_translate_leftover": "翻译残留标签",
+            "nfo_tag_repair": "清理旧 NFO 标签"
+          }
+        }
+      },
       "shutdown_timeout": {
         "label": "关闭超时",
         "description": "关闭时等待活跃任务完成的最长时间 (秒)"
@@ -808,12 +1037,33 @@
     },
     "sr": {
       "enabled": {
-        "label": "刮削时超分",
-        "description": "若关闭可用定时任务在空闲时超分"
+        "label": "允许批量超分",
+        "description": "刮削时不再超分; 开启后才能运行「补做海报超分」任务 (手动提交或定时), 它会集中处理库里还没超分的低分辨率海报. 关闭时该任务不运行"
       },
       "max_dim_threshold": {
-        "label": "超分尺寸阈值",
-        "description": "仅当图像长边小于此值时超分"
+        "label": "超分尺寸阈值 (长边)",
+        "description": "仅当图像长边小于此值时超分. 与「短边阈值」「文件大小阈值」须同时满足; 已超分的按原图判"
+      },
+      "min_short_side": {
+        "label": "超分短边阈值",
+        "description": "仅当图像短边小于此值时超分 (与长边阈值并存, 须同时满足)"
+      },
+      "outscale": {
+        "label": "放大倍数",
+        "description": "超分成品是原图的几倍大. 模型原生 4 倍, 取 2 / 3 倍时先放大再用 Lanczos 缩小到目标",
+        "options": {
+          "2": "2 倍",
+          "3": "3 倍",
+          "4": "4 倍"
+        }
+      },
+      "jpeg_quality": {
+        "label": "JPEG / WebP 质量",
+        "description": "成品由 Pillow 编码 (工具只出无损中间图); 仅 JPEG 与 WebP 使用"
+      },
+      "tile": {
+        "label": "分块大小",
+        "description": "0 为自动. 显存吃紧时可填 200 / 400 / 512; 分块大小不影响画质"
       },
       "max_bytes_threshold": {
         "label": "超分文件大小阈值 (字节)",
@@ -829,7 +1079,7 @@
       },
       "output_format": {
         "label": "输出格式",
-        "description": "超分后输出的图片格式",
+        "description": "超分成品的图片格式; 原图另存, 不会被覆盖",
         "options": {
           "jpg": "JPEG",
           "png": "PNG",
@@ -838,7 +1088,7 @@
       },
       "concurrency": {
         "label": "超分并发数",
-        "description": "同时运行的超分进程数上限, 过高会与本机其他 GPU 程序争抢显存"
+        "description": "同时运行的超分进程数上限 (全局, 跨任务), 过高会与本机其他 GPU 程序争抢显存"
       },
       "tta": {
         "label": "启用 TTA (测试时增强)",
@@ -872,7 +1122,7 @@
     "llm": {
       "enabled": {
         "label": "启用 LLM 翻译",
-        "description": "刮削时翻译文本字段"
+        "description": "刮削时翻译文本字段. 须同时填写 API 密钥才会翻译, 未填密钥与关闭等效"
       },
       "api_key": {
         "label": "API 密钥",
@@ -896,9 +1146,17 @@
       "rate_limit": {
         "label": "每秒请求上限"
       },
+      "max_concurrency": {
+        "label": "最大并发请求数",
+        "description": "同时在途的翻译请求数, 超出的排队等候. 本地模型 (如 Ollama) 建议 1-2"
+      },
+      "timeout": {
+        "label": "请求超时 (秒)",
+        "description": "单次请求超时, 约为正常用时的数倍余量; 排队等并发名额的时间不计入; 超时自动重试一次"
+      },
       "translate_fields": {
         "label": "翻译字段",
-        "description": "当前仅支持标题/剧情",
+        "description": "可翻译标题、简介与标签. 标签按「标签译名表」翻译, 同一个日文标签永远得到同一个译名, 可在标签页的译名表里改. 系列不翻译, 文件夹名与合集用原文",
         "$": {
           "options": {
             "title": "标题",
@@ -929,20 +1187,8 @@
         },
         "options": {
           "title": "标题",
-          "actors": "演员",
           "tags": "标签",
-          "release": "发行日期",
-          "runtime": "时长",
-          "directors": "导演",
-          "series": "系列",
-          "studio": "制作商",
-          "publisher": "发行商",
-          "plot": "剧情",
-          "poster_urls": "海报",
-          "thumb_urls": "封面",
-          "trailer_urls": "预告片",
-          "extrafanart": "剧照",
-          "score": "评分"
+          "plot": "剧情"
         }
       }
     },
@@ -989,10 +1235,6 @@
         "label": "最大输出 token",
         "description": "单次回复的输出上限. 超过模型上限时上游拒绝请求"
       },
-      "rate_limit": {
-        "label": "每秒请求上限",
-        "description": "参考供应商说明, 过高可能触发限流"
-      },
       "sql_timeout_ms": {
         "label": "查询默认超时 (毫秒)",
         "description": "无需批准即可执行的查询默认超时; 超时查询需用户批准后执行"
@@ -1025,18 +1267,19 @@
       },
       "read_user": {
         "label": "只读角色",
-        "description": "用于查询的只读账号, 由导入器自动创建并授权"
+        "description": "查询用的只读账号, 由导入器自动创建并授权. 只在导入时写入数据库, 更名后须再导入一次"
       },
       "read_password": {
-        "label": "只读角色密码"
+        "label": "只读角色密码",
+        "description": "只读账号的密码. 导入不会修改已存在账号的密码: 只修改这里会让查询连接失败, 直到数据库里的账号同步更新"
       },
       "read_timeout": {
         "label": "查询超时 (秒)",
-        "description": "单条查询的超时秒数"
+        "description": "只读账号的单条查询超时 (秒). 只在下一次导入时写入数据库账号, 修改后不会立即生效"
       },
       "download_url": {
         "label": "数据包地址",
-        "description": "r18.dev 数据包下载地址"
+        "description": "r18.dev 数据包下载地址. 留空表示不自动导入: 导入任务直接成功并跳过"
       },
       "psql_path": {
         "label": "psql 路径"
@@ -1078,7 +1321,10 @@
           "avbase": "avbase",
           "javdb": "javdb",
           "minnano": "minnano",
+          "mousouzoku": "mousouzoku",
+          "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
+          "waap": "waap",
           "wikipedia": "wikipedia"
         },
         "$": {
@@ -1086,7 +1332,10 @@
             "avbase": "avbase",
             "javdb": "javdb",
             "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
+            "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
+            "waap": "waap",
             "wikipedia": "wikipedia"
           }
         }
@@ -1157,7 +1406,7 @@
     "semantic": {
       "auto_maintain": {
         "label": "自动维护",
-        "description": "图片变化后立即重算该条目的向量; 打开时模型常驻内存"
+        "description": "图片变化后立即增量重算该条目的向量; 打开时模型常驻内存. 须先下载好模型并建好索引才会生效"
       }
     },
     "library_defaults": {
@@ -1204,6 +1453,31 @@
         "description": "用于标记影片与演员收藏的用户标签"
       }
     },
+    "completeness": {
+      "required": {
+        "label": "必需项",
+        "description": "缺其中任何一项的影片算信息不完整",
+        "$": {
+          "options": {
+            "title": "标题",
+            "plot": "简介",
+            "release": "发售日",
+            "runtime": "片长",
+            "studio": "片商",
+            "publisher": "发行商",
+            "series": "系列",
+            "directors": "导演",
+            "actors": "演员",
+            "tags": "分类标签",
+            "rating": "评分",
+            "thumb": "封面",
+            "poster": "海报",
+            "extrafanart": "剧照",
+            "trailer": "预告片"
+          }
+        }
+      }
+    },
     "test_mode": {
       "enabled": {
         "label": "启用",
@@ -1221,7 +1495,11 @@
       },
       "password": {
         "label": "rar 密码",
-        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它"
+        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包"
+      },
+      "previous_passwords": {
+        "label": "历史 rar 密码",
+        "description": "改过密码之后留下的旧密码, 撤销弃置时用来解开旧压缩包; 保存设置时自动维护"
       },
       "recovery_percent": {
         "label": "恢复记录占比 (%)",
@@ -1230,6 +1508,73 @@
       "preset_reasons": {
         "label": "预设原因",
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
+      }
+    },
+    "video_info": {
+      "probe_concurrency": {
+        "label": "补读视频信息的并发数",
+        "description": "「补读视频信息」任务同时读取的文件数, 只读容器头. NAS 网络盘不宜调高"
+      },
+      "duration_tolerance_percent": {
+        "label": "片长容差: 比例 (%)",
+        "description": "实际片长与标称片长相差不超过标称片长的这个百分比时算相符; 与下面的分钟数取较大者"
+      },
+      "duration_tolerance_minutes": {
+        "label": "片长容差: 分钟数",
+        "description": "实际片长与标称片长相差不超过这么多分钟时算相符; 与上面的比例算出的值取较大者. 标称很短的片靠它放宽"
+      }
+    },
+    "facet_dedup": {
+      "min_confidence": {
+        "label": "重名合并的把握度门槛",
+        "description": "大模型认为两个写法是同一个的把握度达到此值 (0 到 1) 才自动合并, 低于它的留到审核页等你确认"
+      },
+      "auto_merge": {
+        "label": "自动合并重名",
+        "description": "把握度够高的重名自动合并; 关闭后全部留到审核页等你确认"
+      },
+      "sync_nfo": {
+        "label": "合并后同步改写 NFO",
+        "description": "合并或改名后, 自动改写受影响影片 NFO 里的名字 (制作商、发行商、系列、演员)"
+      },
+      "actor_name_check": {
+        "label": "查重时核对演员艺名",
+        "description": "演员查重时逐个到 sougouwiki 核对艺名, 改成最新艺名并处理重复的演员; 每个演员约需几秒, 演员多时较久"
+      },
+      "llm_auto_merge_kinds": {
+        "label": "大模型自动合并的分类",
+        "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        "$": {
+          "options": {
+            "studio": "制作商",
+            "publisher": "发行商",
+            "series": "系列",
+            "actor": "演员",
+            "tag": "标签"
+          }
+        }
+      }
+    },
+    "unmask": {
+      "enabled": {
+        "label": "还原被打码的字词",
+        "description": "刮削时把来源站打码 (和谐) 的字词还原, 如「痴●」还原成「痴漢」. 先用同一部片别的来源 (片商官网、javbus 等) 在同一位置的原文, 没有时按敏感词表 (只认 r18dev 全库标题里真出现过的打码样式); 拿不准的留到审核. 每处用了什么依据记在影片上"
+      },
+      "lexicon_auto": {
+        "label": "没有来源时按词表直接填",
+        "description": "别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留到审核"
+      },
+      "maker_masks": {
+        "label": "也还原片商自己的伏字",
+        "description": "片商自己打码的词 (チ○ポ、マ○コ 等, 片商官网同样打码) 也还原"
+      },
+      "tags": {
+        "label": "补回被删掉的敏感分类",
+        "description": "DMM 日文分类不再给强暴、轮奸、痴汉、调教、催眠、烂醉这几类 (r18dev 里只剩英文名). 片商官网、DMM 系自己的类别或两个以上收录站给了就补上; 只有一个收录站给的留到审核"
+      },
+      "minor_words": {
+        "label": "涉及未成年的词也直接还原",
+        "description": "中学生、JK、ロリ 等涉及未成年的词默认不自动还原, 一律留到审核、标题里保持打码 (这些词会进入整理后的文件夹名和 Emby). 打开后和其他词一样按依据还原"
       }
     }
   },
@@ -1260,5 +1605,90 @@
     "residuesCleared": "已清除残留",
     "residuesConfirmTitle": "清除残留?",
     "residuesConfirmBody": "会永久删除 {{value}} 个残留存放目录 (共 {{size}}), 之后无法恢复."
+  },
+  "apply": {
+    "restart": "修改后须重启 Amane 才生效",
+    "next_import": "只在下一次导入时生效",
+    "new_items": "只影响之后新处理的影片, 已处理的不会重做"
+  },
+  "saveNote": "保存后, 之后开始的任务使用新设置; 正在运行的任务接下来的步骤也使用新设置, 已经完成的步骤仍是旧设置.",
+  "siteCookie": {
+    "title": "导入 Cookie",
+    "import": "导入 Cookie",
+    "testLogin": "测试登录",
+    "doImport": "导入",
+    "close": "关闭",
+    "hint": "粘贴浏览器扩展导出的 Cookie (JSON、cookies.txt 或 name=value; name2=value2), 或选择文件. Cookie 是登录凭据, 只保存在本机配置里; 只会导入域名与本站相符的项.",
+    "placeholder": "在此粘贴 Cookie 文本",
+    "pickFile": "或选择导出的文件",
+    "mode": {
+      "replace": "替换原有 Cookie",
+      "merge": "合并到原有 Cookie"
+    },
+    "imported": "已导入 {{total}} 项",
+    "skipped": "已跳过 (域名不符、格式不对或被同名 Cookie 覆盖): {{items}}",
+    "importFailed": "导入失败",
+    "testFailed": "测试登录失败",
+    "expired": "以下 Cookie 已过期, 不再发送, 请重新导入: {{names}}",
+    "expiring": "以下 Cookie 将在 7 天内过期, 请尽快重新导入: {{names}}",
+    "test": {
+      "loggedIn": "已登录 (页面出现标记 {{marker}})",
+      "loggedOut": "未登录: Cookie 可能已失效或被站点拒绝 (页面出现标记 {{marker}})",
+      "unsupported": "该站不支持测试登录",
+      "noCookie": "该站没有可用的 Cookie, 请先导入",
+      "blocked": "无法判断: 请求被站点拦截 ({{failure}})",
+      "network": "无法判断: 请求失败 ({{failure}})",
+      "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
+      "sent": "本次请求带上的 Cookie: {{names}}"
+    }
+  },
+  "savedHint": {
+    "tasks": "当前有 {{count}} 个任务正在运行或排队. 运行中的任务接下来的步骤会使用新设置, 已经完成的步骤仍是旧设置.",
+    "affected": "{{count}} 部片受影响, 可只重做: {{stages}}.",
+    "separator": "、",
+    "open": "查看受影响的片"
+  },
+  "provenance": {
+    "title": "受影响的片",
+    "badge": "{{count}} 个步骤受影响",
+    "intro": "当前代码版本 {{version}}. 影片各步骤按记录时的设置与代码版本得出; 设置更改或代码更新后, 受影响的片可以只重做对应步骤.",
+    "stages": {
+      "aggregate": "查站与字段汇总",
+      "translate": "翻译",
+      "images": "图片",
+      "legacy_nfo": "旧 NFO 导入",
+      "nfo_write": "写 NFO"
+    },
+    "settingsChanged": "设置已更改, 受影响 {{count}} 部",
+    "codeChanged": "代码更新过 {{count}} 部",
+    "show": "查看",
+    "hide": "收起",
+    "loadError": "加载受影响的片失败",
+    "selectPage": "选择本页全部",
+    "selectAll": "选择该步骤全部 {{count}} 部",
+    "clearSelection": "取消选择",
+    "pageSelected": "已选择本页 {{count}} 部.",
+    "allSelected": "已选择该步骤全部 {{count}} 部.",
+    "moreKeys": " 等 {{count}} 项",
+    "col": {
+      "number": "番号",
+      "recordedAt": "记录时间",
+      "changedKeys": "更改的设置"
+    },
+    "redo": "只重做这一步 ({{count}})",
+    "redoHint": {
+      "aggregate": "重做方式: 重新刮削, 不使用任何缓存, 重新查询各来源.",
+      "translate": "重做方式: 重新刮削, 复用来源缓存, 不使用译文缓存, 重新翻译.",
+      "images": "重做方式: 重新刮削, 复用两种缓存, 按当前设置重新处理图片.",
+      "legacy_nfo": "重做方式: 带旧 NFO 导入重新刮削; 影片需要有挂载的视频文件.",
+      "nfo_write": "重做方式: 对媒体库内的文件重新整理, 重写 NFO 与附属资源; 若媒体库的路径模板更改过, 文件会随之移动."
+    },
+    "result": {
+      "dispatched": "已派发 {{count}} 部影片的重做任务",
+      "alreadyQueued": "{{count}} 部已有排队或运行中的任务, 未重复派发",
+      "noFile": "{{count}} 部没有可用的文件",
+      "missing": "{{count}} 部影片已不存在",
+      "separator": "; "
+    }
   }
 }

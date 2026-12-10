@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..agent import AgentService, ResultCache
+from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.token import resolve_api_token, resolve_image_token
 from ..db.embeddings import EmbeddingStore
@@ -19,6 +20,7 @@ from ..db.profiling import DbLogPolicy
 from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LibraryTaskLocks
+from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
@@ -36,7 +38,7 @@ from ..semantic import SemanticService
 from ..utils.random_logging import run_random_logging
 from .proxy_failure_cache import ProxyFailureCache
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, build_handlers, build_network_stack, build_r18_db
+from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -117,9 +119,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 事件总线须先于日志, 以便日志转发到 WS
     event_bus = EventBus()
-    setup_logging(hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir)
+    setup_logging(
+        hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
+    )
 
-    logger.info("starting amane service", data_dir=str(cold.data_dir))
+    logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
 
     # 测试模式账本: 随进程一份, 路径固定在数据目录下; 开关随热配置 (启动与每次 rebuild 同步).
     journal = ChangeJournal(journal_path_for(cold.data_dir))
@@ -195,6 +199,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     library_locks = LibraryTaskLocks()
     inventory_store = InventoryStore()
     semantic_service = SemanticService(repo, resource_store, cold.data_dir, hot.semantic)
+    hot_source = LiveHotSource(
+        config,
+        translation_cache=translation_cache,
+        translation_coalescer=translation_coalescer,
+        web_client=web_client,
+    )
     handlers = build_handlers(
         repo,
         factory,
@@ -209,16 +219,19 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         library_locks=library_locks,
         inventory_store=inventory_store,
         semantic=semantic_service,
+        hot_source=hot_source,
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
-    # 先对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径), 再放回被中断的整理任务重跑.
-    committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
-    if committed or cleared or kept:
-        logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
+    # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
+    # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
     requeued, failed = await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN)
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
+    committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
+    if committed or cleared or kept:
+        logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
 
     # 评分是派生列: 升级迁移只回填旧口径, 这里按当前配置重算一次; 须先于 worker, 避免与抓取写入交错.
     try:
@@ -227,6 +240,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("rating recompute failed", exc_info=True)
     else:
         logger.info("ratings recomputed", changed=rating_changed)
+
+    # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
+    try:
+        duration_summary = await check_durations(repo, hot.video_info)
+    except Exception:
+        logger.warning("duration recheck failed", exc_info=True)
+    else:
+        logger.info("durations rechecked", changed=duration_summary.changed)
 
     worker = AsyncWorker(
         repo=repo,
@@ -239,6 +260,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
     )
+    repo.set_group_notifier(worker.notify_groups)
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start
@@ -278,6 +300,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             use_polling=hot.watcher.use_polling,
             media_extensions=hot.watcher.media_extensions,
             debounce_seconds=hot.watcher.debounce_seconds,
+            video_info=lambda: config.hot.video_info,
         )
         await watcher_service.start()
     except Exception:
@@ -305,6 +328,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         image_token=image_token,
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
+        hot_source=hot_source,
         r18_db=r18_db,
         agent_service=agent_service,
         plugin_manager=plugin_manager,

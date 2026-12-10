@@ -5,11 +5,13 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ...db import Metadata
+from ...db.completeness import CompletenessState
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.repo_types import USER_RATING_MAX
-from ...enums import ActorGender, MetadataField
+from ...enums import ActorGender, CompletenessItem, MetadataField
 from ...handlers import CacheKind
+from ...library.discard import ArchiveState, UnreachableCause
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
 from .comments import CommentResponse
@@ -87,6 +89,10 @@ class MetadataListItem(BaseModel):
     """
     discarded_at: datetime | None = None
     """弃置时刻; 非空即弃置状态 (视频已移出媒体库, 只留元数据与预告片)."""
+    missing: list[CompletenessItem] = []
+    """缺失的必需信息项 (必需项见设置 ``completeness.required``); 只有列表与详情查询会填, 单条写接口留空."""
+    missing_source_none: list[CompletenessItem] = []
+    """``missing`` 中所有来源快照都没给这一项的子集 (来源本来就没有, 重新刮削也补不上)."""
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -152,8 +158,33 @@ class MetadataListResponse(BaseModel):
     semantic_hits: list[SemanticHitInfo] = Field(default_factory=list)
 
 
+class CompletenessEntry(BaseModel):
+    item: CompletenessItem
+    state: CompletenessState
+    required: bool
+    """该项是否在设置 ``completeness.required`` 里."""
+
+
+class CompletenessStatsItem(BaseModel):
+    item: CompletenessItem
+    required: bool
+    missing: int
+    """缺这一项的影片数."""
+    source_none: int
+    """``missing`` 中来源本来就没有的部分; ``missing - source_none`` 即「没刮到」."""
+
+
+class CompletenessStatsResponse(BaseModel):
+    """口径: 全库, 不含已弃置的影片; 不随列表筛选、搜索变化."""
+
+    total: int
+    items: list[CompletenessStatsItem]
+
+
 class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
+    completeness: list[CompletenessEntry] = []
+    """全部检查项的逐项状态."""
     files: list[MediaFileResponse]
     user_tags: list[UserTagResponse] = []
     comments: list[CommentResponse] = []
@@ -296,10 +327,95 @@ class MetadataDiscardTaskResponse(BaseModel):
     task_id: int
 
 
+DISCARD_BATCH_MAX_ITEMS = 500
+
+
+class DiscardSkipReason(StrEnum):
+    """批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应."""
+
+    DUPLICATE = "duplicate"
+    NOT_FOUND = "not_found"
+    ALREADY_DISCARDED = "already_discarded"
+    NOT_DISCARDED = "not_discarded"
+    NO_MEDIA = "no_media"
+    TASK_ACTIVE = "task_active"
+    ARCHIVE_MISSING = "archive_missing"
+    ARCHIVE_PRESENT = "archive_present"
+    ARCHIVE_PARTIAL = "archive_partial"
+    ARCHIVE_UNREACHABLE = "archive_unreachable"
+    ARCHIVE_RELOCATED = "archive_relocated"
+    PLAN_CHANGED = "plan_changed"
+    RECORD_CORRUPT = "record_corrupt"
+
+
+class MetadataDiscardBatchItem(MetadataDiscardRequest):
+    metadata_id: int
+
+
+class MetadataDiscardBatchRequest(BaseModel):
+    """批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409)."""
+
+    items: list[MetadataDiscardBatchItem] = Field(
+        min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="待弃置的影片; 重复 id 只取第一条"
+    )
+
+
+class DiscardRestoreMode(StrEnum):
+    """批量撤销弃置时压缩包缺失怎么办, 由后端逐部判断."""
+
+    RESTORE = "restore"
+    """只放回: 压缩包缺失的跳过 (archive_missing)."""
+    AUTO = "auto"
+    """压缩包都在的放回; 一个都不在 (或记录里没有压缩包) 的只清除弃置状态; 部分缺失的跳过 (archive_partial),
+    免得清掉状态后留下没有记录指向的压缩包; 无法访问 / 在旧位置 / 记录已损坏的跳过, 不替用户决定清除."""
+    CLEAR_ONLY = "clear_only"
+    """只清除弃置状态: 压缩包仍在原位置的跳过 (archive_present), 因为清掉后压缩包就没有记录指向了."""
+
+
+class MetadataDiscardRestoreBatchRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=DISCARD_BATCH_MAX_ITEMS, description="Metadata ID 列表")
+    mode: DiscardRestoreMode = Field(default=DiscardRestoreMode.RESTORE, description="压缩包缺失时的处理, 见枚举说明")
+    dry_run: bool = Field(default=False, description="只判断不入队: 返回会放回 / 只清状态的影片与跳过清单")
+    expected_clear_only_ids: list[int] | None = Field(
+        default=None,
+        max_length=DISCARD_BATCH_MAX_ITEMS * 20,
+        description="试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 "
+        "(压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态",
+    )
+
+
+class DiscardBatchSkipped(BaseModel):
+    metadata_id: int
+    reason: DiscardSkipReason
+    detail: str = Field(default="", description="人读的说明 (与单部端点的错误文字一致)")
+
+
+class MetadataDiscardBatchResponse(BaseModel):
+    submitted: int = Field(description="成功入队的任务数")
+    skipped: list[DiscardBatchSkipped] = Field(description="被跳过的影片及原因")
+    task_ids: list[int] = Field(description="入队的任务 id 列表")
+    group_id: int | None = Field(default=None, description="这一批任务所在的任务组; 没有入队时为空")
+
+
+class MetadataDiscardRestoreBatchResponse(MetadataDiscardBatchResponse):
+    restore_count: int = Field(default=0, description="放回 (解压) 的影片数; dry_run 时是将要放回的数")
+    clear_only_count: int = Field(default=0, description="只清除弃置状态的影片数; dry_run 时是将要清除的数")
+    restore_ids: list[int] = Field(default_factory=list, description="放回的影片 id (dry_run 时是将要放回的)")
+    clear_only_ids: list[int] = Field(default_factory=list, description="只清状态的影片 id (dry_run 时是将要清除的)")
+
+
 class DiscardArchiveStatus(BaseModel):
     archive_path: str
     video_path: str
     exists: bool
+    state: ArchiveState = Field(
+        description="present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 "
+        "(原因见 cause); relocated 路径不在当前等待上传文件夹下面 (设置改过), 判不了"
+    )
+    cause: UnreachableCause | None = Field(
+        default=None,
+        description="state 为 unreachable 时: root_unset 没设置等待上传文件夹; root_missing 它不存在; disk_offline 盘符或共享未连接",
+    )
 
 
 class MetadataDiscardArchivesResponse(BaseModel):

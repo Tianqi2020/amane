@@ -52,9 +52,9 @@ async def test_series_without_catalog_needs_films_and_no_link(repo: Repository) 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_two_local_series_share_one_catalog(repo: Repository) -> None:
-    """同一 DMM 系列 ID 只有一张清单, 名字写法不同的本地系列都关联上去."""
+    """同一 DMM 系列 ID 只有一张清单, 名字不同的本地系列 (全半角差异已在写库时归一, 不算) 都关联上去."""
     first = await _series_id(repo, "系列 A")
-    second = await _series_id(repo, "系列　A")
+    second = await _series_id(repo, "系列 A (旧名)")
     one = await repo.link_series_catalog(first, "100", "系列 A")
     two = await repo.link_series_catalog(second, "100", "别名")
     assert one.id == two.id
@@ -208,3 +208,87 @@ async def test_sibling_entries_count_once(repo: Repository) -> None:
     assert summary.total == 2
     assert summary.counts[SeriesWorkStatus.OWNED] == 1
     assert summary.counts[SeriesWorkStatus.MISSING] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_subscribe_and_unsubscribe(repo: Repository) -> None:
+    _, one = await _link(repo, "系列甲", "100")
+    _, two = await _link(repo, "系列乙", "200")
+    assert await repo.list_series_catalog_ids(subscribed_only=True) == []
+    assert await repo.set_series_catalogs_subscribed([one, 9999], True) == 1
+    assert await repo.set_series_catalogs_subscribed([one], True) == 0  # 已订阅, 不重复计
+    first = (await repo.get_series_catalog(one)).subscribed_at  # type: ignore[union-attr]
+    assert first is not None
+    await repo.set_series_catalogs_subscribed([one], True)
+    assert (await repo.get_series_catalog(one)).subscribed_at == first  # type: ignore[union-attr]
+    assert await repo.list_series_catalog_ids(subscribed_only=True) == [one]
+    assert await repo.list_series_catalog_ids() == [one, two]
+    assert await repo.set_series_catalogs_subscribed([], True) == 0
+    assert await repo.set_series_catalogs_subscribed([one, two], False) == 1
+    assert (await repo.get_series_catalog(one)).subscribed_at is None  # type: ignore[union-attr]
+    summaries = await repo.list_series_catalog_summaries()
+    assert all(s.catalog.subscribed_at is None for s in summaries)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alerts_only_subscribed_new_and_missing(repo: Repository) -> None:
+    _, one = await _link(repo, "系列甲", "100")
+    _, two = await _link(repo, "系列乙", "200")
+    await repo.upsert_metadata("A-2")  # 只有资料
+    await repo.apply_series_works(one, _works("A-1"))
+    await repo.apply_series_works(two, _works("B-1"))
+    await repo.apply_series_works(one, _works("A-1", "A-2", "A-3"))
+    await repo.apply_series_works(two, _works("B-1", "B-2"))
+
+    assert await repo.count_series_alerts() == 0
+    await repo.set_series_catalogs_subscribed([one], True)
+    alerts, total = await repo.list_series_alerts()
+    assert total == 1 and await repo.count_series_alerts() == 1
+    assert [a.work.number for a in alerts] == ["A-3"]
+    assert alerts[0].catalog_id == one and [s.name for s in alerts[0].series] == ["系列甲"]
+
+    # 补上资料后不再算「没有」; 取消订阅后消失但 is_new 保留.
+    await repo.upsert_metadata("A-3")
+    assert await repo.count_series_alerts() == 0
+    await repo.set_series_catalogs_subscribed([one], False)
+    await repo.set_series_catalogs_subscribed([two], True)
+    assert [a.work.number for a in (await repo.list_series_alerts())[0]] == ["B-2"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alert_order_and_paging(repo: Repository) -> None:
+    _, one = await _link(repo, "系列甲", "100")
+    await repo.apply_series_works(one, _works("A-1"))
+    await repo.apply_series_works(one, _works("A-1", "A-2", "A-3", "A-4"))
+    await repo.set_series_catalogs_subscribed([one], True)
+    alerts, total = await repo.list_series_alerts(limit=2, offset=0)
+    rest, _ = await repo.list_series_alerts(limit=2, offset=2)
+    assert total == 3 and len(alerts) == 2 and len(rest) == 1
+    assert {a.work.number for a in [*alerts, *rest]} == {"A-2", "A-3", "A-4"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mark_seen_by_work_ids(repo: Repository) -> None:
+    _, one = await _link(repo, "系列甲", "100")
+    await repo.apply_series_works(one, _works("A-1"))
+    await repo.apply_series_works(one, _works("A-1", "A-2", "A-3"))
+    await repo.set_series_catalogs_subscribed([one], True)
+    alerts, _ = await repo.list_series_alerts()
+    first = alerts[0].work.id
+    assert first is not None
+    assert await repo.mark_series_works_seen(work_ids=[first, 9999]) == 1
+    assert await repo.count_series_alerts() == 1
+    assert await repo.mark_series_works_seen(work_ids=[first]) == 0
+    assert await repo.mark_series_works_seen() == 1  # 都不给 = 全部
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alerts_skip_limited_editions(repo: Repository) -> None:
+    """FANZA 限定版 (主作品也在清单里) 不提醒; 单独出现的 DK 番号照常提醒."""
+    _, one = await _link(repo, "系列甲", "100")
+    await repo.apply_series_works(one, _works("XVSR-1"))
+    await repo.apply_series_works(one, _works("XVSR-1", "XVSR-2", "DKXVSR-2", "TKXVSR-2", "DKABC-9"))
+    await repo.set_series_catalogs_subscribed([one], True)
+    alerts, total = await repo.list_series_alerts()
+    assert total == 2 and await repo.count_series_alerts() == 2
+    assert {a.work.number for a in alerts} == {"XVSR-2", "DKABC-9"}
