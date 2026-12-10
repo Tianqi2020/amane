@@ -51,7 +51,8 @@ _DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
 Firefox 的 HTTP/2 每流初始窗口只有 128KB (Chrome 约 6MB), 经日本代理往返 0.3–1 秒时单流只有 0.1–0.4 MB/s:
 同一 URL 交替对比, firefox133/135 走 HTTP/2 拉 DMM 预告片 0.1–0.4 MB/s, 走 HTTP/1.1 或 Chrome 走 HTTP/2 为 1.6–4.5 MB/s
 (2026-12-09 实测; 40 部新刮削 600s → 330s). 代价: 这条连接的 TLS 只声明 http/1.1 (ALPN, JA4 随之变化), 空闲连接在
-libcurl 保活期内可能被同 host、同代理的页面请求复用. 14 个图床实测两种协议的应答一致."""
+WebClient 把这些下载放进单独的连接池 (``_h1_session``), 同 host 的页面请求不会复用这些 1.1 连接 (同一个池时实测
+javbus 下载后的页面请求就变成了 1.1). 14 个图床实测两种协议的应答一致."""
 
 _HTTP_VERSION_NAMES = {1: "1.0", 2: "1.1", 3: "2", 30: "3"}
 """CURLINFO_HTTP_VERSION 的取值 → 可读版本号, 记进下载日志."""
@@ -333,6 +334,16 @@ class WebClient:
             timeout=timeout,
             impersonate=self._fingerprints.default,
         )
+        # Firefox 指纹下的下载 (固定 HTTP/1.1) 用单独的连接池: 共用一个池时, 下载留下的 1.1 空闲连接会被同 host 的
+        # 页面请求复用, 页面也变成 1.1, 指纹前后对不上. Cookie 与主会话共用同一个 jar (传 CookieJar 即共享, 不是复制).
+        self._h1_session = AsyncSession(
+            max_clients=max_clients,
+            verify=False,
+            max_redirects=20,
+            timeout=timeout,
+            impersonate=self._fingerprints.default,
+            cookies=self._session.cookies.jar,
+        )
         # 日志给出进程默认指纹, 便于判断某站点是否按 TLS 指纹放行.
         logger.info("web client created", impersonate=self._fingerprints.default)
 
@@ -482,9 +493,10 @@ class WebClient:
             impersonate = self._fingerprints.select(key)
             # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
+            session = self._h1_session if http_version is not None else self._session
             should_retry = False
             try:
-                resp = await self._session.request(
+                resp = await session.request(
                     method,
                     url,
                     headers=headers,
@@ -912,7 +924,8 @@ class WebClient:
             await asyncio.sleep(random.uniform(1, 2))
 
     async def close(self) -> None:
-        try:
-            await self._session.close()
-        except Exception as e:
-            logger.debug("session close error (ignored)", error=str(e))
+        for session in (self._session, self._h1_session):
+            try:
+                await session.close()
+            except Exception as e:
+                logger.debug("session close error (ignored)", error=str(e))
