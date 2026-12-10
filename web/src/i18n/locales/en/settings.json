@@ -456,6 +456,10 @@
             "label": "Route by number",
             "description": "Query this site only when the number prefix is in the built-in table or the extra prefixes below; off = query every title"
           },
+          "fallback_route": {
+            "label": "Fallback route",
+            "description": "When no other source returns a result, query this site once more even if the number prefix is not in the table (the result must match the number and is flagged for review)"
+          },
           "extra_number_prefixes": {
             "label": "Extra prefixes",
             "description": "Added to the built-in table: label letter prefixes (e.g. ABW, case-insensitive, leading digits ignored); entries starting with re: are regexes matched against the whole number"
