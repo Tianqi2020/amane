@@ -369,3 +369,19 @@ class TestMoveLibraryTagRecords:
         assert raw_archive.record_field_changes(kind="metadata", field="tags", source="x", items=items) == 50
         assert len(opened) == 1
         assert len(_changes(archive_dir)) == 50
+
+
+def test_stale_mark_constant_matches_aggregate() -> None:
+    from amane.aggregate.stale import STALE_MARK
+    from amane.db import raw_archive
+
+    assert raw_archive._STALE_MARK == STALE_MARK
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_stale_mark_change_is_not_archived(repo: Repository, archive_dir: Path) -> None:
+    """沿用旧快照只加 / 刷新 ``_stale`` 标记: 内容还在 raw 里, 不归档 (否则每次全量重刮都会把所有没取到的站再写一遍)."""
+    await repo.upsert_metadata(number="ARC-STALE", raw={"dmm": {"title": "t"}, "javdb": {"title": "j"}})
+    await repo.upsert_metadata(number="ARC-STALE", merge_raw=True, raw={"javdb": {"title": "j2"}})
+    rows = _snapshots(archive_dir)
+    assert {r["site"] for r in rows} == {"javdb"}
