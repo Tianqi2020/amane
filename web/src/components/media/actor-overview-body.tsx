@@ -32,7 +32,8 @@ export function ActorOverviewBody({
   const [showOriginal, setShowOriginal] = useState(false);
   const record = actor.overview_translation;
   const source = actor.overview_source;
-  const locked = (actor.locked_fields ?? []).includes("overview");
+  // 锁只防重刮覆盖原文; 只有用户手写的文字不翻译.
+  const locked = source?.kind === "manual";
   const retranslate = useMutation({
     ...translateActorOverviewMutation(),
     onSuccess: () => {

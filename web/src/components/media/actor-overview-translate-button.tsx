@@ -3,25 +3,15 @@ import { notifications } from "@mantine/notifications";
 import { IconLanguage } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { listActors } from "@/client/sdk.gen";
+import { overviewTranslateCount } from "@/client/sdk.gen";
 import { submitTaskMutation } from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 
-const STATUSES = ["ok", "failed", "skipped", "pending"] as const;
-
-/** 有简介的演员数 (四种翻译状态之和; 没有简介和简介被锁定且无记录的不在内). */
+/** 「全部重新翻译」会处理的演员数 (服务端口径: 有简介、不含手写的). */
 async function countWithOverview(): Promise<number> {
-  const totals = await Promise.all(
-    STATUSES.map(async (overview_translation) => {
-      const res = await listActors({
-        query: { overview_translation, limit: 1 },
-        throwOnError: true,
-      });
-      return res.data.total;
-    }),
-  );
-  return totals.reduce((a, b) => a + b, 0);
+  const res = await overviewTranslateCount({ throwOnError: true });
+  return res.data.count;
 }
 
 /**

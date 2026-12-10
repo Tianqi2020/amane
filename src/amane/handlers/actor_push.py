@@ -337,14 +337,35 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         )
 
 
+_LF = chr(10)
+_CR = chr(13)
+_CRLF = _CR + _LF
+_PROFILE_LINE_PREFIXES = ("性别 ", "别名 ", "身高 ", "三围 ", "罩杯 ")
+
+
+def _norm_text(text: str | None) -> str:
+    """比较用的规整: 统一换行、去每行首尾空白、折叠连续空行 (服务器可能把换行存成 CRLF)."""
+    unified = (text or "").replace(_CRLF, _LF).replace(_CR, _LF)
+    joined = _LF.join(line.strip() for line in unified.split(_LF))
+    return re.sub(_LF + "{3,}", _LF * 2, joined).strip()
+
+
+def _text_digest(text: str | None) -> str:
+    return hashlib.sha256(_norm_text(text).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class _OverviewPush:
-    """一个演员要推送的简介文本 (取显示值) 及覆盖判据."""
+    """一个演员要推送的简介文本 (取显示值) 及覆盖判据.
+
+    推送记录存「当时写到服务器上的文本」的摘要 (规整后). 下次推送前先看服务器现在的文本: 与记录一致说明没人改过,
+    我们的文本变了 (译文生效、资料块变了) 才覆盖; 不一致说明有人在媒体服务器里手改过, 不动 (除非 ``force``).
+    """
 
     text: str | None
     digest: str
-    original: str | None
-    """不经翻译的写法 (原文); 服务器上的文本等于它说明是旧版本推送的, 可以直接换成译文."""
+    original_overview: str
+    """简介原文 (规整后), 没有记录时用来认出旧版本推送的文本."""
     last_digest: str | None
 
     @classmethod
@@ -354,18 +375,28 @@ class _OverviewPush:
         text = _overview_text(actor, aliases, translation)
         return cls(
             text=text,
-            digest=hashlib.sha256((text or "").encode()).hexdigest()[:16],
-            original=_compose_overview(actor, aliases, actor.overview),
+            digest=_text_digest(text),
+            original_overview=_norm_text(actor.overview),
             last_digest=last_digest,
         )
 
     def should_replace(self, server_text: str | None) -> bool:
-        """服务器上已有简介时是否覆盖: 上次推送的摘要变了, 或服务器文本就是旧版 (原文) 推送的."""
-        if self.text is None:
+        """服务器上已有简介时是否覆盖."""
+        if self.text is None or _text_digest(server_text) == self.digest:
             return False
         if self.last_digest is not None:
-            return self.last_digest != self.digest
-        return self.original is not None and self.original != self.text and (server_text or "").strip() == self.original
+            return _text_digest(server_text) == self.last_digest
+        return self._is_our_old_push(server_text)
+
+    def _is_our_old_push(self, server_text: str | None) -> bool:
+        """没有推送记录 (旧版本推过): 服务器文本以原文开头、其余只是资料块 (任何版本) 才认作我们推的, 别人手写的不动."""
+        if not self.original_overview:
+            return False
+        server = _norm_text(server_text)
+        if not server.startswith(self.original_overview):
+            return False
+        rest = [line for line in server[len(self.original_overview) :].split(_LF) if line.strip()]
+        return all(line.startswith(_PROFILE_LINE_PREFIXES) for line in rest)
 
 
 def _profile_updates(
