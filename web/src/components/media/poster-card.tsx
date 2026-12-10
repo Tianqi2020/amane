@@ -1,4 +1,4 @@
-import { AspectRatio, Box, Card, Center, Group, Stack, Text } from "@mantine/core";
+import { AspectRatio, Box, Card, Center, Checkbox, Group, Stack, Text } from "@mantine/core";
 import { IconArchive, IconCalendar, IconStar, IconUser, IconUserStar } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
@@ -23,6 +23,10 @@ interface PosterCardProps {
   imageRatio?: number;
   /** 实测到图片比例后通知外层重算行宽. */
   onImageRatioChange?: () => void;
+  /** 选择模式: 点卡片切换选中而不进入详情, 左上角显示复选框. */
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: number) => void;
 }
 
 /**
@@ -36,6 +40,9 @@ export const PosterCard = memo(function PosterCard({
   imageUrl,
   imageRatio = DEFAULT_POSTER_RATIO,
   onImageRatioChange,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
 }: PosterCardProps) {
   const { t } = useTranslation("metadata");
   const [errored, setErrored] = useState(false);
@@ -72,9 +79,34 @@ export const PosterCard = memo(function PosterCard({
       to="/meta/$metadataId"
       params={{ metadataId: String(item.id) }}
       style={{ textDecoration: "none", color: "inherit", display: "block" }}
+      onClick={
+        selectable
+          ? (event) => {
+              event.preventDefault();
+              onToggleSelect?.(item.id);
+            }
+          : undefined
+      }
     >
-      <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
+      <Card
+        padding={0}
+        radius="md"
+        withBorder
+        style={{
+          overflow: "hidden",
+          ...(selected ? { outline: "2px solid var(--mantine-color-blue-filled)" } : {}),
+        }}
+      >
         <Box pos="relative">
+          {selectable && (
+            <Checkbox
+              checked={selected}
+              onChange={() => onToggleSelect?.(item.id)}
+              onClick={(event) => event.stopPropagation()}
+              aria-label={t("batchDiscard.selectCard", { number: item.number })}
+              style={{ position: "absolute", top: 8, left: 8, zIndex: 2 }}
+            />
+          )}
           <AspectRatio ratio={imageRatio}>{media}</AspectRatio>
           <FilePhaseOverlay
             phase={item.file_phase}

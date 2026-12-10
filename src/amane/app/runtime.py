@@ -55,6 +55,7 @@ from ..llm.adjudicator import build_adjudicator
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
+from ..llm.rulings import RulingStore
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
@@ -314,6 +315,8 @@ class AppRuntime:
     image_token: str | None = None
     translation_cache: TranslationCache | None = None
     translation_coalescer: TranslationCoalescer | None = None
+    ruling_store: RulingStore | None = None
+    """大模型裁决答复的留存 (``llm_rulings.db``); 会话级, 热重载时复用同一实例."""
     hot_source: LiveHotSource | None = None
     """注入各处理器: 任务中途重取最新设置与翻译器; 缺省按本运行时的配置建一个."""
     r18_db: R18Database | None = None
@@ -376,6 +379,8 @@ class AppRuntime:
                 self.repo, self.resource_store, self.config.cold.data_dir, self.config.hot.semantic
             )
         self.repo.set_media_hook(self.semantic)
+        # 新建演员 (审核重试、手动改演员等) 也排演员刮削; 每次现读热配置, 开关与影片刮削后继同一个.
+        self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
         self._bind_semantic_bridge()
 
     def _bind_semantic_bridge(self) -> None:
@@ -490,6 +495,7 @@ class AppRuntime:
                 library_locks=self.library_locks,
                 inventory_store=self.inventory_store,
                 semantic=self.semantic,
+                ruling_store=self.ruling_store,
                 hot_source=self.hot_source,
             ),
             concurrency=hot.worker.concurrency,
@@ -794,6 +800,7 @@ def build_handlers(
     library_locks: LibraryTaskLocks | None = None,
     inventory_store: InventoryStore | None = None,
     hot_source: HotSource | None = None,
+    ruling_store: RulingStore | None = None,
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -824,7 +831,9 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
-            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            adjudicator=build_adjudicator(
+                hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client, store=ruling_store
+            ),
             hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(repo, factory, resource_store, hot, web_client),

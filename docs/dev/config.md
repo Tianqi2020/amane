@@ -140,7 +140,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `unmask` (Hot)
 
-`enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`minor_words` (默认关; 涉及未成年的词 中学生、JK、ロリ 等不论依据一律进审核、标题里保持打码, 打开后照常还原). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
+`enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`tags` (默认开, 补回来源站整词删掉的敏感类别)、`minor_words` (默认关; 涉及未成年的词 中学生、JK、ロリ 等不论依据一律进审核、标题里保持打码, 打开后照常还原). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
 
 ## `video_info` (Hot)
 
