@@ -36,7 +36,7 @@ def usable_term(name: str, *, own: bool = False) -> bool:
 
 def _in_text(name: str, text: str, squashed: str | None = None) -> bool:
     """名字按词边界出现在文本里. 先做去空格的子串预筛, 命中的才跑 (缓存过的) 带边界的正则."""
-    if not name or name not in (squashed if squashed is not None else squash(text)):
+    if not name or squash(name) not in (squashed if squashed is not None else squash(text)):
         return False
     return compiled_term(name).search(text) is not None
 
