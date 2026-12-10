@@ -20,7 +20,12 @@ F = MetadataField
 NFO = "local_nfo"
 
 
-def _row(field: MetadataField, nfo: object, online: object, choice: NfoReviewChoice | None = None) -> NfoFieldReview:
+def _row(
+    field: MetadataField,
+    nfo: str | int | list[str] | None,
+    online: str | int | list[str] | None,
+    choice: NfoReviewChoice | None = None,
+) -> NfoFieldReview:
     status = NfoReviewStatus.PENDING if choice is None else NfoReviewStatus.LLM
     return NfoFieldReview(metadata_id=1, field=field, status=status, choice=choice, nfo_value=nfo, online_value=online)
 
@@ -107,7 +112,8 @@ async def test_real_tag_canonicalization_matches_stored_tags(repo: Repository) -
     await repo.set_metadata_locks(meta.id, {F.TAGS})
     review = _row(F.TAGS, NFO_TAGS, ["巨乳"])
     review.metadata_id = meta.id
-    meta = await repo.get_metadata(meta.id)
+    meta_id = meta.id
+    meta = await repo.get_metadata(meta_id)
     assert meta is not None
 
     ctx = await build_untouched_context(repo, meta, [review], rules, Language.ZH_CN)
@@ -116,8 +122,8 @@ async def test_real_tag_canonicalization_matches_stored_tags(repo: Repository) -
     assert set(released) == {F.TAGS} and not kept
 
     # 用户在收敛结果上手改: 不解锁.
-    await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, tags=[*stored, "自加标签"])
-    edited = await repo.get_metadata(meta.id)
+    await repo.update_metadata(meta_id, mode=WriteMode.MANUAL, tags=[*stored, "自加标签"])
+    edited = await repo.get_metadata(meta_id)
     assert edited is not None
     ctx2 = await build_untouched_context(repo, edited, [review], rules, Language.ZH_CN)
     released2, kept2 = plan_lock_release(edited, [review], {F.TAGS}, ctx2)
