@@ -477,6 +477,13 @@ class SiteConfig(SettingsModel):
     )
     """片商专属站 (``_SITES_WITH_NUMBER_ROUTING``) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
 
+    fallback_route: bool = Field(
+        default=True,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
+        description="兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)",
+    )
+    """片商专属站的兜底开关; 前缀表是离线导出的, 新厂牌不在表内时靠它不漏刮. ``route_by_number`` 为 ``False`` 时无意义."""
+
     extra_number_prefixes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
