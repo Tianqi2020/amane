@@ -90,3 +90,23 @@ async def test_actor_entities_by_names_batches_and_skips_ambiguous(repo: Reposit
     assert found["SharedAlias"][0] == frozenset()
     assert found["Gamma"][1] is ActorGender.MALE
     assert "Nobody" not in found
+
+
+async def test_get_film_actor_genders_adds_unlisted_males(repo: Repository) -> None:
+    """NFO 导入的未知性别者不在站点名单里时按男写出 (只作写出判断, 不改演员库); 性别已知的不动."""
+    await repo.upsert_metadata(
+        number="FF-1",
+        actors=["Actress", "Extra"],
+        actor_genders={"Actress": ActorGender.FEMALE},
+        raw={
+            "dmm": {"actors": [{"name": "Actress", "gender": "unknown"}]},
+            "javbus": {"actors": [{"name": "Actress", "gender": "unknown"}]},
+            "local_nfo": {"actors": [{"name": "Actress"}, {"name": "Extra"}]},
+        },
+    )
+    meta = await repo.get_metadata_by_number("FF-1")
+    assert meta is not None
+    genders = await repo.get_film_actor_genders(meta)
+    assert genders["Extra"] is ActorGender.MALE
+    assert genders["Actress"] is ActorGender.FEMALE
+    assert (await repo.get_actor_genders(["Extra"]))["Extra"] is ActorGender.UNKNOWN
