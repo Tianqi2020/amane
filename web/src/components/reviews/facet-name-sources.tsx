@@ -5,6 +5,8 @@ import type { FacetNameSourcesItem } from "@/client/types.gen";
 
 /** 旧 NFO 在原始快照里的键; 其余键就是站点名. */
 const LEGACY_NFO = "local_nfo";
+/** 手动写入 (编辑、合并、人工审核) 在 field_sources 里的来源记号, 不是站点名. */
+const MANUAL = "manual";
 
 export function SourceBadge({
   site,
@@ -20,10 +22,14 @@ export function SourceBadge({
     <Badge
       size="xs"
       variant={inferred ? "outline" : "light"}
-      color={site === LEGACY_NFO ? "gray" : "blue"}
+      color={site === LEGACY_NFO || site === MANUAL ? "gray" : "blue"}
       tt="none"
     >
-      {site === LEGACY_NFO ? t("facetDedup.sources.legacyNfo") : site}
+      {site === LEGACY_NFO
+        ? t("facetDedup.sources.legacyNfo")
+        : site === MANUAL
+          ? t("facetDedup.sources.manual")
+          : site}
       {num != null ? ` ${num}` : ""}
     </Badge>
   );
