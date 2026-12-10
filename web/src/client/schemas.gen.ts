@@ -1303,6 +1303,18 @@ export const ApprovalsRowSchema = {
     description: '未决审批快照. 每个回合结束发一条, **空列表表示已无未决**, 后者覆盖前者.\n\n原样携带 AG-UI 中断: 前端既用它渲染审批入口, 也把它交给 runtime 完成 `resume`.'
 } as const;
 
+export const ArchiveStateSchema = {
+    type: 'string',
+    enum: [
+        'present',
+        'missing',
+        'unreachable',
+        'relocated'
+    ],
+    title: 'ArchiveState',
+    description: '压缩包现在的状态. 判不出来的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失:\n缺失会让用户只清状态, 记录一丢压缩包就没人指向了.'
+} as const;
+
 export const Body_install_pluginSchema = {
     properties: {
         file: {
@@ -2819,15 +2831,55 @@ export const DiscardArchiveStatusSchema = {
         exists: {
             type: 'boolean',
             title: 'Exists'
+        },
+        state: {
+            $ref: '#/components/schemas/ArchiveState',
+            description: 'present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 (原因见 cause); relocated 路径不在当前等待上传文件夹下面 (设置改过), 判不了'
+        },
+        cause: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/UnreachableCause'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: 'state 为 unreachable 时: root_unset 没设置等待上传文件夹; root_missing 它不存在; disk_offline 盘符或共享未连接'
         }
     },
     type: 'object',
     required: [
         'archive_path',
         'video_path',
-        'exists'
+        'exists',
+        'state'
     ],
     title: 'DiscardArchiveStatus'
+} as const;
+
+export const DiscardBatchSkippedSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        reason: {
+            $ref: '#/components/schemas/DiscardSkipReason'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail',
+            description: '人读的说明 (与单部端点的错误文字一致)',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'reason'
+    ],
+    title: 'DiscardBatchSkipped'
 } as const;
 
 export const DiscardConfigSchema = {
@@ -2910,6 +2962,17 @@ export const DiscardRecordSchema = {
     type: 'object',
     title: 'DiscardRecord',
     description: '弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``.'
+} as const;
+
+export const DiscardRestoreModeSchema = {
+    type: 'string',
+    enum: [
+        'restore',
+        'auto',
+        'clear_only'
+    ],
+    title: 'DiscardRestoreMode',
+    description: '批量撤销弃置时压缩包缺失怎么办, 由后端逐部判断.'
 } as const;
 
 export const DiscardRestoreResultSchema = {
@@ -2999,6 +3062,27 @@ export const DiscardResultSchema = {
         'metadata_id'
     ],
     title: 'DiscardResult'
+} as const;
+
+export const DiscardSkipReasonSchema = {
+    type: 'string',
+    enum: [
+        'duplicate',
+        'not_found',
+        'already_discarded',
+        'not_discarded',
+        'no_media',
+        'task_active',
+        'archive_missing',
+        'archive_present',
+        'archive_partial',
+        'archive_unreachable',
+        'archive_relocated',
+        'plan_changed',
+        'record_corrupt'
+    ],
+    title: 'DiscardSkipReason',
+    description: '批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应.'
 } as const;
 
 export const DiscardedArchiveSchema = {
@@ -9958,6 +10042,102 @@ export const MetadataDiscardArchivesResponseSchema = {
     description: '弃置记录里每个压缩包现在是否还在原位置, 撤销前用来决定能否解压放回.'
 } as const;
 
+export const MetadataDiscardBatchItemSchema = {
+    properties: {
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            maxItems: 20,
+            title: 'Reasons',
+            description: '弃置原因; 去首尾空白、去空、去重'
+        },
+        comment: {
+            type: 'string',
+            maxLength: 2000,
+            title: 'Comment',
+            description: '文字评价, 可空',
+            default: ''
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id'
+    ],
+    title: 'MetadataDiscardBatchItem'
+} as const;
+
+export const MetadataDiscardBatchRequestSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/MetadataDiscardBatchItem'
+            },
+            type: 'array',
+            maxItems: 500,
+            minItems: 1,
+            title: 'Items',
+            description: '待弃置的影片; 重复 id 只取第一条'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'MetadataDiscardBatchRequest',
+    description: '批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409).'
+} as const;
+
+export const MetadataDiscardBatchResponseSchema = {
+    properties: {
+        submitted: {
+            type: 'integer',
+            title: 'Submitted',
+            description: '成功入队的任务数'
+        },
+        skipped: {
+            items: {
+                $ref: '#/components/schemas/DiscardBatchSkipped'
+            },
+            type: 'array',
+            title: 'Skipped',
+            description: '被跳过的影片及原因'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids',
+            description: '入队的任务 id 列表'
+        },
+        group_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Group Id',
+            description: '这一批任务所在的任务组; 没有入队时为空'
+        }
+    },
+    type: 'object',
+    required: [
+        'submitted',
+        'skipped',
+        'task_ids'
+    ],
+    title: 'MetadataDiscardBatchResponse'
+} as const;
+
 export const MetadataDiscardRequestSchema = {
     properties: {
         reasons: {
@@ -9980,6 +10160,126 @@ export const MetadataDiscardRequestSchema = {
     type: 'object',
     title: 'MetadataDiscardRequest',
     description: '弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.'
+} as const;
+
+export const MetadataDiscardRestoreBatchRequestSchema = {
+    properties: {
+        ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 500,
+            minItems: 1,
+            title: 'Ids',
+            description: 'Metadata ID 列表'
+        },
+        mode: {
+            $ref: '#/components/schemas/DiscardRestoreMode',
+            description: '压缩包缺失时的处理, 见枚举说明',
+            default: 'restore'
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只判断不入队: 返回会放回 / 只清状态的影片与跳过清单',
+            default: false
+        },
+        expected_clear_only_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array',
+                    maxItems: 10000
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expected Clear Only Ids',
+            description: '试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 (压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态'
+        }
+    },
+    type: 'object',
+    required: [
+        'ids'
+    ],
+    title: 'MetadataDiscardRestoreBatchRequest'
+} as const;
+
+export const MetadataDiscardRestoreBatchResponseSchema = {
+    properties: {
+        submitted: {
+            type: 'integer',
+            title: 'Submitted',
+            description: '成功入队的任务数'
+        },
+        skipped: {
+            items: {
+                $ref: '#/components/schemas/DiscardBatchSkipped'
+            },
+            type: 'array',
+            title: 'Skipped',
+            description: '被跳过的影片及原因'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids',
+            description: '入队的任务 id 列表'
+        },
+        group_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Group Id',
+            description: '这一批任务所在的任务组; 没有入队时为空'
+        },
+        restore_count: {
+            type: 'integer',
+            title: 'Restore Count',
+            description: '放回 (解压) 的影片数; dry_run 时是将要放回的数',
+            default: 0
+        },
+        clear_only_count: {
+            type: 'integer',
+            title: 'Clear Only Count',
+            description: '只清除弃置状态的影片数; dry_run 时是将要清除的数',
+            default: 0
+        },
+        restore_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Restore Ids',
+            description: '放回的影片 id (dry_run 时是将要放回的)'
+        },
+        clear_only_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Clear Only Ids',
+            description: '只清状态的影片 id (dry_run 时是将要清除的)'
+        }
+    },
+    type: 'object',
+    required: [
+        'submitted',
+        'skipped',
+        'task_ids'
+    ],
+    title: 'MetadataDiscardRestoreBatchResponse'
 } as const;
 
 export const MetadataDiscardRestoreRequestSchema = {
@@ -20224,6 +20524,16 @@ export const UnmaskConfigSchema = {
     type: 'object',
     title: 'UnmaskConfig',
     description: '刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``.'
+} as const;
+
+export const UnreachableCauseSchema = {
+    type: 'string',
+    enum: [
+        'root_unset',
+        'root_missing',
+        'disk_offline'
+    ],
+    title: 'UnreachableCause'
 } as const;
 
 export const UnresolvedSeriesItemSchema = {
