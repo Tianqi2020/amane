@@ -21,7 +21,7 @@ from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
-from ..hint import hint_matches
+from ..hint import actors_match, hint_conflict, hint_matches, year_gap
 from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, SearchHint, SearchQuery, SeriesRef, SeriesWork, film_actors
 from ..parsing import CSSSelector, extract_all_texts, extract_text
@@ -277,7 +277,9 @@ class DmmCrawler(Crawler):
             self.logger.warning("search miss", number=query.number)
             return None
         exact_ids = self._exact_ids(query.number)
-        picked = await self._pick_by_hint(urls, query.hint, options) if query.hint is not None else None
+        # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
+        cache: dict[str, MediaMetadata | None] = {}
+        picked = await self._pick_by_hint(urls, query.hint, options, cache) if query.hint is not None else None
         if picked is not None:
             # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
             primary, primary_page = picked
@@ -285,18 +287,25 @@ class DmmCrawler(Crawler):
             partner_url: str | None = None
             partner_page: MediaMetadata | None = None
             for candidate in self._mono_partners(primary, urls, exact_ids):
-                fetched_page = (await asyncio.gather(self._scrape(candidate, options), return_exceptions=True))[0]
+                fetched_page = (
+                    await asyncio.gather(self._scrape_cached(candidate, options, cache), return_exceptions=True)
+                )[0]
                 if isinstance(fetched_page, BaseException):
                     self._note_partial("mono page failed, digital only", candidate, fetched_page)
                     continue
-                if isinstance(fetched_page, MediaMetadata) and _same_film(primary_page, fetched_page):
+                # 通販页还要与 hint 没有冲突: 同号另一部片的实体页不能把它的发行日混进来.
+                if (
+                    isinstance(fetched_page, MediaMetadata)
+                    and _same_film(primary_page, fetched_page)
+                    and hint_conflict(fetched_page, query.hint) is None
+                ):
                     partner_url, partner_page = candidate, fetched_page
                     break
             result = None
             if _parse_category(primary) in _MERGEABLE_PRIMARY:
                 # 配信页片长与文件差得很远时改查实体版 (在 hint 选定的这一页之上叠加, 不改选页).
                 result = await self._physical_if_digital_differs(
-                    query, primary, primary_page, partner_url, partner_page, options
+                    query, primary, primary_page, partner_url, partner_page, options, cache
                 )
             if result is None:
                 result = merge_digital_mono(primary_page, partner_page) if partner_page is not None else primary_page
@@ -306,20 +315,22 @@ class DmmCrawler(Crawler):
 
             partner = self._mono_partner(primary, urls, exact_ids)
             if partner is None:
-                result = await self._scrape(primary, options)
+                result = await self._scrape_cached(primary, options, cache)
                 if _parse_category(primary) in _MERGEABLE_PRIMARY:
                     result = (
-                        await self._physical_if_digital_differs(query, primary, result, None, None, options) or result
+                        await self._physical_if_digital_differs(query, primary, result, None, None, options, cache)
+                        or result
                     )
             else:
                 candidates = self._primary_candidates(primary, urls, exact_ids)
                 fetched = await asyncio.gather(
-                    *(self._scrape(url, options) for url in [*candidates, partner]), return_exceptions=True
+                    *(self._scrape_cached(url, options, cache) for url in [*candidates, partner]),
+                    return_exceptions=True,
                 )
                 partner_result = fetched[-1]
                 primary_url, primary_result = self._pick_primary(candidates, fetched[:-1], partner_result)
                 result = await self._physical_if_digital_differs(
-                    query, primary_url, primary_result, partner, partner_result, options
+                    query, primary_url, primary_result, partner, partner_result, options, cache
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
@@ -338,6 +349,7 @@ class DmmCrawler(Crawler):
         partner_url: str | None,
         partner: MediaMetadata | BaseException | None,
         options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
     ) -> MediaMetadata | None:
         """同号的配信版与实体版可能是两部片 (MOON-003: 配信是总集编, 实体版才是单体片).
 
@@ -357,11 +369,15 @@ class DmmCrawler(Crawler):
             if partner_url is None:
                 return None
             try:
-                partner = await self._scrape(partner_url, options)
+                partner = await self._scrape_cached(partner_url, options, cache)
             except Exception as exc:
                 self.logger.warning("derived mono page failed", url=partner_url, error=str(exc))
                 return None
         if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
+            return None
+        if query.hint is not None and (reason := hint_conflict(partner, query.hint)) is not None:
+            # 同号有兄弟条目: 实体页是另一部片时不采用 (它的发行日与封面会混进这一部).
+            self.logger.info("mono page conflicts with hint, ignored", url=partner_url, reason=reason)
             return None
         same = _same_film(primary, partner)
         fields = {
@@ -429,20 +445,44 @@ class DmmCrawler(Crawler):
                     return url, result
         return candidates[0], results[0]
 
-    async def _pick_by_hint(
-        self, urls: Sequence[str], hint: SearchHint, options: FetchOptions | None
-    ) -> tuple[str, MediaMetadata] | None:
-        """按搜索优先序逐页抓取 (至多 ``_HINT_PROBE_LIMIT`` 页), 返回第一个与 hint 吻合的页.
+    async def _scrape_cached(
+        self, url: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
+    ) -> MediaMetadata | None:
+        """``_scrape`` 加本次抓取内的缓存: 成功的结果 (含没有数据) 按网址记下, 异常不记."""
+        if url not in cache:
+            cache[url] = await self._scrape(url, options)
+        return cache[url]
 
-        同号会有多部片的页面; 都不吻合 (或页面抓不下来) 返回 None, 由调用方按原规则取第一页,
-        再由聚合层的通用兜底判定要不要丢弃.
+    async def _pick_by_hint(
+        self,
+        urls: Sequence[str],
+        hint: SearchHint,
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> tuple[str, MediaMetadata] | None:
+        """按搜索优先序逐页抓取 (至多 ``_HINT_PROBE_LIMIT`` 页), 分两轮挑与 hint 吻合的页.
+
+        第一轮要年份完全相同 (遇到就停, 不再抓后面的页); 第二轮在已抓到的页里找年份差一年的 (跨年发售), 此时要片商或
+        演员佐证. hint 没有年份时只认演员相符, 不凭片商选页. 单页抓取出任何异常都当作这页没中 (记警告) 继续下一页.
+        都不吻合返回 None, 由调用方按原规则取第一页 (已抓到的页复用 ``cache``), 再由聚合层的通用兜底判定要不要丢弃.
         """
+        probed: list[tuple[str, MediaMetadata]] = []
         for url in urls[:_HINT_PROBE_LIMIT]:
             try:
-                page = await self._scrape(url, options)
-            except RequestError, SourceError:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.warning("hint probe page failed, skipped", url=url, error=str(exc))
                 continue
-            if page is not None and hint_matches(page, hint):
+            if page is None:
+                continue
+            probed.append((url, page))
+            if hint.year is not None and year_gap(page, hint) == 0 and hint_conflict(page, hint) is None:
+                return url, page
+        for url, page in probed:
+            if hint.year is None:
+                if hint_conflict(page, hint) is None and actors_match(page, hint):
+                    return url, page
+            elif hint_matches(page, hint):
                 return url, page
         return None
 

@@ -58,6 +58,16 @@ def _year_gap(meta: MediaMetadata, hint: SearchHint) -> int | None:
     return min(abs(year - hint.year) for year in years)
 
 
+def year_gap(meta: MediaMetadata, hint: SearchHint) -> int | None:
+    """站点年份与 hint 年份最小的差; 任一侧没有年份为 None."""
+    return _year_gap(meta, hint)
+
+
+def actors_match(meta: MediaMetadata, hint: SearchHint) -> bool:
+    """双方都有汉字或假名的演员名, 且至少一个相同 (繁简字形不计差异); 只有罗马音时不算."""
+    return _actors_match(meta, hint)
+
+
 def hint_conflict(meta: MediaMetadata, hint: SearchHint) -> str | None:
     """站点结果与 hint 明显不是同一部片时返回原因, 否则 None.
 
