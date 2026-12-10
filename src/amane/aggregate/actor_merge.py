@@ -5,7 +5,7 @@
 """
 
 import unicodedata
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
@@ -325,110 +325,51 @@ def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
     return any(matcher.same(x, y) for x in a for y in b)
 
 
-# 会列全演员的来源 (站点组): javlibrary (不满十人时)、dmm 与 r18dev. 官网、mgstage 一类只列主演的站不能单独证明「某人不在名单里」.
-_COMPLETE_GROUPS = frozenset({"javlibrary", "dmm"})
-# 演员资料里有这些站的快照, 说明该站按女优收录过此人: 一票否决「推断为男」.
+# 只收女优的演员资料站: 演员资料里有它们的快照, 说明该站按女优收录过此人.
 FEMALE_ONLY_ACTOR_SITES = frozenset({"minnano", "gfriends"})
 
 
-def _raw_items(snapshot: object) -> list[tuple[str, ActorGender]]:
-    items = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
-    out: list[tuple[str, ActorGender]] = []
-    for item in items if isinstance(items, list) else []:
-        name = item.get("name") if isinstance(item, Mapping) else None
-        if not isinstance(name, str) or not name:
-            continue
-        try:
-            gender = ActorGender(item.get("gender") or ActorGender.UNKNOWN)
-        except ValueError:
-            gender = ActorGender.UNKNOWN
-        out.append((name, gender))
-    return out
+def name_keys(name: str) -> frozenset[str]:
+    """名字的比较键 (规范名与括号别名, 全半角与空格不计), 不含演员库别名表; 跨影片对演员标注用."""
+    matcher = _Matcher({})
+    return frozenset(key for key in (gender_key(piece) for piece in matcher.pieces(name)) if key)
 
 
-def raw_actor_names(raw: Mapping[str, object]) -> set[str]:
-    """各来源快照里列出的全部演员名 (含标男的), 供调用方一次查出演员库实体."""
-    return {
-        name for key, snapshot in raw.items() if key.split(":", 1)[0] != "local_nfo" for name, _ in _raw_items(snapshot)
-    }
+def film_gender_labels(raw: Mapping[str, object]) -> list[tuple[str, str, ActorGender]]:
+    """一部片各站快照里明确标了性别的演员 (来源键, 名字, 性别); 不含旧 NFO 导入的名单 (那里的性别来自演员库, 不是来源).
 
-
-def infer_unlisted_males(
-    actors: Sequence[str],
-    raw: Mapping[str, object],
-    known: Mapping[str, ActorGender],
-    identity: Mapping[str, ActorEntity] | None = None,
-    exempt: Collection[str] = (),
-) -> set[str]:
-    """影片名单里被判为男优的人 (NFO 与路径模板的「只收女演员」用), 只作写出判断, 不写回演员库.
-
-    1. 来源标男: 任一非旧 NFO 来源把此人标成男, 且演员库没有把此人记为女 (``known`` / ``identity``), 直接算男.
-    2. 名单外推断: 只在性别未知、且没有任何女优证据的人身上做. 须同时满足:
-       - 有会列全演员的来源 (javlibrary 不满十人时, 或 dmm / r18dev; dmm 与 r18dev 算一组) 给出非空名单,
-         名单里标男的条目不计入;
-       - 这些名单与被十人上限截断的 javlibrary 名单里的人都能在影片名单里对上 (对上用 ``identity`` 的实体 id 加名字写法,
-         别名、全半角、新旧艺名都算同一人); 对不上多半是改名, 整部不推断;
-       - 此人不在任何来源 (含官网、mgstage、截断名单) 列出的非男名单里.
-    一票否决 (不推断): 名字对到演员库的女性实体, 或 ``exempt`` 里有同一人 (调用方给出的: 实体有三围 / 罩杯资料、
-    有只收女优站的快照, 或演员资料还没抓过, 此时性别没有依据, 先照写). 对到多个实体而分不清的名字也不推断.
-    同一人按 ``identity`` 的实体 id 集合与名字写法判断; 调用方只应传入本片名单与本片各站名单里的名字.
+    某站快照里一个女性都没标时, 它的男性标注不算: javdb 只按 ``actor-female`` class 区分, 改版换了 class 名时整栏会被标成男,
+    这道检查让整批误标不至于变成「男优证据」(代价是只列了男优的那一份快照不作数).
     """
-    ident = identity or {}
-    matcher = _Matcher(ident)
-    pieces_of = matcher.keys
-
-    out: set[str] = set()
-    male_keys: set[str] = set()
-    complete: dict[str, list[frozenset[str]]] = {}
-    capped: list[frozenset[str]] = []
-    listed: list[frozenset[str]] = []
+    out: list[tuple[str, str, ActorGender]] = []
     for key, snapshot in raw.items():
-        if key.split(":", 1)[0] == "local_nfo":
+        if key.split(":", 1)[0] == "local_nfo" or not isinstance(snapshot, Mapping):
             continue
-        items = _raw_items(snapshot)
-        for name, gender in items:
-            if gender == ActorGender.MALE:
-                male_keys |= pieces_of(name)
-        females = [pieces_of(name) for name, gender in items if gender != ActorGender.MALE]
-        listed.extend(females)
-        group = site_group(key)
-        if is_capped_javlibrary(key, items):
-            capped.extend(females)
-        elif group in _COMPLETE_GROUPS and females:
-            complete.setdefault(group, []).extend(females)
-
-    veto_keys: set[str] = set()
-    for name in (
-        *exempt,
-        *(name for name in actors if known.get(name) is ActorGender.FEMALE),
-        *(name for name, entity in ident.items() if entity.gender == ActorGender.FEMALE),
-    ):
-        veto_keys |= pieces_of(name)
-
-    def vetoed(name: str) -> bool:
-        entity = ident.get(name)
-        if entity is not None and not entity.ids and entity.gender != ActorGender.MALE:
-            return True  # 对到多个实体, 分不清
-        return bool(pieces_of(name) & veto_keys)
-
-    for name in actors:
-        if known.get(name, ActorGender.UNKNOWN) is ActorGender.MALE:
-            continue
-        if male_keys & pieces_of(name) and not vetoed(name):
-            out.add(name)
-
-    if not complete:
-        return out
-    mine = {name: pieces_of(name) for name in actors}
-    everyone = set().union(*mine.values()) if mine else set()
-    # 完整名单与截断名单里有人在影片名单里对不上: 多半是改名, 分不清谁是改名, 整部不推断.
-    if any(not (keys & everyone) for keys in [k for groups in complete.values() for k in groups] + capped):
-        return out
-    online = [k for groups in complete.values() for k in groups]
-    for name, keys in mine.items():
-        if name in out or known.get(name, ActorGender.UNKNOWN) is not ActorGender.UNKNOWN or not keys:
-            continue
-        if vetoed(name) or any(keys & other for other in (*online, *capped, *listed)):
-            continue
-        out.add(name)
+        items = snapshot.get("actors")
+        labelled: list[tuple[str, ActorGender]] = []
+        for item in items if isinstance(items, list) else []:
+            name = item.get("name") if isinstance(item, Mapping) else None
+            if not isinstance(name, str) or not name:
+                continue
+            try:
+                gender = ActorGender(item.get("gender") or ActorGender.UNKNOWN)
+            except ValueError:
+                continue
+            if gender != ActorGender.UNKNOWN:
+                labelled.append((name, gender))
+        has_female = any(gender == ActorGender.FEMALE for _, gender in labelled)
+        out.extend((key, name, gender) for name, gender in labelled if has_female or gender != ActorGender.MALE)
     return out
+
+
+@dataclass
+class GenderEvidence:
+    """一个名字的性别证据, 每条记出处 (如 ``javdb@JUR-247``、``actor#12:avbase``), 只用于写出判断."""
+
+    male: set[str] = field(default_factory=set)
+    female: set[str] = field(default_factory=set)
+
+    @property
+    def is_male(self) -> bool:
+        """有男性证据且没有任何女性证据: 女性证据一票否决."""
+        return bool(self.male) and not self.female
