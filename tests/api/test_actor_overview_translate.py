@@ -8,8 +8,9 @@ import pytest
 
 from amane.config import HotSettings
 from amane.db.actor_overview import source_hash
-from amane.db.models import ActorOverviewTranslation, FacetKind, OverviewTranslationStatus
+from amane.db.models import ActorOverviewTranslation, FacetKind, OverviewTranslationStatus, TaskType
 from amane.enums import ActorField
+from amane.handlers import ActorOverviewTranslatePayload
 from tests.api.conftest import make_app
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ async def test_list_status_matches_detail_and_filter(client: AsyncClient, repo: 
     items = {i["id"]: i for i in (await client.get("actors", params={"limit": 50})).json()["items"]}
     assert items[done]["overview_translation_status"] == "ok"
     assert items[fresh]["overview_translation_status"] == "pending"
-    assert items[locked]["overview_translation_status"] is None
+    assert items[locked]["overview_translation_status"] == "pending"  # 锁不挡翻译, 口径与 SQL 筛选一致
     assert items[stale]["overview_translation_status"] == "pending"
     for actor_id in (done, fresh, locked, stale):
         detail = (await client.get(f"actors/{actor_id}")).json()
@@ -125,7 +126,7 @@ async def test_list_status_matches_detail_and_filter(client: AsyncClient, repo: 
     pending = {
         i["id"] for i in (await client.get("actors", params={"overview_translation": "pending"})).json()["items"]
     }
-    assert pending == {fresh, stale}  # 被锁定的不算待翻译
+    assert pending == {fresh, stale, locked}
     ok = {i["id"] for i in (await client.get("actors", params={"overview_translation": "ok"})).json()["items"]}
     assert ok == {done}
 
@@ -146,12 +147,49 @@ async def test_translate_endpoint_is_idempotent(client: AsyncClient, repo: Repos
 @pytest.mark.asyncio(loop_scope="function")
 async def test_translate_endpoint_preconditions(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     empty = await _actor(repo, "Empty", None)
-    locked = await _actor(repo, "LockedT", JA)
-    await repo.set_actor_locks(locked, [ActorField.OVERVIEW])
+    manual = await _actor(repo, "Manual", JA)
+    actor = await repo.get_actor(manual)
+    assert actor is not None
+    actor.overview = "手写的简介"  # 快照里没有: 用户手写
+    await repo.save_actor(actor)
+    await repo.set_actor_locks(manual, [ActorField.OVERVIEW])
+    locked_site = await _actor(repo, "LockedSite", JA)
+    await repo.set_actor_locks(locked_site, [ActorField.OVERVIEW])
 
     assert (await client.post("actors/999999/translate-overview")).status_code == 404
     assert (await client.post(f"actors/{empty}/translate-overview")).status_code == 409
-    assert (await client.post(f"actors/{locked}/translate-overview")).status_code == 409
+    assert (await client.post(f"actors/{manual}/translate-overview")).status_code == 409
+    assert (await client.post(f"actors/{locked_site}/translate-overview")).status_code == 202  # 站点来源的锁不挡翻译
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_translate_endpoint_does_not_reuse_non_force_or_running_task(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    actor_id = await _actor(repo, "Reuse", JA)
+    plain = await repo.create_task(
+        TaskType.ACTOR_OVERVIEW_TRANSLATE, ActorOverviewTranslatePayload(actor_ids=[actor_id], push_after=True)
+    )
+
+    resp = await client.post(f"actors/{actor_id}/translate-overview")
+
+    assert resp.status_code == 202 and resp.json()["id"] != plain.id  # 不跳过缓存的排队任务不能顶替重新翻译
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_overview_translate_count_excludes_manual(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    await _actor(repo, "C1", JA)
+    manual = await _actor(repo, "C2", JA)
+    actor = await repo.get_actor(manual)
+    assert actor is not None
+    actor.overview = "手写"
+    await repo.save_actor(actor)
+    await repo.set_actor_locks(manual, [ActorField.OVERVIEW])
+    await _actor(repo, "C3", None)
+
+    assert (await client.get("actors/overview-translate-count")).json() == {"count": 1}
 
 
 @pytest.mark.asyncio(loop_scope="function")

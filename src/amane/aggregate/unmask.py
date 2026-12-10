@@ -183,6 +183,8 @@ class Lexicon:
     """涉及未成年的词: 不论依据都不自动填 (除非设置放开)."""
     attested: Mapping[str, int] = dataclass_field(default_factory=dict)
     """打码样式 (词里打码的字写成 ●) → r18dev 全库标题里出现的部数. 由 ``scripts/unmask_attest.py`` 生成."""
+    censored_genres: tuple[tuple[str, ...], ...] = ()
+    """来源站整词删掉的敏感类别 (JavLibrary 类别代码), 每组是同一回事的几个代码: 见 ``aggregate/unmask_tags.py``."""
     version: str = ""
     """词表文件内容的摘要."""
 
@@ -195,6 +197,7 @@ class _LexiconFile(BaseModel):
     kyou_kyousei_left: list[str] = Field(default_factory=list)
     review_suggestions: list[str]
     minor: list[str] = Field(default_factory=list)
+    censored_genres: list[list[str]] = Field(default_factory=list)
     attested: dict[str, int] = Field(default_factory=dict)
 
 
@@ -214,6 +217,7 @@ def load_lexicon() -> Lexicon:
         suggestions=tuple(raw.review_suggestions),
         minor=frozenset(raw.minor),
         attested=dict(raw.attested),
+        censored_genres=tuple(tuple(group) for group in raw.censored_genres),
         version=hashlib.sha256(data).hexdigest()[:12],
     )
 
@@ -479,7 +483,7 @@ def _decide(text: str, s: int, e: int, lexicon: Lexicon, breaks: frozenset[int] 
 
 
 def _source_grade(sites: Sequence[str]) -> SourceGrade:
-    kinds = [_site_kind(site) for site in sites]
+    kinds = [site_kind(site) for site in sites]
     if SourceGrade.MAKER in kinds:
         return SourceGrade.MAKER
     archives = kinds.count(SourceGrade.ARCHIVE)
@@ -490,7 +494,7 @@ def _source_grade(sites: Sequence[str]) -> SourceGrade:
     return SourceGrade.STORE
 
 
-def _site_kind(source: str) -> SourceGrade:
+def site_kind(source: str) -> SourceGrade:
     site = base_site(source)
     if site in _MAKER_SITES:
         return SourceGrade.MAKER

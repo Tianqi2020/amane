@@ -10,9 +10,8 @@ from typing import TYPE_CHECKING, Literal
 
 from sqlmodel import col, delete, select
 
-from ...enums import ActorField
 from ...utils.collections import unique_ids
-from ..actor_overview import normalize_source, overview_status, source_hash
+from ..actor_overview import normalize_source, overview_source, overview_status, source_hash
 from ..models import Actor, ActorOverviewTranslation, ActorPushMark, OverviewTranslationStatus
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, chunks
@@ -88,53 +87,57 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
     ) -> dict[int, OverviewTranslationStatus | Literal["pending"]]:
         """演员简介的翻译状态 (列表、筛选与详情同一口径, 见 ``overview_status``); 没有简介的不出现. ``None`` = 全部演员."""
         async with self._session() as session:
-            stmt = select(Actor.id, Actor.overview, Actor.locked_fields).where(
-                col(Actor.overview).is_not(None), col(Actor.overview) != ""
-            )
+            stmt = select(Actor.id, Actor.overview).where(col(Actor.overview).is_not(None), col(Actor.overview) != "")
             if actor_ids is not None:
                 ids = unique_ids(actor_ids)
                 if not ids:
                     return {}
                 stmt = stmt.where(col(Actor.id).in_(ids))
-            actors = [(int(i), o, lf) for i, o, lf in (await session.exec(stmt)).all() if i is not None]
+            actors = [(int(i), o) for i, o in (await session.exec(stmt)).all() if i is not None]
             by_actor = await self._overview_rows(session, [a[0] for a in actors])
         out: dict[int, OverviewTranslationStatus | Literal["pending"]] = {}
-        for actor_id, overview, locked in actors:
-            status = overview_status(overview, locked, by_actor.get(actor_id, []))
+        for actor_id, overview in actors:
+            status = overview_status(overview, by_actor.get(actor_id, []))
             if status is not None:
                 out[actor_id] = status
         return out
 
     async def list_overview_translate_candidates(
-        self, *, actor_ids: Sequence[int] | None = None, include_done: bool = False
+        self, *, actor_ids: Sequence[int] | None = None, include_done: bool = False, include_manual: bool = False
     ) -> list[int]:
-        """要处理的演员 id (升序): 有简介、简介没锁, 且没有对应当前原文的记录或记录是 ``failed``.
+        """要处理的演员 id (升序): 有简介, 且没有对应当前原文的记录或记录是 ``failed``; 手写的简介 (``kind=manual``) 默认不算; ``include_manual`` 让任务把它们也取出来记为 ``skipped`` (不再停在待翻译).
 
-        ``include_done`` 为真时不看记录 (重新翻译), 仍排除简介被锁定的演员.
+        锁定只防重刮覆盖原文, 不挡翻译. ``include_done`` 为真时不看记录 (重新翻译). 用哈希列在 SQL 里先筛, 再分批读演员剔除手写的.
         """
-        statuses = await self.overview_statuses(actor_ids)
+        stmt = select(Actor.id).where(col(Actor.overview_hash).is_not(None))
+        if not include_done:
+            matching = (
+                select(ActorOverviewTranslation.actor_id)
+                .where(
+                    col(ActorOverviewTranslation.actor_id) == col(Actor.id),
+                    col(ActorOverviewTranslation.source_hash) == col(Actor.overview_hash),
+                    col(ActorOverviewTranslation.status) != OverviewTranslationStatus.FAILED,
+                )
+                .exists()
+            )
+            stmt = stmt.where(~matching)
+        if actor_ids is not None:
+            ids = unique_ids(actor_ids)
+            if not ids:
+                return []
+            stmt = stmt.where(col(Actor.id).in_(ids))
         async with self._session() as session:
-            locked_ids = await self._locked_overview_ids(session, list(statuses))
-        out = []
-        for actor_id, status in sorted(statuses.items()):
-            if actor_id in locked_ids:
-                continue
-            if include_done or status in ("pending", OverviewTranslationStatus.FAILED):
-                out.append(actor_id)
+            candidates = sorted(int(i) for i in (await session.exec(stmt)).all() if i is not None)
+            out: list[int] = []
+            for part in chunks(candidates):
+                actors = (await session.exec(select(Actor).where(col(Actor.id).in_(part)))).all()
+                kept = {
+                    a.id
+                    for a in actors
+                    if (src := overview_source(a)) is not None and (include_manual or src.kind != "manual")
+                }
+                out.extend(i for i in part if i in kept)
         return out
-
-    @staticmethod
-    async def _locked_overview_ids(session: AsyncSession, ids: list[int]) -> set[int]:
-        locked: set[int] = set()
-        for part in chunks(ids):
-            rows = await session.exec(select(Actor.id, Actor.locked_fields).where(col(Actor.id).in_(part)))
-            locked.update(int(i) for i, lf in rows if i is not None and ActorField.OVERVIEW.value in (lf or []))
-        return locked
-
-    async def overview_ids_by_filter(self, wanted: str) -> list[int]:
-        """列表筛选用: 状态为 ``wanted`` (ok / failed / skipped / pending) 的演员 id."""
-        statuses = await self.overview_statuses()
-        return sorted(i for i, s in statuses.items() if str(s) == wanted)
 
     async def save_overview_translation(
         self, actor_id: int, *, expected_overview: str, record: ActorOverviewTranslation

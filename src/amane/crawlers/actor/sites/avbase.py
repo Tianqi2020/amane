@@ -20,6 +20,8 @@ from ..base import ActorCrawler
 from ..models import ActorMetadata
 
 _MALE_NOTE = "男優"
+# 备注是来源对这个人的分类标签, 不全是性别: 「男の娘」「ニューハーフ」没有对应的 ActorGender 值, 性别保持未知 (None),
+# 原文记进 ``ActorMetadata.note``; 性别未知的演员照常查女优站, 不因此被当成男优或被跳过.
 
 
 class AvbaseActorCrawler(ActorCrawler):
@@ -61,10 +63,12 @@ def build_metadata(talent: dict[str, Any], *, url: str) -> ActorMetadata | None:
     if not name:
         return None
     info = _basic_info(talent)
+    note = _text(primary.get("note"))
     return ActorMetadata(
         name=name,
         aliases=[n for actor in _actors(talent) if (n := _text(actor.get("name"))) and n != name],
-        gender=ActorGender.MALE if _text(primary.get("note")) == _MALE_NOTE else None,
+        gender=ActorGender.MALE if note == _MALE_NOTE else None,
+        note=note or None,
         birthday=normalize_calendar_date(_text(info.get("birthday"))),
         birthplace=_text(info.get("prefectures")) or None,
         height=_int(info.get("height")),

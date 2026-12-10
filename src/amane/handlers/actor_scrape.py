@@ -5,7 +5,7 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_metadata, merge_actor_scrape_result
-from ..crawlers.actor import ActorFetcher, ActorMetadata, filter_sites_for_gender
+from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
     actor_to_aggregated,
@@ -103,7 +103,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return TaskResult(success=False, error="尚未配置演员刮削站点")
 
         gender = actor.gender
-        # 性别已知时按该性别裁站; unknown 时其余站暂缓, 由第一段学到的性别决定是否补查.
+        # 性别已知时按该性别裁站; unknown 时其余站暂缓, 第一段学到性别则按性别补查, 没学到则照常补查.
         sites, gated = filter_sites_for_gender(configured, gender)
         deferred = gated if gender is ActorGender.UNKNOWN else []
 
@@ -153,9 +153,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         # 段间: 用第一段学到的性别重判暂缓站; 未取得性别则维持不查.
         second: list[SiteName] = []
+        released_blind: set[SiteName] = set()
         learned = first_known_gender(results, profile_sites=all_profile_sites)
-        if deferred and learned is not None:
-            second, _ = filter_sites_for_gender(deferred, learned)
+        if deferred:
+            if learned is not None:
+                second, _ = filter_sites_for_gender(deferred, learned)
+            else:
+                # 第一段没学到性别 (avbase 只认「男優」、javdb 被登录墙挡住时常见): 不能把「未知」当成「不是女优」,
+                # 否则 minnano / sougouwiki / gfriends 永远查不到这个人 (台账 Q109). 查不到不算错.
+                # 这样放行的站没有性别证据可依, 身份靠页面作品番号核对 (见下方 identity_unchecked).
+                second = list(deferred)
+                released_blind = set(second)
         if second:
             rec.info("actor scrape second phase", gender=learned, sites=list(second))
             rec.update_summary(eligible_sites=[*sites, *second], sites_queried=[*sites, *second])
@@ -163,12 +171,39 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         await self._drop_foreign_results(payload.actor_id, results)
 
+        # 性别没学到而放行的站: 页面没给作品番号的结果无法核对是同一个人 (minnano 档案、gfriends 头像), 不自动写入头像与
+        # 身体数据, 只在 raw 里留快照并标记待审; 给了番号并核对通过 (库里有该演员的影片且有交集) 的算女性证据.
+        held: dict[SiteName, ActorMetadata] = {}
+        female_evidence: SiteName | None = None
+        has_films = bool(released_blind) and bool(await self._repo.get_actor_film_numbers(payload.actor_id))
+        for site in [s for s in second if s in released_blind]:
+            meta = results.get(site)
+            if meta is None:
+                continue
+            # 没番号, 或库里该演员没有影片可对 (核对不了): 都按未经身份核对处理.
+            if not meta.film_numbers or not has_films:
+                held[site] = meta.model_copy(update={"identity_unchecked": True})
+                results[site] = None
+            elif has_films and female_evidence is None:
+                female_evidence = site
+        if held:
+            rec.update_summary(identity_unchecked_sites=[str(s) for s in held])
+            rec.warning(
+                "actor site result held: identity unchecked", sites=[str(s) for s in held], actor_id=payload.actor_id
+            )
+
         queried = {*sites, *second}
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_metadata(results, profile_sites=profile_sites, image_sites=image_sites)
+        for site, meta in held.items():
+            site_agg.raw[site] = meta.model_dump(exclude_none=False)
+        if female_evidence is not None and site_agg.gender == ActorGender.UNKNOWN and gender == ActorGender.UNKNOWN:
+            # 女优站命中且作品核对通过: 回填女性, 依据 (来源站) 记在 field_sources, 快照与番号留在 raw.
+            site_agg.gender = ActorGender.FEMALE
+            site_agg.field_sources["gender"] = str(female_evidence)
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
         merged = merge_actor_scrape_result(site_agg, actor_to_aggregated(actor))
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
@@ -277,7 +312,13 @@ async def _fetch_site(
 
     async def _by_lookup_name() -> ActorMetadata | None:
         last_error: SourceError | None = None
+        tried: set[str] = set()
         for name in names:
+            # 不同写法落到同一个请求 (同一地址 / 检索词) 时只试一次: 异体字变体常和真名编码后相同.
+            key = crawler.request_key(name) if isinstance(crawler, ActorCrawler) else name
+            if key in tried:
+                continue
+            tried.add(key)
             try:
                 meta = await crawler.fetch(name)
             except SourceError as exc:
