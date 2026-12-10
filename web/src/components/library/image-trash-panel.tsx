@@ -114,6 +114,7 @@ export function ImageTrashPanel({ library, opened, onClose }: ImageTrashPanelPro
     duplicate: t("imageTrash.kinds.duplicate"),
     restore: t("imageTrash.kinds.restore"),
     poster_upscale: t("imageTrash.kinds.poster_upscale"),
+    legacy_cleanup: t("imageTrash.kinds.legacy_cleanup"),
     unknown: t("imageTrash.kinds.unknown"),
   };
 

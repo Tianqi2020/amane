@@ -17,6 +17,7 @@ import structlog
 
 from ..net.errors import FailureReason
 from ..net.recording import bind_http_recorder_lookup, skip_http_body
+from ..secret_scrub import scrub_text
 from ..version import get_version
 from .logging import SHARED_PROCESSORS
 from .models import (
@@ -31,7 +32,7 @@ from .models import (
     TaskSnapshot,
     TaskSummary,
 )
-from .redact import hot_slice_for_task, needs_secrets_file, redact_hot
+from .redact import hot_slice_for_task, redact_hot
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -159,6 +160,11 @@ class Recorder:
         root = task_dir_for(log_dir, task.id)
         root.mkdir(parents=True, exist_ok=True)
         (root / "summary.json").unlink(missing_ok=True)  # id 复用时删除残留刮削摘要
+        # 旧版本在这里写过明文密钥旁路文件 (Q116); 任务目录从此不存任何密钥原值, id 复用时顺手清掉旧文件.
+        legacy = root / SECRETS_HOT_FILENAME
+        if legacy.exists():
+            legacy.unlink(missing_ok=True)
+            _log.info("removed legacy plaintext secrets file", path=str(legacy))
         rec = cls(root, task.id)
         rec._task_id_token = _task_id_ctx.set(task.id)
         rec._recorder_token = _recorder_ctx.set(rec)
@@ -167,8 +173,6 @@ class Recorder:
         task_type = str(task.type)
         hot_dump = hot_slice_for_task(hot.model_dump(mode="json"), task_type)
         rec._write_json(root / "config.hot.json", redact_hot(hot_dump))
-        if needs_secrets_file(hot_dump):
-            rec._write_json(root / SECRETS_HOT_FILENAME, hot_dump)
         return rec
 
     def debug(self, event: str, **kwargs: Any) -> None:
@@ -307,7 +311,8 @@ class Recorder:
         self.debug("site cache hit", cache_key=cache_key)
 
     def write_raw_cache(self, raw: dict[str, Any]) -> None:
-        self._write_json(self.root / "raw_cache.json", raw)
+        # 上游原始数据: 回放要用, 不做按值替换 (普通词的 cookie 值会把它改坏), 其中本就没有配置密钥
+        self._write_json(self.root / "raw_cache.json", raw, scrub=False)
 
     def finalize(
         self,
@@ -401,7 +406,7 @@ class Recorder:
                         item.body = None
                 if item.body is not None and item.meta.body_file:
                     (http_dir / item.meta.body_file).write_bytes(item.body)
-                f.write(item.meta.model_dump_json() + "\n")
+                f.write(scrub_text(item.meta.model_dump_json()) + "\n")
 
     def _discard_http_bodies(self) -> None:
         for item in self._exchanges:
@@ -425,8 +430,10 @@ class Recorder:
         self._write_json(self.root / "task.json", snap.model_dump(mode="json"))
 
     @staticmethod
-    def _write_json(path: Path, data: Any) -> None:
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    def _write_json(path: Path, data: Any, *, scrub: bool = True) -> None:
+        # 兜底: 任务错误文本、站点 detail 等自由文本里可能带出配置原文, 落盘前遮蔽已知密钥值 (Q116)
+        text = json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n"
+        path.write_text(scrub_text(text) if scrub else text, encoding="utf-8")
 
 
 def load_http_index(http_dir: Path) -> list[tuple[HttpExchangeMeta, bytes | None]]:

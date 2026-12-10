@@ -7,6 +7,7 @@
  */
 
 import type {
+  ActorOverviewFilter,
   ActorSortField,
   CacheKind,
   CompletenessItem,
@@ -50,13 +51,15 @@ export type SubmittableTaskType = TaskPayload["type"];
 /** 面板专用类型: 由页内面板发起, 不出现在手动提交入口. */
 export type PanelOnlyTaskType =
   | "delete"
+  | "legacy_cleanup"
   | "semantic_benchmark"
   | "facet_dedup"
   | "nfo_tag_repair"
   | "genre_canonicalize"
   | "video_info_backfill"
   | "tag_translation_repair"
-  | "tag_translate_leftover";
+  | "tag_translate_leftover"
+  | "actor_overview_translate";
 
 export type ManualTaskType = Exclude<SubmittableTaskType, PanelOnlyTaskType>;
 
@@ -124,6 +127,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "rescrape",
   "scan_invalid",
   "delete",
+  "legacy_cleanup",
   "discard",
   "discard_restore",
   "semantic_index",
@@ -139,6 +143,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "poster_upscale",
   "tag_translation_repair",
   "tag_translate_leftover",
+  "actor_overview_translate",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(
@@ -265,6 +270,14 @@ export const ACTOR_SORT_FIELDS = exhaustiveTuple<ActorSortField>()(
   "waist",
   "hip",
   "cup",
+);
+
+/** 演员列表按简介翻译状态筛选. */
+export const ACTOR_OVERVIEW_FILTERS = exhaustiveTuple<ActorOverviewFilter>()(
+  "failed",
+  "pending",
+  "ok",
+  "skipped",
 );
 
 export const MANUAL_TASK_TYPES = exhaustiveTuple<ManualTaskType>()(

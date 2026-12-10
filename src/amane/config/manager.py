@@ -47,6 +47,7 @@ from ..enums import (
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
 from ..plugins.models import PluginConfig
+from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
 
@@ -914,7 +915,8 @@ class WorkerConfig(SettingsModel):
     刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
-    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制. 默认空.
+    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制, 默认空.
+    内置默认另有一条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段); 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)
@@ -1057,6 +1059,33 @@ class DiscardConfig(SettingsModel):
     def _clean_reasons(cls, value: list[str]) -> list[str]:
         """去首尾空白、去空、去重 (保序)."""
         return list(dict.fromkeys(item.strip() for item in value if item.strip()))
+
+
+class LegacyCleanupConfig(SettingsModel):
+    """清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).
+
+    默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录
+    (可还原), 旧 NFO 另在数据目录留一份底.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. "
+            "清除只把文件挪进源库的回收目录, 可以还原"
+        ),
+    )
+    after_organize: bool = Field(
+        default=False,
+        description="整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理",
+    )
+    remove_empty_dirs: bool = Field(
+        default=True,
+        description=(
+            "清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). "
+            "库根与回收目录永远不删"
+        ),
+    )
 
 
 class SrConfig(SettingsModel):
@@ -1716,6 +1745,7 @@ class HotSettings(SettingsModel):
     logging: LoggingConfig = LoggingConfig()
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
+    legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod
@@ -1897,7 +1927,12 @@ class ConfigManager:
 
     def __init__(self, cold: ColdSettings, hot: HotSettings) -> None:
         self._cold = cold
+        self._set_hot(hot)
+
+    def _set_hot(self, hot: HotSettings) -> None:
+        """换入当前配置, 并把其中的密钥值登记给日志兜底脱敏 (只读收集, 见 ``secret_scrub``)."""
         self._hot = hot
+        register_secrets(hot.model_dump(mode="json"))
 
     @property
     def cold(self) -> ColdSettings:
@@ -1938,7 +1973,7 @@ class ConfigManager:
         new_hot = self.preview(patch)
 
         self._persist(new_hot)
-        self._hot = new_hot
+        self._set_hot(new_hot)
 
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
@@ -1955,7 +1990,7 @@ class ConfigManager:
             with os.fdopen(fd, "wb") as f:
                 f.write(snapshot.file_bytes)
             Path(tmp_path).replace(path)
-        self._hot = snapshot.hot
+        self._set_hot(snapshot.hot)
 
     def preview(self, patch: HotSettings | dict) -> HotSettings:
         """校验补丁但不持久化, 也不改动当前配置."""
