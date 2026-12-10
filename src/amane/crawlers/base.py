@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..enums import ActorGender
+from ..enums import ActorGender, MetadataField
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
@@ -42,6 +42,8 @@ class CrawlerProfile:
     # 与 capabilities (来源提供什么) 分开.
     traits: frozenset[SourceTrait] = field(default_factory=frozenset)
     genders: frozenset[ActorGender] | None = None
+    # 兜底来源 (``SourceTrait.RESCUE``) 只补这些字段; ``None`` = 全部字段. 非兜底来源忽略.
+    rescue_fields: frozenset[MetadataField] | None = None
     # 片商专属站的内置番号前缀表; ``None`` = 不按番号路由 (通用站). 用户可经站点设置补充或关闭, 见 ``number_routing``.
     number_prefixes: frozenset[str] | None = None
     # 登录探测声明; ``None`` = 该站不支持「测试登录」. 见 ``login_probe``.
@@ -62,6 +64,7 @@ class CrawlerProfile:
             capabilities=frozenset(self.effective_capabilities()),
             urls=(*self.urls, self.base_url),
             traits=frozenset(str(trait) for trait in self.traits),
+            rescue_fields=frozenset(str(field) for field in self.rescue_fields or ()),
         )
 
 
