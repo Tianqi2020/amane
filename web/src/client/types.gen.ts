@@ -11015,6 +11015,12 @@ export type UnmaskConfig = {
      * 也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)
      */
     maker_masks?: boolean;
+    /**
+     * Minor Words
+     *
+     * 涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码
+     */
+    minor_words?: boolean;
 };
 
 /**
