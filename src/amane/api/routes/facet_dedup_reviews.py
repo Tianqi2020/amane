@@ -5,12 +5,14 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import FacetDedupReview, FacetDedupStatus, FacetKind
+from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind
+from ...db.repo_types import FacetNameSources
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
 from ...parsing import is_vr_tag
 from ...utils.glyphs import to_target_glyphs
 from ...utils.language import has_kana
+from ...utils.script_lang import guess_name_script
 from ..deps import ConfigDep, RepoDep
 from ..models.facet_dedup_reviews import (
     FacetDedupActionResponse,
@@ -18,6 +20,7 @@ from ..models.facet_dedup_reviews import (
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
     FacetDedupSourcesResponse,
+    FacetNameBrief,
     FacetNameFilmItem,
     FacetNameSourcesItem,
 )
@@ -28,7 +31,11 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/facet-dedup-reviews", tags=["facet-dedup-reviews"])
 
 
-def _item(review: FacetDedupReview) -> FacetDedupReviewItem:
+_UNVERIFIED_SITE: dict[FacetDedupSource, str] = {FacetDedupSource.SOUGOUWIKI: "sougouwiki"}
+"""建议只靠单个站点的别名 / 另一艺名得出的来源 → 站点名. 演员别名来源核对修好之前, 这类待审建议都按「未核实」提示."""
+
+
+def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None = None) -> FacetDedupReviewItem:
     assert review.id is not None
     sources = review.affected.get("sources", [])
     return FacetDedupReviewItem(
@@ -45,7 +52,29 @@ def _item(review: FacetDedupReview) -> FacetDedupReviewItem:
         merged_names=[str(name) for name in sources] if review.status is not FacetDedupStatus.PENDING else [],
         created_at=review.created_at,
         decided_at=review.decided_at,
+        name_info=name_info or {},
+        unverified_site=(_UNVERIFIED_SITE.get(review.source) if review.status is FacetDedupStatus.PENDING else None),
     )
+
+
+async def _name_info(repo: RepoDep, review: FacetDedupReview, *, with_sources: bool) -> dict[str, FacetNameBrief]:
+    """待审项里每个写法的文字判断和站点计数. 来源只数计数 (``limit=0`` 不取影片明细), 每个写法一次 SQL."""
+    result: dict[str, FacetNameBrief] = {}
+    for name in review.names:
+        found = (
+            await repo.facet_name_sources(review.kind, name, limit=0)
+            if with_sources
+            else FacetNameSources(total=review.counts.get(name, 0), sources={}, inferred_sources={}, films=[])
+        )
+        guess = guess_name_script(name, list(found.sources))
+        result[name] = FacetNameBrief(
+            script=guess.script,
+            script_basis=guess.basis,
+            total=found.total,
+            sources=found.sources,
+            inferred_sources=found.inferred_sources,
+        )
+    return result
 
 
 @router.get("")
@@ -55,10 +84,22 @@ async def list_facet_dedup_reviews(
     kind: FacetKind | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    with_sources: Annotated[bool, Query()] = False,
 ) -> FacetDedupReviewListResponse:
-    """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并."""
+    """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
+
+    ``with_sources`` 开着时, 待审项带上每个写法的文字 / 语言判断和各站来源计数 (``name_info``): 一个请求带齐整页,
+    不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 大标签 (数百部片) 也很快.
+    """
     rows, total = await repo.list_facet_dedup_reviews(statuses=status, kind=kind, offset=offset, limit=limit)
-    return FacetDedupReviewListResponse(items=[_item(row) for row in rows], total=total)
+    items = [
+        _item(
+            row,
+            await _name_info(repo, row, with_sources=with_sources) if row.status is FacetDedupStatus.PENDING else None,
+        )
+        for row in rows
+    ]
+    return FacetDedupReviewListResponse(items=items, total=total)
 
 
 @router.get("/{review_id}/sources")

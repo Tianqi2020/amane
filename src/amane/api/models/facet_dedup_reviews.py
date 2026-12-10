@@ -3,6 +3,22 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from ...db.models import FacetDedupSource, FacetDedupStatus, FacetKind
+from ...utils.script_lang import NameScript
+
+
+class FacetNameBrief(BaseModel):
+    """列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读)."""
+
+    script: NameScript
+    """文字 / 语言: 日文、简体、繁体、英文罗马字、汉字 (判不了) 等."""
+    script_basis: str
+    """上面这个判断的依据 (中文说明)."""
+    total: int
+    """用到这个写法的影片总数."""
+    sources: dict[str, int]
+    """精确来源: 站点 → 影片数."""
+    inferred_sources: dict[str, int]
+    """推断来源: 快照里找不到这个写法的影片退回字段的主取值站; 站点 → 影片数."""
 
 
 class FacetDedupReviewItem(BaseModel):
@@ -24,6 +40,10 @@ class FacetDedupReviewItem(BaseModel):
     """合并时被并掉的写法; 未合并为空."""
     created_at: datetime
     decided_at: datetime | None
+    name_info: dict[str, FacetNameBrief] = Field(default_factory=dict)
+    """待审项里每个写法的概要; 只有列表接口 (``with_sources`` 开着) 会带."""
+    unverified_site: str | None = None
+    """待审项的建议只靠这一个站的别名 / 另一艺名得出、没有别的佐证 (身份没核实) 时, 这个站的名字; 界面要醒目提示."""
 
 
 class FacetDedupReviewListResponse(BaseModel):
