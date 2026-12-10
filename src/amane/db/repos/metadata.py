@@ -19,6 +19,7 @@ from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
+from ..actor_lookup import CREATED_ACTORS_KEY
 from ..completeness import missing_condition, stats_columns
 from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
@@ -629,6 +630,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     session, existing, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
                 )
                 await sync_metadata_facets(session, existing)
+                # 刮削路径: 新演员的 ACTOR_SCRAPE 由刮削任务的后继统一排 (_actor_scrape_followups), 这里不重复入队.
+                session.info.pop(CREATED_ACTORS_KEY, None)
                 await session.commit()
                 await session.refresh(existing)
                 assert existing.id is not None
@@ -645,6 +648,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     session, meta, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
                 )
                 await sync_metadata_facets(session, meta)
+                session.info.pop(CREATED_ACTORS_KEY, None)
                 await session.commit()
                 await session.refresh(meta)
                 assert meta.id is not None

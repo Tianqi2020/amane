@@ -114,6 +114,8 @@ class TaskSummary(BaseModel):
     eligible_sites: list[str] = Field(default_factory=list)
     """content_routes 下有资格的站点 (未必实际请求)."""
     sites_queried: list[str] = Field(default_factory=list)
+    identity_unchecked_sites: list[str] = Field(default_factory=list)
+    """演员刮削: 因性别未知而放行、页面没给作品番号 (未经身份核对) 的站点; 其头像与资料没有写入, 只留 raw 快照待审."""
     outcomes: dict[str, SiteOutcomeRecord] = Field(default_factory=dict)
     """key = cache_key; 仅 record_site_outcome 写入."""
     failed_sites: list[str] | None = None
