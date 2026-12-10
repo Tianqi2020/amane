@@ -1,7 +1,9 @@
-"""新演员的 ACTOR_SCRAPE 入队: 与影片刮削后继 (``ScrapeHandler._actor_scrape_followups``) 共用同一套开关与条件.
+"""演员刮削的自动入队: 与影片刮削后继 (``ScrapeHandler._actor_scrape_followups``) 共用同一套开关与条件.
 
-``Repository`` 的写事务新建演员 (审核重试、手动改演员、其它任何经 ``resolve_actor_by_name`` 的入口) 时,
-事务提交后据此排上演员刮削; 刮削路径自己的 ``upsert_metadata`` 不走这里, 由刮削任务的后继统一排.
+- 刮削路径: 刮削任务的后继排 (``actors_needing_scrape``).
+- 其它新建演员的入口 (审核重试、手动改演员、合并撤销重建等): ``Repository`` 在写事务提交前、同一事务里排
+  (``db/repos/tasks.py::_enqueue_created_actors``, 开关由运行时经 ``set_actor_scrape_gate`` 挂接).
+- 兜底: 启动时 ``sweep_unscraped_actors`` 给漏网的演员补排.
 """
 
 from __future__ import annotations
@@ -10,12 +12,13 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.repos.tasks import ACTOR_FOLLOWUP_PRIORITY
 from ..enums import TaskType
 from .actor_stage_name import is_actor_scraped
 from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Iterable
 
     from ..config import HotSettings
     from ..db.models import Actor
@@ -23,8 +26,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-#: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
-ACTOR_FOLLOWUP_PRIORITY = -1
+__all__ = ["ACTOR_FOLLOWUP_PRIORITY", "actors_needing_scrape", "sweep_unscraped_actors"]
 
 
 def actors_needing_scrape(hot: HotSettings, actors: Iterable[Actor]) -> list[int]:
@@ -34,27 +36,17 @@ def actors_needing_scrape(hot: HotSettings, actors: Iterable[Actor]) -> list[int
     return [a.id for a in actors if a.id is not None and not is_actor_scraped(a.raw)]
 
 
-async def enqueue_new_actor_scrapes(repo: Repository, hot: HotSettings, actor_ids: list[int]) -> int:
-    """为刚新建的演员排 ACTOR_SCRAPE, 返回入队条数; 开关关闭或演员已不存在时不排."""
+async def sweep_unscraped_actors(repo: Repository, hot: HotSettings) -> int:
+    """启动兜底: 没有任何站点快照、也从未排过演员任务的演员补排 ACTOR_SCRAPE, 返回补排条数; 开关关着不排."""
     if not hot.actor_scraping.auto_scrape:
         return 0
-    actors = [a for actor_id in actor_ids if (a := await repo.get_actor(actor_id)) is not None]
-    ids = actors_needing_scrape(hot, actors)
-    if not ids:
+    actor_ids = await repo.list_actor_ids_never_scraped()
+    if not actor_ids:
         return 0
     await repo.create_tasks(
         TaskType.ACTOR_SCRAPE,
-        [ActorScrapePayload(actor_id=i) for i in ids],
+        [ActorScrapePayload(actor_id=i) for i in actor_ids],
         priority=ACTOR_FOLLOWUP_PRIORITY,
     )
-    logger.info("new actor scrape enqueued", actor_ids=ids)
-    return len(ids)
-
-
-def make_actor_created_hook(repo: Repository, get_hot: Callable[[], HotSettings]):
-    """给 ``Repository.set_actor_created_hook`` 用; 每次现读热配置, 热重载后开关立即生效."""
-
-    async def hook(actor_ids: list[int]) -> None:
-        await enqueue_new_actor_scrapes(repo, get_hot(), actor_ids)
-
-    return hook
+    logger.info("unscraped actors enqueued at startup", count=len(actor_ids))
+    return len(actor_ids)

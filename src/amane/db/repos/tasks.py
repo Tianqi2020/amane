@@ -3,6 +3,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
+import structlog
 from pydantic import BaseModel
 from sqlalchemy import and_, asc, bindparam, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
@@ -13,6 +14,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ..actor_lookup import CREATED_ACTORS_KEY
 from ..models import (
     MediaFile,
     SortOrder,
@@ -27,8 +29,12 @@ from ..models import (
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..task_group_context import current_group_id
-from .base import RepositoryMixinBase, chunks
+from .base import ENQUEUED_GROUPS_KEY, RepositoryMixinBase, chunks
 
+logger = structlog.get_logger()
+
+#: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
+ACTOR_FOLLOWUP_PRIORITY = -1
 _ACTIVE_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 # 单条 INSERT 的行数: 每行至多 9 个绑定变量, 100 行合 900, 仍在 SQLite 旧默认的 999 变量上限内.
 _INSERT_CHUNK_SIZE = 100
@@ -429,6 +435,27 @@ async def _ids_with_external_descendants(session: AsyncSession, ids: Sequence[in
 
 
 class TasksRepoMixin(RepositoryMixinBase):
+    async def _enqueue_created_actors(self, session: AsyncSession) -> None:
+        """提交前钩子 (见 ``_write_session``): 本事务新建的演员排 ACTOR_SCRAPE, 与写入同事务.
+
+        开关关着 (或没挂接) 不排; 同一演员已有 queued / running 的 ACTOR_SCRAPE 时 ``_insert_tasks`` 复用、不另建 (L7).
+        刮削路径 (``upsert_metadata``) 在提交前丢弃该记录, 新演员由刮削任务的后继统一排.
+        """
+        created = session.info.pop(CREATED_ACTORS_KEY, None)
+        gate = self._actor_scrape_gate
+        if not created or gate is None or not gate():
+            return
+        group = await _resolve_group_id(session, None)
+        await _insert_tasks(
+            session,
+            [
+                _PendingTask(TaskType.ACTOR_SCRAPE, {"actor_id": i}, ACTOR_FOLLOWUP_PRIORITY, None, group)
+                for i in sorted(created)
+            ],
+        )
+        session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
+        logger.info("new actor scrape enqueued", actor_ids=sorted(created))
+
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
         """分组计数变了: 交给推送节流合并 (由运行时挂接; 没挂接时无操作)."""
         notifier = self._group_notifier
