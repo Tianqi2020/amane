@@ -84,6 +84,7 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("整理查重不进指纹", {("nfo", "duplicate_check"): False}, set()),
     ("插件启用", {("plugins",): {"demo": {"enabled": False, "config": {}}}}, {S.AGGREGATE}),
     ("r18 数据库名", {("r18", "db_name"): "other"}, {S.AGGREGATE}),
+    ("打码还原", {("unmask", "maker_masks"): False}, {S.AGGREGATE}),
     ("r18 导入超时不进指纹", {("r18", "read_timeout"): 5}, set()),
     ("助理设置不进指纹", {("agent", "model"): "other"}, set()),
 ]
@@ -134,6 +135,7 @@ def test_every_rule_resolves_against_defaults() -> None:
         "scraping.site_config.*.base_url": "scraping.site_config.javdb.base_url",
         "scraping.site_config.*.official_routes": "scraping.site_config.official.official_routes",
         "scraping.site_config.*.route_by_number": "scraping.site_config.mgstage.route_by_number",
+        "scraping.site_config.*.fallback_route": "scraping.site_config.mgstage.fallback_route",
         "scraping.site_config.*.extra_number_prefixes": "scraping.site_config.mgstage.extra_number_prefixes",
     }
     for stage, rules in STAGE_RULES.items():

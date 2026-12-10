@@ -94,11 +94,6 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
     return out
 
 
-def has_translation_failure(task: Task) -> bool:
-    """刮削任务的结果里记了翻译失败字段."""
-    return task.type == TaskType.SCRAPE and bool(task.result and task.result.get("translation_failed"))
-
-
 def _child_status(counts: dict[TaskStatus, int] | None) -> TaskChildStatusCounts:
     counts = counts or {}
     return TaskChildStatusCounts(
@@ -122,6 +117,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     translation_map = await repo.translation_failed_descendant_counts(
         [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
     )
+    failed_ids = await repo.translation_failed_task_ids([t.id for t in tasks if t.id is not None])
     items: list[T] = []
     for t in tasks:
         child_status = _child_status(status_map.get(t.id) if t.id is not None else None)
@@ -133,7 +129,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "child_status": child_status,
                     "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
                     "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
-                    "translation_failed": has_translation_failure(t),
+                    "translation_failed": t.id in failed_ids,
                     "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
                 }
             )

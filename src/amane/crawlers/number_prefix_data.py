@@ -6,7 +6,7 @@
 - prestige: ``/api/sku/sitemap`` 的 ``deliveryItemId``, 剥离同捆特典前缀后取字母部分 (12576 条, 333 种).
 - giga: 本机 r18dev 库中 maker=GIGA 的 dvd_id / content_id 字母前缀 (122 种).
 - faleno / dahlia: 站点 WP REST ``/wp-json/wp/v2/works`` 分页导出的全部 slug 前缀 (faleno 1443 条, dahlia 536 条); 只在对方站出现 1 次的前缀 (dahlia 上的 FSDSS) 不收.
-- deeps / gloryquest / nagae: 本机 r18dev 库 (导出日期 2026-12-09) 中片商归属该站 (DEEP'S / グローリークエスト / ながえスタイル) 的 dvd_id 字母前缀;
+- deeps / gloryquest / nagae: 本机 r18dev 库 (导出日期 2026-12-09) 中片商归属该站 (ディープス / グローリークエスト / ながえスタイル) 的 dvd_id 字母前缀;
   只收该前缀 80% 以上属于该片商且不少于 3 部的前缀, 3 字母及以下的前缀须 95% 以上属于该片商, 多片商共用的前缀 (如 KK / SS / MAD) 不收.
   nagae 另含 BNSR (品番 (レンタル) 的前缀, 只在该站出现).
 - waap / mousouzoku / aurora: 同一份 r18dev 库, 口径同上. waap = ワープエンタテインメント / ドリームチケット / NON / 光夜蝶 / WAAPサロン 五个片商; mousouzoku = 片商名含「/妄想族」「/エマニエル」及 AVS collector’s、素人ホイホイ 系的片商; aurora = オーロラプロジェクト・アネックス.
@@ -2657,7 +2657,6 @@ MGSTAGE_PREFIXES: frozenset[str] = frozenset(
     }
 )
 
-
 FALENO_PREFIXES: frozenset[str] = frozenset(
     {
         "FAVR",
@@ -2830,7 +2829,6 @@ NAGAE_PREFIXES: frozenset[str] = frozenset(
         "SBNS",
     }
 )
-
 
 WAAP_PREFIXES: frozenset[str] = frozenset(
     {
@@ -3036,7 +3034,6 @@ WAAP_PREFIXES: frozenset[str] = frozenset(
         "YVH",
     }
 )
-
 
 MOUSOUZOKU_PREFIXES: frozenset[str] = frozenset(
     {
@@ -3827,7 +3824,6 @@ MOUSOUZOKU_PREFIXES: frozenset[str] = frozenset(
         "ZUKK",
     }
 )
-
 
 AURORA_PREFIXES: frozenset[str] = frozenset(
     {

@@ -11,8 +11,20 @@ from amane.aggregate import build_graph, execute_graph
 from amane.config.manager import SiteConfig
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import MediaMetadata, SearchQuery
-from amane.crawlers.number_prefix_data import GIGA_PREFIXES, MGSTAGE_PREFIXES, PRESTIGE_PREFIXES
-from amane.crawlers.number_routing import matches, number_prefix
+from amane.crawlers.number_prefix_data import (
+    AURORA_PREFIXES,
+    DAHLIA_PREFIXES,
+    DEEPS_PREFIXES,
+    FALENO_PREFIXES,
+    GIGA_PREFIXES,
+    GLORYQUEST_PREFIXES,
+    MGSTAGE_PREFIXES,
+    MOUSOUZOKU_PREFIXES,
+    NAGAE_PREFIXES,
+    PRESTIGE_PREFIXES,
+    WAAP_PREFIXES,
+)
+from amane.crawlers.number_routing import matches, number_prefix, number_prefixes
 from amane.crawlers.sites.dahlia import DahliaCrawler
 from amane.crawlers.sites.faleno import FalenoCrawler
 from amane.crawlers.sites.giga import GigaCrawler
@@ -32,6 +44,61 @@ class TestNumberPrefix:
     )
     def test_prefix(self, number: str, prefix: str) -> None:
         assert number_prefix(number) == prefix
+
+
+class TestNumberPrefixes:
+    @pytest.mark.parametrize(
+        ("number", "expected"),
+        [
+            ("T28-123", ("T28", "T")),
+            ("1ALDN-001", ("1ALDN", "ALDN")),
+            ("200GANA-2345", ("200GANA", "GANA")),
+            ("ABC-123", ("ABC",)),
+            ("abc_123", ("ABC",)),
+            ("MIDE824", ("MIDE",)),
+            ("123-456", ()),
+            ("", ()),
+        ],
+    )
+    def test_candidates(self, number: str, expected: tuple[str, ...]) -> None:
+        assert number_prefixes(number) == expected
+
+    def test_full_prefix_with_digits_matches_table(self) -> None:
+        assert matches("T28-123", {"T28"})
+        assert matches("1ALDN-001", {"1ALDN"})
+        assert matches("t28-123", set(), ["T28"])
+        assert not matches("T29-123", {"T28"})
+
+    def test_letters_part_still_matches(self) -> None:
+        # 现有表只收字母部分: 带数字前缀的番号照旧靠字母部分命中.
+        assert matches("T28-123", {"T"})
+        assert matches("200GANA-1", {"GANA"})
+        assert matches("ABC-123", {"ABC"})
+
+    def test_full_prefix_is_not_substring(self) -> None:
+        assert not matches("T28-123", {"T2"})
+
+    @pytest.mark.parametrize(
+        "table",
+        [
+            GIGA_PREFIXES,
+            PRESTIGE_PREFIXES,
+            MGSTAGE_PREFIXES,
+            FALENO_PREFIXES,
+            DAHLIA_PREFIXES,
+            DEEPS_PREFIXES,
+            GLORYQUEST_PREFIXES,
+            NAGAE_PREFIXES,
+            WAAP_PREFIXES,
+            MOUSOUZOKU_PREFIXES,
+            AURORA_PREFIXES,
+        ],
+    )
+    def test_every_builtin_hit_is_kept(self, table: frozenset[str]) -> None:
+        """现有表里的每个前缀, 照旧命中 (含省略数字段 / 带数字段写法), 不因提取规则变化而回退."""
+        for prefix in table:
+            assert matches(f"{prefix}-123", table), prefix
+            assert matches(f"200{prefix}-123", table), prefix
 
 
 class TestMatches:
@@ -96,6 +163,17 @@ class TestCrawlerAccepts:
         assert c.accepts(SearchQuery("STARS-414"))
         assert not c.accepts(SearchQuery("MIDE-824"))
 
+    def test_routes_by_prefix_three_cases(self) -> None:
+        from amane.crawlers.sites.javdb import JavDBCrawler
+
+        assert _crawler(GigaCrawler).routes_by_prefix() is True  # 专属站, 默认开路由
+        assert _crawler(GigaCrawler, SiteConfig(route_by_number=False)).routes_by_prefix() is False  # 路由关了
+        assert _crawler(JavDBCrawler).routes_by_prefix() is False  # 通用站
+
+    def test_fallback_enabled_follows_setting(self) -> None:
+        assert _crawler(GigaCrawler).fallback_enabled() is True
+        assert _crawler(GigaCrawler, SiteConfig(fallback_route=False)).fallback_enabled() is False
+
     def test_builtin_tables_not_empty(self) -> None:
         assert {"GHKR"} <= GIGA_PREFIXES
         assert {"ABW", "ONEZ"} <= PRESTIGE_PREFIXES
@@ -106,6 +184,7 @@ class TestConfig:
     def test_defaults(self) -> None:
         cfg = SiteConfig()
         assert cfg.route_by_number is True
+        assert cfg.fallback_route is True
         assert cfg.extra_number_prefixes == []
 
     def test_normalizes_and_rejects_bad_regex(self) -> None:
