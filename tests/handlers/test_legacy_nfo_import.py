@@ -715,6 +715,65 @@ async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reason
 
 
 @pytest.mark.asyncio
+async def test_narrow_clears_rescue_adoption_from_the_task_result(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """窄化重聚合不跑第三段: 被丢掉的兜底字段不能继续显示为「已采用」."""
+    from amane.aggregate.models import AggregateResult
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=MultiFactory({}),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=IdentityFake(SameFilm.NO),
+    )
+    media_id = await _big_media(repo, tmp_path)
+    media = await repo.get_media_file(media_id)
+    assert media is not None
+    bundle = MediaMetadata.model_validate(
+        {"number": "ABC-123", "title": "合集タイトル", "actors": ["别人"], "runtime": 1300}
+    ).model_dump()
+    same = MediaMetadata.model_validate(
+        {"number": "ABC-123", "title": "日本語タイトル", "actors": ["演员甲"], "runtime": 100}
+    ).model_dump()
+    result = AggregateResult(
+        metadata=AggregatedMetadata(
+            number="ABC-123", title="合集タイトル", actors=[FilmActor(name="别人")], runtime=1300
+        ),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw={"dmm": bundle, "javdb": same, "javbus": same},
+        log="",
+        rescue_sources=["wayback_dmm"],
+        rescue_accepted=["wayback_dmm"],
+        rescue_fields={"plot": ["wayback_dmm"]},
+        rescue_report=[{"site": "wayback_dmm", "key": "wayback_dmm", "status": "accepted", "fields": ["plot"]}],
+        rescue_notes=[{"kind": "single_source", "field": "plot", "sites": ["wayback_dmm"], "values": {}}],
+    )
+
+    async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
+        return AggregateResult(
+            metadata=AggregatedMetadata(
+                number="ABC-123", title="日本語タイトル", actors=[FilmActor(name="演员甲")], runtime=100
+            ),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw={k: v for k, v in raw.items() if k in sites},
+            log="",
+        )
+
+    summary = await handler._import_legacy_nfo(
+        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
+    )
+    assert not isinstance(summary, str)
+    assert result.rescue_accepted == [] and result.rescue_fields == {} and result.rescue_notes == []
+    assert [(e["status"], e["fields"], e["reason"]) for e in result.rescue_report] == [("unused", [], "narrowed")]
+
+
+@pytest.mark.asyncio
 async def test_narrow_still_held_identity_with_empty_reason_names_dropped_sites(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
