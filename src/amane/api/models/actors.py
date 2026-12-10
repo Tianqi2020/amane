@@ -72,6 +72,37 @@ class ActorListResponse(BaseModel):
     total: int
 
 
+class ActorIdentityRecordResponse(BaseModel):
+    """一个站点结果的身份核对判定与依据 (只读)."""
+
+    site: str
+    evidence: str
+    status: str
+    common_films: int
+    listed_films: int
+    reason: str
+    detail: dict[str, Any]
+    snapshot_fetched_at: str | None = None
+    assessed_at: datetime
+
+
+class ActorFieldReviewResponse(BaseModel):
+    """多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做)."""
+
+    field: str
+    kind: str
+    status: str
+    candidates: dict[str, list[str]]
+    kept_value: str | int | None = None
+    reason: str
+    updated_at: datetime
+
+
+class ActorIdentityResponse(BaseModel):
+    records: list[ActorIdentityRecordResponse]
+    reviews: list[ActorFieldReviewResponse]
+
+
 class ActorScrapeRequest(BaseModel):
     use_cache: set[CacheKind] = Field(
         default_factory=lambda: {CacheKind.metadata, CacheKind.trans},

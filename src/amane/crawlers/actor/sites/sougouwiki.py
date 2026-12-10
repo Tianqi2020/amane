@@ -184,6 +184,13 @@ def film_numbers_of(works: list[SougouWork]) -> list[str]:
     return list(dict.fromkeys(work.number for work in sorted(works, key=lambda w: w.date, reverse=True)))[:_MAX_NUMBERS]
 
 
+def film_window_of(works: list[SougouWork]) -> tuple[bool, str | None]:
+    """``film_numbers_of`` 截断后的覆盖范围: (是否列全, 留下的作品里最早的日期 ``YYYY-MM-DD``)."""
+    kept = set(film_numbers_of(works))
+    dates = [work.date.replace("/", "-") for work in works if work.number in kept and work.date]
+    return len({work.number for work in works}) <= _MAX_NUMBERS, (min(dates) if dates else None)
+
+
 class SougouWikiActorCrawler(ActorCrawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -213,12 +220,15 @@ class SougouWikiActorCrawler(ActorCrawler):
                 return None
         if not any(is_same_name(candidate, name) for candidate in page.names):
             return None
+        complete, oldest = film_window_of(page.works)
         return ActorMetadata(
             name=page_name,
             aliases=page.names,
             source_url=url,
             current_name=pick_current_name(page.names, page_name, page.works),
             film_numbers=film_numbers_of(page.works),
+            films_complete=complete,
+            films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
 

@@ -1,0 +1,171 @@
+"""演员刮削的身份核对 (台账 Q108): 同名异人被挡住、改名作品连续不被拆开、独立来源冲突转待审."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorFetcher, ActorMetadata
+from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, FacetKind
+from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.models import ActorScrapePayload
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+class _Crawler:
+    def __init__(self, meta: ActorMetadata | None):
+        self._meta = meta
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        return self._meta
+
+
+class _Factory:
+    def __init__(self, crawlers: dict[str, ActorFetcher]):
+        self._crawlers = crawlers
+
+    async def get_actor_crawlers(self, names: Iterable[str]) -> dict[str, ActorFetcher]:
+        return {n: self._crawlers[n] for n in names if n in self._crawlers}
+
+
+def _hot(*sites: SiteName) -> HotSettings:
+    return HotSettings(
+        actor_scraping=ActorScrapingConfig(profile_sites=list(sites), image_sites=[], download_images=False)
+    )
+
+
+async def _actor_with_films(repo: Repository, name: str, numbers: list[str]) -> int:
+    for number in numbers:
+        await repo.upsert_metadata(number=number, actors=[name], release="2020-03-01")
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(next(a.id for a in actors if a.name == name and a.id is not None))
+    assert actor is not None and actor.id is not None
+    actor.gender = ActorGender.FEMALE
+    actor.birthday = "1987-12-25"
+    await repo.save_actor(actor)
+    return actor.id
+
+
+async def _scrape(repo: Repository, actor_id: int, sites: dict[SiteName, ActorMetadata | None]) -> None:
+    factory = _Factory({str(site): _Crawler(meta) for site, meta in sites.items()})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), _hot(*sites), web_client=None)
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert result.success, result.error
+
+
+async def test_same_name_other_person_is_blocked(repo: Repository) -> None:
+    """minnano 查到的是别人 (作品零重合): 资料与别名都不进库, 库内的生日保留."""
+    actor_id = await _actor_with_films(repo, "つぼみ", ["AAA-001", "AAA-002", "AAA-003"])
+    foreign = ActorMetadata(
+        name="真希瀬るな",
+        aliases=["吉瀬晴美", "小林涼子"],
+        birthday="1993-11-11",
+        height=150,
+        film_numbers=["ZZZ-001", "ZZZ-002"],
+        films_complete=True,
+        films_oldest="2019-01-01",
+    )
+    await _scrape(repo, actor_id, {SiteName.MINNANO: foreign})
+
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    assert actor.birthday == "1987-12-25" and actor.height is None
+    assert await repo.get_actor_aliases(actor_id) == []
+    assert actor.raw["minnano"]["birthday"] == "1993-11-11"  # 原始结果原样保留
+    records = {r.site: r for r in await repo.list_actor_identity_records(actor_id)}
+    assert records["minnano"].status == "foreign" and records["minnano"].evidence == "foreign"
+    assert records["minnano"].listed_films == 2 and records["minnano"].common_films == 0
+    assert (
+        records["minnano"].detail["films_in_window"] == 3 and records["minnano"].detail["films_oldest"] == "2019-01-01"
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("宇野みれい", "東雲みれい"),
+        ("山岸あや花", "逢花"),
+        ("百田光希", "稀"),
+        ("大槻ゆりか", "神乃るな"),
+        ("澤北杏南", "沢北あんな"),
+        ("日菜々はのん", "白雪ひなの"),
+        ("日向なつ", "ひなたなつ"),
+    ],
+)
+async def test_rename_with_continuous_works_is_adopted(repo: Repository, old: str, new: str) -> None:
+    actor_id = await _actor_with_films(repo, old, ["AAA-001", "AAA-002", "AAA-003"])
+    renamed = ActorMetadata(name=new, aliases=[old], birthday="1999-05-05", film_numbers=["AAA-002", "QQQ-9"])
+    wiki = ActorMetadata(name=old, birthday="1998-04-04")
+    await _scrape(repo, actor_id, {SiteName.MINNANO: renamed, SiteName.WIKIPEDIA: wiki})
+
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    assert new in await repo.get_actor_aliases(actor_id)
+    assert actor.birthday == "1999-05-05"
+    assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    assert [a.name for a in actors] == [old]
+
+
+async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_review(repo: Repository) -> None:
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    a = ActorMetadata(name="Alice", birthday="1993-11-11", aliases=["a-only"])
+    b = ActorMetadata(name="Alice", birthday="1990-02-02")
+    await _scrape(repo, actor_id, {SiteName.MINNANO: a, SiteName.JAVDB: b})
+
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1987-12-25"
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "birthday" and review.kind is ActorFieldReviewKind.CONFLICT
+    assert review.status is ActorFieldReviewStatus.PENDING and review.kept_value == "1987-12-25"
+    assert review.candidates == {"1993-11-11": ["minnano"], "1990-02-02": ["javdb"]}
+
+    # 下一次刮削没有冲突了: 待审行随之清掉.
+    await _scrape(
+        repo, actor_id, {SiteName.MINNANO: a, SiteName.JAVDB: ActorMetadata(name="Alice", birthday="1993-11-11")}
+    )
+    assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None and saved.birthday == "1993-11-11"
+
+
+async def test_copying_sites_do_not_outvote_an_independent_source(repo: Repository) -> None:
+    """avbase 与 wikipedia 一致只算一票, 与 minnano 打平: 保留库内值并标待审."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11"),
+            SiteName.AVBASE: ActorMetadata(name="Alice", birthday="1990-02-02"),
+            SiteName.WIKIPEDIA: ActorMetadata(name="Alice", birthday="1990-02-02"),
+        },
+    )
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1987-12-25"
+    assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == ["birthday"]
+
+
+async def test_suspect_source_is_recorded(repo: Repository) -> None:
+    actor_id = await _actor_with_films(repo, "つぼみ", ["AAA-001"])
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="真希瀬るな", aliases=["吉瀬晴美"], birthday="1993-11-11"),
+            SiteName.AVBASE: ActorMetadata(name="つぼみ", birthday="1987-12-25"),
+            SiteName.WIKIPEDIA: ActorMetadata(name="つぼみ", birthday="1987-12-25", aliases=["蕾"]),
+        },
+    )
+    assert await repo.get_actor_aliases(actor_id) == ["蕾"]
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.SUSPECT
