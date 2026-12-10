@@ -4,8 +4,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from ...db.models import Actor
-from ...enums import ActorField, ActorGender
+from ...db.models import Actor, ActorOverviewFilter, OverviewTranslationStatus
+from ...enums import ActorField, ActorGender, Language
 from ...handlers.models import CacheKind
 from ...utils.model import create_partial_model
 from .crop import CropBoxRequest
@@ -28,6 +28,33 @@ def normalize_actor_locks(value: object) -> list[ActorField]:
     return out
 
 
+class ActorOverviewSourceResponse(BaseModel):
+    """简介原文 (第一层数据) 及其来源; 来源只在快照里的简介与当前简介一致时才填, 手写 / 合并带来的没有来源站."""
+
+    text: str
+    kind: Literal["site", "manual", "unknown"] = Field(
+        description="site 站点抓取; manual 用户手写并加锁; unknown 来源对不上"
+    )
+    site: str | None = None
+    url: str | None = None
+    lang: Literal["ja", "en", "zh"] | None = Field(default=None, description="来源语言; 判不出为空")
+    fetched_at: datetime | None = Field(default=None, description="抓取时间; 没有记录时为空 (界面不显示)")
+
+
+class ActorOverviewTranslationResponse(BaseModel):
+    """对应当前原文的译文记录 (第二层数据): 译文本身是 ``overview`` 显示值, 这里是复现信息."""
+
+    status: OverviewTranslationStatus
+    source_lang: str | None = None
+    target_lang: Language | None = None
+    model: str | None = Field(default=None, description="翻译用的模型; 简繁转换为空")
+    prompt_digest: str | None = Field(default=None, description="翻译提示词摘要; 提示词变了摘要就变")
+    translated_at: datetime | None = Field(default=None, description="最近一次翻译尝试的时间 (成功或失败, UTC)")
+    error_kind: str | None = Field(default=None, description="失败原因, 仅 failed")
+    error_status_code: int | None = None
+    attempts: int = 0
+
+
 class ActorResponse(BaseModel):
     """详情填全量; 列表 (`GET /actors`) 只填卡片/表格字段, 其余 (简介/别名/标签/源字典/raw/锁) 为空."""
 
@@ -44,7 +71,18 @@ class ActorResponse(BaseModel):
     waist: int | None = None
     hip: int | None = None
     cup: str | None = None
-    overview: str | None = None
+    overview: str | None = Field(default=None, description="简介显示值: 翻译成功时是译文, 否则是原文")
+    overview_translation_status: ActorOverviewFilter | None = Field(
+        default=None,
+        description="简介翻译状态 (列表与详情同口径: 记录是否仍对应当前原文): ok / failed / skipped, pending 为有简介但还没有对应记录; "
+        "没有简介或简介被锁定且无记录为空",
+    )
+    overview_source: ActorOverviewSourceResponse | None = Field(
+        default=None, description="简介原文及来源 (第一层), 仅详情; 译文生效时 overview 与它不同"
+    )
+    overview_translation: ActorOverviewTranslationResponse | None = Field(
+        default=None, description="简介译文记录 (第二层), 仅详情"
+    )
     tagline: str | None = None
     image_urls: list[str] = Field(default_factory=list)
     provider_ids: dict[str, str] = Field(default_factory=dict)
@@ -191,6 +229,8 @@ __all__ = [
     "ActorGenderBatchResponse",
     "ActorListResponse",
     "ActorLocksRequest",
+    "ActorOverviewSourceResponse",
+    "ActorOverviewTranslationResponse",
     "ActorResponse",
     "ActorScrapeRequest",
     "ActorUpdateRequest",

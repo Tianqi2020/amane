@@ -47,6 +47,7 @@ from ..enums import (
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
 from ..plugins.models import PluginConfig
+from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
 
@@ -865,7 +866,8 @@ class WorkerConfig(SettingsModel):
     刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
-    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制. 默认空.
+    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制, 默认空.
+    内置默认另有一条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段); 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)
@@ -1848,7 +1850,12 @@ class ConfigManager:
 
     def __init__(self, cold: ColdSettings, hot: HotSettings) -> None:
         self._cold = cold
+        self._set_hot(hot)
+
+    def _set_hot(self, hot: HotSettings) -> None:
+        """换入当前配置, 并把其中的密钥值登记给日志兜底脱敏 (只读收集, 见 ``secret_scrub``)."""
         self._hot = hot
+        register_secrets(hot.model_dump(mode="json"))
 
     @property
     def cold(self) -> ColdSettings:
@@ -1889,7 +1896,7 @@ class ConfigManager:
         new_hot = self.preview(patch)
 
         self._persist(new_hot)
-        self._hot = new_hot
+        self._set_hot(new_hot)
 
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
@@ -1906,7 +1913,7 @@ class ConfigManager:
             with os.fdopen(fd, "wb") as f:
                 f.write(snapshot.file_bytes)
             Path(tmp_path).replace(path)
-        self._hot = snapshot.hot
+        self._set_hot(snapshot.hot)
 
     def preview(self, patch: HotSettings | dict) -> HotSettings:
         """校验补丁但不持久化, 也不改动当前配置."""
