@@ -152,6 +152,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         # 段间: 用第一段学到的性别重判暂缓站; 未取得性别则维持不查.
         second: list[SiteName] = []
+        released_blind: set[SiteName] = set()
         learned = first_known_gender(results, profile_sites=all_profile_sites)
         if deferred:
             if learned is not None:
@@ -159,7 +160,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             else:
                 # 第一段没学到性别 (avbase 只认「男優」、javdb 被登录墙挡住时常见): 不能把「未知」当成「不是女优」,
                 # 否则 minnano / sougouwiki / gfriends 永远查不到这个人 (台账 Q109). 查不到不算错.
+                # 这样放行的站没有性别证据可依, 身份靠页面作品番号核对 (见下方 identity_unchecked).
                 second = list(deferred)
+                released_blind = set(second)
         if second:
             rec.info("actor scrape second phase", gender=learned, sites=list(second))
             rec.update_summary(eligible_sites=[*sites, *second], sites_queried=[*sites, *second])
@@ -167,12 +170,38 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         await self._drop_foreign_results(payload.actor_id, results)
 
+        # 性别没学到而放行的站: 页面没给作品番号的结果无法核对是同一个人 (minnano 档案、gfriends 头像), 不自动写入头像与
+        # 身体数据, 只在 raw 里留快照并标记待审; 给了番号并核对通过 (库里有该演员的影片且有交集) 的算女性证据.
+        held: dict[SiteName, ActorMetadata] = {}
+        female_evidence: SiteName | None = None
+        has_films = bool(released_blind) and bool(await self._repo.get_actor_film_numbers(payload.actor_id))
+        for site in [s for s in second if s in released_blind]:
+            meta = results.get(site)
+            if meta is None:
+                continue
+            if not meta.film_numbers:
+                held[site] = meta.model_copy(update={"identity_unchecked": True})
+                results[site] = None
+            elif has_films and female_evidence is None:
+                female_evidence = site
+        if held:
+            rec.update_summary(identity_unchecked_sites=[str(s) for s in held])
+            rec.warning(
+                "actor site result held: identity unchecked", sites=[str(s) for s in held], actor_id=payload.actor_id
+            )
+
         queried = {*sites, *second}
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_metadata(results, profile_sites=profile_sites, image_sites=image_sites)
+        for site, meta in held.items():
+            site_agg.raw[site] = meta.model_dump(exclude_none=False)
+        if female_evidence is not None and site_agg.gender == ActorGender.UNKNOWN and gender == ActorGender.UNKNOWN:
+            # 女优站命中且作品核对通过: 回填女性, 依据 (来源站) 记在 field_sources, 快照与番号留在 raw.
+            site_agg.gender = ActorGender.FEMALE
+            site_agg.field_sources["gender"] = str(female_evidence)
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
         merged = merge_actor_scrape_result(site_agg, actor_to_aggregated(actor))
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
