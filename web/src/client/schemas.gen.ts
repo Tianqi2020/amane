@@ -15857,6 +15857,17 @@ export const RescueSiteReportSchema = {
             },
             type: 'array',
             title: 'Fields'
+        },
+        queue_seconds: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Queue Seconds'
         }
     },
     type: 'object',

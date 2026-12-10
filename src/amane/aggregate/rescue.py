@@ -356,7 +356,8 @@ class RescueStatus(StrEnum):
     """没请求 (``reason``: ``nothing_to_fill`` 允许字段都已有值 / ``no_allowed_fields`` 字段黑名单或锁定字段减光 /
     ``number_routing`` 按番号路由不该查)."""
     TIMEOUT = "timeout"
-    """第三段总时限到了, 这个站还没来得及请求."""
+    """超时 (``reason``): ``fetch_timeout`` 这个站取回用掉的时间 (不含门前排队) 超过 ``RESCUE_TIMEOUT`` 被取消 /
+    ``queue_timeout`` 在共享主机门 (存档门等) 前排队超过上限, 一次请求也没发出."""
 
 
 @dataclass
@@ -366,6 +367,8 @@ class RescueSiteReport:
     status: RescueStatus
     reason: str | None = None
     fields: list[str] = field(default_factory=list)
+    queue_seconds: float | None = None
+    """在共享主机门 (存档门等) 前排队的秒数; 没排过队为 ``None``. 不计入取回时限."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -374,6 +377,7 @@ class RescueSiteReport:
             "status": str(self.status),
             "reason": self.reason,
             "fields": list(self.fields),
+            "queue_seconds": self.queue_seconds,
         }
 
 

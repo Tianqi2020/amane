@@ -25,6 +25,7 @@ from amane.net.http import (
     WebClient,
     _FingerprintPicker,
     _with_same_origin_referer,
+    parse_retry_after,
     site_proxy_overrides,
 )
 from tests.helpers import stub_web_session
@@ -1221,3 +1222,57 @@ class TestCloudflareChallenge:
             await client.request("GET", self._URL, challenge_fails_fast=True)
 
         assert len(session.calls) == 3
+
+
+class TestFailFastStatuses:
+    _URL = "https://archive.example/x"
+
+    @pytest.mark.asyncio
+    async def test_fail_fast_429_is_not_retried_and_carries_retry_after(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=429, content=b"slow", headers={"Retry-After": "42"}))
+        client = _blocked_client(monkeypatch, session, max_retries=2)
+
+        with pytest.raises(RequestError) as exc_info:
+            await client.request("GET", self._URL, fail_fast_statuses=frozenset({429}))
+
+        assert len(session.calls) == 1
+        assert exc_info.value.reason is FailureReason.RATE_LIMITED
+        assert exc_info.value.failure is not None and exc_info.value.failure.retry_after == 42.0
+
+    @pytest.mark.asyncio
+    async def test_other_retryable_status_still_retries(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=503, content=b"busy"))
+        client = _blocked_client(monkeypatch, session, max_retries=2)
+
+        with pytest.raises(RequestError):
+            await client.request("GET", self._URL, fail_fast_statuses=frozenset({429}))
+
+        assert len(session.calls) == 3
+
+    @pytest.mark.asyncio
+    async def test_default_429_still_retries(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession(_StubResponse(status=429, content=b"slow", headers={"Retry-After": "9"}))
+        client = _blocked_client(monkeypatch, session, max_retries=2)
+
+        with pytest.raises(RequestError):
+            await client.request("GET", self._URL)
+
+        assert len(session.calls) == 3
+
+
+class TestParseRetryAfter:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("30", 30.0),
+            (" 7 ", 7.0),
+            ("0", None),
+            (None, None),
+            ("", None),
+            ("soon", None),
+            ("Thu, 01 Jan 1970 00:01:40 GMT", 60.0),
+            ("Thu, 01 Jan 1970 00:00:10 GMT", None),
+        ],
+    )
+    def test_parse(self, value: str | None, expected: float | None):
+        assert parse_retry_after(value, now=40.0) == expected
