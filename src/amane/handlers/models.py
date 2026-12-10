@@ -193,6 +193,9 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    translation_ran: bool = Field(default=True, exclude_if=lambda v: v)
+    """这次刮削是否跑了翻译 (有翻译器). 没跑 (翻译器未启用) 才写进载荷为 ``false``; 旧结果没有此键, 按「跑了」处理.
+    没跑翻译的刮削不算补译, 不会清掉同一影片之前的翻译失败标记."""
     translation_failures: list[TranslationFailure] = Field(default_factory=list, exclude_if=lambda v: not v)
     """``translation_failed`` 里每个字段的失败原因与次数 (连不上 / HTTP 状态 / 超时 ...); 无失败时不出现在载荷里.
     翻译没开启 (LLM 翻译关闭) 不算失败, 两者都为空."""
