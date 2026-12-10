@@ -497,7 +497,10 @@ class AsyncWorker:
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)
                     err = scrub_text(result.error or "Unknown error")
-                    await self._repo.fail_task(task_id, error=err, result=result.as_dict())
+                    result_dict = result.as_dict()
+                    if result_dict and isinstance(result_dict.get("error"), str):
+                        result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
+                    await self._repo.fail_task(task_id, error=err, result=result_dict)
                     logger.warning("task failed", error=err, duration_s=duration_s)
                     await _finalize_recorder(success=False, error=err)
                     if self._event_bus:
