@@ -71,3 +71,41 @@ async def test_actor_search_wall_raises_login_required() -> None:
 async def test_actor_search_hit_returns_detail_url() -> None:
     url = await _crawler(_page("actor_search_hit"))._search("沙月恵奈")
     assert url is not None and url.endswith("/actors/zKKN7")
+
+
+def _wall_with_container() -> str:
+    """整页登录表单与结果容器同时出现: 表单优先, 仍是登录墙."""
+    text = _page("actor_search_login_wall").replace("</body>", '<div id="actors" class="actors"></div></body>')
+    assert 'id="actors"' in text
+    return text
+
+
+def test_whole_page_login_form_wins_over_result_container() -> None:
+    with pytest.raises(SourceError) as exc:
+        reject_login_page(Selector(text=_wall_with_container()), url=URL)
+    assert exc.value.reason is FailureReason.LOGIN_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_actor_search_wall_with_container_still_login_required() -> None:
+    with pytest.raises(SourceError) as exc:
+        await _crawler(_wall_with_container())._search("x")
+    assert exc.value.reason is FailureReason.LOGIN_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_actor_detail_page_wall_is_login_required() -> None:
+    with pytest.raises(SourceError) as exc:
+        await _crawler(_page("actor_search_login_wall"))._scrape("https://javdb.com/actors/zKKN7")
+    assert exc.value.reason is FailureReason.LOGIN_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_film_detail_and_search_wall_is_login_required() -> None:
+    from amane.crawlers.sites.javdb import JavDBCrawler
+
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = _page("actor_search_login_wall")
+    with pytest.raises(SourceError) as exc:
+        await JavDBCrawler(client=client)._scrape("https://javdb.com/v/abc")
+    assert exc.value.reason is FailureReason.LOGIN_REQUIRED
