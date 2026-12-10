@@ -860,6 +860,14 @@ class WorkerConfig(SettingsModel):
 
     shutdown_timeout: float = Field(default=3, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
 
+    start_interval_exempt_types: list[TaskType] = Field(default_factory=list)
+    """不受 ``start_interval`` 限制的任务类型 (默认空: 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
+    刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
+
+    type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
+    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制. 默认空.
+    例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
+
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
     用于只放行一部分任务 (例如只让刮削跑, 挡住整理与演员资料). 也可经 ``POST /tasks/worker/hold|release`` 修改."""
