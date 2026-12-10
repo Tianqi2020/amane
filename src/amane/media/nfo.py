@@ -16,6 +16,7 @@ from ..library import fsops
 from ..library.journal import get_journal
 from ..organize.template import actress_names
 from ..utils.text import strip_illegal_xml_chars
+from .movie_nfo import sync_after_write
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -325,6 +326,7 @@ async def write_nfo(
                 await f.write(code.getvalue())
 
         logger.debug("nfo written", path=str(nfo_path))
+        await asyncio.to_thread(sync_after_write, nfo_path, library_root=library_root)
         return True
 
     except Exception:

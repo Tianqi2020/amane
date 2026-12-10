@@ -5,6 +5,31 @@ export type ClientOptions = {
 };
 
 /**
+ * ActionResult
+ */
+export type ActionResult = {
+    /**
+     * Ok
+     */
+    ok: boolean;
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Already Running
+     */
+    already_running?: boolean;
+    /**
+     * Log Tail
+     *
+     * 失败时日志末尾几行
+     */
+    log_tail?: Array<string>;
+    status: ServiceStatus;
+};
+
+/**
  * ActorBatchAction
  *
  * 演员批量动作; 全部幂等. 新增动作时 ``ActorBatchResponse`` 的字段按动作解释.
@@ -68,6 +93,44 @@ export type ActorBatchResponse = {
 export type ActorField = 'gender' | 'birthday' | 'birthplace' | 'height' | 'bust' | 'waist' | 'hip' | 'cup' | 'overview' | 'tagline' | 'image_urls' | 'aliases';
 
 /**
+ * ActorFieldReviewResponse
+ *
+ * 多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做).
+ */
+export type ActorFieldReviewResponse = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Candidates
+     */
+    candidates: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Kept Value
+     */
+    kept_value?: string | number | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
  * ActorGender
  *
  * 演员性别 - 用于展示与按站裁剪刮削源.
@@ -108,6 +171,66 @@ export type ActorGenderBatchResponse = {
      * 不存在的演员 id 数
      */
     missing: number;
+};
+
+/**
+ * ActorIdentityRecordResponse
+ *
+ * 一个站点结果的身份核对判定与依据 (只读).
+ */
+export type ActorIdentityRecordResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Evidence
+     */
+    evidence: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Common Films
+     */
+    common_films: number;
+    /**
+     * Listed Films
+     */
+    listed_films: number;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Detail
+     */
+    detail: {
+        [key: string]: unknown;
+    };
+    /**
+     * Snapshot Fetched At
+     */
+    snapshot_fetched_at?: string | null;
+    /**
+     * Assessed At
+     */
+    assessed_at: string;
+};
+
+/**
+ * ActorIdentityResponse
+ */
+export type ActorIdentityResponse = {
+    /**
+     * Records
+     */
+    records: Array<ActorIdentityRecordResponse>;
+    /**
+     * Reviews
+     */
+    reviews: Array<ActorFieldReviewResponse>;
 };
 
 /**
@@ -1899,6 +2022,81 @@ export type DiscardConfig = {
 };
 
 /**
+ * DiscardMovieNfoItem
+ */
+export type DiscardMovieNfoItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Folder
+     */
+    folder?: string;
+    outcome: MirrorOutcome;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+    /**
+     * Notes
+     *
+     * 提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * DiscardMovieNfoResult
+ */
+export type DiscardMovieNfoResult = {
+    /**
+     * Type
+     */
+    type?: 'discard_movie_nfo';
+    /**
+     * Written
+     */
+    written?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Skipped Busy
+     */
+    skipped_busy?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Emby Nfo Folders
+     */
+    emby_nfo_folders?: number;
+    /**
+     * Foreign Folders
+     */
+    foreign_folders?: number;
+    /**
+     * Items
+     */
+    items?: Array<DiscardMovieNfoItem>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+};
+
+/**
  * DiscardRecord
  *
  * 弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``.
@@ -1951,6 +2149,16 @@ export type DiscardRestoreResult = {
      * Nfo
      */
     nfo?: string;
+    /**
+     * Movie Nfo
+     */
+    movie_nfo?: string;
+    /**
+     * Notes
+     *
+     * 需要用户注意的提示, 如 movie.nfo 没删掉的原因
+     */
+    notes?: Array<string>;
 };
 
 /**
@@ -1983,6 +2191,16 @@ export type DiscardResult = {
      * Nfo
      */
     nfo?: string;
+    /**
+     * Movie Nfo
+     */
+    movie_nfo?: string;
+    /**
+     * Notes
+     *
+     * 需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因
+     */
+    notes?: Array<string>;
     /**
      * Leftovers
      *
@@ -2049,7 +2267,7 @@ export type DownloadableResource = 'thumb' | 'poster' | 'extrafanart' | 'trailer
 /**
  * DuplicateAction
  */
-export type DuplicateAction = 'replace' | 'keep_old' | 'keep_both';
+export type DuplicateAction = 'replace' | 'keep_old' | 'keep_both' | 'different_films';
 
 /**
  * DuplicateFileInfo
@@ -2126,13 +2344,17 @@ export type DuplicateMismatchResponse = {
 /**
  * DuplicateResolution
  */
-export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source_changed';
+export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source_changed' | 'different_films';
 
 /**
  * DuplicateResolveRequest
  */
 export type DuplicateResolveRequest = {
     action: DuplicateAction;
+    /**
+     * Year
+     */
+    year?: number | null;
 };
 
 /**
@@ -2144,6 +2366,10 @@ export type DuplicateResolveResponse = {
      * Organize Task Ids
      */
     organize_task_ids: Array<number>;
+    /**
+     * Scrape Task Ids
+     */
+    scrape_task_ids?: Array<number>;
 };
 
 /**
@@ -2273,6 +2499,10 @@ export type ExcludedSource = {
      * Needs Review
      */
     needs_review?: boolean;
+    /**
+     * Reason
+     */
+    reason?: string | null;
 };
 
 /**
@@ -3419,7 +3649,7 @@ export type FilePhaseSummary = {
  *
  * 未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.
  */
-export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'template_error';
+export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'work_dir_shared' | 'template_error';
 
 /**
  * GenreCanonicalizeResult
@@ -3747,6 +3977,7 @@ export type HotSettings = {
     logging?: LoggingConfig;
     test_mode?: TestModeConfig;
     discard?: DiscardConfig;
+    legacy_cleanup?: LegacyCleanupConfig;
     /**
      * Plugins
      */
@@ -4189,12 +4420,312 @@ export type LlmConfig = {
      * Timeout
      */
     timeout?: number;
+    local_service?: LocalServiceConfig;
 };
 
 /**
  * Language
  */
 export type Language = 'zh_cn' | 'zh_tw' | 'jp' | 'en';
+
+/**
+ * LastAction
+ */
+export type LastAction = {
+    action: ServiceAction;
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Ok
+     */
+    ok: boolean;
+    /**
+     * Message
+     */
+    message: string;
+};
+
+/**
+ * LegacyCleanupConfig
+ *
+ * 清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).
+ *
+ * 默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录
+ * (可还原), 旧 NFO 另在数据目录留一份底.
+ */
+export type LegacyCleanupConfig = {
+    /**
+     * Enabled
+     *
+     * 允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. 清除只把文件挪进源库的回收目录, 可以还原
+     */
+    enabled?: boolean;
+    /**
+     * After Organize
+     *
+     * 整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理
+     */
+    after_organize?: boolean;
+    /**
+     * Remove Empty Dirs
+     *
+     * 清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). 库根与回收目录永远不删
+     */
+    remove_empty_dirs?: boolean;
+};
+
+/**
+ * LegacyCleanupFileResponse
+ */
+export type LegacyCleanupFileResponse = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Name
+     */
+    name: string;
+    kind: LegacyKind;
+    /**
+     * Size
+     */
+    size: number;
+};
+
+/**
+ * LegacyCleanupFilmResponse
+ */
+export type LegacyCleanupFilmResponse = {
+    /**
+     * Media File Id
+     */
+    media_file_id: number;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Source Dir
+     */
+    source_dir: string;
+    /**
+     * Files
+     */
+    files: Array<LegacyCleanupFileResponse>;
+    /**
+     * Skips
+     */
+    skips: Array<LegacyCleanupSkipResponse>;
+    /**
+     * Total Size
+     */
+    total_size: number;
+    film_skip?: LegacySkipReason | null;
+    /**
+     * Film Skip Detail
+     */
+    film_skip_detail?: string;
+};
+
+/**
+ * LegacyCleanupFilmsPage
+ */
+export type LegacyCleanupFilmsPage = {
+    /**
+     * Section
+     */
+    section: 'cleanable' | 'reported';
+    /**
+     * Items
+     */
+    items: Array<LegacyCleanupFilmResponse>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Limit
+     */
+    limit: number;
+};
+
+/**
+ * LegacyCleanupPreviewResponse
+ */
+export type LegacyCleanupPreviewResponse = {
+    /**
+     * Preview Id
+     */
+    preview_id: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Files
+     */
+    files: number;
+    /**
+     * Total Size
+     */
+    total_size: number;
+    /**
+     * By Kind
+     */
+    by_kind?: {
+        [key in LegacyKind]?: number;
+    };
+    /**
+     * Reported Films
+     */
+    reported_films?: number;
+    /**
+     * Skipped Files
+     */
+    skipped_files?: number;
+    /**
+     * Skip Reasons
+     */
+    skip_reasons?: {
+        [key in LegacySkipReason]?: number;
+    };
+    /**
+     * Already Clean
+     */
+    already_clean?: number;
+};
+
+/**
+ * LegacyCleanupResult
+ */
+export type LegacyCleanupResult = {
+    /**
+     * Type
+     */
+    type?: 'legacy_cleanup';
+    /**
+     * Library Id
+     */
+    library_id?: number;
+    /**
+     * Films
+     */
+    films?: number;
+    /**
+     * Moved
+     */
+    moved?: number;
+    /**
+     * Moved Bytes
+     */
+    moved_bytes?: number;
+    /**
+     * Dirs Removed
+     */
+    dirs_removed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Excluded
+     */
+    excluded?: number;
+    /**
+     * Batches
+     */
+    batches?: Array<string>;
+    /**
+     * Skips
+     */
+    skips?: Array<LegacyCleanupSkip>;
+};
+
+/**
+ * LegacyCleanupSkip
+ */
+export type LegacyCleanupSkip = {
+    reason: LegacySkipReason;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Path
+     */
+    path?: string | null;
+    /**
+     * Detail
+     */
+    detail?: string;
+};
+
+/**
+ * LegacyCleanupSkipResponse
+ */
+export type LegacyCleanupSkipResponse = {
+    reason: LegacySkipReason;
+    /**
+     * Path
+     */
+    path?: string | null;
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Detail
+     */
+    detail?: string;
+};
+
+/**
+ * LegacyCleanupSubmission
+ */
+export type LegacyCleanupSubmission = {
+    /**
+     * Library Id
+     *
+     * 预览所属的源媒体库 ID
+     */
+    library_id: number;
+    /**
+     * Preview Id
+     *
+     * 后端生成的预览标识; 不存在或已过期则失败
+     */
+    preview_id: string;
+    /**
+     * Include
+     *
+     * 要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动
+     */
+    include: Array<number>;
+    /**
+     * Type
+     */
+    type: 'legacy_cleanup';
+};
+
+/**
+ * LegacyKind
+ */
+export type LegacyKind = 'nfo' | 'image' | 'trailer' | 'emby' | 'extrafanart' | 'actors';
 
 /**
  * LegacyNfoSummary
@@ -4225,6 +4756,13 @@ export type LegacyNfoSummary = {
      */
     identity_held?: boolean;
 };
+
+/**
+ * LegacySkipReason
+ *
+ * 跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项.
+ */
+export type LegacySkipReason = 'media_missing' | 'not_current' | 'video_missing' | 'nfo_missing' | 'source_video_present' | 'source_dir_missing' | 'outside_library' | 'neighbour_unresolved' | 'link_in_path' | 'other_version_present' | 'library_missing' | 'subtitle_left' | 'newer_than_organize' | 'shared_directory' | 'library_root' | 'link' | 'not_image' | 'nfo_retain_failed' | 'changed' | 'move_failed';
 
 /**
  * LibraryAutomation
@@ -4712,6 +5250,104 @@ export type LibraryUpdateRequest = {
  * 整理后在 link_template 位置如何指向真实视频.
  */
 export type LinkMode = 'strm' | 'symlink';
+
+/**
+ * LoadedModel
+ */
+export type LoadedModel = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Size Vram
+     *
+     * 占用的显存字节数 (``/api/ps`` 的 ``size_vram``)
+     */
+    size_vram?: number | null;
+    /**
+     * Expires At
+     *
+     * 闲置卸载时刻 (``/api/ps`` 的 ``expires_at``, 原样)
+     */
+    expires_at?: string | null;
+};
+
+/**
+ * LocalServiceConfig
+ *
+ * 本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.
+ *
+ * 命令只能来自这里: 启停接口的请求体不接受命令或参数.
+ */
+export type LocalServiceConfig = {
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Command
+     */
+    command?: string;
+    /**
+     * Args
+     */
+    args?: Array<string>;
+    /**
+     * Env
+     */
+    env?: {
+        [key: string]: string;
+    };
+    /**
+     * Log File
+     */
+    log_file?: string;
+    /**
+     * Start Timeout
+     */
+    start_timeout?: number;
+};
+
+/**
+ * LogTail
+ */
+export type LogTail = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Exists
+     */
+    exists: boolean;
+    /**
+     * Size
+     *
+     * 日志文件总字节数
+     */
+    size: number;
+    /**
+     * Modified At
+     */
+    modified_at?: string | null;
+    /**
+     * Lines
+     */
+    lines?: Array<string>;
+    /**
+     * Truncated
+     *
+     * 文件比返回的内容长 (只读了尾部)
+     */
+    truncated?: boolean;
+    /**
+     * Error
+     *
+     * 读不到日志文件的原因 (没权限、被占用、路径是目录等)
+     */
+    error?: string | null;
+};
 
 /**
  * LoggingConfig
@@ -5503,6 +6139,10 @@ export type MetadataListItem = {
      * Number
      */
     number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
     content_type: ContentType;
     /**
      * Title
@@ -5816,6 +6456,10 @@ export type MetadataResponse = {
      * Number
      */
     number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
     content_type: ContentType;
     /**
      * Title
@@ -6041,6 +6685,11 @@ export type MetadataUserTagsResponse = {
      */
     skipped?: number;
 };
+
+/**
+ * MirrorOutcome
+ */
+export type MirrorOutcome = 'written' | 'unchanged' | 'no_nfo' | 'skipped_multi' | 'skipped_foreign' | 'skipped_source' | 'skipped_busy' | 'removed' | 'not_found' | 'not_mirror' | 'failed';
 
 /**
  * Mosaic
@@ -6858,6 +7507,14 @@ export type OrganizeResult = {
      * Conflicts
      */
     conflicts: Array<OrganizeConflict>;
+    /**
+     * Legacy Cleaned
+     */
+    legacy_cleaned?: number;
+    /**
+     * Legacy Cleanup Problems
+     */
+    legacy_cleanup_problems?: number;
 };
 
 /**
@@ -7394,6 +8051,22 @@ export type PosterUpscaleSubmission = {
 };
 
 /**
+ * ProcessInfo
+ */
+export type ProcessInfo = {
+    /**
+     * Pid
+     */
+    pid: number;
+    /**
+     * Exe
+     *
+     * 可执行文件完整路径; 读不到时为空
+     */
+    exe?: string | null;
+};
+
+/**
  * ProvenanceRedoRequest
  */
 export type ProvenanceRedoRequest = {
@@ -7858,6 +8531,64 @@ export type RescrapeSubmission = {
  * 滚动补刮选取的实体种类. 每个已选项各自选取 limit 条.
  */
 export type RescrapeTarget = 'metadata' | 'actor';
+
+/**
+ * RescueNote
+ *
+ * 第三段交叉验证的提示.
+ */
+export type RescueNote = {
+    /**
+     * Kind
+     */
+    kind: 'single_source' | 'actors_contradict' | 'field_disagreement';
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Sites
+     */
+    sites?: Array<string>;
+    /**
+     * Values
+     */
+    values?: {
+        [key: string]: string | number | Array<string>;
+    };
+    /**
+     * Chosen
+     */
+    chosen?: string | null;
+};
+
+/**
+ * RescueSiteReport
+ *
+ * 第三段 (兜底来源) 里一个站这一次的结果.
+ */
+export type RescueSiteReport = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Status
+     */
+    status: 'accepted' | 'unused' | 'discarded' | 'not_found' | 'failed' | 'skipped' | 'timeout';
+    /**
+     * Reason
+     */
+    reason?: string | null;
+    /**
+     * Fields
+     */
+    fields?: Array<string>;
+};
 
 /**
  * RestoreItem
@@ -8447,6 +9178,28 @@ export type ScrapeResult = {
      * Fallback Hits
      */
     fallback_hits?: Array<string>;
+    /**
+     * Rescue Sources
+     */
+    rescue_sources?: Array<string>;
+    /**
+     * Rescue Accepted
+     */
+    rescue_accepted?: Array<string>;
+    /**
+     * Rescue Report
+     */
+    rescue_report?: Array<RescueSiteReport>;
+    /**
+     * Rescue Fields
+     */
+    rescue_fields?: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Rescue Notes
+     */
+    rescue_notes?: Array<RescueNote>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -8568,19 +9321,25 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+    };
+    /**
+     * Rescue Routes
+     */
+    rescue_routes?: {
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Priority
      */
     field_priority?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Blacklist
      */
     field_blacklist?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Language
@@ -9468,6 +10227,100 @@ export type SeriesWorkItem = {
 export type SeriesWorkStatus = 'owned' | 'metadata_only' | 'missing';
 
 /**
+ * ServiceAction
+ */
+export type ServiceAction = 'start' | 'stop' | 'restart';
+
+/**
+ * ServiceActionRequest
+ *
+ * 启停接口不接受命令或参数: 任何字段都是 422. 可省略请求体.
+ */
+export type ServiceActionRequest = {
+    [key: string]: never;
+};
+
+/**
+ * ServiceImpact
+ */
+export type ServiceImpact = {
+    /**
+     * Queued
+     *
+     * 排队中、会用到 LLM 的任务数
+     */
+    queued: number;
+    /**
+     * Running
+     *
+     * 运行中、会用到 LLM 的任务数
+     */
+    running: number;
+};
+
+/**
+ * ServiceStatus
+ */
+export type ServiceStatus = {
+    /**
+     * Enabled
+     *
+     * ``llm.local_service.enabled``; 关着时不显示启停卡片, 启停接口拒绝
+     */
+    enabled: boolean;
+    /**
+     * Llm Enabled
+     *
+     * ``llm.enabled`` 且配了密钥 (翻译真的会发请求)
+     */
+    llm_enabled: boolean;
+    /**
+     * Local
+     *
+     * ``llm.base_url`` 指向本机, 才允许从这里启停
+     */
+    local: boolean;
+    /**
+     * Port
+     */
+    port?: number | null;
+    /**
+     * Running
+     *
+     * ``GET /api/version`` 通
+     */
+    running: boolean;
+    /**
+     * Version
+     */
+    version?: string | null;
+    /**
+     * 占着端口的进程
+     */
+    process?: ProcessInfo | null;
+    /**
+     * Models
+     *
+     * ``/api/ps`` 里已加载的模型
+     */
+    models?: Array<LoadedModel>;
+    /**
+     * 本次运行以来最近一次启停操作; 重启 Amane 后清空
+     */
+    last_action?: LastAction | null;
+    /**
+     * 正在进行的启停操作
+     */
+    busy?: ServiceAction | null;
+    /**
+     * Warn Not Running
+     *
+     * 翻译会发请求、服务在本机且已交给 Amane 管理, 但服务没在运行: 新刮削的日文不会被翻译, 全局提示
+     */
+    warn_not_running: boolean;
+};
+
+/**
  * SiteConfig
  */
 export type SiteConfig = {
@@ -9549,7 +10402,7 @@ export type SiteConfig = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'theporndb' | 'waap' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'sougouwiki_film' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -9651,6 +10504,10 @@ export type SourceDescriptor = {
      * Traits
      */
     traits?: Array<string>;
+    /**
+     * Rescue Fields
+     */
+    rescue_fields?: Array<string>;
     /**
      * Rate Limit
      */
@@ -10171,7 +11028,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -10782,6 +11639,8 @@ export type TaskResponse = {
     } & ScanInvalidResult) | ({
         type: 'delete';
     } & DeleteResult) | ({
+        type: 'legacy_cleanup';
+    } & LegacyCleanupResult) | ({
         type: 'scrape';
     } & ScrapeResult) | ({
         type: 'cleanup';
@@ -10812,6 +11671,8 @@ export type TaskResponse = {
     } & DiscardResult) | ({
         type: 'discard_restore';
     } & DiscardRestoreResult) | ({
+        type: 'discard_movie_nfo';
+    } & DiscardMovieNfoResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
@@ -10921,7 +11782,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo';
 
 /**
  * TaskWorkerHoldRequest
@@ -11290,7 +12151,7 @@ export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'discard' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -12267,6 +13128,85 @@ export type RestoreImageTrashResponses = {
 };
 
 export type RestoreImageTrashResponse = RestoreImageTrashResponses[keyof RestoreImageTrashResponses];
+
+export type CreateLegacyCleanupPreviewData = {
+    body?: never;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+    };
+    query?: never;
+    url: '/api/libraries/{library_id}/legacy-cleanup/preview';
+};
+
+export type CreateLegacyCleanupPreviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateLegacyCleanupPreviewError = CreateLegacyCleanupPreviewErrors[keyof CreateLegacyCleanupPreviewErrors];
+
+export type CreateLegacyCleanupPreviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: LegacyCleanupPreviewResponse;
+};
+
+export type CreateLegacyCleanupPreviewResponse = CreateLegacyCleanupPreviewResponses[keyof CreateLegacyCleanupPreviewResponses];
+
+export type ListLegacyCleanupFilmsData = {
+    body?: never;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+        /**
+         * Preview Id
+         */
+        preview_id: string;
+    };
+    query?: {
+        /**
+         * Section
+         *
+         * 可清除的影片 / 只报告不清除的影片
+         */
+        section?: 'cleanable' | 'reported';
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/libraries/{library_id}/legacy-cleanup/preview/{preview_id}/films';
+};
+
+export type ListLegacyCleanupFilmsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListLegacyCleanupFilmsError = ListLegacyCleanupFilmsErrors[keyof ListLegacyCleanupFilmsErrors];
+
+export type ListLegacyCleanupFilmsResponses = {
+    /**
+     * Successful Response
+     */
+    200: LegacyCleanupFilmsPage;
+};
+
+export type ListLegacyCleanupFilmsResponse = ListLegacyCleanupFilmsResponses[keyof ListLegacyCleanupFilmsResponses];
 
 export type GetDataUsageData = {
     body?: never;
@@ -13293,6 +14233,22 @@ export type GetDiscardArchivesResponses = {
 
 export type GetDiscardArchivesResponse = GetDiscardArchivesResponses[keyof GetDiscardArchivesResponses];
 
+export type BackfillDiscardMovieNfoData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/discard/movie-nfo/backfill';
+};
+
+export type BackfillDiscardMovieNfoResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardTaskResponse;
+};
+
+export type BackfillDiscardMovieNfoResponse = BackfillDiscardMovieNfoResponses[keyof BackfillDiscardMovieNfoResponses];
+
 export type RestoreDiscardData = {
     body: MetadataDiscardRestoreRequest;
     path: {
@@ -13702,7 +14658,7 @@ export type ResolveDuplicateReviewData = {
 
 export type ResolveDuplicateReviewErrors = {
     /**
-     * 待确认项已过期, 或已无重复
+     * 待确认项已过期, 已无重复, 或需要指定年份
      */
     409: DuplicateMismatchResponse;
     /**
@@ -14801,6 +15757,36 @@ export type UpdateActorResponses = {
 };
 
 export type UpdateActorResponse = UpdateActorResponses[keyof UpdateActorResponses];
+
+export type GetActorIdentityData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/identity';
+};
+
+export type GetActorIdentityErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetActorIdentityError = GetActorIdentityErrors[keyof GetActorIdentityErrors];
+
+export type GetActorIdentityResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActorIdentityResponse;
+};
+
+export type GetActorIdentityResponse = GetActorIdentityResponses[keyof GetActorIdentityResponses];
 
 export type SetActorLocksData = {
     body: ActorLocksRequest;
@@ -15941,6 +16927,154 @@ export type TriggerScheduleResponses = {
 
 export type TriggerScheduleResponse = TriggerScheduleResponses[keyof TriggerScheduleResponses];
 
+export type GetLlmServiceStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service';
+};
+
+export type GetLlmServiceStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceStatus;
+};
+
+export type GetLlmServiceStatusResponse = GetLlmServiceStatusResponses[keyof GetLlmServiceStatusResponses];
+
+export type GetLlmServiceImpactData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/impact';
+};
+
+export type GetLlmServiceImpactResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceImpact;
+};
+
+export type GetLlmServiceImpactResponse = GetLlmServiceImpactResponses[keyof GetLlmServiceImpactResponses];
+
+export type GetLlmServiceLogData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Lines
+         *
+         * 返回末尾多少行
+         */
+        lines?: number;
+    };
+    url: '/api/llm/service/log';
+};
+
+export type GetLlmServiceLogErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetLlmServiceLogError = GetLlmServiceLogErrors[keyof GetLlmServiceLogErrors];
+
+export type GetLlmServiceLogResponses = {
+    /**
+     * Successful Response
+     */
+    200: LogTail;
+};
+
+export type GetLlmServiceLogResponse = GetLlmServiceLogResponses[keyof GetLlmServiceLogResponses];
+
+export type StartLlmServiceData = {
+    /**
+     * Body
+     */
+    body?: ServiceActionRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/start';
+};
+
+export type StartLlmServiceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StartLlmServiceError = StartLlmServiceErrors[keyof StartLlmServiceErrors];
+
+export type StartLlmServiceResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActionResult;
+};
+
+export type StartLlmServiceResponse = StartLlmServiceResponses[keyof StartLlmServiceResponses];
+
+export type StopLlmServiceData = {
+    /**
+     * Body
+     */
+    body?: ServiceActionRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/stop';
+};
+
+export type StopLlmServiceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StopLlmServiceError = StopLlmServiceErrors[keyof StopLlmServiceErrors];
+
+export type StopLlmServiceResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActionResult;
+};
+
+export type StopLlmServiceResponse = StopLlmServiceResponses[keyof StopLlmServiceResponses];
+
+export type RestartLlmServiceData = {
+    /**
+     * Body
+     */
+    body?: ServiceActionRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/restart';
+};
+
+export type RestartLlmServiceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestartLlmServiceError = RestartLlmServiceErrors[keyof RestartLlmServiceErrors];
+
+export type RestartLlmServiceResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActionResult;
+};
+
+export type RestartLlmServiceResponse = RestartLlmServiceResponses[keyof RestartLlmServiceResponses];
+
 export type GetSrPendingData = {
     body?: never;
     path?: never;
@@ -16348,6 +17482,8 @@ export type SubmitTaskData = {
     } & ScanInvalidSubmission) | ({
         type: 'delete';
     } & DeleteSubmission) | ({
+        type: 'legacy_cleanup';
+    } & LegacyCleanupSubmission) | ({
         type: 'scrape';
     } & ScrapeSubmission) | ({
         type: 'cleanup';

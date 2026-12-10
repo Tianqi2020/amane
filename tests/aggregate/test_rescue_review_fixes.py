@@ -1,0 +1,287 @@
+"""PR 87 审查后的修复: 没被采用的兜底结果不借性别 / 不当演员证据、规则表在多个候选间传递, 以及第三段的并发请求等."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+
+from amane.aggregate import aggregate, engine
+from amane.aggregate.rescue import evidence_raw
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
+from amane.db.facet_rules import RuleEntry
+from amane.db.models import FacetRuleAction
+from amane.enums import ActorGender, MetadataField
+from amane.net.errors import FailureReason, SourceError
+from tests.aggregate.test_engine import BLOCKED_SERIES, MockCrawler, _rule_loader, _rules
+from tests.aggregate.test_rescue import ACTRESS, AVB, BUS, DB, DMM, NUMBER, WB, WBO, _film, _priority
+
+
+def _u(*names: str) -> list[FilmActor]:
+    return [FilmActor(name=n, gender=ActorGender.UNKNOWN) for n in names]
+
+
+async def _run(crawlers: dict, rescue: list[str], **kw: object):
+    return await aggregate(
+        SearchQuery(NUMBER),
+        crawlers,
+        _priority([DMM, DB, BUS]),
+        rescue_sites=rescue,
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+class TestGenderBorrowing:
+    @pytest.mark.asyncio
+    async def test_unused_rescue_result_never_decides_gender(self) -> None:
+        # 主群给「試験花子」性别未知; 兜底站通过核对但一个字段都没被采用, 它把同名人标成男优 -> 不能借给最终名单.
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(actors=_u(ACTRESS), plot=None))}
+        liar = _film(actors=[FilmActor(name=ACTRESS, gender=ActorGender.MALE)], plot=None)
+        result = await _run({**main, WB: MockCrawler(liar)}, [WB])
+        assert [(a.name, a.gender) for a in result.metadata.actors] == [(ACTRESS, ActorGender.UNKNOWN)]
+        assert result.rescue_accepted == []
+
+    @pytest.mark.asyncio
+    async def test_earlier_rescue_gender_is_not_evidence_for_a_later_site(self) -> None:
+        # 前一个兜底站把「試験花子」标男优, 后一个站 (只有她一个非男优名字) 不能因此被判成演员对不上而丢掉.
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(actors=_u(ACTRESS), plot=None))}
+        first = _film(actors=[FilmActor(name=ACTRESS, gender=ActorGender.MALE)], plot=None)
+        second = _film(actors=_u(ACTRESS), plot="あらすじ")
+        result = await _run({**main, WB: MockCrawler(first), WBO: MockCrawler(second)}, [WB, WBO])
+        assert result.metadata.plot == "あらすじ"
+        assert result.metadata.actors[0].gender == ActorGender.UNKNOWN
+
+    @pytest.mark.asyncio
+    async def test_adopted_rescue_source_may_still_give_gender(self) -> None:
+        # 被采用 (这里补了演员) 的兜底来源给的性别照常借用.
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(actors=[], plot="あらすじ"))}
+        good = _film(actors=[FilmActor(name="女優乙", gender=ActorGender.FEMALE)])
+        result = await _run({**main, WB: MockCrawler(good)}, [WB])
+        assert [(a.name, a.gender) for a in result.metadata.actors] == [("女優乙", ActorGender.FEMALE)]
+
+
+class TestEvidenceActors:
+    @pytest.mark.asyncio
+    async def test_evidence_keeps_only_adopted_names(self) -> None:
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(actors=[], plot="あらすじ"))}
+        crawlers = {
+            **main,
+            WB: MockCrawler(_film(actors=_u("甲", "乙"))),
+            AVB: MockCrawler(_film(actors=_u("甲"))),
+        }
+        result = await _run(crawlers, [WB, AVB])
+        final = [a.name for a in result.metadata.actors]
+        assert final == ["甲"]
+        evidence = evidence_raw(
+            result.raw,
+            result.field_sources,
+            rescue_ids={WB, AVB},
+            added_actors=result.actor_sources,
+            final_actors=final,
+        )
+        for key in (WB, AVB):
+            assert [a["name"] for a in evidence[key]["actors"]] == ["甲"], key
+        # 采用了该名字的兜底键都记进任务结果的 rescue_fields.
+        assert result.rescue_fields["actors"] == [WB, AVB]
+
+
+class TestRulesCarryOver:
+    @pytest.mark.asyncio
+    async def test_blocked_series_is_blocked_for_every_candidate(self) -> None:
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(series=None))}
+        crawlers = {
+            **main,
+            WB: MockCrawler(_film(series=BLOCKED_SERIES)),
+            WBO: MockCrawler(_film(series=BLOCKED_SERIES)),
+        }
+        rules = _rules({("series", BLOCKED_SERIES): RuleEntry(FacetRuleAction.BLOCK)})
+        result = await _run(crawlers, [WB, WBO], load_rules=_rule_loader(rules))
+        assert result.metadata.series is None
+        assert "series" not in result.metadata.field_sources
+
+
+class TestConcurrentCollect:
+    @pytest.mark.asyncio
+    async def test_sites_are_fetched_concurrently_but_judged_in_route_order(self) -> None:
+        order: list[str] = []
+
+        class Slow(MockCrawler):
+            def __init__(self, name: str, delay: float, data: MediaMetadata) -> None:
+                super().__init__(data)
+                self.name, self.delay = name, delay
+
+            async def fetch(self, query, options=None):
+                await asyncio.sleep(self.delay)
+                order.append(self.name)
+                return await super().fetch(query, options)
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(release=None, actors=[ACTRESS]))}
+        crawlers = {
+            **main,
+            WB: Slow(WB, 0.4, _film(release="2018-08-19", plot="前者")),
+            WBO: Slow(WBO, 0.4, _film(release="2013-02-01", plot="后者")),
+        }
+        started = time.monotonic()
+        result = await _run(crawlers, [WB, WBO])
+        assert time.monotonic() - started < 0.7  # 并发: 不是 0.8 秒
+        assert order  # 都请求了
+        # 判定顺序仍按路由: 后者与前者 (已通过) 日期差一年 -> 后者被丢弃.
+        record = next(item for item in result.excluded_sources if item["site"] == WBO)
+        assert WB in record["conflicts_with"]
+        assert result.metadata.plot == "前者"
+
+    @pytest.mark.asyncio
+    async def test_timeout_only_limits_the_request_phase(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(engine, "RESCUE_TIMEOUT", 0.3)
+
+        class Slow:
+            async def fetch(self, query, options=None):
+                await asyncio.sleep(30)
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film())}
+        crawlers = {**main, WB: MockCrawler(_film(plot="先到的")), WBO: Slow()}
+        result = await _run(crawlers, [WB, WBO])
+        assert result.metadata.plot == "先到的"
+        by_site = {r["site"]: r["status"] for r in result.rescue_report}
+        assert by_site[WB] == "accepted" and by_site[WBO] == "timeout"
+
+
+class TestNoReference:
+    @pytest.mark.asyncio
+    async def test_no_main_data_requests_nothing(self) -> None:
+        rescue = MockCrawler(_film(plot="x"))
+        result = await _run({DMM: MockCrawler(None), DB: MockCrawler(None), WB: rescue}, [WB])
+        assert rescue.fetch_calls == []
+        (report,) = result.rescue_report
+        assert report["status"] == "skipped" and report["reason"] == "no_reference"
+
+
+class TestNotFoundIsNotAFailure:
+    @pytest.mark.asyncio
+    async def test_not_found_does_not_enter_failed(self) -> None:
+        class Missing:
+            async def fetch(self, query, options=None):
+                raise SourceError(FailureReason.NOT_FOUND)
+
+        result = await _run({DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None)), WB: Missing()}, [WB])
+        assert WB not in result.failed_sites
+        assert result.rescue_report[0]["status"] == "not_found"
+
+
+class TestActorSourceUrls:
+    @pytest.mark.asyncio
+    async def test_source_url_recorded_when_only_actors_were_filled(self) -> None:
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(actors=[], plot="あらすじ"))}
+        rescue = _film(actors=_u("女優乙"), source_url="https://example.test/w/1")
+        result = await _run({**main, WB: MockCrawler(rescue)}, [WB])
+        assert result.metadata.source_urls[WB] == "https://example.test/w/1"
+
+
+class TestTagsSource:
+    def test_tags_source_matches_the_adopted_value(self) -> None:
+        from amane.aggregate.rescue import choose_scalar
+
+        choice = choose_scalar(MetadataField.TAGS, [(WB, ["x"]), (WBO, ["y"]), (AVB, ["y"])])
+        assert choice is not None
+        assert choice.order[0] == WBO and choice.supporters == (WBO, AVB)
+
+    def test_tags_without_agreement_use_the_first(self) -> None:
+        from amane.aggregate.rescue import choose_scalar
+
+        choice = choose_scalar(MetadataField.TAGS, [(WB, ["x"]), (WBO, ["y"])])
+        assert choice is not None and choice.order[0] == WB and choice.supporters == (WB,)
+
+
+class TestRescueMark:
+    @pytest.mark.asyncio
+    async def test_requested_rescue_snapshots_are_marked_and_recognised_without_a_name_list(self) -> None:
+        from amane.aggregate.rescue import RESCUE_MARK, is_rescue_snapshot
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        result = await _run({**main, "plugin_rescue": MockCrawler(_film(plot="あらすじ"))}, ["plugin_rescue"])
+        assert result.raw["plugin_rescue"][RESCUE_MARK] is True
+        assert RESCUE_MARK not in result.raw[DB]
+        # 插件站不在内置清单里, 靠快照标记也认得出来.
+        assert is_rescue_snapshot("plugin_rescue", result.raw["plugin_rescue"], rescue_ids=())
+        assert not is_rescue_snapshot(DB, result.raw[DB], rescue_ids=())
+
+
+class TestPrefixSkippedPrimary:
+    @pytest.mark.asyncio
+    async def test_prefix_skipped_authoritative_site_does_not_trigger_rescue(self) -> None:
+        class OnlyOwnPrefix(MockCrawler):
+            def accepts(self, query) -> bool:
+                return False
+
+            def routes_by_prefix(self) -> bool:
+                return True
+
+        full = _film(plot="あらすじ", poster_urls=["p"], thumb_urls=["t"], extrafanart=["e"], series="s", tags=["t"])
+        rescue = MockCrawler(_film(plot="x"))
+        crawlers = {DMM: OnlyOwnPrefix(None), DB: MockCrawler(full), WB: rescue}
+        result = await _run(crawlers, [WB])
+        assert rescue.fetch_calls == [] and result.rescue_sources == []
+
+
+class TestCancellation:
+    @pytest.mark.asyncio
+    async def test_cancelling_aggregate_cancels_every_fetch_task(self) -> None:
+        started: list[str] = []
+        cancelled: list[str] = []
+        finished: list[str] = []
+
+        class Hang:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            async def fetch(self, query, options=None):
+                started.append(self.name)
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    cancelled.append(self.name)
+                    raise
+                finished.append(self.name)
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        crawlers = {**main, WB: Hang(WB), WBO: Hang(WBO)}
+        outer = asyncio.create_task(_run(crawlers, [WB, WBO]))
+        for _ in range(200):
+            if len(started) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert sorted(started) == sorted([WB, WBO])
+        outer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+        assert sorted(cancelled) == sorted([WB, WBO]) and finished == []
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+class TestRescueProgress:
+    @pytest.mark.asyncio
+    async def test_progress_is_reported_as_each_site_finishes(self) -> None:
+        marks: list[tuple[str, bool]] = []
+        release = asyncio.Event()
+
+        class Gate:
+            async def fetch(self, query, options=None):
+                await release.wait()
+                return _film(plot="遅い")
+
+        async def on_progress(current: int, total: int, message: str = "") -> None:
+            if message == "rescue":
+                marks.append((message, release.is_set()))
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        crawlers = {**main, WB: MockCrawler(_film(plot="速い")), WBO: Gate()}
+        task = asyncio.create_task(_run(crawlers, [WB, WBO], on_progress=on_progress))
+        for _ in range(200):
+            if marks:
+                break
+            await asyncio.sleep(0.01)
+        assert marks == [("rescue", False)]  # 快的站完成就报, 不等慢的
+        release.set()
+        await task
+        assert len(marks) == 2

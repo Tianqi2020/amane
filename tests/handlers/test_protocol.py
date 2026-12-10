@@ -20,10 +20,12 @@ from amane.handlers.models import (
     ActorScrapeResult,
     CleanupResult,
     DeleteResult,
+    DiscardMovieNfoResult,
     DiscardRestoreResult,
     DiscardResult,
     FacetDedupResult,
     GenreCanonicalizeResult,
+    LegacyCleanupResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
@@ -149,12 +151,20 @@ RESULT_CASES = [
         id="delete",
     ),
     pytest.param(
+        LegacyCleanupResult(films=2, moved=5, moved_bytes=2048, dirs_removed=1, skipped=1, batches=["b1"]),
+        id="legacy_cleanup",
+    ),
+    pytest.param(
         DiscardResult(metadata_id=1, archives=["/up/lib/A/a.rar"], moved_files=2, bytes_moved=10, nfo="changed"),
         id="discard",
     ),
     pytest.param(
         DiscardRestoreResult(metadata_id=1, restored=["/lib/A/a.mp4"], cleared_only=False, nfo="unchanged"),
         id="discard_restore",
+    ),
+    pytest.param(
+        DiscardMovieNfoResult(written=2, unchanged=1, skipped=1, skipped_busy=1, emby_nfo_folders=1),
+        id="discard_movie_nfo",
     ),
     pytest.param(
         FacetDedupResult(kind=FacetKind.STUDIO, auto_merged=2, pending=1, skipped=0, llm_used=True),

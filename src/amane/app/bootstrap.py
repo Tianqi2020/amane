@@ -20,13 +20,14 @@ from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
 from ..db.repository import Repository
 from ..events import EventBus
-from ..handlers import LibraryTaskLocks
+from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
+from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
 from ..media import ResourceStore
 from ..observability import get_task_id, setup_logging
@@ -219,6 +220,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     library_locks = LibraryTaskLocks()
     inventory_store = InventoryStore()
+    legacy_cleanup_store = LegacyCleanupStore()
     semantic_service = SemanticService(repo, resource_store, cold.data_dir, hot.semantic)
     hot_source = LiveHotSource(
         config,
@@ -239,6 +241,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         plugin_manager,
         library_locks=library_locks,
         inventory_store=inventory_store,
+        legacy_cleanup_store=legacy_cleanup_store,
         semantic=semantic_service,
         hot_source=hot_source,
         ruling_store=ruling_store,
@@ -363,6 +366,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         playback_state=playback_state,
         library_locks=library_locks,
         inventory_store=inventory_store,
+        legacy_cleanup_store=legacy_cleanup_store,
         semantic=semantic_service,
         playback_factory=PlaybackFactory(
             plugin_manager=plugin_manager,
@@ -374,6 +378,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             state=playback_state,
         ),
         browser=stack.browser,
+        llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service

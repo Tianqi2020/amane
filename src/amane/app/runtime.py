@@ -26,9 +26,12 @@ from ..handlers import (
     CleanupHandler,
     DeleteHandler,
     DiscardHandler,
+    DiscardMovieNfoHandler,
     DiscardRestoreHandler,
     FacetDedupHandler,
     GenreCanonicalizeHandler,
+    LegacyCleanupHandler,
+    LegacyCleanupStore,
     LibraryTaskLocks,
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
@@ -79,6 +82,7 @@ if TYPE_CHECKING:
     from ..handlers.review_retry import ReviewRetryService
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
+    from ..llm.local_service import LocalServiceManager
     from ..media import ResourceStore
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
@@ -327,9 +331,13 @@ class AppRuntime:
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
+    legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
+    """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
     browser: BrowserPool | None = None
     r18_handle: R18Handle | None = None
+    llm_service: LocalServiceManager | None = None
+    """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由接口层创建."""
     resume_pending: bool = False
@@ -495,6 +503,7 @@ class AppRuntime:
                 self.plugin_manager,
                 library_locks=self.library_locks,
                 inventory_store=self.inventory_store,
+                legacy_cleanup_store=self.legacy_cleanup_store,
                 semantic=self.semantic,
                 ruling_store=self.ruling_store,
                 hot_source=self.hot_source,
@@ -800,6 +809,7 @@ def build_handlers(
     semantic: SemanticService,
     library_locks: LibraryTaskLocks | None = None,
     inventory_store: InventoryStore | None = None,
+    legacy_cleanup_store: LegacyCleanupStore | None = None,
     hot_source: HotSource | None = None,
     ruling_store: RulingStore | None = None,
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
@@ -817,6 +827,8 @@ def build_handlers(
     # 不在面板读取的存放里, 删除任务只会得到「清单不存在」.
     if inventory_store is None:
         inventory_store = InventoryStore()
+    if legacy_cleanup_store is None:
+        legacy_cleanup_store = LegacyCleanupStore()
     # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
     nfo = hot.nfo_import
     cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
@@ -849,12 +861,22 @@ def build_handlers(
             watermark_dir=user_watermark_dir(state_dir) if state_dir is not None else None,
             library_locks=library_locks,
             hot_source=hot_source,
+            data_dir=state_dir,
         ),
         TaskType.SCAN_INVALID: ScanInvalidHandler(repo, hot, inventory_store),
         TaskType.DELETE: DeleteHandler(repo, inventory_store, hot, library_locks=library_locks),
+        TaskType.LEGACY_CLEANUP: LegacyCleanupHandler(
+            repo,
+            legacy_cleanup_store,
+            hot,
+            data_dir=state_dir,
+            library_locks=library_locks,
+            hot_source=hot_source,
+        ),
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
         TaskType.CLEANUP: CleanupHandler(repo=repo, resource_store=resource_store, video_info=hot.video_info),
         TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo),
         TaskType.POSTER_UPSCALE: PosterUpscaleHandler(

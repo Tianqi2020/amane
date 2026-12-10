@@ -22,6 +22,7 @@ _ACTOR_INDEX_SLUGS = frozenset({"censored", "uncensored", "western"})
 _BG_URL_RE = re.compile(r"url\(\s*['\"]?(https?://[^)'\"]+)['\"]?\s*\)", re.IGNORECASE)
 _PLACEHOLDER_AVATAR_RE = re.compile(r"actor_unknow", re.IGNORECASE)
 # 影片数标注随语言变化; 可能写入 aliases.
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _FILM_COUNT_RE = re.compile(r"\d+\s*(?:部影片|movie\(s\))", re.IGNORECASE)
 _GENDER_TOKENS: dict[str, ActorGender] = {
     "男優": ActorGender.MALE,
@@ -111,6 +112,14 @@ def parse_javdb_actor_detail(html_text: str, *, page_url: str, base_url: str) ->
     source = extract_text(html, '//link[@rel="canonical"]/@href') or page_url
     actor_id = _actor_id_from_href(urlsplit(source).path) or _actor_id_from_href(urlsplit(page_url).path)
 
+    numbers = [
+        n.upper()
+        for n in dict.fromkeys(
+            normalize_name(t) for t in html.xpath('//div[contains(@class,"video-title")]/strong/text()').getall()
+        )
+        if n
+    ]
+    dates = _DATE_RE.findall(" ".join(html.xpath('//div[@class="meta"]/text()').getall()))
     return ActorMetadata(
         name=name,
         aliases=aliases,
@@ -118,6 +127,11 @@ def parse_javdb_actor_detail(html_text: str, *, page_url: str, base_url: str) ->
         image_urls=image_urls,
         source_url=source,
         provider_ids={"javdb": actor_id} if actor_id else {},
+        film_numbers=numbers,
+        # 只有认出分页栏、且没有「下一頁」才算列全; 栏没匹配到 (页面改版) 不当作列全.
+        films_complete=bool(html.xpath('//*[contains(@class,"pagination")]'))
+        and not html.xpath('//a[contains(@class,"pagination-next")]'),
+        films_oldest=min(dates) if dates else None,
     )
 
 

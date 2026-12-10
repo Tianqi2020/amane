@@ -184,7 +184,7 @@ class PluginManager:
         source_ids = [
             descriptor.id for descriptor in self.descriptors() if descriptor.supports(SourceCapability.FILM_METADATA)
         ]
-        for field_name in ("content_routes", "field_priority", "field_blacklist"):
+        for field_name in ("content_routes", "rescue_routes", "field_priority", "field_blacklist"):
             field = properties.get(field_name)
             if not isinstance(field, dict):
                 continue
@@ -204,18 +204,22 @@ class PluginManager:
         Missing namespaced third-party IDs are warnings when ``require_available`` is false.
         """
         known = {descriptor.id: descriptor for descriptor in self.descriptors()}
-        for content_type, route in hot.scraping.content_routes.items():
-            field = f"scraping.content_routes.{content_type}"
-            for source_id in route:
-                descriptor = self._descriptor_for_route(
-                    str(source_id), known, require_available=require_available, field=field
-                )
-                if descriptor is None:
-                    continue
-                if not descriptor.supports(SourceCapability.FILM_METADATA):
-                    raise ValueError(f"source {source_id!r} cannot provide film metadata")
-                if descriptor.content_types and content_type not in descriptor.content_types:
-                    raise ValueError(f"source {source_id!r} does not support content type {content_type!r}")
+        for route_prefix, routes in (
+            ("scraping.content_routes", hot.scraping.content_routes),
+            ("scraping.rescue_routes", hot.scraping.rescue_routes),
+        ):
+            for content_type, route in routes.items():
+                field = f"{route_prefix}.{content_type}"
+                for source_id in route:
+                    descriptor = self._descriptor_for_route(
+                        str(source_id), known, require_available=require_available, field=field
+                    )
+                    if descriptor is None:
+                        continue
+                    if not descriptor.supports(SourceCapability.FILM_METADATA):
+                        raise ValueError(f"source {source_id!r} cannot provide film metadata")
+                    if descriptor.content_types and content_type not in descriptor.content_types:
+                        raise ValueError(f"source {source_id!r} does not support content type {content_type!r}")
 
         for prefix, mapping in (
             ("scraping.field_priority", hot.scraping.field_priority),
