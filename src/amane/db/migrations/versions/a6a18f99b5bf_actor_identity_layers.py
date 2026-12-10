@@ -1,7 +1,7 @@
 """演员身份核对: 待审行 actor_field_reviews、判定记录 actor_identity_records、纠正记录 actor_corrections
 
 Revision ID: a6a18f99b5bf
-Revises: 88252ef6b046
+Revises: 7192fb1c478c
 Create Date: 2026-12-10 09:00:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a6a18f99b5bf"
-down_revision: str | None = "88252ef6b046"
+down_revision: str | None = "7192fb1c478c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
