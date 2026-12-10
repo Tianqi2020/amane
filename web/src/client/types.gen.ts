@@ -2022,6 +2022,77 @@ export type DiscardConfig = {
 };
 
 /**
+ * DiscardMovieNfoItem
+ */
+export type DiscardMovieNfoItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Folder
+     */
+    folder?: string;
+    outcome: MirrorOutcome;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+    /**
+     * Notes
+     *
+     * 提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * DiscardMovieNfoResult
+ */
+export type DiscardMovieNfoResult = {
+    /**
+     * Type
+     */
+    type?: 'discard_movie_nfo';
+    /**
+     * Written
+     */
+    written?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Skipped Busy
+     */
+    skipped_busy?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Emby Nfo Folders
+     */
+    emby_nfo_folders?: number;
+    /**
+     * Items
+     */
+    items?: Array<DiscardMovieNfoItem>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+};
+
+/**
  * DiscardRecord
  *
  * 弃置状态: 原因、评价与每个视频对应的压缩包. 时间在 ``Metadata.discarded_at``.
@@ -2078,6 +2149,12 @@ export type DiscardRestoreResult = {
      * Movie Nfo
      */
     movie_nfo?: string;
+    /**
+     * Notes
+     *
+     * 需要用户注意的提示, 如 movie.nfo 没删掉的原因
+     */
+    notes?: Array<string>;
 };
 
 /**
@@ -6590,6 +6667,11 @@ export type MetadataUserTagsResponse = {
 };
 
 /**
+ * MirrorOutcome
+ */
+export type MirrorOutcome = 'written' | 'unchanged' | 'no_nfo' | 'skipped_multi' | 'skipped_foreign' | 'skipped_source' | 'skipped_busy' | 'removed' | 'not_found' | 'not_mirror' | 'failed';
+
+/**
  * Mosaic
  *
  * 马赛克标记; 有码是条目类型, 不在此列.
@@ -6602,84 +6684,6 @@ export type Mosaic = 'uncensored' | 'cracked' | 'leaked';
  * 整理时将源文件写入模板路径的方式.
  */
 export type MoveMode = 'move' | 'copy' | 'hardlink' | 'symlink';
-
-/**
- * MovieNfoBackfillItem
- */
-export type MovieNfoBackfillItem = {
-    /**
-     * Metadata Id
-     */
-    metadata_id: number;
-    /**
-     * Number
-     */
-    number: string;
-    /**
-     * Folder
-     *
-     * 影片文件夹 (原视频所在目录); 弃置记录损坏或没有视频时为空
-     */
-    folder: string;
-    /**
-     * Outcome
-     *
-     * written 补写 / unchanged 已是最新 / skipped_multi 文件夹里还有别的影片 / skipped_foreign 已有别人写的 movie.nfo / skipped_source 来源 NFO 不能用 / no_nfo 找不到 NFO 或文件夹 / failed 失败
-     */
-    outcome: string;
-    /**
-     * Reason
-     */
-    reason?: string | null;
-    /**
-     * Notes
-     *
-     * 提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo
-     */
-    notes?: Array<string>;
-};
-
-/**
- * MovieNfoBackfillResponse
- *
- * 给已弃置的影片补写 movie.nfo 的结果.
- */
-export type MovieNfoBackfillResponse = {
-    /**
-     * Written
-     *
-     * 补写 (或改写) 的文件夹数
-     */
-    written: number;
-    /**
-     * Unchanged
-     *
-     * 已经是最新、不用动的文件夹数
-     */
-    unchanged: number;
-    /**
-     * Skipped
-     *
-     * 跳过的文件夹数 (原因见各条)
-     */
-    skipped: number;
-    /**
-     * Failed
-     *
-     * 失败的文件夹数
-     */
-    failed: number;
-    /**
-     * Emby Nfo Warnings
-     *
-     * 检测到 Emby 自建 NFO 的文件夹数: 请关掉 Emby 的 NFO 保存器并删除它们
-     */
-    emby_nfo_warnings: number;
-    /**
-     * Items
-     */
-    items: Array<MovieNfoBackfillItem>;
-};
 
 /**
  * NameScript
@@ -11647,6 +11651,8 @@ export type TaskResponse = {
     } & DiscardResult) | ({
         type: 'discard_restore';
     } & DiscardRestoreResult) | ({
+        type: 'discard_movie_nfo';
+    } & DiscardMovieNfoResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'nfo_field_sync';
@@ -11756,7 +11762,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo';
 
 /**
  * TaskWorkerHoldRequest
@@ -14218,7 +14224,7 @@ export type BackfillDiscardMovieNfoResponses = {
     /**
      * Successful Response
      */
-    200: MovieNfoBackfillResponse;
+    202: MetadataDiscardTaskResponse;
 };
 
 export type BackfillDiscardMovieNfoResponse = BackfillDiscardMovieNfoResponses[keyof BackfillDiscardMovieNfoResponses];
