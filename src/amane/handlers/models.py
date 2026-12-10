@@ -111,6 +111,8 @@ class ScrapePayload(BaseModel):
     legacy_nfo: bool = Field(default=False, exclude_if=lambda v: not v)
     """未开启时不序列化, 普通刮削的任务载荷保持原样. 同时读取视频旁的旧 NFO, 与网上结果逐字段比对; 冲突经大模型裁决, 不能裁决的转人工审核."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
+    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
+    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
     """「重新开始」重提的刮削带上: 旧 NFO 导入成功之后、写库之前, 清掉该片上一轮的字段审核 (待审 / 大模型判定的) 并给来自导入的锁解锁, 让新一轮判定写得进去.
     旧 NFO 找不到或解析失败 (退回普通刮削) 时什么也不动. 默认关, 旧载荷照常加载."""
 

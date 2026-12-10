@@ -48,6 +48,7 @@ from ..llm.adjudicator import (
     IdentityQuestion,
     Ruling,
 )
+from ..llm.rulings import ruling_scope
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
@@ -438,7 +439,9 @@ class ReviewRetryService:
         ids = [r.id for r in reviews if r.id is not None]
 
         async def run(adjudicator: ConflictAdjudicator, done: list[RetryItemResult]) -> list[RetryItemResult]:
-            return await self._retry_fields(adjudicator, metadata_id, reviews, sink, done)
+            # 手动重试是要模型再判一次: 不复用留存的答复, 新答复追加留存 (旧的保留, 标为被取代).
+            with ruling_scope(metadata_id=metadata_id, force=True):
+                return await self._retry_fields(adjudicator, metadata_id, reviews, sink, done)
 
         return _Unit(NfoRetryItemKind.FIELD, ids, run)
 
@@ -446,7 +449,8 @@ class ReviewRetryService:
         assert review.id is not None
 
         async def run(adjudicator: ConflictAdjudicator, done: list[RetryItemResult]) -> list[RetryItemResult]:
-            return [await self._retry_identity(adjudicator, review, sink, done)]
+            with ruling_scope(media_file_id=review.media_file_id, metadata_id=review.metadata_id, force=True):
+                return [await self._retry_identity(adjudicator, review, sink, done)]
 
         return _Unit(NfoRetryItemKind.IDENTITY, [review.id], run)
 
