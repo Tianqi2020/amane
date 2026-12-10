@@ -175,6 +175,23 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
+    async def note_overview_translation_failure(self, actor_id: int, *, source_hash: str, error_kind: str) -> bool:
+        """在已有的译文记录上记一次失败尝试 (次数加一、记失败原因与时间), 状态与译文不动; 记录不存在返回 False.
+
+        强制重译被校验挡下时用: 旧译文保留显示, 失败原因留在 ``error_kind`` 里 (状态仍是 ok).
+        """
+        async with self._write_session() as session:
+            existing = await session.get(ActorOverviewTranslation, (actor_id, source_hash))
+            if existing is None:
+                return False
+            existing.attempts += 1
+            existing.error_kind = error_kind
+            existing.translated_at = _utcnow()
+            existing.updated_at = existing.translated_at
+            session.add(existing)
+            await session.commit()
+            return True
+
     async def get_overview_push_digests(self, actor_ids: Sequence[int]) -> dict[int, str]:
         ids = unique_ids(actor_ids)
         out: dict[int, str] = {}

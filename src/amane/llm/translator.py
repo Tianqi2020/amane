@@ -6,7 +6,7 @@
 import asyncio
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import structlog
 from aiolimiter import AsyncLimiter
@@ -22,7 +22,7 @@ from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
 from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
 from .model import build_model
-from .term_guard import PLACEHOLDER_NOTE, has_placeholders
+from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 
 logger = structlog.get_logger()
 
@@ -125,7 +125,13 @@ class LLMTranslator:
         self._field_prompts: Mapping[MetadataField, str] = field_prompts or {}
 
     async def translate(
-        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+        self,
+        text: str,
+        target: Language,
+        field: MetadataField,
+        *,
+        use_cache: bool = True,
+        glossary: Sequence[str] = (),
     ) -> str | None:
         text = text.strip()
         if not text:
@@ -141,6 +147,8 @@ class LLMTranslator:
             )
             if has_placeholders(text):
                 system = f"{system} {PLACEHOLDER_NOTE}"
+            if glossary:
+                system = f"{system} {glossary_note(glossary)}"
             # 同一文本的并发翻译合并为一次请求: 分集并发刮削时各任务拿到同一译文, 不因采样漂移.
             # 缓存读取也放在合并范围内: 若在登记之外读取, 命中与登记之间仍可能各自请求一次.
             return await self._coalescer.run(
@@ -174,13 +182,17 @@ class LLMTranslator:
         """``overview_prompt`` 的摘要 (SHA-256 前 12 位), 写进翻译记录, 提示词变了摘要就变."""
         return hashlib.sha256(self.overview_prompt(target).encode()).hexdigest()[:12]
 
-    async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+    async def translate_overview(
+        self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str | None:
         """翻译演员简介. 与 ``translate`` 同一套缓存、并发合并、并发上限与限速 (本机模型的显存按整个翻译器算),
         只有字段说明不同. 调用方先判过确实需要翻译; 失败 (重试一次后仍无译文) 返回 ``None``."""
         text = text.strip()
         if not text:
             return None
         system = self.overview_prompt(target)
+        if glossary:
+            system = f"{system} {glossary_note(glossary)}"
         return await self._coalescer.run(
             (text, target, MetadataField.PLOT, system),
             lambda: self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache),

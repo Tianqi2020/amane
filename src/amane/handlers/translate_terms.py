@@ -1,59 +1,46 @@
-"""翻译前的术语表 (原样保留的名字): 从演员 / 片商 / 系列等收集, 经 ``llm/term_guard.py`` 做占位符保护与译后校验."""
+"""翻译前的术语表: 人名 (演员、别名、导演) 做占位符保护与译后校验, 片商 / 系列 / 厂牌名只进提示词参考表.
+
+保护机制见 ``llm/term_guard.py``. 这里决定「哪些名字、按什么口径」.
+"""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
 
+from ..llm.term_guard import is_katakana_name, term_pattern
 from ..utils.language import has_han
 
-__all__ = ["actor_terms", "known_names_in", "split_parenthetical", "usable_term"]
+__all__ = ["actor_terms", "film_terms", "known_names_in", "split_parenthetical", "usable_term"]
 
 _MIN_GLOBAL_LEN = 3
+_MAX_SHORT_KATAKANA = 3
+_PAREN = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<inner>[^()（）]+)[)）]$")
 
 
 def usable_term(name: str, *, own: bool = False) -> bool:
-    """库里的名字能不能当术语: 本人名字与别名只要不是单字; 其他名字至少 3 字, 或恰为 2 个汉字.
+    """名字能不能当术语: 本人 (展示名) 只要不是单字; 全库口径的名字 (其他演员、别名) 至少 3 字或恰为 2 个汉字,
+    且 3 字以内的纯片假名名字不要 (「ニック」会嵌在テクニック里).
 
-    过短的假名名字 (如「ひな」) 会误伤普通词句里的同形片段, 故不作全库匹配.
+    过短的假名名字 (如「ひな」「りさ」) 会误伤普通词句里的同形片段, 故不作全库匹配.
     """
     name = name.strip()
     if len(name) < 2:
         return False
-    if own or len(name) >= _MIN_GLOBAL_LEN:
+    if own:
         return True
-    return all(has_han(ch) for ch in name)
+    if len(name) <= _MAX_SHORT_KATAKANA and is_katakana_name(name):
+        return False
+    return len(name) >= _MIN_GLOBAL_LEN or all(has_han(ch) for ch in name)
+
+
+def _in_text(name: str, text: str) -> bool:
+    return name != "" and re.search(term_pattern(name), text) is not None
 
 
 def known_names_in(text: str, names: Iterable[str]) -> list[str]:
-    """``names`` 中出现在 ``text`` 里、且够长可全库匹配的名字."""
-    return [n for n in names if n and n in text and usable_term(n)]
-
-
-def actor_terms(
-    name: str,
-    own_aliases: Iterable[str],
-    text: str,
-    known: tuple[Sequence[str], Sequence[str], Sequence[str]],
-) -> tuple[list[str], list[str]]:
-    """演员简介的术语表 ``(必需, 可省略)``; ``known`` = ``Repository.list_protected_names()`` 的三组名字.
-
-    必需 = 本人展示名, 加简介里出现的库内其他演员名与带假名 / 字母的片商、系列名;
-    可省略 = 本人别名、其他演员别名、纯汉字的片商 / 系列名 (「無垢」这类可能只是普通词): 译文可以省略, 保留则必须原样.
-    """
-    people, orgs, known_aliases = known
-    required = [name.strip()] if usable_term(name, own=True) and name.strip() in text else []
-    required += known_names_in(text, people)
-    org_hits = known_names_in(text, orgs)
-    required += [n for n in org_hits if not all(has_han(ch) for ch in n)]
-    optional = [n for n in org_hits if all(has_han(ch) for ch in n)]
-    optional += [n.strip() for n in own_aliases if usable_term(n, own=True) and n.strip() in text]
-    optional += known_names_in(text, known_aliases)
-    required = [*dict.fromkeys(required)]
-    return required, [*dict.fromkeys(n for n in optional if n not in required)]
-
-
-_PAREN = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<inner>[^()（）]+)[)）]$")
+    """``names`` 中按词边界出现在 ``text`` 里、且够长可全库匹配的名字."""
+    return [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text)]
 
 
 def split_parenthetical(name: str) -> tuple[str, str | None]:
@@ -62,3 +49,53 @@ def split_parenthetical(name: str) -> tuple[str, str | None]:
     if match is None:
         return name.strip(), None
     return match["base"].strip(), match["inner"].strip()
+
+
+def actor_terms(
+    name: str,
+    own_aliases: Iterable[str],
+    text: str,
+    known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+) -> tuple[list[str], list[str], list[str]]:
+    """演员简介的术语表 ``(必需, 可省略, 片商系列参考表)``; ``known`` = ``Repository.list_protected_names()`` 的三组.
+
+    必需 = 本人展示名, 加简介里出现的库内其他演员名; 可省略 = 本人别名、其他演员别名、2 个汉字的其他演员名
+    (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
+    (不做占位符, 只在提示词里要求不要音译成汉字).
+    """
+    people, orgs, known_aliases = known
+    required = [name.strip()] if usable_term(name, own=True) and _in_text(name.strip(), text) else []
+    optional: list[str] = []
+    for n in known_names_in(text, people):
+        (optional if len(n) <= 2 else required).append(n)
+    optional += [n.strip() for n in own_aliases if usable_term(n) and _in_text(n.strip(), text)]
+    optional += known_names_in(text, known_aliases)
+    required = [*dict.fromkeys(required)]
+    return (
+        required,
+        [*dict.fromkeys(n for n in optional if n not in required)],
+        [*dict.fromkeys(known_names_in(text, orgs))],
+    )
+
+
+def film_terms(
+    actors: Iterable[str],
+    directors: Iterable[str],
+    aliases: Iterable[str],
+    orgs: Iterable[str],
+    text: str,
+) -> tuple[list[str], list[str], list[str]]:
+    """影片简介的术语表 ``(必需, 可省略, 参考表)``: 必需 = 该片演员与导演 (带括号的拆开, 括号里的写法算别名);
+    可省略 = 这些演员在库里的别名 (全库口径, 过短的不要); 参考表 = 简介里出现的片商 / 发行商 / 系列名."""
+    required: list[str] = []
+    optional: list[str] = []
+    for raw in (*actors, *directors):
+        base, inner = split_parenthetical(raw)
+        if usable_term(base, own=True):
+            required.append(base)
+        if inner and usable_term(inner):
+            optional.append(inner)
+    optional += [a.strip() for a in aliases if usable_term(a)]
+    required = [*dict.fromkeys(required)]
+    glossary = [o.strip() for o in dict.fromkeys(orgs) if o and o.strip() and _in_text(o.strip(), text)]
+    return required, [*dict.fromkeys(n for n in optional if n not in required)], glossary
