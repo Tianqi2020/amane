@@ -24,6 +24,7 @@ from ..crawlers.hint import hint_conflict
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
+from ..crawlers.queue_clock import QueueClock, bind_queue_clock
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
 from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_field_value
 from ..db.models import FacetKind
@@ -139,7 +140,8 @@ ALL_FIELDS: list[MetadataField] = [
 ]
 
 RESCUE_TIMEOUT = 180.0
-"""第三段 (兜底来源) 整段的总时限 (秒); 到时记警告, 已补的保留."""
+"""第三段 (兜底来源) 每个站取回的时限 (秒), 从请求发起算起、**扣除在共享主机门 (存档门等) 前排队的时间**; 到时记警告, 已补的保留.
+排队本身另有上限 (``crawlers.archive.GATE_QUEUE_LIMIT``), 超了记 ``timeout`` / ``queue_timeout``."""
 
 type SourceName = str | SiteName
 type FieldPriority = Mapping[MetadataField, Sequence[SourceName]]
@@ -1551,22 +1553,42 @@ async def _collect_rescue(
         asked.append(node)
     # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
     failures: dict[SourceKey, FailureReason] = {}
-    tasks = {
-        node.cache_key: asyncio.create_task(_fetch_one(node, query, crawlers, snapshots, partial, failures=failures))
-        for node in asked
-    }
+    clocks = {node.cache_key: QueueClock() for node in asked}
+    tasks: dict[SourceKey, asyncio.Task[tuple[FetchNode, MediaMetadata | None]]] = {}
+    for node in asked:
+        # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
+        with bind_queue_clock(clocks[node.cache_key]):
+            tasks[node.cache_key] = asyncio.create_task(
+                _fetch_one(node, query, crawlers, snapshots, partial, failures=failures)
+            )
     timed_out: list[SourceKey] = []
     try:
-        pending = set(tasks.values())
+        pending = {task: key for key, task in tasks.items()}
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + RESCUE_TIMEOUT
-        while pending and (remaining := deadline - loop.time()) > 0:
-            done, pending = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
-            # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒内也有动静.
-            for _ in done:
+        started = loop.time()
+        while pending:
+            now = loop.time()
+            # 每个站各有自己的截止时刻: 起点 + 时限 + 它已排队的时间 (排队中的站截止时刻随时间后移).
+            deadlines = {task: started + RESCUE_TIMEOUT + clocks[key].waited(now) for task, key in pending.items()}
+            for task, deadline in deadlines.items():
+                if task.done():
+                    continue
+                if deadline <= now:
+                    timed_out.append(pending.pop(task))
+                    task.cancel()
+            if not pending:
+                break
+            # 排队中的站截止时刻本来就会后移: 睡眠下限 1 秒, 不因临近的截止时刻空转.
+            remaining = [
+                max(deadlines[task] - now, 1.0) if clocks[key].queueing else deadlines[task] - now
+                for task, key in pending.items()
+            ]
+            done, _ = await asyncio.wait(pending, timeout=min(remaining), return_when=asyncio.FIRST_COMPLETED)
+            # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒 (不含排队) 内也有动静.
+            for task in done:
+                del pending[task]
                 if on_progress is not None:
                     await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
-        timed_out = [key for key, task in tasks.items() if not task.done()]
     finally:
         # 超时或外层任务被取消 (worker 取消 / 关停): 没完成的取回子任务一律取消并回收, 不留后台请求.
         # 不用 TaskGroup: 某个站的异常 (缓存快照校验失败等) 不能连带取消别的站.
@@ -1581,13 +1603,14 @@ async def _collect_rescue(
             number=query.number,
             sites=timed_out,
             limit=RESCUE_TIMEOUT,
+            queued={key: round(clocks[key].waited(), 1) for key in timed_out},
         )
     # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
     for node in asked:
         key = node.cache_key
         task = tasks[key]
         if task.cancelled():
-            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT)
+            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "fetch_timeout")
             continue
         state.sites_queried.append(key)
         state.rescue_requested.append(key)
@@ -1601,6 +1624,14 @@ async def _collect_rescue(
             missing = failures.get(key) is FailureReason.NOT_FOUND
             if not missing:
                 state.failed.append(key)
+            gate_reason = _gate_abort_reason(clocks[key], failures.get(key))
+            if gate_reason == "queue_timeout":
+                # 最终失败就是在共享门前排队超过上限 (一次请求也没发出去): 与取回超时区分开.
+                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "queue_timeout")
+                continue
+            if gate_reason == "cooldown":
+                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, "cooldown")
+                continue
             state.rescue_reports[key] = RescueSiteReport(
                 node.site,
                 key,
@@ -1639,6 +1670,17 @@ async def _collect_rescue(
             number=query.number,
             agree=[str(d) for d in verdict.agree],
         )
+    # 在共享主机门前排队的时间 (不计入取回时限) 记进报告, 方便看出是限速排队还是站点本身慢.
+    for key, clock in clocks.items():
+        report = state.rescue_reports.get(key)
+        if report is not None and (queued := round(clock.waited(), 1)) > 0:
+            report.queue_seconds = queued
+
+
+def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str | None:
+    """最终失败确实出在共享门上 (排队超限 / 限速冷却) 时给出原因; 门放弃过、但后来请求成功或别的原因失败时不算."""
+    expected = {"queue_timeout": FailureReason.TIMEOUT, "cooldown": FailureReason.RATE_LIMITED}.get(clock.abort or "")
+    return clock.abort if expected is not None and failure is expected else None
 
 
 def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[SourceKey, list[FilmActor]]]:
