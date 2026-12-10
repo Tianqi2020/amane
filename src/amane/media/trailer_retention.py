@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -14,7 +15,8 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..db.models import MediaFileStatus, Resource
+from ..db.models import MediaFileStatus, MediaSortField, Resource, SortOrder
+from ..utils.path import existing_disk_path
 from .resource_store import LOCAL_OFFLOADED, META_LOCAL, META_PLACED, ResourceStore
 
 if TYPE_CHECKING:
@@ -54,8 +56,21 @@ def _earliest_placed(record: Resource) -> datetime | None:
     return min(times) if times else None
 
 
-def _library_copy_matches(record: Resource, local_size: int) -> bool:
-    """至少一个落盘位置上的文件仍在, 且大小与本机文件一致. 只读 stat, 不碰库里的文件."""
+def _placed_in_test_mode(record: Resource) -> bool:
+    placed = (record.meta or {}).get(META_PLACED)
+    return isinstance(placed, list) and any(isinstance(i, dict) and i.get("test_mode") for i in placed)
+
+
+def _library_copy_matches(record: Resource, local_path: Path, local_size: int) -> bool:
+    """至少一个落盘位置上的文件仍在, 且大小与本机文件一致. 只读 stat, 不碰库里的文件.
+
+    库内路径解析 (跟随符号链接 / 联接) 后不能就是本机缓存文件本身: 否则指向本机文件的链接会让「库里那份」
+    恰好存在, 删了本机文件库里就成了断链.
+    """
+    try:
+        local_real = local_path.resolve()
+    except OSError:
+        return False
     placed = (record.meta or {}).get(META_PLACED)
     if not isinstance(placed, list):
         return False
@@ -64,7 +79,10 @@ def _library_copy_matches(record: Resource, local_size: int) -> bool:
         if not isinstance(path, str) or not path:
             continue
         try:
-            if Path(path).stat().st_size == local_size:
+            candidate = Path(path)
+            if candidate.resolve() == local_real:
+                continue
+            if candidate.stat().st_size == local_size:
                 return True
         except OSError:
             continue
@@ -78,13 +96,15 @@ async def sweep_placed_trailers(
     video_threshold: int,
     count_videos: Callable[[], Awaitable[int]],
     test_mode: bool,
+    ledger_open: bool = False,
     now: datetime | None = None,
 ) -> TrailerSweepResult:
     """对已落盘的预告片资源, 满足任一条件就只删本机文件: 最早落盘时间距今 >= ``keep_days`` 天, 或
     ``count_videos()`` (库里存在的影片文件数) > ``video_threshold``.
 
-    安全条件: 测试模式开着时整体跳过 (测试模式能撤回整理, 撤回后库里那份会消失); 库里至少一处落盘位置的文件仍在且
-    大小与本机文件一致才删. 单条失败记入结果, 不中断其余.
+    安全条件: 测试模式开着 (或关了但账本里还有可撤回的记录, 见 ``sweep_test_mode_state``) 时整体跳过 (撤回后库里那份会消失);
+    测试模式下落盘的条目 (``placed[].test_mode``) 在账本未清空 (``ledger_open``) 前不清; 库里至少一处落盘位置的文件
+    仍在且大小与本机文件一致才删. 单条失败记入结果, 不中断其余.
     """
     result = TrailerSweepResult()
     if test_mode:
@@ -92,13 +112,16 @@ async def sweep_placed_trailers(
         return result
     current = now or datetime.now(UTC)
     over_size: bool | None = None  # 惰性计数: 没有已落盘的候选就不查库
-    for record in await store.list_all():
+    for record in await store.list_placed():
         meta = record.meta or {}
         local = meta.get(META_LOCAL)
         if not meta.get(META_PLACED) or (isinstance(local, dict) and local.get("state") == LOCAL_OFFLOADED):
             continue
         placed_at = _earliest_placed(record)
         if placed_at is None:
+            continue
+        if ledger_open and _placed_in_test_mode(record):
+            result.kept += 1
             continue
         reason: str | None = None
         if current - placed_at >= timedelta(days=keep_days):
@@ -116,7 +139,7 @@ async def sweep_placed_trailers(
             local_size = local_path.stat().st_size
         except OSError:
             continue  # 本机文件本来就不在, 没有可清的
-        if not await asyncio.to_thread(_library_copy_matches, record, local_size):
+        if not await asyncio.to_thread(_library_copy_matches, record, local_path, local_size):
             logger.warning("trailer kept: library copy not verified", url=record.url)
             result.kept += 1
             continue
@@ -140,28 +163,119 @@ async def sweep_placed_trailers(
     return result
 
 
+_VIDEO_PAGE = 500
+
+
+async def count_existing_films(repo: Repository, *, stop_after: int | None = None) -> int:
+    """库里「有存在的媒体文件」的不同影片 / 条目数: 不含用户标为跳过 (``SKIP``) 的、盘上已不存在的 (缺失文件由
+    CLEANUP 任务删行, 在那之前行还在) ; 分段文件 (同一影片的 CD1 / CD2) 按影片只算一次 (``metadata_id``,
+    没有就按番号, 再没有就按路径). 口径宁小勿大, 门槛判定更保守 (少删). ``stop_after`` 给出时数超过它就提前返回.
+    """
+    seen: set[tuple[str, int | str]] = set()
+    offset = 0
+    while True:
+        batch = await repo.list_media_files(
+            status=[MediaFileStatus.PENDING, MediaFileStatus.SCRAPED, MediaFileStatus.FAILED],
+            limit=_VIDEO_PAGE,
+            offset=offset,
+            sort_by=MediaSortField.PATH,
+            order=SortOrder.ASC,
+        )
+        if not batch:
+            break
+        present = await asyncio.to_thread(lambda b=batch: [existing_disk_path(row.path) is not None for row in b])
+        for row, exists in zip(batch, present, strict=True):
+            if not exists:
+                continue
+            if row.metadata_id is not None:
+                seen.add(("m", row.metadata_id))
+            elif row.number:
+                seen.add(("n", row.number))
+            else:
+                seen.add(("p", row.path))
+        if stop_after is not None and len(seen) > stop_after:
+            break
+        offset += len(batch)
+        if len(batch) < _VIDEO_PAGE:
+            break
+    return len(seen)
+
+
+async def sweep_test_mode_state(hot: HotSettings) -> tuple[bool, bool]:
+    """``(整个清理要跳过, 账本里还有记录)``.
+
+    测试模式开着, 或已关但账本里还有可撤回的记录 (撤回不看开关, 撤回后库里那份预告片会消失) 都要跳过.
+    """
+    from ..library.journal import get_journal  # 延迟导入: 避免 media 与 library 包互相导入
+
+    journal = get_journal()
+
+    def read() -> tuple[bool, bool]:
+        entries = journal.entries()
+        return any(e.effective for e in entries), bool(entries)
+
+    pending, any_entries = await asyncio.to_thread(read)
+    return bool(hot.test_mode.enabled or journal.active or pending), any_entries
+
+
 async def sweep_placed_trailers_for(
-    store: ResourceStore, repo: Repository, hot: HotSettings, *, test_mode: bool
+    store: ResourceStore, repo: Repository, hot: HotSettings, *, test_mode: bool | None = None
 ) -> TrailerSweepResult | None:
     """按设置跑一次清理 (整理任务结束后、应用启动时调用). 出错只记日志, 不影响调用方; 出错返回 None.
 
-    「存在的视频数」口径: 媒体文件表里的行数, 不含用户标为跳过 (``SKIP``) 的. 缺失文件由 CLEANUP 任务删行, 所以行数
-    近似「盘上存在」; 取偏小的口径, 门槛判定更保守 (少删).
+    ``test_mode`` 不给时按 ``sweep_test_mode_state`` 现查 (设置 + 账本); 给了就只用它, 不看账本 (仅测试用).
+    「存在的视频数」口径见 ``count_existing_films``.
     """
 
     async def count_videos() -> int:
-        return await repo.count_media_files(
-            status=[MediaFileStatus.PENDING, MediaFileStatus.SCRAPED, MediaFileStatus.FAILED]
-        )
+        return await count_existing_films(repo, stop_after=hot.scraping.trailer_offload_video_threshold)
 
     try:
+        ledger_open = False
+        if test_mode is None:
+            test_mode, ledger_open = await sweep_test_mode_state(hot)
         return await sweep_placed_trailers(
             store,
             keep_days=hot.scraping.trailer_keep_days,
             video_threshold=hot.scraping.trailer_offload_video_threshold,
             count_videos=count_videos,
             test_mode=test_mode,
+            ledger_open=ledger_open,
         )
     except Exception:
         logger.warning("trailer sweep failed", exc_info=True)
         return None
+
+
+SWEEP_MIN_INTERVAL_SECONDS = 3600.0
+"""整理任务触发的清理, 进程内两次之间至少隔这么久 (应用启动那次不受限也不占额度)."""
+
+_last_scheduled: float | None = None
+_background: set[asyncio.Task[TrailerSweepResult | None]] = set()
+
+
+def reset_sweep_throttle() -> None:
+    """清掉节流记录 (测试用)."""
+    global _last_scheduled
+    _last_scheduled = None
+
+
+def schedule_trailer_sweep(
+    store: ResourceStore, repo: Repository, hot: Callable[[], HotSettings]
+) -> asyncio.Task[TrailerSweepResult | None] | None:
+    """整理任务结束后调用: 后台跑一次清理, 不阻塞也不影响整理任务的状态 (清理期间取消整理任务不会波及它).
+
+    进程内节流: 距上一次安排不到 ``SWEEP_MIN_INTERVAL_SECONDS``, 或上一次还没跑完就不再安排, 返回 ``None``.
+    清理本身出错只记日志.
+    """
+    global _last_scheduled
+    now = time.monotonic()
+    if _last_scheduled is not None and now - _last_scheduled < SWEEP_MIN_INTERVAL_SECONDS:
+        return None
+    if any(not task.done() for task in _background):
+        return None
+    _last_scheduled = now
+    task = asyncio.create_task(sweep_placed_trailers_for(store, repo, hot()))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return task

@@ -9911,6 +9911,10 @@ export type TaskBatchResponse = {
      */
     skipped_failed_descendants?: number;
     /**
+     * Skipped Other Descendants
+     */
+    skipped_other_descendants?: number;
+    /**
      * Skipped Retained
      */
     skipped_retained?: number;

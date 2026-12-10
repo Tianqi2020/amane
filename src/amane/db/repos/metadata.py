@@ -45,7 +45,13 @@ from ..models import (
     metadata_number_predicate,
     metadata_vr_predicate,
 )
-from ..raw_archive import REASON_MERGE_DISCARDED, archive_raw_changes, archive_snapshot, record_field_change
+from ..raw_archive import (
+    REASON_FILM_DELETED,
+    REASON_MERGE_DISCARDED,
+    archive_raw_changes,
+    archive_snapshot,
+    record_field_change,
+)
 from ..repo_types import (
     MetadataFields,
     MetadataMatchGroup,
@@ -119,6 +125,18 @@ def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[s
         return dict(raw)
     drop = set(sites)
     return {key: value for key, value in raw.items() if key.split(":", 1)[0] not in drop}
+
+
+def _archive_deleted_film(metadata: Metadata) -> None:
+    """删除影片会级联删掉整份 ``raw``: 删之前把各站快照归档 (重刮拿不回已下架来源的资料)."""
+    archive_raw_changes(
+        kind="metadata",
+        subject_id=metadata.id,
+        subject=metadata.number,
+        old=metadata.raw,
+        new={},
+        reason=REASON_FILM_DELETED,
+    )
 
 
 def _merge_raw_snapshots(
@@ -1096,6 +1114,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return False
+            _archive_deleted_film(metadata)
             await cascade_delete_metadata(session, metadata)
             await session.commit()
         await self._drop_embeddings([metadata_id])
@@ -1111,6 +1130,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 if metadata is None:
                     missing += 1
                     continue
+                _archive_deleted_film(metadata)
                 await cascade_delete_metadata(session, metadata)
                 removed.append(metadata_id)
             await session.commit()

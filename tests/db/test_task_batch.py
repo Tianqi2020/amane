@@ -218,6 +218,7 @@ async def test_batch_cancel_queued_running_and_filter(repo: Repository, tmp_path
         "skipped_status": 1,
         "skipped_pending_descendants": 0,
         "skipped_failed_descendants": 0,
+        "skipped_other_descendants": 0,
         "skipped_retained": 0,
         "note": None,
         "missing": 0,

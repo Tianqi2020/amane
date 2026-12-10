@@ -369,10 +369,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     agent_service.bridge.cancel_running_task = runtime.cancel_task
     agent_service.bridge.poll_feed = feed_service.poll_one
 
-    # 启动时清一次到期的预告片本机缓存 (只读库里文件的大小, 后台跑不拖慢启动; 测试模式开着时整个跳过).
-    trailer_sweep_task = asyncio.create_task(
-        sweep_placed_trailers_for(resource_store, repo, hot, test_mode=hot.test_mode.enabled or journal.active)
-    )
+    # 启动时清一次到期的预告片本机缓存 (只读库里文件的大小, 后台跑不拖慢启动; 测试模式开着、或关了但账本里
+    # 还有可撤回的记录时整个跳过).
+    trailer_sweep_task = asyncio.create_task(sweep_placed_trailers_for(resource_store, repo, hot))
 
     logger.info("amane service ready")
     return AppSession(

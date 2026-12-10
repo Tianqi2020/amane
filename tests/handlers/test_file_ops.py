@@ -1283,7 +1283,7 @@ async def test_trailer_mark_failure_does_not_fail_organize(
     """记落盘位置出错只记 warning, 整理照常成功."""
     calls: list[str] = []
 
-    async def boom(url: str, path: object) -> None:
+    async def boom(url: str, path: object, **_kwargs: object) -> None:
         calls.append(url)
         raise PermissionError("file in use")
 

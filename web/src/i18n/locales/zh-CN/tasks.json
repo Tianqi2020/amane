@@ -9,6 +9,7 @@
     "retry": "已重试 {{count}} 个",
     "delete": "已删除 {{count}} 个",
     "deleteSkippedFailed": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务有失败，先处理或一起清除失败的任务）",
+    "deleteSkippedOther": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务不在本次清除范围内，如保留的刮削任务）",
     "deleteSkipped": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务还没做完）"
   },
   "batchScrape": {
