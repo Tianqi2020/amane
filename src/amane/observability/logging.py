@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..events import EventType
+from ..secret_scrub import scrub_event_dict
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -45,6 +46,7 @@ SHARED_PROCESSORS: tuple[structlog.types.Processor, ...] = (
     structlog.processors.StackInfoRenderer(),
     structlog.processors.ExceptionRenderer(),
     structlog.stdlib.ExtraAdder(),
+    scrub_event_dict,  # 必须在最后: 兜底遮蔽密钥类键名与已知密钥值 (含已渲染的 exception 文本)
 )
 
 
@@ -116,6 +118,8 @@ class WSEventLogHandler(logging.Handler):
                         continue
                     if isinstance(value, (str, int, float, bool, list, dict, type(None))):
                         data[key] = value
+
+            data = dict(scrub_event_dict(None, "", data))  # 与文件日志同一道兜底遮蔽
 
             # stdlib 记录没有 structlog 的 TimeStamper, 用 LogRecord 的创建时间补齐.
             data.setdefault("timestamp", _record_timestamp(record.created))
