@@ -83,7 +83,7 @@
       },
       "trailer_offload_video_threshold": {
         "label": "Trailer drop-after-organize video count",
-        "description": "When the library holds more video files than this, the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
+        "description": "When the library holds more titles than this (counting only titles whose file exists on disk and is not discarded; a multi-part title counts once), the local trailer cache of organized titles is deleted at the next sweep without waiting for the days above (record and download URL are kept)"
       },
       "verify_cover": {
         "label": "Verify Cover",

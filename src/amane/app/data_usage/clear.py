@@ -214,7 +214,9 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
     # 带落盘记录 / 重下历史的行只删本机文件、记录保留 (和整理清理同一套判断); 其余整行删.
-    purged = await runtime.resource_store.purge_urls(urls, keep_provenance=True)
+    purged = await runtime.resource_store.purge_urls(
+        urls, keep_provenance=True, protect_placed=protect, reason=f"data_page_clear:{kind.value}"
+    )
     return _Outcome(
         freed=purged.freed_bytes,
         removed=purged.removed,
