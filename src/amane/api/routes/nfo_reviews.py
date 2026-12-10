@@ -181,6 +181,7 @@ def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
             get_tag_rules=lambda: [runtime.config.hot.nfo.tags, NfoConfig().tags],
             get_order_rule=lambda content_type: _order_rule(runtime, content_type),
             get_tag_target=lambda: tag_target(runtime.config.hot),
+            get_translator=lambda: runtime.hot_source.translator() if runtime.hot_source is not None else None,
         )
     return runtime.review_retry
 

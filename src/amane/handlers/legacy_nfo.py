@@ -133,6 +133,8 @@ class UntouchedContext:
     """标签列表 -> 经标签收敛 (类别映射、清洗) 后的集合: 导入会把旧 NFO 的标签改写成类别显示名, 库里与判定行存的写法不同."""
     restored: Mapping[MetadataField, tuple[str, str]] = field(default_factory=dict)
     """字段 -> 当前打码还原记录的 (还原前, 还原后): 库里的标题 / 简介可能是还原后的写法."""
+    translated: frozenset[MetadataField] = frozenset()
+    """库里的值是程序翻译缓存里某条译文、且来源是站点或旧 NFO 的标题 / 简介: 判定行存的是翻译前的值, 值对不上也不算手改."""
 
 
 def _norm_items(value: object) -> frozenset[str]:
@@ -170,7 +172,8 @@ def _same_value(name: MetadataField, current: object, expected: object, ctx: Unt
 def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedContext | None = None) -> bool:
     """字段值与来源还是旧 NFO 导入写下的样子 (没被人手改过): 此时该字段的锁来自导入, 重新导入前可以解开.
 
-    手动写入会在 ``field_sources`` 里记 ``MANUAL_FIELD_SOURCE``, 见到一律为假. 旧数据没有这个标记, 改用「值仍是导入写入的值」判定
+    手动写入会在 ``field_sources`` 里记 ``MANUAL_FIELD_SOURCE``, 见到一律为假. 标题 / 简介的当前值是翻译缓存里的译文
+    (``ctx.translated``) 时为真: 译文是程序写下的, 判定行存的却是翻译前的值. 旧数据没有这个标记, 改用「值仍是导入写入的值」判定
     (``_same_value``, 认导入自己做的标签收敛与打码还原):
     来源仍是旧 NFO 且值等于 ``nfo_value`` 的, 不论判定选了什么都算没动过 (导入沿用旧 NFO 加锁后, 判定改选别的值也写不进锁住的字段;
     旧数据里人手改的写入不改来源, 改回旧 NFO 原值时来源仍是网上的站点, 不会落进这一条);
@@ -180,6 +183,8 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
     sources = meta.field_sources or {}
     if sources.get(field) == MANUAL_FIELD_SOURCE:
         return False
+    if ctx is not None and review.field in ctx.translated:
+        return True
     current = getattr(meta, FIELD_COLUMN.get(field, field), None)
     from_nfo = sources.get(field) == NFO_SOURCE
     if from_nfo and _same_value(review.field, current, review.nfo_value, ctx):

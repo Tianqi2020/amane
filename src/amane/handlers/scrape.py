@@ -61,6 +61,7 @@ from ..db.models import (
     TaskStatus,
     TaskType,
 )
+from ..db.repo_types import MANUAL_FIELD_SOURCE
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..llm.adjudicator import IdentityAdjudicator, IdentityQuestion
@@ -477,6 +478,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 [row.review for row in prior_rows],
                 [start_hot.nfo.tags, NfoConfig().tags],
                 tag_target(start_hot),
+                self._current_translator(),
             )
             ruled = {r.field for r in legacy[1].reviews if r.reason.startswith(RULE_REASON_PREFIX)}
             if ruled and locked_now:
@@ -1052,7 +1054,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     ) -> None:
         """解开已锁字段里确认过时的值的锁, 让本次规则算出的值写入; 其余锁一概不动.
 
-        - 标题: 目标语言是日文, 本次标题是有假名的日文, 而库里的标题带解码替换字符 / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文:
+        - 标题 (来源不是手动写入的): 目标语言是日文, 本次标题是有假名的日文, 而库里的标题带解码替换字符 / 只可能是中文的写法 / 恰是翻译缓存里某条标题译文:
           这是旧译文, 不是用户改的. 用户手改的纯汉字日文标题三条都不满足, 保持锁定.
         - 发行日期: 旧 NFO 导入的刮削里, 库里的日期等于配信日而本次取到的实体发售日与之不同: 规则取实体日, 当初的锁来自旧导入.
         """
@@ -1063,6 +1065,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         old_title = existing.title or ""
         if (
             str(MetadataField.TITLE) in existing.locked_fields
+            and (existing.field_sources or {}).get(str(MetadataField.TITLE)) != MANUAL_FIELD_SOURCE
             and field_language.get(MetadataField.TITLE) == Language.JP
             and old_title
             and new.title
