@@ -16,6 +16,8 @@ import { useTranslation } from "react-i18next";
 import type {
   ExcludedSource,
   OrganizeResult,
+  RescueNote,
+  RescueSiteReport,
   SiteOutcomeKind,
   SiteOutcomeRecord,
   TranslationFailure,
@@ -60,7 +62,14 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           <OutcomeGroups outcomes={outcomes} />
           <ExcludedSources items={result.excluded_sources ?? []} />
           <ExcludedSources items={result.disputed_sources ?? []} disputed />
-          <ScrapeNotes warnings={result.warnings ?? []} actorSources={result.actor_sources ?? {}} />
+          <ScrapeNotes
+            warnings={result.warnings ?? []}
+            actorSources={result.actor_sources ?? {}}
+            rescueRequested={result.rescue_sources ?? []}
+            rescueAccepted={result.rescue_accepted ?? []}
+            rescueReport={result.rescue_report ?? []}
+            rescueNotes={result.rescue_notes ?? []}
+          />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -1078,7 +1087,20 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
   );
 }
 
-/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
+function excludedKey(item: ExcludedSource, disputed: boolean) {
+  switch (item.reason) {
+    case "rescue_conflict":
+      return "result.rescue.rescue_conflict";
+    case "rescue_unsure":
+      return "result.rescue.rescue_unsure";
+    case "rescue_no_reference":
+      return "result.rescue.rescue_no_reference";
+    default:
+      return disputed ? "result.disputed" : "result.excluded";
+  }
+}
+
+/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它; 带 `reason` 的是被丢弃的兜底来源结果 (比不出或不同片). */
 function ExcludedSources({
   items,
   disputed = false,
@@ -1092,9 +1114,12 @@ function ExcludedSources({
     <Stack gap={4}>
       {items.map((item) => (
         <Text key={item.site} size="sm" c="orange">
-          {t(disputed ? "result.disputed" : "result.excluded", {
+          {t(excludedKey(item, disputed), {
             site: item.site,
-            main: (item.conflicts_with ?? []).join(", "),
+            main: (item.conflicts_with ?? [])
+              // 没有主群时参照是前两段已定值合成的内部视图, 不显示内部名.
+              .map((name) => (name === "resolved" ? t("result.resolvedReference") : name))
+              .join(", "),
             dimensions: (item.dimensions ?? [])
               .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
               .join(t("result.excludedSeparator")),
@@ -1162,19 +1187,111 @@ function TranslationFailedAlert({
   );
 }
 
-/** 聚合期的数据质量提示 (如「演员可能不全」) 与多源合并补入的演员及其来源. */
+function rescueFieldName(t: TFunction<"tasks">, field: string): string {
+  return t(`result.rescueField.${field}`, { defaultValue: field });
+}
+
+function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string {
+  const site = item.site;
+  switch (item.status) {
+    case "accepted":
+      return t("result.rescueReport.accepted", {
+        site,
+        fields: (item.fields ?? []).map((field) => rescueFieldName(t, field)).join("、"),
+      });
+    case "unused":
+      return t(
+        item.reason === "narrowed" ? "result.rescueReport.narrowed" : "result.rescueReport.unused",
+        {
+          site,
+        },
+      );
+    case "skipped":
+      return t("result.rescueReport.skipped", {
+        site,
+        reason: t(`result.rescueReport.skipReason.${item.reason ?? "nothing_to_fill"}`, {
+          defaultValue: item.reason ?? "",
+        }),
+      });
+    default:
+      return t(`result.rescueReport.${item.status}`, { site });
+  }
+}
+
+/** 提示里的取值可能是整段简介: 截断到 80 字. */
+function clip(text: string, limit = 80): string {
+  const chars = Array.from(text);
+  return chars.length > limit ? `${chars.slice(0, limit).join("")}...` : text;
+}
+
+function rescueNoteText(t: TFunction<"tasks">, note: RescueNote): string {
+  const field = rescueFieldName(t, note.field);
+  const chosen = note.chosen ?? (note.sites ?? [])[0] ?? "";
+  const values = (note.sites ?? [])
+    .map((site) => `${site}: ${clip(JSON.stringify(note.values?.[site] ?? null))}`)
+    .join("; ");
+  switch (note.kind) {
+    case "single_source":
+      return t("result.rescueNote.single_source", { field, site: chosen });
+    case "actors_contradict":
+      return t("result.rescueNote.actors_contradict", { values });
+    case "field_disagreement":
+      return t("result.rescueNote.field_disagreement", { field, site: chosen, values });
+    default:
+      return assertNever(note.kind);
+  }
+}
+
+/** 聚合期的数据质量提示 (如「演员可能不全」)、多源合并补入的演员及其来源, 以及第三段兜底来源的请求与采用情况. */
 function ScrapeNotes({
   warnings,
   actorSources,
+  rescueRequested,
+  rescueAccepted,
+  rescueReport,
+  rescueNotes,
 }: {
   warnings: string[];
   actorSources: Record<string, string[]>;
+  rescueRequested: string[];
+  rescueAccepted: string[];
+  rescueReport: RescueSiteReport[];
+  rescueNotes: RescueNote[];
 }) {
   const { t } = useTranslation("tasks");
   const added = Object.entries(actorSources);
-  if (warnings.length === 0 && added.length === 0) return null;
+  // 身份核对没过的站已在「排除的来源」里逐条说明, 这里只列其余结果.
+  const reports = rescueReport.filter((item) => item.status !== "discarded");
+  if (
+    warnings.length === 0 &&
+    added.length === 0 &&
+    rescueRequested.length === 0 &&
+    reports.length === 0 &&
+    rescueNotes.length === 0
+  ) {
+    return null;
+  }
   return (
     <Stack gap={4}>
+      {rescueRequested.length > 0 ? (
+        <Text size="sm" c="dimmed">
+          {t("result.rescueSummary", {
+            requested: rescueRequested.join(", "),
+            accepted:
+              rescueAccepted.length > 0 ? rescueAccepted.join(", ") : t("result.rescueNone"),
+          })}
+        </Text>
+      ) : null}
+      {reports.map((item) => (
+        <Text key={item.key} size="sm" c="dimmed">
+          {rescueReportText(t, item)}
+        </Text>
+      ))}
+      {rescueNotes.map((note) => (
+        <Text key={`${note.kind}:${note.field}`} size="sm" c="orange">
+          {rescueNoteText(t, note)}
+        </Text>
+      ))}
       {warnings.length > 0 ? (
         <Text size="sm" fw={500}>
           {t("result.warningsTitle")}
