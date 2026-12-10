@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -31,6 +32,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
+from ..aggregate.stale import failure_marks, stale_sites
 from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
@@ -481,6 +483,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
+        failure_stamp = datetime.now(UTC)
+        site_failures = failure_marks(result.failed_sites, current().site_outcomes(), at=failure_stamp)
         meta = await self._repo.upsert_metadata(
             number=payload.number,
             variant=variant,
@@ -507,8 +511,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             source_urls=result.metadata.source_urls,
             field_sources=result.field_sources,
             raw=result.raw,
-            # metadata 缓存生效时 raw 只替换/新增, 本次未取得的站点快照保留.
-            merge_raw=use_metadata_cache,
+            # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
+            # 失败的站在旧快照里记「最近失败」. 只有身份核对排除的站才删 (下一行).
+            merge_raw=True,
+            site_failures=site_failures,
             # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
             drop_raw_sites=[item["site"] for item in result.excluded_sources],
             tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
@@ -617,6 +623,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata_id=meta.id,
                 field_sources=result.field_sources,
                 failed_sites=result.failed_sites,
+                stale_sites=stale_sites(meta.raw, failure_stamp.isoformat()),
                 outcomes=current().site_outcomes(),
                 skipped_by_prefix=list(result.skipped_by_prefix),
                 fallback_sites=list(result.fallback_sites),
