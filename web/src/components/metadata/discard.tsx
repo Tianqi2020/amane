@@ -200,11 +200,13 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
   const record = item.discard;
   const list = archives?.archives ?? [];
   const unreachable = list.filter((archive) => archive.state === "unreachable");
+  const relocated = list.filter((archive) => archive.state === "relocated");
   const missingList = list.filter((archive) => archive.state === "missing");
   // 全缺才能只清状态 (记录里没有压缩包时同样); 只缺一部分时清掉记录会让完好的压缩包没人指向, 要先找回再放回.
   const missing = list.every((archive) => archive.state === "missing");
   const partial = missingList.length > 0 && !missing;
-  const blocked = archives === undefined || unreachable.length > 0 || partial;
+  const blocked =
+    archives === undefined || unreachable.length > 0 || relocated.length > 0 || partial;
 
   const task = useWatchedTask((error) => {
     refresh();
@@ -283,7 +285,12 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
         </Text>
         {unreachable.length > 0 && (
           <Alert color="yellow" variant="light">
-            {t("discard.archivesUnreachable")}
+            {t(`discard.unreachable.${unreachable[0].cause ?? "disk_offline"}`)}
+          </Alert>
+        )}
+        {relocated.length > 0 && (
+          <Alert color="yellow" variant="light">
+            {t("discard.archivesRelocated")}
           </Alert>
         )}
         {partial && (
@@ -308,7 +315,7 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
                 {t("discard.archiveMissing")}
               </Badge>
             )}
-            {archive.state === "unreachable" && (
+            {(archive.state === "unreachable" || archive.state === "relocated") && (
               <Badge size="xs" color="yellow" variant="light">
                 {t("discard.archiveUnreachable")}
               </Badge>

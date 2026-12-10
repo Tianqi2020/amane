@@ -506,9 +506,14 @@
     "badge": "Discarded",
     "filter": "Discarded",
     "archiveUnreachable": "Unreachable",
-    "archivesUnreachable": "The drive or share holding the archives cannot be reached (disconnected?), so the discard cannot be undone for now. Reconnect and refresh.",
     "archivesPartial_one": "{{count}} archive is not at its location while the others are. To keep the records of the intact ones, clearing the state alone is not offered here. Put the missing archive back first, then undo the discard:",
-    "archivesPartial_other": "{{count}} archives are not at their location while the others are. To keep the records of the intact ones, clearing the state alone is not offered here. Put the missing archives back first, then undo the discard:"
+    "archivesPartial_other": "{{count}} archives are not at their location while the others are. To keep the records of the intact ones, clearing the state alone is not offered here. Put the missing archives back first, then undo the discard:",
+    "unreachable": {
+      "root_unset": "The upload staging folder is not set, so it cannot be checked whether the archives are still there; the discard cannot be undone for now. Set it in Settings first.",
+      "root_missing": "The upload staging folder does not exist, so the discard cannot be undone for now. Create it first (or change the setting back).",
+      "disk_offline": "The drive or share holding the archives is not connected, so the discard cannot be undone for now. Reconnect and refresh."
+    },
+    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Move the files back or change the setting back, then retry."
   },
   "batchDiscard": {
     "action": "Discard selected",

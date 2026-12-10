@@ -457,7 +457,7 @@ async def test_clear_only_rechecks_archives_at_execution(repo: Repository, tmp_p
         archive.unlink()
     shutil.rmtree(case.root)
     unreachable = await case.restore().handle(payload)
-    assert unreachable.success is False and "无法访问" in (unreachable.error or "")
+    assert unreachable.success is False and "等待上传文件夹不存在" in (unreachable.error or "")
     assert (await case.refreshed()).discarded_at is not None
 
     # 恢复可达且包确实不在: 才清状态

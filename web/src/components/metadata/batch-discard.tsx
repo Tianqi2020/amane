@@ -214,7 +214,12 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
     });
     if (!ok) return;
     const real = await restore
-      .mutateAsync({ ids: restorable, dryRun: false, expectedClearOnly: plan.clearOnlyIds })
+      // 只提交试算得出的这些: 试算时被跳过的不再发 (免得在确认之后又多处理了没确认过的).
+      .mutateAsync({
+        ids: [...plan.restoreIds, ...plan.clearOnlyIds],
+        dryRun: false,
+        expectedClearOnly: plan.clearOnlyIds,
+      })
       .catch(() => null);
     if (real === null) return;
     settle("restore", real.responses, real.failure);
