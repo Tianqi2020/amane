@@ -520,6 +520,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
+                translation_ran=translator is not None,
                 translation_failures=translation_failures,
                 warnings=list(result.warnings),
                 actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},

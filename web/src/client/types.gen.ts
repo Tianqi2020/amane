@@ -2330,6 +2330,18 @@ export type FacetDedupReviewListResponse = {
 export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual';
 
 /**
+ * FacetDedupSourcesResponse
+ */
+export type FacetDedupSourcesResponse = {
+    /**
+     * Names
+     */
+    names: {
+        [key: string]: FacetNameSourcesItem;
+    };
+};
+
+/**
  * FacetDedupStatus
  */
 export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone' | 'renamed';
@@ -2387,6 +2399,54 @@ export type FacetMergeRequest = {
      * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
      */
     reorganize?: boolean;
+};
+
+/**
+ * FacetNameFilmItem
+ */
+export type FacetNameFilmItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Sources
+     */
+    sources: Array<string>;
+    /**
+     * Exact
+     */
+    exact: boolean;
+};
+
+/**
+ * FacetNameSourcesItem
+ */
+export type FacetNameSourcesItem = {
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Sources
+     */
+    sources: {
+        [key: string]: number;
+    };
+    /**
+     * Inferred Sources
+     */
+    inferred_sources: {
+        [key: string]: number;
+    };
+    /**
+     * Films
+     */
+    films: Array<FacetNameFilmItem>;
 };
 
 /**
@@ -7951,6 +8011,10 @@ export type ScrapeResult = {
      */
     translation_failed?: Array<string>;
     /**
+     * Translation Ran
+     */
+    translation_ran?: boolean;
+    /**
      * Translation Failures
      */
     translation_failures?: Array<TranslationFailure>;
@@ -13148,6 +13212,36 @@ export type ListFacetDedupReviewsResponses = {
 };
 
 export type ListFacetDedupReviewsResponse = ListFacetDedupReviewsResponses[keyof ListFacetDedupReviewsResponses];
+
+export type GetFacetDedupReviewSourcesData = {
+    body?: never;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/facet-dedup-reviews/{review_id}/sources';
+};
+
+export type GetFacetDedupReviewSourcesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetFacetDedupReviewSourcesError = GetFacetDedupReviewSourcesErrors[keyof GetFacetDedupReviewSourcesErrors];
+
+export type GetFacetDedupReviewSourcesResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupSourcesResponse;
+};
+
+export type GetFacetDedupReviewSourcesResponse = GetFacetDedupReviewSourcesResponses[keyof GetFacetDedupReviewSourcesResponses];
 
 export type MergeFacetDedupReviewData = {
     body: FacetDedupMergeRequest;
