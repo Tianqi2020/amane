@@ -7358,6 +7358,244 @@
         }
       }
     },
+    "/api/llm/service": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Get Llm Service Status",
+        "description": "是否在运行、版本、占端口的进程、已加载模型与显存、最近一次启停结果. 不做任何改动.",
+        "operationId": "get_llm_service_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/impact": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Get Llm Service Impact",
+        "description": "中止 / 重启前的确认依据: 排队与运行中、会调 LLM 的任务数.",
+        "operationId": "get_llm_service_impact",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceImpact"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/log": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Get Llm Service Log",
+        "description": "日志文件末尾; 启停管理没启用时 403 (不借这个接口读任意文件).",
+        "operationId": "get_llm_service_log",
+        "parameters": [
+          {
+            "name": "lines",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "description": "返回末尾多少行",
+              "default": 200,
+              "title": "Lines"
+            },
+            "description": "返回末尾多少行"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogTail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/start": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Start Llm Service",
+        "description": "已在运行就直接返回 ``already_running``, 不起第二个. 启动失败 (超时、进程退出) 返回 ``ok=false`` 与日志末尾.",
+        "operationId": "start_llm_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ServiceActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/stop": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Stop Llm Service",
+        "description": "核对监听端口的进程确实是配置的可执行文件才动手 (否则 409); 先温和结束, 超时再强制, 连同子进程.",
+        "operationId": "stop_llm_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ServiceActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llm/service/restart": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Restart Llm Service",
+        "operationId": "restart_llm_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ServiceActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sr/pending": {
       "get": {
         "tags": [
@@ -10297,6 +10535,41 @@
   },
   "components": {
     "schemas": {
+      "ActionResult": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "already_running": {
+            "type": "boolean",
+            "title": "Already Running",
+            "default": false
+          },
+          "log_tail": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Log Tail",
+            "description": "失败时日志末尾几行"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ServiceStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "message",
+          "status"
+        ],
+        "title": "ActionResult"
+      },
       "ActorBatchAction": {
         "type": "string",
         "enum": [
@@ -17747,7 +18020,17 @@
               "model": "",
               "rate_limit": 2.0,
               "max_concurrency": 2,
-              "timeout": 60.0
+              "timeout": 60.0,
+              "local_service": {
+                "args": [
+                  "serve"
+                ],
+                "command": "",
+                "enabled": false,
+                "env": {},
+                "log_file": "",
+                "start_timeout": 60.0
+              }
             }
           },
           "r18": {
@@ -18593,6 +18876,9 @@
             "exclusiveMinimum": 0.0,
             "title": "Timeout",
             "default": 60.0
+          },
+          "local_service": {
+            "$ref": "#/components/schemas/LocalServiceConfig"
           }
         },
         "additionalProperties": false,
@@ -18609,6 +18895,34 @@
           "en"
         ],
         "title": "Language"
+      },
+      "LastAction": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ServiceAction"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "at",
+          "ok",
+          "message"
+        ],
+        "title": "LastAction"
       },
       "LegacyCleanupConfig": {
         "properties": {
@@ -20212,6 +20526,148 @@
         ],
         "title": "LinkMode",
         "description": "整理后在 link_template 位置如何指向真实视频."
+      },
+      "LoadedModel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size_vram": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Vram",
+            "description": "占用的显存字节数 (``/api/ps`` 的 ``size_vram``)"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At",
+            "description": "闲置卸载时刻 (``/api/ps`` 的 ``expires_at``, 原样)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "LoadedModel"
+      },
+      "LocalServiceConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "command": {
+            "type": "string",
+            "title": "Command",
+            "default": ""
+          },
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Args"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Env"
+          },
+          "log_file": {
+            "type": "string",
+            "title": "Log File",
+            "default": ""
+          },
+          "start_timeout": {
+            "type": "number",
+            "maximum": 600.0,
+            "minimum": 1.0,
+            "title": "Start Timeout",
+            "default": 60.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LocalServiceConfig",
+        "description": "本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.\n\n命令只能来自这里: 启停接口的请求体不接受命令或参数."
+      },
+      "LogTail": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "exists": {
+            "type": "boolean",
+            "title": "Exists"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size",
+            "description": "日志文件总字节数"
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified At"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "文件比返回的内容长 (只读了尾部)",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "读不到日志文件的原因 (没权限、被占用、路径是目录等)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "exists",
+          "size"
+        ],
+        "title": "LogTail"
       },
       "LoggingConfig": {
         "properties": {
@@ -24734,6 +25190,31 @@
         ],
         "title": "PosterUpscaleSubmission"
       },
+      "ProcessInfo": {
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "title": "Pid"
+          },
+          "exe": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exe",
+            "description": "可执行文件完整路径; 读不到时为空"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pid"
+        ],
+        "title": "ProcessInfo"
+      },
       "ProvenanceRedoRequest": {
         "properties": {
           "stage": {
@@ -28401,6 +28882,143 @@
         ],
         "title": "SeriesWorkStatus",
         "description": "清单作品相对本地库的状态; 读取时按番号现算, 不落库."
+      },
+      "ServiceAction": {
+        "type": "string",
+        "enum": [
+          "start",
+          "stop",
+          "restart"
+        ],
+        "title": "ServiceAction"
+      },
+      "ServiceActionRequest": {
+        "properties": {},
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ServiceActionRequest",
+        "description": "启停接口不接受命令或参数: 任何字段都是 422. 可省略请求体."
+      },
+      "ServiceImpact": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued",
+            "description": "排队中、会用到 LLM 的任务数"
+          },
+          "running": {
+            "type": "integer",
+            "title": "Running",
+            "description": "运行中、会用到 LLM 的任务数"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued",
+          "running"
+        ],
+        "title": "ServiceImpact"
+      },
+      "ServiceStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "``llm.local_service.enabled``; 关着时不显示启停卡片, 启停接口拒绝"
+          },
+          "llm_enabled": {
+            "type": "boolean",
+            "title": "Llm Enabled",
+            "description": "``llm.enabled`` 且配了密钥 (翻译真的会发请求)"
+          },
+          "local": {
+            "type": "boolean",
+            "title": "Local",
+            "description": "``llm.base_url`` 指向本机, 才允许从这里启停"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running",
+            "description": "``GET /api/version`` 通"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "process": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProcessInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "占着端口的进程"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/LoadedModel"
+            },
+            "type": "array",
+            "title": "Models",
+            "description": "``/api/ps`` 里已加载的模型"
+          },
+          "last_action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本次运行以来最近一次启停操作; 重启 Amane 后清空"
+          },
+          "busy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "正在进行的启停操作"
+          },
+          "warn_not_running": {
+            "type": "boolean",
+            "title": "Warn Not Running",
+            "description": "翻译会发请求、服务在本机且已交给 Amane 管理, 但服务没在运行: 新刮削的日文不会被翻译, 全局提示"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "llm_enabled",
+          "local",
+          "running",
+          "warn_not_running"
+        ],
+        "title": "ServiceStatus"
       },
       "SiteConfig": {
         "properties": {
