@@ -338,6 +338,9 @@ class TestTaskResult:
                     "metadata_id": 17,
                     "field_sources": {"title": "dmm"},
                     "failed_sites": ["javdb"],
+                    "skipped_by_prefix": [],
+                    "fallback_sites": [],
+                    "fallback_hits": [],
                     "outcomes": [
                         {
                             "site": "dmm",
@@ -346,6 +349,7 @@ class TestTaskResult:
                             "http_status": None,
                             "detail": None,
                             "detail_truncated": False,
+                            "fallback_route": False,
                         },
                         {
                             "site": "javdb",
@@ -354,6 +358,7 @@ class TestTaskResult:
                             "http_status": 404,
                             "detail": None,
                             "detail_truncated": False,
+                            "fallback_route": False,
                         },
                     ],
                 },
@@ -385,6 +390,9 @@ class TestTaskResult:
                     "metadata_id": None,
                     "field_sources": {},
                     "failed_sites": ["javdb"],
+                    "skipped_by_prefix": [],
+                    "fallback_sites": [],
+                    "fallback_hits": [],
                     "outcomes": [],
                 },
             ),
