@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import os
 import shutil
+import socket
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -117,6 +118,7 @@ class LogTail(BaseModel):
     modified_at: datetime | None = None
     lines: list[str] = Field(default_factory=list)
     truncated: bool = Field(default=False, description="文件比返回的内容长 (只读了尾部)")
+    error: str | None = Field(default=None, description="读不到日志文件的原因 (没权限、被占用、路径是目录等)")
 
 
 class ServiceImpact(BaseModel):
@@ -175,10 +177,12 @@ def parse_loaded_models(data: object) -> list[LoadedModel]:
 
 def exe_matches(exe: str | None, command: str) -> bool:
     """监听进程的可执行文件是不是配置的那个: 完整路径相同, 或文件名 (不含扩展名, 不分大小写) 相同. 读不到路径一律不算."""
-    if not exe:
+    if not exe or not command:
         return False
     if os.path.normcase(os.path.realpath(exe)) == os.path.normcase(os.path.realpath(command)):
         return True
+    if Path(command).is_absolute() or Path(command).parent != Path():
+        return False  # 配了带目录的路径: 只认这个文件, 不因同名放行别处的程序
     return Path(exe).stem.lower() == Path(command).stem.lower()
 
 
@@ -187,12 +191,17 @@ def read_log_tail(path: Path, lines: int, *, max_bytes: int = LOG_TAIL_MAX_BYTES
     lines = max(1, min(lines, LOG_TAIL_MAX_LINES))
     try:
         stat = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return LogTail(path=str(path), exists=False, size=0)
-    with path.open("rb") as fh:
-        offset = max(0, stat.st_size - max_bytes)
-        fh.seek(offset)
-        raw = fh.read(max_bytes)
+    except OSError as exc:
+        return LogTail(path=str(path), exists=False, size=0, error=f"读不到日志文件: {exc}")
+    offset = max(0, stat.st_size - max_bytes)
+    try:
+        with path.open("rb") as fh:
+            fh.seek(offset)
+            raw = fh.read(max_bytes)
+    except OSError as exc:  # 被占用、没权限、是目录等
+        return LogTail(path=str(path), exists=True, size=stat.st_size, error=f"读不到日志文件: {exc}")
     text = raw.decode("utf-8", errors="replace")
     all_lines = text.splitlines()
     if offset > 0 and all_lines:
@@ -273,6 +282,8 @@ class LocalServiceManager:
 
     async def log_tail(self, lines: int) -> LogTail:
         ls = self._config.hot.llm.local_service
+        if not ls.enabled:
+            raise LocalServiceError(ErrorCode.DISABLED, _DISABLED_MESSAGE)
         return await asyncio.to_thread(read_log_tail, self._log_path(ls), lines)
 
     # ------------------------------------------------------------------ 操作
@@ -305,6 +316,8 @@ class LocalServiceManager:
                     if ok:
                         ok, message2, already, tail = await self._start(ls, ep)
                         message = f"{message}; {message2}"
+                    else:
+                        message = f"重启未进行 (中止这一步没成功): {message}"
             except LocalServiceError as exc:
                 self._record(action, False, exc.message)
                 logger.warning("local translation service action rejected", action=str(action), reason=exc.message)
@@ -326,18 +339,23 @@ class LocalServiceManager:
         llm = self._config.hot.llm
         ls = llm.local_service
         if not ls.enabled:
-            raise LocalServiceError(ErrorCode.DISABLED, "未启用本机翻译服务管理 (设置 → 翻译 → 本机翻译服务)")
+            raise LocalServiceError(ErrorCode.DISABLED, _DISABLED_MESSAGE)
         ep = local_endpoint(llm.base_url)
         if ep is None:
             raise LocalServiceError(ErrorCode.NOT_LOCAL, "翻译服务不在本机, 无法从这里启停")
         return ls, ep
 
     def _log_path(self, ls: LocalServiceConfig) -> Path:
+        """日志文件: 空 = 日志目录下的默认名; 相对路径相对日志目录; 不许落在数据目录里 (那里有数据库与设置)."""
         log_dir = self._config.cold.log_dir
         if not ls.log_file:
             return log_dir / DEFAULT_LOG_NAME
         path = Path(ls.log_file)
-        return path if path.is_absolute() else log_dir / path
+        path = path if path.is_absolute() else log_dir / path
+        data_dir = self._config.cold.data_dir
+        if _is_within(path, data_dir) and not _is_within(path, log_dir):
+            raise LocalServiceError(ErrorCode.CONFIG, f"日志文件不能放在数据目录里: {path}")
+        return path
 
     # ------------------------------------------------------------------ 启动
 
@@ -389,6 +407,14 @@ class LocalServiceManager:
     async def _stop(self, ls: LocalServiceConfig, ep: LocalEndpoint) -> tuple[bool, str, list[str]]:
         pid = await asyncio.to_thread(listener_pid, ep.port)
         if pid is None:
+            version = await self._probe_version(ep)
+            if version is not None:
+                # 端口通、服务有响应, 但读不到谁在监听 (如 systemd 下别的用户起的服务, 权限不够): 不能说成已中止.
+                return (
+                    False,
+                    f"端口 {ep.port} 上有服务在响应 (版本 {version}), 但读不到监听它的进程 (可能权限不足), 未中止",
+                    [],
+                )
             return True, "服务没有在运行", []
         exe = await asyncio.to_thread(process_exe, pid)
         if not exe_matches(exe, ls.command):
@@ -400,6 +426,12 @@ class LocalServiceManager:
         if delivered and await self._wait_released(ep.port, self._stop_grace):
             return True, f"已中止进程 {pid} 及其子进程", []
         # 温和结束没送达 (如 Windows 上无窗口的进程) 或超时没退: 强制结束整棵树.
+        # 动手前重核对: 等待期间端口可能已换了别的进程 (pid 被复用), 只杀仍是同一个、仍是配置那个程序的.
+        current = await asyncio.to_thread(listener_pid, ep.port)
+        if current is None:
+            return True, f"已中止进程 {pid} 及其子进程", []
+        if current != pid or not exe_matches(await asyncio.to_thread(process_exe, current), ls.command):
+            return False, f"端口 {ep.port} 上的进程已变为 {current}, 不再强制结束", []
         await asyncio.to_thread(terminate_tree, pid, force=True)
         if await self._wait_released(ep.port, self._kill_wait):
             return True, f"已强制结束进程 {pid} 及其子进程", []
@@ -417,25 +449,47 @@ class LocalServiceManager:
 
     # ------------------------------------------------------------------ 探测
 
-    async def _port_open(self, ep: LocalEndpoint) -> bool:
-        """先试连一下: Windows 上连没人监听的本机端口要等约 2 秒才报拒绝, 监听着的端口立刻接受."""
+    async def _reachable_origin(self, ep: LocalEndpoint) -> str | None:
+        """本机上能连通该端口的地址拼成的 origin; 都连不上返回 None.
+
+        ``localhost`` 在 Windows 上先解析出 ``::1``, 而 Ollama 只听 ``127.0.0.1``: 逐个地址各自试连 (各限 0.5 秒) 才不会把在跑的
+        服务误判成没运行. 先试连也是因为 Windows 连没人监听的本机端口要等约 2 秒才报拒绝, 监听着的端口立刻接受.
+        """
+        for host in await self._candidate_hosts(ep):
+            try:
+                _, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host, ep.port), timeout=_CONNECT_PROBE_SECONDS
+                )
+            except OSError, TimeoutError:
+                continue
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+            return LocalEndpoint(host=host, port=ep.port).origin
+        return None
+
+    @staticmethod
+    async def _candidate_hosts(ep: LocalEndpoint) -> list[str]:
+        if ep.host != "localhost":
+            return [ep.host]
         try:
-            _, writer = await asyncio.wait_for(
-                asyncio.open_connection(ep.host, ep.port), timeout=_CONNECT_PROBE_SECONDS
-            )
-        except OSError, TimeoutError:
-            return False
-        writer.close()
-        with contextlib.suppress(OSError):
-            await writer.wait_closed()
-        return True
+            infos = await asyncio.to_thread(socket.getaddrinfo, ep.host, ep.port, 0, socket.SOCK_STREAM)
+        except OSError:
+            return ["127.0.0.1", "::1"]
+        hosts: list[str] = []
+        for info in infos:
+            addr = str(info[4][0])
+            if addr not in hosts:
+                hosts.append(addr)
+        return hosts or ["127.0.0.1", "::1"]
 
     async def _probe_version(self, ep: LocalEndpoint) -> str | None:
-        if not await self._port_open(ep):
+        origin = await self._reachable_origin(ep)
+        if origin is None:
             return None
         try:
             async with httpx2.AsyncClient(timeout=_HTTP_TIMEOUT, trust_env=False) as client:
-                resp = await client.get(f"{ep.origin}/api/version")
+                resp = await client.get(f"{origin}/api/version")
             data = resp.json() if resp.status_code == 200 else None
         except httpx2.HTTPError, ValueError:
             return None
@@ -443,9 +497,12 @@ class LocalServiceManager:
         return version if isinstance(version, str) and version else None
 
     async def _probe_models(self, ep: LocalEndpoint) -> list[LoadedModel]:
+        origin = await self._reachable_origin(ep)
+        if origin is None:
+            return []
         try:
             async with httpx2.AsyncClient(timeout=_HTTP_TIMEOUT, trust_env=False) as client:
-                resp = await client.get(f"{ep.origin}/api/ps")
+                resp = await client.get(f"{origin}/api/ps")
             data = resp.json() if resp.status_code == 200 else None
         except httpx2.HTTPError, ValueError:
             return []
@@ -454,6 +511,18 @@ class LocalServiceManager:
     async def _tail_lines(self, log: Path) -> list[str]:
         tail = await asyncio.to_thread(read_log_tail, log, _FAILURE_LOG_LINES)
         return tail.lines
+
+
+_DISABLED_MESSAGE = "未启用本机翻译服务管理 (设置 → 翻译 → 本机翻译服务)"
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        return os.path.normcase(os.path.realpath(path)).startswith(
+            os.path.normcase(os.path.realpath(root)).rstrip("\\/") + os.sep
+        )
+    except OSError, ValueError:
+        return False
 
 
 def _resolve_command(command: str) -> str:

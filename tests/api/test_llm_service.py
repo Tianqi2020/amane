@@ -1,6 +1,7 @@
 """/llm/service: 状态、启停、日志、影响面; 命令只来自配置, 请求体里的命令一律拒绝. 服务用 ``tests/fake_ollama.py`` 模拟."""
 
 import asyncio
+import os
 import socket
 import subprocess
 import sys
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 FAKE = Path(__file__).resolve().parents[1] / "fake_ollama.py"
+# 虚拟环境里的 python.exe 只是启动器, 真正监听的是它背后的基础解释器: 配置里要写后者, 中止时才按完整路径核对得上.
+PYTHON = os.path.realpath(getattr(sys, "_base_executable", sys.executable))
 
 
 @pytest.fixture
@@ -44,7 +47,7 @@ def llm_patch(port: int, **service: object) -> dict[str, object]:
             "base_url": f"http://127.0.0.1:{port}/v1",
             "local_service": {
                 "enabled": True,
-                "command": sys.executable,
+                "command": PYTHON,
                 "args": [str(FAKE), str(port)],
                 "start_timeout": 30,
                 **service,
@@ -60,6 +63,7 @@ async def test_everything_is_refused_when_management_is_off(client: AsyncClient)
     for path in ("start", "stop", "restart"):
         resp = await client.post(f"llm/service/{path}")
         assert resp.status_code == 403, path
+    assert (await client.get("llm/service/log")).status_code == 403  # 日志接口也不在关着时开放
 
 
 @pytest.mark.asyncio(loop_scope="function")
