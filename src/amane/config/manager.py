@@ -47,6 +47,7 @@ from ..enums import (
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
 from ..plugins.models import PluginConfig
+from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
 
@@ -1830,7 +1831,12 @@ class ConfigManager:
 
     def __init__(self, cold: ColdSettings, hot: HotSettings) -> None:
         self._cold = cold
+        self._set_hot(hot)
+
+    def _set_hot(self, hot: HotSettings) -> None:
+        """换入当前配置, 并把其中的密钥值登记给日志兜底脱敏 (只读收集, 见 ``secret_scrub``)."""
         self._hot = hot
+        register_secrets(hot.model_dump(mode="json"))
 
     @property
     def cold(self) -> ColdSettings:
@@ -1871,7 +1877,7 @@ class ConfigManager:
         new_hot = self.preview(patch)
 
         self._persist(new_hot)
-        self._hot = new_hot
+        self._set_hot(new_hot)
 
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
@@ -1888,7 +1894,7 @@ class ConfigManager:
             with os.fdopen(fd, "wb") as f:
                 f.write(snapshot.file_bytes)
             Path(tmp_path).replace(path)
-        self._hot = snapshot.hot
+        self._set_hot(snapshot.hot)
 
     def preview(self, patch: HotSettings | dict) -> HotSettings:
         """校验补丁但不持久化, 也不改动当前配置."""

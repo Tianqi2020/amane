@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy.engine.url import make_url
 
+from ..secret_scrub import is_secret_key, redact_proxy, redact_url
 from .models import REDACTION_PLACEHOLDER
 
 # scrape 回放只需这些 section; watcher/worker/logging/sr 对解析无贡献
@@ -66,6 +66,9 @@ def redact_hot(data: dict[str, Any]) -> dict[str, Any]:
     network = out.get("network")
     if isinstance(network, dict) and network.get("proxy"):
         network["proxy"] = redact_proxy(str(network["proxy"]))
+    browser = network.get("browser") if isinstance(network, dict) else None
+    if isinstance(browser, dict) and browser.get("solver_reuse_proxy"):
+        browser["solver_reuse_proxy"] = redact_proxy(str(browser["solver_reuse_proxy"]))
 
     r18 = out.get("r18")
     if isinstance(r18, dict):
@@ -80,16 +83,32 @@ def redact_hot(data: dict[str, Any]) -> dict[str, Any]:
             if isinstance(plugin, dict):
                 plugin["config"] = _redact_secret_values(plugin.get("config"))
 
-    return out
+    # 兜底: 其余 URL 类字段 (solver_url / solver_reuse_proxy / media_server.url / download_url / base_url ...)
+    # 统一去掉 userinfo 并遮蔽密钥类 query 参数; 新增 URL 字段不必逐个登记.
+    result = _redact_urls(out)
+    assert isinstance(result, dict)
+    return result
 
 
-# proxy 也在此列: 代理地址带 userinfo 时本身就是凭据.
-_SECRET_KEY_PARTS = ("api_key", "apikey", "token", "secret", "password", "cookie", "credential", "dsn", "proxy")
+_URL_SCHEMES = ("http://", "https://", "socks4://", "socks4a://", "socks5://", "socks5h://", "ws://", "wss://")
 
 
-def _is_secret_key(key: object) -> bool:
-    normalized = str(key).lower().replace("-", "_")
-    return any(part in normalized for part in _SECRET_KEY_PARTS)
+def _redact_urls(value: object, *, key: object | None = None, secret_ctx: bool = False) -> object:
+    ctx = secret_ctx or (key is not None and is_secret_key(key))
+    if isinstance(value, dict):
+        return {k: _redact_urls(v, key=k, secret_ctx=ctx) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_urls(v, secret_ctx=ctx) for v in value]
+    if isinstance(value, str) and value:
+        if value.lower().startswith(_URL_SCHEMES):
+            return redact_url(value)
+        # 名字像密钥却没被上面逐段登记处理的字符串字段: 整体打码 (复合值如 dsn 已保留结构, 含 "://" 的不动).
+        if ctx and "://" not in value:
+            return REDACTION_PLACEHOLDER
+    return value
+
+
+_is_secret_key = is_secret_key
 
 
 def _redact_secret_values(value: object, *, key: object | None = None) -> object:
@@ -100,22 +119,6 @@ def _redact_secret_values(value: object, *, key: object | None = None) -> object
     if isinstance(value, list):
         return [_redact_secret_values(item) for item in value]
     return value
-
-
-def redact_proxy(proxy: str) -> str:
-    """剥离 proxy URL 的 userinfo 并留占位标记; 解析不出主机的地址整体打码.
-
-    占位符留在 userinfo 位置而非直接删掉: 删掉得到的是另一个合法地址, 读记录的人会以为那就是原配置.
-    没有凭据的地址原样返回, 不因脱敏多出一个空标记.
-    """
-    parts = urlsplit(proxy)
-    if parts.hostname is None:
-        return REDACTION_PLACEHOLDER
-    userinfo, sep, authority = parts.netloc.rpartition("@")
-    if not sep or not userinfo:
-        return proxy
-    netloc = f"{REDACTION_PLACEHOLDER}@{authority}"
-    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 def redact_dsn(dsn: str) -> str:

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..events import EventType
+from ..secret_scrub import scrub_event_dict
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -45,6 +46,7 @@ SHARED_PROCESSORS: tuple[structlog.types.Processor, ...] = (
     structlog.processors.StackInfoRenderer(),
     structlog.processors.ExceptionRenderer(),
     structlog.stdlib.ExtraAdder(),
+    scrub_event_dict,  # 必须在最后: 兜底遮蔽密钥类键名与已知密钥值 (含已渲染的 exception 文本)
 )
 
 

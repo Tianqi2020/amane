@@ -45,23 +45,32 @@ def field_paths(value: Any, prefix: str = "", *, secret_ctx: bool = False) -> li
     return [prefix] if secret_ctx and isinstance(value, str) and value else []
 
 
+def _is_link(path: Path) -> bool:
+    """符号链接或 Windows junction 都不进入."""
+    try:
+        return path.is_symlink() or path.is_junction()
+    except OSError:
+        return True
+
+
 def find_files(root: Path) -> list[Path]:
     found: list[Path] = []
     # 不跟随符号链接 / junction, 避免越出指定目录
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if not Path(dirpath, d).is_symlink()]
+        dirnames[:] = [d for d in dirnames if not _is_link(Path(dirpath, d))]
         found.extend(Path(dirpath, n) for n in filenames if fnmatch.fnmatch(n, PATTERN))
     return sorted(found)
 
 
 def describe(path: Path) -> dict[str, Any]:
-    stat = path.stat()
-    info: dict[str, Any] = {
-        "path": str(path),
-        "size": stat.st_size,
-        "mtime": datetime.fromtimestamp(stat.st_mtime, tz=UTC).astimezone().isoformat(timespec="seconds"),
-        "fields": [],
-    }
+    info: dict[str, Any] = {"path": str(path), "size": None, "mtime": None, "fields": []}
+    try:
+        stat = path.stat()
+        info["size"] = stat.st_size
+        info["mtime"] = datetime.fromtimestamp(stat.st_mtime, tz=UTC).astimezone().isoformat(timespec="seconds")
+    except OSError as exc:
+        info["error"] = type(exc).__name__
+        return info
     try:
         info["fields"] = field_paths(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as exc:

@@ -54,7 +54,7 @@
 
         ```bash
         docker compose up -d
-        docker logs amane 2>&1 | grep "api token"
+        cat ./data/token
         ```
 
     4. 浏览器访问 `http://<主机地址>:8000`.
@@ -99,8 +99,8 @@
 | 安装方式 | Token 获取方式 |
 |---------|---------------|
 | 桌面版 | 菜单栏 / 托盘图标 → 「复制 API Token」 |
-| Docker | `docker logs amane` 中 `api token auth enabled` 一行的 `token` 字段, 或数据目录的 `token` 文件 |
-| 源码 | 终端输出的同一行日志, 或 `data/token` 文件 (`.env.dev` 关闭鉴权时无需登录) |
+| Docker | 数据目录的 `token` 文件 (如 `docker exec amane cat /data/token`) 或桌面菜单「复制 API Token」 |
+| 源码 | `data/token` 文件 (`.env.dev` 关闭鉴权时无需登录) |
 
 登录成功后, 服务向浏览器写入 HttpOnly Cookie, 有效期 30 天; Token 不写入浏览器存储, 也不出现在地址栏. 每个浏览器与每个访问地址各自登录一次.
 
