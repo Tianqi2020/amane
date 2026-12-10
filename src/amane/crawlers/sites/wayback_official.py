@@ -122,7 +122,7 @@ class WaybackOfficialCrawler(Crawler):
             name=SiteName.WAYBACK_OFFICIAL,
             base_url="https://web.archive.org",
             urls=["https://archive.org"],
-            traits=frozenset({SourceTrait.FALLBACK}),
+            traits=frozenset({SourceTrait.RESCUE}),
         )
 
     def _original_url(self, query: SearchQuery) -> str | None:
