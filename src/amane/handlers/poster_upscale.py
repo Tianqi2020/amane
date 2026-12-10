@@ -484,7 +484,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                     await store.patch_meta(dep.url, set_={META_RECROP: True})
                 client = self._current_client()
                 failure = (
-                    await store.restore_original(res, client)
+                    await store.restore_original(res, client, now=self._clock())
                     if client is not None
                     else RestoreFailure("没有可用的下载通道")
                 )
