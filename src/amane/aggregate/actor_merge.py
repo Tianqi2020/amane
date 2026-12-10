@@ -5,7 +5,7 @@
 """
 
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
@@ -325,56 +325,107 @@ def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
     return any(matcher.same(x, y) for x in a for y in b)
 
 
-# 只列女优的在线站点不会给出男优, 它们的名单可当作「这部片的女优名单」旁证; 本地 NFO 不是在线站点.
-_OFFLINE_SOURCES = frozenset({"local_nfo"})
-# 至少这么多个独立站点组给出非空名单且都不含某人, 才推断该人不是女优 (名单不足十人的 javlibrary 是完整的, 一组即可).
-UNLISTED_MIN_SITE_GROUPS = 1
+# 会列全演员的来源 (站点组): javlibrary (不满十人时)、dmm 与 r18dev. 官网、mgstage 一类只列主演的站不能单独证明「某人不在名单里」.
+_COMPLETE_GROUPS = frozenset({"javlibrary", "dmm"})
+# 演员资料里有这些站的快照, 说明该站按女优收录过此人: 一票否决「推断为男」.
+FEMALE_ONLY_ACTOR_SITES = frozenset({"minnano", "gfriends"})
+
+
+def _raw_items(snapshot: object) -> list[tuple[str, ActorGender]]:
+    items = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+    out: list[tuple[str, ActorGender]] = []
+    for item in items if isinstance(items, list) else []:
+        name = item.get("name") if isinstance(item, Mapping) else None
+        if not isinstance(name, str) or not name:
+            continue
+        try:
+            gender = ActorGender(item.get("gender") or ActorGender.UNKNOWN)
+        except ValueError:
+            gender = ActorGender.UNKNOWN
+        out.append((name, gender))
+    return out
+
+
+def raw_actor_names(raw: Mapping[str, object]) -> set[str]:
+    """各来源快照里列出的全部演员名 (含标男的), 供调用方一次查出演员库实体."""
+    return {
+        name for key, snapshot in raw.items() if key.split(":", 1)[0] != "local_nfo" for name, _ in _raw_items(snapshot)
+    }
 
 
 def infer_unlisted_males(
     actors: Sequence[str],
-    raw: Mapping[str, Mapping[str, object]],
+    raw: Mapping[str, object],
     known: Mapping[str, ActorGender],
+    identity: Mapping[str, ActorEntity] | None = None,
+    female_evidence: Collection[str] = (),
 ) -> set[str]:
-    """名单里性别未知、却不在各在线站点名单中的人, 视为男优 (NFO 与路径模板的「只收女演员」用).
+    """影片名单里被判为男优的人 (NFO 与路径模板的「只收女演员」用), 只作写出判断, 不写回演员库.
 
-    依据: 站点名单 (``Metadata.raw`` 各来源快照的 ``actors``) 以女优为主, 男优只靠旧 NFO 带进来. 须同时满足:
-    至少 ``UNLISTED_MIN_SITE_GROUPS`` 个站点组给出非空名单 (dmm 与 r18dev 算一组; 被 javlibrary 十人上限截断的名单不算),
-    这些名单都不含此人, 且每份站点名单里的人都能在影片名单里对上 (对不上的可能是改名, 此时整部不推断; 比较忽略全半角与空格, 括号里的别名也算). 性别已知 (``known`` 里非未知) 的人不推断.
-    只作写出时的判断, 不写回演员库; 站点名单不全时可能把真女优误判, 只认站点名单完整的情形: 被截断与空名单不算.
+    1. 来源标男: 任一非旧 NFO 来源把此人标成男, 且演员库没有把此人记为女 (``known`` / ``identity``), 直接算男.
+    2. 名单外推断: 只在性别未知、且没有任何女优证据的人身上做. 须同时满足:
+       - 有会列全演员的来源 (javlibrary 不满十人时, 或 dmm / r18dev; dmm 与 r18dev 算一组) 给出非空名单,
+         名单里标男的条目不计入;
+       - 这些名单与被十人上限截断的 javlibrary 名单里的人都能在影片名单里对上 (对上用 ``identity`` 的实体 id 加名字写法,
+         别名、全半角、新旧艺名都算同一人); 对不上多半是改名, 整部不推断;
+       - 此人不在任何来源 (含官网、mgstage、截断名单) 列出的非男名单里.
+    女优证据 (一票否决): 名字对到演员库的女性实体, 或实体有三围 / 罩杯资料, 或 ``female_evidence`` (调用方给出的
+    有只收女优站快照的名字) 里有同一人. 对到多个实体而分不清的名字也不推断.
     """
+    ident = identity or {}
+    matcher = _Matcher(ident)
+    pieces_of = matcher.keys
 
-    def keys_of(name: str) -> set[str]:
-        canonical, aliases = split_actor_aliases(normalize_actor_name(name))
-        return {k for k in (gender_key(p) for p in (name, canonical, *aliases) if p) if k}
-
-    # 站点组 -> 各份名单里每个人的比较键.
-    listed: dict[str, list[set[str]]] = {}
+    out: set[str] = set()
+    raw_male: set[str] = set()
+    complete: dict[str, list[frozenset[str]]] = {}
+    capped: list[frozenset[str]] = []
+    listed: list[frozenset[str]] = []
     for key, snapshot in raw.items():
-        if key.split(":", 1)[0] in _OFFLINE_SOURCES:
+        if key.split(":", 1)[0] == "local_nfo":
             continue
-        items = snapshot.get("actors")
-        if not isinstance(items, list) or not items or is_capped_javlibrary(key, items):
+        items = _raw_items(snapshot)
+        for name, gender in items:
+            if gender == ActorGender.MALE:
+                raw_male.add(name)
+        females = [pieces_of(name) for name, gender in items if gender != ActorGender.MALE]
+        listed.extend(females)
+        group = site_group(key)
+        if is_capped_javlibrary(key, items):
+            capped.extend(females)
+        elif group in _COMPLETE_GROUPS and females:
+            complete.setdefault(group, []).extend(females)
+
+    female_names = [
+        *female_evidence,
+        *(name for name in actors if known.get(name) is ActorGender.FEMALE),
+        *(name for name, entity in ident.items() if entity.gender == ActorGender.FEMALE),
+    ]
+
+    def vetoed(name: str) -> bool:
+        entity = ident.get(name)
+        if entity is not None and not entity.ids and entity.gender != ActorGender.MALE:
+            return True  # 对到多个实体, 分不清
+        return any(matcher.same(name, other) for other in female_names)
+
+    for name in actors:
+        if known.get(name, ActorGender.UNKNOWN) is ActorGender.MALE:
             continue
-        people = [
-            keys
-            for item in items
-            if isinstance(item, dict) and isinstance(item.get("name"), str) and (keys := keys_of(item["name"]))
-        ]
-        if people:
-            listed.setdefault(site_group(key), []).extend(people)
-    if len(listed) < UNLISTED_MIN_SITE_GROUPS:
-        return set()
-    mine_by_name = {name: keys_of(name) for name in actors}
-    everyone = set().union(*mine_by_name.values())
-    online = [keys for people in listed.values() for keys in people]
-    # 站点名单里有人在影片名单里对不上: 多半是改名, 分不清谁是改名, 整部不推断.
-    if any(not (keys & everyone) for keys in online):
-        return set()
-    return {
-        name
-        for name, mine in mine_by_name.items()
-        if known.get(name, ActorGender.UNKNOWN) is ActorGender.UNKNOWN
-        and mine
-        and not any(mine & keys for keys in online)
-    }
+        if any(matcher.same(name, other) for other in raw_male) and not vetoed(name):
+            out.add(name)
+
+    if not complete:
+        return out
+    mine = {name: pieces_of(name) for name in actors}
+    everyone = set().union(*mine.values()) if mine else set()
+    # 完整名单与截断名单里有人在影片名单里对不上: 多半是改名, 分不清谁是改名, 整部不推断.
+    if any(not (keys & everyone) for keys in [k for groups in complete.values() for k in groups] + capped):
+        return out
+    online = [k for groups in complete.values() for k in groups]
+    for name, keys in mine.items():
+        if name in out or known.get(name, ActorGender.UNKNOWN) is not ActorGender.UNKNOWN or not keys:
+            continue
+        if vetoed(name) or any(keys & other for other in (*online, *capped, *listed)):
+            continue
+        out.add(name)
+    return out
