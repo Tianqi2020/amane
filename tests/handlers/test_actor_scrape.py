@@ -513,8 +513,61 @@ async def test_actor_scrape_unknown_gender_still_queries_female_sites(repo: Repo
     assert gfriends.calls == ["NoGender"]
     saved = await repo.get_actor(actor_id)
     assert saved is not None
-    assert saved.birthday == "1985-04-03"
+    # 没有作品番号可核对身份: 结果不自动写入, 只在 raw 留快照并标记待审.
+    assert saved.birthday is None
     assert saved.gender == ActorGender.UNKNOWN
+    assert saved.raw["minnano"]["identity_unchecked"] is True
+    assert saved.raw["minnano"]["birthday"] == "1985-04-03"
+    assert saved.raw["avbase"]["note"] == "ニューハーフ"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_blind_release_with_matching_films_backfills_female(
+    repo: Repository, hot: HotSettings
+) -> None:
+    """性别没学到而放行的女优站, 页面作品与库里影片核对通过: 回填女性, 依据 (来源站) 记在 field_sources."""
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.SOUGOUWIKI]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "NoGenderB", gender=ActorGender.UNKNOWN)
+    avbase = _FakeActorCrawler({"NoGenderB": ActorMetadata(name="NoGenderB")})
+    sougou = _FakeActorCrawler(
+        {"NoGenderB": ActorMetadata(name="NoGenderB", film_numbers=["AS-NOGENDERB"], current_name="NoGenderB")}
+    )
+    factory = _FakeFactory({"avbase": avbase, "sougouwiki": sougou})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+
+    assert result.success
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.gender == ActorGender.FEMALE
+    assert saved.field_sources["gender"] == "sougouwiki"
+    assert saved.raw["sougouwiki"]["film_numbers"] == ["AS-NOGENDERB"]
+    assert saved.raw["sougouwiki"]["identity_unchecked"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_blind_release_marks_summary(repo: Repository, hot: HotSettings, tmp_path: Path) -> None:
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.MINNANO]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "NoGenderC", gender=ActorGender.UNKNOWN)
+    factory = _FakeFactory(
+        {
+            "avbase": _FakeActorCrawler({}),
+            "minnano": _FakeActorCrawler({"NoGenderC": ActorMetadata(name="NoGenderC", height=150)}),
+        }
+    )
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    task = Task(id=91, type=TaskType.ACTOR_SCRAPE, status=TaskStatus.RUNNING, payload={"actor_id": actor_id})
+    rec = Recorder.begin(tmp_path, task, hot)
+    try:
+        await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+        assert rec.summary.identity_unchecked_sites == ["minnano"]
+    finally:
+        rec.close()
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None and saved.height is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
