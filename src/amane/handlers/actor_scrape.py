@@ -15,6 +15,7 @@ from ..aggregate.actor_identity import (
     page_entity_names,
     resolve_site_results,
 )
+from ..aggregate.stale import LAST_FAILURE_MARK, failure_marks
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
@@ -224,6 +225,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 await self._resource_store.acquire(url, self._web_client)
         await self.report_progress(progress_total - 1, progress_total, "images")
 
+        # 这次没取到的站: 旧快照 (merge_actor_scrape_result 已保留) 记「最近失败」, 不删 (数据三层: 外部原始数据).
+        marks = failure_marks(failed_sites, current().site_outcomes())
+        if marks:
+            merged.raw = {
+                site: ({**snap, LAST_FAILURE_MARK: marks[site]} if site in marks and isinstance(snap, dict) else snap)
+                for site, snap in merged.raw.items()
+            }
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
         saved = await self._repo.save_actor(actor, aliases=[*existing_aliases, *merged.aliases])

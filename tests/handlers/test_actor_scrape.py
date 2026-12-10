@@ -403,7 +403,10 @@ async def test_actor_scrape_keeps_stored_values_when_all_sites_miss(repo: Reposi
     assert saved is not None
     assert saved.overview == "库内简介"
     assert saved.image_urls == ["https://img.example/old.jpg"]
-    assert saved.raw == {"minnano": {"name": "Missed", "overview": "旧快照"}}
+    # 旧快照原样保留, 只多一个「最近失败」标记 (数据三层: 外部原始数据不因这次没取到而丢).
+    snap = dict(saved.raw["minnano"])
+    assert snap.pop("_last_failure")["at"]
+    assert snap == {"name": "Missed", "overview": "旧快照"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
