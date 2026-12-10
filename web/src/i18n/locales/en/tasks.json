@@ -864,6 +864,9 @@
     "taskTotal_one": "{{count}} item",
     "taskTotal_other": "{{count}} items",
     "clearIncludeFailed": "Include failed",
+    "clearRetained": "Scrape task records are kept for now (migration needs them to backfill fetch times); {{count}} skipped",
+    "clearRetained_one": "Scrape task records are kept for now (migration needs them to backfill fetch times); {{count}} skipped",
+    "clearRetained_other": "Scrape task records are kept for now (migration needs them to backfill fetch times); {{count}} skipped",
     "clearSkipped": "Kept: status {{status}}, follow-ups unfinished {{pending}}, follow-ups failed {{failed}}",
     "awaitingReview_one": "{{count}} awaiting review",
     "awaitingReview_other": "{{count}} awaiting review",
@@ -871,7 +874,9 @@
     "cancelled_other": "{{count}} cancelled",
     "translationFailed_one": "{{count}} translation failed",
     "translationFailed_other": "{{count}} translation failed",
-    "translationFailedFilter": "Translation failed only"
+    "translationFailedFilter": "Translation failed only",
+    "clearRetained_one": "groups.clearRetained",
+    "clearRetained_other": "groups.clearRetained"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",

@@ -314,6 +314,9 @@ export function TaskGroupPanel() {
                 failed: res.skipped_failed_descendants ?? 0,
               })
             : null,
+          (res.skipped_retained ?? 0) > 0
+            ? t("groups.clearRetained", { count: res.skipped_retained })
+            : null,
         ]
           .filter(Boolean)
           .join("；"),

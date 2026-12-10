@@ -2619,6 +2619,7 @@ export const DataUsageTypeSchema = {
         'trailer_cache',
         'unreferenced_resources',
         'untracked_resources',
+        'archive',
         'translation_cache',
         'semantic_index',
         'semantic_models',
@@ -5834,6 +5835,8 @@ export const HotSettingsSchema = {
                 ],
                 crop_poster: true,
                 keep_existing_images: true,
+                trailer_keep_days: 3,
+                trailer_offload_video_threshold: 10000,
                 verify_cover: true,
                 poster_ratio: 0.7,
                 poster_crop_skip_ratio: 0.9,
@@ -15140,6 +15143,20 @@ export const ScrapingConfigSchema = {
             description: '整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原',
             default: true
         },
+        trailer_keep_days: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Trailer Keep Days',
+            description: '整理落盘后, 预告片的本机缓存文件保留多少天再删 (记录与下载网址保留, 之后需要时可重下); 0 为到期立即清',
+            default: 3
+        },
+        trailer_offload_video_threshold: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Trailer Offload Video Threshold',
+            description: '库里存在的影片文件数超过这个数时, 整理落盘后的预告片本机缓存不等天数、下次清理时直接删 (记录与下载网址保留)',
+            default: 10000
+        },
         verify_cover: {
             type: 'boolean',
             title: 'Verify Cover',
@@ -18045,6 +18062,22 @@ export const TaskBatchResponseSchema = {
             title: 'Skipped Failed Descendants',
             default: 0
         },
+        skipped_retained: {
+            type: 'integer',
+            title: 'Skipped Retained',
+            default: 0
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        },
         missing: {
             type: 'integer',
             title: 'Missing',
@@ -18429,6 +18462,11 @@ export const TaskGroupClearGroupSchema = {
             title: 'Skipped Other Group Descendants',
             default: 0
         },
+        skipped_retained: {
+            type: 'integer',
+            title: 'Skipped Retained',
+            default: 0
+        },
         removed: {
             type: 'boolean',
             title: 'Removed',
@@ -18507,6 +18545,22 @@ export const TaskGroupClearResponseSchema = {
             type: 'integer',
             title: 'Skipped Other Group Descendants',
             default: 0
+        },
+        skipped_retained: {
+            type: 'integer',
+            title: 'Skipped Retained',
+            default: 0
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
         },
         groups: {
             items: {

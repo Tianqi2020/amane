@@ -195,6 +195,10 @@ class TaskBatchResponse(BaseModel):
     """仅 delete: 还有排队/运行中的后续任务, 为保住链根而跳过."""
     skipped_failed_descendants: int = 0
     """仅 delete: 后续任务有失败且本次没一起清除, 为保住链根而跳过."""
+    skipped_retained: int = 0
+    """仅 delete: 刮削类任务暂时保留 (迁移要用各站结果补抓取时间), 批量删除时留下."""
+    note: str | None = None
+    """有刮削类任务被保留时的一句说明."""
     missing: int = 0
     submitted: int = 0
     task_ids: list[int] = Field(default_factory=list)
