@@ -6643,6 +6643,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6659,6 +6660,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
