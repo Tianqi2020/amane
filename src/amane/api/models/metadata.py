@@ -11,7 +11,7 @@ from ...db.embeddings import EmbeddingKind
 from ...db.repo_types import USER_RATING_MAX
 from ...enums import ActorGender, CompletenessItem, MetadataField
 from ...handlers import CacheKind
-from ...library.discard import ArchiveState
+from ...library.discard import ArchiveState, UnreachableCause
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
 from .comments import CommentResponse
@@ -340,6 +340,7 @@ class DiscardSkipReason(StrEnum):
     ARCHIVE_PRESENT = "archive_present"
     ARCHIVE_PARTIAL = "archive_partial"
     ARCHIVE_UNREACHABLE = "archive_unreachable"
+    ARCHIVE_RELOCATED = "archive_relocated"
     PLAN_CHANGED = "plan_changed"
     RECORD_CORRUPT = "record_corrupt"
 
@@ -362,8 +363,8 @@ class DiscardRestoreMode(StrEnum):
     RESTORE = "restore"
     """只放回: 压缩包缺失的跳过 (archive_missing)."""
     AUTO = "auto"
-    """压缩包都在的放回; 一个都不在 (或记录里没有压缩包 / 记录已损坏) 的只清除弃置状态; 部分缺失的跳过 (archive_partial),
-    免得清掉状态后留下没有记录指向的压缩包."""
+    """压缩包都在的放回; 一个都不在 (或记录里没有压缩包) 的只清除弃置状态; 部分缺失的跳过 (archive_partial),
+    免得清掉状态后留下没有记录指向的压缩包; 无法访问 / 在旧位置 / 记录已损坏的跳过, 不替用户决定清除."""
     CLEAR_ONLY = "clear_only"
     """只清除弃置状态: 压缩包仍在原位置的跳过 (archive_present), 因为清掉后压缩包就没有记录指向了."""
 
@@ -405,7 +406,12 @@ class DiscardArchiveStatus(BaseModel):
     video_path: str
     exists: bool
     state: ArchiveState = Field(
-        description="present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了"
+        description="present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 "
+        "(原因见 cause); relocated 路径不在当前等待上传文件夹下面 (设置改过), 判不了"
+    )
+    cause: UnreachableCause | None = Field(
+        default=None,
+        description="state 为 unreachable 时: root_unset 没设置等待上传文件夹; root_missing 它不存在; disk_offline 盘符或共享未连接",
     )
 
 
