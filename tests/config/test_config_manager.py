@@ -21,6 +21,7 @@ from amane.config import (
     MediaServerConfig,
     NetworkConfig,
     NfoConfig,
+    NfoImportConfig,
     ScrapingConfig,
     SiteConfig,
     WatermarkConfig,
@@ -463,8 +464,80 @@ class TestScrapingPriorityMigration:
         assert SiteName.AVSOX in routes[ContentType.UNCENSORED]
         assert SiteName.FC2PPVDB in routes[ContentType.FC2]
         # 官方电子市场下架的作品只剩索引站在线看站收录, airav 排在 fc2 路线的链尾
-        assert routes[ContentType.FC2][-1] == SiteName.AIRAV
-        assert SiteName.OFFICIAL in routes[ContentType.CENSORED]
+        assert routes[ContentType.FC2][-2:] == [SiteName.AIRAV, SiteName.LOCAL_NFO]
+        censored = routes[ContentType.CENSORED]
+        # 厂商官网在前, DMM / MGS 之后依次是 r18dev、JavLibrary、JavBus、JavDB, 旧 NFO 在链尾.
+        assert censored[0] == SiteName.OFFICIAL
+        order = [SiteName.OFFICIAL, SiteName.DMM, SiteName.MGSTAGE, SiteName.R18DEV, SiteName.JAVLIBRARY]
+        order += [SiteName.JAVBUS, SiteName.JAVDB, SiteName.LOCAL_NFO]
+        assert [site for site in censored if site in order] == order
+        assert censored[-1] == SiteName.LOCAL_NFO
+        assert routes[ContentType.UNCENSORED][0] == SiteName.ONEPONDO
+        assert routes[ContentType.UNCENSORED][-1] == SiteName.LOCAL_NFO
+        assert routes[ContentType.AMATEUR] == [
+            SiteName.MGSTAGE,
+            SiteName.DMM,
+            SiteName.JAVDB,
+            SiteName.JAVBUS,
+            SiteName.LOCAL_NFO,
+        ]
+        assert routes[ContentType.FC2][0] == SiteName.FC2
+        # 国产 / 欧美 / 动漫不放旧 NFO.
+        for content_type in (ContentType.CHINESE, ContentType.WESTERN, ContentType.HENTAI):
+            assert SiteName.LOCAL_NFO not in routes[content_type]
+
+
+class TestSourceOrderSettings:
+    def test_order_fields_default_excludes_actors_and_release(self):
+        fields = NfoImportConfig().order_fields
+        assert fields == [
+            MetadataField.TITLE,
+            MetadataField.PLOT,
+            MetadataField.TAGS,
+            MetadataField.SERIES,
+            MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.PUBLISHER,
+            MetadataField.RUNTIME,
+        ]
+
+    def test_order_fields_accepts_actors_and_dedups(self):
+        cfg = NfoImportConfig.model_validate({"order_fields": ["actors", "title", "actors"]})
+        assert cfg.order_fields == [MetadataField.ACTORS, MetadataField.TITLE]
+        assert NfoImportConfig.model_validate({"order_fields": []}).order_fields == []
+
+    @pytest.mark.parametrize("bad", ["release", "poster_urls", "score"])
+    def test_order_fields_rejects_unorderable_field(self, bad: str):
+        with pytest.raises(ValidationError, match=f"字段 {bad} 不能按来源顺序定值"):
+            NfoImportConfig.model_validate({"order_fields": ["title", bad]})
+
+    def test_order_fields_rejects_unknown_value(self):
+        with pytest.raises(ValidationError, match="order_fields"):
+            NfoImportConfig.model_validate({"order_fields": ["not_a_field"]})
+
+    def test_text_anchor_default_and_completion(self):
+        defaults = ScrapingConfig().text_anchor_sites
+        assert defaults[ContentType.CENSORED] == ["dmm"]
+        assert all(defaults[ct] == [] for ct in ContentType if ct is not ContentType.CENSORED)
+        # 部分给出时补全其余类型; 空列表保留 (关闭首选来源); 未知类型丢弃.
+        cfg = ScrapingConfig.model_validate(
+            {"text_anchor_sites": {"censored": [], "amateur": ["mgstage"], "bogus": ["dmm"]}}
+        )
+        assert set(cfg.text_anchor_sites) == set(ContentType)
+        assert cfg.text_anchor_sites[ContentType.CENSORED] == []
+        assert cfg.text_anchor_sites[ContentType.AMATEUR] == [SiteName.MGSTAGE]
+
+    def test_text_anchor_rejects_non_film_site(self):
+        with pytest.raises(ValidationError, match="text_anchor_sites"):
+            ScrapingConfig.model_validate({"text_anchor_sites": {"censored": ["minnano"]}})
+
+    def test_local_nfo_is_valid_route_member(self):
+        cfg = ScrapingConfig.model_validate({"content_routes": {"fc2": ["javdb", "local_nfo"]}})
+        assert cfg.content_routes[ContentType.FC2] == [SiteName.JAVDB, SiteName.LOCAL_NFO]
+
+    def test_default_routes_only_use_film_sites(self):
+        # 默认表里每个站都是合法的影片来源 (含 local_nfo), 校验不抛错.
+        ScrapingConfig.model_validate(ScrapingConfig().model_dump(mode="json"))
 
 
 class TestFrozenKeyDictCompleteness:

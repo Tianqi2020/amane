@@ -51,6 +51,7 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "scraping.content_routes",
         "scraping.field_priority",
         "scraping.field_blacklist",
+        "scraping.text_anchor_sites",
         "scraping.field_language",
         "scraping.site_config.*.base_url",
         "scraping.site_config.*.official_routes",
@@ -96,6 +97,7 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "nfo_import.base_url",
         "nfo_import.model",
         "nfo_import.min_confidence",
+        "nfo_import.order_fields",
     ),
     ProvenanceStage.NFO_WRITE: (
         "nfo.tags",
