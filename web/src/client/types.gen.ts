@@ -8185,6 +8185,18 @@ export type ScrapeResult = {
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
+    /**
+     * Skipped By Prefix
+     */
+    skipped_by_prefix?: Array<string>;
+    /**
+     * Fallback Sites
+     */
+    fallback_sites?: Array<string>;
+    /**
+     * Fallback Hits
+     */
+    fallback_hits?: Array<string>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -9259,6 +9271,12 @@ export type SiteConfig = {
      */
     route_by_number?: boolean;
     /**
+     * Fallback Route
+     *
+     * 兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)
+     */
+    fallback_route?: boolean;
+    /**
      * Extra Number Prefixes
      *
      * 补充前缀, 并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号
@@ -9312,6 +9330,10 @@ export type SiteOutcomeRecord = {
      * Detail Truncated
      */
     detail_truncated?: boolean;
+    /**
+     * Fallback Route
+     */
+    fallback_route?: boolean;
 };
 
 /**
@@ -11567,6 +11589,16 @@ export type WorkerConfig = {
      * Shutdown Timeout
      */
     shutdown_timeout?: number;
+    /**
+     * Start Interval Exempt Types
+     */
+    start_interval_exempt_types?: Array<TaskType>;
+    /**
+     * Type Concurrency
+     */
+    type_concurrency?: {
+        [key in TaskType]?: number;
+    };
     /**
      * Held Types
      */
