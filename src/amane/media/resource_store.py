@@ -69,6 +69,7 @@ META_HISTORY = "history"
 LOCAL_PRESENT = "present"
 LOCAL_MISSING = "missing"
 LOCAL_OFFLOADED = "offloaded"
+OFFLOAD_REASON_UNREFERENCED = "unreferenced"
 ORPHAN_MIN_AGE_SECONDS = 30 * 60
 """``resources-sr`` 里修改时间不到这么久的文件一律不当孤儿 (可能是正在跑的超分刚写出、还没登记的成品)."""
 
@@ -116,6 +117,14 @@ def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
 
 def _is_link_or_junction(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
+
+
+def _has_provenance(record: Resource) -> bool:
+    """记录本身有保留价值: 带落盘位置 / 重下历史, 或本机文件已被清 / 已丢."""
+    meta = record.meta or {}
+    local = meta.get(META_LOCAL)
+    state = local.get("state") if isinstance(local, dict) else None
+    return bool(meta.get(META_PLACED) or meta.get(META_HISTORY) or state in (LOCAL_OFFLOADED, LOCAL_MISSING))
 
 
 def _is_placeholder_url(url: str) -> bool:
@@ -365,7 +374,7 @@ class ResourceStore:
                         mime_type=mime,
                     )
                 else:
-                    row.meta = self._meta_after_redownload(row)
+                    row.meta = self._meta_after_redownload(row, new_hash)
                     row.file_path = self._relative_path(dest)
                     row.content_hash = new_hash
                     row.size = new_size
@@ -380,9 +389,10 @@ class ResourceStore:
             tmp.unlink(missing_ok=True)
 
     @staticmethod
-    def _meta_after_redownload(row: Resource) -> dict:
+    def _meta_after_redownload(row: Resource, new_hash: str) -> dict:
         """重新下载后的 ``meta``: 旧哈希 / 下载时间 / 落盘记录追加进 ``history``, 超分标记等只对旧字节有意义的键去掉,
-        ``local`` 改回 present."""
+        ``local`` 改回 present. 例外: 新下的字节与成品记的原图哈希 (``src_sha256``) 相同时, 成品仍是由这份原图做出的,
+        ``sr`` 保留 (成品文件还在 ``sr_dir``, 不必重做超分)."""
         old = dict(row.meta or {})
         history = [h for h in old.get(META_HISTORY, []) if isinstance(h, dict)]
         downloaded = row.downloaded_at
@@ -402,6 +412,9 @@ class ResourceStore:
             for k, v in old.items()
             if k not in {"sr", META_RESTORE_FAIL, META_PLACE_PENDING, META_PLACED, META_HISTORY, META_LOCAL}
         }
+        sr = old.get("sr")
+        if isinstance(sr, dict) and isinstance(sr.get("file"), dict) and sr.get("src_sha256") == new_hash:
+            meta["sr"] = sr
         meta[META_HISTORY] = history
         meta[META_LOCAL] = {"state": LOCAL_PRESENT, "at": datetime.now(UTC).isoformat()}
         return meta
@@ -864,8 +877,12 @@ class ResourceStore:
         async with gate:
             return await self.acquire(url, client)
 
-    async def mark_placed(self, url: str, path: Path | str) -> bool:
-        """记下这条资源已落盘到库里的 ``path`` (按路径去重, 保留最早的落盘时间); 无此行返回假."""
+    async def mark_placed(self, url: str, path: Path | str, *, test_mode: bool = False) -> bool:
+        """记下这条资源已落盘到库里的 ``path`` (按路径去重, 保留最早的落盘时间); 无此行返回假.
+
+        ``test_mode`` 为真表示这次落盘发生在测试模式下 (账本里可撤回), 记为 ``"test_mode": true``;
+        到期清理在账本里还有记录时不碰这样的条目 (撤回后库里那份会消失, 本机这份就是唯一的).
+        """
         target = str(path)
         async with self._serialized(url), self._write_session() as session:
             row = (await session.exec(select(Resource).where(Resource.url == url))).first()
@@ -875,12 +892,25 @@ class ResourceStore:
             placed = [p for p in meta.get(META_PLACED, []) if isinstance(p, dict)]
             if any(p.get("path") == target for p in placed):
                 return True
-            placed.append({"path": target, "at": datetime.now(UTC).isoformat()})
+            entry: dict[str, object] = {"path": target, "at": datetime.now(UTC).isoformat()}
+            if test_mode:
+                entry["test_mode"] = True
+            placed.append(entry)
             meta[META_PLACED] = placed
             row.meta = meta
             session.add(row)
             await session.commit()
             return True
+
+    async def list_placed(self) -> list[Resource]:
+        """有落盘记录、且本机文件没被主动清掉的资源行 (到期清理的候选); 在 SQL 里筛, 不把全部资源行读出来."""
+        placed = func.json_extract(col(Resource.meta), "$.placed")
+        state = func.json_extract(col(Resource.meta), "$.local.state")
+        async with self._session() as session:
+            result = await session.exec(
+                select(Resource).where(placed.is_not(None), func.coalesce(state, "") != LOCAL_OFFLOADED)
+            )
+            return list(result.all())
 
     async def offload_local(self, url: str, reason: str) -> int:
         """只删本机文件, 记录 (URL、哈希、下载时间等) 保留, ``meta["local"]`` 记为 offloaded 与原因; 返回释放的字节数.
@@ -999,10 +1029,19 @@ class ResourceStore:
         return result
 
     async def purge_unreferenced(self, live_urls: set[str], live_hashes: set[str]) -> int:
-        # 存活: url 在 live_urls, 或 url_hash 在 live_hashes (内部相对 URL /api/resources/{hash}).
+        """清掉没被任何影片 / 演员引用的资源; 返回处理条数.
+
+        存活: url 在 ``live_urls``, 或 url_hash 在 ``live_hashes`` (内部相对 URL ``/api/resources/{hash}``).
+        带落盘记录 (``placed``) 、重下历史 (``history``) 或本机文件已被清 / 已丢 (``offloaded`` / ``missing``) 的行,
+        记录是「下架后还能知道从哪下、库里那份是什么」的唯一线索, 只删本机文件 (若还在), 记录保留.
+        """
         removed = 0
         for resource in await self.list_all():
             if resource.url in live_urls or _url_hash(resource.url) in live_hashes:
+                continue
+            if _has_provenance(resource):
+                if await self.offload_local(resource.url, OFFLOAD_REASON_UNREFERENCED):
+                    removed += 1
                 continue
             await self.invalidate(resource.url)
             removed += 1

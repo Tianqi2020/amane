@@ -18364,6 +18364,11 @@ export const TaskBatchResponseSchema = {
             title: 'Skipped Failed Descendants',
             default: 0
         },
+        skipped_other_descendants: {
+            type: 'integer',
+            title: 'Skipped Other Descendants',
+            default: 0
+        },
         skipped_retained: {
             type: 'integer',
             title: 'Skipped Retained',

@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -248,3 +248,102 @@ class TestFieldChanges:
         # 真值已不等于 after 的影片不动, 也不记
         await repo.set_film_tags([MetadataFacetChange(metadata_id=meta.id, before=["Z"], after=["Old"])], source="x")
         assert len(_changes(archive_dir)) == 1
+
+
+class TestArchiveNeverBlocksWrites:
+    """归档是旁路: 任何异常 (不止 OSError) 都只记日志, 不能让刮削写入失败."""
+
+    def test_lone_surrogate_snapshot_is_written_escaped(self, archive_dir: Path) -> None:
+        payload = {"title": "标题\ud83d", "plot": "ok"}  # 截断的表情留下孤立代理字符
+        assert archive_snapshot(kind="metadata", subject_id=1, subject="X-1", site="dmm", reason="r", payload=payload)
+        [row] = _snapshots(archive_dir)
+        assert row["payload"]["plot"] == "ok"
+        assert row["payload"]["title"].startswith("标题")
+        assert row["payload_sha256"] == payload_sha256(payload)  # 哈希与落盘同一口径
+
+    def test_non_oserror_in_snapshot_is_swallowed(self, archive_dir: Path) -> None:
+        payload = {1: "a", "b": 2}  # sort_keys 比较 int 与 str: TypeError
+        assert not archive_snapshot(kind="metadata", subject_id=1, subject="X-1", site="s", reason="r", payload=payload)
+        assert _snapshots(archive_dir) == []
+
+    def test_non_oserror_in_field_change_is_swallowed(self, archive_dir: Path) -> None:
+        assert not record_field_change(
+            kind="metadata", subject_id=1, subject="X", field="f", before={1: "a", "b": 2}, after="z", source="manual"
+        )
+
+    def test_lone_surrogate_field_change_written(self, archive_dir: Path) -> None:
+        assert record_field_change(
+            kind="metadata", subject_id=1, subject="X", field="title", before="a\ud83d", after="b", source="manual"
+        )
+        [row] = _changes(archive_dir)
+        assert row["after"] == "b"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_rescrape_with_surrogate_snapshot_still_succeeds(self, repo: Repository, archive_dir: Path) -> None:
+        await repo.upsert_metadata(number="SUR-001", raw={"dmm": {"title": "旧\ud83d"}})
+        meta = await repo.upsert_metadata(number="SUR-001", merge_raw=True, raw={"dmm": {"title": "新"}})
+        assert meta.raw["dmm"]["title"] == "新"
+        [row] = _snapshots(archive_dir)
+        assert row["reason"] == "overwritten"
+
+
+class TestFilmDeleteArchive:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_delete_metadata_archives_raw_first(self, repo: Repository, archive_dir: Path) -> None:
+        meta = await repo.upsert_metadata(number="DEL-001", raw={"dmm": {"title": "a"}, "javdb": {"title": "b"}})
+        assert meta.id is not None
+        assert await repo.delete_metadata(meta.id)
+        rows = _snapshots(archive_dir)
+        assert {r["site"] for r in rows} == {"dmm", "javdb"}
+        assert {r["reason"] for r in rows} == {"film_deleted"}
+        assert {r["subject"] for r in rows} == {"DEL-001"}
+        assert {r["subject_id"] for r in rows} == {meta.id}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_delete_archives_each_film(self, repo: Repository, archive_dir: Path) -> None:
+        a = await repo.upsert_metadata(number="DEL-002", raw={"dmm": {"title": "a"}})
+        b = await repo.upsert_metadata(number="DEL-003", raw={"dmm": {"title": "b"}})
+        assert a.id is not None and b.id is not None
+        assert await repo.batch_delete_metadata([a.id, b.id, 99999]) == (2, 1)
+        assert {(r["subject"], r["reason"]) for r in _snapshots(archive_dir)} == {
+            ("DEL-002", "film_deleted"),
+            ("DEL-003", "film_deleted"),
+        }
+
+
+class TestMoveLibraryTagRecords:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_move_library_tag_records_before_after_with_source(self, repo: Repository, archive_dir: Path) -> None:
+        first = await repo.upsert_metadata(number="MV-001", tags=["OldTag", "Keep"])
+        second = await repo.upsert_metadata(number="MV-002", tags=["OldTag"])
+        change = await repo.move_library_tag("OldTag", "NewTag", keep_rules=False, source="tag_translation_repair")
+        assert change is not None
+        rows = {r["subject"]: r for r in _changes(archive_dir)}
+        assert set(rows) == {"MV-001", "MV-002"}
+        assert rows["MV-002"]["field"] == "tags"
+        assert "OldTag" in rows["MV-002"]["before"] and "NewTag" in rows["MV-002"]["after"]
+        assert "OldTag" not in rows["MV-002"]["after"]
+        assert {r["source"] for r in rows.values()} == {"tag_translation_repair"}
+        assert first.id in {r["subject_id"] for r in rows.values()} and second.id is not None
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_many_films_batched_without_error(self, repo: Repository, archive_dir: Path) -> None:
+        for i in range(3):
+            await repo.upsert_metadata(number=f"BAT-{i}", tags=["BulkOld"])
+        assert await repo.move_library_tag("BulkOld", "BulkNew", source="manual") is not None
+        assert len(_changes(archive_dir)) == 3
+
+    def test_batch_writer_opens_file_once(self, archive_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        opened: list[str] = []
+        real_open = Path.open
+
+        def counting_open(self: Path, *args: Any, **kwargs: Any):
+            if self.suffix == ".jsonl":
+                opened.append(self.name)
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", counting_open)
+        items = [(i, f"N-{i}", ["a"], ["b"]) for i in range(50)]
+        assert raw_archive.record_field_changes(kind="metadata", field="tags", source="x", items=items) == 50
+        assert len(opened) == 1
+        assert len(_changes(archive_dir)) == 50
