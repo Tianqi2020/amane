@@ -3336,6 +3336,49 @@
         }
       }
     },
+    "/api/facet-dedup-reviews/{review_id}/sources": {
+      "get": {
+        "tags": [
+          "facet-dedup-reviews"
+        ],
+        "summary": "Get Facet Dedup Review Sources",
+        "description": "这一组里每个写法的信息来源: 各站点涉及的影片数, 以及前 20 部影片 (番号、给出该写法的站点).\n\n来源按影片各站原始快照现算 (SQL 里只取这一个字段), 写法或会被别名规则 / 标签译名改写成它的原文逐字出现在哪几个站的\n快照里就算哪几个站 (旧 NFO 为 ``local_nfo``); 都找不到的影片退回字段的主取值站, 记入 ``inferred_sources``,\n其 ``exact`` 为 false. 不需要重新刮削. 只对待审项有意义, 已处理的项返回 409.",
+        "operationId": "get_facet_dedup_review_sources",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Review Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FacetDedupSourcesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/facet-dedup-reviews/{review_id}/merge": {
       "post": {
         "tags": [
@@ -13723,6 +13766,22 @@
         ],
         "title": "FacetDedupSource"
       },
+      "FacetDedupSourcesResponse": {
+        "properties": {
+          "names": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FacetNameSourcesItem"
+            },
+            "type": "object",
+            "title": "Names"
+          }
+        },
+        "type": "object",
+        "required": [
+          "names"
+        ],
+        "title": "FacetDedupSourcesResponse"
+      },
       "FacetDedupStatus": {
         "type": "string",
         "enum": [
@@ -13817,6 +13876,74 @@
           "source_ids"
         ],
         "title": "FacetMergeRequest"
+      },
+      "FacetNameFilmItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "exact": {
+            "type": "boolean",
+            "title": "Exact"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "number",
+          "sources",
+          "exact"
+        ],
+        "title": "FacetNameFilmItem"
+      },
+      "FacetNameSourcesItem": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Sources"
+          },
+          "inferred_sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Inferred Sources"
+          },
+          "films": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNameFilmItem"
+            },
+            "type": "array",
+            "title": "Films"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "sources",
+          "inferred_sources",
+          "films"
+        ],
+        "title": "FacetNameSourcesItem"
       },
       "FacetRenameRequest": {
         "properties": {
@@ -16247,6 +16374,14 @@
                   "use_proxy": true
                 }
               }
+            }
+          },
+          "unmask": {
+            "$ref": "#/components/schemas/UnmaskConfig",
+            "default": {
+              "enabled": true,
+              "lexicon_auto": true,
+              "maker_masks": true
             }
           },
           "rating": {
@@ -24377,6 +24512,11 @@
             "type": "array",
             "title": "Translation Failed"
           },
+          "translation_ran": {
+            "type": "boolean",
+            "title": "Translation Ran",
+            "default": true
+          },
           "translation_failures": {
             "items": {
               "$ref": "#/components/schemas/TranslationFailure"
@@ -29411,6 +29551,35 @@
           "reason"
         ],
         "title": "UndoReportItem"
+      },
+      "UnmaskConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上",
+            "default": true,
+            "x-apply": "new_items"
+          },
+          "lexicon_auto": {
+            "type": "boolean",
+            "title": "Lexicon Auto",
+            "description": "别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核",
+            "default": true,
+            "x-apply": "new_items"
+          },
+          "maker_masks": {
+            "type": "boolean",
+            "title": "Maker Masks",
+            "description": "也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)",
+            "default": true,
+            "x-apply": "new_items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UnmaskConfig",
+        "description": "刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``."
       },
       "UnresolvedSeriesItem": {
         "properties": {
