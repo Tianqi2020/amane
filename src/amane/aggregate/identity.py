@@ -419,8 +419,8 @@ def judge_sites(views: Sequence[SiteView], first_site: str | None = None) -> Jud
 
     - 有权威来源: 权威之间彼此一致 (或比不出) 时它们 (加上与之同一片的聚合站) 为主群, 与权威判为不同片的聚合站
       确定排除; 权威之间判为不同片时不排除任何站, 只记存疑.
-    - 没有权威来源: 多数群严格大于其它群、且不会排掉路由第一个有结果的站 (``first_site``, 默认 ``views`` 的第一个)
-      才排除少数站; 平票或会排掉路由第一站时不排除, 只记存疑.
+    - 没有权威来源: 多数群严格大于其它群、且不会排掉受保护的站 (``first_site``, 见 ``protected_first_site``; 默认
+      ``views`` 的第一个; ``NO_PROTECTED_SITE`` 表示没有) 才排除少数站; 平票或会排掉受保护的站时不排除, 只记存疑.
     """
     if not views:
         return Judgement(main=(), excluded={})

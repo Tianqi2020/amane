@@ -40,7 +40,15 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..db.models import IdentityReview, IdentityVerdict, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
+from ..db.models import (
+    LOCKED_FIELD_NOTE,
+    IdentityReview,
+    IdentityVerdict,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
+    TaskGroupKind,
+)
 from ..enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
@@ -62,6 +70,7 @@ from .legacy_nfo import (
     apply_import,
     chosen_value,
     clean_chosen_tags,
+    import_untouched,
     judge_identity,
     metadata_update,
 )
@@ -136,7 +145,7 @@ class _Sink:
 class _Unit:
     kind: NfoRetryItemKind
     ids: list[int]
-    run: Callable[[ConflictAdjudicator, list[RetryItemResult]], Awaitable[list[RetryItemResult]]]
+    run: Callable[[ConflictAdjudicator | None, list[RetryItemResult]], Awaitable[list[RetryItemResult]]]
     done: list[RetryItemResult] = field(default_factory=list)
     """已经落库 (或已有定论) 的条目; 取消时据此区分「已做完」与「没做」."""
 
@@ -214,11 +223,12 @@ async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_d
     return len(consistent) >= CONSISTENT_MIN_SITES and bool(others)
 
 
-def _online_source(review: NfoFieldReview, raw: Mapping[str, Any]) -> str | None:
-    """选网上值时记的来源站点: 原值与网上值相同的第一个站点; 没有证据时取提供过数据的第一个站点."""
-    for site, value in review.evidence.items():
-        if value == review.online_value:
-            return site
+def _online_source(review: NfoFieldReview, raw: Mapping[str, Any], order: OrderRule | None = None) -> str | None:
+    """选网上值时记的来源站点: 原值与网上值相同的站点里排位最靠前的 (没有来源顺序时取证据里第一个);
+    没有证据时取提供过数据的第一个站点."""
+    same = [site for site, value in review.evidence.items() if value == review.online_value]
+    if same:
+        return min(same, key=order.online_rank) if order is not None else same[0]
     for site in review.evidence:
         return site
     return next((site for site in raw if site != NFO_SOURCE), None)
@@ -286,9 +296,6 @@ class ReviewRetryService:
         kind: NfoRetryItemKind | None = None,
     ) -> RetrySubmission:
         """挑出仍待审且不在重试中的条目并执行; 单元不超过 1 个时同步执行, 否则放后台."""
-        if self._get_adjudicator() is None:
-            raise AdjudicatorUnavailable("大模型裁决未启用或不可用")
-
         want_fields = set(field_review_ids)
         want_identities = set(identity_review_ids)
         fields: list[NfoFieldReview] = []
@@ -306,6 +313,10 @@ class ReviewRetryService:
             if want_identities:
                 identities = await self._repo.list_pending_identity_reviews(want_identities)
             not_pending = len(want_fields) - len(fields) + len(want_identities) - len(identities)
+
+        # 没有裁决器时只能重试全部由来源顺序定值的字段冲突; 要问模型的条目 (含身份审核) 照旧报不可用.
+        if self._get_adjudicator() is None and (identities or await self._needs_model(fields)):
+            raise AdjudicatorUnavailable("大模型裁决未启用或不可用")
 
         # 认领与排重之间不跨 await, 并发提交同一条目只会有一方认领到.
         in_flight = 0
@@ -364,6 +375,18 @@ class ReviewRetryService:
         task.add_done_callback(lambda _: self._settle_unstarted(unstarted))
         task.add_done_callback(self._tasks.discard)
         return submission(background=True, results=[])
+
+    async def _needs_model(self, reviews: Sequence[NfoFieldReview]) -> bool:
+        """这些待审字段里有没有要问模型的 (不在该片类型 ``order_fields`` 里的)."""
+        orders: dict[int, OrderRule | None] = {}
+        for review in reviews:
+            if review.metadata_id not in orders:
+                meta = await self._repo.get_metadata(review.metadata_id)
+                orders[review.metadata_id] = self._get_order_rule(meta.content_type) if meta is not None else None
+            order = orders[review.metadata_id]
+            if order is None or review.field not in order.fields:
+                return True
+        return False
 
     async def _run_batch(self, units: Sequence[_Unit], sink: _Sink, unstarted: dict[int, _Unit]) -> None:
         # return_exceptions=True: 批量被取消时 gather 要等所有单元都收尾. 缺省 (False) 下第一个被取消的单元一结束,
@@ -435,7 +458,7 @@ class ReviewRetryService:
         if self._stopped:
             return unit.results(NfoRetryOutcome.SKIPPED)
         adjudicator = self._get_adjudicator()
-        if adjudicator is None:
+        if adjudicator is None and unit.kind is not NfoRetryItemKind.FIELD:
             self._stopped = True
             logger.warning("review retry stopped: adjudicator unavailable")
             return unit.results(NfoRetryOutcome.SKIPPED)
@@ -448,7 +471,7 @@ class ReviewRetryService:
     def _field_unit(self, metadata_id: int, reviews: list[NfoFieldReview], sink: _Sink) -> _Unit:
         ids = [r.id for r in reviews if r.id is not None]
 
-        async def run(adjudicator: ConflictAdjudicator, done: list[RetryItemResult]) -> list[RetryItemResult]:
+        async def run(adjudicator: ConflictAdjudicator | None, done: list[RetryItemResult]) -> list[RetryItemResult]:
             # 手动重试是要模型再判一次: 不复用留存的答复, 新答复追加留存 (旧的保留, 标为被取代).
             with ruling_scope(metadata_id=metadata_id, force=True):
                 return await self._retry_fields(adjudicator, metadata_id, reviews, sink, done)
@@ -457,8 +480,11 @@ class ReviewRetryService:
 
     def _identity_unit(self, review: IdentityReview, sink: _Sink) -> _Unit:
         assert review.id is not None
+        review_id = review.id
 
-        async def run(adjudicator: ConflictAdjudicator, done: list[RetryItemResult]) -> list[RetryItemResult]:
+        async def run(adjudicator: ConflictAdjudicator | None, done: list[RetryItemResult]) -> list[RetryItemResult]:
+            if adjudicator is None:
+                return [RetryItemResult(NfoRetryItemKind.IDENTITY, review_id, NfoRetryOutcome.SKIPPED)]
             with ruling_scope(media_file_id=review.media_file_id, metadata_id=review.metadata_id, force=True):
                 return [await self._retry_identity(adjudicator, review, sink, done)]
 
@@ -466,7 +492,7 @@ class ReviewRetryService:
 
     async def _retry_fields(
         self,
-        adjudicator: ConflictAdjudicator,
+        adjudicator: ConflictAdjudicator | None,
         metadata_id: int,
         reviews: list[NfoFieldReview],
         sink: _Sink,
@@ -483,8 +509,26 @@ class ReviewRetryService:
         raw: Mapping[str, Any] = meta.raw or {}
         # 与刮削同口径: order_fields 里的字段按该片类型当前来源顺序定值 (规则行), 不再问大模型.
         order = self._get_order_rule(meta.content_type)
+        if order is not None:
+            # 值或来源已不是导入写下的样子 (用户手改过): 不按规则重定也不解锁, 留待人工.
+            touched = [r for r in usable if r.field in order.fields and not import_untouched(meta, r)]
+            for r in touched:
+                assert r.id is not None
+                await self._repo.settle_nfo_review(
+                    r.id,
+                    metadata_id=metadata_id,
+                    status=r.status,
+                    choice=r.choice,
+                    confidence=r.confidence,
+                    reason=LOCKED_FIELD_NOTE,
+                )
+            touched_ids = {id(r) for r in touched}
+            results.extend(items(touched, NfoRetryOutcome.SKIPPED))
+            usable = [r for r in usable if id(r) not in touched_ids]
+            if not usable:
+                return results
         comparisons = [
-            rule_by_order(comparison_from_review(r), order, _online_source(r, raw))
+            rule_by_order(comparison_from_review(r), order, _online_source(r, raw, order))
             if order is not None and r.field in order.fields
             else comparison_from_review(r)
             for r in usable
@@ -495,6 +539,9 @@ class ReviewRetryService:
         rule_rulings, asked = await apply_conflict_rules([c for c in comparisons if c.verdict is Verdict.CONFLICT], ctx)
         asked_rulings: dict[MetadataField, Ruling] | None = {}
         if asked:
+            if adjudicator is None:
+                results.extend(items(usable, NfoRetryOutcome.SKIPPED))
+                return results
             if isinstance(adjudicator, CheckedAdjudicator):
                 asked_rulings = await adjudicator.try_adjudicate(meta.number, asked)
             else:
@@ -540,9 +587,9 @@ class ReviewRetryService:
                 if new.choice is NfoReviewChoice.UNION:
                     site: str | None = NFO_SOURCE
                 elif new.choice is NfoReviewChoice.CUSTOM:
-                    site = majority_site(review.evidence, value) or _online_source(review, raw)
+                    site = majority_site(review.evidence, value) or _online_source(review, raw, order)
                 else:
-                    site = _online_source(review, raw)
+                    site = _online_source(review, raw, order)
                 source = (str(review.field), site)
             settled = await self._repo.settle_nfo_review(
                 review.id,
