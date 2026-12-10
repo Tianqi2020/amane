@@ -376,6 +376,8 @@ class TestTaskResult:
                     "failed": 0,
                     "already_organized": 0,
                     "pruned_dirs": 0,
+                    "legacy_cleaned": 0,
+                    "legacy_cleanup_problems": 0,
                     "conflicts": [
                         {
                             "path": "/lib/incoming/NSFS-039.mp4",

@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import {
   IconAdjustmentsHorizontal,
   IconCopy,
+  IconFileOff,
   IconFolderDown,
   IconPhotoX,
   IconScan,
@@ -21,6 +22,7 @@ import type { LibraryResponse } from "@/client/types.gen";
 import { BroomIcon } from "@/components/common/broom-icon";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { CleanupPanel } from "@/components/library/cleanup-panel";
+import { LegacyCleanupDialog } from "@/components/library/legacy-cleanup-dialog";
 import { ImageTrashPanel } from "@/components/library/image-trash-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -44,6 +46,7 @@ export function LibraryActionButtons({
   const queryClient = useQueryClient();
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [imageTrashOpen, setImageTrashOpen] = useState(false);
+  const [legacyOpen, setLegacyOpen] = useState(false);
 
   const invalidate = () =>
     void queryClient.invalidateQueries({ queryKey: listLibrariesQueryKey() });
@@ -185,6 +188,13 @@ export function LibraryActionButtons({
       </HintedActionIcon>
       <HintedActionIcon
         variant="light"
+        onClick={() => setLegacyOpen(true)}
+        label={t("legacyCleanup.tooltip")}
+      >
+        <IconFileOff size={16} />
+      </HintedActionIcon>
+      <HintedActionIcon
+        variant="light"
         onClick={() => setImageTrashOpen(true)}
         label={t("imageTrash.tooltip")}
       >
@@ -212,6 +222,11 @@ export function LibraryActionButtons({
         <IconTrash size={16} />
       </HintedActionIcon>
       <CleanupPanel library={library} opened={cleanupOpen} onClose={() => setCleanupOpen(false)} />
+      <LegacyCleanupDialog
+        library={library}
+        opened={legacyOpen}
+        onClose={() => setLegacyOpen(false)}
+      />
       <ImageTrashPanel
         library={library}
         opened={imageTrashOpen}
