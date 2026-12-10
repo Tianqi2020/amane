@@ -344,7 +344,17 @@
     "filmography_other": "Filmography ({{count}})",
     "viewAll": "View all {{count}}",
     "viewAll_one": "View all {{count}}",
-    "viewAll_other": "View all {{count}}"
+    "viewAll_other": "View all {{count}}",
+    "identity": {
+      "title": "Source identity check",
+      "suspect": "Possible wrong person",
+      "conflict": "Conflicting values (pending review)",
+      "status": {
+        "accepted": "Used (no work evidence)",
+        "foreign": "No overlapping works, not used",
+        "suspect": "Possibly another person, not used"
+      }
+    }
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",

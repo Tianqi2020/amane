@@ -1,4 +1,6 @@
+import json
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Unpack, cast
 
@@ -7,8 +9,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, listed_apart
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
+from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
 from ..actor_lookup import build_actor_lookup_names, find_actors_like_name, list_actor_aliases, lookup_actors_by_name
 from ..actor_person import (
@@ -409,6 +413,76 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 .order_by(col(Metadata.number))
             )
             return [str(number) for number in (await session.exec(stmt)).all()]
+
+    async def get_actor_film_refs(self, actor_id: int, exclude_actor_ids: Sequence[int] = ()) -> FilmRefs:
+        """该演员出演的影片 (番号、各来源的原文标题、发行日), 供站点结果的作品比对.
+
+        ``exclude_actor_ids`` 是页面那位的实体: 影片的**同一个来源快照的同一份出演名单**
+        (``Metadata.raw[site].actors``, 旧 NFO 不算) 里同时有该演员与这些实体的名字时, 两者必是不同的人, 这部片不算证据.
+        只在别处 (旧 NFO、不同来源) 并列出现的, 可能是库里的错挂或同一人, 仍算.
+        影片全被这样排除时 ``shared_only`` 为真. 不读完整 raw: 标题由 SQLite 的 ``json_each`` 只取各快照的 ``title``,
+        名单只对与页面那位同片的影片读.
+        """
+        excluded = [other for other in dict.fromkeys(exclude_actor_ids) if other != actor_id]
+        snapshots = func.json_each(col(Metadata.raw)).table_valued("value")
+        titles = (
+            select(func.json_group_array(func.json_extract(snapshots.c.value, "$.title")))
+            .select_from(snapshots)
+            .scalar_subquery()
+        )
+        async with self._session() as session:
+            base = select(Metadata.id, Metadata.number, Metadata.title, Metadata.release).join(
+                MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id)
+            )
+            rows = (await session.exec(base.where(col(MetadataActor.actor_id) == actor_id))).all()
+            site_titles = dict(
+                (
+                    await session.exec(
+                        select(Metadata.id, titles)
+                        .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                        .where(col(MetadataActor.actor_id) == actor_id)
+                    )
+                ).all()
+            )
+            same_list = await self._films_sharing_a_cast_list(session, actor_id, excluded) if excluded else set()
+        kept = [row for row in rows if row[0] not in same_list]
+        refs = build_film_refs(
+            (str(number), [title, *_json_strings(site_titles.get(film_id))], release)
+            for film_id, number, title, release in kept
+        )
+        if rows and not kept:
+            return FilmRefs(shared_only=True, excluded_ids=tuple(excluded))
+        return replace(refs, excluded_ids=tuple(excluded))
+
+    @staticmethod
+    async def _films_sharing_a_cast_list(session: AsyncSession, actor_id: int, excluded: Sequence[int]) -> set[int]:
+        """``actor_id`` 与 ``excluded`` 里的实体在同一个来源快照的出演名单里同时出现的影片 id."""
+        names: dict[int, set[str]] = {}
+        for owner, name in (
+            await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_([actor_id, *excluded])))
+        ).all():
+            if owner is not None:
+                names.setdefault(owner, set()).add(match_key(name))
+        for owner, name in (
+            await session.exec(
+                select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_([actor_id, *excluded]))
+            )
+        ).all():
+            if owner is not None:
+                names.setdefault(owner, set()).add(match_key(name))
+        mine = names.get(actor_id, set())
+        theirs = set().union(*(names.get(other, set()) for other in excluded))
+        co_films = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(excluded))
+        candidates = select(col(MetadataActor.metadata_id)).where(
+            col(MetadataActor.actor_id) == actor_id, col(MetadataActor.metadata_id).in_(co_films)
+        )
+        found: set[int] = set()
+        for film_id, raw in (
+            await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(candidates)))
+        ).all():
+            if film_id is not None and listed_apart(cast_list_keys(raw or {}), mine, theirs):
+                found.add(film_id)
+        return found
 
     async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
         """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
@@ -961,3 +1035,14 @@ class FacetsRepoMixin(RepositoryMixinBase):
             await session.delete(comment)
             await session.commit()
             return True
+
+
+def _json_strings(value: object) -> list[object]:
+    """``json_group_array`` 的结果 (JSON 文本) 解成列表; 写坏的当空."""
+    if not isinstance(value, str):
+        return []
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return []
+    return parsed if isinstance(parsed, list) else []

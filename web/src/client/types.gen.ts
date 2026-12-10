@@ -68,6 +68,44 @@ export type ActorBatchResponse = {
 export type ActorField = 'gender' | 'birthday' | 'birthplace' | 'height' | 'bust' | 'waist' | 'hip' | 'cup' | 'overview' | 'tagline' | 'image_urls' | 'aliases';
 
 /**
+ * ActorFieldReviewResponse
+ *
+ * 多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做).
+ */
+export type ActorFieldReviewResponse = {
+    /**
+     * Field
+     */
+    field: string;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Candidates
+     */
+    candidates: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Kept Value
+     */
+    kept_value?: string | number | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
  * ActorGender
  *
  * 演员性别 - 用于展示与按站裁剪刮削源.
@@ -108,6 +146,66 @@ export type ActorGenderBatchResponse = {
      * 不存在的演员 id 数
      */
     missing: number;
+};
+
+/**
+ * ActorIdentityRecordResponse
+ *
+ * 一个站点结果的身份核对判定与依据 (只读).
+ */
+export type ActorIdentityRecordResponse = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Evidence
+     */
+    evidence: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Common Films
+     */
+    common_films: number;
+    /**
+     * Listed Films
+     */
+    listed_films: number;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Detail
+     */
+    detail: {
+        [key: string]: unknown;
+    };
+    /**
+     * Snapshot Fetched At
+     */
+    snapshot_fetched_at?: string | null;
+    /**
+     * Assessed At
+     */
+    assessed_at: string;
+};
+
+/**
+ * ActorIdentityResponse
+ */
+export type ActorIdentityResponse = {
+    /**
+     * Records
+     */
+    records: Array<ActorIdentityRecordResponse>;
+    /**
+     * Reviews
+     */
+    reviews: Array<ActorFieldReviewResponse>;
 };
 
 /**
@@ -14523,6 +14621,36 @@ export type UpdateActorResponses = {
 };
 
 export type UpdateActorResponse = UpdateActorResponses[keyof UpdateActorResponses];
+
+export type GetActorIdentityData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/identity';
+};
+
+export type GetActorIdentityErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetActorIdentityError = GetActorIdentityErrors[keyof GetActorIdentityErrors];
+
+export type GetActorIdentityResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActorIdentityResponse;
+};
+
+export type GetActorIdentityResponse = GetActorIdentityResponses[keyof GetActorIdentityResponses];
 
 export type SetActorLocksData = {
     body: ActorLocksRequest;
