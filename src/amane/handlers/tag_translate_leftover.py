@@ -21,7 +21,7 @@ import structlog
 
 from ..config import HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
-from ..db.models import FacetKind
+from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, MetadataFacetChange
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
@@ -370,7 +370,14 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
             for film in films
             if wanted & set(film.tags)
         ]
-        return {change.metadata_id for change in await self._repo.set_film_tags(changes)} if changes else set()
+        return (
+            {
+                change.metadata_id
+                for change in await self._repo.set_film_tags(changes, source=TaskType.TAG_TRANSLATE_LEFTOVER.value)
+            }
+            if changes
+            else set()
+        )
 
     @staticmethod
     def _tally(result: TagTranslateLeftoverResult) -> None:

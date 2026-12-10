@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 import structlog
 
 from ..config import HotSettings
-from ..db.models import FacetKind
+from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetDedupEntity, FacetRename, MechanicalTagTranslation, MetadataFacetChange
 from ..db.repository import Repository
 from ..enums import Language
@@ -185,7 +185,10 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                 )
                 for rename in renames:
                     reverted[rename].append(film.metadata_id)
-        applied = {change.metadata_id for change in await self._repo.set_film_tags(values)}
+        applied = {
+            change.metadata_id
+            for change in await self._repo.set_film_tags(values, source=TaskType.TAG_TRANSLATION_REPAIR.value)
+        }
         for (old, new), metadata_ids in sorted(reverted.items()):
             run.add(
                 [FacetRename(kind=FacetKind.TAG, old=old, new=new)],
@@ -275,7 +278,10 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             )
             for tag in gone:
                 dropped[tag].append(film.metadata_id)
-        applied = {change.metadata_id for change in await self._repo.set_film_tags(values)}
+        applied = {
+            change.metadata_id
+            for change in await self._repo.set_film_tags(values, source=TaskType.TAG_TRANSLATION_REPAIR.value)
+        }
         for tag, metadata_ids in sorted(dropped.items()):
             run.add(
                 [FacetRename(kind=FacetKind.TAG, old=tag, new=wanted[tag])],

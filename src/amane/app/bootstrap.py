@@ -17,6 +17,7 @@ from ..config.token import resolve_api_token, resolve_image_token
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
+from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LibraryTaskLocks
@@ -113,6 +114,7 @@ class AppSession:
         if embeddings is not None:
             await embeddings.close()
         await self._engine.dispose()
+        set_archive_dir(None)
         set_journal(ChangeJournal(None))
         logger.info("amane service stopped")
 
@@ -138,6 +140,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     set_journal(journal)
     if hot.test_mode.enabled:
         logger.warning("test mode enabled: library changes are journaled and originals are preserved")
+
+    # 被覆盖 / 被移除前的快照与字段改动记录 (追加 jsonl), 在数据目录下.
+    set_archive_dir(cold.data_dir / ARCHIVE_DIRNAME)
 
     plugin_manager = PluginManager.discover(cold.data_dir)
     for failure in plugin_manager.failures:

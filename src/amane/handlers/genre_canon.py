@@ -17,7 +17,7 @@ import structlog
 
 from ..config import HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
-from ..db.models import FacetKind, GenreMapping
+from ..db.models import FacetKind, GenreMapping, TaskType
 from ..db.repo_types import GenreReviewDraft, MetadataFacetChange, TagFilmRaw
 from ..db.repository import Repository
 from ..enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
@@ -402,7 +402,9 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
             if payload.dry_run:
                 result.films_changed += len(changes)
             else:
-                result.films_changed += len(await self._repo.set_film_tags(changes))
+                result.films_changed += len(
+                    await self._repo.set_film_tags(changes, source=TaskType.GENRE_CANONICALIZE.value)
+                )
         result.tags_before = len(before)
         result.tags_after = len(after)
         result.mapped, result.attr_dropped, result.kept = counts.mapped, counts.attr_dropped, counts.kept

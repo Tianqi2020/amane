@@ -1,3 +1,4 @@
+import copy
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
@@ -43,6 +44,7 @@ from ..models import (
     metadata_number_predicate,
     metadata_vr_predicate,
 )
+from ..raw_archive import REASON_MERGE_DISCARDED, archive_raw_changes, archive_snapshot, record_field_change
 from ..repo_types import (
     MetadataFields,
     MetadataMatchGroup,
@@ -129,6 +131,9 @@ def _merge_raw_snapshots(
             merged.setdefault(site, dict(snapshot))
     return merged
 
+
+#: 手改字段时不记改前改后的键: ``raw`` 有自己的快照归档, ``field_sources`` 只是来源记账.
+_UNTRACKED_FIELDS = frozenset({"raw", "field_sources"})
 
 # 锁字段 (MetadataField) ↔ Metadata 列名; 仅 extrafanart / score 两名不同.
 _LOCK_FIELD_COLUMN: dict[MetadataField, str] = {
@@ -604,6 +609,15 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     fields["raw"] = {**kept_raw, **incoming_raw}
                 elif incoming_raw is None and kept_raw != (existing.raw or {}):
                     fields["raw"] = kept_raw
+                # 快照被覆盖 / 整份替换 / 错片站删除之前先归档 (内容没变不写).
+                archive_raw_changes(
+                    kind="metadata",
+                    subject_id=existing.id,
+                    subject=existing.number,
+                    old=existing.raw,
+                    new=fields.get("raw", existing.raw),
+                    drop_sites=drop_raw_sites,
+                )
                 _write_columns(existing, fields)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
                 existing.updated_at = _utcnow()
@@ -707,6 +721,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if "field_sources" in updates:
             metadata.field_sources = updates["field_sources"]
         if "raw" in updates:
+            archive_raw_changes(
+                kind="metadata",
+                subject_id=metadata.id,
+                subject=metadata.number,
+                old=metadata.raw,
+                new=updates["raw"],
+            )
             metadata.raw = updates["raw"]
         _flag_ordered(metadata, updates)
         metadata.rating = _derive_rating(metadata, self._current_rating_config())
@@ -741,9 +762,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return None
+            # 手改字段留改前改后记录 (自动写入由各任务自己记).
+            tracked = [key for key in updates if key not in _UNTRACKED_FIELDS] if mode is WriteMode.MANUAL else []
+            old_values = {key: copy.deepcopy(getattr(metadata, key)) for key in tracked}
             before = await self._write_metadata_fields(
                 session, metadata, updates, mode=mode, actor_genders=actor_genders, tag_glyph_target=tag_glyph_target
             )
+            for key in tracked:
+                record_field_change(
+                    kind="metadata",
+                    subject_id=metadata.id,
+                    subject=metadata.number,
+                    field=key,
+                    before=old_values[key],
+                    after=getattr(metadata, key),
+                    source="manual",
+                )
             await session.commit()
             await session.refresh(metadata)
             changed = _image_signature(metadata) != before
@@ -907,6 +941,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if target.discarded_at is not None or any(source.discarded_at is not None for source in sources):
                 raise ValueError("已弃置的影片不能合并, 请先撤销弃置")
 
+            # 目标已有同站而内容不同的来源快照会被丢弃 (先到先得): 先归档.
+            seen: dict[str, Any] = dict(target.raw or {})
+            for source in sources:
+                for site, snapshot in (source.raw or {}).items():
+                    if site not in seen:
+                        seen[site] = snapshot
+                    elif seen[site] != snapshot:
+                        archive_snapshot(
+                            kind="metadata",
+                            subject_id=target.id,
+                            subject=target.number,
+                            site=site,
+                            reason=REASON_MERGE_DISCARDED,
+                            payload=snapshot,
+                            extra={"source_id": source.id, "source_number": source.number},
+                        )
             target.raw = _merge_raw_snapshots(target.raw or {}, [source.raw or {} for source in sources])
             if target.user_rating is None:
                 target.user_rating = next((s.user_rating for s in sources if s.user_rating is not None), None)
