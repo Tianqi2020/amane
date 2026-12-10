@@ -4,9 +4,11 @@
 """
 
 import asyncio
+import math
 import random
 import re
 import time
+from datetime import UTC
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
@@ -57,10 +59,14 @@ def parse_retry_after(value: str | None, *, now: float | None = None) -> float |
     else:
         try:
             when = parsedate_to_datetime(text)
-        except TypeError, ValueError:
+            if (
+                when.tzinfo is None
+            ):  # ``-0000`` 等无时区写法: 按 UTC 算 (朴素 datetime 的 timestamp() 在 Windows 上可能抛 OSError)
+                when = when.replace(tzinfo=UTC)
+            seconds = when.timestamp() - (time.time() if now is None else now)
+        except TypeError, ValueError, OverflowError, OSError:
             return None
-        seconds = when.timestamp() - (time.time() if now is None else now)
-    return seconds if seconds > 0 else None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
 
 
 _DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1

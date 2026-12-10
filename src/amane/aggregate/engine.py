@@ -1514,14 +1514,19 @@ async def _collect_rescue(
             # 每个站各有自己的截止时刻: 起点 + 时限 + 它已排队的时间 (排队中的站截止时刻随时间后移).
             deadlines = {task: started + RESCUE_TIMEOUT + clocks[key].waited(now) for task, key in pending.items()}
             for task, deadline in deadlines.items():
+                if task.done():
+                    continue
                 if deadline <= now:
                     timed_out.append(pending.pop(task))
                     task.cancel()
             if not pending:
                 break
-            done, _ = await asyncio.wait(
-                pending, timeout=min(deadlines[task] for task in pending) - now, return_when=asyncio.FIRST_COMPLETED
-            )
+            # 排队中的站截止时刻本来就会后移: 睡眠下限 1 秒, 不因临近的截止时刻空转.
+            remaining = [
+                max(deadlines[task] - now, 1.0) if clocks[key].queueing else deadlines[task] - now
+                for task, key in pending.items()
+            ]
+            done, _ = await asyncio.wait(pending, timeout=min(remaining), return_when=asyncio.FIRST_COMPLETED)
             # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒 (不含排队) 内也有动静.
             for task in done:
                 del pending[task]
@@ -1562,9 +1567,13 @@ async def _collect_rescue(
             missing = failures.get(key) is FailureReason.NOT_FOUND
             if not missing:
                 state.failed.append(key)
-            if clocks[key].timed_out:
-                # 在共享门前排队超过上限, 一次请求也没发出去: 与取回超时区分开.
+            gate_reason = _gate_abort_reason(clocks[key], failures.get(key))
+            if gate_reason == "queue_timeout":
+                # 最终失败就是在共享门前排队超过上限 (一次请求也没发出去): 与取回超时区分开.
                 state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "queue_timeout")
+                continue
+            if gate_reason == "cooldown":
+                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, "cooldown")
                 continue
             state.rescue_reports[key] = RescueSiteReport(
                 node.site,
@@ -1609,6 +1618,12 @@ async def _collect_rescue(
         report = state.rescue_reports.get(key)
         if report is not None and (queued := round(clock.waited(), 1)) > 0:
             report.queue_seconds = queued
+
+
+def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str | None:
+    """最终失败确实出在共享门上 (排队超限 / 限速冷却) 时给出原因; 门放弃过、但后来请求成功或别的原因失败时不算."""
+    expected = {"queue_timeout": FailureReason.TIMEOUT, "cooldown": FailureReason.RATE_LIMITED}.get(clock.abort or "")
+    return clock.abort if expected is not None and failure is expected else None
 
 
 def _comparable(views: Sequence[SiteView]) -> bool:
