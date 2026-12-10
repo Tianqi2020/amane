@@ -162,6 +162,9 @@
       "not_found": "兜底来源 {{site}}: 没查到 (存档里没有快照 / 站内查无此片)",
       "failed": "兜底来源 {{site}}: 请求出错",
       "timeout": "兜底来源 {{site}}: 第三段总时限到了, 没来得及请求",
+      "fetchTimeout": "兜底来源 {{site}}: 取回超时 (时限不含存档门前排队的时间), 已放弃",
+      "queueTimeout": "兜底来源 {{site}}: 在存档门前排队超过上限, 没能发出请求",
+      "queued": " (在存档门前排队 {{seconds}} 秒)",
       "skipped": "兜底来源 {{site}}: 未请求 ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "它能补的字段都已有值",

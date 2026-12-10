@@ -180,6 +180,9 @@
       "not_found": "Rescue source {{site}}: not found (no archived snapshot / no such film on the site)",
       "failed": "Rescue source {{site}}: request failed",
       "timeout": "Rescue source {{site}}: the third phase time limit was reached before it was requested",
+      "fetchTimeout": "Rescue source {{site}}: fetch timed out (the limit excludes time queued at the archive gate); given up",
+      "queueTimeout": "Rescue source {{site}}: queued at the archive gate past the limit, no request was sent",
+      "queued": " (queued {{seconds}} s at the archive gate)",
       "skipped": "Rescue source {{site}}: not requested ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "every field it may fill already has a value",

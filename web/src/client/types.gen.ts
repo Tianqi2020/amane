@@ -8588,6 +8588,10 @@ export type RescueSiteReport = {
      * Fields
      */
     fields?: Array<string>;
+    /**
+     * Queue Seconds
+     */
+    queue_seconds?: number | null;
 };
 
 /**

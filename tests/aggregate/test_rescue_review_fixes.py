@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
 from amane.aggregate import aggregate, engine
 from amane.aggregate.rescue import evidence_raw
+from amane.crawlers import archive
+from amane.crawlers.archive import ArchiveGate
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
+from amane.crawlers.queue_clock import QueueClock
 from amane.db.facet_rules import RuleEntry
 from amane.db.models import FacetRuleAction
 from amane.enums import ActorGender, MetadataField
@@ -285,3 +289,91 @@ class TestRescueProgress:
         release.set()
         await task
         assert len(marks) == 2
+
+
+class TestGateQueueNotCounted:
+    """共享主机门前的排队时间不计入每站 180 秒取回时限, 且排队有上限; 两者都记进 rescue_report."""
+
+    @staticmethod
+    def _gated(gate: ArchiveGate, name: str, hold: float, film: MediaMetadata):
+        class Gated:
+            async def fetch(self, query, options=None):
+                async def work() -> MediaMetadata:
+                    await asyncio.sleep(hold)
+                    return film
+
+                return await gate.run(0.0, work, queue_limit=archive.GATE_QUEUE_LIMIT)
+
+        return Gated()
+
+    @pytest.mark.asyncio
+    async def test_queueing_does_not_use_up_the_fetch_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(engine, "RESCUE_TIMEOUT", 0.45)
+        gate = ArchiveGate()
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        crawlers = {
+            **main,
+            WB: self._gated(gate, WB, 0.3, _film(plot="甲")),
+            WBO: self._gated(gate, WBO, 0.3, _film(plot="甲")),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        by_site = {r["site"]: r for r in result.rescue_report}
+        # 第二站总共用了约 0.6 秒 (> 0.45), 其中 0.3 秒是排队: 不超时.
+        assert by_site[WB]["status"] == "accepted" and by_site[WBO]["status"] in ("accepted", "unused")
+        assert "queue_seconds" not in by_site[WB] or by_site[WB]["queue_seconds"] is None
+        assert 0.2 <= by_site[WBO]["queue_seconds"] < 0.6
+
+    @pytest.mark.asyncio
+    async def test_own_slowness_still_times_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(engine, "RESCUE_TIMEOUT", 0.2)
+        gate = ArchiveGate()
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        crawlers = {**main, WB: self._gated(gate, WB, 30, _film(plot="甲"))}
+        result = await _run(crawlers, [WB])
+        (report,) = result.rescue_report
+        assert report["status"] == "timeout" and report["reason"] == "fetch_timeout"
+
+    @pytest.mark.asyncio
+    async def test_queue_limit_is_recorded_as_queue_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(archive, "GATE_QUEUE_LIMIT", 0.15)
+        gate = ArchiveGate()
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        crawlers = {
+            **main,
+            WB: self._gated(gate, WB, 0.6, _film(plot="甲")),
+            WBO: self._gated(gate, WBO, 0.01, _film(plot="甲")),
+        }
+        result = await _run(crawlers, [WB, WBO])
+        by_site = {r["site"]: r for r in result.rescue_report}
+        assert by_site[WB]["status"] == "accepted"
+        assert by_site[WBO]["status"] == "timeout" and by_site[WBO]["reason"] == "queue_timeout"
+        assert by_site[WBO]["queue_seconds"] >= 0.14
+
+
+class TestGateReasons:
+    def test_queue_timeout_label_requires_matching_final_failure(self) -> None:
+        clock = QueueClock()
+        clock.abort = "queue_timeout"
+        assert engine._gate_abort_reason(clock, FailureReason.TIMEOUT) == "queue_timeout"
+        # 门放弃过, 但最终失败是别的原因 (后来的请求撞上别的错误): 不标排队超时.
+        assert engine._gate_abort_reason(clock, FailureReason.NETWORK) is None
+        assert engine._gate_abort_reason(clock, None) is None
+        clock.abort = "cooldown"
+        assert engine._gate_abort_reason(clock, FailureReason.RATE_LIMITED) == "cooldown"
+        assert engine._gate_abort_reason(clock, FailureReason.TIMEOUT) is None
+        clock.abort = None
+        assert engine._gate_abort_reason(clock, FailureReason.TIMEOUT) is None
+
+    @pytest.mark.asyncio
+    async def test_cooldown_is_reported(self) -> None:
+        gate = ArchiveGate()
+        gate.cool_down(60)
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+
+        class Cooled:
+            async def fetch(self, query, options=None):
+                return await gate.run(0.0, AsyncMock())
+
+        result = await _run({**main, WB: Cooled()}, [WB])
+        (report,) = result.rescue_report
+        assert report["status"] == "failed" and report["reason"] == "cooldown"

@@ -366,8 +366,13 @@ class HttpClient:
         *,
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
-        return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+        if fail_fast_statuses is None:
+            return await self._web.get_json(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+        return await self._web.get_json(
+            url, headers=headers, cookies=self._merge_cookies(url, cookies), fail_fast_statuses=fail_fast_statuses
+        )
 
     async def get_bytes(
         self,
@@ -375,8 +380,13 @@ class HttpClient:
         *,
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> bytes:
-        return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+        if fail_fast_statuses is None:
+            return await self._web.get_bytes(url, headers=headers, cookies=self._merge_cookies(url, cookies))
+        return await self._web.get_bytes(
+            url, headers=headers, cookies=self._merge_cookies(url, cookies), fail_fast_statuses=fail_fast_statuses
+        )
 
     async def post_json(
         self,
