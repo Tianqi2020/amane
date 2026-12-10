@@ -8,6 +8,7 @@ import pytest
 
 from amane.aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, Verdict
 from amane.db.models import (
+    LOCKED_FIELD_NOTE,
     IdentityResolution,
     IdentityReview,
     IdentityReviewStatus,
@@ -17,6 +18,7 @@ from amane.db.models import (
     NfoReviewStatus,
     TaskType,
 )
+from amane.db.repo_types import WriteMode
 from amane.enums import ActorGender, MetadataField
 from amane.handlers.conflict_rules import genders_from_raw
 from amane.handlers.legacy_nfo import judge_identity
@@ -91,9 +93,19 @@ class FakeAdjudicator:
         raise AssertionError("重试应走 try_adjudicate_identity")
 
 
-def install(app: FastAPI, adjudicator: FakeAdjudicator | None, *, translate: dict[str, str] | None = None) -> None:
-    """``translate`` 给出时, 选定的字符串取值按它翻译 (查不到的算翻译失败); 缺省原样写入."""
+def install(
+    app: FastAPI,
+    adjudicator: FakeAdjudicator | None,
+    *,
+    translate: dict[str, str] | None = None,
+    order_fields: list[MetadataField] | None = None,
+) -> None:
+    """``translate`` 给出时, 选定的字符串取值按它翻译 (查不到的算翻译失败); 缺省原样写入.
+
+    ``order_fields`` 默认置空: 这些测试验证交给大模型的流程; 按来源顺序定值的流程见 ``test_retry_ordered_fields_*``.
+    """
     app.state.runtime.current_adjudicator = lambda: adjudicator
+    app.state.runtime.config.hot.nfo_import.order_fields = [] if order_fields is None else order_fields
 
     async def translate_value(field: MetadataField, value: Any, number: str = "") -> tuple[Any, bool]:
         if translate is None:
@@ -114,9 +126,13 @@ def review(
 
 
 async def seed_fields(
-    repo: Repository, number: str = "ABC-123", *, auto_organize: bool = False
+    repo: Repository, number: str = "ABC-123", *, auto_organize: bool = False, nfo_sources: bool = False
 ) -> tuple[int, dict[MetadataField, int]]:
-    meta = await repo.upsert_metadata(number, title="中文标题", tags=["巨乳"], runtime=120, plot="人工")
+    """``nfo_sources`` 为真时标题与标签的来源记为旧 NFO (导入写下的样子); 缺省不记, 即值与来源已对不上导入的记录."""
+    sources = {"title": "local_nfo", "tags": "local_nfo"} if nfo_sources else {}
+    meta = await repo.upsert_metadata(
+        number, title="中文标题", tags=["巨乳"], runtime=120, plot="人工", field_sources=sources
+    )
     assert meta.id is not None
     # 导入时待审字段与判定过的字段都已加锁.
     await repo.set_metadata_locks(meta.id, {F.TITLE, F.TAGS, F.RUNTIME})
@@ -201,6 +217,69 @@ async def test_retry_fields_rebuilds_and_applies_like_scrape(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_retry_ordered_fields_follow_route_rule_not_the_model(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """order_fields 里的字段按该片类型当前来源顺序定值 (与刮削同口径), 不交大模型, 写库后解锁; 其余字段照旧问大模型."""
+    metadata_id, ids = await seed_fields(repo, nfo_sources=True)
+    fake = FakeAdjudicator({F.TAGS: Ruling(choice=Choice.NFO, confidence=0.9, reason="保留")})
+    install(app, fake, order_fields=[F.TITLE])
+
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE], ids[F.TAGS]]})
+
+    assert resp.status_code == 200
+    assert len(fake.calls) == 1 and {c.field for c in fake.calls[0][1]} == {F.TAGS}
+    title_row = await repo.get_nfo_review(ids[F.TITLE])
+    assert title_row is not None
+    # 网上来源 (dmm) 不在路由里 (排在路由之后), 旧 NFO 也不在 (排在最后): 网上的值胜.
+    assert (title_row.status, title_row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
+    assert title_row.reason.startswith("规则:") and title_row.confidence is None
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.title == "日本語" and "title" not in meta.locked_fields
+    assert meta.field_sources["title"] == "dmm"
+    # 问了大模型的字段 (选 NFO) 仍锁着.
+    assert "tags" in meta.locked_fields
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_ordered_field_edited_by_hand_stays_locked_and_unchanged(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """值已不是导入写下的样子 (用户手改过): 按来源顺序重定不写值、不解锁, 记为跳过, 理由写明原因, 不被「重新裁决」选中."""
+    metadata_id, ids = await seed_fields(repo, nfo_sources=True)
+    await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, title="手改标题")
+    install(app, FakeAdjudicator(), order_fields=[F.TITLE])
+
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE]]})
+
+    assert resp.status_code == 200
+    assert [(i["id"], i["outcome"]) for i in resp.json()["items"]] == [(ids[F.TITLE], "skipped")]
+    row = await repo.get_nfo_review(ids[F.TITLE])
+    assert row is not None and row.status is P and row.reason == LOCKED_FIELD_NOTE
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.title == "手改标题" and "title" in meta.locked_fields
+    assert await repo.list_unadjudicated_files() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_of_ordered_fields_works_without_adjudicator(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """全部由来源顺序定值的重试不依赖大模型; 含要问模型的字段时仍报不可用."""
+    metadata_id, ids = await seed_fields(repo, nfo_sources=True)
+    install(app, None, order_fields=[F.TITLE])
+
+    blocked = await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE], ids[F.TAGS]]})
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE]]})
+
+    assert blocked.status_code == 409
+    assert resp.status_code == 200
+    assert [i["outcome"] for i in resp.json()["items"]] == ["decided"]
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.title == "日本語" and "title" not in meta.locked_fields
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_retry_translation_failure_does_not_write(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
 ) -> None:
@@ -247,8 +326,9 @@ async def test_retry_union_writes_list_and_keeps_nfo_source(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_retry_unavailable_returns_409(client: AsyncClient, repo: Repository) -> None:
-    """走真实的取裁决器路径: 大模型裁决未启用时 current_adjudicator 为 None, 不替换也不动记录."""
+async def test_retry_unavailable_returns_409(client: AsyncClient, repo: Repository, app: FastAPI) -> None:
+    """走真实的取裁决器路径: 大模型裁决未启用时 current_adjudicator 为 None, 不替换也不动记录 (字段要问模型时)."""
+    app.state.runtime.config.hot.nfo_import.order_fields = []
     _, ids = await seed_fields(repo)
     resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE]]})
     assert resp.status_code == 409
@@ -421,8 +501,9 @@ async def test_retry_cancel_waits_for_all_units_to_release_busy(
 
     service = _retry_service(app.state.runtime)
     await service.submit(all_pending=True)
-    while len(fake.calls) < 2:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(10):
+        while len(fake.calls) < 2:
+            await asyncio.sleep(0)
     await service.cancel()
     assert service.progress.running is False
     assert service.busy_field_ids == [] and service.busy_identity_ids == []
