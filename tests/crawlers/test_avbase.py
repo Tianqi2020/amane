@@ -60,3 +60,34 @@ def test_build_images_edges(
 def test_no_image_fields_returns_empty() -> None:
     products = [{"sample_image_urls": [{"l": "https://pic.duga.jp/u/sample/1/cap/1.jpg"}]}]
     assert _build_images(products) == ([], [], [])
+
+
+def test_avbase_is_an_actors_only_rescue_source() -> None:
+    from amane.crawlers.sites.avbase import AvbaseCrawler
+    from amane.enums import MetadataField
+    from amane.plugins.models import SourceTrait
+
+    profile = AvbaseCrawler.profile()
+    assert SourceTrait.RESCUE in profile.traits
+    assert profile.rescue_fields == frozenset({MetadataField.ACTORS})
+    descriptor = profile.to_descriptor()
+    assert descriptor.rescue_fields == frozenset({"actors"}) and "rescue" in descriptor.traits
+
+
+@pytest.mark.asyncio
+async def test_unknown_number_is_not_found_not_an_unusable_result() -> None:
+    """搜不到 = 站内查无此片: 抛 NOT_FOUND, 引擎不把它记成失败站."""
+    from unittest.mock import AsyncMock
+
+    from amane.crawlers.http import HttpClient
+    from amane.crawlers.models import SearchQuery
+    from amane.crawlers.sites.avbase import AvbaseCrawler
+    from amane.net.errors import FailureReason, SourceError
+
+    web = AsyncMock()
+    web.get_text.return_value = (
+        '<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"works":[]}}}</script></html>'
+    )
+    with pytest.raises(SourceError) as info:
+        await AvbaseCrawler(HttpClient(web=web)).fetch(SearchQuery("TSTA-123"))
+    assert info.value.reason is FailureReason.NOT_FOUND

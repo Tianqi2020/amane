@@ -27,8 +27,22 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/test-mode", tags=["test-mode"])
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
-_BLOCKS_COMMIT = (TaskType.TEST_MODE_UNDO, TaskType.ORGANIZE, TaskType.DELETE)
-_BLOCKS_UNDO = (TaskType.ORGANIZE, TaskType.SCRAPE, TaskType.RESCRAPE, TaskType.DELETE, TaskType.REFRESH)
+_BLOCKS_COMMIT = (
+    TaskType.TEST_MODE_UNDO,
+    TaskType.ORGANIZE,
+    TaskType.DELETE,
+    TaskType.LEGACY_CLEANUP,
+    TaskType.DISCARD_MOVIE_NFO,
+)
+_BLOCKS_UNDO = (
+    TaskType.ORGANIZE,
+    TaskType.SCRAPE,
+    TaskType.RESCRAPE,
+    TaskType.DELETE,
+    TaskType.REFRESH,
+    TaskType.LEGACY_CLEANUP,
+    TaskType.DISCARD_MOVIE_NFO,
+)
 
 
 @router.get("")

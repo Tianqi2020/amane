@@ -1,0 +1,171 @@
+{
+ "talent": {
+  "id": 4798,
+  "primary": {
+   "id": 4806,
+   "name": "沙月恵奈",
+   "ruby": "さつきえな",
+   "order": null,
+   "url": "https://al.dmm.co.jp/?lurl=https%3A%2F%2Fwww.dmm.co.jp%2Fdigital%2Fvideoa%2F-%2Flist%2F%3D%2Farticle%3Dactress%2Fid%3D1064143%2F&af_id=hattern-990&ch=api",
+   "image_url": "https://pics.dmm.co.jp/mono/actjpgs/satuki_ena.jpg",
+   "note": "",
+   "meta": {
+    "fanza": {
+     "birthday": "1999-06-11",
+     "height": "152",
+     "bust": "85",
+     "waist": "58",
+     "hip": "86",
+     "cup": "E",
+     "hobby": "料理/ピアノ",
+     "prefectures": "千葉県",
+     "blood_type": null
+    }
+   }
+  },
+  "meta": {
+   "basic_info": {
+    "birthday": "1999-06-11",
+    "height": "152",
+    "bust": "85",
+    "waist": "58",
+    "hip": "86",
+    "cup": "E",
+    "hobby": "料理/ピアノ",
+    "prefectures": "千葉県",
+    "blood_type": "A"
+   }
+  },
+  "actors": [
+   {
+    "name": "沙月恵奈"
+   },
+   {
+    "name": "牧恵奈"
+   }
+  ]
+ },
+ "works": [
+  {
+   "work_id": "UMD-1043",
+   "min_date": "Fri Mar 05 2027 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "SAVR-1278",
+   "min_date": "Sat Jan 09 2027 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "MKMP-788",
+   "min_date": "Sat Jan 09 2027 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "MKMP-782",
+   "min_date": "Sat Jan 09 2027 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "BBSS-108",
+   "min_date": "Fri Jan 08 2027 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "MIZD-579",
+   "min_date": "Wed Dec 30 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "KWBD-446",
+   "min_date": "Wed Dec 30 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "RLMP-038",
+   "min_date": "Sat Dec 19 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "MKMP-779",
+   "min_date": "Sat Dec 19 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "DAZD-322",
+   "min_date": "Fri Dec 18 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "AQUFRO-014",
+   "min_date": "Fri Dec 11 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "VRKM-1931",
+   "min_date": "Tue Dec 08 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "SAVR-1263",
+   "min_date": "Sun Dec 06 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "RLMP-037",
+   "min_date": "Sat Dec 05 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "MKMP-780",
+   "min_date": "Sat Dec 05 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "VRKM-1933",
+   "min_date": "Fri Dec 04 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "FCDSS-120",
+   "min_date": "Thu Dec 03 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "VRKM-1929",
+   "min_date": "Wed Dec 02 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "SAVR-1253",
+   "min_date": "Sun Nov 29 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "YSAD-057",
+   "min_date": "Sat Nov 28 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "VRKM-1911",
+   "min_date": "Sat Nov 28 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "UNT-017",
+   "min_date": "Fri Nov 27 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "BMW-371",
+   "min_date": "Fri Nov 27 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "ATKD-451",
+   "min_date": "Fri Nov 27 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "SXAR-034",
+   "min_date": "Thu Nov 26 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "VRKM-1916",
+   "min_date": "Mon Nov 23 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "RLMP-032",
+   "min_date": "Sat Nov 21 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "MDBK-438",
+   "min_date": "Sat Nov 21 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "CHIB-007",
+   "min_date": "Sat Nov 21 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  },
+  {
+   "work_id": "VOBB-060",
+   "min_date": "Fri Nov 20 2026 09:00:00 GMT+0900 (Japan Standard Time)"
+  }
+ ],
+ "total": 1730
+}

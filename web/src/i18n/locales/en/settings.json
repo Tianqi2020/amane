@@ -23,9 +23,11 @@
     "test_mode": "Test mode",
     "discard": "Discard",
     "facet_dedup": "Duplicate names",
-    "video_info": "Duration check"
+    "video_info": "Duration check",
+    "legacy_cleanup": "Legacy file cleanup"
   },
   "sections": {
+    "legacy_cleanup": "Old NFOs, images, trailers and thumbnail tracks left in the source folders after organizing. Everything is off by default; cleanup only moves files into the source library's recycle folder (restorable in the library's Replaced images trash), and old NFOs are also kept as a copy in the data directory",
     "rating": "Movie ratings are combined from all sources. Changes recompute every movie in the background; movies with a locked rating keep the locked value; NFO files already written are not rewritten",
     "video_info": "When a file's actual duration differs from the film's listed runtime (minutes) by more than the tolerance, it goes to Review, Video identity. The tolerance is the larger of the percentage and the minutes. After saving, existing data is re-judged in the background with the new values (stored durations and runtimes only, no rescraping): pending records that no longer exceed are withdrawn, newly exceeding ones are added, and records you already handled are left alone",
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
@@ -158,6 +160,11 @@
             "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
+            "wayback_dmm": "Archive: DMM",
+            "wayback_official": "Archive: Official",
+            "avwiki": "AV-wiki",
+            "sougouwiki_film": "Wiki: Amateur Sougou",
+            "minnano_film": "Minnano AV: Film",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -205,6 +212,11 @@
               "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
+              "wayback_dmm": "Archive: DMM",
+              "wayback_official": "Archive: Official",
+              "avwiki": "AV-wiki",
+              "sougouwiki_film": "Wiki: Amateur Sougou",
+              "minnano_film": "Minnano AV: Film",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -275,6 +287,11 @@
             "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
+            "wayback_dmm": "Archive: DMM",
+            "wayback_official": "Archive: Official",
+            "avwiki": "AV-wiki",
+            "sougouwiki_film": "Wiki: Amateur Sougou",
+            "minnano_film": "Minnano AV: Film",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -322,6 +339,11 @@
               "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
+              "wayback_dmm": "Archive: DMM",
+              "wayback_official": "Archive: Official",
+              "avwiki": "AV-wiki",
+              "sougouwiki_film": "Wiki: Amateur Sougou",
+              "minnano_film": "Minnano AV: Film",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -402,6 +424,11 @@
           "sougouwiki": "sougouwiki",
           "theporndb": "theporndb",
           "waap": "waap",
+          "wayback_dmm": "Archive: DMM",
+          "wayback_official": "Archive: Official",
+          "avwiki": "AV-wiki",
+          "sougouwiki_film": "Wiki: Amateur Sougou",
+          "minnano_film": "Minnano AV: Film",
           "wikipedia": "wikipedia",
           "xcity": "xcity",
           "1pondo": "1pondo",
@@ -531,8 +558,8 @@
         }
       },
       "content_routes": {
-        "label": "Type Routes",
-        "description": "Sources and default priority by content type",
+        "label": "Source order (by type)",
+        "description": "Which sites are queried for each content type and in what order; sites listed first are used first. Drag the legacy NFO within the list to change its position; when it is not listed it ranks last. Default order: studio site > DMM, MGS > JavLibrary > JavBus, JavDB > legacy NFO",
         "options": {
           "censored": "Censored",
           "uncensored": "Uncensored",
@@ -579,6 +606,11 @@
             "sougouwiki": "sougouwiki",
             "theporndb": "theporndb",
             "waap": "waap",
+            "wayback_dmm": "Archive: DMM",
+            "wayback_official": "Archive: Official",
+            "avwiki": "AV-wiki",
+            "sougouwiki_film": "Wiki: Amateur Sougou",
+            "minnano_film": "Minnano AV: Film",
             "wikipedia": "wikipedia",
             "xcity": "xcity",
             "1pondo": "1pondo",
@@ -626,6 +658,11 @@
               "sougouwiki": "sougouwiki",
               "theporndb": "theporndb",
               "waap": "waap",
+              "wayback_dmm": "Archive: DMM",
+              "wayback_official": "Archive: Official",
+              "avwiki": "AV-wiki",
+              "sougouwiki_film": "Wiki: Amateur Sougou",
+              "minnano_film": "Minnano AV: Film",
               "wikipedia": "wikipedia",
               "xcity": "xcity",
               "1pondo": "1pondo",
@@ -636,6 +673,270 @@
               "nagae": "nagae",
               "heyzo": "heyzo"
             }
+          }
+        }
+      },
+      "rescue_routes": {
+        "label": "Rescue sources (third phase)",
+        "description": "Fallback sources per content type: requested in this order only when the first two phases leave key fields empty; they fill empty fields only and do not take part in field priority",
+        "options": {
+          "censored": "Censored",
+          "uncensored": "Uncensored",
+          "chinese": "Chinese",
+          "western": "Western",
+          "fc2": "FC2",
+          "amateur": "Amateur",
+          "hentai": "Hentai"
+        },
+        "$": {
+          "options": {
+            "airav": "airav",
+            "aurora": "aurora",
+            "avbase": "avbase",
+            "avsox": "avsox",
+            "c0930": "c0930",
+            "dahlia": "dahlia",
+            "deeps": "deeps",
+            "dmm": "dmm",
+            "faleno": "faleno",
+            "fc2": "fc2",
+            "fc2club": "fc2club",
+            "fc2ppvdb": "fc2ppvdb",
+            "freejavbt": "freejavbt",
+            "getchu": "getchu",
+            "gfriends": "gfriends",
+            "giga": "giga",
+            "gloryquest": "gloryquest",
+            "h0930": "h0930",
+            "h4610": "h4610",
+            "iqqtv": "iqqtv",
+            "jav321": "jav321",
+            "javbus": "javbus",
+            "javdb": "javdb",
+            "javlibrary": "javlibrary",
+            "kin8": "kin8",
+            "local_nfo": "Legacy NFO",
+            "mgstage": "mgstage",
+            "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
+            "official": "official",
+            "prestige": "prestige",
+            "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
+            "theporndb": "theporndb",
+            "waap": "waap",
+            "wayback_dmm": "Archive: DMM",
+            "wayback_official": "Archive: Official",
+            "avwiki": "AV-wiki",
+            "sougouwiki_film": "Wiki: Amateur Sougou",
+            "minnano_film": "Minnano AV: Film",
+            "wikipedia": "wikipedia",
+            "xcity": "xcity",
+            "1pondo": "1pondo",
+            "caribbeancom": "caribbeancom",
+            "10musume": "10musume",
+            "pacopacomama": "pacopacomama",
+            "muramura": "muramura",
+            "nagae": "nagae",
+            "heyzo": "heyzo"
+          },
+          "$": {
+            "options": {
+              "airav": "airav",
+              "aurora": "aurora",
+              "avbase": "avbase",
+              "avsox": "avsox",
+              "c0930": "c0930",
+              "dahlia": "dahlia",
+              "deeps": "deeps",
+              "dmm": "dmm",
+              "faleno": "faleno",
+              "fc2": "fc2",
+              "fc2club": "fc2club",
+              "fc2ppvdb": "fc2ppvdb",
+              "freejavbt": "freejavbt",
+              "getchu": "getchu",
+              "gfriends": "gfriends",
+              "giga": "giga",
+              "gloryquest": "gloryquest",
+              "h0930": "h0930",
+              "h4610": "h4610",
+              "iqqtv": "iqqtv",
+              "jav321": "jav321",
+              "javbus": "javbus",
+              "javdb": "javdb",
+              "javlibrary": "javlibrary",
+              "kin8": "kin8",
+              "local_nfo": "Legacy NFO",
+              "mgstage": "mgstage",
+              "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
+              "official": "official",
+              "prestige": "prestige",
+              "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
+              "theporndb": "theporndb",
+              "waap": "waap",
+              "wayback_dmm": "Archive: DMM",
+              "wayback_official": "Archive: Official",
+              "avwiki": "AV-wiki",
+              "sougouwiki_film": "Wiki: Amateur Sougou",
+              "minnano_film": "Minnano AV: Film",
+              "wikipedia": "wikipedia",
+              "xcity": "xcity",
+              "1pondo": "1pondo",
+              "caribbeancom": "caribbeancom",
+              "10musume": "10musume",
+              "pacopacomama": "pacopacomama",
+              "muramura": "muramura",
+              "nagae": "nagae",
+              "heyzo": "heyzo"
+            }
+          }
+        }
+      },
+      "preferred_sites": {
+        "label": "Preferred sources (by type)",
+        "description": "When these sites have a value they are used first, which keeps the wording consistent across similar films (censored defaults to DMM); when a site has no entry, matched the wrong film, returns garbled text, or its masked words cannot be restored, the source order applies",
+        "options": {
+          "censored": "Censored",
+          "uncensored": "Uncensored",
+          "chinese": "Chinese",
+          "western": "Western",
+          "fc2": "FC2",
+          "amateur": "Amateur",
+          "hentai": "Hentai"
+        },
+        "$": {
+          "options": {
+            "airav": "airav",
+            "aurora": "aurora",
+            "avbase": "avbase",
+            "avsox": "avsox",
+            "c0930": "c0930",
+            "dahlia": "dahlia",
+            "deeps": "deeps",
+            "dmm": "dmm",
+            "faleno": "faleno",
+            "fc2": "fc2",
+            "fc2club": "fc2club",
+            "fc2ppvdb": "fc2ppvdb",
+            "freejavbt": "freejavbt",
+            "getchu": "getchu",
+            "gfriends": "gfriends",
+            "giga": "giga",
+            "gloryquest": "gloryquest",
+            "h0930": "h0930",
+            "h4610": "h4610",
+            "iqqtv": "iqqtv",
+            "jav321": "jav321",
+            "javbus": "javbus",
+            "javdb": "javdb",
+            "javlibrary": "javlibrary",
+            "kin8": "kin8",
+            "local_nfo": "Legacy NFO",
+            "mgstage": "mgstage",
+            "minnano": "minnano",
+            "mousouzoku": "mousouzoku",
+            "official": "official",
+            "prestige": "prestige",
+            "r18dev": "r18dev",
+            "sougouwiki": "sougouwiki",
+            "theporndb": "theporndb",
+            "waap": "waap",
+            "wayback_dmm": "Archive: DMM",
+            "wayback_official": "Archive: Official",
+            "avwiki": "AV-wiki",
+            "sougouwiki_film": "Wiki: Amateur Sougou",
+            "minnano_film": "Minnano AV: Film",
+            "wikipedia": "wikipedia",
+            "xcity": "xcity",
+            "1pondo": "1pondo",
+            "caribbeancom": "caribbeancom",
+            "10musume": "10musume",
+            "pacopacomama": "pacopacomama",
+            "muramura": "muramura",
+            "nagae": "nagae",
+            "heyzo": "heyzo"
+          },
+          "$": {
+            "options": {
+              "airav": "airav",
+              "aurora": "aurora",
+              "avbase": "avbase",
+              "avsox": "avsox",
+              "c0930": "c0930",
+              "dahlia": "dahlia",
+              "deeps": "deeps",
+              "dmm": "dmm",
+              "faleno": "faleno",
+              "fc2": "fc2",
+              "fc2club": "fc2club",
+              "fc2ppvdb": "fc2ppvdb",
+              "freejavbt": "freejavbt",
+              "getchu": "getchu",
+              "gfriends": "gfriends",
+              "giga": "giga",
+              "gloryquest": "gloryquest",
+              "h0930": "h0930",
+              "h4610": "h4610",
+              "iqqtv": "iqqtv",
+              "jav321": "jav321",
+              "javbus": "javbus",
+              "javdb": "javdb",
+              "javlibrary": "javlibrary",
+              "kin8": "kin8",
+              "local_nfo": "Legacy NFO",
+              "mgstage": "mgstage",
+              "minnano": "minnano",
+              "mousouzoku": "mousouzoku",
+              "official": "official",
+              "prestige": "prestige",
+              "r18dev": "r18dev",
+              "sougouwiki": "sougouwiki",
+              "theporndb": "theporndb",
+              "waap": "waap",
+              "wayback_dmm": "Archive: DMM",
+              "wayback_official": "Archive: Official",
+              "avwiki": "AV-wiki",
+              "sougouwiki_film": "Wiki: Amateur Sougou",
+              "minnano_film": "Minnano AV: Film",
+              "wikipedia": "wikipedia",
+              "xcity": "xcity",
+              "1pondo": "1pondo",
+              "caribbeancom": "caribbeancom",
+              "10musume": "10musume",
+              "pacopacomama": "pacopacomama",
+              "muramura": "muramura",
+              "nagae": "nagae",
+              "heyzo": "heyzo"
+            }
+          }
+        }
+      },
+      "preferred_fields": {
+        "label": "Fields that use preferred sources",
+        "description": "Which fields take the preferred sources' value first; other fields follow the source order. Actors and release date do not apply",
+        "options": {
+          "title": "Title",
+          "tags": "Tags",
+          "runtime": "Runtime",
+          "directors": "Directors",
+          "series": "Series",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "plot": "Plot"
+        },
+        "$": {
+          "options": {
+            "title": "Title",
+            "tags": "Tags",
+            "runtime": "Runtime",
+            "directors": "Directors",
+            "series": "Series",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "plot": "Plot"
           }
         }
       }
@@ -694,7 +995,7 @@
       },
       "male_actors": {
         "label": "Write male actors to NFO",
-        "description": "When off, the NFO lists only female and gender-unknown actors (gender comes from the actor library); turn on to write everyone"
+        "description": "When off, the NFO lists only female and gender-unknown actors; actors marked male (in the actor library, or explicitly by a site or actor profile with no female evidence) are left out; turn on to write everyone"
       },
       "series_folder_check": {
         "label": "Check series folder",
@@ -733,7 +1034,7 @@
       },
       "llm_enabled": {
         "label": "Resolve conflicts with an LLM",
-        "description": "Ask an LLM when a legacy NFO disagrees with scraped data; when off or without a key, every conflict goes to manual review"
+        "description": "Ask an LLM when a legacy NFO disagrees with scraped data (except fields decided by source order, and the release date); when off or without a key, every conflict goes to manual review"
       },
       "api_key": {
         "label": "API key",
@@ -762,6 +1063,32 @@
       "min_confidence": {
         "label": "Confidence threshold",
         "description": "Rulings below this confidence (0–1) go to manual review"
+      },
+      "order_fields": {
+        "label": "Fields decided by source order",
+        "description": "When a legacy NFO disagrees with scraped data, these fields are decided directly by the source order without asking an LLM. Actors and release date have dedicated rules and are not selectable",
+        "options": {
+          "title": "Title",
+          "tags": "Tags",
+          "runtime": "Runtime",
+          "directors": "Directors",
+          "series": "Series",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "plot": "Plot"
+        },
+        "$": {
+          "options": {
+            "title": "Title",
+            "tags": "Tags",
+            "runtime": "Runtime",
+            "directors": "Directors",
+            "series": "Series",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "plot": "Plot"
+          }
+        }
       },
       "cli_path": {
         "label": "claude path",
@@ -887,6 +1214,7 @@
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
           "delete": "Delete",
+          "legacy_cleanup": "Clear legacy files",
           "semantic_index": "Semantic index",
           "semantic_benchmark": "Semantic benchmark",
           "actor_push": "Actor push",
@@ -894,6 +1222,7 @@
           "series_refresh": "Series refresh",
           "discard": "Discard",
           "discard_restore": "Discard restore",
+          "discard_movie_nfo": "Backfill movie.nfo",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -916,6 +1245,7 @@
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
             "delete": "Delete",
+            "legacy_cleanup": "Clear legacy files",
             "semantic_index": "Semantic index",
             "semantic_benchmark": "Semantic benchmark",
             "actor_push": "Actor push",
@@ -923,6 +1253,7 @@
             "series_refresh": "Series refresh",
             "discard": "Discard",
             "discard_restore": "Discard restore",
+            "discard_movie_nfo": "Backfill movie.nfo",
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
@@ -949,6 +1280,7 @@
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
           "delete": "Delete",
+          "legacy_cleanup": "Clear legacy files",
           "semantic_index": "Semantic index",
           "semantic_benchmark": "Semantic benchmark",
           "actor_push": "Actor push",
@@ -956,6 +1288,7 @@
           "series_refresh": "Series refresh",
           "discard": "Discard",
           "discard_restore": "Discard restore",
+          "discard_movie_nfo": "Backfill movie.nfo",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -980,6 +1313,7 @@
           "rescrape": "Rescrape",
           "scan_invalid": "Scan invalid",
           "delete": "Delete",
+          "legacy_cleanup": "Clear legacy files",
           "semantic_index": "Semantic index",
           "semantic_benchmark": "Semantic benchmark",
           "actor_push": "Actor push",
@@ -987,6 +1321,7 @@
           "series_refresh": "Series refresh",
           "discard": "Discard",
           "discard_restore": "Discard restore",
+          "discard_movie_nfo": "Backfill movie.nfo",
           "facet_dedup": "Facet dedup",
           "nfo_field_sync": "NFO field sync",
           "poster_upscale": "Upscale posters",
@@ -1009,6 +1344,7 @@
             "rescrape": "Rescrape",
             "scan_invalid": "Scan invalid",
             "delete": "Delete",
+            "legacy_cleanup": "Clear legacy files",
             "semantic_index": "Semantic index",
             "semantic_benchmark": "Semantic benchmark",
             "actor_push": "Actor push",
@@ -1016,6 +1352,7 @@
             "series_refresh": "Series refresh",
             "discard": "Discard",
             "discard_restore": "Discard restore",
+            "discard_movie_nfo": "Backfill movie.nfo",
             "facet_dedup": "Facet dedup",
             "nfo_field_sync": "NFO field sync",
             "poster_upscale": "Upscale posters",
@@ -1201,6 +1538,37 @@
           "title": "Title",
           "tags": "Tags",
           "plot": "Plot"
+        }
+      },
+      "local_service": {
+        "label": "Local translation service",
+        "description": "Start, stop and restart a local translation service (such as Ollama) from Amane and read its log. Only applies when the API endpoint above points at this machine (127.0.0.1 / localhost). Amane never starts it on its own; it only acts on the buttons you press.",
+        "enabled": {
+          "label": "Manage start/stop",
+          "description": "When off, the start/stop buttons are hidden and the API refuses. When on and the service is down, the top bar shows a \"translation service not running\" notice"
+        },
+        "command": {
+          "label": "Executable",
+          "description": "Full path, e.g. C:\\Users\\you\\DevTools\\ollama\\ollama.exe. Used to start it, and on stop to check that the process holding the port is this executable; a mismatch is refused"
+        },
+        "args": {
+          "label": "Arguments",
+          "description": "Default: serve"
+        },
+        "env": {
+          "label": "Environment variables",
+          "description": "Extra or overriding variables (names: letters, digits, underscore), e.g. OLLAMA_MODELS, OLLAMA_MAX_LOADED_MODELS. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables, the same as a program started from a shortcut), not variables set only in the Amane process (such as a proxy), so list everything it needs here; on Linux/macOS it inherits Amane's environment plus these",
+          "$": {
+            "label": "Environment variables"
+          }
+        },
+        "log_file": {
+          "label": "Log file",
+          "description": "Service output is appended here; empty = translation-service.log in the log directory; a relative path is relative to the log directory. Must end in .log, contain no .., and not be inside the data directory"
+        },
+        "start_timeout": {
+          "label": "Start timeout (s)",
+          "description": "How long to wait for /api/version after starting; on timeout the process is not killed"
         }
       }
     },
@@ -1496,6 +1864,20 @@
         "description": "Log every change to library files, keep originals instead of deleting them, and undo or commit later. Database changes are not rolled back"
       }
     },
+    "legacy_cleanup": {
+      "enabled": {
+        "label": "Allow clearing legacy files",
+        "description": "Off by default. While off, the Clear legacy files button on the library page is disabled and tasks are rejected. When on, nothing runs until you preview and confirm on the library page"
+      },
+      "after_organize": {
+        "label": "Clear automatically after organizing",
+        "description": "Off by default, and only effective when Allow clearing legacy files is also on. When on, each film's legacy files in its source folder are cleared once it is fully written; a cleanup failure does not fail the organize and is only noted in the task result and the organize log's note column"
+      },
+      "remove_empty_dirs": {
+        "label": "Remove folders left empty",
+        "description": "Only folders emptied by this cleanup are removed (a folder with only Thumbs.db / desktop.ini / .DS_Store counts as empty and those are moved to the recycle folder too). Library roots and the recycle folder are never removed"
+      }
+    },
     "discard": {
       "rar_path": {
         "label": "rar program",
@@ -1726,5 +2108,52 @@
       "missing_other": "{{count}} films no longer exist",
       "separator": "; "
     }
+  },
+  "llmService": {
+    "title": "Local translation service",
+    "stateRunning": "Running",
+    "stateStopped": "Not running",
+    "notManaged": "Start/stop management of the local translation service (such as Ollama) is off. To start, stop or restart it here and read its log, turn on \"Manage start/stop\" under \"Local translation service\" below and set the executable path.",
+    "notLocal": "The translation service is not on this machine, so it cannot be started or stopped from here (the API endpoint host must be 127.0.0.1 / localhost).",
+    "loadError": "Failed to load translation service status",
+    "port": "Port {{value}}",
+    "version": "version {{value}}",
+    "process": "Process holding the port {{pid}}:",
+    "exeUnknown": "path unreadable",
+    "model": "Loaded model {{name}}, VRAM {{vram}}",
+    "expiresAt": "unloads when idle at {{value}}",
+    "noModels": "No model loaded",
+    "lastAction": "Last action: {{action}} ({{at}}) {{message}}",
+    "busy": {
+      "start": "Start",
+      "stop": "Stop",
+      "restart": "Restart"
+    },
+    "start": "Start",
+    "stop": "Stop",
+    "restart": "Restart",
+    "stopConfirmTitle": "Stop the translation service?",
+    "restartConfirmTitle": "Restart the translation service?",
+    "impactCounts": "{{running}} task(s) that use the LLM are running and {{queued}} are queued right now.",
+    "impactUnknown": "Could not get the number of tasks using the LLM; check the Tasks page first.",
+    "impactEffect": "Translation requests in flight will fail (each request is retried once, then given up): the field keeps its Japanese original, the film is still saved, and the failure is recorded in that task's result (the Tasks page shows a \"translation failed\" mark; filter by \"has translation failures\" to find the affected films). Other steps are unaffected.",
+    "impactRecover": "Failed translations are not cached. After the service is back, select those films in the film list and use \"Scrape\" (not \"Force scrape\") to translate only the missing fields; tasks do not re-translate on their own. Restart stops first, then starts.",
+    "logTitle": "Service log",
+    "autoRefresh": "Auto refresh",
+    "refreshLog": "Refresh",
+    "logTruncated": "showing the tail only",
+    "logMissing": "log file does not exist yet",
+    "logEmpty": "(log is empty)",
+    "logError": "Failed to read the log",
+    "logUnreadable": "Cannot read the log: {{value}}"
+  },
+  "discardMovieNfo": {
+    "description": "After a film is discarded only its trailer is left in the folder, and Emby treats the trailer as the film and loses the plot, tags, actors and rating. Newly discarded films get a movie.nfo automatically; this writes it once for films discarded earlier (only when the folder holds that single film; a movie.nfo written by someone else is never overwritten).",
+    "run": "Write movie.nfo for discarded films",
+    "confirmTitle": "Write movie.nfo",
+    "confirmBody": "For every film that is still discarded, write movie.nfo into its folder (files only: no network, no database changes). The result lists how many were written, how many were skipped and why.",
+    "dialogTitle": "Write movie.nfo",
+    "running": "Working…",
+    "failed": "Task failed"
   }
 }
