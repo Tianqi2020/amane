@@ -54,7 +54,7 @@ from ..llm.failures import (
 )
 from ..llm.protocol import TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
-from ..llm.term_guard import protect
+from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..media import materialize_images
 from ..net.errors import FailureReason
 from ..observability import current
@@ -63,7 +63,7 @@ from ..observability.provenance import ProvenanceStage
 from ..organize.duplicates import NfoSummary, nfo_summary
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
-from ..utils.text import strip_promo_boilerplate
+from ..utils.text import looks_repetitive, strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
@@ -1309,8 +1309,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             elif self._translation_missed(metadata.title, field_language, MetadataField.TITLE):
                 failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot:
+            terms = await self._plot_terms(metadata)
             translated, names_altered = await self._translate_plot(
-                translator, metadata, field_language, use_cache, await self._plot_terms(metadata)
+                translator, metadata, field_language, use_cache, terms
             )
             target = field_language.get(MetadataField.PLOT)
             if (
@@ -1318,10 +1319,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and names_altered
                 and existing_plot
                 and target is not None
-                and not needs_llm_translation(existing_plot.strip(), target)
+                and self._usable_existing_plot(existing_plot, target, terms)
             ):
                 # 译文改了人名且重试仍不合格: 库里已有目标语言的简介就留着, 不用外语原文去覆盖它 (简介要全是中文).
+                # 仍记进翻译失败字段, 不静默保留 (旧简介是这次翻译之前留下的, 没通过这次的校验).
+                current().warning("plot translation altered names, kept existing plot", number=metadata.number)
                 metadata.plot = existing_plot
+                failed.append(str(MetadataField.PLOT))
                 return failed
             # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
             translated = strip_promo_boilerplate(translated)
@@ -1352,6 +1356,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         metadata.tags = outcome.tags
         return outcome.failed
 
+    @staticmethod
+    def _usable_existing_plot(
+        existing: str, target: Language, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]
+    ) -> bool:
+        """库里的旧简介能不能当「已有的目标语言简介」保留: 先把这部片的人名 (必需与别名) 去掉再判语言, 否则
+        「木下ひまり饰演…」这种好译文会因为夹着假名人名被判成需要翻译; 循环重复的坏译文不算."""
+        text = existing.strip()
+        for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
+            text = compiled_term(name).sub("", text)
+        return bool(text.strip()) and not needs_llm_translation(text.strip(), target) and not looks_repetitive(existing)
+
     async def _existing_plot(self, number: str, variant: str) -> str | None:
         """库里这部片现有的简介 (出错当没有)."""
         try:
@@ -1366,13 +1381,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if not metadata.number:
             return
         try:
-            row = await self._repo.get_metadata_by_number(metadata.number)
+            rows = await self._repo.list_metadata_by_number(metadata.number)
         except Exception as e:
             current().warning("credits lookup for translation failed", error=str(e))
             return
-        if row is None:
+        if not rows:
             return
-        metadata.actors = [FilmActor(name=n) for n in row.actors]
+        row = rows[0]  # 主条目在前
+        # 同号副条目的演员也算 (简介可能提到他们)
+        names = [*dict.fromkeys(n for r in rows for n in r.actors)]
+        metadata.actors = [FilmActor(name=n) for n in names]
         metadata.directors = list(row.directors)
         metadata.studio, metadata.publisher, metadata.series = row.studio, row.publisher, row.series
 
@@ -1434,6 +1452,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return None, False
             restored = guarded.restore(raw)
             if restored is not None and not guarded.missing(restored):
+                if unromanized := unromanized_glossary(restored, glossary):
+                    current().warning(
+                        "plot translation may have transliterated studio / series names",
+                        number=metadata.number,
+                        names=unromanized,
+                    )
                 return restored, False
             current().info("plot translation altered names", number=metadata.number, attempt=attempt)
         record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)
@@ -1463,8 +1487,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if target is None:
             return None
         try:
-            extra: dict[str, Any] = {"glossary": list(glossary)} if glossary else {}
-            result = await translator.translate(value, target, field, use_cache=use_cache, **extra)
+            result = await translator.translate(value, target, field, use_cache=use_cache, glossary=glossary)
         except Exception as e:
             current().warning("translation failed, keeping original", field=str(field), error=str(e))
             return None

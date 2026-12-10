@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import structlog
 
@@ -27,7 +27,7 @@ from ..db.models import ActorOverviewTranslation, OverviewTranslationStatus, Tas
 from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
 from ..llm.protocol import OverviewTranslator
-from ..llm.term_guard import protect
+from ..llm.term_guard import protect, unromanized_glossary
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
@@ -274,12 +274,11 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
     ) -> None:
         record.attempts = 1
         record.model = translator.model_name
-        record.prompt_digest = translator.overview_prompt_digest(target)
+        record.prompt_digest = translator.overview_prompt_digest(target, terms[2])
         error_kind: str | None = None
         status_code: int | None = None
         translated: str | None = None
         required, aliases, glossary = terms
-        extra: dict[str, Any] = {"glossary": list(glossary)} if glossary else {}
         guarded = protect(source.text, required, aliases)
         with collect_failures() as recorder:
             for attempt in (1, 2):
@@ -287,7 +286,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 raw: str | None = None
                 try:
                     raw = await translator.translate_overview(
-                        guarded.text, target, use_cache=not force and attempt == 1, **extra
+                        guarded.text, target, use_cache=not force and attempt == 1, glossary=glossary
                     )
                 except Exception as exc:
                     logger.warning("actor overview translation raised", actor=actor_name, error=str(exc))
@@ -308,6 +307,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 error_kind = str(TranslationFailureKind.NAMES_ALTERED)
                 logger.info("actor overview translation altered names", actor=actor_name, attempt=attempt)
         if translated:
+            if unromanized := unromanized_glossary(translated, glossary):
+                logger.warning(
+                    "overview translation may have transliterated studio names", actor=actor_name, names=unromanized
+                )
             record.status = OverviewTranslationStatus.OK
             record.translated_text = translated
             return

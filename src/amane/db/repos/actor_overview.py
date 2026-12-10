@@ -176,7 +176,8 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
             return True
 
     async def note_overview_translation_failure(self, actor_id: int, *, source_hash: str, error_kind: str) -> bool:
-        """在已有的译文记录上记一次失败尝试 (次数加一、记失败原因与时间), 状态与译文不动; 记录不存在返回 False.
+        """在已有的译文记录上记一次失败尝试 (次数加一、记失败原因), 状态、译文与 ``translated_at`` 不动
+        (``translated_at`` 仍是现有译文的生成时间); 记录不存在返回 False.
 
         强制重译被校验挡下时用: 旧译文保留显示, 失败原因留在 ``error_kind`` 里 (状态仍是 ok).
         """
@@ -186,8 +187,7 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 return False
             existing.attempts += 1
             existing.error_kind = error_kind
-            existing.translated_at = _utcnow()
-            existing.updated_at = existing.translated_at
+            existing.updated_at = _utcnow()
             session.add(existing)
             await session.commit()
             return True

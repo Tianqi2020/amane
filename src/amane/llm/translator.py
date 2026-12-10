@@ -171,16 +171,18 @@ class LLMTranslator:
         """实际在用的模型名 (写进译文记录, 不取配置里可能已改的值)."""
         return str(self._model.model_name)
 
-    def overview_prompt(self, target: Language) -> str:
-        """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响)."""
+    def overview_prompt(self, target: Language, glossary: Sequence[str] = ()) -> str:
+        """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响); ``glossary`` 非空时
+        追加片商 / 系列名参考表 (排序去重, 同样的名字永远得到同一条提示词, 译文缓存键因此稳定)."""
         base = build_system_prompt(
             target, MetadataField.PLOT, system_prompt=self._system_prompt, hint=ACTOR_OVERVIEW_HINT
         )
-        return f"{base} {PLACEHOLDER_NOTE}"
+        prompt = f"{base} {PLACEHOLDER_NOTE}"
+        return f"{prompt} {glossary_note(glossary)}" if glossary else prompt
 
-    def overview_prompt_digest(self, target: Language) -> str:
-        """``overview_prompt`` 的摘要 (SHA-256 前 12 位), 写进翻译记录, 提示词变了摘要就变."""
-        return hashlib.sha256(self.overview_prompt(target).encode()).hexdigest()[:12]
+    def overview_prompt_digest(self, target: Language, glossary: Sequence[str] = ()) -> str:
+        """``overview_prompt`` 的摘要 (SHA-256 前 12 位), 写进翻译记录, 提示词 (含参考表) 变了摘要就变."""
+        return hashlib.sha256(self.overview_prompt(target, glossary).encode()).hexdigest()[:12]
 
     async def translate_overview(
         self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
@@ -190,9 +192,7 @@ class LLMTranslator:
         text = text.strip()
         if not text:
             return None
-        system = self.overview_prompt(target)
-        if glossary:
-            system = f"{system} {glossary_note(glossary)}"
+        system = self.overview_prompt(target, glossary)
         return await self._coalescer.run(
             (text, target, MetadataField.PLOT, system),
             lambda: self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache),

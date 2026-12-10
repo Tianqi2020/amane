@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -63,7 +63,9 @@ class _CountingTranslator:
     def __init__(self) -> None:
         self.calls: list[MetadataField] = []
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str:
         self.calls.append(field)
         return f"[{target}]{text}"
 
