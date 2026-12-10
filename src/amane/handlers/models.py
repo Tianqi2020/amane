@@ -14,6 +14,7 @@ from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource
 from ..llm.failures import TranslationFailureKind
+from ..media.movie_nfo import MirrorOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
 from ..organize.legacy_cleanup import LegacySkipReason
 from ..parsing import ContentType, infer_content_type
@@ -500,6 +501,11 @@ class DiscardResult(BaseModel):
     bytes_moved: int = 0
     nfo: str = "no_nfo"
     """NFO 里加「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+    movie_nfo: str = "no_nfo"
+    """文件夹里补写 ``movie.nfo`` 的结果 (``MirrorOutcome`` 的取值; 多个文件夹时有失败报失败, 其次有写入报写入)."""
+    notes: list[str] = Field(
+        default_factory=list, description="需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因"
+    )
     leftovers: list[str] = Field(default_factory=list, description="已打包但没能删掉的暂存文件")
 
 
@@ -525,6 +531,48 @@ class DiscardRestoreResult(BaseModel):
     cleared_only: bool = False
     nfo: str = "no_nfo"
     """NFO 里去掉「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+    movie_nfo: str = "not_found"
+    """删除 Amane 写的 ``movie.nfo`` 的结果 (``MirrorOutcome`` 的取值)."""
+    notes: list[str] = Field(default_factory=list, description="需要用户注意的提示, 如 movie.nfo 没删掉的原因")
+
+
+# --- DISCARD MOVIE NFO ---
+
+DISCARD_MOVIE_NFO_ITEM_LIMIT = 500
+"""结果里逐条列出的文件夹上限; 补写成功且没有提示的不列, 超出只计数."""
+
+
+class DiscardMovieNfoPayload(BaseModel):
+    """给弃置记录里仍处于弃置状态的全部影片补写 ``movie.nfo``. 只经 `POST /metadata/discard/movie-nfo/backfill` 提交."""
+
+
+class DiscardMovieNfoItem(BaseModel):
+    metadata_id: int
+    number: str
+    folder: str = ""
+    """影片文件夹 (原视频所在目录); 弃置记录损坏或没有视频时为空."""
+    outcome: MirrorOutcome
+    reason: str | None = None
+    notes: list[str] = Field(default_factory=list, description="提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo")
+
+
+class DiscardMovieNfoResult(BaseModel):
+    type: Literal[TaskType.DISCARD_MOVIE_NFO] = TaskType.DISCARD_MOVIE_NFO
+    written: int = 0
+    """补写 (或改写) 的文件夹数."""
+    unchanged: int = 0
+    """已是最新、不用动的文件夹数."""
+    skipped: int = 0
+    """跳过的文件夹数: 还有别的片、已有别人写的 movie.nfo、找不到 NFO 等 (原因见 ``items``)."""
+    skipped_busy: int = 0
+    """库里有整理 / 删除 / 弃置任务在跑而跳过的文件夹数, 稍后重试."""
+    failed: int = 0
+    emby_nfo_folders: int = 0
+    """检测到 Emby 自建 NFO 的文件夹数: 请关掉 Emby 的 NFO 保存器并删除它们."""
+    foreign_folders: int = 0
+    """已有不是 Amane 写的 movie.nfo 而没补写的文件夹数: Emby 会读它, 看不到 Amane 的元数据与「弃置」标签."""
+    items: list[DiscardMovieNfoItem] = Field(default_factory=list)
+    truncated: bool = False
 
 
 # --- CLEANUP ---

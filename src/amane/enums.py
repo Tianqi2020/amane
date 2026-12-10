@@ -295,6 +295,7 @@ class TaskType(StrEnum):
     TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"
     ACTOR_OVERVIEW_TRANSLATE = "actor_overview_translate"
     LEGACY_CLEANUP = "legacy_cleanup"
+    DISCARD_MOVIE_NFO = "discard_movie_nfo"
 
 
 class GenreMappingAction(StrEnum):

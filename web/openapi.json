@@ -2699,6 +2699,28 @@
         }
       }
     },
+    "/api/metadata/discard/movie-nfo/backfill": {
+      "post": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Backfill Discard Movie Nfo",
+        "description": "给已弃置的影片一次性补写 ``movie.nfo``; 提交 ``DISCARD_MOVIE_NFO`` (只经此端点入队, 只能由用户触发).\n\n之前弃置的片没有这份副本, Emby 里只剩番号和海报. 任务对弃置记录里仍处于弃置状态的影片逐个文件夹处理: 文件夹里\n只剩这一部片才写; 已有别人写的 ``movie.nfo`` 不覆盖; 库里有整理 / 删除 / 弃置任务持锁的文件夹跳过. 不联网、\n不改数据库, 有进度、可取消; 结果 (补了几部、跳过几部及原因、Emby 自建 NFO 的提示) 留在任务记录里. 已有同类任务\n在排队或运行时 409.",
+        "operationId": "backfill_discard_movie_nfo",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataDiscardTaskResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/metadata/{metadata_id}/discard/restore": {
       "post": {
         "tags": [
@@ -13899,6 +13921,111 @@
         "title": "DiscardConfig",
         "description": "弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走."
       },
+      "DiscardMovieNfoItem": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "default": ""
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/MirrorOutcome"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes",
+            "description": "提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "outcome"
+        ],
+        "title": "DiscardMovieNfoItem"
+      },
+      "DiscardMovieNfoResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "discard_movie_nfo",
+            "title": "Type",
+            "default": "discard_movie_nfo"
+          },
+          "written": {
+            "type": "integer",
+            "title": "Written",
+            "default": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "title": "Unchanged",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "skipped_busy": {
+            "type": "integer",
+            "title": "Skipped Busy",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "emby_nfo_folders": {
+            "type": "integer",
+            "title": "Emby Nfo Folders",
+            "default": 0
+          },
+          "foreign_folders": {
+            "type": "integer",
+            "title": "Foreign Folders",
+            "default": 0
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DiscardMovieNfoItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "DiscardMovieNfoResult"
+      },
       "DiscardRecord": {
         "properties": {
           "reasons": {
@@ -13964,6 +14091,19 @@
             "type": "string",
             "title": "Nfo",
             "default": "no_nfo"
+          },
+          "movie_nfo": {
+            "type": "string",
+            "title": "Movie Nfo",
+            "default": "not_found"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes",
+            "description": "需要用户注意的提示, 如 movie.nfo 没删掉的原因"
           }
         },
         "type": "object",
@@ -14006,6 +14146,19 @@
             "type": "string",
             "title": "Nfo",
             "default": "no_nfo"
+          },
+          "movie_nfo": {
+            "type": "string",
+            "title": "Movie Nfo",
+            "default": "no_nfo"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes",
+            "description": "需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因"
           },
           "leftovers": {
             "items": {
@@ -23123,6 +23276,23 @@
         ],
         "title": "MetadataUserTagsResponse"
       },
+      "MirrorOutcome": {
+        "type": "string",
+        "enum": [
+          "written",
+          "unchanged",
+          "no_nfo",
+          "skipped_multi",
+          "skipped_foreign",
+          "skipped_source",
+          "skipped_busy",
+          "removed",
+          "not_found",
+          "not_mirror",
+          "failed"
+        ],
+        "title": "MirrorOutcome"
+      },
       "Mosaic": {
         "type": "string",
         "enum": [
@@ -31392,6 +31562,9 @@
                     "$ref": "#/components/schemas/DiscardRestoreResult"
                   },
                   {
+                    "$ref": "#/components/schemas/DiscardMovieNfoResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/FacetDedupResult"
                   },
                   {
@@ -31422,6 +31595,7 @@
                     "cleanup": "#/components/schemas/CleanupResult",
                     "delete": "#/components/schemas/DeleteResult",
                     "discard": "#/components/schemas/DiscardResult",
+                    "discard_movie_nfo": "#/components/schemas/DiscardMovieNfoResult",
                     "discard_restore": "#/components/schemas/DiscardRestoreResult",
                     "facet_dedup": "#/components/schemas/FacetDedupResult",
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeResult",
@@ -31619,7 +31793,8 @@
           "genre_canonicalize",
           "tag_translate_leftover",
           "actor_overview_translate",
-          "legacy_cleanup"
+          "legacy_cleanup",
+          "discard_movie_nfo"
         ],
         "title": "TaskType"
       },
@@ -32154,6 +32329,7 @@
           "restore",
           "poster_upscale",
           "legacy_cleanup",
+          "discard",
           "unknown"
         ],
         "title": "TrashBatchKind"
