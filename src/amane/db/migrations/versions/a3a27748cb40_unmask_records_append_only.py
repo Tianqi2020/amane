@@ -33,11 +33,20 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("superseded_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True))
         batch_op.drop_constraint("uq_unmask_records_metadata_field", type_="unique")
         batch_op.create_index(op.f("ix_unmask_records_superseded_at"), ["superseded_at"], unique=False)
+    # 每部每字段至多一条当前行 (部分唯一索引, 已取代的不算).
+    op.create_index(
+        "uq_unmask_records_current",
+        "unmask_records",
+        ["metadata_id", "field"],
+        unique=True,
+        sqlite_where=sa.text("superseded_at IS NULL"),
+    )
 
 
 def downgrade() -> None:
     # 旧结构每部每字段只有一行: 回退只留当前有效的行, 已被取代的历史随之删掉.
     op.execute("DELETE FROM unmask_records WHERE superseded_at IS NOT NULL")
+    op.drop_index("uq_unmask_records_current", table_name="unmask_records")
     with op.batch_alter_table("unmask_records") as batch_op:
         batch_op.drop_index(op.f("ix_unmask_records_superseded_at"))
         batch_op.create_unique_constraint("uq_unmask_records_metadata_field", ["metadata_id", "field"])
