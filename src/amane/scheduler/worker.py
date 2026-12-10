@@ -14,6 +14,7 @@ from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
+from ..secret_scrub import scrub_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -455,13 +456,14 @@ class AsyncWorker:
                     return
                 except Exception as e:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    logger.exception("task crashed", error=str(e), duration_s=duration_s)
-                    await self._repo.fail_task(task_id, error=str(e), result=_failure_payload())
-                    await _finalize_recorder(success=False, error=str(e))
+                    crash_error = scrub_text(str(e))  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
+                    logger.exception("task crashed", error=crash_error, duration_s=duration_s)
+                    await self._repo.fail_task(task_id, error=crash_error, result=_failure_payload())
+                    await _finalize_recorder(success=False, error=crash_error)
                     if self._event_bus:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": str(e)},
+                            {"task_id": task_id, "type": task_type_str, "error": crash_error},
                         )
                     self._done_queue.put_nowait(task_id)
                     return
@@ -472,13 +474,16 @@ class AsyncWorker:
                     try:
                         await self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
                     except Exception as e:
-                        logger.exception("task complete with followups failed", error=str(e), duration_s=duration_s)
-                        await self._repo.fail_task(task_id, error=str(e))
-                        await _finalize_recorder(success=False, error=str(e))
+                        followup_error = scrub_text(str(e))
+                        logger.exception(
+                            "task complete with followups failed", error=followup_error, duration_s=duration_s
+                        )
+                        await self._repo.fail_task(task_id, error=followup_error)
+                        await _finalize_recorder(success=False, error=followup_error)
                         if self._event_bus:
                             await self._event_bus.emit(
                                 EventType.TASK_FAILED,
-                                {"task_id": task_id, "type": task_type_str, "error": str(e)},
+                                {"task_id": task_id, "type": task_type_str, "error": followup_error},
                             )
                         self._done_queue.put_nowait(task_id)
                         return
@@ -491,9 +496,12 @@ class AsyncWorker:
                         )
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    err = result.error or "Unknown error"
-                    await self._repo.fail_task(task_id, error=err, result=result.as_dict())
-                    logger.warning("task failed", error=result.error, duration_s=duration_s)
+                    err = scrub_text(result.error or "Unknown error")
+                    result_dict = result.as_dict()
+                    if result_dict and isinstance(result_dict.get("error"), str):
+                        result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
+                    await self._repo.fail_task(task_id, error=err, result=result_dict)
+                    logger.warning("task failed", error=err, duration_s=duration_s)
                     await _finalize_recorder(success=False, error=err)
                     if self._event_bus:
                         await self._event_bus.emit(
