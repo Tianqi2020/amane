@@ -1,0 +1,652 @@
+"""还原来源站打码 (和谐) 的字词. 纯函数, 不联网、不碰库.
+
+每一处打码 (连续的 ●○〇◯×* 等) 依次判定, 前一步定了就不往下走:
+
+1. 同一部片其他来源在同一位置的明文, 必须「通配一致」: 等长, 未打码的字逐字相同. 片商改写过的标题
+   (凌辱→陥落) 因此不会被拿来填. 来源之间写法不一进审核. 旧 NFO (MDCx) 的完整写法是它按字典补的
+   (曾把「強●魔」补成「強制魔」), 不当来源.
+2. 词表里只有一个词能填进这个位置.
+3. 几个词都能填时按 (盖住打码两侧紧邻汉字或字母的个数, 露出字数) 取最高: 「輪●された」是輪姦而不是犯され.
+   露出的字要不少于打码字.
+   × 与 * 多半是分隔符或品牌名, 只认落在词中间的; 两侧都是片假名时不补汉字 (左邻是 ヲ ハ 等假名助词的除外);
+   词不跨原值里的空白; 英文缩写 (JK) 紧挨别的字母时不填 (「F●CK」).
+4. 「強●」两候选按右侧上下文分強姦 / 強制, 其余进审核.
+
+取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
+
+词表 ``data/unmask_lexicon.json`` 按 r18dev 全库标题统计定 (全库几乎没有明文、大量以打码出现的词), 不按某个片库.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from functools import lru_cache
+from importlib.resources import files
+
+from pydantic import BaseModel, Field
+
+from ..enums import MetadataField, SiteName
+from ..utils.language import has_kana, looks_chinese_not_japanese
+from .models import AggregatedMetadata
+from .reconcile import base_site
+
+MASK_CHARS = frozenset("●○〇◯×*■□◎")
+# 多半是分隔符或品牌名的一部分 (「人妻×ギャル」「kawaii*」): 只认落在词中间的.
+_SEPARATOR_MASKS = frozenset("×*")
+UNMASK_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.SERIES, MetadataField.PLOT)
+
+_WORD_CHAR = re.compile(r"[぀-ヿ一-鿿々A-Za-z]")
+_KANJI = re.compile(r"[一-鿿々]")
+_KATAKANA = re.compile(r"[ァ-ヺー]")
+_LATIN = re.compile(r"[A-Za-z]")
+# 夹在片假名之间也可以接汉字的假名助词 (「女ハ男ヲ目デ●ス」= 犯ス).
+_KATAKANA_PARTICLES = frozenset("ヲハガニデノトモヘヤ")
+# 打码处前后各取几个字给审核页看.
+_CONTEXT_CHARS = 8
+# 两份文本整体相似度低于此值不对齐 (多半是另一种语言或改写过的文案).
+_MIN_ALIGN_RATIO = 0.6
+# 一方只是另一方的一段 (片商官网常只给主标题) 时: 较短一方有这么多字对得上也算对齐; 太短的不算.
+_MIN_PART_RATIO = 0.8
+_MIN_PART_CHARS = 8
+# 打码处两侧最近的相同片段之间最多隔几个字; 隔得太远说明中间整段不同, 不算同一位置.
+_MAX_ANCHOR_GAP = 12
+
+_STORE_SITES = frozenset({SiteName.DMM, SiteName.R18DEV, SiteName.MGSTAGE})
+_MAKER_SITES = frozenset(
+    {
+        SiteName.OFFICIAL,
+        SiteName.PRESTIGE,
+        SiteName.FALENO,
+        SiteName.DAHLIA,
+        SiteName.DEEPS,
+        SiteName.GLORYQUEST,
+        SiteName.MOUSOUZOKU,
+        SiteName.NAGAE,
+        SiteName.WAAP,
+        SiteName.AURORA,
+        SiteName.GIGA,
+    }
+)
+_NOT_A_SOURCE = frozenset({SiteName.LOCAL_NFO})
+
+
+class LexiconClass(StrEnum):
+    SITE = "site"
+    """站点审查打码的词 (痴漢、レイプ…)."""
+    MAKER = "maker"
+    """片商自己的伏字 (チ○ポ、マ○コ), 片商官网同样打码."""
+
+
+class UnmaskMethod(StrEnum):
+    SOURCE = "source"
+    """其他来源在同一位置的明文."""
+    LEXICON = "lexicon"
+    """词表里只有一个词能填."""
+    CONTEXT = "context"
+    """几个词能填, 按盖住的紧邻汉字与露出字数选出一个."""
+    RULE = "rule"
+    """「強●」按右侧上下文定."""
+
+
+class UnmaskStatus(StrEnum):
+    APPLIED = "applied"
+    REVIEW = "review"
+    """候选不止一个, 或按设置留给人定; 原文不动."""
+    KEPT = "kept"
+    """按设置不还原 (片商伏字); 原文不动."""
+    LEGACY = "legacy"
+    """旧 NFO 补过的字, 别的来源同一位置打码, 来源与词表都定不了; 沿用旧 NFO 的写法."""
+
+
+class SourceGrade(StrEnum):
+    MAKER = "maker"
+    """片商官网."""
+    ARCHIVE = "archive"
+    """两个以上收录站一致."""
+    ARCHIVE_SINGLE = "archive_single"
+    """只有一个收录站."""
+    STORE = "store"
+    """DMM 的另一个版本或 MGS."""
+
+
+class UnmaskOptions(BaseModel):
+    lexicon_auto: bool = True
+    """没有来源明文时, 词表与规则定下的直接填; 关闭则这些也进审核."""
+    maker_masks: bool = True
+    """还原片商自己的伏字."""
+
+
+class UnmaskSpan(BaseModel):
+    """一处打码的判定. ``start`` / ``end`` 是原值里的字符下标 (打码字之间夹着空白时只覆盖打码字本身)."""
+
+    start: int
+    end: int
+    masked: str
+    context: str
+    status: UnmaskStatus
+    fill: str | None = None
+    """填进打码位的字 (只在已还原时有)."""
+    method: UnmaskMethod | None = None
+    word: str | None = None
+    word_class: LexiconClass | None = None
+    grade: SourceGrade | None = None
+    sources: dict[str, str] = Field(default_factory=dict)
+    """来源 → 它在这个位置的写法."""
+    options: list[str] = Field(default_factory=list)
+    """审核时的候选写法 (只是填进打码位的字)."""
+    suggestion: str | None = None
+    """未还原时建议的写法 (审核页预选, 或按设置保留的片商伏字)."""
+    reason: str = ""
+
+
+class FieldUnmask(BaseModel):
+    field: MetadataField
+    original: str
+    restored: str
+    spans: list[UnmaskSpan]
+
+    @property
+    def pending(self) -> int:
+        return sum(1 for span in self.spans if span.status is UnmaskStatus.REVIEW)
+
+
+@dataclass(frozen=True)
+class Lexicon:
+    words: tuple[tuple[str, LexiconClass], ...]
+    goukan_right: tuple[str, ...]
+    """「強●」右侧以这些开头 (或在句末) → 強姦."""
+    kyousei_right: tuple[str, ...]
+    """「強●」右侧以这些开头 → 強制."""
+    suggestions: tuple[str, ...]
+    """审核时优先建议的词 (2018 年起片商同样打码、统计上多半是它的写法)."""
+
+
+@lru_cache(maxsize=1)
+def load_lexicon() -> Lexicon:
+    raw: dict[str, list[str]] = json.loads(files("amane.data").joinpath("unmask_lexicon.json").read_bytes())
+    words = tuple((w, LexiconClass.SITE) for w in raw["site"]) + tuple((w, LexiconClass.MAKER) for w in raw["maker"])
+    return Lexicon(
+        words=words,
+        goukan_right=tuple(raw["kyou_goukan_right"]),
+        kyousei_right=tuple(raw["kyou_kyousei_right"]),
+        suggestions=tuple(raw["review_suggestions"]),
+    )
+
+
+@dataclass(frozen=True)
+class _Compact:
+    """去掉空白、逐字 NFKC 后的文本, 以及每个字在原值里的下标."""
+
+    text: str
+    index: tuple[int, ...]
+    breaks: frozenset[int]
+    """原值在这些字之前有空白: 词不能跨过 (「女学園 ○年」不是「園児」)."""
+
+
+def _compact(value: str) -> _Compact:
+    chars: list[str] = []
+    index: list[int] = []
+    breaks: set[int] = set()
+    for i, ch in enumerate(value):
+        norm = unicodedata.normalize("NFKC", ch)
+        if len(norm) != 1:
+            norm = ch
+        if norm.isspace():
+            if chars:
+                breaks.add(len(chars))
+            continue
+        if norm in "〜～":
+            norm = "~"
+        chars.append(norm)
+        index.append(i)
+    return _Compact("".join(chars), tuple(index), frozenset(breaks))
+
+
+def _is_word_char(ch: str) -> bool:
+    return bool(ch) and _WORD_CHAR.match(ch) is not None
+
+
+def mask_runs(text: str) -> list[tuple[int, int]]:
+    """连续打码段 ``[start, end)``. 紧挨数字的 (「3×4」) 与两侧都不是字的孤立符号不算."""
+    runs: list[tuple[int, int]] = []
+    i = 0
+    while i < len(text):
+        if text[i] not in MASK_CHARS:
+            i += 1
+            continue
+        j = i
+        while j < len(text) and text[j] in MASK_CHARS:
+            j += 1
+        left = text[i - 1] if i > 0 else ""
+        right = text[j] if j < len(text) else ""
+        if not (left.isdigit() or right.isdigit()) and (_is_word_char(left) or _is_word_char(right)):
+            runs.append((i, j))
+        i = j
+    return runs
+
+
+def has_mask(text: str) -> bool:
+    return bool(mask_runs(_compact(text).text))
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    start: int
+    word: str
+    cls: LexiconClass
+    visible: int
+
+
+def _candidates(text: str, s: int, e: int, lexicon: Lexicon) -> list[_Candidate]:
+    """词放在某个偏移上覆盖 ``[s, e)`` 的全部打码位, 其余字与原文相同; 词不能盖住别的打码段."""
+    out: list[_Candidate] = []
+    for word, cls in lexicon.words:
+        n = len(word)
+        for start in range(max(0, e - n), min(s, len(text) - n) + 1):
+            visible = 0
+            ok = True
+            for k in range(n):
+                ch = text[start + k]
+                if ch in MASK_CHARS:
+                    if not s <= start + k < e:
+                        ok = False
+                        break
+                elif ch == word[k]:
+                    visible += 1
+                else:
+                    ok = False
+                    break
+            # 露出的字不少于打码字: 「おっぱい○○の」只露一个「い」, 不拿来填「いじめ」.
+            if ok and visible >= e - s and not _inside_latin_word(text, start, start + n, word):
+                out.append(_Candidate(start, word, cls, visible))
+    return out
+
+
+def _inside_latin_word(text: str, start: int, end: int, word: str) -> bool:
+    """英文缩写 (JK) 紧挨着别的字母就是另一个词的一部分: 「F●CK」「T●KT●K」「本○SEX」."""
+    if not _LATIN.match(word[0]) and not _LATIN.match(word[-1]):
+        return False
+    before = text[start - 1 : start]
+    after = text[end : end + 1]
+    return bool(
+        (_LATIN.match(word[0]) and before and _LATIN.match(before))
+        or (_LATIN.match(word[-1]) and after and _LATIN.match(after))
+    )
+
+
+def _neighbor_cover(text: str, s: int, e: int, cand: _Candidate) -> int:
+    """打码两侧紧邻的汉字或字母有几个被词盖住: 「J●制服」的 JK 与 強制 各盖一个, 打平进审核."""
+    return sum(
+        1
+        for p in (s - 1, e)
+        if 0 <= p < len(text)
+        and cand.start <= p < cand.start + len(cand.word)
+        and (_KANJI.match(text[p]) or _LATIN.match(text[p]))
+    )
+
+
+def _score(text: str, s: int, e: int, cand: _Candidate) -> tuple[int, int]:
+    return (_neighbor_cover(text, s, e, cand), cand.visible)
+
+
+class _Verdict(StrEnum):
+    UNIQUE = "unique"
+    CONTEXT = "context"
+    RULE = "rule"
+    AMBIGUOUS = "ambiguous"
+    NONE = "none"
+
+
+@dataclass(frozen=True)
+class _Decision:
+    verdict: _Verdict
+    fill: str | None = None
+    word: str | None = None
+    cls: LexiconClass | None = None
+    options: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()
+    reason: str = ""
+
+
+def _decide(text: str, s: int, e: int, lexicon: Lexicon, breaks: frozenset[int] = frozenset()) -> _Decision:
+    cands = [
+        c for c in _candidates(text, s, e, lexicon) if not any(c.start < b < c.start + len(c.word) for b in breaks)
+    ]
+    if any(ch in _SEPARATOR_MASKS for ch in text[s:e]):
+        cands = [c for c in cands if c.start < s and c.start + len(c.word) > e]
+    left, right = text[s - 1 : s], text[e : e + 1]
+    if left and right and _KATAKANA.match(left) and _KATAKANA.match(right) and left not in _KATAKANA_PARTICLES:
+        cands = [c for c in cands if not _KANJI.search(c.word[s - c.start : e - c.start])]
+    if not cands:
+        return _Decision(_Verdict.NONE)
+    by_fill: dict[str, list[_Candidate]] = {}
+    for cand in cands:
+        by_fill.setdefault(cand.word[s - cand.start : e - cand.start], []).append(cand)
+    best = {fill: max(cs, key=lambda c: _score(text, s, e, c)) for fill, cs in by_fill.items()}
+    if len(best) == 1:
+        fill, cand = next(iter(best.items()))
+        return _Decision(_Verdict.UNIQUE, fill, cand.word, cand.cls)
+    top = max(_score(text, s, e, c) for c in best.values())
+    tops = sorted(f for f, c in best.items() if _score(text, s, e, c) == top)
+    if len(tops) == 1:
+        cand = best[tops[0]]
+        return _Decision(_Verdict.CONTEXT, tops[0], cand.word, cand.cls, tuple(sorted(best)))
+    words = tuple(best[f].word for f in tops)
+    if set(words) == {"強姦", "強制"} and left == "強" and e - s == 1:
+        rest = text[e:]
+        if rest.startswith(lexicon.kyousei_right):
+            return _Decision(_Verdict.RULE, "制", "強制", LexiconClass.SITE, tuple(tops), words, f"右侧「{rest[:4]}」")
+        if not rest or rest.startswith(lexicon.goukan_right):
+            return _Decision(_Verdict.RULE, "姦", "強姦", LexiconClass.SITE, tuple(tops), words, f"右侧「{rest[:4]}」")
+    return _Decision(_Verdict.AMBIGUOUS, options=tuple(tops), words=words)
+
+
+def _source_grade(sites: Sequence[str]) -> SourceGrade:
+    kinds = [_site_kind(site) for site in sites]
+    if SourceGrade.MAKER in kinds:
+        return SourceGrade.MAKER
+    archives = kinds.count(SourceGrade.ARCHIVE)
+    if archives >= 2:
+        return SourceGrade.ARCHIVE
+    if archives == 1:
+        return SourceGrade.ARCHIVE_SINGLE
+    return SourceGrade.STORE
+
+
+def _site_kind(source: str) -> SourceGrade:
+    site = base_site(source)
+    if site in _MAKER_SITES:
+        return SourceGrade.MAKER
+    if site in _STORE_SITES:
+        return SourceGrade.STORE
+    return SourceGrade.ARCHIVE
+
+
+def _source_fills(
+    base: str, runs: Sequence[tuple[int, int]], others: Mapping[str, str]
+) -> dict[tuple[int, int], dict[str, str]]:
+    """每个打码段在其他来源里通配一致的明文: 两侧最近的相同片段之间等长, 未打码的字逐字相同, 对方这段没有打码."""
+    return {
+        run: {source: fill for source, (fill, _) in by_source.items()}
+        for run, by_source in _aligned_fills(base, runs, others).items()
+    }
+
+
+def _aligned_fills(
+    base: str, runs: Sequence[tuple[int, int]], others: Mapping[str, str]
+) -> dict[tuple[int, int], dict[str, tuple[str, int]]]:
+    """同 ``_source_fills``, 另给出明文在对方文本里的起点."""
+    found: dict[tuple[int, int], dict[str, tuple[str, int]]] = {}
+    for source, other in others.items():
+        matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
+        if not _aligned(matcher, base, other):
+            continue
+        # 文本首尾当作两边都有的锚点: 打码在开头或结尾时也能对上.
+        equal = [
+            (0, 0, 0, 0),
+            *((a1, a2, b1, b2) for tag, a1, a2, b1, b2 in matcher.get_opcodes() if tag == "equal"),
+            (len(base), len(base), len(other), len(other)),
+        ]
+        for s, e in runs:
+            la, lb = next((a2, b2) for a1, a2, b1, b2 in reversed(equal) if a2 <= s)
+            ra, rb = next((a1, b1) for a1, a2, b1, b2 in equal if a1 >= e)
+            if ra - la > _MAX_ANCHOR_GAP or rb < lb:
+                continue
+            seg, other_seg = base[la:ra], other[lb:rb]
+            if len(seg) != len(other_seg) or any(ch in MASK_CHARS for ch in other_seg):
+                continue
+            if any(ch not in MASK_CHARS and ch != oc for ch, oc in zip(seg, other_seg, strict=True)):
+                continue
+            found.setdefault((s, e), {})[source] = (other_seg[s - la : e - la], lb + s - la)
+    return found
+
+
+def _aligned(matcher: difflib.SequenceMatcher[str], base: str, other: str) -> bool:
+    if matcher.ratio() >= _MIN_ALIGN_RATIO:
+        return True
+    shorter = min(len(base), len(other))
+    matched = sum(block.size for block in matcher.get_matching_blocks())
+    return shorter >= _MIN_PART_CHARS and matched >= _MIN_PART_RATIO * shorter
+
+
+def _comparable(value: str, others: Mapping[str, str]) -> dict[str, str]:
+    """能拿来对照的来源文本: 原值是日文 (有假名) 时只认同样有假名的, javdb 的中文标题 (奴隸市場) 不算."""
+    japanese = has_kana(value)
+    return {src: text for src, text in others.items() if text and (not japanese or has_kana(text))}
+
+
+def _suggest(options: Sequence[str], words: Sequence[str], lexicon: Lexicon) -> str | None:
+    for preferred in lexicon.suggestions:
+        if preferred in words:
+            return options[list(words).index(preferred)]
+    return None
+
+
+def unmask_text(
+    value: str, others: Mapping[str, str], options: UnmaskOptions, lexicon: Lexicon | None = None
+) -> tuple[str, list[UnmaskSpan]]:
+    """还原 ``value`` 里的打码, 返回 (还原后的值, 每处判定). ``others`` = 来源 → 同一字段的值 (不含旧 NFO 与本值的来源).
+
+    词表里没有、也没有来源的打码 (人名品牌伏字、× 分隔符) 不记录. 原值里的空白与全角半角原样保留, 只替换打码字.
+    """
+    lex = lexicon or load_lexicon()
+    base = _compact(value)
+    runs = mask_runs(base.text)
+    if not runs:
+        return value, []
+    compact_others = {src: _compact(text).text for src, text in _comparable(value, others).items()}
+    fills = _source_fills(base.text, runs, compact_others)
+    chars = list(value)
+    spans: list[UnmaskSpan] = []
+    for s, e in runs:
+        start, end = base.index[s], base.index[e - 1] + 1
+        where = _Where(start, end, base.text[s:e], value[max(0, start - _CONTEXT_CHARS) : end + _CONTEXT_CHARS])
+        span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex)
+        if span is None:
+            continue
+        if span.status is UnmaskStatus.APPLIED and span.fill is not None:
+            for k, ch in zip(range(s, e), span.fill, strict=True):
+                chars[base.index[k]] = ch
+        spans.append(span)
+    return "".join(chars), spans
+
+
+@dataclass(frozen=True)
+class _Where:
+    """打码段在原值里的位置与前后文."""
+
+    start: int
+    end: int
+    masked: str
+    context: str
+
+    def span(self, status: UnmaskStatus, **detail: object) -> UnmaskSpan:
+        return UnmaskSpan.model_validate(
+            {"start": self.start, "end": self.end, "masked": self.masked, "context": self.context, "status": status}
+            | detail
+        )
+
+
+def _judge(
+    base: _Compact, s: int, e: int, where: _Where, fills: Mapping[str, str], options: UnmaskOptions, lexicon: Lexicon
+) -> UnmaskSpan | None:
+    if fills:
+        distinct = sorted(set(fills.values()))
+        if len(distinct) == 1:
+            return where.span(
+                UnmaskStatus.APPLIED,
+                fill=distinct[0],
+                method=UnmaskMethod.SOURCE,
+                grade=_source_grade(sorted(fills)),
+                sources=dict(fills),
+            )
+        return where.span(UnmaskStatus.REVIEW, sources=dict(fills), options=distinct, reason="来源之间写法不一")
+    decision = _decide(base.text, s, e, lexicon, base.breaks)
+    if decision.verdict is _Verdict.NONE:
+        return None
+    if decision.verdict is _Verdict.AMBIGUOUS:
+        return where.span(
+            UnmaskStatus.REVIEW,
+            options=list(decision.options),
+            suggestion=_suggest(decision.options, decision.words, lexicon),
+            reason="词表里不止一个词能填",
+        )
+    method = {
+        _Verdict.UNIQUE: UnmaskMethod.LEXICON,
+        _Verdict.CONTEXT: UnmaskMethod.CONTEXT,
+        _Verdict.RULE: UnmaskMethod.RULE,
+    }[decision.verdict]
+    if decision.cls is LexiconClass.MAKER and not options.maker_masks:
+        status = UnmaskStatus.KEPT
+    elif options.lexicon_auto:
+        status = UnmaskStatus.APPLIED
+    else:
+        status = UnmaskStatus.REVIEW
+    applied = status is UnmaskStatus.APPLIED
+    return where.span(
+        status,
+        fill=decision.fill if applied else None,
+        method=method,
+        word=decision.word,
+        word_class=decision.cls,
+        options=list(decision.options),
+        suggestion=None if applied else decision.fill,
+        reason=decision.reason,
+    )
+
+
+def _field_value(meta: AggregatedMetadata, field: MetadataField) -> str | None:
+    if field is MetadataField.TITLE:
+        return meta.title
+    if field is MetadataField.SERIES:
+        return meta.series
+    if field is MetadataField.PLOT:
+        return meta.plot
+    raise ValueError(f"字段 {field} 不做打码还原")
+
+
+def _set_field_value(meta: AggregatedMetadata, field: MetadataField, value: str) -> None:
+    if field is MetadataField.TITLE:
+        meta.title = value
+    elif field is MetadataField.SERIES:
+        meta.series = value
+    elif field is MetadataField.PLOT:
+        meta.plot = value
+    else:
+        raise ValueError(f"字段 {field} 不做打码还原")
+
+
+def field_sources_text(
+    raw: Mapping[str, Mapping[str, object]], field: MetadataField, own: str | None
+) -> dict[str, str]:
+    """``raw`` 快照里可以拿来对照的同字段文本: 去掉旧 NFO 与本值自己的来源."""
+    out: dict[str, str] = {}
+    for key, snapshot in raw.items():
+        if key == own or base_site(key) in _NOT_A_SOURCE:
+            continue
+        value = snapshot.get(str(field))
+        if isinstance(value, str) and value:
+            out[key] = value
+    return out
+
+
+def _legacy_guesses(value: str, others: Mapping[str, str]) -> dict[int, str]:
+    """旧 NFO 的值里哪些字是 MDCx 自己补的: 别的来源在同一位置打码、通配一致. 返回 原值下标 -> 来源的打码字."""
+    nfo = _compact(value)
+    guessed: dict[int, str] = {}
+    for text in _comparable(value, others).values():
+        other = _compact(text).text
+        runs = mask_runs(other)
+        if not runs:
+            continue
+        for (s, e), by_source in _aligned_fills(other, runs, {"nfo": nfo.text}).items():
+            for _, start in by_source.values():
+                for k in range(e - s):
+                    guessed.setdefault(nfo.index[start + k], other[s + k])
+    return guessed
+
+
+def _unmask_legacy(
+    value: str, others: Mapping[str, str], options: UnmaskOptions, lexicon: Lexicon
+) -> tuple[str, list[UnmaskSpan]]:
+    """取值来自旧 NFO 时, 把 MDCx 补过的位置按别的来源重新打码再判定: 能定的换成判定的字 (「強制魔」实为強姦魔),
+    定不了的沿用旧 NFO 的写法并记下 (待审或没有依据)."""
+    guessed = _legacy_guesses(value, others)
+    remasked = "".join(guessed.get(i, ch) for i, ch in enumerate(value))
+    restored, spans = unmask_text(remasked, others, options, lexicon)
+    chars = list(restored)
+    covered: set[int] = set()
+    out: list[UnmaskSpan] = []
+    for span in spans:
+        positions = [i for i in range(span.start, span.end) if i in guessed]
+        covered.update(range(span.start, span.end))
+        if not positions:
+            out.append(span)
+            continue
+        nfo_fill = value[span.start : span.end]
+        if span.status is UnmaskStatus.APPLIED:
+            note = "" if span.fill == nfo_fill else f"旧 NFO 补的是「{nfo_fill}」"
+            out.append(span.model_copy(update={"reason": "; ".join(r for r in (span.reason, note) if r)}))
+            continue
+        for i in range(span.start, span.end):
+            chars[i] = value[i]
+        update: dict[str, object] = {"reason": f"沿用旧 NFO 补的「{nfo_fill}」"}
+        if span.status is UnmaskStatus.REVIEW and nfo_fill in span.options:
+            update["suggestion"] = nfo_fill
+        out.append(span.model_copy(update=update))
+    for i in sorted(set(guessed) - covered):
+        chars[i] = value[i]
+    for start, end in _ranges(sorted(set(guessed) - covered)):
+        context = value[max(0, start - _CONTEXT_CHARS) : end + _CONTEXT_CHARS]
+        out.append(
+            UnmaskSpan(
+                start=start,
+                end=end,
+                masked="".join(guessed[i] for i in range(start, end)),
+                context=context,
+                status=UnmaskStatus.LEGACY,
+                suggestion=value[start:end],
+                reason="旧 NFO 补的字, 别的来源同一位置打码, 词表里也没有",
+            )
+        )
+    out.sort(key=lambda span: span.start)
+    return "".join(chars), out
+
+
+def _ranges(positions: Sequence[int]) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    for i in positions:
+        if ranges and ranges[-1][1] == i:
+            ranges[-1] = (ranges[-1][0], i + 1)
+        else:
+            ranges.append((i, i + 1))
+    return ranges
+
+
+def unmask_metadata(
+    meta: AggregatedMetadata, raw: Mapping[str, Mapping[str, object]], options: UnmaskOptions
+) -> list[FieldUnmask]:
+    """就地还原 ``meta`` 的标题、系列、简介, 返回有判定的字段. 只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动."""
+    lexicon = load_lexicon()
+    results: list[FieldUnmask] = []
+    for field in UNMASK_FIELDS:
+        value = _field_value(meta, field)
+        if not value or looks_chinese_not_japanese(value):
+            continue
+        own = meta.field_sources.get(field)
+        others = field_sources_text(raw, field, own)
+        if own is not None and base_site(own) in _NOT_A_SOURCE:
+            restored, spans = _unmask_legacy(value, others, options, lexicon)
+        else:
+            restored, spans = unmask_text(value, others, options, lexicon)
+        if not spans:
+            continue
+        _set_field_value(meta, field, restored)
+        results.append(FieldUnmask(field=field, original=value, restored=restored, spans=spans))
+    return results
