@@ -399,6 +399,16 @@ async def test_unrelated_config_change_does_not_rebuild_worker(
     assert runtime.worker is worker and not runtime._retiring
     assert len(blocker.generations) == 1
 
+    # worker 每次认领时现读的三项: 改了也不重建 (runtime._hot_key 按键名排除, 键名写错会静默失效)
+    for worker_patch in (
+        {"held_types": ["actor_scrape"]},
+        {"start_interval_exempt_types": ["organize"]},
+        {"type_concurrency": {"organize": 2}},
+    ):
+        resp = await client.patch("config", json={"worker": worker_patch})
+        assert resp.status_code == 200
+        assert runtime.worker is worker and not runtime._retiring, worker_patch
+
     resp = await client.patch("config", json={"watermark": {"enabled": False}})  # 与当前值相同
     assert resp.status_code == 200
     assert runtime.worker is worker

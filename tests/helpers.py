@@ -35,6 +35,15 @@ LOAD_TOLERANT_TIMEOUT = 30.0
 HTTP_STUB_POLL_INTERVAL = 0.01
 
 
+def stub_web_session(monkeypatch: Any, client: Any, session: Any) -> None:
+    """把 WebClient 的两个连接池 (主会话与 Firefox 下载用的 HTTP/1.1 会话) 换成同一个桩.
+
+    只换 ``_session`` 时, 进程默认指纹随机抽到 Firefox 的那次, 下载会走真实的 ``_h1_session`` 去连外网.
+    """
+    monkeypatch.setattr(client, "_session", session)
+    monkeypatch.setattr(client, "_h1_session", session)
+
+
 def _can_create_symlink() -> bool:
     """试建一次符号链接. Windows 没开开发者模式 (也非管理员) 时报 WinError 1314, 其余平台通常可建."""
     with tempfile.TemporaryDirectory(prefix="amane-symlink-probe-") as folder:
