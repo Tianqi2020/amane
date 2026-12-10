@@ -117,6 +117,18 @@ if TYPE_CHECKING:
 _PROGRESS_POST_STEPS = 2
 
 
+class SiblingSelectionError(Exception):
+    """同号条目里挑不出这次要刮的那一个 (指名的 variant 已不存在, 或有多个候选无从判断); 刮削任务失败, 不新建条目."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Identified:
+    variant: str
+    hint: SearchHint | None
+    ambiguous: bool
+    """同号有兄弟条目, 却没有任何线索区分这是哪一部片 (``hint`` 为空)."""
+
+
 class CrawlerFactoryLike(Protocol):
     async def get_crawlers(self, names: Iterable[str]) -> dict[str, CrawlerLike]: ...
 
@@ -189,7 +201,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if payload.media_file_id:
             file = await self._repo.get_media_file(media_id=payload.media_file_id)
         # 同号有多个条目时, 先定下这次刮的是哪一个, 以及要的是哪一部片; 没有兄弟条目时 variant 为空、hint 为 None.
-        variant, hint = await self._identify(payload, file)
+        try:
+            ident = await self._identify(payload, file)
+        except SiblingSelectionError as exc:
+            current().warning("sibling selection failed", error=str(exc))
+            return TaskResult(success=False, error=str(exc))
+        variant, hint, ambiguous = ident.variant, ident.hint, ident.ambiguous
 
         # 启用 metadata 缓存时读取 raw 快照.
         use_metadata_cache = CacheKind.metadata in payload.use_cache
@@ -205,6 +222,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if read_legacy_nfo and route:
             # 旧 NFO 导入时 NFO 不进字段链, 而是与网上结果逐字段比对.
             route = [site for site in route if site != SiteName.LOCAL_NFO]
+        if ambiguous:
+            # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果.
+            route = [SiteName.LOCAL_NFO]
+            read_legacy_nfo = False
         if not route:
             rec.warning("no eligible crawlers for content type", content_type=content_type)
             return TaskResult(success=False, error=f"内容类型 {content_type} 没有可用来源")
@@ -312,6 +333,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return TaskResult(
                 success=False,
                 error=f"未找到 {payload.number} 的元数据"
+                + ("; 同号有多个条目, 无法确定这是哪一部片, 需要指定这部片的年份" if ambiguous else "")
                 + (f"; {legacy_failure}" if legacy_failure is not None else ""),
                 result=ScrapeResult(
                     field_sources=result.field_sources,
@@ -565,24 +587,40 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             followups=[*actor_followups, *organize_followups],
         )
 
-    async def _identify(self, payload: ScrapePayload, file: MediaFile | None) -> tuple[str, SearchHint | None]:
+    async def _identify(self, payload: ScrapePayload, file: MediaFile | None) -> _Identified:
         """同号有多个条目 (兄弟条目) 时定下刮哪一个, 以及要的是哪一部片; 否则 ``(payload.variant, None)``.
 
-        条目的选取: 载荷指明的 variant, 其次文件已绑定的同号条目, 其次文件旁旧 NFO 的年份与兄弟条目对得上者,
-        都没有就是主条目. hint 取自文件旁的旧 NFO (年份 / 片商 / 演员 / 标题); 无法读取时取条目自己已有的值.
+        条目的选取: 载荷指明的 variant (已不存在就失败, 不新建), 其次文件已绑定的同号条目, 没有文件时就是主条目,
+        其次文件旁旧 NFO 的年份与兄弟条目对得上者, 其次主条目; 主条目已不在而同号只剩一个条目时归到它, 剩多个时无从判断.
+        hint 取自文件旁的旧 NFO (年份 / 片商 / 演员 / 标题); 无法读取时取条目自己已有的值.
+        ``ambiguous`` 为真: 有兄弟条目却拿不出区分这一部片的线索, 调用方不能采用站点结果.
         """
         siblings = await self._repo.list_metadata_by_number(payload.number)
-        if len(siblings) < 2:
-            return payload.variant, None
-        summary = await self._legacy_summary(file) if file is not None else None
-        chosen: Metadata | None = None
         if payload.variant:
             chosen = next((m for m in siblings if m.variant == payload.variant), None)
-        elif file is not None and file.metadata_id is not None:
+            if chosen is None:
+                raise SiblingSelectionError(
+                    f"{payload.number} 没有 variant 为 {payload.variant!r} 的条目 (可能已被删除或合并), 未新建条目"
+                )
+        elif len(siblings) < 2:
+            return _Identified(siblings[0].variant if siblings else "", None, False)
+        else:
+            chosen = None
+        if len(siblings) < 2:
+            return _Identified(payload.variant, None, False)
+        summary = await self._legacy_summary(file) if file is not None else None
+        if chosen is None and file is not None and file.metadata_id is not None:
             chosen = next((m for m in siblings if m.id == file.metadata_id), None)
-        if chosen is None and not payload.variant and (file is None or file.metadata_id is None):
-            chosen = match_sibling(siblings, summary.year if summary is not None else None)
-        variant = chosen.variant if chosen is not None else payload.variant
+        if chosen is None:
+            if file is not None:
+                chosen = match_sibling(siblings, summary.year if summary is not None else None)
+            if chosen is None:
+                chosen = next((m for m in siblings if m.variant == ""), None)
+        if chosen is None:
+            raise SiblingSelectionError(
+                f"{payload.number} 的主条目已不存在, 同号还有 {len(siblings)} 个条目, 无法判断这是哪一部片, 需要指定年份"
+            )
+        variant = chosen.variant
         hint = self._build_hint(summary, chosen, variant)
         current().info(
             "same number siblings",
@@ -590,7 +628,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             variant=variant,
             hint_year=hint.year if hint is not None else None,
         )
-        return variant, hint
+        return _Identified(variant, hint, hint is None)
 
     async def _legacy_summary(self, file: MediaFile) -> NfoSummary | None:
         library = await self._repo.get_library(file.library_id)
