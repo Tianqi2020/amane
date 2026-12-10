@@ -103,6 +103,34 @@ def _append(prefix: str, row: dict[str, Any], *, now: datetime) -> bool:
     return _append_many(prefix, [row], now=now)
 
 
+def _snapshot_row(
+    *,
+    kind: str,
+    subject_id: int | None,
+    subject: str | None,
+    site: str,
+    reason: str,
+    payload: object,
+    task_id: int | None,
+    extra: Mapping[str, Any] | None,
+    now: datetime,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "archived_at": now.isoformat(),
+        "kind": kind,
+        "subject_id": subject_id,
+        "subject": subject,
+        "site": site,
+        "reason": reason,
+        "task_id": task_id if task_id is not None else _current_task_id(),
+        "payload": payload,
+        "payload_sha256": payload_sha256(payload),
+    }
+    if extra:
+        row["extra"] = dict(extra)
+    return row
+
+
 def archive_snapshot(
     *,
     kind: str,
@@ -118,19 +146,17 @@ def archive_snapshot(
     ``extra`` 是补充说明 (如合并时被丢弃快照来自哪个来源条目)."""
     try:
         now = datetime.now(UTC)
-        row = {
-            "archived_at": now.isoformat(),
-            "kind": kind,
-            "subject_id": subject_id,
-            "subject": subject,
-            "site": site,
-            "reason": reason,
-            "task_id": task_id if task_id is not None else _current_task_id(),
-            "payload": payload,
-            "payload_sha256": payload_sha256(payload),
-        }
-        if extra:
-            row["extra"] = dict(extra)
+        row = _snapshot_row(
+            kind=kind,
+            subject_id=subject_id,
+            subject=subject,
+            site=site,
+            reason=reason,
+            payload=payload,
+            task_id=task_id,
+            extra=extra,
+            now=now,
+        )
         return _append("raw-snapshots", row, now=now)
     except Exception as exc:  # 归档是旁路: 哈希 / 序列化出错也不能让刮削写入失败
         logger.error(
@@ -153,26 +179,44 @@ def archive_raw_changes(
 
     旧内容和新内容相同不写. 原因: 指定 ``reason`` 时全用它; 否则站在 ``drop_sites`` 里是 ``dropped_mismatch``,
     新内容里没有这个键是 ``replaced_whole``, 内容不同是 ``overwritten``.
+    所有站的快照一次打开、一次写入 (调用方常在数据库写锁里). 归档是旁路: 任何异常 (``raw`` 不是 dict 等) 只记 error,
+    返回 0, 不外抛, 不能让删除影片 / upsert 失败.
     """
-    if not old or _archive_dir is None:
+    try:
+        if not old or _archive_dir is None:
+            return 0
+        after = new or {}
+        dropped = set(drop_sites)
+        now = datetime.now(UTC)
+        rows: list[dict[str, Any]] = []
+        for key, payload in old.items():
+            if key in after and after[key] == payload:
+                continue
+            if reason is not None:
+                why = reason
+            elif key.split(":", 1)[0] in dropped:
+                why = REASON_DROPPED_MISMATCH
+            elif key not in after:
+                why = REASON_REPLACED_WHOLE
+            else:
+                why = REASON_OVERWRITTEN
+            rows.append(
+                _snapshot_row(
+                    kind=kind,
+                    subject_id=subject_id,
+                    subject=subject,
+                    site=key,
+                    reason=why,
+                    payload=payload,
+                    task_id=None,
+                    extra=None,
+                    now=now,
+                )
+            )
+        return len(rows) if rows and _append_many("raw-snapshots", rows, now=now) else 0
+    except Exception as exc:
+        logger.error("archive raw changes failed", kind=kind, subject_id=subject_id, error=str(exc))
         return 0
-    after = new or {}
-    dropped = set(drop_sites)
-    written = 0
-    for key, payload in old.items():
-        if key in after and after[key] == payload:
-            continue
-        if reason is not None:
-            why = reason
-        elif key.split(":", 1)[0] in dropped:
-            why = REASON_DROPPED_MISMATCH
-        elif key not in after:
-            why = REASON_REPLACED_WHOLE
-        else:
-            why = REASON_OVERWRITTEN
-        if archive_snapshot(kind=kind, subject_id=subject_id, subject=subject, site=key, reason=why, payload=payload):
-            written += 1
-    return written
 
 
 def _field_change_row(
