@@ -6,15 +6,15 @@
 2. 纯拉丁字母 → 英文 / 罗马字.
 3. 纯汉字 (中日都可能), 先看字形:
    - 日文独有的字: 日本新字体 (沢、桜、気 …, 中文没有这些写法)、和制汉字 (畑、峠、辻 …), 以及 Shift_JIS 有而 GB2312 与
-     Big5 都没有的字 → 日文;
-   - 简体独有的字: zhconv 认作简体, 且日文字符集 (JIS X 0213) 里没有 (泽、乐、张 …) → 简体中文. 穂、凛、国、学 这类
+     Big5 (含 HKSCS) 都没有的字 → 日文;
+   - 简体独有的字: zhconv 认作简体, 且日文字符集 (cp932) 里没有 (泽、乐、张 …) → 简体中文. 穂、凛、国、学 这类
      日文也用的字都在 JIS 里, 不算证据;
    - 繁体独有的字: OpenCC 日本旧字体表里的旧字形 (澤、櫻、條、內 …), 或 zhconv 认作繁体且 JIS 里没有 → 繁体中文.
      愛、張 这类日文也用的繁体字不算证据.
    - 几种证据互相矛盾 → 汉字.
 4. 字形没有证据时看来源的语言 (只用精确来源; 快照键的语言后缀优先, 其次站点: javbus / javdb 等中文版站点只对标签算中文,
    演员名等多是日文原样, 不算): 全是日文站 → 日文, 全是中文来源 → 中文 (简繁不明);
-   两种都有或都不是 → 汉字. 旧字形只要有日文来源给出同样的写法就按日文处理 (日本人名常用旧字体).
+   两种都有或都不是 → 汉字. 旧字形只要有日文来源给出同样的写法就按日文处理 (日本人名常用旧字体).; 只有旧字形、又没有中文来源的判为汉字
 """
 
 import re
@@ -110,17 +110,20 @@ def _is_simplified(ch: str) -> bool:
 
 
 def _in_jis(ch: str) -> bool:
-    """日文字符集 (JIS X 0213) 里有这个字: 日文名里可能出现, 不能凭它判成简体 / 繁体."""
+    """日文字符集 (cp932: JIS X 0208 加 NEC / IBM 扩展) 里有这个字: 日文名里可能出现, 不能凭它判成简体 / 繁体.
+
+    不用 cp932: 它收了开、关、养、圣、宁 等日文实际不用的简体字.
+    """
     try:
-        ch.encode("shift_jisx0213")
+        ch.encode("cp932")
     except UnicodeEncodeError:
         return False
     return True
 
 
 def _japan_only(ch: str) -> bool:
-    """日文字符集 (Shift_JIS) 有、国标 (GB2312) 和大五码 (Big5) 都没有的字: 只有日文用."""
-    for codec in ("gb2312", "big5"):
+    """日文字符集 (Shift_JIS) 有、国标 (GB2312)、大五码 (Big5) 和港台扩展 (Big5-HKSCS) 都没有的字: 只有日文用."""
+    for codec in ("gb2312", "big5", "big5hkscs"):
         try:
             ch.encode(codec)
         except UnicodeEncodeError:
@@ -136,10 +139,10 @@ def _japan_only(ch: str) -> bool:
 def _han_evidence(text: str) -> tuple[str, str, str]:
     """(日文独有字, 简体独有字, 繁体独有字), 各去重保序成字符串.
 
-    - 简体独有: zhconv 认作简体字, **且** 日文字符集 (JIS X 0213) 里没有. 日文新字体里与简体同形的字 (国、学、穂、凛 …)
+    - 简体独有: zhconv 认作简体字, **且** 日文字符集 (cp932) 里没有. 日文新字体里与简体同形的字 (国、学、穂、凛 …)
       都在 JIS 里, 不算证据.
     - 繁体独有: 旧字形 (OpenCC 对照表里的旧字体), 或 zhconv 认作繁体字且 JIS 里没有.
-    - 日文独有: 新字体 (中文没有这个写法)、和制汉字, 或 Shift_JIS 有而 GB2312 / Big5 都没有的字.
+    - 日文独有: 新字体 (中文没有这个写法)、和制汉字, 或 Shift_JIS 有而 GB2312 / Big5 (含 HKSCS) 都没有的字.
     """
     ja: dict[str, None] = {}
     hans: dict[str, None] = {}
@@ -168,7 +171,8 @@ def _site_langs(sites: Collection[str], kind: str | None) -> tuple[bool, bool]:
         site, _, lang = key.partition(":")
         if lang:
             ja = ja or lang == "jp"
-            zh = zh or lang in _ZH_LANGS
+            # r18dev:zh_cn 等给的演员名、片商名其实是日文原文, 只有标签的中文后缀才是真翻译.
+            zh = zh or (lang in _ZH_LANGS and kind == "tag")
         elif site in _JA_SITES:
             ja = True
         elif site in _ZH_ANY_SITES or (kind == "tag" and site in _ZH_TAG_SITES):
@@ -184,14 +188,18 @@ def _classify_han(text: str, sites: Collection[str], kind: str | None) -> Script
         (NameScript.ZH_HANT, hant, "繁体独有字形"),
     ]
     present = [item for item in found if item[1]]
+    has_ja_site, has_zh_site = _site_langs(sites, kind)
+    if ja and hant and not hans and has_ja_site and all(ch in _KYUJITAI for ch in hant):
+        return ScriptGuess(NameScript.JA, f"新字体 {ja} 与旧字形 {hant} 并用, 日文来源给出同样的写法, 按日本人名算")
     if len(present) > 1:
         detail = "、".join(f"{label} {chars}" for _, chars, label in present)
         return ScriptGuess(NameScript.HAN, f"字形证据互相矛盾 ({detail}), 判不了")
-    has_ja_site, has_zh_site = _site_langs(sites, kind)
     if present:
         script, chars, label = present[0]
         if script is NameScript.ZH_HANT and has_ja_site:
             return ScriptGuess(NameScript.JA, f"含旧字形 {chars}, 但日文来源也给出同样的写法, 按日本人名旧字体算")
+        if script is NameScript.ZH_HANT and not has_zh_site and all(ch in _KYUJITAI for ch in chars):
+            return ScriptGuess(NameScript.HAN, f"含旧字形 {chars}, 日本人名也用, 来源站没有语言倾向, 判不了")
         return ScriptGuess(script, f"含{label} {chars}")
     if has_ja_site and not has_zh_site:
         return ScriptGuess(NameScript.JA, "字形中日通用, 只来自日文站")
