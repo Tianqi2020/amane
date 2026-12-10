@@ -477,6 +477,13 @@ class SiteConfig(SettingsModel):
     )
     """片商专属站 (``_SITES_WITH_NUMBER_ROUTING``) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
 
+    fallback_route: bool = Field(
+        default=True,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
+        description="兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)",
+    )
+    """片商专属站的兜底开关; 前缀表是离线导出的, 新厂牌不在表内时靠它不漏刮. ``route_by_number`` 为 ``False`` 时无意义."""
+
     extra_number_prefixes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
@@ -1359,6 +1366,26 @@ def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
     return ["studio", "publisher", "actor"]
 
 
+class UnmaskConfig(SettingsModel):
+    """刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``."""
+
+    enabled: bool = Field(
+        default=True,
+        description="刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    lexicon_auto: bool = Field(
+        default=True,
+        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    maker_masks: bool = Field(
+        default=True,
+        description="也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+
+
 class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
@@ -1599,6 +1626,7 @@ class HotSettings(SettingsModel):
         return data
 
     scraping: ScrapingConfig = ScrapingConfig()
+    unmask: UnmaskConfig = UnmaskConfig()
     rating: RatingConfig = RatingConfig()
     media_server: MediaServerConfig = MediaServerConfig()
     nfo: NfoConfig = NfoConfig()
