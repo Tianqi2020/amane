@@ -18,6 +18,7 @@ from ...handlers import (
     CleanupResult,
     DeletePayload,
     DeleteResult,
+    DiscardMovieNfoResult,
     DiscardRestoreResult,
     DiscardResult,
     FacetDedupPayload,
@@ -90,6 +91,7 @@ TaskResultPayload = Annotated[
     | TestModeUndoResult
     | DiscardResult
     | DiscardRestoreResult
+    | DiscardMovieNfoResult
     | FacetDedupResult
     | NfoFieldSyncResult
     | NfoTagRepairResult
