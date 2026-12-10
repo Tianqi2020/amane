@@ -22,49 +22,6 @@ def hot_slice_for_task(hot_dump: dict[str, Any], task_type: str) -> dict[str, An
     return {k: deepcopy(v) for k, v in hot_dump.items() if k not in drop}
 
 
-def needs_secrets_file(hot_dump: dict[str, Any]) -> bool:
-    """默认 r18 密码不算需旁路保存的明文密钥."""
-    scraping = hot_dump.get("scraping")
-    if isinstance(scraping, dict):
-        site_config = scraping.get("site_config")
-        if isinstance(site_config, dict):
-            for site_cfg in site_config.values():
-                if not isinstance(site_cfg, dict):
-                    continue
-                if site_cfg.get("cookie") or site_cfg.get("api_token"):
-                    return True
-    for section in ("llm", "nfo_import"):
-        llm = hot_dump.get(section)
-        if isinstance(llm, dict) and llm.get("api_key"):
-            return True
-    agent = hot_dump.get("agent")
-    if isinstance(agent, dict) and agent.get("api_key"):
-        return True
-    media_server = hot_dump.get("media_server")
-    if isinstance(media_server, dict) and media_server.get("api_key"):
-        return True
-    discard = hot_dump.get("discard")
-    if isinstance(discard, dict) and (discard.get("password") or discard.get("previous_passwords")):
-        return True
-    network = hot_dump.get("network")
-    if isinstance(network, dict) and network.get("proxy"):
-        proxy = str(network["proxy"])
-        # userinfo@host
-        after_scheme = proxy.split("://", 1)[-1]
-        if "@" in after_scheme.split("/", 1)[0]:
-            return True
-    r18 = hot_dump.get("r18")
-    if isinstance(r18, dict) and r18.get("dsn"):
-        return True
-
-    plugins = hot_dump.get("plugins")
-    if isinstance(plugins, dict):
-        for plugin in plugins.values():
-            if isinstance(plugin, dict) and _has_secret_value(plugin.get("config")):
-                return True
-    return False
-
-
 def redact_hot(data: dict[str, Any]) -> dict[str, Any]:
     """返回 HotSettings model_dump 的脱敏副本.
 
@@ -133,16 +90,6 @@ _SECRET_KEY_PARTS = ("api_key", "apikey", "token", "secret", "password", "cookie
 def _is_secret_key(key: object) -> bool:
     normalized = str(key).lower().replace("-", "_")
     return any(part in normalized for part in _SECRET_KEY_PARTS)
-
-
-def _has_secret_value(value: object, *, key: object | None = None) -> bool:
-    if key is not None and _is_secret_key(key):
-        return bool(value)
-    if isinstance(value, dict):
-        return any(_has_secret_value(v, key=k) for k, v in value.items())
-    if isinstance(value, list):
-        return any(_has_secret_value(v) for v in value)
-    return False
 
 
 def _redact_secret_values(value: object, *, key: object | None = None) -> object:

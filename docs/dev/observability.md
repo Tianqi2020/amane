@@ -39,9 +39,9 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 ## 任务目录布局
 
-`task-{id}/` 内: `manifest.json`、`task.json`、`config.hot.json` (确有密钥时另写 `.secrets.hot.json`)、`summary.json`、可选 `raw_cache.json`、`http/index.jsonl` 与 `http/bodies/{seq}.*`、`task.log`.
+`task-{id}/` 内: `manifest.json`、`task.json`、`config.hot.json` (已脱敏; **任务目录不存任何密钥原值**, 旧版本写过的 `.secrets.hot.json` 见下)、`summary.json`、可选 `raw_cache.json`、`http/index.jsonl` 与 `http/bodies/{seq}.*`、`task.log`.
 
-导出: `GET /api/tasks/{id}/record?include_secrets=false` → `task-{id}-record.zip`, 仅终态可导出. 界面读任务结果的 JSON: 站点明细在任务结束时经 `Recorder.site_outcomes()` 写进 SCRAPE / ACTOR_SCRAPE 的结果 (失败侧来自 handler 的失败返回, 或 worker 崩溃 / 取消时 `TaskHandler.failure_result` 的补交; 边界见 [task-system.md](task-system.md) 的结果侧), 与 summary.json 是**同一结构** (`SiteOutcomeRecord`) 的不同序列化, `detail` 在入结果前截断并置 `detail_truncated`, 完整文本只留在记录里; 结果不解析任何文本. 出站 HTTP (含 ORGANIZE 缺资源时的 `acquire`) 只写入 `http/`, **不是**站点 outcome.
+导出: `GET /api/tasks/{id}/record` → `task-{id}-record.zip` (永远是脱敏记录, 没有带密钥导出; 旧的 `include_secrets` 参数已移除, 传了也被忽略), 仅终态可导出. 界面读任务结果的 JSON: 站点明细在任务结束时经 `Recorder.site_outcomes()` 写进 SCRAPE / ACTOR_SCRAPE 的结果 (失败侧来自 handler 的失败返回, 或 worker 崩溃 / 取消时 `TaskHandler.failure_result` 的补交; 边界见 [task-system.md](task-system.md) 的结果侧), 与 summary.json 是**同一结构** (`SiteOutcomeRecord`) 的不同序列化, `detail` 在入结果前截断并置 `detail_truncated`, 完整文本只留在记录里; 结果不解析任何文本. 出站 HTTP (含 ORGANIZE 缺资源时的 `acquire`) 只写入 `http/`, **不是**站点 outcome.
 
 `GET /api/tasks/{id}/log?limit=` 读取 `task.log` 尾部 (默认与上限 5000 行), 逐行解析为与 WS `log` 事件同形的条目 (`context` 承接额外字段); 坏行跳过, 文件缺失返回空页. 记录导出包含完整 `task.log`.
 
@@ -67,7 +67,7 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 
 | 内容 | 时机 |
 |------|------|
-| `task.json` + `config.hot.json` (+ 条件 `.secrets`) | `begin` |
+| `task.json` + `config.hot.json` | `begin` |
 | HTTP body | 失败时; 或 `logging.debug_capture=true` |
 | `summary.json` / `manifest.json` | `finalize` |
 | 图片 `get_bytes` / `download` | 只记 meta |
@@ -76,7 +76,7 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 
 ### 脱敏
 
-默认脱敏 (`manifest.redacted=true`), 占位符 `***`; HTTP 索引不收录 Cookie / Authorization; 无密钥时不写 `.secrets.hot.json`.
+默认脱敏 (`manifest.redacted=true`), 占位符 `***`; HTTP 索引不收录 Cookie / Authorization; 任务目录 (含启动器移入 `archive/` 的旧日志) 不得出现配置里任何密钥的原值 (Q116): 需要密钥时一律从当前配置现取, 不在任务目录留副本. 旧版本 (Q116 修复前) 每个有密钥的任务目录里写过明文 `.secrets.hot.json`: 新版本不再写、`begin` 遇到同 id 目录里的旧文件会删掉、导出包永远不含它; 已存在的旧文件不会被自动清理, 用 `scripts/list_plaintext_secret_files.py DIR...` (只读, 只列路径 / 大小 / 时间 / 字段路径, 不含值) 清点后由使用者决定如何处理. 回放 (`just repro`) 只读 `config.hot.json`, 不依赖旁路文件, 回放要在线访问时需用当前配置补全占位符. `tests/observability/test_task_dir_no_plaintext_secrets.py` 用合成密钥跑真实 worker + Recorder, 扫描任务目录、归档副本和导出包.
 
 `redact_hot` 按 section 硬编码 (`llm` / `nfo_import` / `agent` / `media_server` / `network` / `r18` / `scraping.site_config`), 新增携带凭据的 section 或字段必须同步这里, 否则明文进入 `config.hot.json`. 代理与 DSN 是复合值, 走 `redact_proxy` / `redact_dsn` 保留结构只脱凭据: 代理留 `***@` 在 userinfo 位置, DSN 保留用户名, 以便读记录的人看出该字段被改过; 解析失败整体打码. 没有凭据的值原样保留, 不因脱敏多出标记. `tests/observability/test_redact.py` 的标记串与占位符用例覆盖全部任务类型, 漏改会直接失败.
 

@@ -8371,7 +8371,7 @@
           "tasks"
         ],
         "summary": "Get Task Record",
-        "description": "导出任务记录 (zip). 默认脱敏; include_secrets=true 需本地存在 .secrets.hot.json.",
+        "description": "导出任务记录 (zip). 永远是脱敏记录: 任务目录不保存密钥原值 (Q116), 没有带密钥导出.",
         "operationId": "get_task_record",
         "parameters": [
           {
@@ -8382,18 +8382,6 @@
               "type": "integer",
               "title": "Task Id"
             }
-          },
-          {
-            "name": "include_secrets",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "description": "Include plaintext cookies/tokens from local secrets snapshot",
-              "default": false,
-              "title": "Include Secrets"
-            },
-            "description": "Include plaintext cookies/tokens from local secrets snapshot"
           }
         ],
         "responses": {
