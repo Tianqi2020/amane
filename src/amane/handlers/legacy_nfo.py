@@ -172,8 +172,9 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
 
     手动写入会在 ``field_sources`` 里记 ``MANUAL_FIELD_SOURCE``, 见到一律为假. 旧数据没有这个标记, 改用「值仍是导入写入的值」判定
     (``_same_value``, 认导入自己做的标签收敛与打码还原):
-    沿用旧 NFO (待审 / 选 NFO) 要求来源仍是旧 NFO 且值等于 ``nfo_value``; 选网上的值要求值等于 ``online_value``;
-    取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过, 保持锁定.
+    来源仍是旧 NFO 且值等于 ``nfo_value`` 的, 不论判定选了什么都算没动过 (导入沿用旧 NFO 加锁后, 判定改选别的值也写不进锁住的字段;
+    旧数据里人手改的写入不改来源, 改回旧 NFO 原值时来源仍是网上的站点, 不会落进这一条);
+    选网上的值要求值等于 ``online_value``; 取并集要求来源仍是旧 NFO 且值等于两边并集. 对不上或拿不准一律算动过, 保持锁定.
     """
     field = str(review.field)
     sources = meta.field_sources or {}
@@ -181,6 +182,8 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
         return False
     current = getattr(meta, FIELD_COLUMN.get(field, field), None)
     from_nfo = sources.get(field) == NFO_SOURCE
+    if from_nfo and _same_value(review.field, current, review.nfo_value, ctx):
+        return True
     match review.choice:
         case NfoReviewChoice.ONLINE:
             return _same_value(review.field, current, review.online_value, ctx)
@@ -192,7 +195,7 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
                 review.field, current, chosen_value(NfoReviewChoice.UNION, nfo, online), ctx
             )
         case NfoReviewChoice.NFO | None:
-            return from_nfo and _same_value(review.field, current, review.nfo_value, ctx)
+            return False  # 沿用旧 NFO 的已在上面按来源与 ``nfo_value`` 判过
         case NfoReviewChoice.CUSTOM:
             # 只认大模型选「多数站的值」留下的行: 值等于用证据重算的多数站值, 来源仍是给出它的站点. 人工另填的 (MANUAL) 不算.
             if review.status is not NfoReviewStatus.LLM or review.nfo_value is None or review.online_value is None:
