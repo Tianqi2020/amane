@@ -184,6 +184,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `tags` 存译文 (见 [llm.md](llm.md) 标签译名表), 原文只在 `raw` 的站点快照里; 译名表 `tag_translations` 是译名的唯一来源, 与 `Tag` 实体分开: 改译名经标签改名 / 合并路径落到影片.
 
+演员简介分层 (用户 2026-12-09 定): 站点抓来的原文是第一层, 连同来源站与该站快照的抓取时间原样存在 `actor_overview_translations.source_*` (一个演员一行); 中文译文是第二层, 与模型 `model`、提示词摘要 `prompt_digest`、翻译时间 `translated_at`、状态 `status` (`ok` / `failed` / `skipped`) 与失败原因一起记在同一行, 译文不覆盖原文. `Actor.overview` 是由这一行派生的显示值: `ok` 时是译文, 其余是原文; 演员刮削会把站点原文写回 `overview`, `actor_overview_translate` 随后把它换回已有译文 (原文没变就不再请求模型). 简介被锁定 (用户手写) 的演员不翻译、不碰. 记录与当前 `overview` 对不上 (别处改过简介) 时 API 不外露该记录.
+
 规则对六个分类真值字段执行 (不修改 `raw`), 两处生效: **取值期**在聚合沿字段链选值时收敛 (被剔除的取值不算命中, 继续回退) 于系列 / 制作商 / 发行商 / 标签 / 导演五个字段; **写库期**在投影重建之前再执行一次, 兜住演员、PATCH / merge 这类不经聚合的写入. 演员不走取值期: 规则登记实体展示名而源站只给原始名, 解析要查别名表, 因此演员被剔除后仍只会落库为空, 不回退. 目录 API 的 rename / merge 对非演员写 alias 并修改已有 Metadata, delete 写 block 后从真值剔除再删实体. 三条治理路径均按最终真值维护投影, 仅批量写回变化的真值列; 实体改名后须独立判断投影是否仍有效, 真值未变不代表关联可保留. `user_tag` 与刮削隔离, 硬删且不写入规则表. 名称大小写敏感, 与源站原样一致; 写法差异只经「比对键」判定 (见下), 不改写已存的名字. `Actor` / `Director` 为一等实体, 无影片关联时**不自动删除**, 用户显式删除时删除实体并写 block; 清理孤儿实体只走 `POST /maintenance/orphans` (默认 dry_run, 删除前自动备份, 队列有排队 / 运行中任务时拒绝): 只删既没有影片引用、也没有用户动过或人物资料的 (收藏、分类规则 / 查重记录引用、演员的用户标签 / 锁定字段 / 别名 / 推送记录 / `raw`·`field_sources`·`provider_ids`·`image_urls` 任一非空、系列已关联 DMM 清单; 拿不准算动过), 判定见 `db/repos/orphans.py::scan_orphans`. 删 `Metadata` 时清理关联 / 评论 / 用户 tag 挂载, 人物与目录实体保留.
 
 `directors` / `tags` / `studios` / `publishers` / `series` 另有一位用户手工状态 `is_favorite` (收藏): 与投影重建正交 — 重建只按 name get-or-create, 改名与规则都不清它, 合并时源的收藏并入目标, 删除随实体消失. `actors` 与 `user_tags` 没有这一列: 演员收藏与影片收藏一样由 `feature_tags.favorite` 名的用户标签挂载表达, 不写实体列; 导演没有标签挂载点, 与其余分类实体同列. 见「用户注解」.
