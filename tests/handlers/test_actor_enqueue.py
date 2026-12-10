@@ -8,7 +8,16 @@ import pytest
 from sqlalchemy import select
 
 from amane.config import HotSettings
-from amane.db.models import Actor, FacetKind, Metadata, MetadataActor, NfoFieldReview, NfoReviewStatus, TaskStatus, TaskType
+from amane.db.models import (
+    Actor,
+    FacetKind,
+    Metadata,
+    MetadataActor,
+    NfoFieldReview,
+    NfoReviewStatus,
+    TaskStatus,
+    TaskType,
+)
 from amane.db.repo_types import WriteMode
 from amane.enums import MetadataField
 from amane.handlers.actor_enqueue import sweep_unscraped_actors
@@ -164,8 +173,8 @@ async def test_already_queued_actor_is_not_enqueued_twice(repo: Repository) -> N
 @pytest.mark.asyncio
 async def test_undo_merge_recreated_actor_is_enqueued(repo: Repository) -> None:
     """合并撤销重建被并掉的演员 (_restore_source_actors) 也会排任务."""
-    from tests.db.test_facet_dedup_reviews import _draft  # noqa: PLC0415
-    from amane.db.models import FacetDedupStatus  # noqa: PLC0415
+    from amane.db.models import FacetDedupStatus
+    from tests.db.test_facet_dedup_reviews import _draft
 
     async with repo._write_session() as session:
         main, spaced = Actor(name="三上悠亜"), Actor(name="三上 悠亜")

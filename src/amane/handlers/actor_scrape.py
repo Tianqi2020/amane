@@ -5,7 +5,7 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_metadata, merge_actor_scrape_result
-from ..crawlers.actor import ActorFetcher, ActorMetadata, filter_sites_for_gender
+from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
     actor_to_aggregated,
@@ -276,7 +276,13 @@ async def _fetch_site(
 
     async def _by_lookup_name() -> ActorMetadata | None:
         last_error: SourceError | None = None
+        tried: set[str] = set()
         for name in names:
+            # 不同写法落到同一个请求 (同一地址 / 检索词) 时只试一次: 异体字变体常和真名编码后相同.
+            key = crawler.request_key(name) if isinstance(crawler, ActorCrawler) else name
+            if key in tried:
+                continue
+            tried.add(key)
             try:
                 meta = await crawler.fetch(name)
             except SourceError as exc:

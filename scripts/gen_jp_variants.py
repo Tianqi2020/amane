@@ -4,6 +4,7 @@
 
 数据来源: OpenCC (https://github.com/BYVoid/OpenCC, Apache-2.0) ``data/dictionary/JPShinjitaiCharacters.txt``:
 常用漢字表的新字体、人名用漢字表的异体字与表外漢字字體表的簡易慣用字體, 每行 ``新字体<TAB>新字体 旧字体...``.
+上游版本 (``_OPENCC_REF``): OpenCC master, 该文件最近一次提交 6aa8c54e (2026-07-03), 最新发行版 ver.1.4.2.
 另加一小段手工补充 (OpenCC 不收的人名常见字形, 依据 Unihan kZVariant / 人名用漢字別表第二), 见 ``_SUPPLEMENT``.
 """
 
@@ -13,6 +14,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+_OPENCC_REF = "OpenCC master @ 6aa8c54e (2026-07-03), release ver.1.4.2"
 OUT = Path(__file__).resolve().parents[1] / "src" / "amane" / "utils" / "_jp_variant_data.py"
 # (标准字, 异体字...): OpenCC 不收的人名常见写法. 𠮷 (U+20BB7) 与 﨑 (U+FA11) 等相容汉字另由 NFKC 折叠一部分.
 _SUPPLEMENT: tuple[tuple[str, str], ...] = (
@@ -57,12 +59,10 @@ def main(src: str) -> None:
             if v in classes:
                 continue
             to_standard.setdefault(v, key)
-    from_standard = {k: tuple(v for v in vs if to_standard.get(v) == k) for k, vs in classes.items()}
-    from_standard = {k: vs for k, vs in from_standard.items() if vs}
     lines = [
         '"""日文新旧字体对照表 (机器生成, 勿手改; 生成方法与来源见 ``scripts/gen_jp_variants.py``).',
         "",
-        "来源: OpenCC ``JPShinjitaiCharacters.txt`` (Apache-2.0, https://github.com/BYVoid/OpenCC) 加少量人名异体字补充.",
+        f"来源: OpenCC ``JPShinjitaiCharacters.txt`` (Apache-2.0, https://github.com/BYVoid/OpenCC), 版本 {_OPENCC_REF}, 加少量人名异体字补充.",
         '"""',
         "",
         "from __future__ import annotations",
@@ -71,18 +71,9 @@ def main(src: str) -> None:
         "TO_STANDARD: dict[str, str] = {",
     ]
     lines += [f'    "{v}": "{k}",' for v, k in sorted(to_standard.items())]
-    lines += [
-        "}",
-        "",
-        "#: 标准字 (新字体) -> 其异体字 / 旧字体 (按来源顺序).",
-        "FROM_STANDARD: dict[str, tuple[str, ...]] = {",
-    ]
-    lines += [
-        f'    "{k}": ({", ".join(chr(34) + v + chr(34) for v in vs)},),' for k, vs in sorted(from_standard.items())
-    ]
     lines += ["}", ""]
     OUT.write_text("\n".join(lines), encoding="utf-8")
-    sys.stdout.write(f"{len(to_standard)} variants, {len(from_standard)} standard chars -> {OUT}\n")
+    sys.stdout.write(f"{len(to_standard)} variants -> {OUT}\n")
 
 
 if __name__ == "__main__":

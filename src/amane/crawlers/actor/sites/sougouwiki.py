@@ -75,6 +75,14 @@ def split_title_names(title: str) -> list[str]:
     return names
 
 
+def _encodable(ch: str) -> bool:
+    try:
+        ch.encode(_ENCODING)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def page_url(base_url: str, name: str) -> str | None:
     """名字按 EUC-JP 编码后拼出页面地址; 空名或无法编码 (站点不可能有这个名字) 返回 ``None``."""
     target = name.strip()
@@ -83,8 +91,10 @@ def page_url(base_url: str, name: str) -> str | None:
     try:
         encoded = target.encode(_ENCODING)
     except UnicodeEncodeError:
+        # 只替换编不了的那几个字, 其余字原样 (整串转换会把编得了的字也换掉, 地址就不是站点上的那一页).
+        fixed = "".join(ch if _encodable(ch) else to_standard(ch) for ch in target)
         try:
-            encoded = to_standard(target).encode(_ENCODING)
+            encoded = fixed.encode(_ENCODING)
         except UnicodeEncodeError:
             return None
     return f"{base_url}{_PAGE_PATH}{quote(encoded, safe='')}"
@@ -183,6 +193,10 @@ class SougouWikiActorCrawler(ActorCrawler):
             capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
             genders=frozenset({ActorGender.FEMALE}),
         )
+
+    def request_key(self, name: str) -> str:
+        """请求地址 (按站点编码; 编不了的名字没有请求, 用名字本身)."""
+        return page_url(self.base_url, name) or name.strip()
 
     async def fetch(self, name: str) -> ActorMetadata | None:
         """页面标题里的艺名之一与 ``name`` 相同才算命中; 跳转页只跟一次."""

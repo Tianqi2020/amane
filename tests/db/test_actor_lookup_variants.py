@@ -31,3 +31,22 @@ async def test_lookup_names_unchanged_for_plain_names(repo: Repository) -> None:
         await session.commit()
         await session.refresh(actor)
         assert await build_actor_lookup_names(session, actor) == ["つぼみ"]
+
+
+@pytest.mark.asyncio
+async def test_variants_total_is_capped_per_actor(repo: Repository) -> None:
+    from amane.utils.jp_variants import MAX_VARIANTS_PER_ACTOR
+
+    aliases = ["澤田高嶋", "濱崎德國", "邊條內真", "國條島濱"]
+    async with repo._write_session() as session:
+        actor = Actor(name="竹內眞琴")
+        session.add(actor)
+        await session.commit()
+        await session.refresh(actor)
+    await repo.save_actor(actor, aliases=aliases)
+    async with repo._session() as session:
+        names = await build_actor_lookup_names(session, actor)
+    real = [actor.name, *aliases]
+    assert names[: len(real)] == real
+    assert len(names) - len(real) <= MAX_VARIANTS_PER_ACTOR
+    assert len(names) == len(set(names))
