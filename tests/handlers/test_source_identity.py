@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 import pytest
@@ -61,20 +61,40 @@ class Crawler:
         return self._result
 
 
+class PrefixCrawler(Crawler):
+    """按番号前缀路由的片商站 (faleno 等): 站级核对不把它当受保护的路由第一站."""
+
+    def accepts(self, query) -> bool:
+        return True
+
+    def routes_by_prefix(self) -> bool:
+        return True
+
+
 class Factory:
-    def __init__(self, crawlers: dict[str, MediaMetadata]) -> None:
-        self._crawlers = {site: Crawler(meta) for site, meta in crawlers.items()}
+    def __init__(self, crawlers: Mapping[str, MediaMetadata | Crawler]) -> None:
+        self._crawlers = {site: meta if isinstance(meta, Crawler) else Crawler(meta) for site, meta in crawlers.items()}
 
     async def get_crawlers(self, names: Iterable[str]) -> dict:
         return dict(self._crawlers)
 
 
-def _handler(repo: Repository, resource_store: ResourceStore, crawlers: dict[str, MediaMetadata]) -> ScrapeHandler:
+def _default_routes_hot() -> HotSettings:
+    """新默认路由 (不钉顺序): 站级核对按它的顺序找受保护的第一站."""
+    return HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]))
+
+
+def _handler(
+    repo: Repository,
+    resource_store: ResourceStore,
+    crawlers: Mapping[str, MediaMetadata | Crawler],
+    hot: HotSettings | None = None,
+) -> ScrapeHandler:
     return ScrapeHandler(
         repo=repo,
         factory=Factory(crawlers),
         resource_store=resource_store,
-        pipeline_config=_hot(),
+        pipeline_config=hot or _hot(),
         adjudicator=None,
     )
 
@@ -542,3 +562,69 @@ async def test_fallback_review_is_pending_then_cleared_by_clean_rescrape(
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None
     assert (review.status, review.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.RECHECKED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content_type", "crawlers", "excluded"),
+    [
+        # 无码新路由 1pondo 排第一, 与 pacopacomama 同格式撞号: 1pondo 认成了别的片, 其余四站一致 -> 1pondo 被排除.
+        (
+            ContentType.UNCENSORED,
+            {
+                "1pondo": other(),
+                "pacopacomama": right(),
+                "javdb": right(),
+                "javbus": right(),
+                "freejavbt": right(),
+            },
+            ["1pondo"],
+        ),
+        # 有码 DMM 没有结果, 按前缀路由的 faleno 排在综合站前且撞号: faleno 不受保护, 被多数排除.
+        (
+            ContentType.CENSORED,
+            {"faleno": PrefixCrawler(other()), "javlibrary": right(), "javbus": right(), "javdb": right()},
+            ["faleno"],
+        ),
+        # 有权威来源 (DMM) 时, 路由里更靠前的片商站与它冲突同样不受保护.
+        (
+            ContentType.CENSORED,
+            {"faleno": PrefixCrawler(other()), "dmm": right(), "javbus": right()},
+            ["faleno"],
+        ),
+    ],
+)
+async def test_new_default_routes_do_not_protect_collision_prone_first_site(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    content_type: ContentType,
+    crawlers: Mapping[str, MediaMetadata | Crawler],
+    excluded: list[str],
+) -> None:
+    media_id = await _media(repo, tmp_path)
+    payload = _payload(media_id).model_copy(update={"content_type": content_type})
+
+    result = await _handler(repo, resource_store, crawlers, _default_routes_hot()).handle(payload)
+
+    assert result.success is True and result.result is not None
+    assert [e.site for e in result.result.excluded_sources] == excluded
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.title == TITLE
+
+
+@pytest.mark.asyncio
+async def test_without_any_unprotected_site_a_tie_excludes_nothing(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """有结果的站都是前缀路由站或同格式撞号站: 没有可保护的站, 平票不排除任何一个, 只记存疑."""
+    media_id = await _media(repo, tmp_path)
+    payload = _payload(media_id).model_copy(update={"content_type": ContentType.UNCENSORED})
+    crawlers = {"1pondo": other(), "pacopacomama": right()}
+
+    result = await _handler(repo, resource_store, crawlers, _default_routes_hot()).handle(payload)
+
+    assert result.success is True and result.result is not None
+    assert result.result.excluded_sources == []
+    assert {e.site for e in result.result.disputed_sources} <= {"1pondo", "pacopacomama"}
+    assert result.result.disputed_sources
