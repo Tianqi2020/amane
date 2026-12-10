@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import structlog.testing
+from curl_cffi import CurlHttpVersion
 from curl_cffi.const import CurlECode
 from curl_cffi.requests.exceptions import IncompleteRead
 
@@ -26,6 +27,7 @@ from amane.net.http import (
     _with_same_origin_referer,
     site_proxy_overrides,
 )
+from tests.helpers import stub_web_session
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable
@@ -153,11 +155,13 @@ class _RangeStubSession:
         self._omit_length = omit_length
         self.calls: list[tuple[str, str | None]] = []
         self.if_range: list[str | None] = []
+        self.versions: list[Any] = []
 
     async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
         rng = (kwargs.get("headers") or {}).get("Range")
         self.calls.append((method, rng))
         self.if_range.append((kwargs.get("headers") or {}).get("If-Range"))
+        self.versions.append(kwargs.get("http_version"))
         offset = int(rng.removeprefix("bytes=").removesuffix("-")) if rng and self._honor_range else 0
         payload = self._body[offset:]
         length = self._declare_length if self._declare_length is not None and offset == 0 else len(payload)
@@ -214,7 +218,7 @@ class TestSameOriginReferer:
     async def test_request_applies_injection(self, monkeypatch):
         client = WebClient(limiters=RateLimiters(default_rate=100), same_origin_referer_hosts=_JAVBUS)
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request("GET", "https://www.javbus.com/pics/cover/1.jpg")
 
@@ -254,7 +258,7 @@ class TestRequestAttempts:
 
         client = WebClient(max_retries=max_retries, limiters=RateLimiters(default_rate=100))
         session = _StubSession(_StubResponse(status=status))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         # 重试之间的等待与结论无关, 缩短测试墙钟.
         monkeypatch.setattr(asyncio, "sleep", _no_sleep)
 
@@ -276,7 +280,7 @@ def _blocked_client(monkeypatch: pytest.MonkeyPatch, session: _StubSession, **kw
     monkeypatch.setattr(random, "choice", lambda options: options[0])
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
     client = WebClient(limiters=RateLimiters(default_rate=100), **kwargs)
-    monkeypatch.setattr(client, "_session", session)
+    stub_web_session(monkeypatch, client, session)
     return client
 
 
@@ -455,7 +459,7 @@ class TestProxyResolution:
             limiters=RateLimiters(default_rate=100),
         )
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request("GET", url, use_proxy=use_proxy)
 
@@ -470,11 +474,112 @@ class TestProxyResolution:
             limiters=RateLimiters(default_rate=100),
         )
         session = _StubSession(_StubResponse(content=b"jpeg-bytes"))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
 
         assert {call["proxy"] for call in session.calls} == {_SITE_PROXY}
+
+
+def _pinned_client(monkeypatch: pytest.MonkeyPatch, session: Any, fingerprint: str) -> WebClient:
+    """进程默认指纹固定为 ``fingerprint``."""
+    monkeypatch.setattr(random, "choice", lambda _options: fingerprint)
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    client = WebClient(limiters=RateLimiters(default_rate=100))
+    stub_web_session(monkeypatch, client, session)
+    return client
+
+
+class TestDownloadHttpVersion:
+    """Firefox 指纹下资源下载改走 HTTP/1.1 (其 HTTP/2 拉大文件极慢); Chrome 指纹与非下载请求不设, 按指纹协商."""
+
+    @pytest.mark.asyncio
+    async def test_firefox_download_pins_http11_on_every_hop(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None
+    ):
+        session = _StubSession(
+            _StubResponse(status=302, headers={"Location": "https://cdn.example/final.mp4"}),
+            _StubResponse(content=b"mp4-bytes", stream=True),
+        )
+        client = _pinned_client(monkeypatch, session, "firefox133")
+
+        assert await client.download("https://public.example/a.mp4", tmp_path / "a.mp4", egress=EgressPolicy()) is True
+
+        assert [call["url"] for call in session.calls] == [
+            "https://public.example/a.mp4",
+            "https://cdn.example/final.mp4",
+        ]
+        assert all(call["http_version"] == CurlHttpVersion.V1_1 for call in session.calls)
+
+    @pytest.mark.asyncio
+    async def test_chrome_download_keeps_negotiation(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        session = _StubSession(_StubResponse(content=b"mp4-bytes", stream=True))
+        client = _pinned_client(monkeypatch, session, "chrome131")
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert session.calls[0]["http_version"] is None
+
+    @pytest.mark.asyncio
+    async def test_plain_request_never_pins(self, monkeypatch: pytest.MonkeyPatch):
+        session = _StubSession()
+        client = _pinned_client(monkeypatch, session, "firefox135")
+
+        await client.request("GET", "https://pics.example/page")
+
+        assert session.calls[0]["http_version"] is None
+
+    @pytest.mark.asyncio
+    async def test_version_follows_rotated_fingerprint(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        """Firefox 被 403 拒后轮换到 Chrome: 重发那次不再固定 HTTP/1.1."""
+        session = _StubSession(_StubResponse(status=403), _StubResponse(content=b"jpeg", stream=True))
+        client = _pinned_client(monkeypatch, session, "firefox133")
+
+        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
+
+        assert [(call["impersonate"], call["http_version"]) for call in session.calls] == [
+            ("firefox133", CurlHttpVersion.V1_1),
+            (_IMPERSONATE_OPTIONS[0], None),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("fingerprint", "download_pool"), [("firefox133", "h1"), ("chrome131", "main")])
+    async def test_pinned_downloads_use_separate_pool(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, fingerprint: str, download_pool: str
+    ):
+        """1.1 下载单独一个连接池, 下载后同 host 的页面请求不会复用 1.1 连接 (共池时实测 javbus 页面变成 1.1).
+
+        两个池共用同一个 cookie jar, 页面拿到的 cookie 下载照样带上."""
+        monkeypatch.setattr(random, "choice", lambda _options: fingerprint)
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        assert client._h1_session is not client._session
+        assert client._h1_session.cookies.jar is client._session.cookies.jar
+        pools = {
+            "main": _StubSession(_StubResponse(content=b"jpeg", stream=True), _StubResponse()),
+            "h1": _StubSession(_StubResponse(content=b"jpeg", stream=True)),
+        }
+        monkeypatch.setattr(client, "_session", pools["main"])
+        monkeypatch.setattr(client, "_h1_session", pools["h1"])
+
+        assert await client.download("https://pics.example/a.jpg", tmp_path / "a.jpg") is True
+        await client.request("GET", "https://pics.example/page")
+
+        page_calls = [call["url"] for call in pools["main"].calls if call["url"].endswith("/page")]
+        download_calls = [call["url"] for call in pools[download_pool].calls if call["url"].endswith(".jpg")]
+        assert page_calls == ["https://pics.example/page"]
+        assert download_calls == ["https://pics.example/a.jpg"]
+        if download_pool == "h1":
+            assert [call["url"] for call in pools["main"].calls] == ["https://pics.example/page"]
+
+    @pytest.mark.asyncio
+    async def test_resume_keeps_http11(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        session = _RangeStubSession(_STREAM_BODY, cut_after=[300_000])
+        client = _pinned_client(monkeypatch, session, "firefox133")
+
+        assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is True
+
+        assert [rng for _, rng in session.calls] == [None, "bytes=300000-"]
+        assert session.versions == [CurlHttpVersion.V1_1, CurlHttpVersion.V1_1]
 
 
 _STREAM_BODY = bytes(range(256)) * 4096  # 1 MiB, 便于按偏移断言
@@ -486,7 +591,7 @@ def _stream_client(monkeypatch: pytest.MonkeyPatch, session: _RangeStubSession, 
     hot.network.max_retries = max_retries
     client = build_network_stack(hot).web_client
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
-    monkeypatch.setattr(client, "_session", session)
+    stub_web_session(monkeypatch, client, session)
     return client
 
 
@@ -777,7 +882,7 @@ class TestEgressGuard:
     async def test_rejects_non_http_scheme_before_sending(self, monkeypatch: pytest.MonkeyPatch):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "file:///etc/passwd")
@@ -788,7 +893,7 @@ class TestEgressGuard:
     async def test_rejects_private_target_before_sending(self, monkeypatch: pytest.MonkeyPatch):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession()
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "http://169.254.169.254/latest/meta-data/", egress=EgressPolicy())
@@ -802,7 +907,7 @@ class TestEgressGuard:
         session = _StubSession(
             _StubResponse(status=302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "https://public.example/logo.png", egress=EgressPolicy())
@@ -816,7 +921,7 @@ class TestEgressGuard:
             _StubResponse(status=302, headers={"Location": "https://cdn.example/final.jpg"}),
             _StubResponse(content=b"jpeg-bytes"),
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         resp = await client.request("GET", "https://public.example/logo.png", egress=EgressPolicy())
 
@@ -857,7 +962,7 @@ class TestEgressGuard:
             _StubResponse(status=status, headers={"Location": "https://cdn.example/final.jpg"}),
             _StubResponse(content=b"ok"),
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request(cast("HttpMethod", method), "https://public.example/form", egress=EgressPolicy())
 
@@ -885,7 +990,7 @@ class TestEgressGuard:
             _StubResponse(status=status, headers={"Location": "https://cdn.example/final.jpg"}),
             _StubResponse(content=b"ok"),
         )
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         await client.request("POST", "https://public.example/form", data=b"payload", egress=EgressPolicy())
 
@@ -897,7 +1002,7 @@ class TestEgressGuard:
     async def test_redirect_budget(self, monkeypatch: pytest.MonkeyPatch, public_dns: None):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession(_StubResponse(status=302, headers={"Location": "https://public.example/loop"}))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         with pytest.raises(RequestError):
             await client.request("GET", "https://public.example/loop", egress=EgressPolicy(max_redirects=2))
@@ -948,7 +1053,7 @@ class TestBoundedDownload:
     async def test_streams_under_cap(self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession(_StubResponse(content=b"x" * 1024))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         assert (
             await client.download(
@@ -967,7 +1072,7 @@ class TestBoundedDownload:
         client = WebClient(limiters=RateLimiters(default_rate=100))
         response = _StubResponse(chunks=[b"a" * 1024, b"b" * 1024, b"c" * 1024], stream=True)
         session = _StubSession(response)
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
 
         assert await client.download("https://pics.example/a.jpg", tmp_path / "a.bin", max_bytes=2048) is False
 

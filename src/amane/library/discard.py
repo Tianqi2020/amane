@@ -18,6 +18,7 @@ import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 import structlog
@@ -43,6 +44,111 @@ _REPARSE_POINT_ATTRIBUTE: int = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
 class DiscardError(Exception):
     """弃置 / 撤销中的可预期失败; 文字面向用户, 会写进任务错误信息."""
+
+
+class ArchiveState(StrEnum):
+    """压缩包现在的状态. 判不出来的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失:
+    缺失会让用户只清状态, 记录一丢压缩包就没人指向了."""
+
+    PRESENT = "present"
+    MISSING = "missing"
+    UNREACHABLE = "unreachable"
+    RELOCATED = "relocated"
+    """文件不在, 且路径不在当前设置的等待上传文件夹下面 (设置改过, 压缩包可能还在旧位置)."""
+
+
+class UnreachableCause(StrEnum):
+    ROOT_UNSET = "root_unset"
+    ROOT_MISSING = "root_missing"
+    DISK_OFFLINE = "disk_offline"
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveCheck:
+    state: ArchiveState
+    cause: UnreachableCause | None = None
+
+    def describe(self, archive_path: str, archive_root: str) -> str:
+        """面向用户的说明; 只用于 ``UNREACHABLE`` / ``RELOCATED``."""
+        if self.state is ArchiveState.RELOCATED:
+            return (
+                f"压缩包记录在旧的等待上传位置 {archive_path}, 当前设置是 {archive_root}; "
+                "请把文件挪回, 或改回设置后再处理"
+            )
+        match self.cause:
+            case UnreachableCause.ROOT_UNSET:
+                return f"尚未设置等待上传文件夹, 无法确认压缩包是否还在: {archive_path}"
+            case UnreachableCause.ROOT_MISSING:
+                return f"等待上传文件夹不存在, 请先创建 ({archive_root}): {archive_path}"
+            case _:
+                return f"盘符或共享未连接, 无法访问压缩包所在位置: {archive_path}"
+
+
+class RootProbe:
+    """一个请求内各个根部 (盘符 / 共享根 / 等待上传文件夹) 能否访问只判一次, 结果缓存."""
+
+    def __init__(self) -> None:
+        self._cache: dict[str, bool] = {}
+
+    def is_dir(self, path: str) -> bool:
+        if path not in self._cache:
+            try:
+                self._cache[path] = Path(path).is_dir()
+            except OSError:
+                self._cache[path] = False
+        return self._cache[path]
+
+
+_BACKSLASH = chr(92)
+_EXTENDED = _BACKSLASH * 2 + "?" + _BACKSLASH
+_EXTENDED_UNC = _EXTENDED + "UNC" + _BACKSLASH
+
+
+def _strip_extended_prefix(value: str) -> str:
+    """去掉 Windows 扩展路径前缀 (带 ?, 含 UNC 形式), 其余原样."""
+    if value.startswith(_EXTENDED_UNC):
+        return _BACKSLASH * 2 + value[len(_EXTENDED_UNC) :]
+    if value.startswith(_EXTENDED):
+        return value[len(_EXTENDED) :]
+    return value
+
+
+def normalized_path_text(value: str) -> str:
+    """比较用: 去扩展路径前缀, 正反斜杠统一, 去末尾分隔符, 不分大小写."""
+    text = _strip_extended_prefix(value).replace(_BACKSLASH, "/")
+    return (text.rstrip("/") or "/").casefold()
+
+
+def _is_under(path: str, root: str) -> bool:
+    n, r = normalized_path_text(path), normalized_path_text(root)
+    return n == r or n.startswith(r.rstrip("/") + "/")
+
+
+def check_archive(archive_path: str, archive_root: str, probe: RootProbe | None = None) -> ArchiveCheck:
+    """压缩包在不在; 同步, 调用方放进线程. ``probe`` 在同一个请求的多次调用间共用, 根部可达性只判一次.
+
+    找到文件就是 ``PRESENT``. 找不到时先确认能不能判: 没设置等待上传文件夹、它(或压缩包)所在的盘符 / 共享
+    不通、它不存在, 都是 ``UNREACHABLE``; 路径不在当前等待上传文件夹下面是 ``RELOCATED``; 都正常而文件不在
+    才算 ``MISSING``.
+    """
+    probe = probe if probe is not None else RootProbe()
+    path = _strip_extended_prefix(archive_path)
+    try:
+        if Path(path).is_file():
+            return ArchiveCheck(ArchiveState.PRESENT)
+    except OSError:
+        return ArchiveCheck(ArchiveState.UNREACHABLE, UnreachableCause.DISK_OFFLINE)
+    if not archive_root:
+        return ArchiveCheck(ArchiveState.UNREACHABLE, UnreachableCause.ROOT_UNSET)
+    root = _strip_extended_prefix(archive_root)
+    for anchor in (Path(root).anchor, Path(path).anchor):
+        if anchor and not probe.is_dir(anchor):
+            return ArchiveCheck(ArchiveState.UNREACHABLE, UnreachableCause.DISK_OFFLINE)
+    if not probe.is_dir(root):
+        return ArchiveCheck(ArchiveState.UNREACHABLE, UnreachableCause.ROOT_MISSING)
+    if not _is_under(archive_path, archive_root):
+        return ArchiveCheck(ArchiveState.RELOCATED)
+    return ArchiveCheck(ArchiveState.MISSING)
 
 
 @dataclass(frozen=True, slots=True)
