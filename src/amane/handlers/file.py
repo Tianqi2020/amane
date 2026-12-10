@@ -85,6 +85,7 @@ from .duplicates import duplicate_gate
 from .duration_review import recheck_after_removal
 from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
+from .legacy_cleanup import clean_after_organize
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
     CleanupPayload,
@@ -899,6 +900,26 @@ async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trail
     media.mosaic = mosaic
 
 
+async def _record_organize_history(
+    repo: Repository, media: MediaFile, placed: Path, dest_library: Library | None
+) -> None:
+    """路径提交成功后留一行持久的「从哪来」记录 (清除源目录旧文件靠它); 写失败只记日志, 不影响整理."""
+    if media.id is None:
+        return
+    try:
+        await repo.add_organize_history(
+            media_file_id=media.id,
+            metadata_id=media.metadata_id,
+            number=media.number,
+            source_library_id=media.library_id,
+            source_path=media.path,
+            dest_path=str(placed),
+            dest_library_id=dest_library.id if dest_library is not None else media.library_id,
+        )
+    except Exception as exc:
+        logger.error("organize history write failed", media_file_id=media.id, error=str(exc), exc_info=exc)
+
+
 async def commit_organized_media_file(
     repo: Repository,
     media: MediaFile,
@@ -944,6 +965,8 @@ async def commit_organized_media_file(
     if write.updated is not None:
         if library is not None:
             await refresh_external_subtitle(repo, write.updated, library)
+        if path_key(media.path) != path_key(placed):
+            await _record_organize_history(repo, media, placed, dest_library)
         return True
     occupant = write.occupant
     if occupant is None or occupant.id is None:
@@ -1584,8 +1607,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         *,
         library_locks: LibraryTaskLocks | None = None,
         hot_source: HotSource | None = None,
+        data_dir: Path | None = None,
     ):
         super().__init__(payload_t=OrganizePayload, result_t=OrganizeResult)
+        self._data_dir = data_dir
+        """旧 NFO 留底目录的上级 (数据目录); 自动清除旧文件时用, 缺省则旧 NFO 不清除."""
         self._hot_source = hot_source
         """注入后, 每个文件开始前经它重取热配置与网络栈; 没注入时用下面构造时的那份."""
         self._repo = repo
@@ -1764,6 +1790,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         )
         # 本次任务共用一个回收批次: 关闭保留已有图片时, 被替换的旧图都归入同一个批次目录.
         trash_batch = TrashBatch.start(TrashBatchKind.ORGANIZE)
+        # 「整理成功后自动清除」(默认关闭) 挪走的旧文件另成一个批次, 到回收目录里还原.
+        legacy_batch = TrashBatch.start(TrashBatchKind.LEGACY_CLEANUP)
+        legacy_cleaned = 0
+        legacy_problems = 0
         # 只有移动方式会移走源文件, 复制 / 硬链接 / 符号链接不腾空目录.
         prune_candidates: set[Path] = set()
         collect_prune = payload.prune_empty_dirs and library.move_mode is MoveMode.MOVE
@@ -1976,15 +2006,35 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 misfit += 1
                             else:
                                 organized += 1
+                            cleanup_note = ""
+                            if file_hot.legacy_cleanup.enabled and file_hot.legacy_cleanup.after_organize:
+                                cleanup = await self._auto_clean(
+                                    media_file,
+                                    library,
+                                    fop_result,
+                                    file_hot,
+                                    legacy_batch,
+                                    legacy_ctx,
+                                )
+                                cleanup_note, cleaned, problem = cleanup
+                                legacy_cleaned += cleaned
+                                legacy_problems += int(problem)
                             if worklog is not None:
                                 await worklog.record(
                                     WorkResult.MISFIT if is_misplaced else WorkResult.ORGANIZED,
                                     number=metadata.number,
                                     source=path_str,
                                     dest=fop_result.dest,
-                                    note=_organized_note(
-                                        dest_library.name if dest_library is not None else "",
-                                        fop_result.legacy_resources,
+                                    note="; ".join(
+                                        part
+                                        for part in (
+                                            _organized_note(
+                                                dest_library.name if dest_library is not None else "",
+                                                fop_result.legacy_resources,
+                                            ),
+                                            cleanup_note,
+                                        )
+                                        if part
                                     ),
                                 )
                             if collect_prune:
@@ -2053,6 +2103,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             conflicted=conflicted,
             failed=failed,
             pruned_dirs=pruned_dirs,
+            legacy_cleaned=legacy_cleaned,
+            legacy_cleanup_problems=legacy_problems,
         )
 
         return TaskResult(
@@ -2066,6 +2118,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 failed=failed,
                 pruned_dirs=pruned_dirs,
                 conflicts=conflicts,
+                legacy_cleaned=legacy_cleaned,
+                legacy_cleanup_problems=legacy_problems,
             ),
         )
 
@@ -2234,6 +2288,49 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 error=f"文件已移动到 {fop.dest}, 但库内记录已不存在, 未能提交路径",
             )
         return fop
+
+    async def _auto_clean(
+        self,
+        media_file: MediaFile,
+        source_library: Library,
+        fop_result: FileOperationsResult,
+        hot: HotSettings,
+        batch: TrashBatch,
+        context: LegacyContext,
+    ) -> tuple[str, int, bool]:
+        """整理成功的这部片: 清除源目录里的旧文件. 返回 (工作记录说明, 挪走的文件数, 是否有没做完的).
+
+        失败只进说明与日志, 不让整理失败; 调用方已持有同库的锁.
+        """
+        if media_file.id is None or fop_result.dest is None:
+            return "", 0, False
+        try:
+            summary = await clean_after_organize(
+                self._repo,
+                media_file_id=media_file.id,
+                source_library=source_library,
+                placed=fop_result.dest,
+                hot=hot,
+                batch=batch,
+                data_dir=self._data_dir,
+                known_titles=context.known_titles,
+                video_extensions=context.video_extensions,
+            )
+        except Exception as exc:
+            logger.error(
+                "legacy cleanup after organize failed", media_file_id=media_file.id, error=str(exc), exc_info=exc
+            )
+            return f"旧文件清除出错: {exc}", 0, True
+        if summary is None:
+            return "", 0, False
+        if summary.skips or summary.failed:
+            logger.warning(
+                "legacy cleanup after organize incomplete",
+                media_file_id=media_file.id,
+                moved=summary.moved,
+                skips=[(item.reason.value, str(item.path), item.detail) for _n, item in summary.skips],
+            )
+        return summary.note(), summary.moved, bool(summary.skips or summary.failed)
 
     async def _settle_by_disk(self, media_id: int, fop: FileOperationsResult | None) -> FileOperationsResult | None:
         """挪动已开始但调用没给出目标: 按磁盘实况单条对账, 确认没挪才清意图."""

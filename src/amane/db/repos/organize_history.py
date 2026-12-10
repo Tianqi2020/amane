@@ -1,0 +1,86 @@
+from collections.abc import Sequence
+from datetime import UTC, datetime
+
+from sqlmodel import col, select
+
+from ..models import OrganizeHistory
+from .base import RepositoryMixinBase, acquire_write_lock
+
+
+class OrganizeHistoryRepoMixin(RepositoryMixinBase):
+    """整理成功后留下的「从哪来」记录, 见 ``OrganizeHistory``."""
+
+    async def add_organize_history(
+        self,
+        *,
+        media_file_id: int,
+        metadata_id: int | None,
+        number: str | None,
+        source_library_id: int,
+        source_path: str,
+        dest_path: str,
+        dest_library_id: int | None,
+        organized_at: datetime | None = None,
+        backfilled: bool = False,
+    ) -> OrganizeHistory:
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = OrganizeHistory(
+                media_file_id=media_file_id,
+                metadata_id=metadata_id,
+                number=number,
+                source_library_id=source_library_id,
+                source_path=source_path,
+                dest_path=dest_path,
+                dest_library_id=dest_library_id,
+                backfilled=backfilled,
+            )
+            if organized_at is not None:
+                row.organized_at = organized_at
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def list_organize_history(self, *, media_file_id: int) -> list[OrganizeHistory]:
+        """一个文件的全部整理记录, 新的在后."""
+        async with self._session() as session:
+            stmt = (
+                select(OrganizeHistory)
+                .where(col(OrganizeHistory.media_file_id) == media_file_id)
+                .order_by(col(OrganizeHistory.id))
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def list_organize_history_by_source_library(self, source_library_id: int) -> list[OrganizeHistory]:
+        """某源库的全部整理记录 (含已清除的), 按 id 升序."""
+        async with self._session() as session:
+            stmt = (
+                select(OrganizeHistory)
+                .where(col(OrganizeHistory.source_library_id) == source_library_id)
+                .order_by(col(OrganizeHistory.id))
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def mark_organize_history_cleaned(self, history_ids: Sequence[int], *, batch: str | None) -> int:
+        """记下旧文件已清除; 只改还没清除的行, 返回改动行数."""
+        if not history_ids:
+            return 0
+        now = datetime.now(UTC)
+        changed = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = (
+                await session.exec(
+                    select(OrganizeHistory).where(
+                        col(OrganizeHistory.id).in_(list(history_ids)), col(OrganizeHistory.cleaned_at).is_(None)
+                    )
+                )
+            ).all()
+            for row in rows:
+                row.cleaned_at = now
+                row.cleanup_batch = batch
+                session.add(row)
+                changed += 1
+            await session.commit()
+        return changed

@@ -150,6 +150,16 @@ def _title_key(stem: str) -> str:
     return key
 
 
+def title_key(stem: str) -> str:
+    """片名按番号归并后的键 (``_title_key`` 的公开入口)."""
+    return _title_key(stem)
+
+
+def subtitle_title_key(stem: str) -> str:
+    """字幕文件主干去掉语言标记并归并后的片名键: ``X.zh.forced`` 与 ``X`` 同一部片."""
+    return _title_key(_subtitle_title_stem(stem))
+
+
 def _dotted(ext: str) -> str:
     ext = ext.strip().lower()
     return ext if ext.startswith(".") else f".{ext}"
