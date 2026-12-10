@@ -122,6 +122,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.route_by_number": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_route_off_means_unrestricted",
     ),
+    "scraping.site_config.*.fallback_route": ("tests/aggregate/test_prefix_fallback.py::test_fallback_switch_off",),
     "scraping.site_config.*.extra_number_prefixes": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_extra_prefix_extends_table",
     ),
@@ -245,6 +246,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "worker.start_interval": (
         f"{_WORKER}::test_worker_start_interval_spaces_claims",
         f"{_WORKER_SWAP}::test_worker_start_interval_triggers_rebuild",
+    ),
+    "worker.start_interval_exempt_types": (
+        "tests/scheduler/test_start_interval_exempt.py::test_exempt_type_claimed_without_waiting_scrape_keeps_interval",
+    ),
+    "worker.type_concurrency": (
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
+        "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
     ),
     "worker.held_types": (
         "tests/scheduler/test_held_types.py::test_held_type_not_claimed_then_released_and_hot_applied",

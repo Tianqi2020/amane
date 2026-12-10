@@ -181,6 +181,12 @@ class ScrapeResult(BaseModel):
     failed_sites: list[str]
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
+    skipped_by_prefix: list[str] = Field(default_factory=list)
+    """按番号前缀路由判定「不查」的专属站, 不论之后有没有被兜底放行; 统计前缀表漏覆盖用."""
+    fallback_sites: list[str] = Field(default_factory=list)
+    """兜底放行而实际发了请求的专属站 (outcomes 里对应项 ``fallback_route`` 为真)."""
+    fallback_hits: list[str] = Field(default_factory=list)
+    """兜底放行且取到结果 (番号核对通过) 的专属站."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)

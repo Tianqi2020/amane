@@ -477,6 +477,13 @@ class SiteConfig(SettingsModel):
     )
     """片商专属站 (``_SITES_WITH_NUMBER_ROUTING``) 的路由开关; ``False`` = 不限制 (旧行为). 内置表见 ``crawlers.number_prefix_data``."""
 
+    fallback_route: bool = Field(
+        default=True,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
+        description="兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)",
+    )
+    """片商专属站的兜底开关; 前缀表是离线导出的, 新厂牌不在表内时靠它不漏刮. ``route_by_number`` 为 ``False`` 时无意义."""
+
     extra_number_prefixes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-visible-keys": _SITES_WITH_NUMBER_ROUTING},
@@ -852,6 +859,14 @@ class WorkerConfig(SettingsModel):
     """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值."""
 
     shutdown_timeout: float = Field(default=3, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
+
+    start_interval_exempt_types: list[TaskType] = Field(default_factory=list)
+    """不受 ``start_interval`` 限制的任务类型 (默认空: 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
+    刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
+
+    type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
+    """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制. 默认空.
+    例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
