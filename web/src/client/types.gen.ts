@@ -2308,6 +2308,16 @@ export type FacetDedupReviewItem = {
      * Decided At
      */
     decided_at: string | null;
+    /**
+     * Name Info
+     */
+    name_info?: {
+        [key: string]: FacetNameBrief;
+    };
+    /**
+     * Unverified Site
+     */
+    unverified_site?: string | null;
 };
 
 /**
@@ -2399,6 +2409,35 @@ export type FacetMergeRequest = {
      * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
      */
     reorganize?: boolean;
+};
+
+/**
+ * FacetNameBrief
+ *
+ * 列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读).
+ */
+export type FacetNameBrief = {
+    script: NameScript;
+    /**
+     * Script Basis
+     */
+    script_basis: string;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Sources
+     */
+    sources: {
+        [key: string]: number;
+    };
+    /**
+     * Inferred Sources
+     */
+    inferred_sources: {
+        [key: string]: number;
+    };
 };
 
 /**
@@ -5631,6 +5670,11 @@ export type Mosaic = 'uncensored' | 'cracked' | 'leaked';
  * 整理时将源文件写入模板路径的方式.
  */
 export type MoveMode = 'move' | 'copy' | 'hardlink' | 'symlink';
+
+/**
+ * NameScript
+ */
+export type NameScript = 'ja' | 'zh_hans' | 'zh_hant' | 'zh' | 'en' | 'han' | 'mixed' | 'other';
 
 /**
  * NetworkConfig
@@ -13169,6 +13213,10 @@ export type ListFacetDedupReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * With Sources
+         */
+        with_sources?: boolean;
     };
     url: '/api/facet-dedup-reviews';
 };
