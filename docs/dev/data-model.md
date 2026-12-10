@@ -63,6 +63,8 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 `{field_name: site_name}`, 仅记录**单源字段**的来源; 多源字段自带来源结构, 不写入. 只有非空取值才记来源, 因此为空不代表刮削失败 (判据见 [task-system.md](task-system.md)). 用途是调试多源不一致与前端展示来源, 不参与业务逻辑; 未锁定字段重新刮削后被覆盖, 锁定字段保留原来源 (见「字段锁定」).
 
+`raw` 里本次任务实际请求过的兜底来源 (第三段) 的快照多一个内部键 `_rescue: true` (`aggregate.rescue.RESCUE_MARK`), 是上述一致要求的唯一例外: 它不是 `MediaMetadata` 字段 (反序列化时被忽略), 只用来让证据过滤、旧 NFO 比对与审核重试认出兜底快照 (含插件站), 不要当数据读.
+
 `raw` 的字段名 / 类型必须与当前 `MediaMetadata` 一致 — 站点级复用会把它直接反序列化. 模型改名或改类型时, 结果列与 raw 是两份数据, 需单独的 data migration (见 [database.md](database.md) Autogenerate 盲区).
 
 ## 字段锁定
@@ -197,7 +199,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Actor` / `ActorAlias` / `Tag` / `Studio` / `Publisher` / `Series` 各有 `match_key` 列 (索引, 非唯一), 值为 `utils/name_key.py::match_key(name)`: NFKC、大小写折叠, 删除空白、中点、引号撇号、句点、顿号逗号斜线、连字符与波浪线、不可见字符 (类别 Cf 与变体选择符), 汉字转简体字形, 括号统一为圆括号, 片假名长音保留; 幂等. 简体字形只用于比较, 不改存库的名字. 列由 ORM 的写前事件 (`db/models.py` 末尾) 维护, 创建与改名路径都覆盖; 迁移回填存量.
 
-比对键只用于判断「是不是同一个」, 且只在自动写入 (`WriteMode.AUTO`, 刮削) 时用于归一; 手动写入 (PATCH、合并等) 保留用户写的值. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 标签逐个同样归并后去重保序, 属于 `parsing/file_info.py::VR_TAGS` 的写法不归并, 同键候选里有 VR 写法时只归到它 (VR 判定要求标签整体等于该词表). 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建; 名字不含汉字或假名 (纯拉丁字母, 如大小写不同的两个英文名) 时不按键解析.
+比对键只用于判断「是不是同一个」, 且只在自动写入 (`WriteMode.AUTO`, 刮削) 时用于归一; 手动写入 (PATCH、合并等) 保留用户写的值. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 标签逐个同样归并后去重保序, 属于 `parsing/file_info.py::VR_TAGS` 的写法不归并, 同键候选里有 VR 写法时只归到它 (VR 判定要求标签整体等于该词表). 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建 (只命中展示名的同键重复实体除外: 归到影片最多的, 不再新建第三个); 人工在旧 NFO 字段审核里选定的值 (`resolve_nfo_review`) 同样按键归一, 免得选了 NFO 里的写法就新建同键实体; 名字不含汉字或假名 (纯拉丁字母, 如大小写不同的两个英文名) 时不按键解析.
 
 `FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm` / `sougouwiki` / `manual`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone` / `renamed`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `renamed` 是用户手动改演员展示名时留下的标记 (`source=manual`), 不进审核页, 只让 sougouwiki 之后不再改这个展示名. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
 
@@ -210,6 +212,9 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 | `Metadata.actors` | 影片刮削 / NFO 真值 (解析后的展示名) |
 | `Actor.id` | 人物宿主 (任务、关联、人物字段); `name` UNIQUE **展示名** |
 | `ActorAlias` | ID→名称一对多映射 (查找 / 搜索 / 展示); `(actor_id, name)` 唯一, `name` 列**不全局唯一** |
+| `ActorFieldReview` | 演员刮削多来源取值无法定论 (`conflict`) 或站点结果被判疑似错人 (`suspect`) 的待审行; `(actor_id, field)` 唯一, 每次刮削整组替换待审行, 暂无审核入口 |
+| `ActorIdentityRecord` | 第二层: 演员刮削时每个站点结果的身份判定 (`evidence` 作品证据、`status` 处置、作品重合数 / 页面作品数、原因、被判定快照的 `fetched_at`); `(actor_id, site)` 唯一, 每次刮削整组重算替换, 原始结果仍在 `Actor.raw` |
+| `ActorCorrection` | 第二层: 对演员别名与字段的纠正记录 (别名行移出时的名字与位置, 字段回退前的值与来源, 原因与依据); 由存量核对脚本经仓库层写入, 每次执行一个 `batch_id`, 可按批次还原 (字段当前值已变则跳过) |
 | `FacetRule(actor, block)` | 名字永久剔除 (演员仅此一种规则) |
 
 展示名**不写入** `ActorAlias` 表 (恒等约束); 切换展示名 = 旧展示名入表 (追加末尾)、被选中的别名行出表、存量 `Metadata.actors` 批量改写为新展示名 — 一次操作, 无需维护映射规则.
