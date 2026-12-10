@@ -553,11 +553,8 @@ async def get_task_record(
     task_id: int,
     repo: RepoDep,
     config: ConfigDep,
-    include_secrets: Annotated[
-        bool, Query(description="Include plaintext cookies/tokens from local secrets snapshot")
-    ] = False,
 ):
-    """导出任务记录 (zip). 默认脱敏; include_secrets=true 需本地存在 .secrets.hot.json."""
+    """导出任务记录 (zip). 永远是脱敏记录: 任务目录不保存密钥原值 (Q116), 没有带密钥导出."""
     task = await repo.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -565,11 +562,9 @@ async def get_task_record(
         raise HTTPException(status_code=409, detail="只有已结束的任务才能导出任务记录")
 
     try:
-        data = build_record_zip(config.cold.log_dir, task_id, include_secrets=include_secrets)
+        data = build_record_zip(config.cold.log_dir, task_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="该任务没有任务记录") from None
-    except PermissionError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
 
     return StreamingResponse(
         iter([data]),

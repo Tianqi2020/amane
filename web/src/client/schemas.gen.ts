@@ -4136,6 +4136,12 @@ export const FacetDedupMergeRequestSchema = {
             title: 'Reorganize',
             description: '同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)',
             default: false
+        },
+        confirm_unverified: {
+            type: 'boolean',
+            title: 'Confirm Unverified',
+            description: '待审项的 ``unverified_site`` 不为空 (建议没有别的来源核实) 时必须为 true, 否则 409',
+            default: false
         }
     },
     type: 'object',
@@ -4323,6 +4329,24 @@ export const FacetDedupReviewItemSchema = {
                 }
             ],
             title: 'Decided At'
+        },
+        name_info: {
+            additionalProperties: {
+                $ref: '#/components/schemas/FacetNameBrief'
+            },
+            type: 'object',
+            title: 'Name Info'
+        },
+        unverified_site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Unverified Site'
         }
     },
     type: 'object',
@@ -4493,6 +4517,46 @@ export const FacetMergeRequestSchema = {
         'source_ids'
     ],
     title: 'FacetMergeRequest'
+} as const;
+
+export const FacetNameBriefSchema = {
+    properties: {
+        script: {
+            $ref: '#/components/schemas/NameScript'
+        },
+        script_basis: {
+            type: 'string',
+            title: 'Script Basis'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Sources'
+        },
+        inferred_sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Inferred Sources'
+        }
+    },
+    type: 'object',
+    required: [
+        'script',
+        'script_basis',
+        'total',
+        'sources',
+        'inferred_sources'
+    ],
+    title: 'FacetNameBrief',
+    description: '列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读).'
 } as const;
 
 export const FacetNameFilmItemSchema = {
@@ -11846,6 +11910,21 @@ export const MoveModeSchema = {
     ],
     title: 'MoveMode',
     description: '整理时将源文件写入模板路径的方式.'
+} as const;
+
+export const NameScriptSchema = {
+    type: 'string',
+    enum: [
+        'ja',
+        'zh_hans',
+        'zh_hant',
+        'zh',
+        'en',
+        'han',
+        'mixed',
+        'other'
+    ],
+    title: 'NameScript'
 } as const;
 
 export const NetworkConfigSchema = {
