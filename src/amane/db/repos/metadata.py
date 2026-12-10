@@ -548,12 +548,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if media.id is not None and meta.plot and len(_KANA.findall(meta.plot)) >= min_kana
         ]
 
-    async def get_metadata_by_number(self, number: str) -> Metadata | None:
-        """大小写不敏感; 返回行保留库内原始大小写."""
+    async def get_metadata_by_number(self, number: str, variant: str = "") -> Metadata | None:
+        """大小写不敏感; 返回行保留库内原始大小写. ``variant`` 缺省是主条目."""
         async with self._session() as session:
-            stmt = select(Metadata).where(metadata_number_predicate(number))
+            stmt = select(Metadata).where(metadata_number_predicate(number), col(Metadata.variant) == variant)
             result = await session.exec(stmt)
             return result.first()
+
+    async def list_metadata_by_number(self, number: str) -> list[Metadata]:
+        """同号的全部条目 (兄弟条目): 主条目在前, 其余按 id 升序."""
+        async with self._session() as session:
+            stmt = (
+                select(Metadata)
+                .where(metadata_number_predicate(number))
+                .order_by(col(Metadata.variant) != "", col(Metadata.id))
+            )
+            return list((await session.exec(stmt)).all())
 
     async def content_types_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, ContentType]:
         """文件行派生相位用; 不存在的 id 不在结果里, 调用方按"没有条目"处理."""
@@ -587,6 +597,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         self,
         number: str,
         *,
+        variant: str = "",
         content_type: ContentType | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
         merge_raw: bool = False,
@@ -595,7 +606,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         release_locks: Mapping[MetadataField, tuple[object, str | None]] | None = None,
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
-        """查重忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
+        """查重按 (number, variant), number 忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
         自动刮削写入; 锁定行为见 docs/dev/data-model.md.
         判定与写入同处一个写事务, 见 docs/dev/database.md; 临界区内不允许出现等待.
         ``actor_genders`` 只填 ``Actor.gender`` 空位, 不是 Metadata 列.
@@ -612,7 +623,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             # pysqlite 只在 DML 之前发出 BEGIN, 查号落在事务之外时并发同号写入会双双判定为「无行」,
             # 后者在插入时违反 ix_metadata_number. 手工取得写锁后判定与写入同处一个事务.
             await acquire_write_lock(session)
-            stmt = select(Metadata).where(metadata_number_predicate(number))
+            stmt = select(Metadata).where(metadata_number_predicate(number), col(Metadata.variant) == variant)
             result = await session.exec(stmt)
             existing = result.first()
             if existing:
@@ -646,7 +657,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 changed = _image_signature(existing) != before
                 metadata_id = existing.id
             else:
-                meta = Metadata(number=number, content_type=content_type or infer_content_type(number), **fields)
+                meta = Metadata(
+                    number=number, variant=variant, content_type=content_type or infer_content_type(number), **fields
+                )
                 meta.rating = _derive_rating(meta, self._current_rating_config())
                 session.add(meta)
                 await session.flush()
@@ -678,10 +691,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         bypass_locks: bool = False,
         tag_glyph_target: Language | None = None,
+        align_keys: bool | None = None,
     ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
         """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
 
         ``bypass_locks``: AUTO 写入 (名字按比对键对齐) 但不跳过锁定列, 写入的列并入锁定集 —— 供已被锁定的字段由程序改值.
+        ``align_keys``: 名字是否按比对键归到已有实体; 省略时 AUTO 归一、MANUAL 保留用户写的. 人工在字段审核里选定的值不是「用户键入的名字」,
+        由 ``resolve_nfo_review`` 显式打开, 免得选了 NFO 里的写法 (``北條麻妃``) 就在库里新建一个与已有演员同键的实体.
         """
         before = _image_signature(metadata)
         locked = _locked_fields_of(metadata)
@@ -753,7 +769,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         session.add(metadata)
         await session.flush()
         rules_by_kind = await load_all_rules(session)
-        align_keys = mode is WriteMode.AUTO
+        if align_keys is None:
+            align_keys = mode is WriteMode.AUTO
         await clean_actor_names(session, metadata, actor_genders, rules_by_kind, align_keys=align_keys)
         await apply_facet_rules_to_metadata(
             session, metadata, rules_by_kind, align_keys=align_keys, tag_glyph_target=tag_glyph_target
@@ -872,7 +889,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if metadata is None:
                 return None
             before = await self._write_metadata_fields(
-                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL
+                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL, align_keys=True
             )
             review.status = NfoReviewStatus.MANUAL
             review.choice = choice

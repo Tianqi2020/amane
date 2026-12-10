@@ -113,6 +113,7 @@ def build_schema_docs() -> str:
         " `metadata.actors/tags/directors` are JSON arrays whose resolved projections are"
         " `metadata_actors/metadata_tags/metadata_directors` — join those"
         " (`actor_aliases.name` alone is not unique).",
-        "- `metadata.number` is unique case-insensitively: compare with `COLLATE NOCASE`.",
+        "- `metadata.number` is compared case-insensitively (`COLLATE NOCASE`); `(number, variant)` is unique:"
+        " the same number can have sibling rows (two different films), the main row has `variant = ''`.",
     ]
     return "\n".join(lines)

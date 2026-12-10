@@ -86,6 +86,15 @@
 
 **prestige / giga** — 单厂牌; prestige / giga / mgstage 按番号前缀路由, 只对前缀表内的番号发请求, 因此纳入有码默认表, 见 [crawlers.md](crawlers.md) 的「番号路由」; prestige 的商品常只有同捆特典版 SKU (番号前带 `TKT` / `GOOE` 等前缀), 裸番号直连会落空, 因此先用站点全量 SKU 索引查同番号再挑裸番号版, 索引不可用时退回直连与站点检索, 见 [crawlers.md](crawlers.md) 的「来源自建索引」; **giga** 的检索与商品页要求年龄确认会话 (经 `/cookie_set.php` 领取) 与站内 Referer, 缺任一项都只回年龄确认页; 确认态是出站通道 cookie 罐里的一份会话, 未确认的请求会覆盖它, 因此该来源同一时刻只允许一个请求在途 (领取与取页都在内). **xcity.jp** 与 DMM 重叠且年龄墙严格, 不纳入; 检索与详情要求站内 Referer, 检索结果行没有品番, 只能按详情页确认.
 
+## 兜底来源 (第三段, `rescue_routes`)
+
+兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认只有有码: `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase`.
+
+- **avbase 在 `content_routes` 里也会被挪走**: avbase 声明了 `RESCUE` (且只补演员), 路由里写了它与写了其它带 `RESCUE` 特性的站一样, 被挪到第三段 (去重保序), 不再作为主路由的一员参与字段链.
+- scrape handler: 兜底列表 = `rescue_routes[类型]` + 路由里带 `RESCUE` 特性的站 (去重保序); 主路由去掉后者再 `compile_priority`; 兜底站的爬虫另用 `get_crawlers` 取. 旧 NFO 窄化重聚合不跑第三段.
+- `field_priority` 里出现兜底站: 忽略. `field_blacklist[字段]` 里列了某兜底站: 它不能补该字段. 条目锁定字段同样不补.
+- **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). **avwiki / sougouwiki_film / minnano_film** 各自声明 `rescue_fields`: avwiki = 标题、发售日、演员、片商、发行商、竖版封面、缩略图; sougouwiki_film = 标题、发售日、演员; minnano_film = 标题、简介、发售日、时长、演员、导演、片商、发行商; 默认顺序见 [crawlers.md](crawlers.md); 全部请求并互证后才采用. 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.
+
 ## 官网与 FANZA
 
 制作委员会把包装文案 (日文标题、女优、类型、时长) 同时送到厂牌官网与 FANZA, 两套都不是从对方爬来的, 也不是超集:
