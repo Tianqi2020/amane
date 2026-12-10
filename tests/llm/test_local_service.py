@@ -36,6 +36,7 @@ from amane.llm.local_service import (
 from amane.llm.service_process import (
     SpawnError,
     build_windows_command_line,
+    build_windows_spawn_script,
     listener_pid,
     pid_alive,
     process_exe,
@@ -44,6 +45,8 @@ from amane.llm.service_process import (
 )
 
 FAKE = Path(__file__).resolve().parents[1] / "fake_ollama.py"
+# 虚拟环境里的 python.exe 只是启动器, 真正监听的是它背后的基础解释器: 配置里要写后者, 中止时才按完整路径核对得上.
+PYTHON = os.path.realpath(getattr(sys, "_base_executable", sys.executable))
 WINDOWS = sys.platform == "win32"
 
 
@@ -81,7 +84,7 @@ class _FakeRepo:
 
 def make_config(tmp_path: Path, port: int, **service: object) -> ConfigManager:
     local = LocalServiceConfig.model_validate(
-        {"enabled": True, "command": sys.executable, "args": [str(FAKE), str(port)], "start_timeout": 30, **service}
+        {"enabled": True, "command": PYTHON, "args": [str(FAKE), str(port)], "start_timeout": 30, **service}
     )
     llm = LLMConfig(enabled=True, api_key="k", base_url=f"http://127.0.0.1:{port}/v1", local_service=local)
     return ConfigManager(cold=ColdSettings(log_dir=tmp_path / "logs"), hot=HotSettings(llm=llm))
@@ -190,7 +193,10 @@ def test_parse_loaded_models_skips_malformed() -> None:
 def test_exe_matches_by_path_or_name(tmp_path: Path) -> None:
     exe = tmp_path / "ollama.exe"
     assert exe_matches(str(exe), str(exe))
-    assert exe_matches(str(tmp_path / "other" / "OLLAMA.EXE"), str(exe))  # 名字对得上
+    # 配了完整路径: 只按路径比, 别处同名的程序不算.
+    assert not exe_matches(str(tmp_path / "other" / "OLLAMA.EXE"), str(exe))
+    # 配的是裸名: 按名字 (不含扩展名, 不分大小写) 比.
+    assert exe_matches(str(tmp_path / "other" / "OLLAMA.EXE"), "ollama")
     assert exe_matches("/usr/bin/ollama", "ollama")
     assert not exe_matches(str(tmp_path / "python.exe"), str(exe))
     assert not exe_matches(None, str(exe))
@@ -231,8 +237,9 @@ def test_windows_command_line_quoting() -> None:
         {"OLLAMA_MODELS": r"C:\m&m", "OLLAMA_MAX_LOADED_MODELS": "1"},
         Path(r"C:\logs\svc.log"),
     )
+    cmd = str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "cmd.exe")
     assert line == (
-        'cmd.exe /d /s /c "set "OLLAMA_MODELS=C:\\m&m" & set "OLLAMA_MAX_LOADED_MODELS=1" & '
+        f'"{cmd}" /d /v:off /s /c "set "OLLAMA_MODELS=C:\\m&m" & set "OLLAMA_MAX_LOADED_MODELS=1" & '
         '"C:\\Program Files\\Ollama\\ollama.exe" "serve" "D:\\dir with space\\\\\\\\" >> "C:\\logs\\svc.log" 2>&1"'
     )
 
@@ -247,6 +254,9 @@ def test_windows_command_line_quoting() -> None:
         (["a"], {"K": "%PATH%"}),
         (["a"], {"": "v"}),
         (["a"], {"A=B": "v"}),
+        (["a"], {"A B": "v"}),
+        (["a"], {"A!": "v"}),
+        (["a"], {"1": "v"}),
     ],
 )
 def test_windows_command_line_rejects_unescapable(argv: list[str], env: dict[str, str]) -> None:
@@ -433,16 +443,25 @@ async def test_stop_refuses_when_listener_is_not_the_configured_executable(tmp_p
 
 @pytest.mark.asyncio
 async def test_stop_service_started_elsewhere_and_its_children(tmp_path: Path, port: int) -> None:
-    """桌面快捷方式起的那份也要能停: 这里用普通 Popen 起 (不经 Amane), 配置的命令与它同名同路径."""
+    """桌面快捷方式起的那份也要能停 (这里用普通 Popen 起, 不经 Amane, 配置的命令与它同名同路径); 它的子进程一并结束."""
+    child_file = tmp_path / "child.pid"
     proc = subprocess.Popen(
-        [sys.executable, str(FAKE), str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        [sys.executable, str(FAKE), str(port), "--spawn-child", str(child_file)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
+    child_pid = 0
     try:
-        assert wait_until(lambda: answers(port))
+        assert wait_until(lambda: answers(port) and child_file.exists() and child_file.read_text().strip() != "")
+        child_pid = int(child_file.read_text())
+        assert pid_alive(child_pid)
         result = await make_manager(make_config(tmp_path, port)).stop()
         assert result.ok and not result.status.running
         assert listener_pid(port) is None
+        assert wait_until(lambda: not pid_alive(child_pid), 15), "子进程还活着"
     finally:
+        if child_pid and pid_alive(child_pid):
+            terminate_tree(child_pid, force=True)
         terminate_tree(proc.pid, force=True)
         proc.wait(timeout=10)
 
@@ -567,3 +586,136 @@ async def test_service_survives_parent_process_tree_kill(tmp_path: Path, port: i
 def test_spawn_detached_rejects_empty_command(tmp_path: Path) -> None:
     with pytest.raises(SpawnError):
         spawn_detached([], env={}, log_path=tmp_path / "x.log")
+
+
+# ---------------------------------------------------------------------------- 评审第 1 轮补的用例
+
+_INJECTION = "x’; [Console]::Out.WriteLine(‘INJECTED’); ’"
+_WRITE_ARG = "import sys, pathlib; pathlib.Path(sys.argv[1]).write_text(sys.argv[2], encoding='utf-8')"
+
+
+def test_windows_script_never_embeds_user_text_in_powershell_quotes(tmp_path: Path) -> None:
+    """命令行与工作目录只以 base64 进脚本: 含 U+2019 等 PowerShell 也当单引号的字符, 不会出现在脚本里, 也就无从注入."""
+    log = tmp_path / "Tom’s" / "svc.log"
+    script = build_windows_spawn_script([sys.executable, "-c", "pass", _INJECTION], {}, log, log.parent)
+    assert "INJECTED" not in script
+    assert "’" not in script and "‘" not in script
+    assert "Tom" not in script
+
+
+@pytest.mark.skipif(not WINDOWS, reason="经 WMI / PowerShell 起进程是 Windows 专属")
+def test_windows_spawn_with_curly_quotes_in_paths_and_injection_payload(tmp_path: Path) -> None:
+    folder = tmp_path / "Tom’s dir"
+    folder.mkdir()
+    out = folder / "arg.txt"
+    log = folder / "svc.log"
+    handle = spawn_detached([sys.executable, "-c", _WRITE_ARG, str(out), _INJECTION], env={}, log_path=log, cwd=folder)
+    assert wait_until(lambda: out.exists() and out.read_text(encoding="utf-8") == _INJECTION, 30)
+    assert handle.pid > 0
+    # 载荷只是一个普通参数, 没有被 PowerShell 执行: 服务端的 JSON 输出没被破坏, 日志里也没有 INJECTED 的输出.
+    assert "INJECTED" not in log.read_text(encoding="utf-8", errors="replace") if log.exists() else True
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows 才有 PowerShell 报错路径")
+def test_windows_spawn_failure_message_is_readable(tmp_path: Path) -> None:
+    with pytest.raises(SpawnError) as err:
+        spawn_detached([sys.executable], env={}, log_path=tmp_path / "svc.log", cwd=tmp_path / "no-such-dir")
+    assert "�" not in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_localhost_base_url_falls_through_unreachable_ipv6(
+    tmp_path: Path, port: int, cleanup_port: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``localhost`` 先解析出 ::1 (没人听), 服务只听 127.0.0.1: 逐个地址试连, 仍认出它在运行."""
+    real = socket.getaddrinfo
+
+    def fake_getaddrinfo(host: object, *args: object, **kwargs: object) -> object:
+        if host == "localhost":
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+            ]
+        return real(host, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr("amane.llm.local_service.socket.getaddrinfo", fake_getaddrinfo)
+    config = make_config(tmp_path, port)
+    llm = config.hot.llm.model_copy(update={"base_url": f"http://localhost:{port}/v1"})
+    manager = make_manager(ConfigManager(cold=config.cold, hot=HotSettings(llm=llm)))
+    assert (await manager.start()).ok
+    status = await manager.status()
+    assert status.running and status.version == "0.0.0-fake" and not status.warn_not_running
+    again = await manager.start()
+    assert again.ok and again.already_running  # 不会因为 ::1 连不上而再起第二个
+    assert (await manager.stop()).ok
+
+
+def test_log_file_must_be_a_safe_log_path() -> None:
+    for bad in ("../x.log", "a/../../x.log", "svc.txt", "svc"):
+        with pytest.raises(ValidationError):
+            LocalServiceConfig.model_validate({"log_file": bad})
+    assert LocalServiceConfig.model_validate({"log_file": "sub/svc.LOG"}).log_file == "sub/svc.LOG"
+
+
+@pytest.mark.asyncio
+async def test_log_file_inside_data_dir_is_refused_but_log_dir_is_fine(tmp_path: Path, port: int) -> None:
+    config = make_config(tmp_path, port, log_file=str(tmp_path / "data" / "sneaky.log"))
+    config.cold.data_dir = tmp_path / "data"
+    with pytest.raises(LocalServiceError) as err:
+        await make_manager(config).log_tail(10)
+    assert err.value.code is ErrorCode.CONFIG
+    ok = make_config(tmp_path, port, log_file=str(tmp_path / "logs" / "inside.log"))
+    ok.cold.data_dir = tmp_path / "data"
+    assert (await make_manager(ok).log_tail(10)).exists is False
+
+
+@pytest.mark.asyncio
+async def test_log_tail_refused_when_management_is_off(tmp_path: Path, port: int) -> None:
+    with pytest.raises(LocalServiceError) as err:
+        await make_manager(make_config(tmp_path, port, enabled=False)).log_tail(10)
+    assert err.value.code is ErrorCode.DISABLED
+
+
+def test_read_log_tail_unreadable_path_reports_error_instead_of_raising(tmp_path: Path) -> None:
+    folder = tmp_path / "is-a-dir.log"
+    folder.mkdir()
+    tail = read_log_tail(folder, 10)
+    assert tail.lines == [] and tail.error and tail.exists is True
+
+
+@pytest.mark.asyncio
+async def test_stop_refuses_to_report_success_when_listener_cannot_be_read(
+    manager: LocalServiceManager, port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await manager.start()).ok
+    monkeypatch.setattr("amane.llm.local_service.listener_pid", lambda _port: None)
+    result = await manager.stop()
+    assert not result.ok and "读不到监听它的进程" in result.message and result.status.running
+    restarted = await manager.restart()
+    assert not restarted.ok and restarted.message.startswith("重启未进行")
+    assert "已启动" not in restarted.message
+    monkeypatch.undo()
+    assert (await manager.stop()).ok
+
+
+@pytest.mark.skipif(WINDOWS, reason="Windows 上无窗口进程的温和结束不可用, 没有「温和超时再强杀」这一步")
+@pytest.mark.asyncio
+async def test_forced_kill_rechecks_the_listener_first(
+    tmp_path: Path, port: int, cleanup_port: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """温和结束没用、升级强杀前端口已换了进程 (pid 被复用): 不再动手."""
+    config = make_config(tmp_path, port, args=[str(FAKE), str(port), "--ignore-term"])
+    manager = make_manager(config, stop_grace=0.5)
+    assert (await manager.start()).ok
+    real_pid = listener_pid(port)
+    calls = {"n": 0}
+
+    def shifting(_port: int) -> int | None:
+        calls["n"] += 1
+        # 前几次 (找监听者、等待释放) 如实回答, 之后冒出另一个进程号.
+        return real_pid if calls["n"] <= 3 else 999_999
+
+    monkeypatch.setattr("amane.llm.local_service.listener_pid", shifting)
+    result = await manager.stop()
+    assert not result.ok and "不再强制结束" in result.message
+    assert answers(port)

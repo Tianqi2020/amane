@@ -5,12 +5,14 @@
 - ``--no-listen``: 永不监听, 只睡 (模拟启动后一直没响应).
 - ``--ignore-term``: 忽略 SIGTERM (模拟温和结束没用).
 - ``--pidfile``: 把自己的进程号写进去.
+- ``--spawn-child``: 起一个只睡觉的子进程 (Ollama 的 runner 之类), 把它的进程号写进这个文件.
 """
 
 import argparse
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,9 +55,18 @@ def main() -> None:
     parser.add_argument("--no-listen", action="store_true")
     parser.add_argument("--ignore-term", action="store_true")
     parser.add_argument("--pidfile")
+    parser.add_argument("--spawn-child")
     args = parser.parse_args()
     if args.pidfile:
         Path(args.pidfile).write_text(str(os.getpid()), encoding="ascii")
+    if args.spawn_child:
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(600)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        Path(args.spawn_child).write_text(str(child.pid), encoding="ascii")
     if args.ignore_term:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     sys.stdout.write(f"fake ollama booting on {args.port}\n")

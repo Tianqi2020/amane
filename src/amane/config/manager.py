@@ -1129,6 +1129,9 @@ def _default_translate_fields() -> list[TranslatableField]:
     return [MetadataField.TITLE, MetadataField.PLOT]
 
 
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 class LocalServiceConfig(SettingsModel):
     """本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.
 
@@ -1141,9 +1144,16 @@ class LocalServiceConfig(SettingsModel):
     """可执行文件的完整路径 (或 PATH 里的名字); 中止服务时用它核对监听端口的进程确实是它."""
     args: list[str] = Field(default_factory=lambda: ["serve"])
     env: dict[str, str] = Field(default_factory=dict)
-    """在 Amane 的环境之上追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``)."""
+    """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
+
+    Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由系统的 WMI 服务创建, 拿到的是系统环境
+    (不含 Amane 进程里设置的变量, 例如代理), 要的变量都写在这里.
+    """
     log_file: str = ""
-    """服务输出追加写到哪里; 空 = 日志目录下的 ``translation-service.log``; 相对路径相对日志目录."""
+    """服务输出追加写到哪里; 空 = 日志目录下的 ``translation-service.log``; 相对路径相对日志目录.
+
+    非空时须以 ``.log`` 结尾、不含 ``..``; 不许落在数据目录里 (那里是数据库与设置).
+    """
     start_timeout: float = Field(default=60.0, ge=1, le=600)
     """启动后等它能响应 ``/api/version`` 的秒数."""
 
@@ -1151,6 +1161,17 @@ class LocalServiceConfig(SettingsModel):
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("log_file")
+    @classmethod
+    def _log_file_shape(cls, value: str) -> str:
+        if not value:
+            return value
+        if not value.lower().endswith(".log"):
+            raise ValueError("日志文件必须以 .log 结尾")
+        if ".." in re.split(r"[\\/]", value):
+            raise ValueError("日志文件路径不能含 ..")
+        return value
 
     @field_validator("args")
     @classmethod
@@ -1163,7 +1184,7 @@ class LocalServiceConfig(SettingsModel):
     @classmethod
     def _env_names(cls, value: dict[str, str]) -> dict[str, str]:
         for key, val in value.items():
-            if not key.strip() or "=" in key or "\0" in key or "\0" in val:
+            if not _ENV_NAME_RE.fullmatch(key) or "\0" in val:
                 raise ValueError(f"环境变量名不合法: {key!r}")
         return value
 

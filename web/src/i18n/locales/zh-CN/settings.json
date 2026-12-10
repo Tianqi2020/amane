@@ -1373,14 +1373,14 @@
         },
         "env": {
           "label": "环境变量",
-          "description": "追加或覆盖的环境变量, 如 OLLAMA_MODELS、OLLAMA_MAX_LOADED_MODELS",
+          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线), 如 OLLAMA_MODELS、OLLAMA_MAX_LOADED_MODELS. Windows 上服务拿到的是系统环境, 不含 Amane 进程里设置的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
           "$": {
             "label": "环境变量"
           }
         },
         "log_file": {
           "label": "日志文件",
-          "description": "服务输出追加写到这里; 留空为日志目录下的 translation-service.log; 相对路径相对日志目录"
+          "description": "服务输出追加写到这里; 留空为日志目录下的 translation-service.log; 相对路径相对日志目录. 须以 .log 结尾、不含 .., 不能放在数据目录里"
         },
         "start_timeout": {
           "label": "启动等待 (秒)",
@@ -1936,6 +1936,7 @@
     "logTruncated": "只显示末尾部分",
     "logMissing": "日志文件还不存在",
     "logEmpty": "(日志为空)",
-    "logError": "读取日志失败"
+    "logError": "读取日志失败",
+    "logUnreadable": "无法读取日志: {{value}}"
   }
 }

@@ -293,7 +293,11 @@ def pid_alive(pid: int) -> bool:
 def spawn_detached(
     argv: Sequence[str], *, env: Mapping[str, str], log_path: Path, cwd: Path | None = None
 ) -> SpawnedProcess:
-    """起 ``argv``: 不弹窗口, 标准输出与错误追加写进 ``log_path``, 脱离当前进程树. ``env`` 是在继承环境之上追加 / 覆盖的变量."""
+    """起 ``argv``: 不弹窗口, 标准输出与错误追加写进 ``log_path``, 脱离当前进程树.
+
+    ``env`` 是追加 / 覆盖的变量. POSIX 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 服务创建, 拿到的是系统的环境
+    (不含 Amane 进程里设置的变量), 再叠加它.
+    """
     if not argv:
         raise SpawnError("命令为空")
     if sys.platform == "win32":
@@ -328,36 +332,59 @@ def _cmd_quote(value: str, *, what: str) -> str:
     return f'"{value}{chr(92) * trailing}"'
 
 
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _cmd_exe() -> str:
+    return str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "cmd.exe")
+
+
 def build_windows_command_line(argv: Sequence[str], env: Mapping[str, str], log_path: Path) -> str:
-    """``cmd.exe /d /s /c "set ... & "exe" args >> "log" 2>&1"``: 变量用 ``set`` 带进去 (WMI 起的进程继承的是系统服务的环境)."""
+    """``"<系统目录>/System32/cmd.exe" /d /v:off /s /c "set ... & "exe" args >> "log" 2>&1"``: 变量用 ``set`` 带进去 (WMI 起的进程拿到的是系统环境).
+
+    ``/v:off`` 关延迟展开 (值里的 ``!`` 不会被展开); 变量名只许字母数字下划线.
+    """
     parts: list[str] = []
     for key, value in env.items():
-        if not key or "=" in key or _CMD_FORBIDDEN.search(key):
+        if not _ENV_NAME.fullmatch(key):
             raise SpawnError(f"环境变量名不合法: {key!r}")
         if _CMD_FORBIDDEN.search(value):
             raise SpawnError(f"环境变量 {key} 的值含有 Windows 命令行无法安全转义的字符 (双引号、百分号或控制字符)")
         parts.append(f'set "{key}={value}"')
     program = " ".join(_cmd_quote(a, what="命令或参数") for a in argv)
     parts.append(f"{program} >> {_cmd_quote(str(log_path), what='日志路径')} 2>&1")
-    return f'cmd.exe /d /s /c "{" & ".join(parts)}"'
+    return f'"{_cmd_exe()}" /d /v:off /s /c "{" & ".join(parts)}"'
 
 
-def _powershell_literal(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+def _b64_utf16(value: str) -> str:
+    """UTF-16LE + base64: 脚本里原样还原, 不经任何引号转义 (PowerShell 把 U+2018 / U+2019 等也当单引号)."""
+    return base64.b64encode(value.encode("utf-16-le")).decode("ascii")
+
+
+def build_windows_spawn_script(argv: Sequence[str], env: Mapping[str, str], log_path: Path, cwd: Path | None) -> str:
+    """交给 PowerShell 的脚本. 命令行与工作目录只以 base64 形式出现, 不把任何用户文本拼进 PowerShell 的引号里."""
+    command_line = build_windows_command_line(argv, env, log_path)
+    return "\n".join(
+        [
+            "$ErrorActionPreference = 'Stop'",
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+            "function Restore([string]$b) { [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($b)) }",
+            "try {",
+            "$ost = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }",
+            f"$args1 = @{{ CommandLine = (Restore '{_b64_utf16(command_line)}'); ProcessStartupInformation = $ost }}",
+            *([f"$args1.CurrentDirectory = (Restore '{_b64_utf16(str(cwd))}')"] if cwd is not None else []),
+            "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments $args1",
+            "$out = @{ rc = [int]$r.ReturnValue; pid = [int]$r.ProcessId }",
+            "} catch {",
+            "$out = @{ error = [string]$_.Exception.Message }",
+            "}",
+            "[Console]::Out.WriteLine(($out | ConvertTo-Json -Compress))",
+        ]
+    )
 
 
 def _spawn_windows(argv: Sequence[str], env: Mapping[str, str], log_path: Path, cwd: Path | None) -> SpawnedProcess:
-    command_line = build_windows_command_line(argv, env, log_path)
-    script = "\n".join(
-        [
-            "$ErrorActionPreference = 'Stop'",
-            "$ost = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }",
-            f"$args1 = @{{ CommandLine = {_powershell_literal(command_line)}; ProcessStartupInformation = $ost }}",
-            *([f"$args1.CurrentDirectory = {_powershell_literal(str(cwd))}"] if cwd is not None else []),
-            "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments $args1",
-            "[Console]::Out.WriteLine((@{ rc = [int]$r.ReturnValue; pid = [int]$r.ProcessId } | ConvertTo-Json -Compress))",
-        ]
-    )
+    script = build_windows_spawn_script(argv, env, log_path, cwd)
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     powershell = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
@@ -379,13 +406,15 @@ def _spawn_windows(argv: Sequence[str], env: Mapping[str, str], log_path: Path, 
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SpawnError(f"调用 PowerShell 失败: {exc}") from exc
-    text = done.stdout.decode("utf-8", errors="replace").strip()
+    text = done.stdout.decode("utf-8-sig", errors="replace").strip()
     try:
         payload = json.loads(text.splitlines()[-1]) if text else None
     except ValueError, IndexError:
         payload = None
+    if isinstance(payload, dict) and payload.get("error"):
+        raise SpawnError(f"Win32_Process.Create 失败: {str(payload['error'])[:500]}")
     if done.returncode != 0 or not isinstance(payload, dict):
-        detail = (done.stderr.decode("utf-8", errors="replace").strip() or text)[:500]
+        detail = (text or done.stderr.decode("utf-8", errors="replace").strip())[:500]
         raise SpawnError(f"Win32_Process.Create 失败: {detail}")
     rc, pid = payload.get("rc"), payload.get("pid")
     if rc != 0 or not isinstance(pid, int) or pid <= 0:
