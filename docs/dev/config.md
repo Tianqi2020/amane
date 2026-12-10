@@ -104,7 +104,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `field_priority` 是稀疏字段例外: 只写需要提前尝试的站; 编译时与该类型路由求交后前置, 其余路由站点保序回退. `field_blacklist` 是稀疏字段排除: 只写该字段不采用的站. 二者同时列出同一站时以字段排除为准. `preferred_sites` 按类型给出首选来源, `preferred_fields` 给出适用字段 (单源标量字段, 不含演员与发行日期), 由 `aggregate.anchor_priority` 并入这些字段的 `field_priority` 之前再编译, 因此同样与路由求交并受黑名单剔除.
 
-`local_nfo` (旧 NFO) 是合法的路由成员: 普通刮削按它的位置取值; 旧 NFO 导入时它不进字段链, 其位置只用于 `nfo_import.order_fields` 指定字段与网上来源比先后 (不在路由里时排在最后). 默认路由里 `local_nfo` 排在链尾. 不在该类型路由中的站无效, 也不额外发请求. 取值顺序与空值回退见 [task-system.md](task-system.md).
+`local_nfo` (旧 NFO) 是合法的路由成员: 普通刮削按它的位置取值; 旧 NFO 导入时它不进字段链, 其位置只用于 `nfo_import.order_fields` 指定字段与网上来源比先后 (不在路由里时排在最后). 默认路由不含 `local_nfo`. `OrderRule` 只按 `content_routes` 排位: `field_priority` 与首选来源不参与与旧 NFO 的先后比较. `order_fields` 不接受演员与发行日期 (各有专门规则); `preferred_sites` 不接受 `local_nfo`. 不在该类型路由中的站无效, 也不额外发请求. 取值顺序与空值回退见 [task-system.md](task-system.md).
 
 外部影片来源的 descriptor 参与路由校验: 声明 `content_types` 时路由类型必须在声明集合内, 声明 `metadata_fields` 时字段优先级与字段排除只能选择声明过的字段; `traits` 决定来源的多语言节点展开与聚合分段.
 

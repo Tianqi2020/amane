@@ -745,38 +745,24 @@
         "description": "Which fields take the preferred sources' value first; other fields follow the source order. Actors and release date do not apply",
         "options": {
           "title": "Title",
-          "actors": "Actors",
           "tags": "Tags",
-          "release": "Release Date",
           "runtime": "Runtime",
           "directors": "Directors",
           "series": "Series",
           "studio": "Studio",
           "publisher": "Publisher",
-          "plot": "Plot",
-          "poster_urls": "Poster",
-          "thumb_urls": "Cover",
-          "trailer_urls": "Trailer",
-          "extrafanart": "Stills",
-          "score": "Score"
+          "plot": "Plot"
         },
         "$": {
           "options": {
             "title": "Title",
-            "actors": "Actors",
             "tags": "Tags",
-            "release": "Release Date",
             "runtime": "Runtime",
             "directors": "Directors",
             "series": "Series",
             "studio": "Studio",
             "publisher": "Publisher",
-            "plot": "Plot",
-            "poster_urls": "Poster",
-            "thumb_urls": "Cover",
-            "trailer_urls": "Trailer",
-            "extrafanart": "Stills",
-            "score": "Score"
+            "plot": "Plot"
           }
         }
       }
@@ -906,41 +892,27 @@
       },
       "order_fields": {
         "label": "Fields decided by source order",
-        "description": "When a legacy NFO disagrees with scraped data, these fields are decided directly by the source order without asking an LLM. Actors are not included by default (they have dedicated rules)",
+        "description": "When a legacy NFO disagrees with scraped data, these fields are decided directly by the source order without asking an LLM. Actors and release date have dedicated rules and are not selectable",
         "options": {
           "title": "Title",
-          "actors": "Actors",
           "tags": "Tags",
-          "release": "Release Date",
           "runtime": "Runtime",
           "directors": "Directors",
           "series": "Series",
           "studio": "Studio",
           "publisher": "Publisher",
-          "plot": "Plot",
-          "poster_urls": "Poster",
-          "thumb_urls": "Cover",
-          "trailer_urls": "Trailer",
-          "extrafanart": "Stills",
-          "score": "Score"
+          "plot": "Plot"
         },
         "$": {
           "options": {
             "title": "Title",
-            "actors": "Actors",
             "tags": "Tags",
-            "release": "Release Date",
             "runtime": "Runtime",
             "directors": "Directors",
             "series": "Series",
             "studio": "Studio",
             "publisher": "Publisher",
-            "plot": "Plot",
-            "poster_urls": "Poster",
-            "thumb_urls": "Cover",
-            "trailer_urls": "Trailer",
-            "extrafanart": "Stills",
-            "score": "Score"
+            "plot": "Plot"
           }
         }
       },

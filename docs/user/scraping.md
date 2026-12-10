@@ -161,15 +161,15 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 
 | 类型 | 默认路由 |
 |------|----------|
-| 有码 | official → faleno → dahlia → deeps → gloryquest → nagae → waap → mousouzoku → aurora → giga → prestige → dmm → mgstage → r18dev → javlibrary → javbus → javdb → local_nfo |
-| 无码 | 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo → javdb → javbus → avsox → freejavbt → local_nfo |
-| FC2 | fc2 → fc2ppvdb → javdb → freejavbt → airav → local_nfo |
+| 有码 | official → faleno → dahlia → deeps → gloryquest → nagae → waap → mousouzoku → aurora → giga → prestige → dmm → mgstage → r18dev → javlibrary → javbus → javdb |
+| 无码 | 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo → javdb → javbus → avsox → freejavbt |
+| FC2 | fc2 → fc2ppvdb → javdb → freejavbt → airav |
 | 国产 | iqqtv → javdb → airav → freejavbt |
-| 素人 | mgstage → dmm → javdb → javbus → local_nfo |
+| 素人 | mgstage → dmm → javdb → javbus |
 | 欧美 | theporndb → javdb → freejavbt |
 | 动漫 | getchu → dmm → javdb |
 
-默认顺序为厂商官网 > DMM、MGS > JavLibrary > JavBus、JavDB > 旧 NFO. 片商专属站按番号前缀路由, 前缀不符的番号不发请求. 已保存过设置的用户不受默认值变化影响.
+默认顺序为厂商官网 > DMM、MGS > JavLibrary > JavBus、JavDB, 默认路由不含旧 NFO (它排在最后, 不会被当作来源回灌). 片商专属站按番号前缀路由, 前缀不符的番号不发请求. 已保存过设置的用户不受默认值变化影响.
 
 ### 首选来源 {#text-anchor}
 
@@ -177,7 +177,7 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 
 ### 打码还原不了时换来源 {#unmask-swap}
 
-标题或简介里仍有无法还原的打码时, 按该字段的取值顺序改用第一个没有打码、且通过乱码与语言检查的来源, 并在任务结果的提示中记录原来源与新来源. 所有来源都有打码时保持原值并进入打码审核. 来自旧 NFO 的取值与系列不做此处理.
+标题或简介里仍有无法还原的打码时, 按该字段的取值顺序改用第一个没有打码、且通过乱码与语言检查的来源, 并在任务结果的提示中记录原来源与新来源. 所有来源都有打码时保持原值并进入打码审核. 系列不做此处理. 导入旧 NFO 时只处理「按来源顺序定的字段」, 且取值按旧 NFO 在列表里的位置: 排在旧 NFO 之前的来源都有打码时改用旧 NFO 的值; 取值来自旧 NFO 的字段与已锁定的字段不换.
 
 把某个类型的路由清空即关闭该类型的刮削, 此时该类型的刮削任务失败并提示「没有可用来源」. 已禁用或未安装的插件来源可以留在路由中, 刮削时跳过.
 

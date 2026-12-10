@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from amane.aggregate import SCALAR_FIELDS
 from amane.app.bootstrap import build_safe_dirs
 from amane.config import (
     SAFE_DIRS_ALLOW_ALL,
@@ -27,7 +28,7 @@ from amane.config import (
     WatermarkConfig,
     WorkerConfig,
 )
-from amane.config.manager import LANG_METADATA_FIELD_SET
+from amane.config.manager import LANG_METADATA_FIELD_SET, PREFERABLE_FIELDS
 from amane.enums import (
     ApiType,
     BrowserBackendName,
@@ -464,84 +465,70 @@ class TestScrapingPriorityMigration:
         assert SiteName.AVSOX in routes[ContentType.UNCENSORED]
         assert SiteName.FC2PPVDB in routes[ContentType.FC2]
         # 官方电子市场下架的作品只剩索引站在线看站收录, airav 排在 fc2 路线的链尾
-        assert routes[ContentType.FC2][-2:] == [SiteName.AIRAV, SiteName.LOCAL_NFO]
+        assert routes[ContentType.FC2][-1] == SiteName.AIRAV
         censored = routes[ContentType.CENSORED]
-        # 厂商官网在前, DMM / MGS 之后依次是 r18dev、JavLibrary、JavBus、JavDB, 旧 NFO 在链尾.
+        # 厂商官网在前, DMM / MGS 之后依次是 r18dev、JavLibrary、JavBus、JavDB.
         assert censored[0] == SiteName.OFFICIAL
         order = [SiteName.OFFICIAL, SiteName.DMM, SiteName.MGSTAGE, SiteName.R18DEV, SiteName.JAVLIBRARY]
-        order += [SiteName.JAVBUS, SiteName.JAVDB, SiteName.LOCAL_NFO]
+        order += [SiteName.JAVBUS, SiteName.JAVDB]
         assert [site for site in censored if site in order] == order
-        assert censored[-1] == SiteName.LOCAL_NFO
         assert routes[ContentType.UNCENSORED][0] == SiteName.ONEPONDO
-        assert routes[ContentType.UNCENSORED][-1] == SiteName.LOCAL_NFO
-        assert routes[ContentType.AMATEUR] == [
-            SiteName.MGSTAGE,
-            SiteName.DMM,
-            SiteName.JAVDB,
-            SiteName.JAVBUS,
-            SiteName.LOCAL_NFO,
-        ]
+        assert routes[ContentType.AMATEUR] == [SiteName.MGSTAGE, SiteName.DMM, SiteName.JAVDB, SiteName.JAVBUS]
         assert routes[ContentType.FC2][0] == SiteName.FC2
-        # 国产 / 欧美 / 动漫不放旧 NFO.
-        for content_type in (ContentType.CHINESE, ContentType.WESTERN, ContentType.HENTAI):
+        # 默认路由都不含旧 NFO: 它不在列表里时排在最后, 普通刮削不把视频旁的 NFO 当来源.
+        for content_type in ContentType:
             assert SiteName.LOCAL_NFO not in routes[content_type]
 
 
+_DEFAULT_ORDER_FIELDS = [
+    MetadataField.TITLE,
+    MetadataField.PLOT,
+    MetadataField.TAGS,
+    MetadataField.SERIES,
+    MetadataField.DIRECTORS,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.RUNTIME,
+]
+
+
 class TestSourceOrderSettings:
-    def test_order_fields_default_excludes_actors_and_release(self):
-        fields = NfoImportConfig().order_fields
-        assert fields == [
-            MetadataField.TITLE,
-            MetadataField.PLOT,
-            MetadataField.TAGS,
-            MetadataField.SERIES,
-            MetadataField.DIRECTORS,
-            MetadataField.STUDIO,
-            MetadataField.PUBLISHER,
-            MetadataField.RUNTIME,
-        ]
+    def test_field_lists_default(self):
+        assert NfoImportConfig().order_fields == _DEFAULT_ORDER_FIELDS
+        assert ScrapingConfig().preferred_fields == _DEFAULT_ORDER_FIELDS
 
-    def test_order_fields_accepts_actors_and_dedups(self):
-        cfg = NfoImportConfig.model_validate({"order_fields": ["actors", "title", "actors"]})
-        assert cfg.order_fields == [MetadataField.ACTORS, MetadataField.TITLE]
-        assert NfoImportConfig.model_validate({"order_fields": []}).order_fields == []
+    @pytest.mark.parametrize("model", [NfoImportConfig, ScrapingConfig])
+    def test_field_lists_dedup_keep_order_and_allow_empty(self, model):
+        key = "order_fields" if model is NfoImportConfig else "preferred_fields"
+        cfg = model.model_validate({key: ["studio", "title", "studio"]})
+        assert getattr(cfg, key) == [MetadataField.STUDIO, MetadataField.TITLE]
+        assert getattr(model.model_validate({key: []}), key) == []
 
-    @pytest.mark.parametrize("bad", ["release", "poster_urls", "score"])
-    def test_order_fields_rejects_unorderable_field(self, bad: str):
-        with pytest.raises(ValidationError, match=f"字段 {bad} 不能按来源顺序定值"):
-            NfoImportConfig.model_validate({"order_fields": ["title", bad]})
+    @pytest.mark.parametrize(
+        ("model", "key", "bad", "message"),
+        [
+            (NfoImportConfig, "order_fields", "actors", "字段 actors 不能按来源顺序定值 \(演员有专门规则"),
+            (NfoImportConfig, "order_fields", "release", "字段 release 不能按来源顺序定值 \(发行日期"),
+            (NfoImportConfig, "order_fields", "poster_urls", "字段 poster_urls 不能按来源顺序定值"),
+            (NfoImportConfig, "order_fields", "score", "字段 score 不能按来源顺序定值"),
+            (NfoImportConfig, "order_fields", "not_a_field", "order_fields"),
+            (ScrapingConfig, "preferred_fields", "actors", "字段 actors 不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "release", "字段 release 不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "poster_urls", "字段 poster_urls 不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "score", "字段 score 不能设首选来源"),
+            (ScrapingConfig, "preferred_sites", {"censored": ["minnano"]}, "preferred_sites"),
+            (ScrapingConfig, "preferred_sites", {"censored": ["local_nfo"]}, "旧 NFO 不能作首选来源"),
+        ],
+    )
+    def test_invalid_settings_are_rejected(self, model, key, bad, message):
+        value = bad if isinstance(bad, dict) else ["title", bad]
+        with pytest.raises(ValidationError, match=message):
+            model.model_validate({key: value})
 
-    def test_order_fields_rejects_unknown_value(self):
-        with pytest.raises(ValidationError, match="order_fields"):
-            NfoImportConfig.model_validate({"order_fields": ["not_a_field"]})
-
-    def test_preferred_fields_default_and_validation(self):
-        assert ScrapingConfig().preferred_fields == [
-            MetadataField.TITLE,
-            MetadataField.PLOT,
-            MetadataField.TAGS,
-            MetadataField.SERIES,
-            MetadataField.DIRECTORS,
-            MetadataField.STUDIO,
-            MetadataField.PUBLISHER,
-            MetadataField.RUNTIME,
-        ]
-        cfg = ScrapingConfig.model_validate({"preferred_fields": ["studio", "title", "studio"]})
-        assert cfg.preferred_fields == [MetadataField.STUDIO, MetadataField.TITLE]
-        assert ScrapingConfig.model_validate({"preferred_fields": []}).preferred_fields == []
-
-    @pytest.mark.parametrize("bad", ["actors", "release", "poster_urls", "score"])
-    def test_preferred_fields_rejects_unsupported_field(self, bad: str):
-        with pytest.raises(ValidationError, match=f"字段 {bad} 不能设首选来源"):
-            ScrapingConfig.model_validate({"preferred_fields": ["title", bad]})
-
-    def test_preferable_fields_are_scalar_fields_without_actors_and_release(self):
-        from amane.aggregate import SCALAR_FIELDS
-        from amane.config.manager import PREFERABLE_FIELDS
-
+    def test_preferable_fields_match_scalar_fields(self):
         assert set(PREFERABLE_FIELDS) == set(SCALAR_FIELDS) - {MetadataField.ACTORS, MetadataField.RELEASE}
 
-    def test_text_anchor_default_and_completion(self):
+    def test_preferred_sites_default_and_completion(self):
         defaults = ScrapingConfig().preferred_sites
         assert defaults[ContentType.CENSORED] == ["dmm"]
         assert all(defaults[ct] == [] for ct in ContentType if ct is not ContentType.CENSORED)
@@ -552,10 +539,6 @@ class TestSourceOrderSettings:
         assert set(cfg.preferred_sites) == set(ContentType)
         assert cfg.preferred_sites[ContentType.CENSORED] == []
         assert cfg.preferred_sites[ContentType.AMATEUR] == [SiteName.MGSTAGE]
-
-    def test_text_anchor_rejects_non_film_site(self):
-        with pytest.raises(ValidationError, match="preferred_sites"):
-            ScrapingConfig.model_validate({"preferred_sites": {"censored": ["minnano"]}})
 
     def test_local_nfo_is_valid_route_member(self):
         cfg = ScrapingConfig.model_validate({"content_routes": {"fc2": ["javdb", "local_nfo"]}})
