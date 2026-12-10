@@ -26,7 +26,7 @@ from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
 from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_field_value
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
-from ..net.errors import FailureReason
+from ..net.errors import FailureReason, SourceError
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, looks_chinese_not_japanese
@@ -40,7 +40,6 @@ from .actor_merge import (
     merge_actor_lists,
 )
 from .disagreement import find_field_disagreements
-from .rescue import judge_rescue, missing_fields, resolved_view, triggers
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
@@ -54,6 +53,7 @@ from .identity import (
     judge_sites,
 )
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
+from .rescue import empty_fields, has_non_male_actor, judge_rescue, missing_fields, resolved_view, triggers
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -109,6 +109,9 @@ ALL_FIELDS: list[MetadataField] = [
     MetadataField.EXTRAFANART,
     MetadataField.SCORE,
 ]
+
+RESCUE_TIMEOUT = 180.0
+"""第三段 (兜底来源) 整段的总时限 (秒); 到时记警告, 已补的保留."""
 
 type SourceName = str | SiteName
 type FieldPriority = Mapping[MetadataField, Sequence[SourceName]]
@@ -172,14 +175,15 @@ async def aggregate(
     multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
-    rescue_sites: frozenset[SourceName] = frozenset(),
+    rescue_sites: Collection[SourceName] = (),
+    rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     load_actor_identity: LoadActorIdentity | None = None,
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
 
-    # 兜底来源不进字段链, 否则它们在链上的未处理节点会中断字段取值; 它能补哪些字段仍按字段链 (含用户字段黑名单) 定.
-    rescue_fields = _rescue_fields(field_priority, rescue_sites)
+    # 兜底来源不进字段链, 否则它们在链上的未处理节点会中断字段取值; field_priority 里写了它们的也忽略.
+    # 它能补哪些字段由调用方按来源声明、字段黑名单与锁定字段算好后经 ``rescue_fields`` 给出.
     graph = build_graph(_without_sites(field_priority, rescue_sites), fl, multi_lang_sites=multi_lang_sites)
     current().debug("fetch graph built", graph=str(graph))
     state = await execute_graph(
@@ -207,6 +211,8 @@ async def aggregate(
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
+            rescue_sources=list(state.rescue_requested),
+            rescue_accepted=list(state.rescue_accepted),
         )
 
     # 被排除站的快照不进 raw: 下游按 raw 现算的路径 (旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名)
@@ -239,6 +245,8 @@ async def aggregate(
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
+        rescue_sources=list(state.rescue_requested),
+        rescue_accepted=list(state.rescue_accepted),
     )
 
 
@@ -248,16 +256,6 @@ def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName])
     if not drop:
         return field_priority
     return {field: [site for site in field_priority[field] if str(site) not in drop] for field in ALL_FIELDS}
-
-
-def _rescue_fields(
-    field_priority: FieldPriority, sites: Collection[SourceName]
-) -> dict[str, frozenset[MetadataField]]:
-    """各兜底站允许补的字段: 它出现在哪些字段链上. 字段黑名单已把它从对应链上剔除, 第三段同样不能用它补这些字段."""
-    return {
-        str(site): frozenset(field for field in ALL_FIELDS if str(site) in {str(s) for s in field_priority[field]})
-        for site in sites
-    }
 
 
 def _site_names(nodes: Sequence[FetchNode]) -> list[str]:
@@ -348,6 +346,10 @@ class ExecutionState:
     """兜底放行的节点 (缓存键): 其它来源全无可用结果时对 ``skipped_by_prefix`` 补查的那一轮."""
     fallback_hits: list[SourceKey] = _f(default_factory=list)
     """兜底放行后取到结果 (且番号核对通过) 的节点."""
+    rescue_requested: list[SourceKey] = _f(default_factory=list)
+    """第三段 (兜底来源 rescue, 与上面的「兜底放行」不是一回事) 本次请求过的节点."""
+    rescue_accepted: list[SourceKey] = _f(default_factory=list)
+    """第三段里通过身份核对且确实补上了字段的节点."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -367,7 +369,7 @@ async def execute_graph(
     on_progress: ProgressCallback | None = None,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
-    rescue_sites: frozenset[SourceName] = frozenset(),
+    rescue_sites: Collection[SourceName] = (),
     rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
     load_actor_identity: LoadActorIdentity | None = None,
 ) -> ExecutionState:
@@ -444,6 +446,8 @@ async def execute_graph(
         queried=queried,
         rules=rules,
         rescue_fields=rescue_fields,
+        on_progress=on_progress,
+        field_total=field_total,
     )
     _fill_actor_genders(state.result, state.usable)
     state.disagreements = find_field_disagreements(
@@ -1244,7 +1248,9 @@ async def _fetch_one(
     crawlers: Mapping[str, CrawlerLike],
     db_cache: Mapping[SourceKey, dict],
     partial_result: AggregatedMetadata | None,
+    failures: dict[SourceKey, FailureReason] | None = None,
 ) -> tuple[FetchNode, MediaMetadata | None]:
+    """取一个节点. ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
     site, lang = node.site, node.lang
     bind_contextvars(site=site, lang=lang, number=query.number)
 
@@ -1275,7 +1281,12 @@ async def _fetch_one(
         return node, None
 
     async def _fetch() -> MediaMetadata | None:
-        return await crawler.fetch(q, options)
+        try:
+            return await crawler.fetch(q, options)
+        except SourceError as exc:
+            if failures is not None:
+                failures[node.cache_key] = exc.reason
+            raise
 
     fetched = await invoke_source(node.cache_key, _fetch)
     if fetched is None:
@@ -1295,20 +1306,52 @@ async def _guarded_rescue(
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
     rescue_fields: Mapping[str, Collection[MetadataField]] | None = None,
+    on_progress: ProgressCallback | None = None,
+    field_total: int = len(SCALAR_FIELDS),
 ) -> None:
-    """第三段不影响前两段: 任何意外都只记日志, 已定的取值保持原样.
+    """第三段不影响前两段: 任何意外都只记日志, 已定的取值保持原样; 整段限时 ``RESCUE_TIMEOUT`` 秒, 到时已补的保留.
 
-    ``rescue_fields`` 是各兜底站允许补的字段 (按字段链与黑名单); 省略时不限. 一个字段都不许补的站不请求.
+    ``rescue_sites`` 的顺序即请求顺序 (集合按站名排序). ``rescue_fields`` 是各兜底站允许补的字段 (调用方已减去字段黑名单与锁定字段);
+    省略时不限, 一个字段都不许补的站不请求.
     """
+    ordered = (
+        sorted(str(site) for site in rescue_sites)
+        if isinstance(rescue_sites, set | frozenset)
+        else [str(s) for s in rescue_sites]
+    )
     allowed = {
-        str(site): frozenset(ALL_FIELDS if rescue_fields is None else rescue_fields.get(str(site), ()))
-        for site in rescue_sites
+        name: frozenset(ALL_FIELDS if rescue_fields is None else rescue_fields.get(name, ())) for name in ordered
     }
-    names = sorted(name for name, fields in allowed.items() if name in crawlers and fields)
+    names = [name for name in dict.fromkeys(ordered) if name in crawlers and allowed[name]]
     if not names:
         return
+    timeout = asyncio.timeout(RESCUE_TIMEOUT)
     try:
-        await _run_rescue(graph, state, query, crawlers, snapshots, names, load_rules, queried, rules, allowed)
+        async with timeout:
+            await _run_rescue(
+                graph,
+                state,
+                query,
+                crawlers,
+                snapshots,
+                names,
+                load_rules,
+                queried,
+                rules,
+                allowed,
+                on_progress,
+                field_total,
+            )
+    except TimeoutError:
+        if timeout.expired():
+            current().warning(
+                "rescue phase timed out, keeping what was filled",
+                number=query.number,
+                sites=names,
+                limit=RESCUE_TIMEOUT,
+            )
+        else:
+            current().exception("rescue phase failed", number=query.number, sites=names)
     except Exception:
         current().exception("rescue phase failed", number=query.number, sites=names)
 
@@ -1324,11 +1367,16 @@ async def _run_rescue(
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
     allowed: Mapping[str, frozenset[MetadataField]],
+    on_progress: ProgressCallback | None,
+    field_total: int,
 ) -> None:
     """第三段: 前两段结束后, 缺关键字段 (或权威站无结果) 时按序请求兜底来源, 通过身份核对的才补空字段.
 
-    兜底来源之间串行 (存档站要限速); 前一个把关键字段补齐了就不再请求后一个.
+    兜底来源之间串行 (存档站要限速); 前一个把关键字段补齐了就不再请求后一个. 每个站只在它的允许字段里有空时才请求.
+    站内查无此片 (``SourceError(NOT_FOUND)``) 不算失败站.
     """
+    # 演员「空」= 没有非男优: 判断前先借各站性别, 否则只因没标性别就被当成缺演员.
+    _fill_actor_genders(state.result, state.usable)
     chain = [(node.site, node.cache_key) for node in graph.field_chains[MetadataField.TITLE]]
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES)
     if not reasons:
@@ -1338,11 +1386,23 @@ async def _run_rescue(
     nodes = [FetchNode(site=name, lang=None) for name in names]
     for node in _drop_unrouted(state, nodes, query, crawlers, snapshots, partial):
         key = node.cache_key
-        _, data = await _fetch_one(node, query, crawlers, snapshots, partial)
+        wanted = allowed[node.site] & empty_fields(state.result)
+        if not wanted:
+            # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
+            state.fetched[key] = None
+            current().debug("rescue source skipped: nothing to fill", site=node.site, number=query.number)
+            continue
+        failures: dict[SourceKey, FailureReason] = {}
+        _, data = await _fetch_one(node, query, crawlers, snapshots, partial, failures=failures)
         state.sites_queried.append(key)
+        state.rescue_requested.append(key)
+        if on_progress is not None:
+            await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
         if data is None:
             state.fetched[key] = None
-            state.failed.append(key)
+            # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
+            if failures.get(key) is not FailureReason.NOT_FOUND:
+                state.failed.append(key)
             continue
         state.fetched[key] = data
         verdict = judge_rescue(node.site, data, _rescue_references(graph, state))
@@ -1360,19 +1420,35 @@ async def _run_rescue(
                 references=list(verdict.references),
             )
             continue
+        filled = await _fill_from_rescue(graph, state, node, data, load_rules, queried, rules, wanted)
         current().info(
-            "rescue result accepted", site=node.site, number=query.number, agree=[str(d) for d in verdict.agree]
+            "rescue result accepted",
+            site=node.site,
+            number=query.number,
+            agree=[str(d) for d in verdict.agree],
+            filled=sorted(str(f) for f in filled),
         )
-        await _fill_from_rescue(graph, state, node, data, load_rules, queried, rules, allowed[node.site])
+        if filled:
+            state.rescue_accepted.append(key)
         if not missing_fields(state.result):
             return
 
 
 def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteView]:
-    """兜底结果的参照: 前两段主群各站的视图; 没有主群 (全空或身份未定) 时用已定值标量合成一个."""
+    """兜底结果的参照: 前两段主群各站的视图; 没有主群 (全空或身份未定) 时用已定值标量合成一个.
+
+    身份存疑 (``state.disputed``: 身份待审 / 第二段撤销过排除 / 权威站互相冲突) 时, 主群未必可信: 再加上那些存疑的权威站的视图,
+    兜底结果与其中任何一个有冲突就会被丢弃 (``judge_rescue`` 取各参照冲突的并集).
+    """
     main = set(state.main_sites)
     views = build_views((node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in main)
-    return views or resolved_view(state.result)
+    doubtful = {
+        site
+        for site in (*state.disputed, *(item.site for item in state.excluded.values() if item.needs_review))
+        if site in AUTHORITATIVE_SITES and site not in main
+    }
+    extra = build_views((node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.site in doubtful)
+    return [*(views or resolved_view(state.result)), *extra]
 
 
 async def _fill_from_rescue(
@@ -1384,26 +1460,71 @@ async def _fill_from_rescue(
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
     fields: Collection[MetadataField],
-) -> None:
-    """只补空字段: 标量借 ``_resolve_scalars`` (已有 ``field_sources`` 的字段跳过, 分类字段照常过治理规则),
-    封面 / 缩略图 / 剧照只在整项为空时补; 来源标站名 (``field_sources`` / 剧照按站键). 只补 ``fields`` 里的字段."""
+) -> set[MetadataField]:
+    """只补空字段, 返回实际补上的字段.
+
+    标量借 ``_resolve_scalars`` (已有 ``field_sources`` 的字段跳过, 分类字段照常过治理规则), 封面 / 缩略图 / 剧照只在整项为空时补,
+    来源标站名 (``field_sources`` / 剧照按站键). 演员单独处理 (``_fill_rescue_actors``): 兜底来源只补非男优.
+    ``fields`` 是这个站允许补且当前为空的字段.
+    """
     key = node.cache_key
+    before_sources = dict(state.result.field_sources)
+    scalar = [f for f in fields if f is not MetadataField.ACTORS]
     only = FetchGraph(
         nodes=[node],
-        field_chains={field: [node] if field in fields else [] for field in ALL_FIELDS},
+        field_chains={field: [node] if field in scalar else [] for field in ALL_FIELDS},
         field_language=graph.field_language,
     )
     rules = await _load_rules(load_rules, only, state, queried, base=rules)
     _resolve_scalars(only, state, rules)
     result = state.result
+    filled = {f for f in scalar if f in result.field_sources and f not in before_sources}
     if result.field_sources.get(MetadataField.RELEASE) == key:
         result.release_physical = result.release_physical or data.release_physical
         result.release_digital = result.release_digital or data.release_digital
-    if MetadataField.POSTER_URLS in fields and not result.poster_urls:
+    if MetadataField.POSTER_URLS in fields and not result.poster_urls and data.poster_urls:
         result.poster_urls = list(dict.fromkeys(data.poster_urls))
-    if MetadataField.THUMB_URLS in fields and not result.thumb_urls:
+        filled.add(MetadataField.POSTER_URLS)
+    if MetadataField.THUMB_URLS in fields and not result.thumb_urls and data.thumb_urls:
         result.thumb_urls = list(dict.fromkeys(data.thumb_urls))
+        filled.add(MetadataField.THUMB_URLS)
     if MetadataField.EXTRAFANART in fields and not any(result.extrafanart_urls.values()) and data.extrafanart:
         result.extrafanart_urls = {key: list(data.extrafanart)}
-    if data.source_url:
+        filled.add(MetadataField.EXTRAFANART)
+    if MetadataField.ACTORS in fields and _fill_rescue_actors(state, key, data):
+        filled.add(MetadataField.ACTORS)
+    if filled and data.source_url:
         result.source_urls.setdefault(key, data.source_url)
+    return filled
+
+
+def _fill_rescue_actors(state: ExecutionState, key: SourceKey, data: MediaMetadata) -> bool:
+    """兜底来源补演员: 只补非男优 (男优不补).
+
+    现有名单为空: 整份用兜底结果里的非男优, ``field_sources[actors]`` 记兜底键.
+    现有名单只有男优: 原名单后面接上兜底结果的非男优 (按 ``gender_key`` 去重), ``field_sources[actors]`` 不变,
+    补入的名字记进 ``actor_sources`` (任务结果「演员由多个来源合并补入」).
+    """
+    result = state.result
+    if has_non_male_actor(result):
+        return False
+    found = [item for item in data.actors if item.gender != ActorGender.MALE]
+    if not found:
+        return False
+    if not result.actors:
+        result.actors = [item.model_copy() for item in found]
+        result.field_sources[MetadataField.ACTORS] = key
+        return True
+    known = {gender_key(item.name) for item in result.actors}
+    added: list[FilmActor] = []
+    for item in found:
+        if (name_key := gender_key(item.name)) in known:
+            continue
+        known.add(name_key)
+        added.append(item.model_copy())
+    if not added:
+        return False
+    result.actors = [*result.actors, *added]
+    for item in added:
+        state.actor_sources.setdefault(item.name, []).append(key)
+    return True

@@ -509,6 +509,8 @@ class RecordingFactory:
 def _config_with(routes, field_priority=None, field_blacklist=None):
     scraping = ScrapingConfig(
         content_routes=routes,
+        # 本组测试只看主路由: 兜底来源 (第三段) 的请求另见 test_scrape_rescue.py.
+        rescue_routes={ct: [] for ct in ContentType},
         field_priority=field_priority or {},
         field_blacklist=field_blacklist or {},
     )

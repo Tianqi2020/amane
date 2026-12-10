@@ -8006,6 +8006,14 @@ export type ScrapeResult = {
      * Fallback Hits
      */
     fallback_hits?: Array<string>;
+    /**
+     * Rescue Sources
+     */
+    rescue_sources?: Array<string>;
+    /**
+     * Rescue Accepted
+     */
+    rescue_accepted?: Array<string>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -8127,6 +8135,12 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+    };
+    /**
+     * Rescue Routes
+     */
+    rescue_routes?: {
         [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
     };
     /**
@@ -9210,6 +9224,10 @@ export type SourceDescriptor = {
      * Traits
      */
     traits?: Array<string>;
+    /**
+     * Rescue Fields
+     */
+    rescue_fields?: Array<string>;
     /**
      * Rate Limit
      */

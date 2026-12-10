@@ -18,9 +18,10 @@ from typing import TYPE_CHECKING, override
 from parsel import Selector
 
 from ...enums import SiteName
+from ...net.errors import FailureReason, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
-from ..archive import Snapshot, fetch_snapshot_html, find_snapshot
+from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snapshot
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
@@ -138,7 +139,8 @@ class WaybackDmmCrawler(Crawler):
             snapshot = await find_snapshot(self.client, url)
             if snapshot is not None:
                 return snapshot.raw_url
-        return None
+        # 存档里没有快照 = 站内查无此片, 不是请求出错: 抛 NOT_FOUND, 引擎不把它记成失败站.
+        raise SourceError(FailureReason.NOT_FOUND, detail="没有网页存档快照")
 
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
@@ -147,5 +149,7 @@ class WaybackDmmCrawler(Crawler):
         timestamp = re.search(r"/web/(\d{14})id_/", url)
         if timestamp is None:
             return None
-        text = await fetch_snapshot_html(self.client, Snapshot(original, timestamp.group(1)))
-        return parse_archived_dmm(text, original)
+        snapshot = Snapshot(original, timestamp.group(1))
+        text = await fetch_snapshot_html(self.client, snapshot)
+        parsed = parse_archived_dmm(text, original)
+        return attach_snapshot(parsed, snapshot) if parsed is not None else None

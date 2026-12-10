@@ -35,6 +35,7 @@ from importlib.resources import files
 
 from pydantic import BaseModel, Field
 
+from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..enums import MetadataField, SiteName
 from ..utils.language import has_kana, looks_chinese_not_japanese
 from .models import AggregatedMetadata
@@ -716,10 +717,10 @@ def _set_field_value(meta: AggregatedMetadata, field: MetadataField, value: str)
 def field_sources_text(
     raw: Mapping[str, Mapping[str, object]], field: MetadataField, own: str | None
 ) -> dict[str, str]:
-    """``raw`` 快照里可以拿来对照的同字段文本: 去掉旧 NFO 与本值自己的来源."""
+    """``raw`` 快照里可以拿来对照的同字段文本: 去掉旧 NFO、本值自己的来源与兜底来源 (第三段的结果不当打码对照的证据)."""
     out: dict[str, str] = {}
     for key, snapshot in raw.items():
-        if key == own or base_site(key) in _NOT_A_SOURCE:
+        if key == own or base_site(key) in _NOT_A_SOURCE or base_site(key) in RESCUE_SOURCE_IDS:
             continue
         value = snapshot.get(str(field))
         if isinstance(value, str) and value:
