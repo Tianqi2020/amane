@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from httpx2 import AsyncClient
 
+    from amane.library.journal import ChangeJournal
+
 
 def _jpeg(size: int) -> bytes:
     buf = io.BytesIO()
@@ -306,6 +308,47 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
     images = await client.post("data-usage/clear", json={"keys": ["data_dir/image_cache"]})
     assert images.json()["results"][0]["removed"] == 2
     assert await store.get_by_url(IMAGE_URL) is None and not image_file.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_unreferenced_resources_keeps_provenance_rows(
+    app: FastAPI, client: AsyncClient, world: World, tmp_path: Path
+) -> None:
+    """未引用资源的清除: 带落盘记录 / 重下历史的行只删本机文件、记录保留; 不带的整行删."""
+    store = app.state.runtime.resource_store
+    lib = _write(tmp_path / "lib" / "stale.mp4", len(PAYLOADS[STALE_URL]))
+    assert await store.mark_placed(STALE_URL, lib)
+    other = "https://img.example/other.jpg"
+    PAYLOADS[other] = _jpeg(6)
+    try:
+        assert await store.acquire(other, _stub_client()) is not None
+        stale = await store.get_by_url(STALE_URL)
+        assert stale is not None
+        stale_file = store.full_path(stale)
+
+        resp = await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"]})
+
+        assert resp.status_code == 200
+        kept = await store.get_by_url(STALE_URL)
+        assert kept is not None and kept.meta["placed"] and kept.meta["local"]["state"] == "offloaded"
+        assert not stale_file.exists()
+        assert lib.is_file()
+        assert await store.get_by_url(other) is None  # 不带出处的整行删
+    finally:
+        PAYLOADS.pop(other, None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_unreferenced_resources_skips_placed_while_ledger_has_entries(
+    app: FastAPI, client: AsyncClient, world: World, tmp_path: Path, test_mode_journal: ChangeJournal
+) -> None:
+    store = app.state.runtime.resource_store
+    lib = _write(tmp_path / "lib" / "stale.mp4", len(PAYLOADS[STALE_URL]))
+    assert await store.mark_placed(STALE_URL, lib, test_mode=True)
+    stale = await store.get_by_url(STALE_URL)
+    assert stale is not None
+    await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"]})
+    assert store.full_path(stale).exists()  # 测试模式开着: 本机文件是唯一的一份, 不删
 
 
 @pytest.mark.asyncio(loop_scope="function")
