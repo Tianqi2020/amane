@@ -576,6 +576,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         merge_raw: bool = False,
         drop_raw_sites: Collection[str] = (),
         tag_glyph_target: Language | None = None,
+        release_locks: Collection[MetadataField] = (),
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
         """查重忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
@@ -586,6 +587,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``merge_raw`` 为真时把传入 ``raw`` 按站点合并进既有快照 (本次未取得的站点保留), 否则整体替换.
         ``drop_raw_sites`` 是被站级身份核对排除的站: 它们的快照 (含带语言的节点) 先从既有 ``raw`` 里删掉, 再按 ``merge_raw`` 合并或替换.
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
+        ``release_locks`` 里已存在条目的锁先解开再写值 (同一个事务: 写库失败时锁也不会丢).
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
@@ -598,6 +600,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             existing = result.first()
             if existing:
                 before = _image_signature(existing)
+                if release_locks:
+                    drop = {str(field) for field in release_locks}
+                    existing.locked_fields = [f for f in existing.locked_fields or [] if f not in drop]
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
                 incoming_raw = fields.get("raw")
                 kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)

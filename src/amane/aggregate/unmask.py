@@ -801,12 +801,16 @@ def _ranges(positions: Sequence[int]) -> list[tuple[int, int]]:
 
 
 def unmask_metadata(
-    meta: AggregatedMetadata, raw: Mapping[str, Mapping[str, object]], options: UnmaskOptions
+    meta: AggregatedMetadata,
+    raw: Mapping[str, Mapping[str, object]],
+    options: UnmaskOptions,
+    fields: Sequence[MetadataField] = UNMASK_FIELDS,
 ) -> list[FieldUnmask]:
-    """就地还原 ``meta`` 的标题、系列、简介, 返回有判定的字段. 只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动."""
+    """就地还原 ``meta`` 的标题、系列、简介 (或 ``fields`` 限定的几个), 返回有判定的字段.
+    只处理日文原文: 已是中文的值 (旧 NFO 的译文) 不动."""
     lexicon = load_lexicon()
     results: list[FieldUnmask] = []
-    for field in UNMASK_FIELDS:
+    for field in fields:
         value = _field_value(meta, field)
         if not value or looks_chinese_not_japanese(value):
             continue

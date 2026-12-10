@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _f
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from structlog.contextvars import bind_contextvars
 
@@ -167,6 +167,27 @@ def anchor_priority(
         for field in preferred_fields:
             out[field] = [*preferred_sites, *out.get(field, [])]
     return out
+
+
+@runtime_checkable
+class RoutedCrawler(Protocol):
+    """按番号路由的来源: ``accepts`` 返回 ``False`` 的番号引擎不请求它 (没有该方法的来源 / 插件一律参与)."""
+
+    def accepts(self, query: SearchQuery) -> bool: ...
+
+
+@runtime_checkable
+class PrefixRoutedCrawler(Protocol):
+    """按番号前缀路由的片商专属站: 被前缀跳过且所有其它来源都没有可用结果时, 引擎对它们做一次兜底放行."""
+
+    def routes_by_prefix(self) -> bool: ...
+
+
+@runtime_checkable
+class FallbackCrawler(Protocol):
+    """兜底放行时可以按设置关闭的来源 (站点设置 ``fallback_route``)."""
+
+    def fallback_enabled(self) -> bool: ...
 
 
 class CrawlerLike(Protocol):
@@ -474,8 +495,8 @@ def _fallback_candidates(
         return []
     nodes: list[FetchNode] = []
     for node in state.skipped_by_prefix:
-        enabled = getattr(crawlers.get(node.site), "fallback_enabled", None)
-        if enabled is None or enabled():
+        crawler = crawlers.get(node.site)
+        if not isinstance(crawler, FallbackCrawler) or crawler.fallback_enabled():
             nodes.append(node)
     return nodes
 
@@ -584,8 +605,7 @@ def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode], n
 
 
 def _prefix_routed(crawler: object) -> bool:
-    by_prefix = getattr(crawler, "routes_by_prefix", None)
-    return by_prefix is not None and bool(by_prefix())
+    return isinstance(crawler, PrefixRoutedCrawler) and crawler.routes_by_prefix()
 
 
 def _check_identity(
@@ -717,13 +737,11 @@ def _drop_unrouted(
     kept: list[FetchNode] = []
     for node in nodes:
         crawler = crawlers.get(node.site)
-        accepts = getattr(crawler, "accepts", None)
-        if accepts is None or node.cache_key in snapshots or accepts(routed_query):
+        if not isinstance(crawler, RoutedCrawler) or node.cache_key in snapshots or crawler.accepts(routed_query):
             kept.append(node)
             continue
         state.fetched[node.cache_key] = None
-        by_prefix = getattr(crawler, "routes_by_prefix", None)
-        if by_prefix is not None and by_prefix():
+        if _prefix_routed(crawler):
             state.skipped_by_prefix.append(node)
         current().debug("source skipped by number routing", site=node.site, number=query.number)
     return kept
