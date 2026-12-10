@@ -27,6 +27,7 @@ from amane.net.http import RateLimiters
 from amane.parsing import ContentType
 from amane.scheduler.cron import CronScheduler
 from tests.handlers import test_legacy_nfo_import as legacy
+from tests.helpers import stub_web_session
 from tests.media.test_pipeline import FakeClient
 from tests.net.test_http import _no_sleep, _StubResponse, _StubSession
 
@@ -149,7 +150,7 @@ async def test_network_timeout_reaches_requests(monkeypatch: pytest.MonkeyPatch)
         hot.network.timeout = configured
         client = build_network_stack(hot).web_client
         session = _StubSession(_StubResponse())
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         await client.request("GET", "https://example.com/a")
         await client.request("GET", "https://example.com/b", timeout=3.0)
         sent[configured] = (session.calls[0]["timeout"], session.calls[1]["timeout"])
@@ -166,7 +167,7 @@ async def test_network_max_retries_sets_attempt_count(monkeypatch: pytest.Monkey
         hot.network.max_retries = retries
         client = build_network_stack(hot).web_client
         session = _StubSession(_StubResponse(status=503))
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         with pytest.raises(RequestError):
             await client.request("GET", "https://example.com/x")
         calls[retries] = len(session.calls)
@@ -302,7 +303,7 @@ async def test_network_proxy_reaches_requests(monkeypatch: pytest.MonkeyPatch) -
         hot.network.proxy = proxy
         client = build_network_stack(hot).web_client
         session = _StubSession(_StubResponse())
-        monkeypatch.setattr(client, "_session", session)
+        stub_web_session(monkeypatch, client, session)
         await client.request("GET", "https://example.com/a")
         await client.request("GET", "https://example.com/b", use_proxy=False)
         sent[proxy] = (session.calls[0]["proxy"], session.calls[1]["proxy"])
