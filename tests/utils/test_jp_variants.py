@@ -63,3 +63,11 @@ def test_variants_are_capped_and_never_simplified_chinese() -> None:
 
 def test_nfkc_compat_ideograph_folds_first() -> None:
     assert lookup_variants("﨑田")[:2] == ["﨑田", "崎田"]
+
+
+def test_standard_direction_slots_before_old_forms() -> None:
+    from amane.utils.jp_variants import old_form_variants, standard_variants
+
+    assert standard_variants("竹內真琴") == ["竹内真琴"]
+    assert old_form_variants("竹內真琴") == ["竹内眞琴"]
+    assert lookup_variants("竹內真琴", limit=1) == ["竹內真琴", "竹内真琴"]

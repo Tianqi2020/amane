@@ -5,8 +5,8 @@
 都查不到, 标准写法是 ``内`` (U+5185).
 
 方向: 默认只做「异体字 / 旧字体 -> 标准字 (新字体)」, 站点收录的几乎都是标准字. 反方向 (标准字 -> 旧字体) 只对
-``_TO_OLD`` 这张小白名单展开: 都是人名里真有人在用的旧字体 (戸籍法施行規則別表第二「正字」与常见人名异体字),
-不用 OpenCC 全表反向展开 (那会把「国」「条」之类的普通字都换一遍, 请求数成倍增加).
+``_TO_OLD`` 这张小白名单展开: 都是人名里真有人在用的旧字体 (戸籍法施行規則別表第二「正字」与常见人名异体字,
+含「国→國」「条→條」), 不用 OpenCC 全表反向展开 (全表 400 多个字, 绝大多数在人名里用不到, 请求数会成倍增加).
 
 请求数上限: 每个名字最多 ``MAX_VARIANTS`` 个变体, 每个演员 (展示名 + 别名) 合计最多 ``MAX_VARIANTS_PER_ACTOR`` 个
 (``db/actor_lookup.py``); 站点再按实际请求的地址 / 检索词去重 (``handlers/actor_scrape.py``).
@@ -53,24 +53,38 @@ def to_standard(name: str) -> str:
     return "".join(TO_STANDARD.get(ch, ch) for ch in unicodedata.normalize("NFKC", name))
 
 
-def lookup_variants(name: str, *, limit: int = MAX_VARIANTS) -> list[str]:
-    """查询用的名字写法: 原名在第一个, 去重; 最多 ``limit`` 个变体.
-
-    顺序: NFKC 折叠 -> 全部换标准字 -> 逐字换标准字 (只换一处, 名字里有多个异体字时) -> 标准字形上白名单旧字体逐字换 (只换一处).
-    """
-    out = [name]
+def standard_variants(name: str) -> list[str]:
+    """「NFKC / 异体字 -> 标准字」方向的写法 (不含原名, 去重): NFKC、全部换标准字、逐字换标准字 (只换一处)."""
+    out: list[str] = []
 
     def add(candidate: str) -> None:
-        if candidate and candidate not in out and len(out) <= limit:
+        if candidate and candidate != name and candidate not in out:
             out.append(candidate)
 
     add(unicodedata.normalize("NFKC", name))
-    standard = to_standard(name)
-    add(standard)
+    add(to_standard(name))
     for i, ch in enumerate(name):
         if ch in TO_STANDARD:
             add(name[:i] + TO_STANDARD[ch] + name[i + 1 :])
+    return out
+
+
+def old_form_variants(name: str) -> list[str]:
+    """「标准字 -> 白名单旧字体」方向的写法 (不含原名, 去重): 在标准字形上逐字换, 一次只换一处."""
+    standard = to_standard(name)
+    out: list[str] = []
     for i, ch in enumerate(standard):
         for old in _TO_OLD.get(ch, ()):
-            add(standard[:i] + old + standard[i + 1 :])
+            candidate = standard[:i] + old + standard[i + 1 :]
+            if candidate != name and candidate not in out:
+                out.append(candidate)
+    return out
+
+
+def lookup_variants(name: str, *, limit: int = MAX_VARIANTS) -> list[str]:
+    """查询用的名字写法: 原名在第一个, 去重; 最多 ``limit`` 个变体, 「-> 标准字」的在前, 旧字体在后."""
+    out = [name]
+    for candidate in [*standard_variants(name), *old_form_variants(name)]:
+        if candidate not in out and len(out) <= limit:
+            out.append(candidate)
     return out

@@ -231,3 +231,95 @@ async def test_startup_sweep_enqueues_actors_without_snapshots_or_tasks(repo: Re
     # 开关关着不扫.
     hot.actor_scraping.auto_scrape = False
     assert await sweep_unscraped_actors(repo, hot) == 0
+
+
+@pytest.mark.asyncio
+async def test_sweep_requeues_old_failures_only(repo: Repository) -> None:
+    """只有 FAILED 任务的演员: 最后一次失败超过 7 天才重排; 有 DONE / QUEUED 的不排."""
+    from datetime import timedelta
+
+    from amane.db.repo_types import _utcnow
+    from amane.handlers.actor_enqueue import FAILED_RETRY_AFTER
+
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="旧失败"), Actor(name="新失败"), Actor(name="完成过"), Actor(name="排队中")])
+        await session.commit()
+    ids = {n: await _actor_id(repo, n) for n in ("旧失败", "新失败", "完成过", "排队中")}
+    for name, status, age in (
+        ("旧失败", TaskStatus.FAILED, FAILED_RETRY_AFTER + timedelta(days=1)),
+        ("新失败", TaskStatus.FAILED, timedelta(days=1)),
+        ("完成过", TaskStatus.DONE, timedelta(days=30)),
+        ("排队中", TaskStatus.QUEUED, timedelta(0)),
+    ):
+        task = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": ids[name]})
+        async with repo._write_session() as session:
+            row = await session.get(type(task), task.id)
+            assert row is not None
+            row.status = status
+            row.finished_at = _utcnow() - age if status is not TaskStatus.QUEUED else None
+            session.add(row)
+            await session.commit()
+
+    assert await sweep_unscraped_actors(repo, HotSettings()) == 1
+    queued = {int(t.payload["actor_id"]) for t in await _tasks(repo, TaskStatus.QUEUED)}
+    assert queued == {ids["旧失败"], ids["排队中"]}
+
+
+@pytest.mark.asyncio
+async def test_two_commits_in_one_session_both_enqueue(repo: Repository) -> None:
+    _gate(repo)
+    async with repo._write_session() as session:
+        a = Actor(name="第一次")
+        session.add(a)
+        await session.commit()
+        b = Actor(name="第二次")
+        session.add(b)
+        await session.commit()
+    assert await _queued_actor_ids(repo) == {await _actor_id(repo, "第一次"), await _actor_id(repo, "第二次")}
+
+
+@pytest.mark.asyncio
+async def test_rolled_back_actor_is_not_enqueued(repo: Repository) -> None:
+    _gate(repo)
+    async with repo._write_session() as session:
+        session.add(Actor(name="被回滚"))
+        await session.flush()
+        await session.rollback()
+        session.add(Actor(name="留下的"))
+        await session.commit()
+    assert await repo.get_actors_by_names(["被回滚"]) == []
+    assert await _queued_actor_ids(repo) == {await _actor_id(repo, "留下的")}
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_precommit_flush_still_commits(repo: Repository) -> None:
+    """取消落在提交的 flush 阶段: 提交 (含入队) 仍完成, 取消随后才送达 (Q85)."""
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    _gate(repo)
+    in_flush = asyncio.Event()
+    release = asyncio.Event()
+    real_flush = AsyncSession.flush
+
+    async def slow_flush(self: AsyncSession, *args: object, **kwargs: object) -> None:
+        in_flush.set()
+        await release.wait()
+        await real_flush(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    async def writer() -> None:
+        async with repo._write_session() as session:
+            session.add(Actor(name="取消中"))
+            await session.commit()
+
+    from unittest.mock import patch
+
+    with patch.object(AsyncSession, "flush", slow_flush):
+        task = asyncio.create_task(writer())
+        await in_flush.wait()
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await _queued_actor_ids(repo) == {await _actor_id(repo, "取消中")}
