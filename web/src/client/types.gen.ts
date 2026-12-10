@@ -6230,6 +6230,12 @@ export type NfoImportConfig = {
      */
     min_confidence?: number;
     /**
+     * Order Fields
+     *
+     * 旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)
+     */
+    order_fields?: Array<MetadataField>;
+    /**
      * Cli Path
      *
      * claude 可执行文件路径; 留空则在 PATH 中查找
@@ -8568,6 +8574,12 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
+    };
+    /**
+     * Text Anchor Sites
+     */
+    text_anchor_sites?: {
         [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'xcity'>;
     };
     /**
