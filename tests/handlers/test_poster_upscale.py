@@ -658,18 +658,19 @@ async def test_derived_legacy_without_restored_source_is_skipped(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("year", [2026, 2031])  # 只认处理器时钟, 与真实日期无关 (Q134)
 async def test_failed_restore_backs_off_for_seven_days(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path]
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_sr: list[Path], year: int
 ) -> None:
     cfg = _cfg()
     await _legacy_overwritten(repo, resource_store, tmp_path, _Client(), cfg, remote=True)
     failing = _Client(placeholder=True)  # 确定性失败才退避
-    now = datetime(2026, 12, 9, 2, 0).astimezone()
+    now = datetime(year, 12, 9, 2, 0).astimezone()
     handler = PosterUpscaleHandler(repo, resource_store, cfg, web_client=failing, clock=lambda: now)  # type: ignore[arg-type]
 
     first = await handler.handle(PosterUpscalePayload())
     second = await handler.handle(PosterUpscalePayload())  # 退避期内不重试
-    later = datetime(2026, 12, 17, 2, 0).astimezone()
+    later = datetime(year, 12, 17, 2, 0).astimezone()
     handler_later = PosterUpscaleHandler(repo, resource_store, cfg, web_client=failing, clock=lambda: later)  # type: ignore[arg-type]
     third = await handler_later.handle(PosterUpscalePayload())
 

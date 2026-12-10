@@ -1,0 +1,198 @@
+"""演员简介译文 (``actor_overview_translations``) 与推送摘要 (``actor_push_marks``) 的读写.
+
+``Actor.overview`` 只存原文, 本模块从不改写它; 译文按 ``(actor_id, source_hash)`` 存, 显示值见 ``db/actor_overview.py``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Literal
+
+from sqlmodel import col, delete, select
+
+from ...utils.collections import unique_ids
+from ..actor_overview import normalize_source, overview_source, overview_status, source_hash
+from ..models import Actor, ActorOverviewTranslation, ActorPushMark, OverviewTranslationStatus
+from ..repo_types import _utcnow
+from .base import RepositoryMixinBase, chunks
+
+if TYPE_CHECKING:
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+
+async def delete_overview_records(session: AsyncSession, actor_ids: Sequence[int]) -> None:
+    """删除演员的译文记录与推送摘要 (清空档案时一并清, 提交由调用方负责)."""
+    for part in chunks(list(actor_ids)):
+        await session.exec(delete(ActorOverviewTranslation).where(col(ActorOverviewTranslation.actor_id).in_(part)))  # type: ignore[arg-type]
+        await session.exec(delete(ActorPushMark).where(col(ActorPushMark.actor_id).in_(part)))  # type: ignore[arg-type]
+
+
+async def move_overview_records(session: AsyncSession, source_ids: Sequence[int], target_id: int) -> None:
+    """合并演员: 源演员的译文记录按原文哈希并到目标演员 (目标已有同哈希的记录不动), 推送摘要不带走.
+
+    简介会随合并并入目标; 并入的原文哈希相同, 译文因此仍然对得上, 不必重译.
+    """
+    have = set(
+        (
+            await session.exec(
+                select(ActorOverviewTranslation.source_hash).where(col(ActorOverviewTranslation.actor_id) == target_id)
+            )
+        ).all()
+    )
+    for part in chunks(list(source_ids)):
+        rows = (
+            await session.exec(select(ActorOverviewTranslation).where(col(ActorOverviewTranslation.actor_id).in_(part)))
+        ).all()
+        for row in rows:
+            if row.source_hash in have:
+                continue
+            have.add(row.source_hash)
+            moved = row.model_copy()
+            moved.actor_id = target_id
+            session.add(ActorOverviewTranslation.model_validate(moved.model_dump()))
+    await session.flush()
+    await delete_overview_records(session, source_ids)
+
+
+class ActorOverviewRepoMixin(RepositoryMixinBase):
+    async def _overview_rows(self, session: AsyncSession, ids: list[int]) -> dict[int, list[ActorOverviewTranslation]]:
+        found: dict[int, list[ActorOverviewTranslation]] = {}
+        for part in chunks(ids):
+            rows = await session.exec(
+                select(ActorOverviewTranslation).where(col(ActorOverviewTranslation.actor_id).in_(part))
+            )
+            for row in rows:
+                found.setdefault(row.actor_id, []).append(row)
+        return found
+
+    async def live_overview_translations(self, actors: Sequence[Actor]) -> dict[int, ActorOverviewTranslation]:
+        """每个演员对应当前原文 (哈希一致) 的译文记录; 没有的不出现."""
+        ids = unique_ids([a.id for a in actors if a.id is not None])
+        if not ids:
+            return {}
+        async with self._session() as session:
+            by_actor = await self._overview_rows(session, ids)
+        out: dict[int, ActorOverviewTranslation] = {}
+        for actor in actors:
+            if actor.id is None or not normalize_source(actor.overview):
+                continue
+            current = source_hash(actor.overview)
+            match = next((r for r in by_actor.get(actor.id, []) if r.source_hash == current), None)
+            if match is not None:
+                out[actor.id] = match
+        return out
+
+    async def overview_statuses(
+        self, actor_ids: Sequence[int] | None = None
+    ) -> dict[int, OverviewTranslationStatus | Literal["pending"]]:
+        """演员简介的翻译状态 (列表、筛选与详情同一口径, 见 ``overview_status``); 没有简介的不出现. ``None`` = 全部演员."""
+        async with self._session() as session:
+            stmt = select(Actor.id, Actor.overview).where(col(Actor.overview).is_not(None), col(Actor.overview) != "")
+            if actor_ids is not None:
+                ids = unique_ids(actor_ids)
+                if not ids:
+                    return {}
+                stmt = stmt.where(col(Actor.id).in_(ids))
+            actors = [(int(i), o) for i, o in (await session.exec(stmt)).all() if i is not None]
+            by_actor = await self._overview_rows(session, [a[0] for a in actors])
+        out: dict[int, OverviewTranslationStatus | Literal["pending"]] = {}
+        for actor_id, overview in actors:
+            status = overview_status(overview, by_actor.get(actor_id, []))
+            if status is not None:
+                out[actor_id] = status
+        return out
+
+    async def list_overview_translate_candidates(
+        self, *, actor_ids: Sequence[int] | None = None, include_done: bool = False, include_manual: bool = False
+    ) -> list[int]:
+        """要处理的演员 id (升序): 有简介, 且没有对应当前原文的记录或记录是 ``failed``; 手写的简介 (``kind=manual``) 默认不算; ``include_manual`` 让任务把它们也取出来记为 ``skipped`` (不再停在待翻译).
+
+        锁定只防重刮覆盖原文, 不挡翻译. ``include_done`` 为真时不看记录 (重新翻译). 用哈希列在 SQL 里先筛, 再分批读演员剔除手写的.
+        """
+        stmt = select(Actor.id).where(col(Actor.overview_hash).is_not(None))
+        if not include_done:
+            matching = (
+                select(ActorOverviewTranslation.actor_id)
+                .where(
+                    col(ActorOverviewTranslation.actor_id) == col(Actor.id),
+                    col(ActorOverviewTranslation.source_hash) == col(Actor.overview_hash),
+                    col(ActorOverviewTranslation.status) != OverviewTranslationStatus.FAILED,
+                )
+                .exists()
+            )
+            stmt = stmt.where(~matching)
+        if actor_ids is not None:
+            ids = unique_ids(actor_ids)
+            if not ids:
+                return []
+            stmt = stmt.where(col(Actor.id).in_(ids))
+        async with self._session() as session:
+            candidates = sorted(int(i) for i in (await session.exec(stmt)).all() if i is not None)
+            out: list[int] = []
+            for part in chunks(candidates):
+                actors = (await session.exec(select(Actor).where(col(Actor.id).in_(part)))).all()
+                kept = {
+                    a.id
+                    for a in actors
+                    if (src := overview_source(a)) is not None and (include_manual or src.kind != "manual")
+                }
+                out.extend(i for i in part if i in kept)
+        return out
+
+    async def save_overview_translation(
+        self, actor_id: int, *, expected_overview: str, record: ActorOverviewTranslation
+    ) -> bool:
+        """写 (覆盖同键的) 译文记录; 演员的简介已不是 ``expected_overview`` (被刮削或编辑换过) 时作废, 返回 False.
+
+        只写第二层, 不改 ``Actor.overview``.
+        """
+        async with self._write_session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None or source_hash(actor.overview) != source_hash(expected_overview):
+                return False
+            existing = await session.get(ActorOverviewTranslation, (actor_id, record.source_hash))
+            now = _utcnow()
+            if existing is None:
+                record.actor_id = actor_id
+                record.created_at = record.updated_at = now
+                session.add(record)
+            else:
+                for name in (
+                    "status",
+                    "source_lang",
+                    "translated_text",
+                    "target_lang",
+                    "model",
+                    "prompt_digest",
+                    "error_kind",
+                    "error_status_code",
+                    "translated_at",
+                ):
+                    setattr(existing, name, getattr(record, name))
+                existing.attempts = existing.attempts + record.attempts
+                existing.updated_at = now
+                session.add(existing)
+            await session.commit()
+            return True
+
+    async def get_overview_push_digests(self, actor_ids: Sequence[int]) -> dict[int, str]:
+        ids = unique_ids(actor_ids)
+        out: dict[int, str] = {}
+        async with self._session() as session:
+            for part in chunks(ids):
+                rows = await session.exec(select(ActorPushMark).where(col(ActorPushMark.actor_id).in_(part)))
+                out.update({r.actor_id: r.overview_digest for r in rows})
+        return out
+
+    async def set_overview_push_digest(self, actor_id: int, digest: str) -> None:
+        async with self._write_session() as session:
+            if await session.get(Actor, actor_id) is None:
+                return
+            mark = await session.get(ActorPushMark, actor_id)
+            if mark is None:
+                session.add(ActorPushMark(actor_id=actor_id, overview_digest=digest))
+            else:
+                mark.overview_digest = digest
+                mark.pushed_at = _utcnow()
+                session.add(mark)
+            await session.commit()

@@ -1,0 +1,248 @@
+"""大模型裁决答复的留存. 独立 SQLite (``llm_rulings.db``), 不写入主 ``amane.db``, 不经 Alembic.
+
+同样的输入 (模型标识 + 调用参数 + system + user 提示词) 再次裁决时直接复用留存的答复, 不再调用模型:
+同一部片重刮结果可复现, 也省时间和额度. 答复只存原文, 每次照当前代码重新解析, 改解析规则不用作废留存.
+
+属于「项目处理结果」(第二层): 只追加, 不覆盖、不删除, 数据管理页不提供清空.
+强制重新裁决 (刮削载荷 ``readjudicate``) 时照常调用模型, 新答复追加一条, 同键的旧答复标 ``superseded_by`` 指向新的.
+请求失败、空答复、解析不出或含拒答的答复不留存, 下次照常重问.
+
+条目与任务: 裁决发生在写库之前, 新片此时还没有条目 id; 刮削写库后由 ``attach_scope_metadata`` 补上本次记下的各条.
+任务号取自 worker 设定的任务上下文 (``observability.get_task_id``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+import aiosqlite
+import structlog
+
+from ..observability import get_task_id
+
+logger = structlog.get_logger()
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS rulings (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    key             TEXT NOT NULL,
+    model           TEXT NOT NULL,
+    model_resolved  TEXT,
+    params          TEXT NOT NULL,
+    system_hash     TEXT NOT NULL,
+    user_hash       TEXT NOT NULL,
+    prompt_version  TEXT NOT NULL,
+    code_version    TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    fields          TEXT NOT NULL,
+    number          TEXT NOT NULL,
+    media_file_id   INTEGER,
+    metadata_id     INTEGER,
+    task_id         INTEGER,
+    response        TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    superseded_by   INTEGER REFERENCES rulings(id)
+)
+"""
+_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_rulings_key ON rulings(key)",
+    "CREATE INDEX IF NOT EXISTS ix_rulings_task ON rulings(task_id)",
+)
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class CallSignature:
+    """决定答复的调用身份: 模型标识 (方式/模型, 按设置原样) 与影响输出的调用参数.
+
+    ``params`` 会明文落库, 不得含密钥 (接口地址先经 ``redact_url``); 可能带凭据、只该进键的原值放 ``key_extra``,
+    只以摘要参与键.
+    """
+
+    model: str
+    params: dict[str, Any] = field(default_factory=dict)
+    key_extra: str = field(default="", repr=False)
+
+    def params_json(self) -> str:
+        return json.dumps(self.params, ensure_ascii=False, sort_keys=True)
+
+    def key(self, system: str, user: str) -> str:
+        extra = _sha256(self.key_extra)
+        return _sha256(f"{self.model}\x00{self.params_json()}\x00{extra}\x00{system}\x00{user}")
+
+
+def redact_url(url: str) -> str:
+    """去掉地址里的用户名密码、查询串与片段, 只留 scheme://host[:port]/path, 用于明文落库."""
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+@dataclass
+class RulingScope:
+    """一次刮削 / 重试的裁决上下文: 关联的文件与条目、是否强制重问, 以及本次记下的留存 id (写库后补条目 id 用)."""
+
+    media_file_id: int | None = None
+    metadata_id: int | None = None
+    force: bool = False
+    store: RulingStore | None = None
+    recorded: list[int] = field(default_factory=list)
+
+
+_SCOPE: ContextVar[RulingScope | None] = ContextVar("amane_ruling_scope", default=None)
+
+
+def current_scope() -> RulingScope | None:
+    return _SCOPE.get()
+
+
+@contextmanager
+def ruling_scope(
+    *, media_file_id: int | None = None, metadata_id: int | None = None, force: bool = False
+) -> Generator[RulingScope]:
+    scope = RulingScope(media_file_id=media_file_id, metadata_id=metadata_id, force=force)
+    token = _SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _SCOPE.reset(token)
+
+
+async def attach_scope_metadata(metadata_id: int) -> None:
+    """刮削写库后给本次记下、还没有条目 id 的留存补上条目 id. 不在刮削上下文或没记下任何一条时什么也不做."""
+    scope = current_scope()
+    if scope is None or scope.store is None or not scope.recorded:
+        return
+    try:
+        await scope.store.set_metadata(scope.recorded, metadata_id)
+    except Exception:
+        logger.warning("llm ruling metadata attach failed", metadata_id=metadata_id, exc_info=True)
+
+
+@dataclass(frozen=True)
+class KeptRuling:
+    id: int
+    response: str
+
+
+@dataclass(frozen=True)
+class RulingRecord:
+    key: str
+    signature: CallSignature
+    model_resolved: str | None
+    system: str
+    user: str
+    prompt_version: str
+    code_version: str
+    kind: str
+    fields: Sequence[str]
+    number: str
+    media_file_id: int | None
+    metadata_id: int | None
+    task_id: int | None
+    response: str
+
+
+class RulingStore:
+    """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self._db_path = str(db_path)
+        self._conn: aiosqlite.Connection | None = None
+        self._lock = asyncio.Lock()
+
+    async def _ensure(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            async with self._lock:
+                if self._conn is None:
+                    conn = await aiosqlite.connect(self._db_path)
+                    await conn.execute("PRAGMA journal_mode=WAL")
+                    await conn.execute(_SCHEMA)
+                    for statement in _INDEXES:
+                        await conn.execute(statement)
+                    await conn.commit()
+                    self._conn = conn
+        return self._conn
+
+    async def get_current(self, key: str) -> KeptRuling | None:
+        """同键里没被取代的那条 (多条时取最新)."""
+        conn = await self._ensure()
+        async with conn.execute(
+            "SELECT id, response FROM rulings WHERE key=? AND superseded_by IS NULL ORDER BY id DESC LIMIT 1", (key,)
+        ) as cur:
+            row = await cur.fetchone()
+        return KeptRuling(id=int(row[0]), response=str(row[1])) if row else None
+
+    async def append(self, record: RulingRecord) -> int:
+        """追加一条; 同键里原先没被取代的各条都标为被它取代. 返回新 id."""
+        conn = await self._ensure()
+        async with self._lock:
+            cur = await conn.execute(
+                "INSERT INTO rulings (key, model, model_resolved, params, system_hash, user_hash, prompt_version,"
+                " code_version, kind, fields, number, media_file_id, metadata_id, task_id, response, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record.key,
+                    record.signature.model,
+                    record.model_resolved,
+                    record.signature.params_json(),
+                    _sha256(record.system),
+                    _sha256(record.user),
+                    record.prompt_version,
+                    record.code_version,
+                    record.kind,
+                    json.dumps(list(record.fields), ensure_ascii=False),
+                    record.number,
+                    record.media_file_id,
+                    record.metadata_id,
+                    record.task_id,
+                    record.response,
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                ),
+            )
+            new_id = cur.lastrowid
+            assert new_id is not None
+            await conn.execute(
+                "UPDATE rulings SET superseded_by=? WHERE key=? AND id<>? AND superseded_by IS NULL",
+                (new_id, record.key, new_id),
+            )
+            await conn.commit()
+        return int(new_id)
+
+    async def set_metadata(self, ids: Sequence[int], metadata_id: int) -> None:
+        if not ids:
+            return
+        conn = await self._ensure()
+        marks = ",".join("?" * len(ids))
+        await conn.execute(
+            f"UPDATE rulings SET metadata_id=? WHERE metadata_id IS NULL AND id IN ({marks})", (metadata_id, *ids)
+        )
+        await conn.commit()
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+
+def current_task_id() -> int | None:
+    return get_task_id()

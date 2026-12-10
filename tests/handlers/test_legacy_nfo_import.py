@@ -807,6 +807,61 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
     assert review.reason == "" and not review.reason.startswith("兜底规则:")
 
 
+@pytest.mark.asyncio
+async def test_rescrape_reuses_kept_ruling_and_readjudicate_asks_again(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    import json
+    import sqlite3
+
+    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    from amane.llm.adjudicator import LLMAdjudicator
+    from amane.llm.rulings import CallSignature, RulingStore
+
+    calls: list[int] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(1)
+        body = {"rulings": [{"field": "title", "choice": "nfo", "confidence": 0.9, "reason": "译文"}]}
+        return ModelResponse(parts=[TextPart(json.dumps(body, ensure_ascii=False))])
+
+    db = tmp_path / "llm_rulings.db"
+    store = RulingStore(db)
+    adjudicator = LLMAdjudicator(FunctionModel(respond), rate_limit=1000)
+    adjudicator.keep_rulings(store, CallSignature(model="test/m"))
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(OnlineCrawler()),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        adjudicator=adjudicator,
+    )
+    media_id = await _media(repo, tmp_path)
+    try:
+        assert (await handler.handle(_payload(media_id))).success
+        # 同样的输入再刮: 复用留存的答复, 不再问模型.
+        assert (await handler.handle(_payload(media_id))).success
+        assert len(calls) == 1
+        # 强制重新裁决: 照常问, 新答复追加, 旧的保留并标为被取代.
+        forced = _payload(media_id).model_copy(update={"readjudicate": True})
+        assert (await handler.handle(forced)).success
+        assert len(calls) == 2
+    finally:
+        await store.close()
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    conn = sqlite3.connect(db)
+    try:
+        rows = conn.execute("SELECT id, media_file_id, metadata_id, superseded_by FROM rulings ORDER BY id").fetchall()
+    finally:
+        conn.close()
+    assert [(r[1], r[2]) for r in rows] == [(media_id, meta.id), (media_id, meta.id)]
+    assert rows[0][3] == rows[1][0] and rows[1][3] is None
+
+
 class PlotCrawler:
     def __init__(self, plot: str) -> None:
         self.plot = plot
