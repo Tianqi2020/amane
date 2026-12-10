@@ -36,6 +36,8 @@ class RequestFailure:
     """截断后的失败响应正文, 拦截判定用."""
     reason: FailureReason | None = None
     """失败语义已知时直接给出, 跳过正文启发式. 浏览器后端用它表达挑战未解决等下游无法从正文判定的失败."""
+    retry_after: float | None = None
+    """应答带 ``Retry-After`` 头时换算成的秒数 (整数秒或 HTTP 日期; 缺失 / 无法解析为 ``None``)."""
 
 
 class FailureReason(StrEnum):
