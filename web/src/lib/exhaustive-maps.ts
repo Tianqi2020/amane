@@ -307,6 +307,7 @@ export const TRANSLATION_FAILURE_KINDS = exhaustiveTuple<TranslationFailureKind>
   "timeout",
   "http_error",
   "invalid_output",
+  "names_altered",
   "other",
 );
 
