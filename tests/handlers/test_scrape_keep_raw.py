@@ -199,7 +199,9 @@ async def test_failure_stale_cooldown_by_reason(repo: Repository, resource_store
     javdb.mode = FailureReason.LOGIN_REQUIRED
     await _run(handler, use_cache={CacheKind.metadata})
     assert javdb.calls == 0  # 登录墙冷却 24 小时
-    mark = (await repo.get_metadata_by_number("MIDV-123")).raw["javdb"][STALE_MARK]  # type: ignore[union-attr]
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    mark = meta.raw["javdb"][STALE_MARK]
     assert mark["tried_at"] == recent
     assert mark["at"] > recent
 
@@ -209,7 +211,9 @@ async def test_failure_stale_cooldown_by_reason(repo: Repository, resource_store
     javdb.mode = FailureReason.TIMEOUT
     await _run(handler, use_cache={CacheKind.metadata})
     assert javdb.calls == 1
-    mark = (await repo.get_metadata_by_number("MIDV-123")).raw["javdb"][STALE_MARK]  # type: ignore[union-attr]
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    mark = meta.raw["javdb"][STALE_MARK]
     assert mark["tried_at"] > old  # 真的发出了请求才更新 tried_at
 
     # 旧标记没有 tried_at: 视为冷却已过.
