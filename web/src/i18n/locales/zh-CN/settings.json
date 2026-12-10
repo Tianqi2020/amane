@@ -631,9 +631,9 @@
           }
         }
       },
-      "text_anchor_sites": {
-        "label": "标题、简介首选来源（按类型）",
-        "description": "这些站有可用的标题、简介时先用, 保持写法一致; 没收录、认错片、乱码、打码还原不了时按来源顺序往后取",
+      "preferred_sites": {
+        "label": "首选来源（按类型）",
+        "description": "这些站有值时先用, 保持同类影片写法一致 (有码默认 DMM); 没收录、认错片、乱码、打码还原不了时按来源顺序往后取",
         "options": {
           "censored": "有码",
           "uncensored": "无码",
@@ -737,6 +737,46 @@
               "nagae": "nagae",
               "heyzo": "heyzo"
             }
+          }
+        }
+      },
+      "preferred_fields": {
+        "label": "首选来源适用的字段",
+        "description": "哪些字段先取首选来源的值; 其余字段仍按来源顺序. 演员与发行日期不适用",
+        "options": {
+          "title": "标题",
+          "actors": "演员",
+          "tags": "标签",
+          "release": "发行日期",
+          "runtime": "时长",
+          "directors": "导演",
+          "series": "系列",
+          "studio": "制作商",
+          "publisher": "发行商",
+          "plot": "剧情",
+          "poster_urls": "海报",
+          "thumb_urls": "封面",
+          "trailer_urls": "预告片",
+          "extrafanart": "剧照",
+          "score": "评分"
+        },
+        "$": {
+          "options": {
+            "title": "标题",
+            "actors": "演员",
+            "tags": "标签",
+            "release": "发行日期",
+            "runtime": "时长",
+            "directors": "导演",
+            "series": "系列",
+            "studio": "制作商",
+            "publisher": "发行商",
+            "plot": "剧情",
+            "poster_urls": "海报",
+            "thumb_urls": "封面",
+            "trailer_urls": "预告片",
+            "extrafanart": "剧照",
+            "score": "评分"
           }
         }
       }

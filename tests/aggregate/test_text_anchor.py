@@ -40,17 +40,24 @@ def test_text_anchor_chain(
     expected_title: list[SiteName],
     expected_studio: list[SiteName],
 ) -> None:
-    chains = compile_priority(route, anchor_priority(prefer, anchors), exclude)
+    chains = compile_priority(route, anchor_priority(prefer, anchors, [TITLE, PLOT]), exclude)
     assert chains[TITLE] == expected_title, desc
     # 其它字段不受首选来源影响.
     assert chains[STUDIO] == expected_studio, desc
 
 
-def test_anchor_priority_covers_title_and_plot_only() -> None:
+def test_anchor_priority_covers_only_preferred_fields() -> None:
     prefer = {PLOT: [DB]}
-    out = anchor_priority(prefer, [DMM])
+    out = anchor_priority(prefer, [DMM], [TITLE, PLOT])
     assert out == {PLOT: [DMM, DB], TITLE: [DMM]}
     assert prefer == {PLOT: [DB]}  # 不改入参
+    # 只列部分字段: 其余字段仍按 route 顺序.
+    chains = compile_priority([OFF, DMM, DB], anchor_priority({}, [DMM], [STUDIO]))
+    assert chains[STUDIO] == [DMM, OFF, DB]
+    assert chains[TITLE] == chains[PLOT] == [OFF, DMM, DB]
+    # 没有首选字段或首选站点: 与全局设置一致.
+    assert anchor_priority(prefer, [DMM], []) == prefer
+    assert anchor_priority(prefer, [], [TITLE]) == prefer
 
 
 class _Crawler:
@@ -67,7 +74,7 @@ def _meta(**values: object) -> MediaMetadata:
 
 async def _run(dmm: MediaMetadata | None, official: MediaMetadata | None, **kwargs: object):
     route = [OFF, DMM]
-    chains = compile_priority(route, anchor_priority({}, [DMM]))
+    chains = compile_priority(route, anchor_priority({}, [DMM], [TITLE, PLOT]))
     return await aggregate(
         SearchQuery("ABC-123"),
         {str(OFF): _Crawler(official), str(DMM): _Crawler(dmm)},

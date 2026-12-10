@@ -102,7 +102,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `content_routes` 是按内容类型的**有序站点链**: 资格真值 + 该类型默认字段顺序 (即来源顺序). 实际请求的站点 ⊆ 此表, 空表则该类型刮削直接失败. 关闭某类型刮削须把该项设为空列表, 不允许删除 key.
 
-`field_priority` 是稀疏字段例外: 只写需要提前尝试的站; 编译时与该类型路由求交后前置, 其余路由站点保序回退. `field_blacklist` 是稀疏字段排除: 只写该字段不采用的站. 二者同时列出同一站时以字段排除为准. `text_anchor_sites` 按类型给出标题与简介的首选来源, 由 `aggregate.anchor_priority` 并入标题与简介的 `field_priority` 之前再编译, 因此同样与路由求交并受黑名单剔除.
+`field_priority` 是稀疏字段例外: 只写需要提前尝试的站; 编译时与该类型路由求交后前置, 其余路由站点保序回退. `field_blacklist` 是稀疏字段排除: 只写该字段不采用的站. 二者同时列出同一站时以字段排除为准. `preferred_sites` 按类型给出首选来源, `preferred_fields` 给出适用字段 (单源标量字段, 不含演员与发行日期), 由 `aggregate.anchor_priority` 并入这些字段的 `field_priority` 之前再编译, 因此同样与路由求交并受黑名单剔除.
 
 `local_nfo` (旧 NFO) 是合法的路由成员: 普通刮削按它的位置取值; 旧 NFO 导入时它不进字段链, 其位置只用于 `nfo_import.order_fields` 指定字段与网上来源比先后 (不在路由里时排在最后). 默认路由里 `local_nfo` 排在链尾. 不在该类型路由中的站无效, 也不额外发请求. 取值顺序与空值回退见 [task-system.md](task-system.md).
 

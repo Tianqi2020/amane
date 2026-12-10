@@ -198,8 +198,8 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ],
 }
 
-#: 各类型标题与简介的首选来源 (``scraping.text_anchor_sites``): 有码取 DMM 的写法.
-_DEFAULT_TEXT_ANCHOR_SITES: dict[ContentType, list[SiteName]] = {ContentType.CENSORED: [SiteName.DMM]}
+#: 各类型的首选来源 (``scraping.preferred_sites``): 有码取 DMM 的写法.
+_DEFAULT_PREFERRED_SITES: dict[ContentType, list[SiteName]] = {ContentType.CENSORED: [SiteName.DMM]}
 
 
 class R18Config(SettingsModel):
@@ -557,6 +557,19 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 
+PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
+    MetadataField.TITLE,
+    MetadataField.TAGS,
+    MetadataField.RUNTIME,
+    MetadataField.DIRECTORS,
+    MetadataField.SERIES,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.PLOT,
+)
+"""可设首选来源的字段: 单源标量字段 (``aggregate.SCALAR_FIELDS``) 去掉演员与发行日期; 聚合包依赖本模块, 故清单写在这里, 由测试核对."""
+
+
 class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
@@ -598,9 +611,9 @@ class ScrapingConfig(SettingsModel):
     表内顺序同时是取值顺序: 排在前面的先取. ``local_nfo`` (旧 NFO) 也可放入, 导入旧 NFO 时按它的位置与网上来源比先后.
     """
 
-    text_anchor_sites: dict[ContentType, list[str]] = Field(
+    preferred_sites: dict[ContentType, list[str]] = Field(
         default_factory=lambda: {
-            ct: [str(site) for site in _DEFAULT_TEXT_ANCHOR_SITES.get(ct, [])] for ct in ContentType
+            ct: [str(site) for site in _DEFAULT_PREFERRED_SITES.get(ct, [])] for ct in ContentType
         },
         json_schema_extra=kv(
             {
@@ -609,7 +622,22 @@ class ScrapingConfig(SettingsModel):
             }
         ),
     )
-    """该类型标题与简介的首选来源: 与 content_routes 求交后排在 field_priority 之前, 不在路由中的站无效; 仍受 field_blacklist 剔除."""
+    """该类型的首选来源: 对 preferred_fields 里的字段, 与 content_routes 求交后排在 field_priority 之前, 不在路由中的站无效; 仍受 field_blacklist 剔除."""
+
+    preferred_fields: list[MetadataField] = Field(
+        default_factory=lambda: [
+            MetadataField.TITLE,
+            MetadataField.PLOT,
+            MetadataField.TAGS,
+            MetadataField.SERIES,
+            MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.PUBLISHER,
+            MetadataField.RUNTIME,
+        ],
+        description="首选来源适用的字段",
+    )
+    """只允许单源标量字段; 演员合并多源名单, 发行日期有实体日与配信日之分, 都不适用."""
 
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
@@ -651,11 +679,11 @@ class ScrapingConfig(SettingsModel):
             v, {ct: [str(site) for site in _DEFAULT_CONTENT_ROUTES.get(ct, [])] for ct in ContentType}
         )
 
-    @field_validator("text_anchor_sites", mode="before")
+    @field_validator("preferred_sites", mode="before")
     @classmethod
-    def _complete_text_anchor_sites(cls, v: Any) -> Any:
+    def _complete_preferred_sites(cls, v: Any) -> Any:
         return _complete_frozen_dict(
-            v, {ct: [str(site) for site in _DEFAULT_TEXT_ANCHOR_SITES.get(ct, [])] for ct in ContentType}
+            v, {ct: [str(site) for site in _DEFAULT_PREFERRED_SITES.get(ct, [])] for ct in ContentType}
         )
 
     @field_validator("field_language", mode="before")
@@ -686,12 +714,31 @@ class ScrapingConfig(SettingsModel):
             assert_sites_allowed(sites, allowed, field=f"content_routes.{ct}", allow_external=True)
         return v
 
-    @field_validator("text_anchor_sites")
+    @field_validator("preferred_fields")
     @classmethod
-    def _film_text_anchor_sites(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
+    def _preferable_fields(cls, v: list[MetadataField]) -> list[MetadataField]:
+        out: list[MetadataField] = []
+        for item in v:
+            if item not in PREFERABLE_FIELDS:
+                allowed = ", ".join(str(f) for f in PREFERABLE_FIELDS)
+                reason = (
+                    "演员由多个来源合并"
+                    if item is MetadataField.ACTORS
+                    else "发行日期有自己的规则"
+                    if item is MetadataField.RELEASE
+                    else "不是单源标量字段"
+                )
+                raise ValueError(f"字段 {item} 不能设首选来源 ({reason}); 允许的字段: {allowed}")
+            if item not in out:
+                out.append(item)
+        return out
+
+    @field_validator("preferred_sites")
+    @classmethod
+    def _film_preferred_sites(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
         allowed = frozenset(FILM_METADATA_SITES)
         for ct, sites in v.items():
-            assert_sites_allowed(sites, allowed, field=f"text_anchor_sites.{ct}", allow_external=True)
+            assert_sites_allowed(sites, allowed, field=f"preferred_sites.{ct}", allow_external=True)
         return v
 
     @model_validator(mode="before")
