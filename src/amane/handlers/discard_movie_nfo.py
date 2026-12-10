@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from ..config import HotSettings
 from ..db.discard import DiscardRecord
-from ..db.models import Library, Metadata
+from ..db.models import Library, Metadata, MetadataSortField, SortOrder
 from ..library.trash import TrashBatch, TrashBatchKind
 from ..media.movie_nfo import MirrorOutcome, MirrorResult, ensure_movie_nfo, remove_movie_nfo
 from ._common import LibraryTaskLocks
@@ -98,7 +98,7 @@ async def ensure_movie_nfos(
 
 async def remove_movie_nfos(folders: Sequence[tuple[Path, Library | None]]) -> list[MirrorResult]:
     """撤销弃置: 删掉每个影片文件夹里 Amane 写的 ``movie.nfo`` (挪进库里的回收目录). 失败只记日志 (副本不是撤销的前提)."""
-    batch = TrashBatch.start(TrashBatchKind.UNKNOWN)
+    batch = TrashBatch.start(TrashBatchKind.DISCARD)
     results: list[MirrorResult] = []
     done: set[Path] = set()
     for folder, library in folders:
@@ -126,19 +126,24 @@ class DiscardMovieNfoHandler(TaskHandler[DiscardMovieNfoPayload, DiscardMovieNfo
         del payload
         result = DiscardMovieNfoResult()
         libraries: dict[int, Library | None] = {}
-        offset = 0
-        total = 0
+        # 先一次取全部弃置记录, 再逐个处理: 运行中别的任务改了更新时间也不会让分页漏掉或重复.
+        discarded: list[Metadata] = []
         while True:
-            page, total = await self._repo.list_metadata(discarded=True, offset=offset, limit=_PAGE)
-            if not page:
-                break
-            for metadata in page:
-                await self.report_progress(offset, total, metadata.number)
-                for item in await self._one(metadata, libraries):
-                    self._add(result, item)
-                offset += 1
+            page, _total = await self._repo.list_metadata(
+                discarded=True,
+                offset=len(discarded),
+                limit=_PAGE,
+                sort_by=MetadataSortField.CREATED_AT,
+                order=SortOrder.ASC,
+            )
+            discarded.extend(page)
             if len(page) < _PAGE:
                 break
+        total = len(discarded)
+        for index, metadata in enumerate(discarded):
+            await self.report_progress(index, total, metadata.number)
+            for item in await self._one(metadata, libraries):
+                self._add(result, item)
         await self.report_progress(total, total, "")
         logger.info(
             "discard movie nfo backfilled",
@@ -163,6 +168,8 @@ class DiscardMovieNfoHandler(TaskHandler[DiscardMovieNfoPayload, DiscardMovieNfo
                 result.failed += 1
             case _:
                 result.skipped += 1
+        if item.outcome is MirrorOutcome.SKIPPED_FOREIGN:
+            result.foreign_folders += 1
         if item.notes:
             result.emby_nfo_folders += 1
         # 补写了或已是最新、又没有提示的不逐条列, 免得结果动辄上千行.
