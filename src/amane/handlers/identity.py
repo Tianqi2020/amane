@@ -47,6 +47,15 @@ async def record_identity(
 
 
 SOURCE_REASON_PREFIX = "网上来源之间认成了不同的片"
+FALLBACK_REASON_PREFIX = "只有兜底放行的"
+"""兜底放行取得的结果记成待审时理由的开头 (站级部分的一行, 与 ``SOURCE_REASON_PREFIX`` 一样不属于旧 NFO 部分)."""
+_SITE_REASON_PREFIXES = (SOURCE_REASON_PREFIX, FALLBACK_REASON_PREFIX)
+
+
+def _fallback_reason(sites: Collection[str]) -> str:
+    return f"{FALLBACK_REASON_PREFIX} {'、'.join(sites)} 给出结果, 没有别的来源印证 (番号前缀不在该站前缀表内, 须人工确认是同一部)"
+
+
 """站级存疑理由的固定开头. 合并待审时各部分的理由按行分开存 (不加迁移), 据此把站级那一行摘出来."""
 
 _DIMENSION_LABEL = {
@@ -68,20 +77,26 @@ def source_identity_finding(
     if not disputes:
         return None
     parts: list[str] = []
+    fallback_sites: list[str] = []
     differences: list[dict[str, Any]] = []
     for item in disputes:
         dimensions: list[str] = list(item.get("dimensions", []))
-        labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
+        differences.extend(dict(row) for row in item.get("differences", []))
         main = "、".join(item.get("conflicts_with", []))
         if FALLBACK_DIMENSION in dimensions and not main:
-            parts.append(f"{item['site']} 是兜底放行取得的 (番号前缀不在该站前缀表内), 没有别的来源印证")
-        else:
-            parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
-        differences.extend(dict(row) for row in item.get("differences", []))
+            fallback_sites.append(item["site"])
+            continue
+        labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
+        parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
+    lines = []
+    if parts:
+        lines.append(f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对: " + "; ".join(parts))
+    if fallback_sites:
+        lines.append(_fallback_reason(fallback_sites))
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
         confidence=None,
-        reason=f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对: " + "; ".join(parts),
+        reason="\n".join(lines),
         file_duration=file_duration,
         difference_reasons=[str(DifferenceReason.SOURCE_CONFLICT)],
         differences=differences,
@@ -121,7 +136,7 @@ def nfo_part_of(review: IdentityReview) -> IdentityFinding | None:
         return None
     # 合并待审的理由是按行分开存的: 站级那一行不属于旧 NFO 部分.
     nfo_reason = "\n".join(
-        line for line in review.reason.split("\n") if line and not line.startswith(SOURCE_REASON_PREFIX)
+        line for line in review.reason.split("\n") if line and not line.startswith(_SITE_REASON_PREFIXES)
     )
     return IdentityFinding(
         verdict=review.verdict,
@@ -141,7 +156,11 @@ def site_part_of(review: IdentityReview, only_sites: Collection[str] | None = No
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
         confidence=None,
-        reason=f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对",
+        reason=(
+            _fallback_reason(sorted({row["site"] for row in rows}))
+            if all(row.get("field") == FALLBACK_DIMENSION for row in rows)
+            else f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对"
+        ),
         file_duration=review.file_duration,
         difference_reasons=[_SOURCE_CONFLICT],
         differences=rows,
