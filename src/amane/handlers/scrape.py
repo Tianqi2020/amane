@@ -7,6 +7,7 @@ import structlog
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import (
+    ALL_FIELDS,
     SCALAR_FIELDS,
     AggregatedMetadata,
     CrawlerLike,
@@ -28,6 +29,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
+from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
 from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
@@ -69,6 +71,8 @@ from .models import (
     FieldDisagreement,
     LegacyNfoSummary,
     OrganizePayload,
+    RescueNote,
+    RescueSiteReport,
     ScrapePayload,
     ScrapeResult,
     TranslationFailure,
@@ -151,6 +155,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._multi_language_sources = frozenset(d.id for d in catalog if SourceTrait.MULTI_LANGUAGE in d.traits)
         self._partial_sources = frozenset(d.id for d in catalog if SourceTrait.NEEDS_PARTIAL in d.traits)
         self._file_hash_sources = frozenset(d.id for d in catalog if SourceTrait.USES_FILE_HASH in d.traits)
+        self._rescue_sources = frozenset(d.id for d in catalog if SourceTrait.RESCUE in d.traits)
+        # 兜底来源声明的「只补这些字段」; 没声明 (空) 的站可补全部字段.
+        self._rescue_field_limits = {
+            d.id: frozenset(MetadataField(name) for name in d.rescue_fields if name in MetadataField._value2member_map_)
+            for d in catalog
+            if SourceTrait.RESCUE in d.traits and d.rescue_fields
+        }
 
     def _hot(self) -> HotSettings:
         return self._hot_source.hot() if self._hot_source is not None else self._config
@@ -199,6 +210,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if read_legacy_nfo and route:
             # 旧 NFO 导入时 NFO 不进字段链, 而是与网上结果逐字段比对.
             route = [site for site in route if site != SiteName.LOCAL_NFO]
+        # 兜底来源 (第三段): 该类型的 rescue_routes, 再接上路由里声明了 RESCUE 特性的站 (去重保序); 它们不进主路由与字段链.
+        route = list(route or ())
+        rescue = list(
+            dict.fromkeys(
+                [
+                    *(str(site) for site in start_hot.scraping.rescue_routes.get(content_type, ())),
+                    *(str(site) for site in route if str(site) in self._rescue_sources),
+                ]
+            )
+        )
+        route = [site for site in route if str(site) not in self._rescue_sources]
+        rescue = [site for site in rescue if site not in {str(s) for s in route}]
         if not route:
             rec.warning("no eligible crawlers for content type", content_type=content_type)
             return TaskResult(success=False, error=f"内容类型 {content_type} 没有可用来源")
@@ -209,6 +232,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if not crawlers:
             current().warning("no crawlers available", requested=route)
             return TaskResult(success=False, error=f"番号 {payload.number} 没有可用来源")
+        # 兜底来源的爬虫另取; 只有 ``rescue_sites`` 里的才会在第三段请求, 主路由与旧 NFO 窄化重聚合都不碰它们.
+        rescue_crawlers = (
+            {name: c for name, c in (await self._factory.get_crawlers(rescue)).items() if name not in crawlers}
+            if rescue
+            else {}
+        )
+        rescue_sites = [name for name in rescue if name in rescue_crawlers]
+        rescue_fields = await self._rescue_fields(payload.number, rescue_sites, start_hot, db_data)
+        if rescue_sites:
+            rec.info(
+                "rescue sources",
+                sites=rescue_sites,
+                fields={name: sorted(str(f) for f in fields) for name, fields in rescue_fields.items()},
+            )
 
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
@@ -246,7 +283,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 出站: 执行获取图 (execute_graph), 声明依赖的来源在第二段; 按 use_cache 复用 raw 快照.
         result = await aggregate(
             q,
-            crawlers,
+            {**crawlers, **rescue_crawlers},
             field_priority,
             field_language,
             db_data.raw if db_data else None,
@@ -254,6 +291,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             multi_lang_sites=self._multi_language_sources,
             deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
             load_rules=self._load_rules,
+            rescue_sites=rescue_sites,
+            rescue_fields=rescue_fields,
             load_actor_identity=self._load_actor_identity,
         )
 
@@ -309,6 +348,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     skipped_by_prefix=list(result.skipped_by_prefix),
                     fallback_sites=list(result.fallback_sites),
                     fallback_hits=list(result.fallback_hits),
+                    rescue_sources=list(result.rescue_sources),
+                    rescue_accepted=list(result.rescue_accepted),
+                    rescue_report=[RescueSiteReport.model_validate(i) for i in result.rescue_report],
+                    rescue_fields=dict(result.rescue_fields),
+                    rescue_notes=[RescueNote.model_validate(i) for i in result.rescue_notes],
                 ),
             )
 
@@ -521,6 +565,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             skipped_by_prefix=result.skipped_by_prefix,
             fallback_sites=result.fallback_sites,
             fallback_hits=result.fallback_hits,
+            rescue_sources=result.rescue_sources,
+            rescue_accepted=result.rescue_accepted,
             excluded_sources=[item["site"] for item in result.excluded_sources],
             disputed_sources=[item["site"] for item in result.identity_disputes],
             actor_followups=len(actor_followups),
@@ -537,6 +583,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 skipped_by_prefix=list(result.skipped_by_prefix),
                 fallback_sites=list(result.fallback_sites),
                 fallback_hits=list(result.fallback_hits),
+                rescue_sources=list(result.rescue_sources),
+                rescue_accepted=list(result.rescue_accepted),
+                rescue_report=[RescueSiteReport.model_validate(i) for i in result.rescue_report],
+                rescue_fields=dict(result.rescue_fields),
+                rescue_notes=[RescueNote.model_validate(i) for i in result.rescue_notes],
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
@@ -551,6 +602,44 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ),
             followups=[*actor_followups, *organize_followups],
         )
+
+    def _evidence(self, result: AggregateResult) -> dict[str, dict]:
+        """拿各站快照互相印证 (旧 NFO 比对等) 用的 raw: 兜底站的快照只剩被采用的字段."""
+        return evidence_raw(
+            result.raw,
+            result.field_sources,
+            rescue_ids=self._rescue_sources,
+            added_actors=result.actor_sources,
+            final_actors=[a.name for a in result.metadata.actors],
+        )
+
+    async def _rescue_fields(
+        self,
+        number: str,
+        sites: Sequence[str],
+        hot: HotSettings,
+        db_data: Any,
+    ) -> dict[str, frozenset[MetadataField]]:
+        """各兜底站这次允许补的字段: 来源声明的字段 (没声明 = 全部) 减去 ``field_blacklist`` 里列了该站的字段, 再减去条目的锁定字段.
+
+        一个字段都不剩的站不进结果 (不请求).
+        """
+        if not sites:
+            return {}
+        existing = db_data if db_data is not None else await self._repo.get_metadata_by_number(number)
+        locked = {
+            MetadataField(name)
+            for name in (existing.locked_fields if existing is not None else ())
+            if name in MetadataField._value2member_map_
+        }
+        out: dict[str, frozenset[MetadataField]] = {}
+        for site in sites:
+            base = self._rescue_field_limits.get(site) or frozenset(ALL_FIELDS)
+            banned = {f for f, listed in hot.scraping.field_blacklist.items() if site in {str(x) for x in listed}}
+            fields = base - banned - locked
+            if fields:
+                out[site] = fields
+        return out
 
     async def _restore_tags(self, result: AggregateResult, hot: HotSettings) -> TagRestore | None:
         """按设置补回来源站整词删掉的敏感类别 (见 ``aggregate/unmask_tags.py``), 在类别收敛之前. 出错只记警告, 标签不动."""
@@ -754,7 +843,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             number,
             nfo,
             result.metadata,
-            result.raw,
+            self._evidence(result),
             file_duration,
             min_confidence,
             primary_actors=result.primary_actors or None,
@@ -767,11 +856,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and (finding.confidence or 0) >= min_confidence
         ):
             nfo_snapshot = nfo.model_dump()
-            names = snapshot_actor_names(nfo_snapshot).union(*(snapshot_actor_names(v) for v in result.raw.values()))
+            # 兜底站不计票 (否则它们能凑够「几个站与 NFO 一致」触发窄化), 也不在被丢弃的名单里.
+            voters = {k: v for k, v in result.raw.items() if not is_rescue_snapshot(k, v, self._rescue_sources)}
+            names = snapshot_actor_names(nfo_snapshot).union(*(snapshot_actor_names(v) for v in voters.values()))
             ids = await self._repo.actor_ids_by_name(names)
-            consistent, others = split_sites_by_nfo(
-                nfo_snapshot, result.raw, actor_ids=ids, file_duration=file_duration
-            )
+            consistent, others = split_sites_by_nfo(nfo_snapshot, voters, actor_ids=ids, file_duration=file_duration)
             if len(consistent) >= CONSISTENT_MIN_SITES and others:
                 rec.info(
                     "identity no: re-aggregate with nfo-consistent sites",
@@ -802,11 +891,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.excluded_sources = list(merged.values())
                     result.identity_disputes = narrowed.identity_disputes
                     result.field_disagreements = narrowed.field_disagreements
+                    # 窄化重聚合不跑第三段: 原先靠兜底来源补上的字段随之消失, 任务结果不能再显示它们被采用.
+                    result.actor_sources = dict(narrowed.actor_sources)
+                    result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
+                    for entry in result.rescue_report:
+                        if entry.get("status") == "accepted":
+                            entry.update(status="unused", reason="narrowed", fields=[])
                     comparisons, conflicts, outcome = await self._judge_against_nfo(
                         number,
                         nfo,
                         result.metadata,
-                        result.raw,
+                        self._evidence(result),
                         file_duration,
                         min_confidence,
                         primary_actors=narrowed.primary_actors or None,
