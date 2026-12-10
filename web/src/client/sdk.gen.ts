@@ -950,6 +950,9 @@ export const scrapeActor = <ThrowOnError extends boolean = false>(options: Optio
  * Translate Actor Overview
  *
  * 重新翻译该演员的简介 (不重新抓取; 跳过译文缓存). 批量请提交 ``actor_overview_translate`` 任务.
+ *
+ * 幂等: 该演员已有排队中 / 运行中的翻译任务时返回那个任务, 不重复入队.
+ * 简介为空或已锁定、大模型翻译未启用时返回 409.
  */
 export const translateActorOverview = <ThrowOnError extends boolean = false>(options: Options<TranslateActorOverviewData, ThrowOnError>): RequestResult<TranslateActorOverviewResponses, TranslateActorOverviewErrors, ThrowOnError> => (options.client ?? client).post<TranslateActorOverviewResponses, TranslateActorOverviewErrors, ThrowOnError>({ url: '/api/actors/{actor_id}/translate-overview', ...options });
 

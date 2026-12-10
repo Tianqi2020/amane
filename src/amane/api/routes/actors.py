@@ -1,19 +1,24 @@
 """身份治理 (rename/merge/delete/rules) 仍由 /facets/actor 处理."""
 
-from typing import Annotated, cast
+from datetime import UTC, datetime
+from typing import Annotated, Literal, cast
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...db.actor_overview import OverviewSource, display_overview, overview_source, overview_status
 from ...db.models import (
     Actor,
+    ActorOverviewFilter,
     ActorOverviewTranslation,
     FacetKind,
     OverviewTranslationStatus,
     SavedQueryEntity,
+    TaskStatus,
     TaskType,
 )
 from ...db.repo_types import ActorBrowseItem, ActorBrowseParams, ActorPersonFields, WriteMode
+from ...enums import ActorField, MetadataField
 from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
 from ...media import manual_crop_image
 from ...utils.collections import unique_ids
@@ -28,6 +33,7 @@ from ..models import (
     ActorGenderBatchResponse,
     ActorListResponse,
     ActorLocksRequest,
+    ActorOverviewSourceResponse,
     ActorOverviewTranslationResponse,
     ActorResponse,
     ActorScrapeRequest,
@@ -66,12 +72,8 @@ def _from_browse(item: ActorBrowseItem) -> ActorResponse:
     )
 
 
-def _live_translation(actor: Actor, row: ActorOverviewTranslation | None) -> ActorOverviewTranslation | None:
-    """记录与当前简介对得上才算数: 译文生效时简介等于译文, 否则等于原文; 简介被改过 (别处写入) 的记录不外露."""
-    if row is None or actor.overview is None:
-        return None
-    shown = row.translated_text if row.status is OverviewTranslationStatus.OK else row.source_text
-    return row if actor.overview == shown else None
+def _status_filter(status: OverviewTranslationStatus | str | None) -> ActorOverviewFilter | None:
+    return ActorOverviewFilter(str(status)) if status is not None else None
 
 
 def _from_actor(
@@ -83,8 +85,13 @@ def _from_actor(
     include_raw: bool = False,
     translation: ActorOverviewTranslation | None = None,
 ) -> ActorResponse:
+    """``overview`` 是显示值 (``display_overview``); 原文与来源在 ``overview_source``, 译文记录在 ``overview_translation``.
+
+    ``translation`` 是仓储按原文哈希挑出的记录 (``live_overview_translations``), 与当前原文对应.
+    """
     assert actor.id is not None
-    live = _live_translation(actor, translation)
+    live = translation
+    source = overview_source(actor) if include_raw else None
     return ActorResponse(
         id=actor.id,
         name=actor.name,
@@ -99,8 +106,11 @@ def _from_actor(
         waist=actor.waist,
         hip=actor.hip,
         cup=actor.cup,
-        overview=actor.overview,
-        overview_translation_status=live.status if live is not None else None,
+        overview=display_overview(actor, live),
+        overview_translation_status=_status_filter(
+            overview_status(actor.overview, actor.locked_fields, [live] if live else [])
+        ),
+        overview_source=_source_response(source),
         overview_translation=to_resp(ActorOverviewTranslationResponse, live) if live is not None else None,
         tagline=actor.tagline,
         image_urls=list(actor.image_urls or []),
@@ -111,6 +121,29 @@ def _from_actor(
         locked_fields=normalize_actor_locks(actor.locked_fields),
         updated_at=actor.updated_at,
     )
+
+
+def _source_response(source: OverviewSource | None) -> ActorOverviewSourceResponse | None:
+    if source is None:
+        return None
+    return ActorOverviewSourceResponse(
+        text=source.text,
+        kind=source.kind,
+        site=source.site,
+        url=source.url,
+        lang=source.lang if source.lang in ("ja", "en", "zh") else None,
+        fetched_at=_parse_time(source.fetched_at),
+    )
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 async def _actor_user_tags(repo: RepoDep, actor_id: int) -> list[UserTagResponse]:
@@ -127,7 +160,7 @@ async def _detail_response(repo: RepoDep, actor: Actor) -> ActorResponse:
     count = item.count if item is not None else 0
     aliases = await repo.get_actor_aliases(actor.id)
     user_tags = await _actor_user_tags(repo, actor.id)
-    translation = (await repo.get_overview_translations([actor.id])).get(actor.id)
+    translation = (await repo.live_overview_translations([actor])).get(actor.id)
     return _from_actor(
         actor, count=count, aliases=aliases, user_tags=user_tags, include_raw=True, translation=translation
     )
@@ -140,14 +173,20 @@ async def list_actors(
     id_subquery_sql = None
     if params.saved_query_id is not None:
         id_subquery_sql = await resolve_saved_query_id_subquery(repo, params.saved_query_id, SavedQueryEntity.ACTOR)
+    if params.overview_translation is not None:
+        # 简介翻译状态与详情同一口径 (记录是否仍对应当前原文, 哈希在 Python 里比): 先解出演员 id 再按 id 筛.
+        wanted = set(await repo.overview_ids_by_filter(params.overview_translation.value))
+        if params.ids is not None:
+            wanted &= set(params.ids)
+        params = params.model_copy(update={"ids": sorted(wanted)})
     items, total = await repo.browse_actors(params, id_subquery_sql=id_subquery_sql)
     favorites = await favorited_ids(repo, config.hot, [item.id for item in items], scope="actor")
-    translations = await repo.get_overview_translations([item.id for item in items])
+    statuses = await repo.overview_statuses([item.id for item in items])
     responses = [
         _from_browse(item).model_copy(
             update={
                 "is_favorite": item.id in favorites,
-                "overview_translation_status": translations[item.id].status if item.id in translations else None,
+                "overview_translation_status": _status_filter(statuses.get(item.id)),
             }
         )
         for item in items
@@ -327,14 +366,39 @@ async def scrape_actor(actor_id: int, repo: RepoDep, req: ActorScrapeRequest | N
 
 
 @router.post("/{actor_id}/translate-overview", status_code=202)
-async def translate_actor_overview(actor_id: int, repo: RepoDep) -> TaskResponse:
-    """重新翻译该演员的简介 (不重新抓取; 跳过译文缓存). 批量请提交 ``actor_overview_translate`` 任务."""
+async def translate_actor_overview(
+    actor_id: int,
+    repo: RepoDep,
+    config: ConfigDep,
+    force_lang: Annotated[Literal["ja", "en"] | None, Query(description="按日文 / 英文翻译, 覆盖来源语言判定")] = None,
+) -> TaskResponse:
+    """重新翻译该演员的简介 (不重新抓取; 跳过译文缓存). 批量请提交 ``actor_overview_translate`` 任务.
+
+    幂等: 该演员已有排队中 / 运行中的翻译任务时返回那个任务, 不重复入队.
+    简介为空或已锁定、大模型翻译未启用时返回 409.
+    """
     actor = await repo.get_actor(actor_id)
     if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")
+    if not (actor.overview or "").strip():
+        raise HTTPException(status_code=409, detail="该演员没有简介")
+    if ActorField.OVERVIEW in {str(f) for f in actor.locked_fields or []}:
+        raise HTTPException(status_code=409, detail="简介已锁定, 不翻译")
+    hot = config.hot
+    if not hot.llm.enabled or not hot.llm.api_key or MetadataField.PLOT not in hot.llm.translate_fields:
+        raise HTTPException(status_code=409, detail="大模型翻译未启用 (或简介不在翻译字段内)")
+    if hot.scraping.field_language.get(MetadataField.PLOT) is None:
+        raise HTTPException(status_code=409, detail="没有设置简介的目标语言")
+    for task in await repo.find_tasks(
+        statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.ACTOR_OVERVIEW_TRANSLATE]
+    ):
+        payload = task.payload or {}
+        if payload.get("actor_ids") == [actor_id] and payload.get("force_lang") == force_lang:
+            return to_resp(TaskResponse, task)
     task = await repo.create_task(
         task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
-        payload=ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True),
+        payload=ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True, force_lang=force_lang),
+        priority=0,
     )
     logger.info("actor overview translate task created", actor_id=actor_id, task_id=task.id)
     return to_resp(TaskResponse, task)

@@ -1,115 +1,195 @@
-"""演员简介的翻译记录 (``actor_overview_translations``) 与「原文 -> 显示值」的写入.
+"""演员简介译文 (``actor_overview_translations``) 与推送摘要 (``actor_push_marks``) 的读写.
 
-原文 (第一层) 与译文及其复现信息 (第二层) 都落在记录行里; ``Actor.overview`` 是由它派生的显示值.
-写显示值与写记录同一个事务. 演员的简介被锁定 (用户手写) 时不改 ``Actor.overview``, 调用方也不该来翻译它.
+``Actor.overview`` 只存原文, 本模块从不改写它; 译文按 ``(actor_id, source_hash)`` 存, 显示值见 ``db/actor_overview.py``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from sqlmodel import col, select
+from sqlmodel import col, delete, select
 
 from ...enums import ActorField
 from ...utils.collections import unique_ids
-from ..actor_person import locked_fields_of
-from ..models import Actor, ActorOverviewTranslation, OverviewTranslationStatus
+from ..actor_overview import normalize_source, overview_status, source_hash
+from ..models import Actor, ActorOverviewTranslation, ActorPushMark, OverviewTranslationStatus
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+
+async def delete_overview_records(session: AsyncSession, actor_ids: Sequence[int]) -> None:
+    """删除演员的译文记录与推送摘要 (清空档案时一并清, 提交由调用方负责)."""
+    for part in chunks(list(actor_ids)):
+        await session.exec(delete(ActorOverviewTranslation).where(col(ActorOverviewTranslation.actor_id).in_(part)))  # type: ignore[arg-type]
+        await session.exec(delete(ActorPushMark).where(col(ActorPushMark.actor_id).in_(part)))  # type: ignore[arg-type]
+
+
+async def move_overview_records(session: AsyncSession, source_ids: Sequence[int], target_id: int) -> None:
+    """合并演员: 源演员的译文记录按原文哈希并到目标演员 (目标已有同哈希的记录不动), 推送摘要不带走.
+
+    简介会随合并并入目标; 并入的原文哈希相同, 译文因此仍然对得上, 不必重译.
+    """
+    have = set(
+        (
+            await session.exec(
+                select(ActorOverviewTranslation.source_hash).where(col(ActorOverviewTranslation.actor_id) == target_id)
+            )
+        ).all()
+    )
+    for part in chunks(list(source_ids)):
+        rows = (
+            await session.exec(select(ActorOverviewTranslation).where(col(ActorOverviewTranslation.actor_id).in_(part)))
+        ).all()
+        for row in rows:
+            if row.source_hash in have:
+                continue
+            have.add(row.source_hash)
+            moved = row.model_copy()
+            moved.actor_id = target_id
+            session.add(ActorOverviewTranslation.model_validate(moved.model_dump()))
+    await session.flush()
+    await delete_overview_records(session, source_ids)
 
 
 class ActorOverviewRepoMixin(RepositoryMixinBase):
-    async def get_overview_translations(self, actor_ids: Sequence[int]) -> dict[int, ActorOverviewTranslation]:
-        ids = unique_ids(actor_ids)
-        found: dict[int, ActorOverviewTranslation] = {}
-        async with self._session() as session:
-            for part in chunks(ids):
-                rows = await session.exec(
-                    select(ActorOverviewTranslation).where(col(ActorOverviewTranslation.actor_id).in_(part))
-                )
-                found.update({row.actor_id: row for row in rows})
+    async def _overview_rows(self, session: AsyncSession, ids: list[int]) -> dict[int, list[ActorOverviewTranslation]]:
+        found: dict[int, list[ActorOverviewTranslation]] = {}
+        for part in chunks(ids):
+            rows = await session.exec(
+                select(ActorOverviewTranslation).where(col(ActorOverviewTranslation.actor_id).in_(part))
+            )
+            for row in rows:
+                found.setdefault(row.actor_id, []).append(row)
         return found
 
-    async def list_overview_translate_candidates(
-        self, *, actor_ids: Sequence[int] | None = None, include_done: bool = False
-    ) -> list[int]:
-        """要处理的演员 id (升序): 简介非空、简介没锁, 且还没有翻译记录或记录是 ``failed``.
-
-        ``include_done`` 为真时不看记录状态 (重新翻译). 记录说已翻译 / 无需翻译、但简介被刮削或编辑换过的演员
-        (``ok`` 而简介不是译文, 或 ``skipped`` 而简介不是原文) 也算待处理.
-        """
+    async def live_overview_translations(self, actors: Sequence[Actor]) -> dict[int, ActorOverviewTranslation]:
+        """每个演员对应当前原文 (哈希一致) 的译文记录; 没有的不出现."""
+        ids = unique_ids([a.id for a in actors if a.id is not None])
+        if not ids:
+            return {}
         async with self._session() as session:
-            stmt = (
-                select(Actor.id, Actor.overview, Actor.locked_fields, ActorOverviewTranslation)
-                .outerjoin(ActorOverviewTranslation, col(ActorOverviewTranslation.actor_id) == col(Actor.id))
-                .where(col(Actor.overview).is_not(None), col(Actor.overview) != "")
-                .order_by(col(Actor.id))
+            by_actor = await self._overview_rows(session, ids)
+        out: dict[int, ActorOverviewTranslation] = {}
+        for actor in actors:
+            if actor.id is None or not normalize_source(actor.overview):
+                continue
+            current = source_hash(actor.overview)
+            match = next((r for r in by_actor.get(actor.id, []) if r.source_hash == current), None)
+            if match is not None:
+                out[actor.id] = match
+        return out
+
+    async def overview_statuses(
+        self, actor_ids: Sequence[int] | None = None
+    ) -> dict[int, OverviewTranslationStatus | Literal["pending"]]:
+        """演员简介的翻译状态 (列表、筛选与详情同一口径, 见 ``overview_status``); 没有简介的不出现. ``None`` = 全部演员."""
+        async with self._session() as session:
+            stmt = select(Actor.id, Actor.overview, Actor.locked_fields).where(
+                col(Actor.overview).is_not(None), col(Actor.overview) != ""
             )
             if actor_ids is not None:
                 ids = unique_ids(actor_ids)
                 if not ids:
-                    return []
+                    return {}
                 stmt = stmt.where(col(Actor.id).in_(ids))
-            rows = (await session.exec(stmt)).all()
-        out: list[int] = []
-        for actor_id, overview, locked, row in rows:
-            if actor_id is None or ActorField.OVERVIEW.value in (locked or []):
-                continue
-            if include_done or row is None or row.status is OverviewTranslationStatus.FAILED:
-                out.append(int(actor_id))
-            elif row.status is OverviewTranslationStatus.OK:
-                # 译文生效中 (简介 == 译文) 才算做完; 刮削把原文写回来了就要重新换回译文.
-                if overview != row.translated_text:
-                    out.append(int(actor_id))
-            elif overview != row.source_text:
-                out.append(int(actor_id))
+            actors = [(int(i), o, lf) for i, o, lf in (await session.exec(stmt)).all() if i is not None]
+            by_actor = await self._overview_rows(session, [a[0] for a in actors])
+        out: dict[int, OverviewTranslationStatus | Literal["pending"]] = {}
+        for actor_id, overview, locked in actors:
+            status = overview_status(overview, locked, by_actor.get(actor_id, []))
+            if status is not None:
+                out[actor_id] = status
         return out
 
-    async def save_overview_translation(
-        self,
-        actor_id: int,
-        *,
-        expected_overview: str,
-        record: ActorOverviewTranslation,
-        display: str,
-    ) -> bool:
-        """写记录并把 ``Actor.overview`` 设为 ``display``; 简介已被别处改动 (不再是 ``expected_overview``) 或被锁定时什么也不写.
+    async def list_overview_translate_candidates(
+        self, *, actor_ids: Sequence[int] | None = None, include_done: bool = False
+    ) -> list[int]:
+        """要处理的演员 id (升序): 有简介、简介没锁, 且没有对应当前原文的记录或记录是 ``failed``.
 
-        返回是否写入. ``record.actor_id`` 以 ``actor_id`` 为准.
+        ``include_done`` 为真时不看记录 (重新翻译), 仍排除简介被锁定的演员.
+        """
+        statuses = await self.overview_statuses(actor_ids)
+        async with self._session() as session:
+            locked_ids = await self._locked_overview_ids(session, list(statuses))
+        out = []
+        for actor_id, status in sorted(statuses.items()):
+            if actor_id in locked_ids:
+                continue
+            if include_done or status in ("pending", OverviewTranslationStatus.FAILED):
+                out.append(actor_id)
+        return out
+
+    @staticmethod
+    async def _locked_overview_ids(session: AsyncSession, ids: list[int]) -> set[int]:
+        locked: set[int] = set()
+        for part in chunks(ids):
+            rows = await session.exec(select(Actor.id, Actor.locked_fields).where(col(Actor.id).in_(part)))
+            locked.update(int(i) for i, lf in rows if i is not None and ActorField.OVERVIEW.value in (lf or []))
+        return locked
+
+    async def overview_ids_by_filter(self, wanted: str) -> list[int]:
+        """列表筛选用: 状态为 ``wanted`` (ok / failed / skipped / pending) 的演员 id."""
+        statuses = await self.overview_statuses()
+        return sorted(i for i, s in statuses.items() if str(s) == wanted)
+
+    async def save_overview_translation(
+        self, actor_id: int, *, expected_overview: str, record: ActorOverviewTranslation
+    ) -> bool:
+        """写 (覆盖同键的) 译文记录; 演员的简介已不是 ``expected_overview`` (被刮削或编辑换过) 时作废, 返回 False.
+
+        只写第二层, 不改 ``Actor.overview``.
         """
         async with self._write_session() as session:
             actor = await session.get(Actor, actor_id)
-            if actor is None or actor.overview != expected_overview:
+            if actor is None or source_hash(actor.overview) != source_hash(expected_overview):
                 return False
-            if ActorField.OVERVIEW in locked_fields_of(actor):
-                return False
-            now: datetime = _utcnow()
-            existing = await session.get(ActorOverviewTranslation, actor_id)
+            existing = await session.get(ActorOverviewTranslation, (actor_id, record.source_hash))
+            now = _utcnow()
             if existing is None:
-                existing = ActorOverviewTranslation(actor_id=actor_id, status=record.status, source_text="")
-            attempts = existing.attempts + (1 if record.attempts else 0)
-            for name in (
-                "status",
-                "source_text",
-                "source_site",
-                "source_fetched_at",
-                "translated_text",
-                "target_lang",
-                "model",
-                "prompt_digest",
-                "error_kind",
-                "error_status_code",
-                "translated_at",
-            ):
-                setattr(existing, name, getattr(record, name))
-            existing.attempts = attempts
-            existing.updated_at = now
-            session.add(existing)
-            actor.overview = display
-            session.add(actor)
+                record.actor_id = actor_id
+                record.created_at = record.updated_at = now
+                session.add(record)
+            else:
+                for name in (
+                    "status",
+                    "source_lang",
+                    "translated_text",
+                    "target_lang",
+                    "model",
+                    "prompt_digest",
+                    "error_kind",
+                    "error_status_code",
+                    "translated_at",
+                ):
+                    setattr(existing, name, getattr(record, name))
+                existing.attempts = existing.attempts + record.attempts
+                existing.updated_at = now
+                session.add(existing)
             await session.commit()
             return True
+
+    async def get_overview_push_digests(self, actor_ids: Sequence[int]) -> dict[int, str]:
+        ids = unique_ids(actor_ids)
+        out: dict[int, str] = {}
+        async with self._session() as session:
+            for part in chunks(ids):
+                rows = await session.exec(select(ActorPushMark).where(col(ActorPushMark.actor_id).in_(part)))
+                out.update({r.actor_id: r.overview_digest for r in rows})
+        return out
+
+    async def set_overview_push_digest(self, actor_id: int, digest: str) -> None:
+        async with self._write_session() as session:
+            if await session.get(Actor, actor_id) is None:
+                return
+            mark = await session.get(ActorPushMark, actor_id)
+            if mark is None:
+                session.add(ActorPushMark(actor_id=actor_id, overview_digest=digest))
+            else:
+                mark.overview_digest = digest
+                mark.pushed_at = _utcnow()
+                session.add(mark)
+            await session.commit()

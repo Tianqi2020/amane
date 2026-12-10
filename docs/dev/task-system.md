@@ -27,7 +27,7 @@
 | `NFO_FIELD_SYNC` | 合并或改名后, 受影响影片的 NFO 里片商 / 发行商 / 系列 / 演员 / 标签的旧名按比对键换成新名 (标签按 `nfo.tags.genres` 的写法模板匹配 `<genre>` / `<tag>`; `FacetRename.extra` 让标签旧名换成新名后紧随写入其余名字, 新名为空表示删除命中的元素); `reorganize` 时对相关库提交整理 | 联网、修改数据库、动图片 |
 | `VIDEO_INFO_BACKFILL` | 给没有实际片长 (`media_files.duration` 为空) 的文件补读视频信息: 只读容器头, 同时读取的文件数由 `video_info.probe_concurrency` 限制 (默认 2); 已有片长的跳过, 每读完一个就写库, 中断 / 取消后再提交即从没读过的接着做; 结束后对范围内全部已绑定影片做片长核对 | 只读文件头、修改 `media_files`、写 / 撤「片长不符」审核 |
 | `ACTOR_PUSH` | 读取演员与已落盘头像, 匹配媒体服务器的同名人物并写回字段 / 主图 | 创建人物、修改影片、补下载头像 |
-| `ACTOR_OVERVIEW_TRANSLATE` | 只翻译演员简介、不重抓: 演员刮削成功后按需入队的后继 (简介非空、翻译启用且简介需要翻译), 也可经 `POST /tasks` 提交补译 (`actor_ids` 空 = 全部有简介的演员; `force` 假只处理没翻过或上次失败的, 真则忽略记录与缓存重做). 走影片简介同一个翻译器实例 (并发上限 `llm.max_concurrency`、限速、请求超时与失败重试一次都是它的, 本机模型的显存按整个应用算), 任务内按演员串行. 原文与译文分层存放见 [data-model.md](data-model.md); 失败保留原文并记 `failed`, 简介被锁定的演员不动 | 联网 (本机大模型)、改演员 `overview` 与翻译记录 |
+| `ACTOR_OVERVIEW_TRANSLATE` | 只翻译演员简介、不重抓: 演员刮削成功后按需入队的后继 (简介非空、翻译启用; 此时推送不再由刮削入队, 而由本任务处理完后入队, 先翻后推), 也可经 `POST /tasks` 提交补译 (`actor_ids` 空 = 全部有简介的演员, 至多 1000 个; `force` 假只处理没翻过或上次失败的, 真则忽略记录与缓存重做, 且 `actor_ids` 为空时须 `confirm_all=true`; `force_lang` 手动按日文 / 英文翻译, 必须指定演员). 优先级 -2, `worker.type_concurrency` 默认限为 1. 走影片简介同一个翻译器实例 (并发上限 `llm.max_concurrency`、限速、请求超时与失败重试一次都是它的), 任务内按演员串行. 只写第二层译文, 不改 `Actor.overview` (分层见 [data-model.md](data-model.md)); 失败保留原文并记 `failed`, 简介被锁定的演员不动, 翻译期间原文被换掉的结果作废. 显示值变了的演员入队 `ACTOR_PUSH` (需媒体服务器与 `actor_scraping.auto_push`). `POST /actors/{id}/translate-overview` 幂等 (已有同演员的排队 / 运行中任务就复用), 简介为空 / 已锁定 / 翻译未启用返回 409 | 联网 (本机大模型)、写演员翻译记录 |
 
 标签规范化类任务 (`NFO_TAG_REPAIR` / `GENRE_CANONICALIZE` / `TAG_TRANSLATE_LEFTOVER`) 不受 tags 锁限制、也不改锁 (锁只挡刮削覆盖).
 

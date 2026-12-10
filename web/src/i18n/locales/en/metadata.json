@@ -260,15 +260,30 @@
       "batchAll": "Re-translate all",
       "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
       "failedTitle": "Bio translation failed",
-      "failedBody": "No translation was produced; the original site text is shown (reason: {{kind}}).",
+      "failedBody": "No translation was produced; the original text is shown (reason: {{reason}}).",
       "failedShort": "Translation failed",
       "retranslate": "Re-translate",
       "original": "Original",
       "translated": "Translated",
       "showOriginal": "Show original",
       "showTranslated": "Show translation",
-      "sourceLine": "Source {{site}} · fetched {{fetched}}",
-      "modelLine": "Model {{model}} · translated {{at}}"
+      "modelLine": "Model {{model}}",
+      "failureKind": {
+        "unreachable": "Translation service unreachable",
+        "timeout": "Request timed out",
+        "http_error": "Translation service returned an error",
+        "invalid_output": "Unusable model output (empty, same as source, or still in the source language)",
+        "other": "Unknown error"
+      },
+      "sourceSite": "Source {{site}}",
+      "sourceManual": "Written by hand",
+      "sourceFetched": "fetched {{fetched}}",
+      "convertedLine": "Chinese variant conversion",
+      "translatedAt": "translated {{at}}",
+      "confirmAllTitle": "Re-translate all overviews",
+      "confirmAllMessage": "About {{count}} actors with an overview (excluding locked ones) will be re-translated one by one, bypassing the cache. This takes a while (about 5-8 s each). Continue?",
+      "confirmAllMessage_one": "browse.overviewTranslation.confirmAllMessage",
+      "confirmAllMessage_other": "browse.overviewTranslation.confirmAllMessage"
     }
   },
   "view": {

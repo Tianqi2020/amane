@@ -195,7 +195,85 @@ export const ActorOverviewFilterSchema = {
         'pending'
     ],
     title: 'ActorOverviewFilter',
-    description: '演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介但还没有记录」.'
+    description: '演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介、没锁、还没有对应当前原文的记录」.'
+} as const;
+
+export const ActorOverviewSourceResponseSchema = {
+    properties: {
+        text: {
+            type: 'string',
+            title: 'Text'
+        },
+        kind: {
+            type: 'string',
+            enum: [
+                'site',
+                'manual',
+                'unknown'
+            ],
+            title: 'Kind',
+            description: 'site 站点抓取; manual 用户手写并加锁; unknown 来源对不上'
+        },
+        site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Site'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        lang: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'ja',
+                        'en',
+                        'zh'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Lang',
+            description: '来源语言; 判不出为空'
+        },
+        fetched_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fetched At',
+            description: '抓取时间; 没有记录时为空 (界面不显示)'
+        }
+    },
+    type: 'object',
+    required: [
+        'text',
+        'kind'
+    ],
+    title: 'ActorOverviewSourceResponse',
+    description: '简介原文 (第一层数据) 及其来源; 来源只在快照里的简介与当前简介一致时才填, 手写 / 合并带来的没有来源站.'
 } as const;
 
 export const ActorOverviewTranslateResultSchema = {
@@ -250,13 +328,42 @@ export const ActorOverviewTranslateSubmissionSchema = {
                 type: 'integer'
             },
             type: 'array',
+            maxItems: 1000,
             title: 'Actor Ids',
-            description: '要处理的演员 ID; 空表示全部有简介的演员 (按 force 决定处理哪些)'
+            description: '要处理的演员 ID (至多 1000 个); 空表示全部有简介的演员'
         },
         force: {
             type: 'boolean',
             title: 'Force',
-            description: '重新翻译: 不看翻译记录的状态、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员',
+            description: '重新翻译: 不看翻译记录、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员',
+            default: false
+        },
+        force_lang: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'ja',
+                        'en'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Force Lang',
+            description: '手动指定来源语言 (按日文 / 英文翻译), 覆盖来源语言判定; 隐含 force, 必须指定演员'
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)',
+            default: false
+        },
+        push_after: {
+            type: 'boolean',
+            title: 'Push After',
+            description: '处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)',
             default: false
         },
         type: {
@@ -277,12 +384,7 @@ export const ActorOverviewTranslationResponseSchema = {
         status: {
             $ref: '#/components/schemas/OverviewTranslationStatus'
         },
-        source_text: {
-            type: 'string',
-            title: 'Source Text',
-            description: '站点原文'
-        },
-        source_site: {
+        source_lang: {
             anyOf: [
                 {
                     type: 'string'
@@ -291,20 +393,7 @@ export const ActorOverviewTranslationResponseSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Source Site',
-            description: '原文来自的站点'
-        },
-        source_fetched_at: {
-            anyOf: [
-                {
-                    type: 'string'
-                },
-                {
-                    type: 'null'
-                }
-            ],
-            title: 'Source Fetched At',
-            description: '原文的抓取时间 (UTC ISO 8601)'
+            title: 'Source Lang'
         },
         target_lang: {
             anyOf: [
@@ -326,7 +415,7 @@ export const ActorOverviewTranslationResponseSchema = {
                 }
             ],
             title: 'Model',
-            description: '翻译用的模型'
+            description: '翻译用的模型; 简繁转换为空'
         },
         prompt_digest: {
             anyOf: [
@@ -351,7 +440,7 @@ export const ActorOverviewTranslationResponseSchema = {
                 }
             ],
             title: 'Translated At',
-            description: '最近一次翻译尝试的时间 (成功或失败)'
+            description: '最近一次翻译尝试的时间 (成功或失败, UTC)'
         },
         error_kind: {
             anyOf: [
@@ -384,11 +473,10 @@ export const ActorOverviewTranslationResponseSchema = {
     },
     type: 'object',
     required: [
-        'status',
-        'source_text'
+        'status'
     ],
     title: 'ActorOverviewTranslationResponse',
-    description: '简介的翻译记录. ``source_*`` 是站点原文 (第一层, 不被译文覆盖); 其余是译文的复现信息 (第二层).\n``overview`` 是显示值: 翻译成功时是译文, 否则就是原文.'
+    description: '对应当前原文的译文记录 (第二层数据): 译文本身是 ``overview`` 显示值, 这里是复现信息.'
 } as const;
 
 export const ActorPushResultSchema = {
@@ -615,13 +703,24 @@ export const ActorResponseSchema = {
         overview_translation_status: {
             anyOf: [
                 {
-                    $ref: '#/components/schemas/OverviewTranslationStatus'
+                    $ref: '#/components/schemas/ActorOverviewFilter'
                 },
                 {
                     type: 'null'
                 }
             ],
-            description: '简介翻译状态; 没有翻译记录, 或简介已被改动而与记录对不上时为空'
+            description: '简介翻译状态 (列表与详情同口径: 记录是否仍对应当前原文): ok / failed / skipped, pending 为有简介但还没有对应记录; 没有简介或简介被锁定且无记录为空'
+        },
+        overview_source: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewSourceResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介原文及来源 (第一层), 仅详情; 译文生效时 overview 与它不同'
         },
         overview_translation: {
             anyOf: [
@@ -632,7 +731,7 @@ export const ActorResponseSchema = {
                     type: 'null'
                 }
             ],
-            description: '简介翻译记录 (原文、来源、模型等), 仅详情'
+            description: '简介译文记录 (第二层), 仅详情'
         },
         tagline: {
             anyOf: [
@@ -7151,7 +7250,9 @@ export const HotSettingsSchema = {
                 start_interval: 0,
                 shutdown_timeout: 3,
                 start_interval_exempt_types: [],
-                type_concurrency: {},
+                type_concurrency: {
+                    actor_overview_translate: 1
+                },
                 held_types: []
             }
         },
