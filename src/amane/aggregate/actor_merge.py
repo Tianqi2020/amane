@@ -30,6 +30,8 @@ class ActorEntity:
 
     ids: frozenset[int] = frozenset()
     gender: ActorGender = ActorGender.UNKNOWN
+    ambiguous: bool = False
+    """名字在演员库里命中了多个实体 (同名异人): 单凭这个名字定不下是谁."""
 
 
 def site_group(key: str) -> str:
@@ -323,3 +325,74 @@ def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
     """两份名单 (名字) 是否至少有一人相同 (名字写法与括号别名, 不含演员库别名表)."""
     matcher = _Matcher({})
     return any(matcher.same(x, y) for x in a for y in b)
+
+
+# 不算独立来源的站: 旧 MDCx 的 NFO 是用户自己的旧数据, 不是对影片的独立陈述.
+NON_INDEPENDENT_SITES = frozenset({"local_nfo"})
+
+
+@dataclass(frozen=True)
+class ExtraCostar:
+    """主名单之外、某些来源列了的非男共演 (``find_extra_costars``)."""
+
+    actor: FilmActor
+    """第一个给出他的来源里的写法."""
+    written: dict[str, str]
+    """来源键 -> 该来源里的写法 (按来源顺序)."""
+    groups: tuple[str, ...]
+    """给出他的站点组 (独立来源数 = 组数)."""
+    ambiguous: bool = False
+    """名字在演员库里对应多个实体 (同名异人), 身份核对定不下."""
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return tuple(self.written)
+
+
+def find_extra_costars(
+    current: Sequence[FilmActor],
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity] | None = None,
+    ignore: Sequence[str] = (),
+) -> list[ExtraCostar]:
+    """名单已定 (``current``) 之后, 各来源 (``sources``, 按顺序) 里不在名单中的非男共演.
+
+    - 旧 NFO (``NON_INDEPENDENT_SITES``) 不算来源; 与 ``current`` 一个人都不共有的名单当误配, 不计.
+    - 男优 (任一来源或演员库标男) 不列; 已在名单里的 (名字写法、括号别名、演员库别名) 不列; 同一人不同写法合成一项.
+    - ``groups`` 按站点组 (``site_group``) 计: dmm 与 r18dev 一组, 同站各语言节点一组.
+    - ``ambiguous``: 任一写法在演员库里命中多个实体.
+    - ``ignore``: 不再列出的名字 (用户撤回过的补入), 按同一人比对.
+    """
+    matcher = _Matcher(identity or {})
+    usable = [
+        (key, actors)
+        for key, actors in sources
+        if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES and _shares_person(matcher, current, actors)
+    ]
+    genders = _Genders([*usable, ("current", current)], matcher)
+    found: list[tuple[FilmActor, dict[str, str]]] = []
+    for key, actors in usable:
+        for item in actors:
+            if not item.name or genders.of(item.name) == ActorGender.MALE:
+                continue
+            if _find(matcher, item, current) is not None or any(matcher.same(item.name, name) for name in ignore):
+                continue
+            for known, written in found:
+                if matcher.same(known.name, item.name):
+                    written.setdefault(key, item.name)
+                    break
+            else:
+                found.append((item, {key: item.name}))
+    return [
+        ExtraCostar(
+            actor=item.model_copy(),
+            written=written,
+            groups=tuple(dict.fromkeys(site_group(key) for key in written)),
+            ambiguous=any(
+                (entity := matcher.identity.get(piece)) is not None and entity.ambiguous
+                for name in written.values()
+                for piece in matcher.pieces(name)
+            ),
+        )
+        for item, written in found
+    ]
