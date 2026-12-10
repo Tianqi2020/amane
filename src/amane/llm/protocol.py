@@ -34,5 +34,7 @@ class OverviewTranslator(Protocol):
     def overview_prompt_digest(self, target: Language) -> str: ...
 
     async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
-        """失败返回 ``None`` (调用方保留原文); 调用方先判过原文确实需要翻译."""
+        """失败返回 ``None`` (调用方保留原文); 调用方先判过原文确实需要翻译.
+
+        实现可另收关键字参数 ``glossary`` (文中的片商 / 系列名, 只进提示词); 调用方只在非空时传, 故不写进协议."""
         ...
