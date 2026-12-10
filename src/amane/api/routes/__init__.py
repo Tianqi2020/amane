@@ -18,6 +18,7 @@ from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
 from .legacy_cleanup import router as legacy_cleanup_router
 from .libraries import router as libraries_router
+from .llm_service import router as llm_service_router
 from .maintenance import router as maintenance_router
 from .media import router as media_router
 from .metadata import router as metadata_router
@@ -73,6 +74,7 @@ router.include_router(genres_router)
 router.include_router(comments_router)
 router.include_router(resources_router)
 router.include_router(schedules_router)
+router.include_router(llm_service_router)
 router.include_router(sr_router)
 router.include_router(system_router)
 router.include_router(tag_translations_router)

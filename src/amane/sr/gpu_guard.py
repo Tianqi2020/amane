@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 import httpx2
 import structlog
 
+from ..db.models import TaskType
+
 if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.repository import Repository
@@ -37,6 +39,12 @@ _NON_LLM_TASKS = (
     "nfo_field_sync",
     "semantic_benchmark",
 )
+
+
+def llm_task_types() -> list[TaskType]:
+    """会用到 LLM 的任务类型 (``_NON_LLM_TASKS`` 之外的全部); 本机翻译服务启停前据此数受影响的任务."""
+    return [t for t in TaskType if t.value not in _NON_LLM_TASKS]
+
 
 _RECENT_USE_SECONDS = 60.0
 _ASSUMED_KEEP_ALIVE_SECONDS = 300.0
@@ -156,12 +164,10 @@ class GpuGate:
 
     async def translation_busy(self) -> bool:
         """有 (不在 ``_NON_LLM_TASKS`` 里的) 任务排队或在跑."""
-        from ..db.models import TaskStatus, TaskType
+        from ..db.models import TaskStatus
 
         tasks = await self._repo.list_tasks(
-            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING],
-            task_types=[t for t in TaskType if t.value not in _NON_LLM_TASKS],
-            limit=1,
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=llm_task_types(), limit=1
         )
         return bool(tasks)
 
