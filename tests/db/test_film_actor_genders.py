@@ -115,6 +115,32 @@ async def test_female_evidence_vetoes_male_label(repo: Repository) -> None:
     assert await _males(repo, meta) == set()
 
 
+async def test_name_hitting_male_and_unknown_entities_is_not_male(repo: Repository) -> None:
+    """名字同时对上两行实体 (一个标男、一个性别未知): 分不清是谁, 不判男."""
+    meta = await _film(repo, "E-1", ["Dual"], _raw())
+    await _film(repo, "E-2", ["Guy"], _raw())
+    await repo.update_actor(await _actor_id(repo, "Guy"), gender=ActorGender.MALE, aliases=["Dual"])
+    assert await _males(repo, meta) == set()
+    # 对照: 名字只对上那个标男的实体时, 实体证据就够判男.
+    solo = await _film(repo, "E-3", ["Guy2"], _raw())
+    await repo.update_actor(await _actor_id(repo, "Guy2"), raw={"avbase": {"name": "Guy2", "gender": M}})
+    assert await _males(repo, solo) == {"Guy2"}
+
+
+async def test_profile_snapshot_female_vetoes(repo: Repository) -> None:
+    """演员资料快照标女 (如 wikipedia): 别的影片里 javdb 标男也不判男."""
+    await _film(repo, "P-1", ["A"], _raw(javdb=[("A", F), ("Wiki", M)]))
+    meta = await _film(repo, "P-2", ["Wiki"], _raw())
+    await repo.update_actor(await _actor_id(repo, "Wiki"), raw={"wikipedia": {"name": "Wiki", "gender": F}})
+    assert await _males(repo, meta) == set()
+
+
+async def test_local_nfo_male_label_does_not_count(repo: Repository) -> None:
+    """旧 NFO 导入的名单不是来源: 其中的男性标注不算证据."""
+    meta = await _film(repo, "L-1", ["A", "X"], _raw(local_nfo=[("A", F), ("X", M)]))
+    assert await _males(repo, meta) == set()
+
+
 async def test_female_label_on_entity_alias_vetoes(repo: Repository) -> None:
     """站点用旧艺名标女, 影片名单用新名 (演员库里旧名是新名的别名), 新名被 javdb 标男: 不排除."""
     await _film(repo, "V-1", ["A"], _raw(javdb=[("A", F), ("NewName", M)]))
