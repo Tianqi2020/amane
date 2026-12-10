@@ -6667,7 +6667,8 @@ export const HotSettingsSchema = {
             default: {
                 enabled: true,
                 lexicon_auto: true,
-                maker_masks: true
+                maker_masks: true,
+                minor_words: false
             }
         },
         rating: {
@@ -20201,6 +20202,13 @@ export const UnmaskConfigSchema = {
             title: 'Maker Masks',
             description: '也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)',
             default: true,
+            'x-apply': 'new_items'
+        },
+        minor_words: {
+            type: 'boolean',
+            title: 'Minor Words',
+            description: '涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码',
+            default: false,
             'x-apply': 'new_items'
         }
     },
