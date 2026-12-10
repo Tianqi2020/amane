@@ -631,6 +631,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 field_sources=result.field_sources,
                 failed_sites=result.failed_sites,
                 stale_sites=stale_sites(meta.raw, failure_stamp.isoformat()),
+                stale_fallback_sites=list(result.stale_fallback_sites),
                 outcomes=current().site_outcomes(),
                 skipped_by_prefix=list(result.skipped_by_prefix),
                 fallback_sites=list(result.fallback_sites),
