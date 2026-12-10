@@ -289,6 +289,7 @@ class TaskType(StrEnum):
     GENRE_CANONICALIZE = "genre_canonicalize"
     TAG_TRANSLATE_LEFTOVER = "tag_translate_leftover"
     ACTOR_OVERVIEW_TRANSLATE = "actor_overview_translate"
+    LEGACY_CLEANUP = "legacy_cleanup"
 
 
 class GenreMappingAction(StrEnum):

@@ -11,6 +11,7 @@ from ...handlers import (
     DeletePayload,
     FacetDedupPayload,
     GenreCanonicalizePayload,
+    LegacyCleanupPayload,
     NfoTagRepairPayload,
     OrganizePayload,
     PosterUpscalePayload,
@@ -35,6 +36,7 @@ from ..models import (
     DeleteSubmission,
     FacetDedupSubmission,
     GenreCanonicalizeSubmission,
+    LegacyCleanupSubmission,
     NfoTagRepairSubmission,
     OrganizeSubmission,
     PosterUpscaleSubmission,
@@ -61,6 +63,7 @@ ResolvedPayload = (
     | ScrapePayload
     | ScanInvalidPayload
     | DeletePayload
+    | LegacyCleanupPayload
     | OrganizePayload
     | CleanupPayload
     | UpscalePayload
@@ -92,6 +95,8 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.ORGANIZE, req
         case DeleteSubmission():
             return TaskType.DELETE, req
+        case LegacyCleanupSubmission():
+            return TaskType.LEGACY_CLEANUP, req
         case ScanInvalidSubmission():
             await req.resolve(repo)
             return TaskType.SCAN_INVALID, req

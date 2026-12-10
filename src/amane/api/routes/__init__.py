@@ -16,6 +16,7 @@ from .files import router as files_router
 from .genres import router as genres_router
 from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
+from .legacy_cleanup import router as legacy_cleanup_router
 from .libraries import router as libraries_router
 from .maintenance import router as maintenance_router
 from .media import router as media_router
@@ -50,6 +51,7 @@ router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
 router.include_router(cleanup_router)
+router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(files_router)
 router.include_router(maintenance_router)
