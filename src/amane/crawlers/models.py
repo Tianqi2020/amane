@@ -16,6 +16,21 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class SearchHint:
+    """同号有多个条目 (兄弟条目) 时, 说明这次要的是哪一部片; 取自本文件旁的旧 NFO, 缺项为空."""
+
+    year: int | None = None
+    studio: str | None = None
+    publisher: str | None = None
+    actors: tuple[str, ...] = ()
+    title: str | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        return self.year is None and not self.studio and not self.publisher and not self.actors
+
+
+@dataclass(frozen=True)
 class FileDuration:
     """本地文件 (多段 CD 取合计) 的实际总时长与片长核对容差; 来源据此在同号的多部片里挑片长吻合的那部."""
 
@@ -50,6 +65,8 @@ class SearchQuery:
     file_path: str | None = None
     file_hash: str | None = None
     content_type: ContentType | None = None
+    # 同号有兄弟条目时才有; 没有时为 None, 来源与聚合的行为与没有这个字段时完全一致.
+    hint: SearchHint | None = None
     # 前序聚合结果 (已定值单源标量 + 第一段已抓到的图片地址), 只读; 仅 ``SourceTrait.NEEDS_PARTIAL`` 来源非空.
     # 为 ``None`` 当且仅当本次来源不在第二段; 单源路由下是空对象而非 ``None``.
     partial_result: AggregatedMetadata | None = None

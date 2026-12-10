@@ -11,7 +11,7 @@
 | 实体 | 角色 | 唯一键 |
 |------|------|--------|
 | `MediaFile` | 磁盘上视频文件的索引 | `path` UNIQUE (**NFC**; 目录列出的 NFD 与 NFC 是同一路径) |
-| `Metadata` | 番号级聚合元数据 | `number` UNIQUE (**大小写不敏感**; 存库保留首次写入的原始大小写) |
+| `Metadata` | 番号级聚合元数据 | `(number, variant)` UNIQUE (`number` **大小写不敏感**, 存库保留首次写入的原始大小写; `variant` 见下) |
 | `Resource` | URL 级下载缓存 | `url` UNIQUE |
 | `Task` | 持久化任务队列 | `id` |
 | `TaskGroup` | 一次请求一行的任务分组 (`tasks.group_id` 归属, 无外键; 常驻 `loose` 组收零散任务, `history` 组收迁移前的存量; `sqlite_autoincrement` 不复用 id; 三张审核表 `identity_reviews` / `duplicate_reviews` / `series_folder_reviews` 的 `group_id` 记下拦下整理的组, 供「等审核」聚合与放行后回组), 见 [task-system.md](task-system.md) | `id` |
@@ -25,6 +25,8 @@
 | `Comment` | 绑定于 Metadata 的用户评论 | `id` |
 
 `MediaFile` 与 `Metadata` 解耦: **Metadata 是一等公民** (用户直接管理的番号级条目), 有效性不依赖本地文件; `MediaFile` 是磁盘视频的索引, 能对应到某条 Metadata 时以多对一绑定 `metadata_id`. `metadata_id IS NULL` 的文件 (解析失败 / 尚未刮削) 与**没有任何 MediaFile 的 Metadata** (by-number 刮削、只囤元数据) 都是常态, 不是待清理的对象.
+
+同号可以是两部不同的片, 此时各建一个条目 (**兄弟条目**), 显示的番号都不变; 兄弟条目只在用户于重复审核里选「是两部不同的片」后建立, 刮削与整理不会自行拆分: `variant` 区分它们, 空串是主条目 (所有存量条目), 拆出的条目取年份 (`"2009"`) 或序号 (`"2"`, 年份未知或已被占用时), 规则在 `db/siblings.py`. `variant` 只在内部用: 不进对外 PATCH, 不写入 NFO 与文件名, 详情接口只读返回, 详情页在番号旁小字显示. 按番号查条目一律带 variant (`get_metadata_by_number(number, variant="")` / `upsert_metadata(..., variant="")`), `list_metadata_by_number` 取全部兄弟条目. 刮削从文件绑定推出 variant (无文件的按条目重刮用 `ScrapePayload.variant`); 没有兄弟条目的番号, 刮削 / 整理 / 查重与以前逐字一致. 同号有兄弟条目时刮削带 `SearchQuery.hint` (年份 / 片商 / 演员 / 标题, 取自文件旁的旧 NFO, 无法读取时取条目已有的值): DMM 在候选页里选取与 hint 吻合的一页, r18dev 在同号多行里选取发行年份相符 (没有就差一年) 的一行, 聚合层 (`aggregate/engine.py::_contradicts_hint`) 排除年份差一年以上、差一年而片商与演员都对不上、或汉字 / 假名演员名无交集的站点结果 (`crawlers/hint.py`; 跨年发售常差一年) (按没找到处理), 全部排除时以旧 NFO 单站聚合, 不报失败. 整理目标被兄弟条目的文件占用时, 目标路径里由 `{number}` 渲染出的目录那一段替换为「番号 (variant)」重算 (`resolve_paths(number_dir=)`), 仍被占用才记冲突.
 
 类型 (`content_type`) 是**番号的属性**, 落在 `Metadata`: 只在条目创建时落定 (有发现路径时随其路径关键词, 否则只依据番号), 番号不可改, 因此不随文件增删或后续刮削漂移; 它决定刮削路由, 也供「类型」筛选与有码 / 无码角标使用, 不进对外 PATCH. `ContentType.chinese` 是国产, 不是中字.
 
@@ -135,7 +137,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 系列文件夹校验 (规则与处理见 `handlers/series_folder.py`): 拦截点在 `handlers/file.py` 的 `apply_file_operations` 之前, 被拦下的文件不落盘不改库, 并写入 `series_folder_reviews` 表. 人工放行后入队 ORGANIZE, 不看库的 `auto_organize`. `accept_new` 只对批准时 `folder_name_for` 的值有效, 它再变就重新拦下.
 
-重复影片检查 (版本规则只在 `organize/duplicates.py::are_duplicates`, 拦截与候选见 `handlers/duplicates.py`): 同条目、分段相容、版本相同 (或版本不同但内容明显不同) 的文件互为重复, 候选范围是所有媒体库, 中字与分辨率不区分版本. 内容比对 (`organize/duplicates.py::compare_content`, NFO 摘要与文件时长): 演员无交集, 或年份 / 时长 / 片商至少 `IDENTITY_MIN_CONFLICTING_ITEMS` 项不符即明显不同, 标题只展示; 规范化与项数门槛复用 `aggregate/reconcile.py`, 与视频身份同口径. 列表接口一并给出各文件的 NFO 摘要与不符的项, 「两部都是真的」的处理尚未提供. 版本分普通 / 无码 / 破解 / 流出, 取第一个命中的: 视频旁 NFO 与 `.nfo.bak` 的 `<tag>` / `<genre>` (含流出、破解、无码, 多个命中取 流出 > 破解 > 无码; 以「片商:」「发行商:」开头的项不算), 文件自己的标记 (`MediaFile.mosaic`, 与水印同源), 无码条目类型, 都没有为普通版 (有码与类型未知同版本). 拦截点在系列文件夹校验之前, 受 `nfo.duplicate_check` 控制, 被拦下的文件不落盘不改库, 写入 `duplicate_reviews` 表; 候选自己处于待确认时不算, 因此同一批的两个新文件只拦一个. 人工的三种决定: `replace` / `keep_old` 把落选一份的视频移入其库根的 `.amane_trash` (批次类型 `duplicate`, 无界面还原) 并删除文件行; 视频所在目录是番号文件夹 (名字以番号开头, 其中无别的视频、库里无别的文件行落在其下, 且不是库根) 时整个文件夹一并移入, 因此变空的父目录随之删除, 否则只移入视频与外挂字幕 (`handlers/duplicates.py::trash_media_file`), `keep_both` 记下批准时的候选集合, 此后只要候选仍在其内即放行, 出现新的重复就重新拦下. 两个文件外键均为 `SET NULL`, 路径快照列保证记录在文件行删除后仍可显示.
+重复影片检查 (版本规则只在 `organize/duplicates.py::are_duplicates`, 拦截与候选见 `handlers/duplicates.py`): 同条目、分段相容、版本相同 (或版本不同但内容明显不同) 的文件互为重复, 候选范围是所有媒体库, 中字与分辨率不区分版本. 内容比对 (`organize/duplicates.py::compare_content`, NFO 摘要与文件时长): 演员无交集, 或年份 / 时长 / 片商至少 `IDENTITY_MIN_CONFLICTING_ITEMS` 项不符即明显不同, 标题只展示; 规范化与项数门槛复用 `aggregate/reconcile.py`, 与视频身份同口径. 列表接口一并给出各文件的 NFO 摘要与不符的项; 「两部都是真的」(`different_films`) 把被拦下的文件绑到同号的兄弟条目 (旧 NFO 年份与其 variant 或发行年份相符的, 没有就新建一个空条目) 并为两个文件入队重新刮削 (不读旧 raw 快照), 记 `DIFFERENT_FILMS`, 被拦下的文件的整理由刮削成功后的自动整理接上. 版本分普通 / 无码 / 破解 / 流出, 取第一个命中的: 视频旁 NFO 与 `.nfo.bak` 的 `<tag>` / `<genre>` (含流出、破解、无码, 多个命中取 流出 > 破解 > 无码; 以「片商:」「发行商:」开头的项不算), 文件自己的标记 (`MediaFile.mosaic`, 与水印同源), 无码条目类型, 都没有为普通版 (有码与类型未知同版本). 拦截点在系列文件夹校验之前, 受 `nfo.duplicate_check` 控制, 被拦下的文件不落盘不改库, 写入 `duplicate_reviews` 表; 候选自己处于待确认时不算, 因此同一批的两个新文件只拦一个. 人工的决定: `replace` / `keep_old` 把落选一份的视频移入其库根的 `.amane_trash` (批次类型 `duplicate`, 无界面还原) 并删除文件行; 视频所在目录是番号文件夹 (名字以番号开头, 其中无别的视频、库里无别的文件行落在其下, 且不是库根) 时整个文件夹一并移入, 因此变空的父目录随之删除, 否则只移入视频与外挂字幕 (`handlers/duplicates.py::trash_media_file`), `keep_both` 记下批准时的候选集合, 此后只要候选仍在其内即放行, 出现新的重复就重新拦下. 两个文件外键均为 `SET NULL`, 路径快照列保证记录在文件行删除后仍可显示.
 
 身份待审 (`identity_reviews`, 差异行是 JSON, 不需要迁移): `difference_reasons` 取 `DifferenceReason`, 除旧 NFO 与网上差别很大的几种外还有 `source_conflict` (网上来源之间认成了不同的片, 由站级身份核对产生, 见 [task-system.md](task-system.md) 「字段级多源聚合」). 这类差异行 `nfo` 是主群取值、`online` 是存疑站取值 (存疑不排除), 另带 `site`; 刮削时与旧 NFO 的结论合并写入同一条待审.
 
@@ -145,7 +147,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 ## 系列补全
 
-三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
+三张表: `series_catalogs` (按 DMM 系列 ID 唯一的清单, 记刷新时间与错误)、`series_catalog_links` (本地 `series` 到清单的关联, 解析不出系列 ID 时 `catalog_id` 为空并记原因)、`series_catalog_works` (清单里的作品, 番号大写, 含封面外链、`is_new`、`in_source`). 作品的状态 (有视频 / 只有资料 / 没有) **不落库**, 读取时按番号与 `Metadata`、`MediaFile` 现算 (`metadata_number_matches`), 因此刮削或整理后无需回写; 同号有兄弟条目时每个作品只留一行, 状态取最好的. 作品番号入库前经 `crawlers/work_number.py::canonical_number` 规范成 `字母-至少三位数字` (去门店码前缀与 so / sp / tk / hd 后缀), DMM 配信行与 r18 行才能与本地番号对上并去重. FANZA 限定版 (字母部分以 DK / TK 开头、去掉后的番号也在清单里) 读取时现算, 不落库, 不计入各类计数与「刮削缺的全部」, 系列页默认折叠. 封面只存外链, 不为缺片下载 Resource. `MediaMetadata.series_id` 由 DMM 配信与 r18 映射写入, 随 raw 快照保存, 供解析系列 ID 使用.
 
 ## 刮削来历
 
