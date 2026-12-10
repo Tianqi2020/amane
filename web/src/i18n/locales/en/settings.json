@@ -1373,14 +1373,14 @@
         },
         "env": {
           "label": "Environment variables",
-          "description": "Extra or overriding variables, e.g. OLLAMA_MODELS, OLLAMA_MAX_LOADED_MODELS",
+          "description": "Extra or overriding variables (names: letters, digits, underscore), e.g. OLLAMA_MODELS, OLLAMA_MAX_LOADED_MODELS. On Windows the service gets the system environment, not variables set in the Amane process (such as a proxy), so list everything it needs here; on Linux/macOS it inherits Amane's environment plus these",
           "$": {
             "label": "Environment variables"
           }
         },
         "log_file": {
           "label": "Log file",
-          "description": "Service output is appended here; empty = translation-service.log in the log directory; a relative path is relative to the log directory"
+          "description": "Service output is appended here; empty = translation-service.log in the log directory; a relative path is relative to the log directory. Must end in .log, contain no .., and not be inside the data directory"
         },
         "start_timeout": {
           "label": "Start timeout (s)",
@@ -1960,6 +1960,7 @@
     "logTruncated": "showing the tail only",
     "logMissing": "log file does not exist yet",
     "logEmpty": "(log is empty)",
-    "logError": "Failed to read the log"
+    "logError": "Failed to read the log",
+    "logUnreadable": "Cannot read the log: {{value}}"
   }
 }

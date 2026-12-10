@@ -54,7 +54,11 @@ async def get_llm_service_log(
     service: LlmServiceDep,
     lines: Annotated[int, Query(ge=1, le=LOG_TAIL_MAX_LINES, description="返回末尾多少行")] = 200,
 ) -> LogTail:
-    return await service.log_tail(lines)
+    """日志文件末尾; 启停管理没启用时 403 (不借这个接口读任意文件)."""
+    try:
+        return await service.log_tail(lines)
+    except LocalServiceError as exc:
+        _reject(exc)
 
 
 @router.post("/start")
