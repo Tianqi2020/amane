@@ -153,6 +153,24 @@ for _name in _SHIELDED_SESSION_METHODS:
     setattr(ShieldedSession, _name, _shield_method(_name))
 
 
+#: 写会话 ``info`` 里的提交前钩子 (``async (session) -> None``) 的键: ``commit()`` 先 flush、调它、再真提交, 钩子里的写入
+#: 与本事务同提交同回滚 (演员入队用它, 见 ``Repository._write_session``).
+PRE_COMMIT_KEY = "pre_commit_hook"
+
+_shielded_commit = ShieldedSession.commit
+
+
+async def _commit_with_hook(self: ShieldedSession, *args: Any, **kwargs: Any) -> None:
+    hook = self.info.pop(PRE_COMMIT_KEY, None)
+    if hook is not None:
+        await self.flush()
+        await hook(self)
+    await _shielded_commit(self, *args, **kwargs)
+
+
+ShieldedSession.commit = functools.wraps(_shielded_commit)(_commit_with_hook)  # type: ignore[method-assign]
+
+
 def new_session(engine: AsyncEngine) -> ShieldedSession:
     """全仓唯一的写库会话工厂: 提交后仍可读取实例属性, 且取消不打断语句."""
     return ShieldedSession(engine, expire_on_commit=False)
