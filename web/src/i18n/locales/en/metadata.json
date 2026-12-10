@@ -244,7 +244,32 @@
       "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日"
     },
     "tagFilms": "Titles",
-    "tagActors": "Actors"
+    "tagActors": "Actors",
+    "overviewTranslation": {
+      "filterLabel": "Bio translation",
+      "filter": {
+        "failed": "Failed",
+        "pending": "Not translated",
+        "ok": "Translated",
+        "skipped": "Not needed"
+      },
+      "queued": "Bio translation task queued",
+      "batch": "Translate bios",
+      "batchPending": "Translate pending and failed bios",
+      "batchPendingDesc": "Translate only, no re-scrape; translated bios are left alone",
+      "batchAll": "Re-translate all",
+      "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
+      "failedTitle": "Bio translation failed",
+      "failedBody": "No translation was produced; the original site text is shown (reason: {{kind}}).",
+      "failedShort": "Translation failed",
+      "retranslate": "Re-translate",
+      "original": "Original",
+      "translated": "Translated",
+      "showOriginal": "Show original",
+      "showTranslated": "Show translation",
+      "sourceLine": "Source {{site}} · fetched {{fetched}}",
+      "modelLine": "Model {{model}} · translated {{at}}"
+    }
   },
   "view": {
     "grid": "Grid",

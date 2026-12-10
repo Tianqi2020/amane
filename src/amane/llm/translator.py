@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import hashlib
 import re
 from collections.abc import Mapping
 
@@ -52,6 +53,12 @@ _FIELD_HINT: dict[MetadataField, str] = {
     MetadataField.TAGS: "这是影片的类型标签, 是简短的词或短语. 按影片类型的通用叫法翻译, 保持短语形式, 不要解释. 输入可能已是中文, 已是自然的简体中文就原样输出.",
 }
 
+ACTOR_OVERVIEW_HINT = (
+    "这是一位演员的个人简介 (来自百科的人物介绍), 完整通顺地翻译全部内容. "
+    "人名、作品名、公司名等专有名词保持原写法 (汉字写法可照用), 不要增删或臆造内容."
+)
+"""演员简介的字段说明: 用于 ``translate_overview``, 与影片简介分开 (译文缓存键含提示词, 两者互不命中)."""
+
 TARGET_LANG_PLACEHOLDER = "{target_lang}"
 """自定义提示词中引用目标语言名的占位符."""
 
@@ -66,6 +73,7 @@ def build_system_prompt(
     *,
     system_prompt: str | None = None,
     field_prompts: Mapping[MetadataField, str] | None = None,
+    hint: str | None = None,
 ) -> str:
     """组装 system 提示词 = 指令 + 字段说明 + 固定输出约束.
 
@@ -74,8 +82,9 @@ def build_system_prompt(
     占位符仅替换 ``{target_lang}``, 其余花括号按字面保留.
     """
     instruction = (system_prompt or "").strip() or _DEFAULT_SYSTEM_PROMPT
-    override = (field_prompts or {}).get(field, "")
-    hint = override.strip() or _FIELD_HINT.get(field, "")
+    if hint is None:
+        override = (field_prompts or {}).get(field, "")
+        hint = override.strip() or _FIELD_HINT.get(field, "")
     parts = [_render_placeholders(instruction, target)]
     if hint:
         parts.append(_render_placeholders(hint, target))
@@ -145,6 +154,28 @@ class LLMTranslator:
             return converted if converted != text else None
 
         return None
+
+    def overview_prompt(self, target: Language) -> str:
+        """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响)."""
+        return build_system_prompt(
+            target, MetadataField.PLOT, system_prompt=self._system_prompt, hint=ACTOR_OVERVIEW_HINT
+        )
+
+    def overview_prompt_digest(self, target: Language) -> str:
+        """``overview_prompt`` 的摘要 (SHA-256 前 12 位), 写进翻译记录, 提示词变了摘要就变."""
+        return hashlib.sha256(self.overview_prompt(target).encode()).hexdigest()[:12]
+
+    async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+        """翻译演员简介. 与 ``translate`` 同一套缓存、并发合并、并发上限与限速 (本机模型的显存按整个翻译器算),
+        只有字段说明不同. 调用方先判过确实需要翻译; 失败 (重试一次后仍无译文) 返回 ``None``."""
+        text = text.strip()
+        if not text:
+            return None
+        system = self.overview_prompt(target)
+        return await self._coalescer.run(
+            (text, target, MetadataField.PLOT, system),
+            lambda: self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache),
+        )
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
         return self._cache is not None and await self._cache.has_output(text, field)

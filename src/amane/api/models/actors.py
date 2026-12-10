@@ -4,8 +4,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from ...db.models import Actor
-from ...enums import ActorField, ActorGender
+from ...db.models import Actor, OverviewTranslationStatus
+from ...enums import ActorField, ActorGender, Language
 from ...handlers.models import CacheKind
 from ...utils.model import create_partial_model
 from .crop import CropBoxRequest
@@ -28,6 +28,23 @@ def normalize_actor_locks(value: object) -> list[ActorField]:
     return out
 
 
+class ActorOverviewTranslationResponse(BaseModel):
+    """简介的翻译记录. ``source_*`` 是站点原文 (第一层, 不被译文覆盖); 其余是译文的复现信息 (第二层).
+    ``overview`` 是显示值: 翻译成功时是译文, 否则就是原文."""
+
+    status: OverviewTranslationStatus
+    source_text: str = Field(description="站点原文")
+    source_site: str | None = Field(default=None, description="原文来自的站点")
+    source_fetched_at: str | None = Field(default=None, description="原文的抓取时间 (UTC ISO 8601)")
+    target_lang: Language | None = None
+    model: str | None = Field(default=None, description="翻译用的模型")
+    prompt_digest: str | None = Field(default=None, description="翻译提示词摘要; 提示词变了摘要就变")
+    translated_at: datetime | None = Field(default=None, description="最近一次翻译尝试的时间 (成功或失败)")
+    error_kind: str | None = Field(default=None, description="失败原因, 仅 failed")
+    error_status_code: int | None = None
+    attempts: int = 0
+
+
 class ActorResponse(BaseModel):
     """详情填全量; 列表 (`GET /actors`) 只填卡片/表格字段, 其余 (简介/别名/标签/源字典/raw/锁) 为空."""
 
@@ -44,7 +61,13 @@ class ActorResponse(BaseModel):
     waist: int | None = None
     hip: int | None = None
     cup: str | None = None
-    overview: str | None = None
+    overview: str | None = Field(default=None, description="简介显示值: 翻译成功时是译文, 否则是原文")
+    overview_translation_status: OverviewTranslationStatus | None = Field(
+        default=None, description="简介翻译状态; 没有翻译记录, 或简介已被改动而与记录对不上时为空"
+    )
+    overview_translation: ActorOverviewTranslationResponse | None = Field(
+        default=None, description="简介翻译记录 (原文、来源、模型等), 仅详情"
+    )
     tagline: str | None = None
     image_urls: list[str] = Field(default_factory=list)
     provider_ids: dict[str, str] = Field(default_factory=dict)
@@ -160,6 +183,7 @@ __all__ = [
     "ActorGenderBatchResponse",
     "ActorListResponse",
     "ActorLocksRequest",
+    "ActorOverviewTranslationResponse",
     "ActorResponse",
     "ActorScrapeRequest",
     "ActorUpdateRequest",

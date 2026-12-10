@@ -888,7 +888,8 @@
           "genre_canonicalize": "收敛标签",
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
-          "nfo_tag_repair": "清理旧 NFO 标签"
+          "nfo_tag_repair": "清理旧 NFO 标签",
+          "actor_overview_translate": "翻译演员简介"
         },
         "$": {
           "options": {
@@ -916,7 +917,8 @@
             "genre_canonicalize": "收敛标签",
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
-            "nfo_tag_repair": "清理旧 NFO 标签"
+            "nfo_tag_repair": "清理旧 NFO 标签",
+            "actor_overview_translate": "翻译演员简介"
           }
         }
       },

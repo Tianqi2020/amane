@@ -101,7 +101,8 @@
     "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations",
     "tag_translate_leftover": "Translate leftover tags",
-    "nfo_tag_repair": "Clean legacy NFO tags"
+    "nfo_tag_repair": "Clean legacy NFO tags",
+    "actor_overview_translate": "Translate actor bios"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -363,6 +364,13 @@
       },
       "times_one": ", {{count}} time",
       "times_other": ", {{count}} times"
+    },
+    "actorOverview": {
+      "requested": "Selected {{value}}",
+      "translated": "Translated {{value}}",
+      "skipped": "Not needed {{value}}",
+      "unchanged": "Unchanged {{value}}",
+      "failed": "Failed {{value}}"
     }
   },
   "status": {
@@ -405,7 +413,8 @@
       "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations",
       "tag_translate_leftover": "Translate leftover tags",
-      "nfo_tag_repair": "Clean legacy NFO tags"
+      "nfo_tag_repair": "Clean legacy NFO tags",
+      "actor_overview_translate": "Translate actor bios"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -754,6 +763,16 @@
       "dry_run": {
         "label": "Dry run",
         "description": "Only translate and list; do not write the table, change the library or back up"
+      }
+    },
+    "actor_overview_translate": {
+      "actor_ids": {
+        "label": "Actor IDs",
+        "description": "Empty means all actors with a bio"
+      },
+      "force": {
+        "label": "Re-translate",
+        "description": "Ignore records and the cache and redo everything; off handles only untranslated or failed bios"
       }
     }
   },

@@ -18,6 +18,7 @@ from ..enums import ActorGender, SiteName
 from ..net.errors import FailureReason, SourceError
 from ..observability import current, invoke_source
 from ..observability.models import SiteOutcomeKind
+from .actor_overview_translate import overview_translate_followups
 from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -212,7 +213,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
             ),
-            followups=self._media_server_followups(pushed_actor_id),
+            followups=[
+                *overview_translate_followups(pushed_actor_id, saved.overview, self._config),
+                *self._media_server_followups(pushed_actor_id),
+            ],
         )
 
     async def _drop_foreign_results(self, actor_id: int, results: dict[SiteName, ActorMetadata | None]) -> None:

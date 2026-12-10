@@ -664,6 +664,59 @@ class Actor(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class OverviewTranslationStatus(StrEnum):
+    OK = "ok"
+    """译文已生成; ``Actor.overview`` 显示译文, 原文在 ``source_text``."""
+    FAILED = "failed"
+    """需要翻译但没拿到译文 (已自动重试一次); ``Actor.overview`` 仍是原文, 待重新翻译."""
+    SKIPPED = "skipped"
+    """无需翻译 (已是目标语言, 或没有目标语言); ``Actor.overview`` 就是原文."""
+
+
+class ActorOverviewFilter(StrEnum):
+    """演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介但还没有记录」."""
+
+    OK = "ok"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    PENDING = "pending"
+
+
+class ActorOverviewTranslation(SQLModel, table=True):
+    """演员简介的原文与翻译记录 (一个演员一行).
+
+    分层: ``source_*`` 是第一层 (站点抓来的原文, 带来源站与抓取时间, 不被译文覆盖); ``translated_text`` 与
+    ``model`` / ``prompt_digest`` / ``translated_at`` / ``status`` 是第二层 (本项目生成的译文及其复现信息).
+    ``Actor.overview`` 是由此派生的显示值: ``OK`` 时取 ``translated_text``, 其余取 ``source_text``.
+    """
+
+    __tablename__ = "actor_overview_translations"  # type: ignore[assignment]
+
+    actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", primary_key=True)
+    status: OverviewTranslationStatus = Field(nullable=False, index=True)
+    source_text: str = Field(sa_column=Column(Text, nullable=False))
+    """第一层: 站点原文 (规整空白后, 与当时写入 ``Actor.overview`` 的值一致)."""
+    source_site: str | None = None
+    """原文来自哪个站 (取自 ``Actor.field_sources['overview']``)."""
+    source_fetched_at: str | None = None
+    """原文所在站点快照的抓取时间 (取自 ``Actor.raw[站]['fetched_at']``, UTC ISO 8601)."""
+    translated_text: str | None = Field(default=None, sa_column=Column(Text))
+    target_lang: Language | None = None
+    model: str | None = None
+    """翻译时用的模型名."""
+    prompt_digest: str | None = None
+    """翻译时系统提示词的摘要 (SHA-256 前 12 位); 提示词 (含用户自定义) 变了摘要就变, 用来判断译文是否该重做."""
+    error_kind: str | None = None
+    """``failed`` 时的原因 (``TranslationFailureKind``)."""
+    error_status_code: int | None = None
+    attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
+    """累计尝试翻译的次数 (每次任务内部的自动重试不计)."""
+    translated_at: datetime | None = None
+    """最近一次翻译尝试的时间 (成功或失败)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class ActorAlias(SQLModel, table=True):
     """ID→名称一对多. ``(actor_id, name)`` 唯一; ``name`` 列不设全局唯一.
     不存展示名; 切换展示名须同时交换行 (旧展示名入表, 新展示名出表).
