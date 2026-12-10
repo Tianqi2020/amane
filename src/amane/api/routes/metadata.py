@@ -848,6 +848,10 @@ async def backfill_discard_movie_nfo(repo: RepoDep) -> MetadataDiscardTaskRespon
     不改数据库, 有进度、可取消; 结果 (补了几部、跳过几部及原因、Emby 自建 NFO 的提示) 留在任务记录里. 已有同类任务
     在排队或运行时 409.
     """
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+    ):
+        raise HTTPException(status_code=409, detail="测试模式撤回在排队或运行, 请等它结束后再补写 movie.nfo")
     active = await repo.list_tasks(
         statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.DISCARD_MOVIE_NFO,), limit=1
     )

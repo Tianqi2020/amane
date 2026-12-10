@@ -362,10 +362,8 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         present = [
             archive for archive in record.archives if await asyncio.to_thread(Path(archive.video.path).parent.is_dir)
         ]
-        # 先删 movie.nfo 副本, 再去标签: 反过来的话去标签会先把副本同步一遍.
-        mirrors = await remove_movie_nfos(
-            [(Path(archive.video.path).parent, libraries.get(archive.library_id)) for archive in present]
-        )
+        # 只清状态: 文件没放回, 影片仍是只剩预告片的样子, movie.nfo 副本保留 (Emby 靠它读元数据);
+        # 下面去「弃置」标签时经 NFO 写出口把副本同步成不带标签的版本.
         marks = [
             await _nfo_mark(Path(archive.video.path), libraries.get(archive.library_id), self._hot, discarded=False)
             for archive in present
@@ -378,8 +376,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 metadata_id=payload.metadata_id,
                 cleared_only=True,
                 nfo=_combine(marks),
-                movie_nfo=combine_mirror(mirrors) if mirrors else str(MirrorOutcome.NOT_FOUND),
-                notes=mirror_notes(mirrors),
+                movie_nfo=str(MirrorOutcome.UNCHANGED),
             ),
         )
 
