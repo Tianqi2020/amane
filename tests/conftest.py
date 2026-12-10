@@ -1,10 +1,11 @@
 """全局测试 fixtures"""
 
+import asyncio
 import io
 import os
 import stat
 import sys
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from ipaddress import ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -40,16 +41,20 @@ def _reset_watch_suspension() -> Iterator[None]:
     suspension.reset()
 
 
-@pytest.fixture(autouse=True)
-def _reset_trailer_sweep_state() -> Iterator[None]:
-    """预告片清理的节流时间与后台任务集合是模块级状态: 用例之间不互相带入, 用例结束后取消残留的后台清理."""
+@pytest_asyncio.fixture(autouse=True)
+async def _reset_trailer_sweep_state() -> AsyncGenerator[None]:
+    """预告片清理的节流时间、「正在关闭」标志与后台任务集合是模块级状态: 用例之间不互相带入;
+    用例结束后取消残留的后台清理并等它们真正结束 (异步夹具与用例同一事件循环, 取消后能 await)."""
     from amane.media import trailer_retention
 
     trailer_retention.reset_sweep_throttle()
     yield
-    for task in list(trailer_retention._background):
-        with suppress(RuntimeError):  # 事件循环已关闭
-            task.cancel()
+    current = asyncio.get_running_loop()
+    leftover = [task for task in list(trailer_retention._background) if task.get_loop() is current]
+    for task in leftover:
+        task.cancel()
+    if leftover:
+        await asyncio.gather(*leftover, return_exceptions=True)
     trailer_retention._background.clear()
     trailer_retention.reset_sweep_throttle()
 

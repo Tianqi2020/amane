@@ -2,10 +2,10 @@
 
 import asyncio
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -734,3 +734,153 @@ class TestRedownloadKeepsMatchingUpscale:
         assert row is not None
         assert "sr" not in row.meta
         assert resource_store.sr_path(row) is None
+
+
+class TestPurgeDecidesUnderLock:
+    """R3-3: 出处 / 保护的判断与删除在同一把 URL 锁里; R3-4: 原因由调用方传; R3-5: 已清过的行不重复计数."""
+
+    @staticmethod
+    async def _purge_while_row_gets_placed(
+        store: ResourceStore, tmp_path: Path, run: Callable[[], Coroutine[Any, Any, Any]]
+    ) -> Any:
+        """先占着该行的锁让清理排队, 在锁内给行加落盘记录, 再放行 (等于「判断之后、删除之前整理动了这行」)."""
+        assert await store.acquire(URL, cast("WebClient", _Client())) is not None
+        async with store._serialized(URL):
+            task = asyncio.create_task(run())
+            await asyncio.sleep(0.05)
+            assert not task.done()
+            async with store._write_session() as session:
+                from sqlmodel import select
+
+                from amane.db.models import Resource
+
+                row = (await session.exec(select(Resource).where(Resource.url == URL))).one()
+                row.meta = {
+                    **(row.meta or {}),
+                    "placed": [{"path": str(tmp_path / "lib.mp4"), "at": "2026-01-01T00:00:00+00:00"}],
+                }
+                session.add(row)
+                await session.commit()
+        return await task
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_purge_urls_placed_after_decision_keeps_record(
+        self, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        result = await self._purge_while_row_gets_placed(
+            resource_store, tmp_path, lambda: resource_store.purge_urls([URL], keep_provenance=True)
+        )
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.meta["placed"]  # 记录没被整行删
+        assert record.meta["local"]["state"] == LOCAL_OFFLOADED  # 只删了本机文件
+        assert result.removed == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_purge_urls_protect_placed_rechecked_under_lock(
+        self, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        result = await self._purge_while_row_gets_placed(
+            resource_store,
+            tmp_path,
+            lambda: resource_store.purge_urls([URL], keep_provenance=True, protect_placed=True),
+        )
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and resource_store.full_path(record).exists()  # 保护: 本机文件也不动
+        assert result.removed == 0
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_purge_unreferenced_placed_after_decision_keeps_record(
+        self, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        count = await self._purge_while_row_gets_placed(
+            resource_store, tmp_path, lambda: resource_store.purge_unreferenced(set(), set())
+        )
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.meta["placed"]
+        assert record.meta["local"]["state"] == LOCAL_OFFLOADED
+        assert count == 1
+
+    @pytest.mark.asyncio
+    async def test_reason_comes_from_caller(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        await resource_store.purge_urls([URL], keep_provenance=True, reason="data_page_clear:image_cache")
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.meta["local"]["reason"] == "data_page_clear:image_cache"
+
+    @pytest.mark.asyncio
+    async def test_default_reason_is_unreferenced(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        await resource_store.purge_unreferenced(set(), set())
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.meta["local"]["reason"] == "unreferenced"
+
+    @pytest.mark.asyncio
+    async def test_already_offloaded_row_not_counted_again(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        first = await resource_store.purge_urls([URL], keep_provenance=True)
+        assert (first.removed, first.freed_bytes) == (1, len(b"video-bytes"))
+        second = await resource_store.purge_urls([URL], keep_provenance=True)
+        assert (second.removed, second.freed_bytes) == (0, 0)  # 本机文件早已不在, 不再算「已清除」
+        assert await resource_store.get_by_url(URL) is not None
+
+
+class TestShutdownOrdering:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_schedule_refused_after_shutdown_begins(
+        self, resource_store: ResourceStore, repo: Repository
+    ) -> None:
+        trailer_retention.begin_sweep_shutdown()
+        assert schedule_trailer_sweep(resource_store, repo, _due_hot) is None
+        assert schedule_trailer_sweep(resource_store, repo, _due_hot, startup=True) is None
+        assert not trailer_retention._background
+        reset_sweep_throttle()  # 复位标志 (start_app 也这样做)
+        task = schedule_trailer_sweep(resource_store, repo, _due_hot)
+        assert task is not None
+        await task
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_aclose_cancels_sweeps_after_workers_and_before_engine_dispose(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        from amane.app.bootstrap import AppSession
+
+        order: list[str] = []
+        runtime = MagicMock()
+        runtime.event_bus.close_all = AsyncMock()
+        runtime.watcher_service = None
+        runtime.playback_factory = None
+        runtime.browser = None
+        runtime.web_client.close = AsyncMock()
+        runtime.translation_cache = None
+        runtime.semantic = None
+        runtime.embeddings = None
+        stop_workers = AsyncMock(side_effect=lambda: order.append("stop_workers"))
+        runtime.stop_workers = stop_workers
+        engine = MagicMock()
+        engine.dispose = AsyncMock(side_effect=lambda: order.append("dispose"))
+        feed, cron = MagicMock(), MagicMock()
+        feed.stop = AsyncMock()
+        cron.stop = AsyncMock()
+        idle = [asyncio.create_task(asyncio.sleep(0)) for _ in range(2)]
+        session = AppSession(
+            runtime=runtime,
+            _engine=engine,
+            _cron_scheduler=cron,
+            _cron_task=idle[0],
+            _feed_service=feed,
+            _feed_task=idle[1],
+        )
+
+        async def fake_cancel() -> None:
+            order.append("cancel_sweeps")
+
+        import amane.app.bootstrap as bootstrap_mod
+
+        original_cancel = bootstrap_mod.cancel_background_sweeps
+        bootstrap_mod.cancel_background_sweeps = fake_cancel  # type: ignore[assignment]
+        try:
+            await session.aclose()
+        finally:
+            bootstrap_mod.cancel_background_sweeps = original_cancel
+            reset_sweep_throttle()
+        assert order == ["stop_workers", "cancel_sweeps", "dispose"]

@@ -331,6 +331,7 @@ async def test_clear_unreferenced_resources_keeps_provenance_rows(
         assert resp.status_code == 200
         kept = await store.get_by_url(STALE_URL)
         assert kept is not None and kept.meta["placed"] and kept.meta["local"]["state"] == "offloaded"
+        assert kept.meta["local"]["reason"] == "data_page_clear:unreferenced_resources"  # 原因记数据页清除而非整理清理
         assert not stale_file.exists()
         assert lib.is_file()
         assert await store.get_by_url(other) is None  # 不带出处的整行删
