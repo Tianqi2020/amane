@@ -81,7 +81,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         run = _Run()
         pending: list[SeriesRef] = []
         catalog_ids: list[int] = []
-        refresh_all = payload.series_id is None and payload.catalog_id is None
+        refresh_all = payload.series_id is None and payload.catalog_id is None and not payload.subscribed_only
 
         if payload.catalog_id is not None:
             if await self._repo.get_series_catalog(payload.catalog_id) is None:
@@ -96,6 +96,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 pending = [ref]
             else:
                 catalog_ids = [existing]
+        elif payload.subscribed_only:
+            catalog_ids = await self._repo.list_series_catalog_ids(subscribed_only=True)
         else:
             pending = await self._repo.list_series_without_catalog()
             catalog_ids = await self._repo.list_series_catalog_ids()
@@ -113,6 +115,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 resolved_ids.append(resolved)
         # 全部刷新: 刚建的清单也在内, 以解析之后的清单表为准; 单个系列只刷新它自己的.
         catalog_ids = await self._repo.list_series_catalog_ids() if refresh_all else [*catalog_ids, *resolved_ids]
+        if payload.subscribe:
+            await self._repo.set_series_catalogs_subscribed(catalog_ids, True)
         for catalog_id in catalog_ids:
             if run.aborted:
                 break

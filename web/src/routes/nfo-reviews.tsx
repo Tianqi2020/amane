@@ -2,6 +2,7 @@ import {
   Badge,
   Box,
   Button,
+  Checkbox,
   Group,
   Modal,
   SegmentedControl,
@@ -14,10 +15,11 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, stripSearchParams } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { z } from "zod";
 import {
   listNfoReviewsOptions,
   listNfoReviewsQueryKey,
@@ -30,13 +32,29 @@ import type {
   NfoReviewStatus,
 } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
+import {
+  FacetDedupReviews,
+  useFacetDedupPendingCount,
+} from "@/components/reviews/facet-dedup-reviews";
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
+import { RetryToolbar } from "@/components/reviews/retry-toolbar";
+import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 
-export const Route = createFileRoute("/nfo-reviews")({ component: NfoReviewsPage });
+const TABS = ["nfo", "series", "duplicates", "identity", "facetDedup"] as const;
+
+const nfoReviewsSearchSchema = z.object({
+  tab: z.enum(TABS).catch("nfo").default("nfo"),
+});
+
+export const Route = createFileRoute("/nfo-reviews")({
+  validateSearch: nfoReviewsSearchSchema,
+  search: { middlewares: [stripSearchParams({ tab: "nfo" })] },
+  component: NfoReviewsPage,
+});
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "llm", "manual"] as const satisfies readonly NfoReviewStatus[];
@@ -218,15 +236,37 @@ function CustomDialog({
 
 function NfoReviewsPage() {
   const { t } = useTranslation("nfoReviews");
+  const { tab } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const dedupPending = useFacetDedupPendingCount();
   return (
     <Stack gap="md">
       <Title order={2}>{t("title")}</Title>
-      <Tabs defaultValue="nfo" keepMounted={false}>
+      <Tabs
+        value={tab}
+        onChange={(v) => {
+          const next = TABS.find((x) => x === v);
+          if (next != null) void navigate({ search: { tab: next } });
+        }}
+        keepMounted={false}
+      >
         <Tabs.List>
           <Tabs.Tab value="nfo">{t("tabs.nfo")}</Tabs.Tab>
           <Tabs.Tab value="series">{t("tabs.series")}</Tabs.Tab>
           <Tabs.Tab value="duplicates">{t("tabs.duplicates")}</Tabs.Tab>
           <Tabs.Tab value="identity">{t("tabs.identity")}</Tabs.Tab>
+          <Tabs.Tab
+            value="facetDedup"
+            rightSection={
+              dedupPending > 0 ? (
+                <Badge size="sm" circle>
+                  {dedupPending}
+                </Badge>
+              ) : undefined
+            }
+          >
+            {t("tabs.facetDedup")}
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts />
@@ -240,6 +280,9 @@ function NfoReviewsPage() {
         <Tabs.Panel value="identity" pt="md">
           <IdentityReviews />
         </Tabs.Panel>
+        <Tabs.Panel value="facetDedup" pt="md">
+          <FacetDedupReviews />
+        </Tabs.Panel>
       </Tabs>
     </Stack>
   );
@@ -251,12 +294,37 @@ function NfoConflicts() {
   const [status, setStatus] = useState<NfoReviewStatus>("pending");
   const [page, setPage] = useState(1);
   const [customTarget, setCustomTarget] = useState<NfoReviewItem | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const retry = useReviewRetry();
 
   const { data, isLoading } = useQuery(
     listNfoReviewsOptions({ query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE } }),
   );
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  const canRetry = status === "pending";
+  const allOnPage = items.length > 0 && items.every((i) => selected.has(i.id));
+
+  function toggle(id: number, on: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  /** 表头复选框只作用于本页, 不动其它页已选的条目. */
+  function togglePage(on: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const i of items) {
+        if (on) next.add(i.id);
+        else next.delete(i.id);
+      }
+      return next;
+    });
+  }
 
   const resolve = useMutation({
     ...resolveNfoReviewMutation(),
@@ -295,9 +363,18 @@ function NfoConflicts() {
           if (next == null) return;
           setStatus(next);
           setPage(1);
+          setSelected(new Set());
         }}
         data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
       />
+      {canRetry && (
+        <RetryToolbar
+          retry={retry}
+          kind="field"
+          selected={[...selected]}
+          onAccepted={() => setSelected(new Set())}
+        />
+      )}
       {items.length === 0 && !isLoading ? (
         <Text c="dimmed" ta="center" py="xl">
           {t("empty")}
@@ -307,17 +384,38 @@ function NfoConflicts() {
           <Table verticalSpacing="sm" highlightOnHover miw={900}>
             <Table.Thead>
               <Table.Tr>
+                {canRetry && (
+                  <Table.Th w={36}>
+                    <Checkbox
+                      size="xs"
+                      aria-label={t("retry.selectAll")}
+                      checked={allOnPage}
+                      indeterminate={!allOnPage && items.some((i) => selected.has(i.id))}
+                      onChange={(e) => togglePage(e.currentTarget.checked)}
+                    />
+                  </Table.Th>
+                )}
                 <Table.Th w={150}>{t("columns.number")}</Table.Th>
                 <Table.Th w={100}>{t("columns.field")}</Table.Th>
                 <Table.Th>{t("columns.nfo")}</Table.Th>
                 <Table.Th>{t("columns.online")}</Table.Th>
                 <Table.Th w={180}>{t("columns.verdict")}</Table.Th>
-                <Table.Th w={260}>{t("columns.actions")}</Table.Th>
+                <Table.Th w={320}>{t("columns.actions")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {items.map((item) => (
                 <Table.Tr key={item.id}>
+                  {canRetry && (
+                    <Table.Td>
+                      <Checkbox
+                        size="xs"
+                        aria-label={t("retry.select")}
+                        checked={selected.has(item.id)}
+                        onChange={(e) => toggle(item.id, e.currentTarget.checked)}
+                      />
+                    </Table.Td>
+                  )}
                   <Table.Td>
                     <Link
                       to="/meta/$metadataId"
@@ -369,7 +467,7 @@ function NfoConflicts() {
                       <Button
                         size="compact-xs"
                         variant="light"
-                        disabled={resolve.isPending}
+                        disabled={resolve.isPending || retry.isBusyField(item.id)}
                         onClick={() => choose(item, "nfo")}
                       >
                         {t("actions.useNfo")}
@@ -377,7 +475,7 @@ function NfoConflicts() {
                       <Button
                         size="compact-xs"
                         variant="light"
-                        disabled={resolve.isPending}
+                        disabled={resolve.isPending || retry.isBusyField(item.id)}
                         onClick={() => choose(item, "online")}
                       >
                         {t("actions.useOnline")}
@@ -386,7 +484,7 @@ function NfoConflicts() {
                         <Button
                           size="compact-xs"
                           variant="light"
-                          disabled={resolve.isPending}
+                          disabled={resolve.isPending || retry.isBusyField(item.id)}
                           onClick={() => choose(item, "union")}
                         >
                           {t("actions.union")}
@@ -395,11 +493,22 @@ function NfoConflicts() {
                       <Button
                         size="compact-xs"
                         variant="default"
-                        disabled={resolve.isPending}
+                        disabled={resolve.isPending || retry.isBusyField(item.id)}
                         onClick={() => setCustomTarget(item)}
                       >
                         {t("actions.custom")}
                       </Button>
+                      {item.status === "pending" && (
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          loading={retry.isBusyField(item.id)}
+                          disabled={retry.submitting}
+                          onClick={() => retry.retry({ field_review_ids: [item.id] })}
+                        >
+                          {retry.isBusyField(item.id) ? t("retry.retrying") : t("retry.button")}
+                        </Button>
+                      )}
                     </Group>
                   </Table.Td>
                 </Table.Tr>

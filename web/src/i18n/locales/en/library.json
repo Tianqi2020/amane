@@ -18,6 +18,10 @@
       "remove": {
         "label": "Remove dead entries",
         "desc": "Delete records for files that no longer exist on disk"
+      },
+      "probe": {
+        "label": "Read video info",
+        "desc": "Read the duration of files that have none yet (headers only; concurrency is in Settings), then check durations against the listed runtime. Files that already have one are skipped; run it again to continue after an interruption"
       }
     }
   },
@@ -48,6 +52,7 @@
       "file_marks": "Update file marks",
       "duplicate": "Duplicate review",
       "restore": "Restore",
+      "poster_upscale": "Poster upscale",
       "unknown": "Other"
     }
   },
@@ -150,6 +155,8 @@
     "organizeToHint": "Organized titles are moved into this folder; leave empty to organize inside this library. Pick an existing library, or browse for a new folder (a library is created on save, with no watching and no auto organize)",
     "misfitTo": "Correct to",
     "misfitToHint": "Titles in the wrong library (a series title in a single-title library, a single title in a series library) are organized into this folder. Pick an existing library, or browse for a new folder (a library is created on save)",
+    "outputIgnoredNotice": "An organize destination is set: organizing writes files by the destination library's path templates, link, NFO and resource-copy settings, so these settings of this library do not apply. The organize method, trailer and blacklist rules, minimum file size, subtitle extensions and series check still use this library.",
+    "misfitOutputNote": "Titles in the wrong library are written by the correction library's templates.",
     "pathPlaceholder": "Pick a library, or type / browse for a folder"
   },
   "ingest": {
@@ -170,11 +177,11 @@
   "fieldPatterns": "Patterns",
   "fieldPatternsHint": "Comma-separated wildcards, e.g. *.mp4,*.mkv",
   "fieldTrailerPattern": "Trailer filename regex",
-  "fieldTrailerPatternHint": "Matches are treated as trailers and skipped during scan and watch",
+  "fieldTrailerPatternHint": "Matches are treated as trailers and skipped during scan and watch. Files already registered are only re-evaluated after a rescan",
   "fieldBlacklistPatterns": "File blacklist regexes",
-  "fieldBlacklistPatternsHint": "One regex per line; matches are treated as unwanted files and listed as cleanup candidates",
+  "fieldBlacklistPatternsHint": "One regex per line; matches are treated as unwanted files and listed as cleanup candidates. Files already registered are only re-evaluated after a rescan",
   "fieldMinFileSize": "Minimum video size",
-  "fieldMinFileSizeHint": "Videos smaller than this are treated as unwanted files and listed as cleanup candidates",
+  "fieldMinFileSizeHint": "Videos smaller than this are treated as unwanted files and listed as cleanup candidates. Files already registered are only re-evaluated after a rescan",
   "fieldSubtitleExtensions": "Subtitle extensions",
   "fieldSubtitleExtensionsHint": "Comma-separated",
   "fieldMoveMode": "Organize Mode",
@@ -194,6 +201,7 @@
     "symlink": "Symbolic Link"
   },
   "fieldVideoTemplate": "Video Path Template",
+  "singleSeriesTemplateError": "A single-title library only takes films without a series, so {series} in a template would become Unknown. Remove {series} from the template or change the library type.",
   "fieldVideoTemplateHint": "Relative or absolute path; see placeholder badges below",
   "fieldLinkTemplate": "Link Path Template",
   "fieldLinkTemplateHint": "Organize creates an STRM file or symbolic link here. Must be an absolute path outside the library",

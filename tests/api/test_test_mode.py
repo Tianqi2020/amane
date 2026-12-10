@@ -10,6 +10,7 @@ from amane.db.models import TaskStatus, TaskType
 from amane.library import fsops
 from amane.library.journal import get_journal
 from amane.library.rules import UNDO_DIRNAME
+from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -183,6 +184,7 @@ async def test_residues_survive_commit_and_clear_removes_only_unrecorded(client:
     assert not (root / UNDO_DIRNAME).exists()
 
 
+@requires_symlink
 @pytest.mark.asyncio(loop_scope="function")
 async def test_clear_residues_refuses_symlinks_and_is_blocked_by_running_undo(
     client: AsyncClient, repo: Repository, safe_path: Path, stop_worker: None
@@ -194,10 +196,7 @@ async def test_clear_residues_refuses_symlinks_and_is_blocked_by_running_undo(
     (outside / "keep.txt").write_text("keep")
     link = root / UNDO_DIRNAME / "9-00000000"
     link.parent.mkdir()
-    try:
-        link.symlink_to(outside, target_is_directory=True)
-    except OSError:
-        pytest.skip("无符号链接权限")
+    link.symlink_to(outside, target_is_directory=True)
     assert (await client.get("test-mode")).json()["residues"] == []
     assert (await client.post("test-mode/clear-residues")).json() == {"removed": 0, "failed": []}
     assert (outside / "keep.txt").read_text() == "keep"
@@ -225,3 +224,14 @@ async def test_status_and_clear_agree_on_stores_of_failed_preserve(client: Async
     assert (await client.get("test-mode")).json()["residues"] == []
     assert (await client.post("test-mode/clear-residues")).json() == {"removed": 0, "failed": []}
     assert stored.parent.is_dir()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_config_switch_toggles_journal_and_status(client: AsyncClient) -> None:
+    """test_mode.enabled: 经 PATCH /config 修改后, 账本的启用状态与 /test-mode 的 enabled 随之改变."""
+    seen: dict[bool, tuple[bool, bool]] = {}
+    for enabled in (True, False):
+        resp = await client.patch("config", json={"test_mode": {"enabled": enabled}})
+        assert resp.status_code == 200
+        seen[enabled] = (get_journal().active, (await client.get("test-mode")).json()["enabled"])
+    assert seen == {True: (True, True), False: (False, False)}

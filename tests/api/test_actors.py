@@ -263,11 +263,7 @@ class TestActorsApi:
             Image.new("RGB", (800, 538), "blue").save(dest)
             return True
 
-        async def fake_resolve(url: str, **kwargs: object) -> str:
-            return url
-
         app.state.runtime.web_client.download = fake_download  # type: ignore[method-assign]
-        app.state.runtime.web_client.resolve_final_url = fake_resolve  # type: ignore[method-assign]
 
         first = await client.post(
             f"actors/{actor_id}/crop-avatar", json={"left": 0, "top": 0, "right": 400, "bottom": 538}

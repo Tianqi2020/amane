@@ -9,7 +9,6 @@
 
 import asyncio
 import copy
-import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,18 +20,46 @@ from structlog.contextvars import bind_contextvars
 from ..config.manager import LANG_METADATA_FIELD_SET
 from ..crawlers.hint import hint_conflict
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
+from ..crawlers.number_routing import number_prefixes
+from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
 from ..db.facet_rules import ResolvedField, RuleEntry, RulesByKind, resolve_field_value
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
-from ..observability import current, invoke_source
+from ..net.errors import FailureReason
+from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..utils.language import is_garbled, looks_chinese_not_japanese
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
+from .actor_merge import (
+    JAVLIBRARY_ACTOR_DISPLAY_CAP,
+    ActorEntity,
+    gender_key,
+    is_capped_javlibrary,
+    lists_overlap,
+    merge_actor_lists,
+)
+from .disagreement import find_field_disagreements
+from .identity import (
+    AUTHORITATIVE_SITES,
+    FALLBACK_DIMENSION,
+    Relation,
+    SiteExclusion,
+    SiteView,
+    build_views,
+    compare_views,
+    exclusions_by_key,
+    judge_new_sites,
+    judge_sites,
+)
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
 type RuleQuery = Mapping[FacetKind, Sequence[str]]
 type LoadRules = Callable[[RuleQuery], Coroutine[Any, Any, RulesByKind | None]]
+# 按名字查演员库里的实体 id (展示名或别名命中); 用来判断不同艺名是否同一人. 查不到的名字可以不出现在结果里.
+type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -127,6 +154,10 @@ def compile_priority(
 
 
 class CrawlerLike(Protocol):
+    # 可选: 来源提供 ``accepts(query) -> bool`` 时, 引擎对返回 ``False`` 的番号跳过它 (片商专属站按番号前缀路由);
+    # 没有该方法的来源 (插件等) 一律参与.
+    # 再可选: ``routes_by_prefix() -> bool`` 为真的来源是「按番号前缀路由」的专属站; 被前缀跳过且所有其它来源都没有可用结果时,
+    # 引擎对它们做一次兜底放行 (见 ``execute_graph``).
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None: ...
 
 
@@ -140,6 +171,7 @@ async def aggregate(
     multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -154,6 +186,7 @@ async def aggregate(
         on_progress=on_progress,
         deferred_sites=deferred_sites,
         load_rules=load_rules,
+        load_actor_identity=load_actor_identity,
     )
 
     if not state.fetched:
@@ -165,11 +198,24 @@ async def aggregate(
             sites_queried=state.sites_queried,
             raw={},
             log="",
+            skipped_by_prefix=_site_names(state.skipped_by_prefix),
+            fallback_sites=_site_names_of_keys(state, state.fallback_sites),
+            fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         )
 
-    raw: dict[str, dict] = {k: v.model_dump() for k, v in state.fetched.items() if v is not None}
+    # 被排除站的快照不进 raw: 下游按 raw 现算的路径 (旧 NFO 比对证据、审核页各来源值、手动选来源、标签译名)
+    # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里.
+    raw: dict[str, dict] = {
+        k: v.model_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
+    }
 
     _sanitize_aggregated_lists(state.result)
+    warnings = actor_completeness_warnings(
+        raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors), state.primary_actors
+    )
+    warnings.extend(state.actor_merge_warnings)
+    for text in warnings:
+        current().warning("actors may be incomplete", number=query.number, detail=text)
 
     return AggregateResult(
         metadata=state.result,
@@ -177,8 +223,66 @@ async def aggregate(
         failed_sites=list(state.failed),
         sites_queried=state.sites_queried,
         raw=raw,
-        log="",
+        log="\n".join(warnings),
+        warnings=warnings,
+        primary_actors=state.primary_actors,
+        actor_sources=state.actor_sources,
+        excluded_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.excluded)],
+        field_disagreements=state.disagreements,
+        identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
+        skipped_by_prefix=_site_names(state.skipped_by_prefix),
+        fallback_sites=_site_names_of_keys(state, state.fallback_sites),
+        fallback_hits=_site_names_of_keys(state, state.fallback_hits),
     )
+
+
+def _site_names(nodes: Sequence[FetchNode]) -> list[str]:
+    """节点去重后的站名 (同站多个语言节点合一), 保持首次出现顺序."""
+    return list(dict.fromkeys(node.site for node in nodes))
+
+
+def _site_names_of_keys(state: ExecutionState, keys: Sequence[SourceKey]) -> list[str]:
+    by_key = {node.cache_key: node.site for node in state.skipped_by_prefix}
+    return list(dict.fromkeys(by_key.get(key, key) for key in keys))
+
+
+def actor_completeness_warnings(
+    raw: Mapping[str, Mapping[str, Any]],
+    final_source: str | None = None,
+    final_count: int | None = None,
+    primary_names: Sequence[str] | None = None,
+) -> list[str]:
+    """演员名单可能被站点截断时返回「演员可能不全」提示, 否则空列表.
+
+    javlibrary 每部最多只列 10 人: 快照 (``raw``) 里有 javlibrary 恰为 10 人的来源, 且最终名单不比 10 人更长
+    (``final_count`` 未给出时按不更长算) 就提示 —— 不论它有没有被采用: 只有它给演员, 它是超集来源,
+    或者它没被采用而别的来源名单也不超过 10 人, 都可能漏人. 链上的 javbus / javdb 等来源本就参与取值,
+    所以这里只做标记, 不另发补查请求.
+    """
+    cap = JAVLIBRARY_ACTOR_DISPLAY_CAP
+    capped = [key for key, data in raw.items() if is_capped_javlibrary(key, data.get("actors") or [])]
+    # 与主选名单零交集的 javlibrary 是误配 (不参与取值), 不提示.
+    if primary_names:
+        capped = [
+            key
+            for key in capped
+            if lists_overlap(primary_names, [a.get("name", "") for a in raw[key]["actors"]]) or key == final_source
+        ]
+    if not capped or (final_count is not None and final_count > cap):
+        return []
+    others = [key for key, data in raw.items() if data.get("actors") and key not in capped]
+    if not others:
+        return [f"演员可能不全: 只有 {capped[0]} 给出演员且恰为 {cap} 人, 该站每部最多只列 {cap} 位"]
+    used = f"名单取自 {final_source}" if final_source is not None else "名单取自其它来源"
+    return [f"演员可能不全: {capped[0]} 恰为 {cap} 人 (该站每部最多只列 {cap} 位), {used}"]
+
+
+def _unique_exclusions(excluded: Mapping[SourceKey, SiteExclusion]) -> list[SiteExclusion]:
+    """按站去重 (同站多个语言节点共用一条排除), 保持首次出现顺序."""
+    seen: dict[str, SiteExclusion] = {}
+    for exclusion in excluded.values():
+        seen.setdefault(exclusion.site, exclusion)
+    return list(seen.values())
 
 
 def _resolved_scalar_count(result: AggregatedMetadata) -> int:
@@ -191,8 +295,40 @@ class ExecutionState:
 
     fetched: dict[SourceKey, MediaMetadata | None] = _f(default_factory=dict)
     failed: list[SourceKey] = _f(default_factory=list)
+    actor_identity: dict[str, ActorEntity] = _f(default_factory=dict)
+    """演员名 → 演员库里按展示名 / 别名命中的实体 (id 与已知性别); 没有演员库的场合为空."""
+    primary_actors: list[str] = _f(default_factory=list)
+    """合并前主选来源的原始名单 (身份审核看「演员有没有交集」用它, 不用合并后的名单)."""
+    actor_sources: dict[str, list[str]] = _f(default_factory=dict)
+    """合并时补入的人 → 给出他的来源."""
+    actor_merge_warnings: list[str] = _f(default_factory=list)
+    """演员合并遇到分不清的情形时记下的提示."""
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
+    excluded: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """站级身份核对排除的节点. ``fetched`` 仍保留它们的结果 (``raw`` 快照要复用), 取值一律走 ``usable``."""
+    main_sites: tuple[str, ...] = ()
+    """第一段核对定下的主群, 第二段新站拿它做比对."""
+    first_site: str | None = None
+    """第一段里路由顺序第一个有结果的站."""
+    identity_frozen: bool = False
+    """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
+    deferred: dict[str, SiteExclusion] = _f(default_factory=dict)
+    """第一段推迟确定排除的站 (单权威锚 + 聚合站扎堆, 已记成存疑): 第二段权威站与锚同一片时改成确定排除."""
+    disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
+    """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
+    disagreements: list[dict[str, Any]] = _f(default_factory=list)
+    skipped_by_prefix: list[FetchNode] = _f(default_factory=list)
+    """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
+    fallback_sites: list[SourceKey] = _f(default_factory=list)
+    """兜底放行的节点 (缓存键): 其它来源全无可用结果时对 ``skipped_by_prefix`` 补查的那一轮."""
+    fallback_hits: list[SourceKey] = _f(default_factory=list)
+    """兜底放行后取到结果 (且番号核对通过) 的节点."""
+
+    @property
+    def usable(self) -> dict[SourceKey, MediaMetadata | None]:
+        """取值用的结果视图: 被排除的节点记成空结果 (键仍在, 不会中断字段链)."""
+        return {key: (None if key in self.excluded else data) for key, data in self.fetched.items()}
 
     def __post_init__(self):
         if not self.result.number:
@@ -207,6 +343,7 @@ async def execute_graph(
     on_progress: ProgressCallback | None = None,
     deferred_sites: frozenset[SourceName] = frozenset(),
     load_rules: LoadRules | None = None,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -231,7 +368,9 @@ async def execute_graph(
 
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
+    _check_identity(graph, state, first)
     rules = await _load_rules(load_rules, graph, state, queried)
+    await _load_actor_identity(load_actor_identity, graph, state)
     _resolve_scalars(graph, state, rules)
     await _report_progress(on_progress, state, first, field_total)
 
@@ -239,16 +378,332 @@ async def execute_graph(
         # 链上未执行的节点会中断对应字段, 第二段结果不会被段间解析抢先定值.
         partial = copy.deepcopy(state.result)
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
-        _assemble_url_fields(graph, state.fetched, partial, cache_keys={node.cache_key for node in first})
+        _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
+        if _check_identity(graph, state, second):
+            # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
+            state.result = AggregatedMetadata(number=state.number)
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
         rules = await _load_rules(load_rules, graph, state, queried, base=rules)
+        await _load_actor_identity(load_actor_identity, graph, state)
         _resolve_scalars(graph, state, rules)
         await _report_progress(on_progress, state, second, field_total)
 
+    fallback_nodes = _fallback_candidates(state, query, crawlers)
+    if fallback_nodes:
+        rules = await _fallback_round(
+            state,
+            fallback_nodes,
+            graph,
+            query,
+            crawlers,
+            snapshots,
+            deferred,
+            load_rules,
+            load_actor_identity,
+            queried,
+            rules,
+        )
+        await _report_progress(on_progress, state, fallback_nodes, field_total)
+
     _assemble_aggregate_fields(graph, state)
-    _fill_actor_genders(state.result, state.fetched)
+    _fill_actor_genders(state.result, state.usable)
+    state.disagreements = find_field_disagreements(
+        state.result,
+        [(node.site, node.cache_key) for node in graph.nodes],
+        state.usable,
+    )
+    if state.disagreements:
+        current().info(
+            "field disagreements recorded",
+            number=query.number,
+            fields=[item["field"] for item in state.disagreements],
+        )
     return state
+
+
+#: 通用站的这两种失败是「站点确实没有这部」的确定答复; 网络 / 过盾 / 年龄验证 / 限流等是「没问成」, 不能据此断定前缀表漏了.
+_DEFINITE_MISS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+
+
+def _has_definite_miss(state: ExecutionState) -> bool:
+    """已查询的站里是否至少有一个给出了确定的「没有」. 当前没有任务记录器 (拿不到失败原因) 时按有处理.
+
+    统计的是所有查过的站, 不只通用站: r18dev 这类本地库断网时也会答「没有」, 所以它单独不足以说明
+    网络是通的; 这条只是排除「全部是网络 / 过盾 / 年龄验证类错误」的情形, 不是网络可用的证明.
+    """
+    if get_recorder() is None:
+        return True
+    return any(
+        row.outcome is SiteOutcomeKind.FAILED and row.reason in _DEFINITE_MISS and not row.fallback_route
+        for row in current().site_outcomes(include_unqueried=True)
+    )
+
+
+def _fallback_candidates(
+    state: ExecutionState, query: SearchQuery, crawlers: Mapping[str, CrawlerLike]
+) -> list[FetchNode]:
+    """要兜底放行的节点; 不满足条件返回空列表 (并记一条日志说明为什么没放行).
+
+    条件: 有按前缀被跳过的专属站; 所有来源都没有可用结果; 番号取得出前缀 (取不出多半不是厂牌番号, 放出去只会乱搜);
+    已查询的站 (含 r18dev 这类本地库) 至少有一个给出确定的「没有」 (全是网络 / 过盾类错误时不是前缀表的问题); 站点设置没关兜底.
+    """
+    if not state.skipped_by_prefix or any(state.usable.values()):
+        return []
+    if not number_prefixes(query.number):
+        current().info("fallback route skipped: number has no prefix", number=query.number)
+        return []
+    if not _has_definite_miss(state):
+        current().info("fallback route skipped: no definite miss from generic sources", number=query.number)
+        return []
+    nodes: list[FetchNode] = []
+    for node in state.skipped_by_prefix:
+        enabled = getattr(crawlers.get(node.site), "fallback_enabled", None)
+        if enabled is None or enabled():
+            nodes.append(node)
+    return nodes
+
+
+def _same_film_number(found: str | None, query: str) -> bool:
+    """兜底站返回的番号与检索番号是否同一部: ``number_match`` 非 NONE, 或字母前缀与数值都相同 (站点补零写法)."""
+    if not found:
+        return False
+    if number_match(found, query) is not NumberMatch.NONE:
+        return True
+    left, right = prefix_digits(found), prefix_digits(query)
+    return left is not None and left == right
+
+
+async def _fallback_round(
+    state: ExecutionState,
+    nodes: list[FetchNode],
+    graph: FetchGraph,
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    deferred: set[str],
+    load_rules: LoadRules | None,
+    load_actor_identity: LoadActorIdentity | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> RulesByKind | None:
+    """兜底放行: 其它来源都失败 / 无结果时, 对按番号前缀被跳过的专属站再试一次 (只一轮, 不再递归).
+
+    前缀表是离线导出的, 新厂牌 / 新前缀不在表里时只靠前缀路由会静默漏刮. 放行的站仍走各自的限流.
+    前缀路由本来就是为了防止专属站对不属于它的番号乱匹配, 所以放行结果必须核对番号: 与检索番号不是同一部的
+    当作空结果丢弃. 最终结果只来自兜底站时没有别的来源印证, 一律记成身份待审.
+    """
+    state.fallback_sites = [node.cache_key for node in nodes]
+    current().warning(
+        "no usable result, retrying sources skipped by number prefix",
+        number=query.number,
+        sites=[node.site for node in nodes],
+    )
+    for node in nodes:
+        state.fetched.pop(node.cache_key, None)
+    groups = [
+        [node for node in nodes if node.site not in deferred],
+        [node for node in nodes if node.site in deferred],
+    ]
+    for index, group in enumerate(groups):
+        if not group:
+            continue
+        partial = copy.deepcopy(state.result) if index else None
+        await _fetch_phase(state, group, query, crawlers, snapshots, partial, routed=False)
+        _discard_mismatched(state, group, query)
+        _check_identity(graph, state, group)
+    for node in nodes:
+        current().note_fallback_route(node.cache_key)
+    state.fallback_hits = [node.cache_key for node in nodes if state.fetched.get(node.cache_key) is not None]
+    _mark_fallback_disputes(state, nodes, query.number)
+    rules = await _load_rules(load_rules, graph, state, queried, base=rules)
+    await _load_actor_identity(load_actor_identity, graph, state)
+    _resolve_scalars(graph, state, rules)
+    return rules
+
+
+def _discard_mismatched(state: ExecutionState, nodes: Sequence[FetchNode], query: SearchQuery) -> None:
+    for node in nodes:
+        data = state.fetched.get(node.cache_key)
+        if data is None or _same_film_number(data.number, query.number):
+            continue
+        current().warning(
+            "fallback result number mismatch",
+            site=node.site,
+            found=data.number,
+            number=query.number,
+        )
+        state.fetched[node.cache_key] = None
+        if node.cache_key not in state.failed:
+            state.failed.append(node.cache_key)
+        current().record_site_outcome(
+            site=node.cache_key,
+            outcome=SiteOutcomeKind.FAILED,
+            reason=FailureReason.NO_USABLE_METADATA,
+            detail="fallback result number mismatch",
+        )
+
+
+def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode], number: str) -> None:
+    """兜底站取到了结果: 它是唯一来源, 没有别的站印证 (含前缀表没收这个厂牌), 记成存疑待审, 不走自动整理."""
+    keys_by_site: dict[str, list[str]] = {}
+    for node in nodes:
+        if state.fetched.get(node.cache_key) is not None and node.cache_key not in state.excluded:
+            keys_by_site.setdefault(node.site, []).append(node.cache_key)
+    for site, keys in keys_by_site.items():
+        if site in state.disputed:
+            state.disputed[site].dimensions.append(FALLBACK_DIMENSION)
+            continue
+        state.disputed[site] = SiteExclusion(
+            site=site,
+            main_sites=[],
+            conflicts_with=[],
+            dimensions=[FALLBACK_DIMENSION],
+            comparisons={},
+            # 带 site 的差异行: 身份待审按它判断「这个站上次标出过」, 下次重刮没有存疑时才会自动清掉.
+            differences=[{"site": site, "field": FALLBACK_DIMENSION, "nfo": None, "online": number}],
+            needs_review=True,
+            cache_keys=keys,
+        )
+
+
+def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:
+    """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
+    views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
+    if not views:
+        return False
+    if state.identity_frozen:
+        return _resolve_deferred(graph, state, views, phase_nodes)
+    if state.main_sites:
+        by_site = {
+            v.site: v
+            for v in build_views(
+                (node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
+            )
+        }
+        main_views = [by_site[site] for site in state.main_sites if site in by_site]
+        found, disputed = judge_new_sites(views, main_views, state.first_site)
+    else:
+        judgement = judge_sites(views)
+        state.main_sites = judgement.main
+        state.identity_frozen = not judgement.settled
+        state.first_site = views[0].site
+        state.deferred = dict(judgement.deferred)
+        found, disputed = judgement.excluded, judgement.disputed
+    # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
+    reopened = bool(state.excluded) and any(site in AUTHORITATIVE_SITES for site in disputed)
+    if reopened:
+        _reopen_exclusions(state)
+        found = {}
+    keys = [(node.site, node.cache_key) for node in phase_nodes]
+    state.excluded.update(exclusions_by_key(found, keys))
+    state.disputed.update(disputed)
+    for exclusion in found.values():
+        current().warning(
+            "source excluded by identity check",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
+        )
+    for exclusion in disputed.values():
+        current().warning(
+            "source identity disputed, nothing excluded",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
+        )
+    return reopened
+
+
+def _reopen_exclusions(state: ExecutionState) -> None:
+    """撤销已确定的排除: 全部转为存疑 (取值与 raw 照旧, 记身份待审), 推迟的也不再裁定, 冻结后续核对."""
+    for exclusion in state.excluded.values():
+        exclusion.needs_review = True
+        state.disputed[exclusion.site] = exclusion
+    state.excluded.clear()
+    state.deferred = {}
+    state.identity_frozen = True
+
+
+def _resolve_deferred(
+    graph: FetchGraph, state: ExecutionState, views: Sequence[SiteView], phase_nodes: Sequence[FetchNode]
+) -> bool:
+    """第一段冻结时, 第二段的权威站仍与锚比对: 判同一片 => 推迟的那群聚合站改为确定排除 (返回 True, 调用方重取标量);
+    判不同片 => 维持存疑, 并把该权威站记成与锚的争议; 第一段已确定的排除一并撤销为存疑 (有撤销时同样返回 True)."""
+    if not state.deferred or not state.main_sites:
+        return False
+    new_auth = [v for v in views if v.site in AUTHORITATIVE_SITES and v.site not in state.main_sites]
+    if not new_auth:
+        return False
+    by_site = {
+        v.site: v
+        for v in build_views(
+            (node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
+        )
+    }
+    anchors = [by_site[s] for s in state.main_sites if s in by_site and s in AUTHORITATIVE_SITES]
+    relations = [compare_views(a, v).relation for a in anchors for v in new_auth]
+    if Relation.DIFFERENT in relations:
+        _, disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site)
+        state.disputed.update(disputed)
+        for exclusion in disputed.values():
+            current().warning(
+                "source identity disputed, nothing excluded",
+                site=exclusion.site,
+                number=state.number,
+                dimensions=exclusion.dimensions,
+                conflicts_with=exclusion.conflicts_with,
+            )
+        # 锚与第二段权威站冲突: 锚本身不可信, 第一段已确定的排除 (扎堆之外的站) 同样转为存疑, 调用方重取标量.
+        reopened = bool(state.excluded)
+        _reopen_exclusions(state)
+        return reopened
+    if Relation.SAME not in relations:
+        return False
+    nodes = [(node.site, node.cache_key) for node in graph.nodes]
+    state.excluded.update(exclusions_by_key(state.deferred, nodes))
+    for site, exclusion in state.deferred.items():
+        state.disputed.pop(site, None)
+        current().warning(
+            "source excluded by identity check",
+            site=site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+            conflicts_with=exclusion.conflicts_with,
+        )
+    state.deferred = {}
+    return True
+
+
+def _drop_unrouted(
+    state: ExecutionState,
+    nodes: Sequence[FetchNode],
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    partial_result: AggregatedMetadata | None,
+) -> list[FetchNode]:
+    """剔除按番号路由判定不该查的来源: 与「来源不可用」同样记成已处理的空结果, 不进 failed / sites_queried.
+
+    已有该来源快照的节点照常复用, 不受路由影响.
+    """
+    routed_query = copy.copy(query)
+    routed_query.partial_result = partial_result
+    kept: list[FetchNode] = []
+    for node in nodes:
+        crawler = crawlers.get(node.site)
+        accepts = getattr(crawler, "accepts", None)
+        if accepts is None or node.cache_key in snapshots or accepts(routed_query):
+            kept.append(node)
+            continue
+        state.fetched[node.cache_key] = None
+        by_prefix = getattr(crawler, "routes_by_prefix", None)
+        if by_prefix is not None and by_prefix():
+            state.skipped_by_prefix.append(node)
+        current().debug("source skipped by number routing", site=node.site, number=query.number)
+    return kept
 
 
 async def _fetch_phase(
@@ -258,7 +713,11 @@ async def _fetch_phase(
     crawlers: Mapping[str, CrawlerLike],
     snapshots: Mapping[SourceKey, dict],
     partial_result: AggregatedMetadata | None,
+    *,
+    routed: bool = True,
 ) -> None:
+    if routed:
+        nodes = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial_result)
     if not nodes:
         return
     results = await asyncio.gather(*(_fetch_one(node, query, crawlers, snapshots, partial_result) for node in nodes))
@@ -268,6 +727,38 @@ async def _fetch_phase(
         state.sites_queried.append(cache_key)
         if data is None:
             state.failed.append(cache_key)
+
+
+# 只有这么多个来源有演员时才去演员库查同一人 (单来源没有可比对的).
+MIN_SOURCES_FOR_ACTOR_LOOKUP = 2
+
+
+async def _load_actor_identity(load: LoadActorIdentity | None, graph: FetchGraph, state: ExecutionState) -> None:
+    """把演员链上已取到的名字 (含括号别名拆出的各写法) 交给演员库查实体. 只有 2 个以上来源有演员时才查.
+
+    失败只记日志, 取值退回名字写法比较.
+    """
+    if load is None:
+        return
+    sources = [
+        data.actors for node in graph.field_chains[MetadataField.ACTORS] if (data := state.usable.get(node.cache_key))
+    ]
+    if sum(1 for actors in sources if actors) < MIN_SOURCES_FOR_ACTOR_LOOKUP:
+        return
+    pieces: set[str] = set()
+    for actors in sources:
+        for item in actors:
+            canonical, aliases = split_actor_aliases(normalize_actor_name(item.name))
+            pieces.update(piece for piece in (item.name, canonical, *aliases) if piece)
+    pending = pieces - state.actor_identity.keys()
+    if not pending:
+        return
+    try:
+        found = await load(pending)
+    except Exception as error:
+        current().warning("actor identity lookup failed, comparing by name only", error=str(error))
+        return
+    state.actor_identity.update({name: found.get(name, ActorEntity()) for name in pending})
 
 
 async def _load_rules(
@@ -285,7 +776,7 @@ async def _load_rules(
     if load_rules is None:
         return None
     resolved = {field for field in FACET_RULE_FIELDS if field in state.result.field_sources}
-    pending = _names_to_query(pending_rule_names(graph, state.fetched, resolved), queried)
+    pending = _names_to_query(pending_rule_names(graph, state.usable, resolved), queried)
     if not pending:
         return base
     for kind, found in pending.items():
@@ -362,26 +853,81 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     多值字段整份剔除后为空时同样回退, 部分保留照常采用.
     """
     applicable = rules or {}
+    fetched = state.usable
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
+            if field == MetadataField.ACTORS:
+                _resolve_actors(graph, state)
             continue
+        # 严格判据拒掉的候选里排第一的; 链走完仍无合格候选时用它兜底, 不让字段落空.
+        fallback: tuple[str, MediaMetadata] | None = None
+        interrupted = False
         for node in graph.field_chains[field]:
             cache_key = node.cache_key
-            if cache_key not in state.fetched:
+            if cache_key not in fetched:
+                interrupted = True
                 break
-            data = state.fetched[cache_key]
+            data = fetched[cache_key]
             if data is None:
                 continue
             if field not in FACET_RULE_FIELDS:
-                if getattr(data, field, None):
+                value = getattr(data, field, None)
+                if not value:
+                    continue
+                if _acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
+                    if field == MetadataField.ACTORS:
+                        _resolve_actors(graph, state)
                     break
+                if fallback is None and _acceptable_text(field, value, graph.field_language, strict=False):
+                    fallback = (cache_key, data)
                 continue
             resolved = resolve_field_value(field, data, applicable)
             if resolved.empty:
                 continue
             _fill_resolved(state.result, field, resolved, cache_key)
             break
+        if field not in state.result.field_sources and fallback is not None and not interrupted:
+            _fill_scalar(state.result, field, fallback[1], fallback[0])
+
+
+def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
+    """演员名单已定后 (第一段或第二段): 按 ``merge_actor_lists`` 用链上已取到的来源重新合成. 幂等, 可重复调用."""
+    field = MetadataField.ACTORS
+    chain = graph.field_chains[field]
+    if state.result.field_sources.get(field) not in {node.cache_key for node in chain}:
+        return
+    sources = [
+        (node.cache_key, data.actors)
+        for node in chain
+        if (data := state.usable.get(node.cache_key)) is not None and data.actors
+    ]
+    if not sources:
+        return
+    merged = merge_actor_lists(sources, state.actor_identity)
+    state.result.actors = merged.actors
+    state.result.field_sources[field] = merged.source
+    state.primary_actors = [item.name for item in merged.primary_actors]
+    state.actor_sources = merged.added_by
+    state.actor_merge_warnings = merged.warnings
+    if merged.added_by:
+        current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
+
+
+def _acceptable_text(
+    field: MetadataField, value: object, field_language: Mapping[MetadataField, Language], *, strict: bool
+) -> bool:
+    """标题 / 简介候选能否被采用: 含解码替换字符的永不采用; 标题目标语言是日文时, 只可能是中文的写法不当作日文原名.
+
+    ``strict`` 为 False 只拦乱码: 整条链上都没有合格候选时用它兜底, 不让标题为空.
+    """
+    if field not in (MetadataField.TITLE, MetadataField.PLOT) or not isinstance(value, str):
+        return True
+    if is_garbled(value):
+        return False
+    if strict and field == MetadataField.TITLE and field_language.get(field) == Language.JP:
+        return not looks_chinese_not_japanese(value)
+    return True
 
 
 def _resolve_lang(
@@ -415,6 +961,8 @@ class FetchNode:
 class FetchGraph:
     nodes: list[FetchNode]
     field_chains: dict[MetadataField, list[FetchNode]]
+    field_language: dict[MetadataField, Language] = _f(default_factory=dict)
+    """字段目标语言; 取值期用它拒绝与目标语言不符的标题候选."""
 
     def __str__(self) -> str:
         return "\n".join(
@@ -461,7 +1009,7 @@ def build_graph(
                 seen.add(node.cache_key)
         field_chains[field] = chain
 
-    return FetchGraph(nodes=list(registry.values()), field_chains=field_chains)
+    return FetchGraph(nodes=list(registry.values()), field_chains=field_chains, field_language=dict(field_language))
 
 
 def _find_best_node(site: str, field_lang: Language | None, registry: dict[SourceKey, FetchNode]) -> FetchNode | None:
@@ -503,22 +1051,17 @@ def _dedupe_film_actors(actors: list[FilmActor]) -> list[FilmActor]:
     return [seen[name] for name in order]
 
 
-def _gender_key(name: str) -> str:
-    """性别匹配键: 全半角与空格差异 (``成瀬 心美`` / ``成瀬心美``) 不当成两个人."""
-    return "".join(unicodedata.normalize("NFKC", name).split()).casefold()
-
-
 def _fill_actor_genders(result: AggregatedMetadata, fetched: Mapping[SourceKey, MediaMetadata | None]) -> None:
     """名单已锁定后, 按展示名从各源填空性别 (名字比较忽略全半角与空格). 不改名单与顺序.
 
     DMM TV 一类来源演员全是未知, 靠这里借其它来源的男 / 女确定; 借不到的保持未知.
     """
-    by_name = {_gender_key(item.name): item for item in result.actors}
+    by_name = {gender_key(item.name): item for item in result.actors}
     for data in fetched.values():
         if data is None:
             continue
         for src in data.actors:
-            dest = by_name.get(_gender_key(src.name))
+            dest = by_name.get(gender_key(src.name))
             if dest is None:
                 continue
             if dest.gender == ActorGender.UNKNOWN and src.gender != ActorGender.UNKNOWN:
@@ -598,8 +1141,9 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     """
     physical: tuple[str, SourceKey] | None = None
     digital: tuple[str, SourceKey] | None = None
+    fetched = state.usable
     for node in graph.field_chains[MetadataField.RELEASE]:
-        data = state.fetched.get(node.cache_key)
+        data = fetched.get(node.cache_key)
         if data is None:
             continue
         if physical is None and data.release_physical:
@@ -617,13 +1161,14 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
 
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
-    _assemble_url_fields(graph, state.fetched, state.result)
+    fetched = state.usable
+    _assemble_url_fields(graph, fetched, state.result)
     _resolve_release_dates(graph, state)
 
     extrafanart: dict[str, list[str]] = {}
     for node in graph.field_chains[MetadataField.EXTRAFANART]:
         ck = node.cache_key
-        data = state.fetched.get(ck)
+        data = fetched.get(ck)
         if data is not None and data.extrafanart:
             extrafanart[ck] = data.extrafanart
     state.result.extrafanart_urls = extrafanart
@@ -631,12 +1176,12 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
     scores: list[SourcedScore] = []
     for node in graph.field_chains[MetadataField.SCORE]:
         ck = node.cache_key
-        data = state.fetched.get(ck)
+        data = fetched.get(ck)
         if data is not None and data.score is not None:
             scores.append(SourcedScore(site=ck, score=normalize_score(data.score, data.score_max)))
     state.result.scores = scores
 
-    for ck, data in state.fetched.items():
+    for ck, data in fetched.items():
         if data is None:
             continue
         if data.external_id and ck not in state.result.external_ids:

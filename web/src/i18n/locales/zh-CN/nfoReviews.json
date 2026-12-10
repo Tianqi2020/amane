@@ -60,7 +60,8 @@
     "nfo": "NFO 冲突",
     "series": "系列文件夹",
     "duplicates": "重复影片",
-    "identity": "视频身份"
+    "identity": "视频身份",
+    "facetDedup": "分类重名"
   },
   "series": {
     "empty": "没有待确认的系列文件夹",
@@ -160,6 +161,12 @@
     "confirmed": "已确认, 该文件可以整理",
     "differentHint": "该文件保持搁置. 请手动修改番号后重新刮削; 重新刮削判定为同一部片时, 这条待审会自动清除.",
     "fileDuration": "文件时长 {{minutes}} 分钟",
+    "durationMismatch": "标称 {{expected}} 分 / 实际 {{actual}} 分",
+    "durationHint": "文件实际时长 (多段相加) 与影片标称片长相差超出容差 (设置 → 片长核对). 视频确实是这部片时点「是同一部片」放行; 不是则修改番号后重新刮削.",
+    "sourceNote": "左: 主群来源, 右: 该来源",
+    "sourceConflict": "来源之间不是同一部片",
+    "sourceConflictTag": "来源之间不一致",
+    "siteField": "{{field}} · {{site}}",
     "status": {
       "pending": "待确认",
       "resolved": "已处理"
@@ -172,7 +179,8 @@
       "no": "大模型: 不是同一部",
       "undecided": "大模型无法判断",
       "low_confidence": "大模型把握不足",
-      "unavailable": "未启用大模型"
+      "unavailable": "未启用大模型",
+      "duration": "片长不符"
     },
     "columns": {
       "path": "视频文件",
@@ -183,5 +191,93 @@
       "same": "是同一部片",
       "different": "不是"
     }
+  },
+  "facetDedup": {
+    "view": {
+      "pending": "待审",
+      "history": "已合并"
+    },
+    "emptyPending": "没有待确认的重名分类",
+    "emptyHistory": "还没有合并过的重名分类",
+    "kinds": {
+      "actor": "演员",
+      "director": "导演",
+      "tag": "标签",
+      "studio": "制作商",
+      "publisher": "发行商",
+      "series": "系列",
+      "user_tag": "用户标签"
+    },
+    "source": {
+      "key": "写法只差符号或空格",
+      "rule": "名称相近",
+      "llm": "大模型判断",
+      "sougouwiki": "来源：sougouwiki",
+      "manual": "手动操作"
+    },
+    "status": {
+      "pending": "待审",
+      "merged": "已合并",
+      "rejected": "不是同一个",
+      "auto_merged": "已自动合并",
+      "undone": "已撤销",
+      "renamed": "手动改名"
+    },
+    "columns": {
+      "kind": "种类",
+      "names": "各写法 (勾选要合并的, 单选标准名)",
+      "result": "合并结果",
+      "verdict": "依据"
+    },
+    "count": "{{num}} 部",
+    "custom": "自填",
+    "customPlaceholder": "输入新名字作为标准名",
+    "includeName": "合并「{{name}}」",
+    "needTwo": "至少勾选两个写法才能合并",
+    "actions": {
+      "merge": "合并",
+      "reject": "不是同一个",
+      "undo": "撤销"
+    },
+    "confirmMergeTitle": "确认合并",
+    "confirmMerge": "将把 {{num}} 个写法合并为「{{name}}」, 影片上的名字一并改成它.",
+    "syncNote": "合并后会自动改写受影响影片的 NFO.",
+    "reorganizeLabel": "同时按模板整理 (会挪动文件夹)",
+    "reorganizeWarning": "Emby 会把挪过的文件夹当成新条目, 观看记录可能丢失.",
+    "confirmUndo": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动; 并同步改回 NFO. 确定撤销?",
+    "merged": "已合并",
+    "rejected": "已标记为不是同一个, 以后不再提出",
+    "undone": "已撤销",
+    "undoneSkipped": "已撤销, 但有 {{num}} 部影片的名字之后被改过, 没有改回",
+    "undoneNothing": "没有改回任何影片: 这 {{num}} 部影片的名字之后都被改过 (或已不是合并后的名字), 只还原了别名规则",
+    "confirmUndoNoSync": "只会把仍是「{{name}}」的影片改回原来的写法, 之后手动改过的不动. 确定撤销?",
+    "sources": {
+      "show": "来源",
+      "hide": "收起来源",
+      "legacyNfo": "旧 NFO",
+      "more": "另有 {{num}} 部未列出",
+      "inferred": "推断 (该字段的主取值站):",
+      "inferredHint": "各站快照里都没有这个写法 (含经别名规则或译名改写前的原文), 只能确定这个字段在该片里主要取自哪个站",
+      "loadFailed": "读取来源失败"
+    }
+  },
+  "retry": {
+    "button": "重试",
+    "retrying": "判定中",
+    "selected": "重试所选 ({{num}})",
+    "all": "重试全部待审",
+    "confirmAll": "把全部待审条目重新交给大模型判定一次 (会产生大模型请求). 确定?",
+    "select": "选择该条",
+    "selectAll": "选择本页全部",
+    "decided": "大模型已给出结论, 已采用",
+    "stillPending": "大模型仍没有把握, 保持待审",
+    "rescraped": "已重新排队刮削, 稍后刷新",
+    "started": "已开始在后台重试 {{num}} 项",
+    "progress": "重试进度 {{done}} / {{total}}",
+    "batchDone": "重试完成: 采用 {{decided}} 项, 仍待审 {{pending}} 项, 转重刮 {{rescrape}} 项, 请求失败 {{failed}} 项, 跳过 {{skipped}} 项",
+    "failed": "请求失败 (大模型不可用或接口报错), 记录没有改动",
+    "stop": "停止",
+    "nothingInFlight": "这些条目已在重试中 ({{inFlight}} 项), 没有重复提交",
+    "nothingHandled": "没有可重试的条目: 已被处理或不再待审"
   }
 }

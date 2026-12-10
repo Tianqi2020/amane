@@ -9,11 +9,14 @@
 import re
 import time
 import xml.etree.ElementTree as ET  # 本地用户文件; expat 不取外部实体, 且自带实体膨胀防护
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 from ...enums import SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
+from ...parsing.actor_name import drop_ui_labels
+from ...parsing.generated_tags import LABEL_FIELDS, NfoTagRules, clean_imported_tags
 from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, nfo_backup_path
 from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
@@ -74,15 +77,7 @@ def _dedupe(values: list[str]) -> list[str]:
     return out
 
 
-# 旧版 MDCx 把条目字段以「标签名: 值」混写进 <genre>/<tag>; 这些不是标签, 拆回字段或丢弃.
-_LABEL_FIELDS: dict[str, str] = {
-    **dict.fromkeys(("片商", "制作商", "製作商", "制作", "製作", "厂商", "片廠"), "studio"),
-    **dict.fromkeys(("发行商", "發行商", "发行", "發行", "厂牌", "廠牌"), "publisher"),
-    **dict.fromkeys(("系列",), "series"),
-    **dict.fromkeys(("导演", "導演", "监督", "監督"), "directors"),
-    # 文件属性与演员另有来源, 标签里的副本直接丢弃.
-    **dict.fromkeys(("分辨率", "解析度", "清晰度", "演员", "演員", "女优", "女優"), "drop"),
-}
+# 旧版 MDCx 把条目字段以「标签名: 值」混写进 <genre>/<tag>; 这些不是标签, 拆回字段或丢弃 (表在 parsing/generated_tags.py).
 _LABEL_RE = re.compile(r"^\s*([^\s:：]{1,4})\s*[:：]\s*(.*?)\s*$")
 _HIRAGANA_RE = re.compile(r"[぀-ゟ]")
 _JAPANESE_HIRAGANA_RATIO = 0.04
@@ -92,19 +87,16 @@ _CREDIT_RE = re.compile(r"^(由\s*\S+\s*提供翻译|Translated by .+)$", re.IGN
 _JSON_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
-def _split_labelled(tags: list[str], number: str) -> tuple[list[str], dict[str, list[str]]]:
-    """拆出「标签名: 值」形式的伪标签, 并去掉与番号前缀相同的标签 (旧工具按前缀打的标记)."""
-    prefix = re.match(r"[A-Za-z]+", number)
+def _split_labelled(tags: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+    """拆出「标签名: 值」形式的伪标签: 值是条目字段的拆回字段, 其余已知的丢弃."""
     plain: list[str] = []
     labelled: dict[str, list[str]] = {}
     for tag in tags:
         match = _LABEL_RE.match(tag)
-        field = _LABEL_FIELDS.get(match.group(1)) if match else None
+        field = LABEL_FIELDS.get(match.group(1)) if match else None
         if match and field:
             if field != "drop" and match.group(2):
                 labelled.setdefault(field, []).append(match.group(2))
-            continue
-        if prefix is not None and tag.casefold() == prefix.group().casefold():
             continue
         plain.append(tag)
     return plain, labelled
@@ -182,19 +174,22 @@ def _parse_xml(content: bytes) -> ET.Element | None:
         return None
 
 
-def parse_nfo(content: bytes, number: str) -> MediaMetadata | None:
+def parse_nfo(content: bytes, number: str, *, tag_rules: Sequence[NfoTagRules] = ()) -> MediaMetadata | None:
     """解析 ``<movie>`` NFO. 根元素不是 ``movie`` 或 XML 非法时返回 None.
 
-    ``number`` 是本次查询的番号, 用于剥离标题前缀; NFO 自带的 ``<num>`` 由调用方校验.
+    ``number`` 是本次查询的番号, 用于剥离标题前缀与番号前缀标签; NFO 自带的 ``<num>`` 由调用方校验.
+    标签里的生成型标记 (文件属性、片商等伪标签、番号前缀、促销) 丢弃, 拼坏的 ``X·4P`` 拆开 (``clean_imported_tags``);
+    ``tag_rules`` 是当前与默认的 NFO 标签写法, 不给时只按旧工具固定的写法判断.
     """
     root = _parse_xml(content)
     if root is None or root.tag != "movie":
         return None
 
     title = _text(root, "title", "originaltitle")
-    actors = [FilmActor(name=name) for name in _dedupe(_texts(root, "actor/name"))]
+    actors = [FilmActor(name=name) for name in drop_ui_labels(_dedupe(_texts(root, "actor/name")))]
     # 媒体服务器把 <tag> 与 <genre> 当成两套, 旧工具常两边各写一份: 合并去重.
-    tags, labelled = _split_labelled(_dedupe([*_texts(root, "tag"), *_texts(root, "genre")]), number)
+    tags, labelled = _split_labelled(_dedupe([*_texts(root, "tag"), *_texts(root, "genre")]))
+    tags = clean_imported_tags(tags, tag_rules, number)
     studio = _text(root, "studio", "maker") or next(iter(labelled.get("studio", [])), None)
     publisher = _text(root, "publisher", "label") or next(iter(labelled.get("publisher", [])), None)
     series = _text(root, "series") or next(iter(labelled.get("series", [])), None)
@@ -278,8 +273,9 @@ class LocalNfoCrawler(Crawler):
         # base_url 仅占位 (本源不发 HTTP); 保留以满足注册表 / 限速器构建约定.
         return CrawlerProfile(name=SiteName.LOCAL_NFO, base_url="http://localhost")
 
-    def __init__(self, client: HttpClient, config: SiteConfig | None = None):
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None, tag_rules: Sequence[NfoTagRules] = ()):
         super().__init__(client, config=config)
+        self._tag_rules = tag_rules
 
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:
@@ -298,7 +294,7 @@ class LocalNfoCrawler(Crawler):
             self.logger.info("miss", duration_s=elapsed)
             return None
         path, content = found
-        result = parse_nfo(content, query.number)
+        result = parse_nfo(content, query.number, tag_rules=self._tag_rules)
         if result is None:
             self.logger.warning("nfo unparsable", path=str(path))
             return None

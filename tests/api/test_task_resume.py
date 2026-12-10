@@ -251,7 +251,8 @@ class TestDecision:
             assert app.state.runtime.resume_pending is False
 
             tasks = await _tasks(repo)
-            new = [t for t in tasks if (t.id or 0) > late_scrape.id]
+            late_id = late_scrape.id or 0
+            new = [t for t in tasks if (t.id or 0) > late_id]
             scrapes = [t for t in new if t.type is TaskType.SCRAPE]
             by_file = {t.payload["media_file_id"]: t for t in scrapes}
             # 排队中的刮削一律重提 (含已落盘的 "done": 手动重刮); 多条合一; 派生整理按父刮削重刮.
@@ -366,12 +367,12 @@ class TestDecision:
             real = repo.create_tasks
             calls = 0
 
-            async def flaky(task_type, payloads, priority=0):
+            async def flaky(task_type, payloads, priority=0, **kwargs):
                 nonlocal calls
                 calls += 1
                 if calls == 2:
                     raise RuntimeError("boom")
-                return await real(task_type, payloads, priority=priority)
+                return await real(task_type, payloads, priority=priority, **kwargs)
 
             monkeypatch.setattr(repo, "create_tasks", flaky)
             with pytest.raises(RuntimeError):
@@ -422,3 +423,26 @@ class TestOrganizedRecord:
     async def test_unknown_action_rejected(self, tmp_path: Path):
         async with _restarted(tmp_path, "ask") as (_, client, _):
             assert (await client.post("tasks/resume", json={"action": "nope"})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hold_release_endpoints_persist(tmp_path: Path):
+    """hold / release 改的就是 config.worker.held_types: 落盘, 与 PATCH /config 一致, 重启后仍在."""
+    first = make_app(_hot("ask"), tmp_path / "data", tmp_path / "logs", tmp_path / "files")
+    async with _lifespan(first) as (_, client):
+        assert (await client.get("tasks/worker")).json()["held_types"] == []
+        resp = await client.post("tasks/worker/hold", json={"types": ["organize", "actor_scrape"]})
+        assert resp.json()["held_types"] == ["organize", "actor_scrape"]
+        resp = await client.post("tasks/worker/hold", json={"types": ["organize"]})  # 幂等
+        assert resp.json()["held_types"] == ["organize", "actor_scrape"]
+        assert (await client.get("config")).json()["worker"]["held_types"] == ["organize", "actor_scrape"]
+        assert (await client.post("tasks/worker/hold", json={"types": []})).status_code == 422
+    async with _lifespan(create_app()) as (_, client):  # 重启
+        assert (await client.get("tasks/worker")).json()["held_types"] == ["organize", "actor_scrape"]
+        resp = await client.post("tasks/worker/release", json={"types": ["organize"]})
+        assert resp.json()["held_types"] == ["actor_scrape"]
+        patched = await client.patch("config", json={"worker": {"held_types": []}})
+        assert patched.json()["worker"]["held_types"] == []
+        assert (await client.get("tasks/worker")).json()["held_types"] == []
+    async with _lifespan(create_app()) as (_, client):
+        assert (await client.get("tasks/worker")).json()["held_types"] == []

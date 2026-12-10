@@ -49,6 +49,9 @@ $StdlibArgs = @()
     if ($_ -ne "") { $StdlibArgs += @("--collect-submodules", $_) }
 }
 
+# 写出提交号, 打包版据此回答"这部片是哪个代码版本刮的" (amane.build_info.code_version); 打包后删除, 避免源码运行读到过期值.
+& (Join-Path $Root ".venv\Scripts\python.exe") (Join-Path $Root "scripts\write_build_info.py")
+
 # 插件在运行时才被加载, 打包器看不见它们引用的标准库模块; 这里整包收进来 (实测 +1 MiB).
 & $PyInstaller `
     --noconfirm --clean --onedir --console `
@@ -59,6 +62,7 @@ $StdlibArgs = @()
     --add-data "$(Join-Path $Root 'src\amane\media\watermarks');amane/media/watermarks" `
     --add-data "$(Join-Path $Root 'src\amane\utils\zhcdict.json');amane/utils" `
     --add-data "$(Join-Path $Root 'src\amane\utils\zhconv_overrides.json');amane/utils" `
+    --add-data "$(Join-Path $Root 'src\amane\data');amane/data" `
     --add-data "$(Join-Path $Root 'alembic.ini');." `
     --collect-submodules amane `
     --exclude-module patchright `
@@ -84,6 +88,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Error "pyinstaller failed ($LASTEXITCODE)"
     exit $LASTEXITCODE
 }
+& (Join-Path $Root ".venv\Scripts\python.exe") (Join-Path $Root "scripts\write_build_info.py") --remove
 
 $Onedir = Join-Path $Work "dist\Amane.Server"
 if (-not (Test-Path $Onedir)) {

@@ -1,7 +1,8 @@
 from sqlalchemy import delete as sqla_delete
 from sqlmodel import col, select
 
-from ..models import MediaFile, OrganizeIntent
+from ..models import INTENT_SIDECARS_PENDING, MediaFile, OrganizeIntent
+from ..repo_types import RemovedMediaFiles
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -34,12 +35,25 @@ class OrganizeIntentsRepoMixin(RepositoryMixinBase):
                     move_mode=move_mode,
                 )
             else:
+                # 待补附属文件的标记不随补排整理的这次「挪动」意图降级, 要等整理成功落盘由 clear 清除.
                 row.source_path = source_path
                 row.dest_path = dest_path
                 row.library_root = library_root
                 row.dest_library_id = dest_library_id
                 row.move_mode = move_mode
             session.add(row)
+            await session.commit()
+
+    async def mark_organize_intent_pending(self, media_file_id: int) -> None:
+        """路径已补提交, 附属文件待补: 记录改为 ``sidecars_pending`` 保留 (见 ``OrganizeIntent.phase``)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(select(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_file_id))
+            ).first()
+            if row is not None:
+                row.phase = INTENT_SIDECARS_PENDING
+                session.add(row)
             await session.commit()
 
     async def clear_organize_intent(self, media_file_id: int) -> None:
@@ -57,21 +71,24 @@ class OrganizeIntentsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return list((await session.exec(select(OrganizeIntent).order_by(col(OrganizeIntent.id)))).all())
 
-    async def delete_missing_media_file(self, media_id: int, path: str) -> bool:
+    async def delete_missing_media_file(self, media_id: int, path: str) -> RemovedMediaFiles:
         """按「文件已不在磁盘」删一行, 统一给监控 / 刷新 / 整理清理 / 全局清理用.
 
         同一个写事务里带两个条件: 行的路径仍是调用方看到的那条 (整理已提交新路径则不删),
-        且这行没有未收尾的整理意图 (文件可能正在被整理挪走). 返回是否真的删了.
+        且这行没有未收尾的整理意图 (文件可能正在被整理挪走). 返回删掉的行 (没删为假值); 删后须交给 ``recheck_after_removal``.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             intents = select(col(OrganizeIntent.media_file_id))
             result = await session.exec(
-                sqla_delete(MediaFile).where(
+                sqla_delete(MediaFile)
+                .where(
                     col(MediaFile.id) == media_id,
                     col(MediaFile.path) == path,
                     col(MediaFile.id).not_in(intents),
                 )
+                .returning(col(MediaFile.metadata_id))
             )
+            rows = result.all()
             await session.commit()
-            return bool(result.rowcount)
+            return RemovedMediaFiles(len(rows), frozenset(row[0] for row in rows if row[0] is not None))

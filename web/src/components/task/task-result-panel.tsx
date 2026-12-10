@@ -1,16 +1,24 @@
-import { Alert, Badge, Group, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Alert, Badge, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
 import {
   IconAlertCircle,
   IconAlertTriangle,
   IconCheck,
   IconDatabase,
   IconExternalLink,
+  IconLanguageOff,
   IconUser,
 } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { OrganizeResult, SiteOutcomeKind, SiteOutcomeRecord } from "@/client/types.gen";
+import type {
+  ExcludedSource,
+  OrganizeResult,
+  SiteOutcomeKind,
+  SiteOutcomeRecord,
+  TranslationFailure,
+} from "@/client/types.gen";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -41,7 +49,14 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return (
         <>
           <MetadataLink metadataId={metadataId} />
+          <TranslationFailedAlert
+            fields={result.translation_failed ?? []}
+            failures={result.translation_failures ?? []}
+          />
           <OutcomeGroups outcomes={outcomes} />
+          <ExcludedSources items={result.excluded_sources ?? []} />
+          <ExcludedSources items={result.disputed_sources ?? []} disputed />
+          <ScrapeNotes warnings={result.warnings ?? []} actorSources={result.actor_sources ?? {}} />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -92,10 +107,26 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "discard":
     case "discard_restore":
       return <EmptyHint visible={!failed} />;
+    case "facet_dedup":
+      return <FacetDedupCounts result={result} />;
+    case "nfo_field_sync":
+      return <NfoFieldSyncCounts result={result} />;
+    case "nfo_tag_repair":
+      return <NfoTagRepairCounts result={result} />;
+    case "genre_canonicalize":
+      return <GenreCanonicalizeCounts result={result} />;
+    case "video_info_backfill":
+      return <VideoInfoCounts result={result} />;
+    case "tag_translation_repair":
+      return <TagTranslationRepairCounts result={result} />;
+    case "tag_translate_leftover":
+      return <TagTranslateLeftoverCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
       return <SeriesRefreshCounts result={result} />;
+    case "poster_upscale":
+      return <PosterUpscaleCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -167,6 +198,457 @@ function SemanticCounts({ result }: { result: Extract<TaskResult, { type: "seman
       {result.failed > 0 && (
         <Badge variant="light" color="red">
           {t("result.semanticFailed", { value: result.failed })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "facet_dedup" }> }) {
+  const { t } = useTranslation("tasks");
+  const autoMerged = result.auto_merged ?? 0;
+  const pending = result.pending ?? 0;
+  const skipped = result.skipped ?? 0;
+  const nameCounts = [
+    ["nameRenamed", result.name_renamed ?? 0, "teal"],
+    ["nameMerged", result.name_merged ?? 0, "teal"],
+    ["namePending", result.name_pending ?? 0, "blue"],
+    ["nameNotFound", result.name_not_found ?? 0, "gray"],
+    ["nameFailed", result.name_failed ?? 0, "red"],
+  ] as const;
+  // 开头连续失败时 name_checked 为 0, 失败数仍要看得到.
+  const nameShown = nameCounts.filter(([, value]) => value > 0);
+  const nameChecked = result.name_checked ?? 0;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.facetDedup.autoMerged", { value: autoMerged })}
+        </Badge>
+        <Badge variant="light" color="blue">
+          {t("result.facetDedup.pending", { value: pending })}
+        </Badge>
+        {skipped > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.facetDedup.skipped", { value: skipped })}
+          </Badge>
+        )}
+      </Group>
+      {(nameChecked > 0 || nameShown.length > 0) && (
+        <Group gap="xs">
+          {nameChecked > 0 && (
+            <Badge variant="light" color="gray">
+              {t("result.facetDedup.nameChecked", { value: nameChecked })}
+            </Badge>
+          )}
+          {nameShown.map(([key, value, color]) => (
+            <Badge key={key} variant="light" color={color}>
+              {t(`result.facetDedup.${key}`, { value })}
+            </Badge>
+          ))}
+        </Group>
+      )}
+      {result.name_check_stopped === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.nameCheckStopped")}
+        </Text>
+      )}
+      {result.name_check_unavailable === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.nameCheckUnavailable")}
+        </Text>
+      )}
+      {result.llm_unconfigured === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.llmUnconfigured")}
+        </Text>
+      )}
+      {result.llm_failed === true && (
+        <Text size="xs" c="dimmed">
+          {t("result.facetDedup.llmFailed")}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function VideoInfoCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "video_info_backfill" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const unreadable = result.unreadable ?? 0;
+  const flagged = result.duration_flagged ?? 0;
+  const untrusted = result.untrusted ?? 0;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.videoInfo.probed", { value: result.probed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.videoInfo.skipped", { value: result.skipped ?? 0 })}
+      </Badge>
+      {unreadable > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.videoInfo.unreadable", { value: unreadable })}
+        </Badge>
+      )}
+      {untrusted > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.videoInfo.untrusted", { value: untrusted })}
+        </Badge>
+      )}
+      {flagged > 0 && (
+        <Badge variant="light" color="orange">
+          {t("result.videoInfo.flagged", { value: flagged })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+function NfoFieldSyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "nfo_field_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const notFound = result.not_found ?? 0;
+  const failed = result.failed ?? 0;
+  const reorganize = result.reorganize_tasks ?? 0;
+  const skipped = result.skipped_unorganized ?? 0;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.nfoSync.patched", { value: result.patched ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.nfoSync.unchanged", { value: result.unchanged ?? 0 })}
+      </Badge>
+      {notFound > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.nfoSync.notFound", { value: notFound })}
+        </Badge>
+      )}
+      {skipped > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.nfoSync.skippedUnorganized", { value: skipped })}
+        </Badge>
+      )}
+      {failed > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.nfoSync.failed", { value: failed })}
+        </Badge>
+      )}
+      {reorganize > 0 && (
+        <Badge variant="light" color="blue">
+          {t("result.nfoSync.reorganize", { value: reorganize })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+export function GenreCanonicalizeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "genre_canonicalize" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Group gap="xs">
+      {result.dry_run && (
+        <Badge variant="filled" color="yellow">
+          {t("result.genreCanonicalize.preview")}
+        </Badge>
+      )}
+      <Badge variant="light" color="blue">
+        {t("result.genreCanonicalize.filmsChanged", { value: result.films_changed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.genreCanonicalize.tagsBefore", { value: result.tags_before ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.genreCanonicalize.tagsAfter", { value: result.tags_after ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.genreCanonicalize.mapped", { value: result.mapped ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.genreCanonicalize.attrDropped", { value: result.attr_dropped ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.genreCanonicalize.kept", { value: result.kept ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="yellow">
+        {t("result.genreCanonicalize.pendingReview", { value: result.pending_review ?? 0 })}
+      </Badge>
+      {(result.llm_decided ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.genreCanonicalize.llmDecided", { value: result.llm_decided ?? 0 })}
+        </Badge>
+      )}
+      {(result.seeded ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.genreCanonicalize.seeded", { value: result.seeded ?? 0 })}
+        </Badge>
+      )}
+      {(result.blocked ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.genreCanonicalize.blocked", { value: result.blocked ?? 0 })}
+        </Badge>
+      )}
+      {(result.split ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.genreCanonicalize.split", { value: result.split ?? 0 })}
+        </Badge>
+      )}
+      {(result.translation_failed ?? 0) > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.genreCanonicalize.translationFailed", {
+            value: result.translation_failed ?? 0,
+          })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+function NfoTagRepairCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "nfo_tag_repair" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const skipped = result.glued_unknown_skipped ?? 0;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="blue">
+        {t("result.nfoTagRepair.filmsChanged", { value: result.films_changed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.nfoTagRepair.marksRemoved", { value: result.marks_removed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.nfoTagRepair.prefixesRemoved", { value: result.prefixes_removed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.nfoTagRepair.promosRemoved", { value: result.promos_removed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.nfoTagRepair.gluedSplit", { value: result.glued_split ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.nfoTagRepair.tagsDeleted", { value: result.tags_deleted ?? 0 })}
+      </Badge>
+      {(result.reviews_cleaned ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.nfoTagRepair.reviewsCleaned", { value: result.reviews_cleaned ?? 0 })}
+        </Badge>
+      )}
+      {(result.glued_blocked ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.nfoTagRepair.gluedBlocked", { value: result.glued_blocked ?? 0 })}
+        </Badge>
+      )}
+      {(result.translations_deleted ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.nfoTagRepair.translationsDeleted", {
+            value: result.translations_deleted ?? 0,
+          })}
+        </Badge>
+      )}
+      <Badge variant="light" color="gray">
+        {t("result.nfoTagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
+      </Badge>
+      {skipped > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.nfoTagRepair.gluedUnknownSkipped", { value: skipped })}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
+function TagTranslationRepairCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "tag_translation_repair" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const ambiguous = result.ambiguous_skipped ?? 0;
+  const warnings = [
+    ["unverifiable", result.unverifiable_skipped ?? 0],
+    ["ruleSkipped", result.rule_skipped ?? 0],
+    ["moveFailed", result.move_failed ?? 0],
+  ] as const;
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.tagRepair.translationsDeleted", { value: result.translations_deleted ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="teal">
+        {t("result.tagRepair.rulesDeleted", { value: result.alias_rules_deleted ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.tagsChanged", { value: result.tags_changed ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.metadataAffected", { value: result.metadata_affected ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.tagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.filmsReverted", { value: result.films_reverted ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.tagRepair.filmsDeduped", { value: result.films_deduped ?? 0 })}
+      </Badge>
+      {ambiguous > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.tagRepair.ambiguous", { value: ambiguous })}
+        </Badge>
+      )}
+      {warnings.map(
+        ([key, value]) =>
+          value > 0 && (
+            <Badge key={key} variant="light" color="yellow">
+              {t(`result.tagRepair.${key}`, { value })}
+            </Badge>
+          ),
+      )}
+    </Group>
+  );
+}
+
+function TagTranslateLeftoverCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "tag_translate_leftover" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const items = result.items ?? [];
+  const badges = [
+    ["candidates", result.candidates ?? 0, "gray"],
+    ["translated", result.translated ?? 0, "teal"],
+    ["merged", result.merged ?? 0, "teal"],
+    ["tagsChanged", result.tags_changed ?? 0, "blue"],
+    ["metadataAffected", result.metadata_affected ?? 0, "blue"],
+    ["nfoSyncTasks", result.nfo_sync_tasks ?? 0, "gray"],
+    ["failed", result.failed ?? 0, "yellow"],
+    ["skipped", result.skipped ?? 0, "yellow"],
+  ] as const;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        {result.dry_run && (
+          <Badge variant="light" color="yellow">
+            {t("result.tagLeftover.dryRun")}
+          </Badge>
+        )}
+        {badges.map(([key, value, color]) => (
+          <Badge key={key} variant="light" color={color}>
+            {t(`result.tagLeftover.${key}`, { value })}
+          </Badge>
+        ))}
+      </Group>
+      {result.nfo_sync_disabled && (
+        <Text size="xs" c="yellow">
+          {t("result.tagLeftover.nfoSyncDisabled")}
+        </Text>
+      )}
+      {result.backup && (
+        <Text size="xs" c="dimmed">
+          {t("result.tagLeftover.backup", { value: result.backup })}
+        </Text>
+      )}
+      {items.length > 0 && (
+        <ScrollArea.Autosize mah={240}>
+          <Stack gap={2}>
+            {items.map((item) => (
+              <Text key={item.source} size="xs">
+                {item.source} → {item.new_name ?? item.translated ?? "?"} (
+                {t("result.tagLeftover.films", { count: item.films ?? 0 })}
+                {item.merged ? `, ${t("result.tagLeftover.merge")}` : ""}) ·{" "}
+                {t(`result.tagLeftover.status.${item.status}`)}
+                {item.reason ? `: ${item.reason}` : ""}
+              </Text>
+            ))}
+          </Stack>
+        </ScrollArea.Autosize>
+      )}
+    </Stack>
+  );
+}
+
+function PosterUpscaleCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "poster_upscale" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const failedTotal =
+    (result.failed ?? 0) + (result.place_failed ?? 0) + (result.repair_failed ?? 0);
+  if (result.enabled === false) {
+    return (
+      <Badge variant="light" color="yellow">
+        {t("result.posterUpscale.disabled")}
+      </Badge>
+    );
+  }
+  return (
+    <Group gap="xs">
+      {(result.remaining ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.stopped", { value: result.remaining })}
+        </Badge>
+      )}
+      {(result.repaired ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.repaired", { value: result.repaired })}
+        </Badge>
+      )}
+      {(result.recropped ?? 0) > 0 && (
+        <Badge variant="light" color="grape">
+          {t("result.posterUpscale.recropped", { value: result.recropped })}
+        </Badge>
+      )}
+      {(result.place_pending ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.placePending", { value: result.place_pending })}
+        </Badge>
+      )}
+      {result.stop_reason === "outside_window" && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.outsideWindow")}
+        </Badge>
+      )}
+      {result.stop_reason === "repair_aborted" && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.repairAborted")}
+        </Badge>
+      )}
+      {result.stop_reason === "gpu_busy" && (
+        <Badge variant="light" color="yellow">
+          {t("result.posterUpscale.gpuBusy")}
+        </Badge>
+      )}
+      <Badge variant="light" color="teal">
+        {t("result.posterUpscale.upscaled", { value: result.upscaled ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="blue">
+        {t("result.posterUpscale.placed", { value: result.placed ?? 0 })}
+      </Badge>
+      {(result.skipped ?? 0) > 0 && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.skipped", { value: result.skipped ?? 0 })}
+        </Badge>
+      )}
+      {failedTotal > 0 && (
+        <Badge variant="light" color="red">
+          {t("result.posterUpscale.failed", { value: failedTotal })}
         </Badge>
       )}
     </Group>
@@ -457,6 +939,122 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
           {t("result.organize.conflictsTruncated", { count: dropped })}
         </Text>
       ) : null}
+    </Stack>
+  );
+}
+
+/** 站级身份核对排除的站: 它与多数来源认成了不同的片, 取值里不含它. */
+function ExcludedSources({
+  items,
+  disputed = false,
+}: {
+  items: ExcludedSource[];
+  disputed?: boolean;
+}) {
+  const { t } = useTranslation("tasks");
+  if (items.length === 0) return null;
+  return (
+    <Stack gap={4}>
+      {items.map((item) => (
+        <Text key={item.site} size="sm" c="orange">
+          {t(disputed ? "result.disputed" : "result.excluded", {
+            site: item.site,
+            main: (item.conflicts_with ?? []).join(", "),
+            dimensions: (item.dimensions ?? [])
+              .map((d) => t(`result.excludedDimension.${d}`, { defaultValue: d }))
+              .join(t("result.excludedSeparator")),
+          })}
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
+const TRANSLATION_FIELDS = ["title", "plot", "tags"] as const;
+
+function translationFieldLabel(t: TFunction<"tasks">, field: string): string {
+  const known = TRANSLATION_FIELDS.find((name) => name === field);
+  return known == null ? field : t(`result.translationFailed.field.${known}`);
+}
+
+function translationKindLabel(t: TFunction<"tasks">, failure: TranslationFailure): string {
+  return t(`result.translationFailed.kind.${failure.kind}`, { status: failure.status_code ?? "" });
+}
+
+/** 翻译服务出错、影片仍是原文: 醒目提示, 列出失败字段与原因类别、次数. */
+function TranslationFailedAlert({
+  fields,
+  failures,
+}: {
+  fields: string[];
+  failures: TranslationFailure[];
+}) {
+  const { t } = useTranslation("tasks");
+  if (fields.length === 0) return null;
+  const separator = t("result.translationFailed.separator");
+  const reasons = [...new Set(failures.map((f) => translationKindLabel(t, f)))];
+  const summary = t("result.translationFailed.summary", {
+    fields: fields.map((f) => translationFieldLabel(t, f)).join(separator),
+    reasons: (reasons.length > 0 ? reasons : [t("result.translationFailed.kind.other")]).join(
+      separator,
+    ),
+  });
+  return (
+    <Alert
+      color="orange"
+      variant="light"
+      icon={<IconLanguageOff size={16} />}
+      title={t("result.translationFailed.title")}
+    >
+      <Stack gap={4}>
+        <Text size="sm" fw={500}>
+          {summary}
+        </Text>
+        {failures.map((f) => (
+          <Text key={`${f.field}:${f.kind}:${f.status_code ?? ""}`} size="sm">
+            {t("result.translationFailed.item", {
+              field: translationFieldLabel(t, f.field),
+              reason: translationKindLabel(t, f),
+            })}
+            {(f.count ?? 1) > 1 ? t("result.translationFailed.times", { count: f.count }) : ""}
+          </Text>
+        ))}
+        <Text size="xs" c="dimmed">
+          {t("result.translationFailed.hint")}
+        </Text>
+      </Stack>
+    </Alert>
+  );
+}
+
+/** 聚合期的数据质量提示 (如「演员可能不全」) 与多源合并补入的演员及其来源. */
+function ScrapeNotes({
+  warnings,
+  actorSources,
+}: {
+  warnings: string[];
+  actorSources: Record<string, string[]>;
+}) {
+  const { t } = useTranslation("tasks");
+  const added = Object.entries(actorSources);
+  if (warnings.length === 0 && added.length === 0) return null;
+  return (
+    <Stack gap={4}>
+      {warnings.length > 0 ? (
+        <Text size="sm" fw={500}>
+          {t("result.warningsTitle")}
+        </Text>
+      ) : null}
+      {warnings.map((text) => (
+        <Text key={text} size="sm" c="orange">
+          {text}
+        </Text>
+      ))}
+      {added.map(([name, sources]) => (
+        <Text key={name} size="sm" c="dimmed">
+          {t("result.actorAdded", { name, sources: sources.join(", ") })}
+        </Text>
+      ))}
     </Stack>
   );
 }

@@ -8,7 +8,11 @@ from ...handlers import (
     ActorScrapePayload,
     CleanupPayload,
     DeletePayload,
+    FacetDedupPayload,
+    GenreCanonicalizePayload,
+    NfoTagRepairPayload,
     OrganizePayload,
+    PosterUpscalePayload,
     R18ImportPayload,
     RefreshPayload,
     RescrapePayload,
@@ -17,14 +21,21 @@ from ...handlers import (
     SemanticBenchmarkPayload,
     SemanticIndexPayload,
     SeriesRefreshPayload,
+    TagTranslateLeftoverPayload,
+    TagTranslationRepairPayload,
     UpscalePayload,
+    VideoInfoBackfillPayload,
 )
 from ..models import (
     ActorPushSubmission,
     ActorScrapeSubmission,
     CleanupSubmission,
     DeleteSubmission,
+    FacetDedupSubmission,
+    GenreCanonicalizeSubmission,
+    NfoTagRepairSubmission,
     OrganizeSubmission,
+    PosterUpscaleSubmission,
     R18ImportSubmission,
     RefreshSubmission,
     RescrapeSubmission,
@@ -33,8 +44,11 @@ from ..models import (
     SemanticBenchmarkSubmission,
     SemanticIndexSubmission,
     SeriesRefreshSubmission,
+    TagTranslateLeftoverSubmission,
+    TagTranslationRepairSubmission,
     TaskSubmission,
     UpscaleSubmission,
+    VideoInfoBackfillSubmission,
 )
 
 if TYPE_CHECKING:
@@ -55,6 +69,13 @@ ResolvedPayload = (
     | SemanticIndexPayload
     | SemanticBenchmarkPayload
     | SeriesRefreshPayload
+    | PosterUpscalePayload
+    | FacetDedupPayload
+    | NfoTagRepairPayload
+    | GenreCanonicalizePayload
+    | VideoInfoBackfillPayload
+    | TagTranslationRepairPayload
+    | TagTranslateLeftoverPayload
 )
 
 
@@ -97,6 +118,27 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
         case SemanticBenchmarkSubmission():
             return TaskType.SEMANTIC_BENCHMARK, SemanticBenchmarkPayload()
         case SeriesRefreshSubmission():
-            return TaskType.SERIES_REFRESH, SeriesRefreshPayload(series_id=req.series_id, catalog_id=req.catalog_id)
+            return TaskType.SERIES_REFRESH, SeriesRefreshPayload(
+                series_id=req.series_id,
+                catalog_id=req.catalog_id,
+                subscribed_only=req.subscribed_only,
+                subscribe=req.subscribe,
+            )
+        case PosterUpscaleSubmission():
+            return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(req.model_dump(exclude={"type"}))
+        case FacetDedupSubmission():
+            return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
+        case GenreCanonicalizeSubmission():
+            return TaskType.GENRE_CANONICALIZE, GenreCanonicalizePayload(
+                dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags
+            )
+        case NfoTagRepairSubmission():
+            return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
+        case VideoInfoBackfillSubmission():
+            return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(library_id=req.library_id)
+        case TagTranslationRepairSubmission():
+            return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
+        case TagTranslateLeftoverSubmission():
+            return TaskType.TAG_TRANSLATE_LEFTOVER, TagTranslateLeftoverPayload(dry_run=req.dry_run)
         case _:
             assert_never(req)
