@@ -1076,6 +1076,9 @@ class NfoReviewChoice(StrEnum):
     """人工另填的值; 或大模型选了「多数站的值」(值由各站原值重算, 见 ``FieldComparison.majority``)."""
 
 
+LOCKED_FIELD_NOTE = "字段被手改, 待人工 (按来源顺序重定需先解锁)"
+"""按来源顺序定值时发现字段锁不是导入留下的 (用户手改过): 保留的待审行写它作理由, 不再算「没经过大模型」."""
+
 RULE_REASON_PREFIX = "规则:"
 """规则定值的字段审核 (``LLM`` 状态、``confidence`` 为空) 的 ``reason`` 前缀; 这类行不加锁."""
 

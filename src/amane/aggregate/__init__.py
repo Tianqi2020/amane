@@ -20,10 +20,13 @@ from .engine import (
     LoadRules,
     RuleQuery,
     SourceKey,
+    acceptable_text,
     aggregate,
+    anchor_priority,
     build_graph,
     compile_priority,
     execute_graph,
+    field_source_key,
 )
 from .merge import compute_merge_updates
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
@@ -45,11 +48,14 @@ __all__ = [
     "RuleQuery",
     "SourceKey",
     "SourcedScore",
+    "acceptable_text",
     "aggregate",
+    "anchor_priority",
     "build_graph",
     "compile_priority",
     "compute_merge_updates",
     "execute_graph",
+    "field_source_key",
     "first_known_gender",
     "merge_actor_metadata",
     "merge_actor_rows_fill_empty",

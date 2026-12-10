@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import tomllib
+from collections.abc import Callable, Iterable, Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
@@ -118,6 +119,15 @@ _SITES_WITH_NUMBER_ROUTING: list[Any] = [
 ]
 
 
+def _field_choices_schema(allowed: Sequence[MetadataField]) -> Callable[[dict[str, Any]], None]:
+    """字段列表设置的 items 收窄到允许的字段 (界面只列这些), 校验另见各自的 validator."""
+
+    def apply(schema: dict[str, Any]) -> None:
+        schema["items"] = {"type": "string", "enum": [str(field) for field in allowed]}
+
+    return apply
+
+
 def _languages_schema(schema: dict[str, Any]) -> None:
     """items 是站点间共用的一份取值集合, 收窄到维基支持的词条语言; 展示由 x-visible-keys 逐站点控制."""
     schema["items"] = {"type": "string", "enum": list(WIKI_LANGUAGES)}
@@ -138,12 +148,11 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
     ],
 }
 
-#: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级).
+#: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级). 默认不含旧 NFO (``local_nfo``): 视频旁的 NFO 可能是 amane 自己写的,
+#: 不当来源回灌. 旧 NFO 可拖进列表调整位置, 不在列表里时排在最后; 导入旧 NFO 时它不进字段链, 而按这个位置与网上来源比先后
+#: (``nfo_import.order_fields``).
 _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.CENSORED: [
-        SiteName.DMM,
-        SiteName.JAVDB,
-        SiteName.JAVBUS,
         SiteName.OFFICIAL,
         SiteName.FALENO,
         SiteName.DAHLIA,
@@ -153,12 +162,16 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.WAAP,
         SiteName.MOUSOUZOKU,
         SiteName.AURORA,
+        SiteName.GIGA,
+        SiteName.PRESTIGE,
+        SiteName.DMM,
+        SiteName.MGSTAGE,
+        SiteName.R18DEV,
+        SiteName.JAVLIBRARY,
+        SiteName.JAVBUS,
+        SiteName.JAVDB,
     ],
     ContentType.UNCENSORED: [
-        SiteName.JAVDB,
-        SiteName.JAVBUS,
-        SiteName.AVSOX,
-        SiteName.FREEJAVBT,
         SiteName.ONEPONDO,
         SiteName.CARIBBEANCOM,
         SiteName.TENMUSUME,
@@ -168,11 +181,15 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.C0930,
         SiteName.H0930,
         SiteName.HEYZO,
+        SiteName.JAVDB,
+        SiteName.JAVBUS,
+        SiteName.AVSOX,
+        SiteName.FREEJAVBT,
     ],
     ContentType.FC2: [
-        SiteName.JAVDB,
-        SiteName.FC2PPVDB,
         SiteName.FC2,
+        SiteName.FC2PPVDB,
+        SiteName.JAVDB,
         SiteName.FREEJAVBT,
         SiteName.AIRAV,
     ],
@@ -199,6 +216,9 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVDB,
     ],
 }
+
+#: 各类型的首选来源 (``scraping.preferred_sites``): 有码取 DMM 的写法.
+_DEFAULT_PREFERRED_SITES: dict[ContentType, list[SiteName]] = {ContentType.CENSORED: [SiteName.DMM]}
 
 
 class R18Config(SettingsModel):
@@ -564,6 +584,19 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 
+PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
+    MetadataField.TITLE,
+    MetadataField.TAGS,
+    MetadataField.RUNTIME,
+    MetadataField.DIRECTORS,
+    MetadataField.SERIES,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.PLOT,
+)
+"""可设首选来源的字段: 单源标量字段 (``aggregate.SCALAR_FIELDS``) 去掉演员与发行日期; 聚合包依赖本模块, 故清单写在这里, 由测试核对."""
+
+
 class ScrapingConfig(SettingsModel):
     download_resources: list[DownloadableResource] = Field(
         default_factory=lambda: [r for r in DownloadableResource if r != DownloadableResource.trailer],
@@ -600,7 +633,39 @@ class ScrapingConfig(SettingsModel):
             }
         ),
     )
-    """该类型实际请求的站点 ⊆ 此表; field_priority 只在表内重排."""
+    """该类型实际请求的站点 ⊆ 此表; field_priority 只在表内重排.
+
+    表内顺序同时是取值顺序: 排在前面的先取. ``local_nfo`` (旧 NFO) 也可放入, 导入旧 NFO 时按它的位置与网上来源比先后.
+    """
+
+    preferred_sites: dict[ContentType, list[str]] = Field(
+        default_factory=lambda: {
+            ct: [str(site) for site in _DEFAULT_PREFERRED_SITES.get(ct, [])] for ct in ContentType
+        },
+        json_schema_extra=kv(
+            {
+                "x-frozen-keys": True,
+                **{f"v-{k}": v for k, v in site_list_value_schema(FILM_METADATA_SITES, ordered=True).items()},
+            }
+        ),
+    )
+    """该类型的首选来源: 对 preferred_fields 里的字段, 与 content_routes 求交后排在 field_priority 之前, 不在路由中的站无效; 仍受 field_blacklist 剔除."""
+
+    preferred_fields: list[MetadataField] = Field(
+        default_factory=lambda: [
+            MetadataField.TITLE,
+            MetadataField.PLOT,
+            MetadataField.TAGS,
+            MetadataField.SERIES,
+            MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.PUBLISHER,
+            MetadataField.RUNTIME,
+        ],
+        description="首选来源适用的字段",
+        json_schema_extra=_field_choices_schema(PREFERABLE_FIELDS),
+    )
+    """只允许单源标量字段; 演员合并多源名单, 发行日期有实体日与配信日之分, 都不适用."""
 
     rescue_routes: dict[ContentType, list[str]] = Field(
         default_factory=lambda: {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType},
@@ -655,6 +720,13 @@ class ScrapingConfig(SettingsModel):
             v, {ct: [str(site) for site in _DEFAULT_CONTENT_ROUTES.get(ct, [])] for ct in ContentType}
         )
 
+    @field_validator("preferred_sites", mode="before")
+    @classmethod
+    def _complete_preferred_sites(cls, v: Any) -> Any:
+        return _complete_frozen_dict(
+            v, {ct: [str(site) for site in _DEFAULT_PREFERRED_SITES.get(ct, [])] for ct in ContentType}
+        )
+
     @field_validator("rescue_routes", mode="before")
     @classmethod
     def _complete_rescue_routes(cls, v: Any) -> Any:
@@ -688,6 +760,35 @@ class ScrapingConfig(SettingsModel):
         allowed = frozenset(FILM_METADATA_SITES)
         for ct, sites in v.items():
             assert_sites_allowed(sites, allowed, field=f"content_routes.{ct}", allow_external=True)
+        return v
+
+    @field_validator("preferred_fields")
+    @classmethod
+    def _preferable_fields(cls, v: list[MetadataField]) -> list[MetadataField]:
+        out: list[MetadataField] = []
+        for item in v:
+            if item not in PREFERABLE_FIELDS:
+                allowed = ", ".join(str(f) for f in PREFERABLE_FIELDS)
+                reason = (
+                    "演员由多个来源合并"
+                    if item is MetadataField.ACTORS
+                    else "发行日期有自己的规则"
+                    if item is MetadataField.RELEASE
+                    else "不是单源标量字段"
+                )
+                raise ValueError(f"字段 {item} 不能设首选来源 ({reason}); 允许的字段: {allowed}")
+            if item not in out:
+                out.append(item)
+        return out
+
+    @field_validator("preferred_sites")
+    @classmethod
+    def _film_preferred_sites(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
+        allowed = frozenset(FILM_METADATA_SITES)
+        for ct, sites in v.items():
+            if SiteName.LOCAL_NFO in sites:
+                raise ValueError(f"preferred_sites.{ct}: 旧 NFO 不能作首选来源 (它与网上来源的先后由来源顺序决定)")
+            assert_sites_allowed(sites, allowed, field=f"preferred_sites.{ct}", allow_external=True)
         return v
 
     @field_validator("rescue_routes")
@@ -1466,8 +1567,41 @@ class NfoLlmProvider(StrEnum):
     """调用本机已登录订阅的 Claude Code 无界面模式 (``claude -p``), 不需要 api_key."""
 
 
+ORDERABLE_FIELDS: tuple[MetadataField, ...] = (
+    MetadataField.TITLE,
+    MetadataField.TAGS,
+    MetadataField.RUNTIME,
+    MetadataField.DIRECTORS,
+    MetadataField.SERIES,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.PLOT,
+)
+"""可以按来源顺序定值的字段: 旧 NFO 比对的字段 (``aggregate.reconcile.RECONCILE_FIELDS``) 去掉发行日期与演员 (各有专门规则).
+聚合包依赖本模块, 故清单写在这里, 由测试核对与比对字段一致."""
+
+
+def validate_order_fields(fields: Iterable[MetadataField]) -> list[MetadataField]:
+    """校验并去重 (保序); 含不可按来源顺序定值的字段时抛 ``ValueError``, 信息写明字段与允许的取值."""
+    out: list[MetadataField] = []
+    for item in fields:
+        if item not in ORDERABLE_FIELDS:
+            allowed = ", ".join(str(f) for f in ORDERABLE_FIELDS)
+            reason = (
+                "发行日期有自己的规则"
+                if item is MetadataField.RELEASE
+                else "演员有专门规则"
+                if item is MetadataField.ACTORS
+                else "不参与旧 NFO 比对"
+            )
+            raise ValueError(f"字段 {item} 不能按来源顺序定值 ({reason}); 允许的字段: {allowed}")
+        if item not in out:
+            out.append(item)
+    return out
+
+
 class NfoImportConfig(SettingsModel):
-    """旧 NFO 导入时, 与网上数据冲突的字段交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+    """旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.
 
     未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
     """
@@ -1488,6 +1622,21 @@ class NfoImportConfig(SettingsModel):
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
     """大模型给出的把握程度低于此值时转人工审核."""
+    order_fields: list[MetadataField] = Field(
+        default_factory=lambda: [
+            MetadataField.TITLE,
+            MetadataField.PLOT,
+            MetadataField.TAGS,
+            MetadataField.SERIES,
+            MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.PUBLISHER,
+            MetadataField.RUNTIME,
+        ],
+        description="旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)",
+        json_schema_extra=_field_choices_schema(ORDERABLE_FIELDS),
+    )
+    """旧 NFO 与网上不一致时, 这些字段按 ``scraping.content_routes`` 的来源顺序取排在前面的一方. 发行日期与演员有各自的规则, 不可加入."""
     cli_path: str | None = Field(
         default=None,
         description="claude 可执行文件路径; 留空则在 PATH 中查找",
@@ -1519,6 +1668,11 @@ class NfoImportConfig(SettingsModel):
         if value is None:
             return None
         return value.strip() or None
+
+    @field_validator("order_fields")
+    @classmethod
+    def _orderable_fields(cls, value: list[MetadataField]) -> list[MetadataField]:
+        return validate_order_fields(value)
 
 
 type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag"]
