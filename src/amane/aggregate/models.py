@@ -72,3 +72,9 @@ class AggregateResult:
     """第三段 (兜底来源 rescue; 与前缀路由的「兜底放行」不是一回事) 本次请求过的来源键."""
     rescue_accepted: list[str] = field(default_factory=list)
     """第三段里被采用 (通过身份核对且确实补上了字段) 的来源键."""
+    rescue_report: list[dict[str, Any]] = field(default_factory=list)
+    """第三段每个兜底站的结果: ``site`` / ``key`` / ``status`` (采用 / 没用上 / 丢弃 / 没查到 / 出错 / 跳过 / 超时) / ``reason`` / ``fields``."""
+    rescue_notes: list[dict[str, Any]] = field(default_factory=list)
+    """第三段提示: ``kind`` (单一来源 / 演员互相矛盾 / 字段分歧) / ``field`` / ``values`` (来源键 → 值) / ``chosen``."""
+    rescue_fields: dict[str, list[str]] = field(default_factory=dict)
+    """第三段补上的字段 → 给出被采用值 (含佐证) 的兜底来源键."""

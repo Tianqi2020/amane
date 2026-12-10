@@ -61,10 +61,19 @@ def _payload() -> ScrapePayload:
 def test_default_rescue_routes_and_main_route() -> None:
     scraping = HotSettings().scraping
     # 兜底来源单独成项, 不在 content_routes 里; 顺序即请求顺序; 其它类型为空表.
-    assert scraping.rescue_routes[ContentType.CENSORED] == ["wayback_dmm", "wayback_official", "avbase"]
+    assert scraping.rescue_routes[ContentType.CENSORED] == [
+        "wayback_dmm",
+        "wayback_official",
+        "avwiki",
+        "sougouwiki_film",
+        "minnano_film",
+        "avbase",
+    ]
     assert all(not scraping.rescue_routes[ct] for ct in ContentType if ct is not ContentType.CENSORED)
     route = scraping.content_routes[ContentType.CENSORED]
-    assert not {"wayback_dmm", "wayback_official", "avbase"} & {str(s) for s in route}
+    assert not {"wayback_dmm", "wayback_official", "avwiki", "sougouwiki_film", "minnano_film", "avbase"} & {
+        str(s) for s in route
+    }
     # 兜底来源默认直连, 每 4 秒一次.
     config = scraping.site_config[SiteName.WAYBACK_DMM]
     assert config.use_proxy is False and config.rate_limit == pytest.approx(0.25)
@@ -78,7 +87,14 @@ def test_rescue_routes_complete_missing_types_and_keep_user_values() -> None:
     assert custom.rescue_routes[ContentType.UNCENSORED] == []
     only_other = ScrapingConfig(rescue_routes={ContentType.FC2: ["wayback_dmm"]})
     # 缺的类型补默认, 没有被用户表覆盖的有码仍有默认兜底来源.
-    assert only_other.rescue_routes[ContentType.CENSORED] == ["wayback_dmm", "wayback_official", "avbase"]
+    assert only_other.rescue_routes[ContentType.CENSORED] == [
+        "wayback_dmm",
+        "wayback_official",
+        "avwiki",
+        "sougouwiki_film",
+        "minnano_film",
+        "avbase",
+    ]
     assert only_other.rescue_routes[ContentType.FC2] == ["wayback_dmm"]
 
 

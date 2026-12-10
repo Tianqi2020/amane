@@ -341,7 +341,8 @@ class TestEngineThirdPhase:
         assert result.metadata.field_sources["plot"] == WB
 
     @pytest.mark.asyncio
-    async def test_second_rescue_is_skipped_once_key_fields_are_filled(self) -> None:
+    async def test_every_rescue_is_requested_even_when_the_first_fills_everything(self) -> None:
+        # 不再「找到第一个就停」: 允许字段里有空的站全部请求, 取值交叉验证后才采用 (见 test_rescue_cross_verify).
         first, second = MockCrawler(_archived()), MockCrawler(_archived())
         crawlers = {**_gone_dmm_crawlers(first), WBO: second}
         result = await aggregate(
@@ -350,9 +351,9 @@ class TestEngineThirdPhase:
             _priority([DMM, DB, BUS, WB, WBO]),
             rescue_sites=frozenset({WB, WBO}),
         )
-        assert len(first.fetch_calls) == 1
-        assert second.fetch_calls == []
-        assert result.metadata.field_sources["plot"] == WB
+        assert len(first.fetch_calls) == 1 and len(second.fetch_calls) == 1
+        assert result.metadata.field_sources["plot"] == WB  # 一致时记第一个
+        assert result.rescue_fields["plot"] == [WB, WBO]
 
     @pytest.mark.asyncio
     async def test_second_rescue_runs_when_the_first_leaves_gaps(self) -> None:

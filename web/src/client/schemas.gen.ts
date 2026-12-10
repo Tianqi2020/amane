@@ -5998,6 +5998,9 @@ export const HotSettingsSchema = {
                     censored: [
                         'wayback_dmm',
                         'wayback_official',
+                        'avwiki',
+                        'sougouwiki_film',
+                        'minnano_film',
                         'avbase'
                     ],
                     chinese: [],
@@ -6120,6 +6123,23 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
+                    },
+                    avwiki: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
                     },
                     c0930: {
                         browser_backend: [],
@@ -6563,6 +6583,23 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    minnano_film: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.16666666666666666,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     mousouzoku: {
                         browser_backend: [],
                         cookie: {},
@@ -6698,6 +6735,23 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
+                    },
+                    sougouwiki_film: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        rate_limit: 0.2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
                     },
                     theporndb: {
                         browser_backend: [],
@@ -14357,6 +14411,121 @@ export const RescrapeTargetSchema = {
     description: '滚动补刮选取的实体种类. 每个已选项各自选取 limit 条.'
 } as const;
 
+export const RescueNoteSchema = {
+    properties: {
+        kind: {
+            type: 'string',
+            enum: [
+                'single_source',
+                'actors_contradict',
+                'field_disagreement'
+            ],
+            title: 'Kind'
+        },
+        field: {
+            type: 'string',
+            title: 'Field'
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        },
+        values: {
+            additionalProperties: {
+                anyOf: [
+                    {
+                        type: 'string'
+                    },
+                    {
+                        type: 'integer'
+                    },
+                    {
+                        items: {
+                            type: 'string'
+                        },
+                        type: 'array'
+                    }
+                ]
+            },
+            type: 'object',
+            title: 'Values'
+        },
+        chosen: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chosen'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'field'
+    ],
+    title: 'RescueNote',
+    description: '第三段交叉验证的提示.'
+} as const;
+
+export const RescueSiteReportSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'accepted',
+                'unused',
+                'discarded',
+                'not_found',
+                'failed',
+                'skipped',
+                'timeout'
+            ],
+            title: 'Status'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
+        },
+        fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fields'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'key',
+        'status'
+    ],
+    title: 'RescueSiteReport',
+    description: '第三段 (兜底来源) 里一个站这一次的结果.'
+} as const;
+
 export const RestoreItemSchema = {
     properties: {
         batch: {
@@ -15343,6 +15512,30 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Rescue Accepted'
         },
+        rescue_report: {
+            items: {
+                $ref: '#/components/schemas/RescueSiteReport'
+            },
+            type: 'array',
+            title: 'Rescue Report'
+        },
+        rescue_fields: {
+            additionalProperties: {
+                items: {
+                    type: 'string'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Rescue Fields'
+        },
+        rescue_notes: {
+            items: {
+                $ref: '#/components/schemas/RescueNote'
+            },
+            type: 'array',
+            title: 'Rescue Notes'
+        },
         legacy_nfo: {
             anyOf: [
                 {
@@ -15553,6 +15746,7 @@ export const ScrapingConfigSchema = {
                         'aurora',
                         'avbase',
                         'avsox',
+                        'avwiki',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -15577,6 +15771,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'minnano_film',
                         'mousouzoku',
                         'muramura',
                         'nagae',
@@ -15584,6 +15779,7 @@ export const ScrapingConfigSchema = {
                         'pacopacomama',
                         'prestige',
                         'r18dev',
+                        'sougouwiki_film',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -15612,6 +15808,7 @@ export const ScrapingConfigSchema = {
                         'aurora',
                         'avbase',
                         'avsox',
+                        'avwiki',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -15636,6 +15833,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'minnano_film',
                         'mousouzoku',
                         'muramura',
                         'nagae',
@@ -15643,6 +15841,7 @@ export const ScrapingConfigSchema = {
                         'pacopacomama',
                         'prestige',
                         'r18dev',
+                        'sougouwiki_film',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -15671,6 +15870,7 @@ export const ScrapingConfigSchema = {
                         'aurora',
                         'avbase',
                         'avsox',
+                        'avwiki',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -15695,6 +15895,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'minnano_film',
                         'mousouzoku',
                         'muramura',
                         'nagae',
@@ -15702,6 +15903,7 @@ export const ScrapingConfigSchema = {
                         'pacopacomama',
                         'prestige',
                         'r18dev',
+                        'sougouwiki_film',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -15730,6 +15932,7 @@ export const ScrapingConfigSchema = {
                         'aurora',
                         'avbase',
                         'avsox',
+                        'avwiki',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -15754,6 +15957,7 @@ export const ScrapingConfigSchema = {
                         'kin8',
                         'local_nfo',
                         'mgstage',
+                        'minnano_film',
                         'mousouzoku',
                         'muramura',
                         'nagae',
@@ -15761,6 +15965,7 @@ export const ScrapingConfigSchema = {
                         'pacopacomama',
                         'prestige',
                         'r18dev',
+                        'sougouwiki_film',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -17449,6 +17654,7 @@ export const SiteNameSchema = {
         'aurora',
         'avbase',
         'avsox',
+        'avwiki',
         'c0930',
         'caribbeancom',
         'dahlia',
@@ -17475,6 +17681,7 @@ export const SiteNameSchema = {
         'local_nfo',
         'mgstage',
         'minnano',
+        'minnano_film',
         'mousouzoku',
         'muramura',
         'nagae',
@@ -17483,6 +17690,7 @@ export const SiteNameSchema = {
         'prestige',
         'r18dev',
         'sougouwiki',
+        'sougouwiki_film',
         'theporndb',
         'waap',
         'wayback_dmm',

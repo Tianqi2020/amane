@@ -40,6 +40,12 @@ def _reset_watch_suspension() -> Iterator[None]:
     suspension.reset()
 
 
+@pytest.fixture(autouse=True)
+def _no_host_gate_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """按主机的请求间隔 (``crawlers/host_gate``) 在测试里不等待."""
+    monkeypatch.setattr("amane.crawlers.host_gate.INTERVAL_SCALE", 0.0)
+
+
 @pytest.fixture
 def test_mode_journal(tmp_path: Path) -> Iterator[ChangeJournal]:
     """已启用的测试模式账本 (文件在 tmp_path/_journal), 用例结束后还原进程内的当前账本; 快照比较请只取子目录."""

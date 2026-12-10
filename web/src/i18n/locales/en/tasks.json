@@ -153,6 +153,40 @@
     "warningsTitle": "Notes",
     "rescueSummary": "Rescue sources (third phase): requested {{requested}}; used {{accepted}}",
     "rescueNone": "none",
+    "rescueField": {
+      "title": "title",
+      "actors": "actors",
+      "tags": "tags",
+      "release": "release date",
+      "runtime": "runtime",
+      "directors": "directors",
+      "series": "series",
+      "studio": "studio",
+      "publisher": "publisher",
+      "plot": "plot",
+      "poster_urls": "poster",
+      "thumb_urls": "thumbnail",
+      "extrafanart": "extra fanart"
+    },
+    "rescueReport": {
+      "accepted": "Rescue source {{site}}: used ({{fields}})",
+      "unused": "Rescue source {{site}}: passed the identity check but none of its fields were used (already filled or contradicted by other sources)",
+      "discarded": "Rescue source {{site}}: result discarded (see excluded sources)",
+      "not_found": "Rescue source {{site}}: not found (no archived snapshot / no such film on the site)",
+      "failed": "Rescue source {{site}}: request failed",
+      "timeout": "Rescue source {{site}}: the third phase time limit was reached before it was requested",
+      "skipped": "Rescue source {{site}}: not requested ({{reason}})",
+      "skipReason": {
+        "nothing_to_fill": "every field it may fill already has a value",
+        "no_allowed_fields": "the field blacklist or locked fields leave it nothing to fill",
+        "number_routing": "judged not worth querying for this number / reference"
+      }
+    },
+    "rescueNote": {
+      "single_source": "The {{field}} came from a single rescue source ({{site}}) with no second source to confirm it; used",
+      "actors_contradict": "The actor lists from the rescue sources contradict each other (no name in common); none used: {{values}}",
+      "field_disagreement": "Rescue sources disagree on '{{field}}'; used {{site}}'s ({{values}})"
+    },
     "actorAdded": "Actor added from multiple sources: {{name}} (from {{sources}})",
     "excludedSeparator": ", ",
     "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",

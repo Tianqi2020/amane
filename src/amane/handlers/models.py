@@ -150,6 +150,33 @@ class ExcludedSource(BaseModel):
     ``rescue_no_reference`` 没有可比的参照; 站级核对的排除没有该字段. 丢弃不进审核."""
 
 
+class RescueSiteReport(BaseModel):
+    """第三段 (兜底来源) 里一个站这一次的结果."""
+
+    site: str
+    key: str
+    status: Literal["accepted", "unused", "discarded", "not_found", "failed", "skipped", "timeout"]
+    """``accepted`` 采用了它的字段 / ``unused`` 通过身份核对但字段都没被采用 / ``discarded`` 身份核对没过 (``reason``) /
+    ``not_found`` 没查到 / ``failed`` 请求出错 / ``skipped`` 没请求 (``reason``) / ``timeout`` 总时限到了还没轮到."""
+    reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    fields: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """这个站被采用 (含佐证) 的字段."""
+
+
+class RescueNote(BaseModel):
+    """第三段交叉验证的提示."""
+
+    kind: Literal["single_source", "actors_contradict", "field_disagreement"]
+    """``single_source`` 只有一个兜底来源给出 / ``actors_contradict`` 多个来源的演员名单没有共同的名字, 都没采用 /
+    ``field_disagreement`` 多个来源互相不一致, 取了靠前的或多数一致的那一组."""
+    field: str
+    sites: list[str] = Field(default_factory=list)
+    values: dict[str, str | int | list[str]] = Field(default_factory=dict)
+    """各来源键给出的值."""
+    chosen: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """采用的来源键."""
+
+
 class DisagreementMajority(BaseModel):
     value: str | int | list[str]
     sites: list[str]
@@ -196,6 +223,12 @@ class ScrapeResult(BaseModel):
     """第三段 (兜底来源 rescue, 与上面的「兜底放行」不是一回事) 本次请求过的来源键; 没请求时不出现在载荷里."""
     rescue_accepted: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """第三段里被采用 (通过身份核对且确实补上了字段) 的来源键; 字段来源见 ``field_sources`` 与 ``actor_sources``."""
+    rescue_report: list[RescueSiteReport] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段每个兜底站的结果 (采用 / 没用上 / 丢弃原因 / 没查到 / 出错 / 跳过原因 / 超时)."""
+    rescue_fields: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """第三段补上的字段 → 给出被采用值 (含佐证) 的兜底来源键."""
+    rescue_notes: list[RescueNote] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段交叉验证的提示 (单一来源 / 演员互相矛盾 / 字段分歧)."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)

@@ -20,6 +20,7 @@ from .sites import (
     AuroraCrawler,
     AvbaseCrawler,
     AvsoxCrawler,
+    AvWikiCrawler,
     C0930Crawler,
     CaribbeanComCrawler,
     DahliaCrawler,
@@ -44,6 +45,7 @@ from .sites import (
     Kin8Crawler,
     LocalNfoCrawler,
     MGStageCrawler,
+    MinnanoFilmCrawler,
     MousouzokuCrawler,
     MuramuraCrawler,
     NagaeCrawler,
@@ -52,6 +54,7 @@ from .sites import (
     PacoPacoMamaCrawler,
     PrestigeCrawler,
     R18DevCrawler,
+    SougouWikiFilmCrawler,
     TenMusumeCrawler,
     ThePornDBCrawler,
     WaapCrawler,
@@ -102,6 +105,9 @@ registry.register(C0930Crawler)
 registry.register(H0930Crawler)
 registry.register(WaybackDmmCrawler)
 registry.register(WaybackOfficialCrawler)
+registry.register(AvWikiCrawler)
+registry.register(SougouWikiFilmCrawler)
+registry.register(MinnanoFilmCrawler)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -110,6 +116,7 @@ __all__ = [
     "ActorMetadata",
     "AiravCrawler",
     "AuroraCrawler",
+    "AvWikiCrawler",
     "AvbaseActorCrawler",
     "AvbaseCrawler",
     "AvsoxCrawler",
@@ -146,6 +153,7 @@ __all__ = [
     "MediaMetadata",
     "MetadataField",
     "MinnanoActorCrawler",
+    "MinnanoFilmCrawler",
     "MousouzokuCrawler",
     "MuramuraCrawler",
     "NagaeCrawler",
@@ -156,6 +164,7 @@ __all__ = [
     "R18DevCrawler",
     "SiteName",
     "SougouWikiActorCrawler",
+    "SougouWikiFilmCrawler",
     "TenMusumeCrawler",
     "ThePornDBActorCrawler",
     "ThePornDBCrawler",

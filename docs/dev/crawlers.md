@@ -48,7 +48,7 @@ CrawlerFactory (缓存实例)
 
 ## 兜底来源 (第三段)
 
-下架片 (DMM 搜不到) 与缺关键字段的片, 靠网页存档里的官方页面兜底. 来源声明 `SourceTrait.RESCUE`, 由 `aggregate/engine.py` 在前两段与字段装配结束后作为**第三段**执行 (`_run_rescue`); 它们不在字段链上 (`aggregate()` 建图前把 `rescue_sites` 从各字段的站点顺序里去掉, 链上没有未处理节点, 不会中断任何字段), 它们由设置 `scraping.rescue_routes[类型]` 单独配置 (默认有码 `wayback_dmm → wayback_official → avbase`; 不放进 `content_routes`, 因为配置只存差值, 用户改过任一类路由就会整份落盘, 新默认站不会自动带上); 路由里写了带 `RESCUE` 特性的站时也被挪到第三段. 与 main 的「前缀路由兜底放行」(`fallback_route` / `_fallback_round`) 无关. 触发、身份核对与补值规则见 [task-system.md](task-system.md); 纯函数在 `aggregate/rescue.py`.
+下架片 (DMM 搜不到) 与缺关键字段的片, 靠网页存档里的官方页面兜底. 来源声明 `SourceTrait.RESCUE`, 由 `aggregate/engine.py` 在前两段与字段装配结束后作为**第三段**执行 (`_run_rescue`); 它们不在字段链上 (`aggregate()` 建图前把 `rescue_sites` 从各字段的站点顺序里去掉, 链上没有未处理节点, 不会中断任何字段), 它们由设置 `scraping.rescue_routes[类型]` 单独配置 (默认有码 `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase`; 不放进 `content_routes`, 因为配置只存差值, 用户改过任一类路由就会整份落盘, 新默认站不会自动带上); 路由里写了带 `RESCUE` 特性的站时也被挪到第三段. 与 main 的「前缀路由兜底放行」(`fallback_route` / `_fallback_round`) 无关. 触发、身份核对与补值规则见 [task-system.md](task-system.md); 纯函数在 `aggregate/rescue.py`.
 
 - **`CrawlerProfile.rescue_fields`** (`None` = 全部字段) 经 `SourceDescriptor.rescue_fields` 输出: 兜底站只补这些字段. avbase 声明 `RESCUE` 且只补 `actors` (男优 note 为「男優」标 MALE, 其余 unknown). `crawlers/site_roles.py::RESCUE_SOURCE_IDS` 是内置兜底站集合.
 - **`ArchiveRef`** (`crawlers/models.py`, `MediaMetadata.archive`): 存档来源产出时记 `service` / `url` (存档页网址, 不带 `id_`) / `original_url` / `archived_at` (ISO 8601 UTC); `source_url` 改为存档页网址. 旧快照没有该键. 存档里没有快照时抛 `SourceError(NOT_FOUND)`, 引擎不把它记成失败站.
@@ -56,6 +56,15 @@ CrawlerFactory (缓存实例)
 - **`wayback_official`** (`sites/wayback_official.py`): 网址映射复用 `official` 的番号前缀与片商别名表 (别名取前序聚合的片商), 解析复用 `OfficialCrawler.parse_detail_page`; 另加 KMP (km-produce.com, 站方目前打不开): `https://www.km-produce.com/works/<前缀小写>-<数字>`, 前缀表 `crawlers/kmp_prefix_data.py` (本机 r18dev, KMP 占比 >= 80% 且 >= 3 部, <= 3 个字母且 < 95% 的不收; 用户可经站点设置 `extra_number_prefixes` 补充). 每部 1 次可用性查询 + 1 次取页; MARRION / unfinished 的网址带系列目录, 要 CDX 前缀查询, 暂不做.
 - **取页** (`crawlers/archive.py`): 先 `https://archive.org/wayback/available?url=<精确网址>` 查有没有 HTTP 200 的快照, 有才取 `https://web.archive.org/web/<timestamp>id_/<原网址>` (`id_` 是存档时的原始字节, 不带工具栏). 编码按 `charset` 声明解, 声明缺失或对不上依次试 UTF-8 / EUC-JP / CP932. `accepts` 只放行有码 (或未分类) 且拆得出番号的请求; 其余不发任何请求.
 - **限速与出口**: 站点默认设置 `use_proxy=False` (直连, 不走日本出口) 与 `rate_limit=0.25` (每 4 秒一次); 同一出站通道上存档请求另有一个门 (`ArchiveGate`: 串行 + 最小间隔 4 秒, 查可用性与取页共用计时), 并发 1. 429 / 5xx 的退避沿用 `WebClient` 的重试, 不另加.
+
+- **`avwiki`** (`sites/avwiki.py`): `https://av-wiki.net/<番号小写>/` (如 `tsta-123`), 站内页面是服务端渲染的 `dl.dltable`: メーカー → `studio`, レーベル → `publisher`, AV女優名 → 演员 (性别未知), 配信開始日 → `release` 与 `release_digital`, FANZA品番 → `external_id`; 封面经 DMM 图床规则给候选 (先去掉 `?f=webp`). 页面上的メーカー品番必须与查询番号相等, 404 / 解析不出 / 番号不等一律 `NOT_FOUND`. 默认直连, 每 5 秒一次.
+- **`sougouwiki_film`** (`sites/sougouwiki_film.py`, 与演员来源 `sougouwiki` 是两个来源): 只用 `https://seesaawiki.jp/w/sougouwiki/`, 页名按 EUC-JP 编码. 有参照演员 (非男优) 时取演员页, 页内作品列表 (日期 / 番号 / 标题 / 出演者) 里必须列出本次番号才命中; 没有时取厂牌页 (参照的发行商, 其次片商), 经号段表 (前缀格 rowspan) 找到号段子页, 再在表里找该番号 (列按表头识别). 每部最多 3 次请求, 进程内缓存 1 小时 (`clear_cache()`). 番号行带「※出演順」时演员顺序即出演顺序; 出演栏「?」= 没有演员. 产出标题 / 发售日 / 演员 (性别未知). 与演员来源共用 `crawlers/host_gate.py` 的主机门 (seesaawiki.jp 最小间隔 3 秒, 按 web client 与主机跨任务共享). 偏离: 没有从括号里提取 `studio` / `label` (只会回写参照里已有的值). 默认直连, 每 5 秒一次.
+- **`minnano_film`** (`sites/minnano_film.py`, 与演员来源 `minnano` 是两个来源): 只在参照里有演员名时请求. 经演员来源的检索 (`MinnanoActorCrawler.search_hits`, 返回全部同名候选) 找女优页, **女优页作品卡片外链里的 cid / MGS 品番转成规范番号后与查询番号相等才算命中**, 同名候选里只用列出了本番号的那一个; 再取作品页 (prof-table: 作品名 / 品番 / 発売日 / メーカー / レーベル / 出演者 / 収録時間 / 監督, 简介取 `p.wiki` 并去掉「品番XXXで楽しむ」结尾句), 作品页品番再核对一次. 每部最多 3 次请求 (搜索 + 女优页 + 作品页), 额度不够时用女优页行数据兜底. 限制: 女优页只有「おすすめ」卡片带外链品番, 命中率受它限制. 出演者链接 `actor\d+.html` 标男优 (这个地址形态未实测). 用工厂给的标准客户端 (`needs_browser=False`), 遇盾照客户端已有机制, 不另写熔断; 与演员来源共用主机门 (最小间隔 6 秒). 默认每 6 秒一次.
+
+## 评估过未接入的来源
+
+- **Archive.today**: 不接. 2026-12-10 直连 (家宽出口)、普通 HTTP 请求, 第一个请求 `archive.ph/timemap/<DMM 网址>` 就 302 到 archive.li, 返回 Google reCAPTCHA 安全检查页; 总共只发了 2 个请求 (间隔 8 秒), 第一个就弹, 不是速率引起. 根因: 站点对非浏览器的自动访问一律出 reCAPTCHA (不是 Cloudflare 的 JS 挑战, trawl 这类过盾服务也解不了). 没试且不试: 换出口、换镜像 (archive.is / .md)、浏览器后端 -- 这些都是为了让人机验证放行, 属于绕过验证码, 不做. 需要时只能由用户自己在浏览器里查. Wayback 已覆盖同类需求.
+- **SHIROUTO-DB**: 不接. 2026-12-10 查 9 个候选域名 (shirouto-db / shiroutodb x .com / .net / .jp / .info), 只有 shiroutodb.com 能解析, 直连取首页是 2026-05-18 新装的空白 WordPress (只有「Hello world!」示例文章), 没有任何作品数据; 网页搜索两次 (标准 / 扩展) 都没找到叫这个名字的资料站. Wayback CDX: shirouto-db.com 只有 5 条记录, 2024-04 起全是 302 跳到域名停放页, 没有作品页存档; shiroutodb.com 无记录. 没试: 其它拼法、请用户给网址.
 
 ## 连通性探测
 
