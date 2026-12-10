@@ -14,17 +14,17 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 
-def _hook(repo: "Repository", hot: HotSettings) -> None:
+def _hook(repo: Repository, hot: HotSettings) -> None:
     repo.set_actor_created_hook(make_actor_created_hook(repo, lambda: hot))
 
 
-async def _queued_actor_ids(repo: "Repository") -> set[int]:
+async def _queued_actor_ids(repo: Repository) -> set[int]:
     tasks = await repo.list_tasks(statuses=(TaskStatus.QUEUED,), task_types=(TaskType.ACTOR_SCRAPE,), limit=100)
     return {int(t.payload["actor_id"]) for t in tasks}
 
 
 @pytest.mark.asyncio
-async def test_manual_edit_creating_actor_enqueues_scrape(repo: "Repository") -> None:
+async def test_manual_edit_creating_actor_enqueues_scrape(repo: Repository) -> None:
     _hook(repo, HotSettings())
     meta = await repo.upsert_metadata("ABC-001", title="t")  # 刮削路径: 不由钩子入队
     assert meta.id is not None
@@ -38,7 +38,7 @@ async def test_manual_edit_creating_actor_enqueues_scrape(repo: "Repository") ->
 
 
 @pytest.mark.asyncio
-async def test_review_retry_settle_creating_actor_enqueues_scrape(repo: "Repository") -> None:
+async def test_review_retry_settle_creating_actor_enqueues_scrape(repo: Repository) -> None:
     _hook(repo, HotSettings())
     meta = await repo.upsert_metadata("ABC-002", title="t")
     assert meta.id is not None
@@ -72,7 +72,7 @@ async def test_review_retry_settle_creating_actor_enqueues_scrape(repo: "Reposit
 
 
 @pytest.mark.asyncio
-async def test_auto_scrape_off_enqueues_nothing(repo: "Repository") -> None:
+async def test_auto_scrape_off_enqueues_nothing(repo: Repository) -> None:
     hot = HotSettings()
     hot.actor_scraping.auto_scrape = False
     _hook(repo, hot)
