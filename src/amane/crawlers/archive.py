@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 from weakref import WeakKeyDictionary
 
 from ..net.errors import FailureReason, SourceError
+from .models import ArchiveRef, MediaMetadata
 
 if TYPE_CHECKING:
     from .http import HttpClient
@@ -43,6 +44,29 @@ class Snapshot:
     def raw_url(self) -> str:
         """存档时的原始页面 (``id_``: 不带工具栏、不改写链接)."""
         return f"{SNAPSHOT_ROOT}/{self.timestamp}id_/{self.original_url}"
+
+    @property
+    def page_url(self) -> str:
+        """存档页 (带工具栏, 浏览器里直接打开看): 原站下架后用它代替原网址."""
+        return f"{SNAPSHOT_ROOT}/{self.timestamp}/{self.original_url}"
+
+    @property
+    def archived_at(self) -> str:
+        """存档时间 (ISO 8601 UTC), 由 14 位时间戳 ``YYYYMMDDhhmmss`` 换算."""
+        ts = self.timestamp
+        return f"{ts[0:4]}-{ts[4:6]}-{ts[6:8]}T{ts[8:10]}:{ts[10:12]}:{ts[12:14]}Z"
+
+    def ref(self) -> ArchiveRef:
+        return ArchiveRef(
+            service="wayback", url=self.page_url, original_url=self.original_url, archived_at=self.archived_at
+        )
+
+
+def attach_snapshot(meta: MediaMetadata, snapshot: Snapshot) -> MediaMetadata:
+    """给存档来源的结果记上存档引用: ``source_url`` 改为存档页网址 (原站已下架, 原网址打不开), 原网址在 ``archive`` 里."""
+    meta.archive = snapshot.ref()
+    meta.source_url = snapshot.page_url
+    return meta
 
 
 class ArchiveGate:

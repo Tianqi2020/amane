@@ -13,6 +13,7 @@ from amane.crawlers.kmp_prefix_data import KMP_PREFIXES
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.official import MANUFACTURER_SERIES
 from amane.crawlers.sites.wayback_official import WaybackOfficialCrawler, kmp_url, parse_kmp_page
+from amane.net.errors import FailureReason, SourceError
 from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
 
@@ -138,6 +139,10 @@ class TestFetch:
         assert len(meta.extrafanart) == 2
         assert web.get_json.await_count == 1 and web.get_bytes.await_count == 1
         assert web.get_bytes.call_args.args[0] == f"https://web.archive.org/web/20230101000000id_/{WILL_URL}"
+        assert meta.source_url == f"https://web.archive.org/web/20230101000000/{WILL_URL}"
+        assert meta.archive is not None
+        assert (meta.archive.service, meta.archive.original_url) == ("wayback", WILL_URL)
+        assert meta.archive.archived_at == "2023-01-01T00:00:00Z"
 
     @pytest.mark.asyncio
     async def test_kmp_page(self) -> None:
@@ -148,6 +153,7 @@ class TestFetch:
         meta = await crawler.fetch(SearchQuery("TSTK-123"))
         assert meta is not None and meta.number == "TSTK-123"
         assert web.get_bytes.call_args.args[0].endswith(f"id_/{KMP_URL}")
+        assert meta.archive is not None and meta.archive.url.endswith(f"/web/20230101000000/{KMP_URL}")
 
     @pytest.mark.asyncio
     async def test_wrong_product_number_on_the_page_is_rejected(self) -> None:
@@ -170,6 +176,8 @@ class TestFetch:
     async def test_no_snapshot_means_no_page_request(self) -> None:
         web = AsyncMock()
         web.get_json.return_value = {"archived_snapshots": {}}
-        assert await _crawler(web).fetch(SearchQuery("SSIS-007")) is None
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(SearchQuery("SSIS-007"))
+        assert info.value.reason is FailureReason.NOT_FOUND
         assert web.get_json.await_count == 1
         web.get_bytes.assert_not_awaited()

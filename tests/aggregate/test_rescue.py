@@ -1,23 +1,26 @@
 """聚合第三段 (兜底来源): 触发条件、身份核对、只补空字段、失败不影响前两段."""
 
+import asyncio
 from collections import defaultdict
 
 import pytest
 
-from amane.aggregate import aggregate
+from amane.aggregate import ALL_FIELDS, aggregate, engine
+from amane.aggregate.identity import AUTHORITATIVE_SITES, Dimension, build_views
+from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.rescue import (
     RescueReason,
     RescueTrigger,
+    empty_fields,
     judge_rescue,
     missing_fields,
     primary_missing,
     resolved_view,
     triggers,
 )
-from amane.aggregate.identity import AUTHORITATIVE_SITES, Dimension, build_views
-from amane.aggregate.models import AggregatedMetadata
-from amane.crawlers.models import MediaMetadata, SearchQuery
-from amane.enums import MetadataField
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
+from amane.enums import ActorGender, MetadataField
+from amane.net.errors import FailureReason, SourceError
 from tests.aggregate.test_engine import FailingCrawler, MockCrawler, RecordingCrawler
 
 DMM, DB, BUS, WB, WBO = "dmm", "javdb", "javbus", "wayback_dmm", "wayback_official"
@@ -371,11 +374,13 @@ class TestEngineThirdPhase:
         priority = _priority([DMM, DB, BUS, WB])
         for field in (MetadataField.PLOT, MetadataField.EXTRAFANART, MetadataField.POSTER_URLS):
             priority[field] = [DMM, DB, BUS]
+        allowed = frozenset(ALL_FIELDS) - {MetadataField.PLOT, MetadataField.EXTRAFANART, MetadataField.POSTER_URLS}
         result = await aggregate(
             SearchQuery(NUMBER),
             _gone_dmm_crawlers(MockCrawler(_archived())),
             priority,
             rescue_sites=frozenset({WB}),
+            rescue_fields={WB: allowed},
         )
         meta = result.metadata
         assert meta.plot is None and "plot" not in meta.field_sources
@@ -391,6 +396,7 @@ class TestEngineThirdPhase:
             _gone_dmm_crawlers(rescue),
             _priority([DMM, DB, BUS]),
             rescue_sites=frozenset({WB}),
+            rescue_fields={WB: frozenset()},
         )
         assert rescue.fetch_calls == []
         assert WB not in result.sites_queried
@@ -410,3 +416,280 @@ class TestEngineThirdPhase:
         assert set(result.raw) == {DB, BUS}
         assert result.failed_sites == [DMM]
         assert WB not in result.sites_queried
+
+
+AVB = "avbase"
+
+
+def _avbase(*actors: tuple[str, ActorGender], **kw: object) -> MediaMetadata:
+    """avbase 的演员兜底: 同一部片的日期 / 时长 / 标题 + 演员 (男优 note=男優 标 MALE, 其余 UNKNOWN); 其它字段也带上, 用来证明它们不会被补."""
+    return _film(
+        actors=[FilmActor(name=name, gender=gender) for name, gender in actors],
+        plot="avbase 的简介",
+        series="avbase シリーズ",
+        thumb_urls=["http://avb/t.jpg"],
+        **kw,
+    )
+
+
+def _only_actors() -> dict[str, frozenset[MetadataField]]:
+    return {AVB: frozenset({MetadataField.ACTORS})}
+
+
+def _full_but_actors(*, actors: list[FilmActor]) -> MediaMetadata:
+    """除演员外关键字段都齐的 DMM 结果."""
+    return _full_dmm().model_copy(update={"actors": actors})
+
+
+async def _run_avbase(crawlers: dict, **kw: object):
+    return await aggregate(
+        SearchQuery(NUMBER),
+        crawlers,
+        _priority([DMM, DB]),
+        rescue_sites=[AVB],
+        rescue_fields=_only_actors(),
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+MALE = FilmActor(name="男優甲", gender=ActorGender.MALE)
+FEMALE = FilmActor(name=ACTRESS, gender=ActorGender.FEMALE)
+
+
+class TestPerFieldAndActors:
+    @pytest.mark.asyncio
+    async def test_avbase_only_fills_actors_even_when_other_fields_are_empty(self) -> None:
+        # 演员为空 (DMM 没给): avbase 整份补上, 它的简介 / 系列 / 缩略图一概不要.
+        rescue = MockCrawler(_avbase((ACTRESS, ActorGender.UNKNOWN), ("男優甲", ActorGender.MALE)))
+        crawlers = {DMM: MockCrawler(_full_but_actors(actors=[])), DB: MockCrawler(_film(actors=[])), AVB: rescue}
+        crawlers[DMM] = MockCrawler(_full_but_actors(actors=[]))
+        result = await _run_avbase(crawlers)
+        meta = result.metadata
+        assert len(rescue.fetch_calls) == 1
+        # 男优不补, 非男优整份采用, 来源标 rescue 键.
+        assert [a.name for a in meta.actors] == [ACTRESS]
+        assert meta.field_sources["actors"] == AVB
+        assert meta.plot == "あらすじ" and meta.field_sources["plot"] == DMM
+        assert meta.series is None and "series" not in meta.field_sources
+        assert meta.thumb_urls == ["http://dmm/t.jpg"]
+        assert result.rescue_sources == [AVB] and result.rescue_accepted == [AVB]
+
+    @pytest.mark.asyncio
+    async def test_other_empty_fields_alone_do_not_make_avbase_run(self) -> None:
+        # 演员齐、只缺系列: avbase 允许字段 (演员) 没有空, 不请求; 触发条件 (剧照空) 与它无关.
+        no_fanart = _full_dmm().model_copy(update={"extrafanart": []})
+        rescue = MockCrawler(_avbase((ACTRESS, ActorGender.UNKNOWN)))
+        result = await _run_avbase({DMM: MockCrawler(no_fanart), DB: MockCrawler(_film()), AVB: rescue})
+        assert rescue.fetch_calls == []
+        assert AVB not in result.sites_queried and AVB not in result.failed_sites
+        assert result.rescue_sources == []
+
+    @pytest.mark.asyncio
+    async def test_male_only_list_triggers_and_gets_non_male_appended(self) -> None:
+        # javdb 企划 / 素人片常常只列男优: 名单里没有非男优就算空, 触发并在原名单后接上非男优; 男优不补.
+        crawlers = {
+            DMM: MockCrawler(_full_but_actors(actors=[MALE])),
+            DB: MockCrawler(_film(actors=[MALE])),
+            AVB: MockCrawler(
+                _avbase(
+                    ("男優甲", ActorGender.MALE),
+                    (ACTRESS, ActorGender.UNKNOWN),
+                    ("男優乙", ActorGender.MALE),
+                    ("新人", ActorGender.UNKNOWN),
+                )
+            ),
+        }
+        result = await _run_avbase(crawlers)
+        meta = result.metadata
+        assert [a.name for a in meta.actors] == ["男優甲", ACTRESS, "新人"]
+        # 名单头仍是原来源; 补入的人记进「演员由多个来源合并补入」.
+        assert meta.field_sources["actors"] == DMM
+        assert result.actor_sources == {ACTRESS: [AVB], "新人": [AVB]}
+        assert result.rescue_accepted == [AVB]
+
+    @pytest.mark.asyncio
+    async def test_appended_actors_are_deduplicated_by_gender_key(self) -> None:
+        # avbase 把同一个男优标成未知 (note 缺失): 名字与原名单重复, 不重复补入.
+        crawlers = {
+            DMM: MockCrawler(_full_but_actors(actors=[MALE])),
+            DB: MockCrawler(_film(actors=[MALE])),
+            AVB: MockCrawler(_avbase(("男優　甲", ActorGender.UNKNOWN), (ACTRESS, ActorGender.UNKNOWN))),
+        }
+        result = await _run_avbase(crawlers)
+        assert [a.name for a in result.metadata.actors] == ["男優甲", ACTRESS]
+        assert list(result.actor_sources) == [ACTRESS]
+
+    @pytest.mark.asyncio
+    async def test_non_male_actor_present_means_avbase_is_not_requested(self) -> None:
+        rescue = MockCrawler(_avbase(("新人", ActorGender.UNKNOWN)))
+        no_plot = _full_dmm().model_copy(update={"plot": None})  # 触发条件成立, 但演员不缺
+        result = await _run_avbase({DMM: MockCrawler(no_plot), DB: MockCrawler(_film()), AVB: rescue})
+        assert rescue.fetch_calls == []
+        assert [a.name for a in result.metadata.actors] == [ACTRESS]
+
+    @pytest.mark.asyncio
+    async def test_genders_are_borrowed_before_judging_emptiness(self) -> None:
+        # DMM TV 一类来源演员全是未知, 靠别站借到「男」; 借完只剩男优才算空 (反过来, 借到「女」就不空).
+        unknown_male = FilmActor(name="男優甲", gender=ActorGender.UNKNOWN)
+        crawlers = {
+            DMM: MockCrawler(_full_but_actors(actors=[unknown_male])),
+            DB: MockCrawler(_film(actors=[MALE])),
+            AVB: MockCrawler(_avbase(("男優甲", ActorGender.MALE), (ACTRESS, ActorGender.UNKNOWN))),
+        }
+        result = await _run_avbase(crawlers)
+        assert [a.name for a in result.metadata.actors] == ["男優甲", ACTRESS]
+        crawlers[AVB] = rescue_not_called = MockCrawler(
+            _avbase(("男優甲", ActorGender.MALE), (ACTRESS, ActorGender.UNKNOWN))
+        )
+        crawlers[DB] = MockCrawler(_film(actors=[FEMALE.model_copy(update={"name": "男優甲"})]))
+        again = await _run_avbase(crawlers)
+        assert rescue_not_called.fetch_calls == []
+        assert [a.gender for a in again.metadata.actors] == [ActorGender.FEMALE]
+
+
+class TestRescueRules:
+    @pytest.mark.asyncio
+    async def test_not_found_is_not_a_failed_site(self) -> None:
+        class Missing:
+            async def fetch(self, query, options=None):
+                raise SourceError(FailureReason.NOT_FOUND, detail="没有存档快照")
+
+        result = await _run(_gone_dmm_crawlers(Missing()))
+        # 请求过了 (记进 sites_queried / rescue_sources), 但「查无此片」不进 failed.
+        assert WB in result.sites_queried and result.rescue_sources == [WB]
+        assert WB not in result.failed_sites
+        assert result.rescue_accepted == []
+        assert result.metadata.field_sources["title"] == DB
+
+    @pytest.mark.asyncio
+    async def test_real_errors_are_failed_sites(self) -> None:
+        class Down:
+            async def fetch(self, query, options=None):
+                raise SourceError(FailureReason.NETWORK, detail="连不上")
+
+        result = await _run(_gone_dmm_crawlers(Down()))
+        assert WB in result.failed_sites and result.rescue_sources == [WB]
+
+    @pytest.mark.asyncio
+    async def test_progress_is_reported_once_per_requested_site(self) -> None:
+        messages: list[str] = []
+
+        async def on_progress(current: int, total: int, message: str = "") -> None:
+            messages.append(message)
+
+        first = MockCrawler(_film(plot=None, thumb_urls=["http://wb/t.jpg"]))
+        second = MockCrawler(_archived())
+        crawlers = {**_gone_dmm_crawlers(first), WBO: second}
+        await aggregate(
+            SearchQuery(NUMBER),
+            crawlers,
+            _priority([DMM, DB, BUS]),
+            on_progress=on_progress,
+            rescue_sites=[WB, WBO],
+        )
+        assert messages.count("rescue") == 2
+        # 第三段的进度排在前两段之后.
+        assert messages[-2:] == ["rescue", "rescue"]
+
+    @pytest.mark.asyncio
+    async def test_rescue_sites_are_requested_in_the_given_order(self) -> None:
+        order: list[str] = []
+
+        class Tracking(MockCrawler):
+            def __init__(self, name: str, result: MediaMetadata) -> None:
+                super().__init__(result)
+                self._name = name
+
+            async def fetch(self, query, options=None):
+                order.append(self._name)
+                return await super().fetch(query, options)
+
+        crawlers = {
+            **_gone_dmm_crawlers(Tracking(WB, _film(plot=None))),
+            WBO: Tracking(WBO, _film(plot=None)),
+            AVB: Tracking(AVB, _film(plot=None)),
+        }
+        await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=[AVB, WBO, WB])
+        assert order == [AVB, WBO, WB]
+
+    @pytest.mark.asyncio
+    async def test_total_timeout_keeps_what_was_filled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(engine, "RESCUE_TIMEOUT", 0.3)
+
+        class Slow:
+            async def fetch(self, query, options=None):
+                await asyncio.sleep(30)
+
+        first = MockCrawler(_film(plot="先到的简介", thumb_urls=["http://wb/t.jpg"]))
+        crawlers = {**_gone_dmm_crawlers(first), WBO: Slow()}
+        result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=[WB, WBO])
+        # 第一站补的保留; 超时的第二站没有结果, 前两段不受影响.
+        assert result.metadata.plot == "先到的简介" and result.metadata.field_sources["plot"] == WB
+        assert result.metadata.title == TITLE
+        assert WBO not in result.raw
+
+    @pytest.mark.asyncio
+    async def test_doubtful_authoritative_site_joins_the_references(self) -> None:
+        # dmm 与 r18dev 互相对不上 (权威站冲突): 没有主群, 已定值取自 dmm. 兜底结果与已定值 (dmm) 一致,
+        # 却与存疑的 r18dev 冲突 -> 丢弃 (单看已定值参照会放行).
+        other = _film(release="2013-02-01", runtime=90, actors=["別人"], title="別の片")
+        crawlers = {
+            DMM: MockCrawler(_film()),
+            "r18dev": MockCrawler(other),
+            WB: MockCrawler(_archived()),
+        }
+        result = await aggregate(
+            SearchQuery(NUMBER),
+            crawlers,
+            _priority([DMM, "r18dev", WB]),
+            rescue_sites=[WB],
+        )
+        assert [item["site"] for item in result.identity_disputes] == ["r18dev"]
+        assert result.metadata.plot is None
+        record = next(item for item in result.excluded_sources if item["site"] == WB)
+        assert record["reason"] == "rescue_conflict" and "r18dev" in record["conflicts_with"]
+        assert result.rescue_accepted == []
+
+    @pytest.mark.asyncio
+    async def test_results_discarded_by_identity_never_reach_accepted(self) -> None:
+        other = _archived(actors=["別人"]).model_copy(update={"release": "2013-02-01", "runtime": 90})
+        result = await _run(_gone_dmm_crawlers(MockCrawler(other)))
+        assert result.rescue_sources == [WB] and result.rescue_accepted == []
+
+    @pytest.mark.asyncio
+    async def test_field_priority_entries_for_rescue_sites_are_ignored(self) -> None:
+        # field_priority 里把兜底站排到字段链最前: 不进字段链 (前两段的取值不变), 它仍只在第三段补空.
+        priority = _priority([DMM, DB, BUS, WB])
+        priority[MetadataField.TITLE] = [WB, DB, BUS]
+        result = await _run_with(priority, _gone_dmm_crawlers(MockCrawler(_archived())))
+        assert result.metadata.field_sources["title"] == DB
+        assert result.metadata.field_sources["plot"] == WB
+
+
+async def _run_with(priority, crawlers):
+    return await aggregate(SearchQuery(NUMBER), crawlers, priority, rescue_sites=frozenset({WB}))
+
+
+class TestEmptyFields:
+    def test_empty_definition(self) -> None:
+        empty = AggregatedMetadata(number=NUMBER)
+        assert empty_fields(empty) >= {
+            MetadataField.PLOT,
+            MetadataField.POSTER_URLS,
+            MetadataField.THUMB_URLS,
+            MetadataField.EXTRAFANART,
+            MetadataField.ACTORS,
+            MetadataField.SERIES,
+            MetadataField.TITLE,
+        }
+        filled = AggregatedMetadata(
+            number=NUMBER,
+            title=TITLE,
+            actors=[FEMALE],
+            plot="x",
+            field_sources={"title": DB, "plot": DB},
+        )
+        out = empty_fields(filled)
+        assert MetadataField.ACTORS not in out and MetadataField.PLOT not in out and MetadataField.TITLE not in out
+        # 只有男优的名单仍算空.
+        assert MetadataField.ACTORS in empty_fields(AggregatedMetadata(number=NUMBER, actors=[MALE]))

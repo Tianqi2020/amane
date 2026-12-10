@@ -190,6 +190,10 @@ class ScrapeResult(BaseModel):
     """兜底放行而实际发了请求的专属站 (outcomes 里对应项 ``fallback_route`` 为真)."""
     fallback_hits: list[str] = Field(default_factory=list)
     """兜底放行且取到结果 (番号核对通过) 的专属站."""
+    rescue_sources: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段 (兜底来源 rescue, 与上面的「兜底放行」不是一回事) 本次请求过的来源键; 没请求时不出现在载荷里."""
+    rescue_accepted: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """第三段里被采用 (通过身份核对且确实补上了字段) 的来源键; 字段来源见 ``field_sources`` 与 ``actor_sources``."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)

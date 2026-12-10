@@ -121,3 +121,18 @@ class TestGate:
         await asyncio.gather(*(find_snapshot(client, URL) for _ in range(3)))
         assert len(stamps) == 3
         assert all(b - a >= 0.045 for a, b in itertools.pairwise(stamps))
+
+
+def test_archive_reference_from_a_snapshot() -> None:
+    from amane.crawlers.archive import Snapshot, attach_snapshot
+    from amane.crawlers.models import MediaMetadata
+
+    snapshot = Snapshot("https://www.dmm.co.jp/x/", "20200304050607")
+    assert snapshot.page_url == "https://web.archive.org/web/20200304050607/https://www.dmm.co.jp/x/"
+    assert snapshot.archived_at == "2020-03-04T05:06:07Z"
+    meta = attach_snapshot(MediaMetadata(number="A-1", source_url="https://www.dmm.co.jp/x/"), snapshot)
+    assert meta.source_url == snapshot.page_url
+    assert meta.archive is not None and meta.archive.original_url == "https://www.dmm.co.jp/x/"
+    # 旧快照没有 archive 键, 读取照常; 带 archive 的快照来回序列化不丢.
+    assert MediaMetadata.model_validate({"number": "A-1"}).archive is None
+    assert MediaMetadata.model_validate(meta.model_dump()).archive == meta.archive

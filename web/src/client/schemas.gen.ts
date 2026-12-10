@@ -5868,9 +5868,7 @@ export const HotSettingsSchema = {
                         'nagae',
                         'waap',
                         'mousouzoku',
-                        'aurora',
-                        'wayback_dmm',
-                        'wayback_official'
+                        'aurora'
                     ],
                     chinese: [
                         'iqqtv',
@@ -5910,6 +5908,19 @@ export const HotSettingsSchema = {
                         'javdb',
                         'freejavbt'
                     ]
+                },
+                rescue_routes: {
+                    amateur: [],
+                    censored: [
+                        'wayback_dmm',
+                        'wayback_official',
+                        'avbase'
+                    ],
+                    chinese: [],
+                    fc2: [],
+                    hentai: [],
+                    uncensored: [],
+                    western: []
                 },
                 field_priority: {},
                 field_blacklist: {},
@@ -15018,6 +15029,20 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Fallback Hits'
         },
+        rescue_sources: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rescue Sources'
+        },
+        rescue_accepted: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rescue Accepted'
+        },
         legacy_nfo: {
             anyOf: [
                 {
@@ -15274,6 +15299,65 @@ export const ScrapingConfigSchema = {
             },
             type: 'object',
             title: 'Content Routes',
+            'x-frozen-keys': true
+        },
+        rescue_routes: {
+            additionalProperties: {
+                items: {
+                    type: 'string',
+                    enum: [
+                        '10musume',
+                        '1pondo',
+                        'airav',
+                        'aurora',
+                        'avbase',
+                        'avsox',
+                        'c0930',
+                        'caribbeancom',
+                        'dahlia',
+                        'deeps',
+                        'dmm',
+                        'faleno',
+                        'fc2',
+                        'fc2club',
+                        'fc2ppvdb',
+                        'freejavbt',
+                        'getchu',
+                        'giga',
+                        'gloryquest',
+                        'h0930',
+                        'h4610',
+                        'heyzo',
+                        'iqqtv',
+                        'jav321',
+                        'javbus',
+                        'javdb',
+                        'javlibrary',
+                        'kin8',
+                        'local_nfo',
+                        'mgstage',
+                        'mousouzoku',
+                        'muramura',
+                        'nagae',
+                        'official',
+                        'pacopacomama',
+                        'prestige',
+                        'r18dev',
+                        'theporndb',
+                        'waap',
+                        'wayback_dmm',
+                        'wayback_official',
+                        'xcity'
+                    ]
+                },
+                type: 'array',
+                'x-ordered': true
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/ContentType'
+            },
+            type: 'object',
+            title: 'Rescue Routes',
             'x-frozen-keys': true
         },
         field_priority: {
@@ -17278,6 +17362,15 @@ export const SourceDescriptorSchema = {
             type: 'array',
             uniqueItems: true,
             title: 'Traits',
+            default: []
+        },
+        rescue_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            uniqueItems: true,
+            title: 'Rescue Fields',
             default: []
         },
         rate_limit: {
