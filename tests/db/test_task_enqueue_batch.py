@@ -305,3 +305,28 @@ async def test_retry_reuses_active_exclusive_row(repo: Repository) -> None:
     assert [clone.id for clone in clones] == [active.id]
     # 两个失败行仍是终态行, 不因重试而消失.
     assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == 3
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_queued_scrape_tasks_for_files_filters_in_sql(repo: Repository) -> None:
+    """只取这几个文件的 QUEUED 刮削任务; 过滤写在 SQL 里, 不把全部排队行连载荷读出来再挑."""
+    from amane.handlers.models import ScrapePayload
+
+    submitted = await repo.submit_scrape_tasks(
+        [ScrapePayload(number=f"ABC-{i:03d}", media_file_id=i) for i in (1, 2, 3)]
+        + [ScrapePayload(number="NOFILE-001")]
+    )
+    by_file = {task.payload.get("media_file_id"): task for task, _ in submitted}
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == by_file[1].id
+    [(again, overwritten)] = await repo.submit_scrape_tasks([ScrapePayload(number="ABC-001", media_file_id=1)])
+    assert not overwritten
+
+    with _capture_statements(repo) as captured:
+        found = await repo.queued_scrape_tasks_for_files([1, 2])
+
+    assert [task.id for task in found] == sorted([again.id or 0, by_file[2].id or 0])
+    assert all(task.status is TaskStatus.QUEUED and task.type is TaskType.SCRAPE for task in found)
+    assert len(captured.items) == 1
+    assert "json_extract" in captured.items[0] and " IN " in captured.items[0].upper()
+    assert await repo.queued_scrape_tasks_for_files([]) == []
