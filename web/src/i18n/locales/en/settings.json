@@ -925,6 +925,97 @@
           }
         }
       },
+      "type_concurrency": {
+        "label": "Per-type concurrency",
+        "description": "Extra cap on how many tasks of a given type run at once (never above Concurrency); unlisted types are limited only by Concurrency. Empty by default. Example: after exempting Organize from the start interval, set Organize to 4 so dozens of films are not written to the NAS at once. Applies immediately",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
+        }
+      },
+      "start_interval_exempt_types": {
+        "label": "Types exempt from start interval",
+        "description": "Task types listed here are claimed without waiting for the start interval (empty by default: every type waits). E.g. pick Organize: it rarely touches the network and can be claimed back to back, while scrapes still keep the interval and are not delayed by it; the concurrency limit still applies; takes effect immediately",
+        "options": {
+          "scrape": "Scrape",
+          "organize": "Organize",
+          "refresh": "Refresh",
+          "cleanup": "Cleanup",
+          "upscale": "Upscale",
+          "r18_import": "R18 import",
+          "actor_scrape": "Actor profile",
+          "rescrape": "Rescrape",
+          "scan_invalid": "Scan invalid",
+          "delete": "Delete",
+          "semantic_index": "Semantic index",
+          "semantic_benchmark": "Semantic benchmark",
+          "actor_push": "Actor push",
+          "test_mode_undo": "Undo test mode",
+          "series_refresh": "Series refresh",
+          "discard": "Discard",
+          "discard_restore": "Discard restore",
+          "facet_dedup": "Facet dedup",
+          "nfo_field_sync": "NFO field sync",
+          "poster_upscale": "Upscale posters",
+          "tag_translation_repair": "Tag translation repair",
+          "genre_canonicalize": "Canonicalize tags",
+          "video_info_backfill": "Video info backfill",
+          "tag_translate_leftover": "Translate leftover tags",
+          "nfo_tag_repair": "Clean legacy NFO tags"
+        },
+        "$": {
+          "options": {
+            "scrape": "Scrape",
+            "organize": "Organize",
+            "refresh": "Refresh",
+            "cleanup": "Cleanup",
+            "upscale": "Upscale",
+            "r18_import": "R18 import",
+            "actor_scrape": "Actor profile",
+            "rescrape": "Rescrape",
+            "scan_invalid": "Scan invalid",
+            "delete": "Delete",
+            "semantic_index": "Semantic index",
+            "semantic_benchmark": "Semantic benchmark",
+            "actor_push": "Actor push",
+            "test_mode_undo": "Undo test mode",
+            "series_refresh": "Series refresh",
+            "discard": "Discard",
+            "discard_restore": "Discard restore",
+            "facet_dedup": "Facet dedup",
+            "nfo_field_sync": "NFO field sync",
+            "poster_upscale": "Upscale posters",
+            "tag_translation_repair": "Tag translation repair",
+            "genre_canonicalize": "Canonicalize tags",
+            "video_info_backfill": "Video info backfill",
+            "tag_translate_leftover": "Translate leftover tags",
+            "nfo_tag_repair": "Clean legacy NFO tags"
+          }
+        }
+      },
       "shutdown_timeout": {
         "label": "Shutdown Timeout",
         "description": "Maximum time to wait for active tasks on shutdown (seconds)"
@@ -1467,7 +1558,7 @@
     "unmask": {
       "enabled": {
         "label": "Restore masked words",
-        "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list; unclear cases go to review. The evidence for each restored word is kept on the film"
+        "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
       },
       "lexicon_auto": {
         "label": "Fill from the word list when no source has it",
@@ -1476,6 +1567,14 @@
       "maker_masks": {
         "label": "Also restore makers' own masks",
         "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
+      },
+      "tags": {
+        "label": "Restore deleted sensitive genres",
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or two or more archive sites give them; a single archive site goes to review"
+      },
+      "minor_words": {
+        "label": "Also restore words about minors",
+        "description": "Words about minors (中学生, JK, ロリ, ...) are not restored automatically by default: they always go to review and stay masked in the title (these words end up in organized folder names and Emby). When on they are restored like any other word"
       }
     }
   },

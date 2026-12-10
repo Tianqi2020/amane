@@ -925,6 +925,97 @@
           }
         }
       },
+      "type_concurrency": {
+        "label": "按类型的并发上限",
+        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」），没列出的类型只受「并发数」限制，默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
+          "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
+        }
+      },
+      "start_interval_exempt_types": {
+        "label": "不受启动间隔限制的任务类型",
+        "description": "列在这里的任务类型认领时不等「启动间隔」（默认为空，所有类型都要等）。例如选整理：整理几乎不联网，可连续认领，刮削仍按间隔、不会被整理推迟；仍受并发上限约束，即时生效",
+        "options": {
+          "scrape": "刮削",
+          "organize": "整理",
+          "refresh": "扫描",
+          "cleanup": "清理",
+          "upscale": "超分",
+          "r18_import": "R18 导入",
+          "actor_scrape": "演员资料",
+          "rescrape": "重新刮削",
+          "scan_invalid": "扫描失效",
+          "delete": "删除",
+          "semantic_index": "语义索引",
+          "semantic_benchmark": "语义基准",
+          "actor_push": "演员推送",
+          "test_mode_undo": "撤销测试模式",
+          "series_refresh": "系列刷新",
+          "discard": "弃置",
+          "discard_restore": "弃置恢复",
+          "facet_dedup": "分类去重",
+          "nfo_field_sync": "NFO 字段同步",
+          "poster_upscale": "补做海报超分",
+          "tag_translation_repair": "修复译名与标签",
+          "genre_canonicalize": "收敛标签",
+          "video_info_backfill": "补读视频信息",
+          "tag_translate_leftover": "翻译残留标签",
+          "nfo_tag_repair": "清理旧 NFO 标签"
+        },
+        "$": {
+          "options": {
+            "scrape": "刮削",
+            "organize": "整理",
+            "refresh": "扫描",
+            "cleanup": "清理",
+            "upscale": "超分",
+            "r18_import": "R18 导入",
+            "actor_scrape": "演员资料",
+            "rescrape": "重新刮削",
+            "scan_invalid": "扫描失效",
+            "delete": "删除",
+            "semantic_index": "语义索引",
+            "semantic_benchmark": "语义基准",
+            "actor_push": "演员推送",
+            "test_mode_undo": "撤销测试模式",
+            "series_refresh": "系列刷新",
+            "discard": "弃置",
+            "discard_restore": "弃置恢复",
+            "facet_dedup": "分类去重",
+            "nfo_field_sync": "NFO 字段同步",
+            "poster_upscale": "补做海报超分",
+            "tag_translation_repair": "修复译名与标签",
+            "genre_canonicalize": "收敛标签",
+            "video_info_backfill": "补读视频信息",
+            "tag_translate_leftover": "翻译残留标签",
+            "nfo_tag_repair": "清理旧 NFO 标签"
+          }
+        }
+      },
       "shutdown_timeout": {
         "label": "关闭超时",
         "description": "关闭时等待活跃任务完成的最长时间 (秒)"
@@ -1467,7 +1558,7 @@
     "unmask": {
       "enabled": {
         "label": "还原被打码的字词",
-        "description": "刮削时把来源站打码 (和谐) 的字词还原, 如「痴●」还原成「痴漢」. 先用同一部片别的来源 (片商官网、javbus 等) 在同一位置的原文, 没有时按敏感词表; 拿不准的留到审核. 每处用了什么依据记在影片上"
+        "description": "刮削时把来源站打码 (和谐) 的字词还原, 如「痴●」还原成「痴漢」. 先用同一部片别的来源 (片商官网、javbus 等) 在同一位置的原文, 没有时按敏感词表 (只认 r18dev 全库标题里真出现过的打码样式); 拿不准的留到审核. 每处用了什么依据记在影片上"
       },
       "lexicon_auto": {
         "label": "没有来源时按词表直接填",
@@ -1476,6 +1567,14 @@
       "maker_masks": {
         "label": "也还原片商自己的伏字",
         "description": "片商自己打码的词 (チ○ポ、マ○コ 等, 片商官网同样打码) 也还原"
+      },
+      "tags": {
+        "label": "补回被删掉的敏感分类",
+        "description": "DMM 日文分类不再给强暴、轮奸、痴汉、调教、催眠、烂醉这几类 (r18dev 里只剩英文名). 片商官网、DMM 系自己的类别或两个以上收录站给了就补上; 只有一个收录站给的留到审核"
+      },
+      "minor_words": {
+        "label": "涉及未成年的词也直接还原",
+        "description": "中学生、JK、ロリ 等涉及未成年的词默认不自动还原, 一律留到审核、标题里保持打码 (这些词会进入整理后的文件夹名和 Emby). 打开后和其他词一样按依据还原"
       }
     }
   },

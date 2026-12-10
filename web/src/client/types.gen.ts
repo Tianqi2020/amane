@@ -11015,6 +11015,18 @@ export type UnmaskConfig = {
      * 也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)
      */
     maker_masks?: boolean;
+    /**
+     * Tags
+     *
+     * 补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补
+     */
+    tags?: boolean;
+    /**
+     * Minor Words
+     *
+     * 涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码
+     */
+    minor_words?: boolean;
 };
 
 /**
@@ -11389,6 +11401,16 @@ export type WorkerConfig = {
      * Shutdown Timeout
      */
     shutdown_timeout?: number;
+    /**
+     * Start Interval Exempt Types
+     */
+    start_interval_exempt_types?: Array<TaskType>;
+    /**
+     * Type Concurrency
+     */
+    type_concurrency?: {
+        [key in TaskType]?: number;
+    };
     /**
      * Held Types
      */
