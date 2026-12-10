@@ -74,6 +74,7 @@
     "legacy_cleanup": "清除旧文件",
     "discard": "弃置影片",
     "discard_restore": "撤销弃置",
+    "discard_movie_nfo": "补写 movie.nfo",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
@@ -380,6 +381,30 @@
       "skipped": "无需翻译 {{value}}",
       "unchanged": "无变化 {{value}}",
       "failed": "失败 {{value}}"
+    },
+    "discardMovieNfo": {
+      "label": "movie.nfo",
+      "written": "补写 {{value}}",
+      "unchanged": "已最新 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "skippedBusy": "库忙跳过 {{value}}",
+      "failed": "失败 {{value}}",
+      "embyNfo": "{{value}} 个文件夹里有 Emby 自建的 NFO, 会挡住 movie.nfo: 请关掉 Emby 的 NFO 保存器, 并删除这些文件 (Amane 不会替你删).",
+      "truncated": "只列出了前 500 个文件夹, 其余只计数.",
+      "outcome": {
+        "written": "已补写",
+        "unchanged": "已是最新",
+        "no_nfo": "找不到影片的 NFO",
+        "skipped_multi": "跳过: 文件夹里还有别的片",
+        "skipped_foreign": "跳过: 已有别人写的 movie.nfo. Emby 会读它, 看不到 Amane 的元数据和「弃置」标签; 确认不需要后删掉或改名它, 再点补写",
+        "skipped_source": "跳过: 影片 NFO 本身就是 movie.nfo, Emby 已能读到",
+        "skipped_busy": "跳过: 库里有任务在跑",
+        "removed": "已删除",
+        "not_found": "没有 movie.nfo",
+        "not_mirror": "没有删除: 不是 Amane 写的副本",
+        "failed": "失败"
+      },
+      "foreignNfo": "{{value}} 个文件夹里已有别人写的 movie.nfo, 没有补写: Emby 会读它, 看不到 Amane 的元数据和「弃置」标签. 确认不需要后删掉或改名它, 再点补写."
     }
   },
   "status": {
@@ -406,6 +431,7 @@
       "legacy_cleanup": "清除旧文件",
       "discard": "弃置影片",
       "discard_restore": "撤销弃置",
+      "discard_movie_nfo": "补写 movie.nfo",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",

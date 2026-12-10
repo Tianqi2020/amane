@@ -1043,6 +1043,7 @@
           "series_refresh": "系列刷新",
           "discard": "弃置",
           "discard_restore": "弃置恢复",
+          "discard_movie_nfo": "补写 movie.nfo",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
@@ -1073,6 +1074,7 @@
             "series_refresh": "系列刷新",
             "discard": "弃置",
             "discard_restore": "弃置恢复",
+            "discard_movie_nfo": "补写 movie.nfo",
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
@@ -1107,6 +1109,7 @@
           "series_refresh": "系列刷新",
           "discard": "弃置",
           "discard_restore": "弃置恢复",
+          "discard_movie_nfo": "补写 movie.nfo",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
@@ -1139,6 +1142,7 @@
           "series_refresh": "系列刷新",
           "discard": "弃置",
           "discard_restore": "弃置恢复",
+          "discard_movie_nfo": "补写 movie.nfo",
           "facet_dedup": "分类去重",
           "nfo_field_sync": "NFO 字段同步",
           "poster_upscale": "补做海报超分",
@@ -1169,6 +1173,7 @@
             "series_refresh": "系列刷新",
             "discard": "弃置",
             "discard_restore": "弃置恢复",
+            "discard_movie_nfo": "补写 movie.nfo",
             "facet_dedup": "分类去重",
             "nfo_field_sync": "NFO 字段同步",
             "poster_upscale": "补做海报超分",
@@ -1938,5 +1943,14 @@
     "logEmpty": "(日志为空)",
     "logError": "读取日志失败",
     "logUnreadable": "无法读取日志: {{value}}"
+  },
+  "discardMovieNfo": {
+    "description": "弃置后番号文件夹里只剩预告片, Emby 会把它当成影片, 读不到简介、标签、演员和评分. 新弃置的影片会自动补一份 movie.nfo; 这里给之前已经弃置的影片一次性补上 (文件夹里只剩这一部片时才写, 已有别人写的 movie.nfo 不覆盖).",
+    "run": "给已弃置影片补写 movie.nfo",
+    "confirmTitle": "补写 movie.nfo",
+    "confirmBody": "对所有仍处于弃置状态的影片, 在它们的番号文件夹里补写 movie.nfo (只写文件, 不联网、不改数据库). 结果会列出补了几部、跳过几部及原因.",
+    "dialogTitle": "补写 movie.nfo",
+    "running": "正在补写…",
+    "failed": "任务失败"
   }
 }

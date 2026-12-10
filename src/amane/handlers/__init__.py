@@ -4,6 +4,7 @@ from .actor_push import *
 from .actor_scrape import *
 from .delete import *
 from .discard import *
+from .discard_movie_nfo import *
 from .facet_dedup import *
 from .file import *
 from .genre_canon import *
