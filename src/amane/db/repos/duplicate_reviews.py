@@ -162,3 +162,18 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
                 )
                 for review, meta in rows
             ], total
+
+    async def has_pending_duplicate_review(self, metadata_ids: list[int]) -> bool:
+        """这些条目里有没有谁名下还有未处理的重复审核."""
+        if not metadata_ids:
+            return False
+        async with self._session() as session:
+            stmt = (
+                select(col(DuplicateReview.id))
+                .where(
+                    col(DuplicateReview.metadata_id).in_(metadata_ids),
+                    col(DuplicateReview.status) == DuplicateReviewStatus.PENDING,
+                )
+                .limit(1)
+            )
+            return (await session.exec(stmt)).first() is not None

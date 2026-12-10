@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +17,8 @@ from ...db.models import (
     Library,
     MediaFile,
     Metadata,
+    TaskStatus,
+    TaskType,
 )
 from ...db.repos import DuplicateReviewRow
 from ...db.siblings import match_sibling, new_variant_label
@@ -170,17 +173,42 @@ class NeedYearError(Exception):
     """被拦下的文件旁读不出年份, 请求也没给: 无从区分这是哪一部片."""
 
 
+@dataclass
+class _Split:
+    """``_split_into_siblings`` 的结果: 入队的刮削任务, 以及撤销这次拆分用的现场."""
+
+    repo: RepoDep
+    media_id: int
+    original_metadata_id: int
+    target: Metadata
+    created_target: bool
+    created_tasks: list[int]
+    restored_payloads: dict[int, dict[str, object]]
+    task_ids: list[int]
+
+    async def undo(self) -> None:
+        """后面的步骤失败时回到拆分之前: 撤掉入队的任务 (被覆盖的恢复原载荷), 文件绑回原条目,
+        这次新建且没有绑任何文件的兄弟条目删掉, 不留一个之后会被自动归进去的空条目."""
+        await self.repo.undo_scrape_submission(self.created_tasks, self.restored_payloads)
+        await self.repo.update_media_file(self.media_id, metadata_id=self.original_metadata_id)
+        if self.created_target and self.target.id is not None:
+            bound = await self.repo.list_media_files(metadata_ids=[self.target.id], limit=1)
+            if not bound:
+                await self.repo.delete_metadata(self.target.id)
+
+
 async def _split_into_siblings(
     repo: RepoDep, media: MediaFile, other: MediaFile, metadata: Metadata, year: int | None = None
-) -> list[int]:
-    """两个文件是同号的两部片: 被拦下的文件重新绑定兄弟条目, 并为两个文件入队重新刮削, 返回刮削任务 id.
+) -> _Split:
+    """两个文件是同号的两部片: 被拦下的文件重新绑定兄弟条目, 并为两个文件入队重新刮削.
 
     年份: 请求给的 ``year`` 优先, 其次被拦下文件旧 NFO 的年份; 都没有抛 ``NeedYearError``, 不猜.
     兄弟条目: 发行年份或 variant 与该年份相符的 (不含它现在绑的条目), 没有就新建一个空条目
     (variant 取年份, 年份已被占用时取序号). 刮削不读旧 raw 快照 (主条目的快照可能是另一部片的),
     读取文件旁的旧 NFO 作 hint 选出对的那一部.
 
-    绑定之后任一步失败都把文件绑回原条目再抛出: 审核项仍是待处理, 再点一次可以从头做完 (新建的兄弟条目按年份复用).
+    绑定之后任一步失败 (包括调用方随后标记审核项失败, 见 ``_Split.undo``) 都回到拆分之前: 审核项仍是待处理,
+    再点一次可以从头做完.
     """
     assert media.id is not None and other.id is not None and metadata.id is not None
     if year is None:
@@ -191,6 +219,7 @@ async def _split_into_siblings(
         raise NeedYearError
     siblings = await repo.list_metadata_by_number(metadata.number)
     target = match_sibling(siblings, year, exclude_id=metadata.id, near=True)
+    created_target = target is None
     if target is None:
         target = await repo.upsert_metadata(
             metadata.number,
@@ -198,10 +227,16 @@ async def _split_into_siblings(
             content_type=metadata.content_type,
         )
     assert target.id is not None
+    split = _Split(repo, media.id, metadata.id, target, created_target, [], {}, [])
     await repo.update_media_file(media.id, metadata_id=target.id)
     use_cache = {CacheKind.trans}
     try:
-        # 走排队刮削去重: 文件已有排队中的刮削任务时覆盖它的载荷, 不再新建.
+        # 走排队刮削去重: 文件已有排队中的刮削任务时覆盖它的载荷, 不再新建; 先记下被覆盖任务的原载荷以便撤销.
+        before = {
+            task.id: dict(task.payload)
+            for task in await repo.find_tasks(task_types=[TaskType.SCRAPE], statuses=[TaskStatus.QUEUED])
+            if task.id is not None and task.payload.get("media_file_id") in (media.id, other.id)
+        }
         submitted = await repo.submit_scrape_tasks(
             [
                 ScrapePayload(
@@ -213,10 +248,18 @@ async def _split_into_siblings(
                 for file_id in (media.id, other.id)
             ]
         )
+        for task, overwritten in submitted:
+            if task.id is None:
+                continue
+            if overwritten and task.id in before:
+                split.restored_payloads[task.id] = before[task.id]
+            elif not overwritten:
+                split.created_tasks.append(task.id)
+        split.task_ids = [task.id for task, _overwritten in submitted if task.id is not None]
     except Exception:
-        await repo.update_media_file(media.id, metadata_id=metadata.id)
+        await split.undo()
         raise
-    return [task.id for task, _overwritten in submitted if task.id is not None]
+    return split
 
 
 _NEED_YEAR = "需要指定这部片的年份: 被拦下的文件旁读不出年份"
@@ -297,14 +340,15 @@ async def _resolve_locked(
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
         case DuplicateAction.DIFFERENT_FILMS:
             try:
-                scrape_task_ids = await _split_into_siblings(repo, media, other, metadata, req_year)
+                split = await _split_into_siblings(repo, media, other, metadata, req_year)
             except NeedYearError:
                 return await _conflict(_NEED_YEAR, repo, review, media, other)
+            scrape_task_ids = split.task_ids
             try:
                 resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.DIFFERENT_FILMS)
             except Exception:
-                # 审核项没标成已处理: 文件绑回原条目, 保持「待处理」, 再点一次从头做完.
-                await repo.update_media_file(media_id, metadata_id=metadata.id)
+                # 审核项没标成已处理: 整个拆分撤回, 保持「待处理」, 再点一次从头做完.
+                await split.undo()
                 raise
             # 整理等刮削完成: 库开自动整理时由刮削的后继接上, 这里不抢在刮削之前入队.
             queue_organize = False

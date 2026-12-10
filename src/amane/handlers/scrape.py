@@ -615,7 +615,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             chosen = next((m for m in siblings if m.id == file.metadata_id), None)
         if chosen is None:
             if file is not None:
-                chosen = match_sibling(siblings, summary.year if summary is not None else None)
+                chosen = match_sibling(await self._attachable(siblings), summary.year if summary is not None else None)
             if chosen is None:
                 chosen = next((m for m in siblings if m.variant == ""), None)
         if chosen is None:
@@ -631,6 +631,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             hint_year=hint.year if hint is not None else None,
         )
         return _Identified(variant, hint, hint is None or not can_distinguish(hint))
+
+    async def _attachable(self, siblings: Sequence[Metadata]) -> list[Metadata]:
+        """新文件可以自动归入的兄弟条目: 没绑任何文件的非主条目, 在同号还有未结的重复审核时不算 (拆分只在用户于
+        审核页确认之后才生效, 这样的空条目可能是拆分进行中留下的, 不能让别的文件抢先归进去)."""
+        empty = [
+            meta
+            for meta in siblings
+            if meta.variant
+            and meta.id is not None
+            and not await self._repo.list_media_files(metadata_ids=[meta.id], limit=1)
+        ]
+        if not empty or not await self._repo.has_pending_duplicate_review([m.id for m in siblings if m.id is not None]):
+            return list(siblings)
+        skipped = {m.id for m in empty}
+        return [m for m in siblings if m.id not in skipped]
 
     async def _legacy_summary(self, file: MediaFile) -> NfoSummary | None:
         library = await self._repo.get_library(file.library_id)
