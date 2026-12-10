@@ -15,6 +15,7 @@ from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource
 from ..llm.failures import TranslationFailureKind
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
+from ..organize.legacy_cleanup import LegacySkipReason
 from ..parsing import ContentType, infer_content_type
 from ..utils.path import is_descendant, is_resolved_path, resolved_path
 
@@ -330,6 +331,10 @@ class OrganizeResult(BaseModel):
     pruned_dirs: int
     conflicts: list[OrganizeConflict]
     """未处理的条目, 最多 ORGANIZE_CONFLICT_LIMIT 条; 恒为 conflicted 条目的前缀, 差额只留在任务日志里."""
+    legacy_cleaned: int = 0
+    """「整理成功后自动清除」挪进回收目录的旧文件数 (设置默认关闭)."""
+    legacy_cleanup_problems: int = 0
+    """自动清除没做完的影片数 (跳过 / 失败 / 出错); 原因见工作记录与任务日志, 不影响整理结果."""
 
 
 # --- SCAN INVALID ---
@@ -391,6 +396,52 @@ class DeleteResult(BaseModel):
     reverify_rejected: int = 0
     """执行前复验未通过的条目数; 拒绝原因见 `delete.py::_reverify` (目录里出现媒体 / 未识别的
     文件 / 下载进度, 目录不再为空或无法读取), 这些条目同时计入 `failed`."""
+
+
+# --- LEGACY CLEANUP ---
+
+
+class LegacyCleanupPayload(BaseModel):
+    """执行一份清除预览 (``POST /libraries/{id}/legacy-cleanup/preview`` 产出, 只在进程内存): 只能作用于预览列出的文件的子集.
+
+    「清除旧文件」设置关闭时任务直接失败.
+    """
+
+    library_id: int = Field(description="预览所属的源媒体库 ID")
+    preview_id: str = Field(description="后端生成的预览标识; 不存在或已过期则失败")
+    include: list[int] = Field(description="要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动")
+
+
+class LegacyCleanupSkip(BaseModel):
+    reason: LegacySkipReason
+    number: str | None = None
+    path: str | None = None
+    detail: str = ""
+
+
+LEGACY_CLEANUP_SKIP_LIMIT = 200
+"""结果里逐条列出的跳过项上限; 超出只计数."""
+
+
+class LegacyCleanupResult(BaseModel):
+    type: Literal[TaskType.LEGACY_CLEANUP] = TaskType.LEGACY_CLEANUP
+    library_id: int = 0
+    """源媒体库; 挪走的文件到这个库的旧图片回收站还原."""
+    films: int = 0
+    """挪走了文件的影片数."""
+    moved: int = 0
+    """挪进回收目录的文件数."""
+    moved_bytes: int = 0
+    dirs_removed: int = 0
+    """因此变空而删掉的目录数."""
+    skipped: int = 0
+    """复验没通过 / 留底失败而没挪的文件数 (逐条见 ``skips``)."""
+    failed: int = 0
+    excluded: int = 0
+    """预览里有、但没有被选中的影片数."""
+    batches: list[str] = Field(default_factory=list)
+    """文件挪进的回收批次目录名 (源库 ``.amane_trash`` 下); 到回收目录面板还原."""
+    skips: list[LegacyCleanupSkip] = Field(default_factory=list)
 
 
 # --- TEST MODE UNDO ---
@@ -1054,3 +1105,58 @@ class TagTranslateLeftoverResult(BaseModel):
     nfo_sync_disabled: bool = False
     """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
     items: list[TagTranslateLeftoverItem] = Field(default_factory=list)
+
+
+# --- ACTOR OVERVIEW TRANSLATE ---
+
+OVERVIEW_TRANSLATE_MAX_IDS = 1000
+"""单次任务 / 接口最多指定的演员数; 全部演员用空列表."""
+
+
+class ActorOverviewTranslatePayload(BaseModel):
+    """翻译演员简介 (不重新抓取). 原文 (``Actor.overview``) 不动, 译文另存 (``ActorOverviewTranslation``); 目标语言取影片简介的设置."""
+
+    actor_ids: list[int] = Field(
+        default_factory=list,
+        max_length=OVERVIEW_TRANSLATE_MAX_IDS,
+        description="要处理的演员 ID (至多 1000 个); 空表示全部有简介的演员",
+    )
+    force: bool = Field(
+        default=False,
+        description="重新翻译: 不看翻译记录、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员",
+    )
+    force_lang: Literal["ja", "en"] | None = Field(
+        default=None,
+        description="手动指定来源语言 (按日文 / 英文翻译), 覆盖来源语言判定; 隐含 force, 必须指定演员",
+    )
+    confirm_all: bool = Field(
+        default=False, description="演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)"
+    )
+    push_after: bool = Field(
+        default=False,
+        description="处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)",
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> ActorOverviewTranslatePayload:
+        if self.force_lang is not None and not self.actor_ids:
+            raise ValueError("force_lang 必须指定演员")
+        if not self.actor_ids and self.force and not self.confirm_all:
+            raise ValueError("对全部演员重新翻译需要 confirm_all=true")
+        return self
+
+
+class ActorOverviewTranslateResult(BaseModel):
+    type: Literal[TaskType.ACTOR_OVERVIEW_TRANSLATE] = TaskType.ACTOR_OVERVIEW_TRANSLATE
+    requested: int = 0
+    """本次选中的演员数."""
+    translated: int = 0
+    """翻译成功 (含简繁转换) 的演员数."""
+    skipped: int = 0
+    """无需翻译 (来源已是中文等) 或判不出来源语言的演员数."""
+    failed: int = 0
+    """需要翻译但没拿到可用译文的演员数, 显示值仍是原文, 记 ``failed``."""
+    unchanged: int = 0
+    """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
+    failures: list[str] = Field(default_factory=list)
+    """失败明细 (演员: 原因), 有上限."""

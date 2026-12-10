@@ -29,6 +29,7 @@ _NON_LLM_TASKS = (
     "poster_upscale",
     "scan_invalid",
     "delete",
+    "legacy_cleanup",
     "test_mode_undo",
     "discard",
     "discard_restore",

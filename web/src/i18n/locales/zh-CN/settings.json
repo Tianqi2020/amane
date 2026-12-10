@@ -23,9 +23,11 @@
     "test_mode": "测试模式",
     "discard": "弃置",
     "facet_dedup": "重名查重",
-    "video_info": "片长核对"
+    "video_info": "片长核对",
+    "legacy_cleanup": "清除旧文件"
   },
   "sections": {
+    "legacy_cleanup": "整理后留在源目录里的旧 NFO、图片、预告片、缩略图轨等. 全部默认关闭; 清除只把文件挪进源库的回收目录, 到媒体库的「旧图片回收站」可以还原, 旧 NFO 另在数据目录留一份底",
     "rating": "影片评分由各来源综合得出. 修改后在后台重算全库评分; 已锁定评分的影片取所锁定的值; 已写出的 NFO 不会随之改写",
     "video_info": "文件实际片长与影片标称片长 (分钟) 相差超出容差时, 该文件进入「审核 → 视频身份」待确认. 容差取「比例」与「分钟数」两者算出的较大值. 保存后在后台按新值重新判定已有数据 (只用已存的时长与标称片长, 不重刮): 不再超出的待审记录自动撤掉, 新超出的补建, 已人工处理过的不动",
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
@@ -1033,6 +1035,7 @@
           "rescrape": "重新刮削",
           "scan_invalid": "扫描失效",
           "delete": "删除",
+          "legacy_cleanup": "清除旧文件",
           "semantic_index": "语义索引",
           "semantic_benchmark": "语义基准",
           "actor_push": "演员推送",
@@ -1047,7 +1050,8 @@
           "genre_canonicalize": "收敛标签",
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
-          "nfo_tag_repair": "清理旧 NFO 标签"
+          "nfo_tag_repair": "清理旧 NFO 标签",
+          "actor_overview_translate": "翻译演员简介"
         },
         "$": {
           "options": {
@@ -1061,6 +1065,7 @@
             "rescrape": "重新刮削",
             "scan_invalid": "扫描失效",
             "delete": "删除",
+            "legacy_cleanup": "清除旧文件",
             "semantic_index": "语义索引",
             "semantic_benchmark": "语义基准",
             "actor_push": "演员推送",
@@ -1075,13 +1080,14 @@
             "genre_canonicalize": "收敛标签",
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
-            "nfo_tag_repair": "清理旧 NFO 标签"
+            "nfo_tag_repair": "清理旧 NFO 标签",
+            "actor_overview_translate": "翻译演员简介"
           }
         }
       },
       "type_concurrency": {
         "label": "按类型的并发上限",
-        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」），没列出的类型只受「并发数」限制，默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效",
+        "description": "给个别任务类型另设同时运行的上限（仍不超过「并发数」），没列出的类型只受「并发数」限制，默认空。例如整理免了启动间隔后设整理 4：免得几十部同时往 NAS 写图片。即时生效内置默认另限演员简介翻译为 1（本机模型一次翻一段）；这里列出同一类型则以这里为准。",
         "options": {
           "scrape": "刮削",
           "organize": "整理",
@@ -1093,6 +1099,7 @@
           "rescrape": "重新刮削",
           "scan_invalid": "扫描失效",
           "delete": "删除",
+          "legacy_cleanup": "清除旧文件",
           "semantic_index": "语义索引",
           "semantic_benchmark": "语义基准",
           "actor_push": "演员推送",
@@ -1124,6 +1131,7 @@
           "rescrape": "重新刮削",
           "scan_invalid": "扫描失效",
           "delete": "删除",
+          "legacy_cleanup": "清除旧文件",
           "semantic_index": "语义索引",
           "semantic_benchmark": "语义基准",
           "actor_push": "演员推送",
@@ -1138,7 +1146,8 @@
           "genre_canonicalize": "收敛标签",
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
-          "nfo_tag_repair": "清理旧 NFO 标签"
+          "nfo_tag_repair": "清理旧 NFO 标签",
+          "actor_overview_translate": "翻译演员简介"
         },
         "$": {
           "options": {
@@ -1152,6 +1161,7 @@
             "rescrape": "重新刮削",
             "scan_invalid": "扫描失效",
             "delete": "删除",
+            "legacy_cleanup": "清除旧文件",
             "semantic_index": "语义索引",
             "semantic_benchmark": "语义基准",
             "actor_push": "演员推送",
@@ -1166,7 +1176,8 @@
             "genre_canonicalize": "收敛标签",
             "video_info_backfill": "补读视频信息",
             "tag_translate_leftover": "翻译残留标签",
-            "nfo_tag_repair": "清理旧 NFO 标签"
+            "nfo_tag_repair": "清理旧 NFO 标签",
+            "actor_overview_translate": "翻译演员简介"
           }
         }
       },
@@ -1636,6 +1647,20 @@
       "enabled": {
         "label": "启用",
         "description": "对媒体库里文件的每一步改动记账, 原文件不真删, 之后可一键撤回或确认后清空记录. 数据库不退回"
+      }
+    },
+    "legacy_cleanup": {
+      "enabled": {
+        "label": "允许清除旧文件",
+        "description": "默认关闭. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. 打开后仍需在媒体库页面先预览、再确认才会执行"
+      },
+      "after_organize": {
+        "label": "整理成功后自动清除",
+        "description": "默认关闭, 且只在「允许清除旧文件」也打开时生效. 开启后, 每部片整理成功并完全落盘后自动清除它在源目录里的旧文件; 清除失败不影响整理, 只记进任务结果与整理记录的说明列"
+      },
+      "remove_empty_dirs": {
+        "label": "清除后删掉变空的番号文件夹",
+        "description": "只删因本次清除而变空的目录 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). 库根与回收目录永远不删"
       }
     },
     "discard": {
