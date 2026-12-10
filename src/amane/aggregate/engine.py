@@ -15,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _f
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from structlog.contextvars import bind_contextvars
 
@@ -54,6 +54,7 @@ from .identity import (
     exclusions_by_key,
     judge_new_sites,
     judge_sites,
+    protected_first_site,
 )
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 from .rescue import (
@@ -178,6 +179,43 @@ def compile_priority(
         if prefer.get(field) or field in banned
     }
     return defaultdict(lambda: list(route_list), overrides)
+
+
+def anchor_priority(
+    prefer: Mapping[MetadataField, Sequence[SourceName]],
+    preferred_sites: Sequence[SourceName],
+    preferred_fields: Collection[MetadataField],
+) -> dict[MetadataField, list[SourceName]]:
+    """``prefer`` 的副本, 其中 ``preferred_fields`` 各字段的优先站点前置 ``preferred_sites`` (首选来源排在全局 field_priority 之前).
+
+    结果仍交给 ``compile_priority`` 编译: 与 route 求交、黑名单剔除与去重都在那里完成.
+    """
+    out = {field: list(sites) for field, sites in prefer.items()}
+    if preferred_sites:
+        for field in preferred_fields:
+            out[field] = [*preferred_sites, *out.get(field, [])]
+    return out
+
+
+@runtime_checkable
+class RoutedCrawler(Protocol):
+    """按番号路由的来源: ``accepts`` 返回 ``False`` 的番号引擎不请求它 (没有该方法的来源 / 插件一律参与)."""
+
+    def accepts(self, query: SearchQuery) -> bool: ...
+
+
+@runtime_checkable
+class PrefixRoutedCrawler(Protocol):
+    """按番号前缀路由的片商专属站: 被前缀跳过且所有其它来源都没有可用结果时, 引擎对它们做一次兜底放行."""
+
+    def routes_by_prefix(self) -> bool: ...
+
+
+@runtime_checkable
+class FallbackCrawler(Protocol):
+    """兜底放行时可以按设置关闭的来源 (站点设置 ``fallback_route``)."""
+
+    def fallback_enabled(self) -> bool: ...
 
 
 class CrawlerLike(Protocol):
@@ -445,7 +483,7 @@ async def execute_graph(
 
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
-    _check_identity(graph, state, first)
+    _check_identity(graph, state, first, crawlers)
     rules = await _load_rules(load_rules, graph, state, queried)
     await _load_actor_identity(load_actor_identity, graph, state)
     _resolve_scalars(graph, state, rules)
@@ -457,7 +495,7 @@ async def execute_graph(
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
         _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
-        if _check_identity(graph, state, second):
+        if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
             state.result = AggregatedMetadata(number=state.number)
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
@@ -549,8 +587,8 @@ def _fallback_candidates(
         return []
     nodes: list[FetchNode] = []
     for node in state.skipped_by_prefix:
-        enabled = getattr(crawlers.get(node.site), "fallback_enabled", None)
-        if enabled is None or enabled():
+        crawler = crawlers.get(node.site)
+        if not isinstance(crawler, FallbackCrawler) or crawler.fallback_enabled():
             nodes.append(node)
     return nodes
 
@@ -602,7 +640,7 @@ async def _fallback_round(
         partial = copy.deepcopy(state.result) if index else None
         await _fetch_phase(state, group, query, crawlers, snapshots, partial, routed=False)
         _discard_mismatched(state, group, query)
-        _check_identity(graph, state, group)
+        _check_identity(graph, state, group, crawlers)
     for node in nodes:
         current().note_fallback_route(node.cache_key)
     state.fallback_hits = [node.cache_key for node in nodes if state.fetched.get(node.cache_key) is not None]
@@ -658,7 +696,13 @@ def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode], n
         )
 
 
-def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:
+def _prefix_routed(crawler: object) -> bool:
+    return isinstance(crawler, PrefixRoutedCrawler) and crawler.routes_by_prefix()
+
+
+def _check_identity(
+    graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode], crawlers: Mapping[str, CrawlerLike]
+) -> bool:
     """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
     views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
     if not views:
@@ -675,10 +719,10 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
         found, disputed = judge_new_sites(views, main_views, state.first_site)
     else:
-        judgement = judge_sites(views)
+        judgement = judge_sites(views, protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site))))
         state.main_sites = judgement.main
         state.identity_frozen = not judgement.settled
-        state.first_site = views[0].site
+        state.first_site = protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site)))
         state.deferred = dict(judgement.deferred)
         found, disputed = judgement.excluded, judgement.disputed
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
@@ -785,13 +829,11 @@ def _drop_unrouted(
     kept: list[FetchNode] = []
     for node in nodes:
         crawler = crawlers.get(node.site)
-        accepts = getattr(crawler, "accepts", None)
-        if accepts is None or node.cache_key in snapshots or accepts(routed_query):
+        if not isinstance(crawler, RoutedCrawler) or node.cache_key in snapshots or crawler.accepts(routed_query):
             kept.append(node)
             continue
         state.fetched[node.cache_key] = None
-        by_prefix = getattr(crawler, "routes_by_prefix", None)
-        if by_prefix is not None and by_prefix():
+        if _prefix_routed(crawler):
             state.skipped_by_prefix.append(node)
         current().debug("source skipped by number routing", site=node.site, number=query.number)
     return kept
@@ -978,12 +1020,12 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 value = getattr(data, field, None)
                 if not value:
                     continue
-                if _acceptable_text(field, value, graph.field_language, strict=True):
+                if acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
                     if field == MetadataField.ACTORS:
                         _resolve_actors(graph, state)
                     break
-                if fallback is None and _acceptable_text(field, value, graph.field_language, strict=False):
+                if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
                 continue
             resolved = resolve_field_value(field, data, applicable)
@@ -1018,7 +1060,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
 
 
-def _acceptable_text(
+def acceptable_text(
     field: MetadataField, value: object, field_language: Mapping[MetadataField, Language], *, strict: bool
 ) -> bool:
     """标题 / 简介候选能否被采用: 含解码替换字符的永不采用; 标题目标语言是日文时, 只可能是中文的写法不当作日文原名.
@@ -1047,6 +1089,16 @@ def _resolve_lang(
 
 def _cache_key(site: str, lang: Language | None) -> SourceKey:
     return f"{site}:{lang}" if lang else site
+
+
+def field_source_key(
+    site: str,
+    field: MetadataField,
+    field_language: FieldLanguage,
+    multi_lang_sites: frozenset[SourceName] = MULTI_LANGUAGE_SOURCE_IDS,
+) -> SourceKey:
+    """字段取值时 ``site`` 对应的快照键 (``raw`` 与 ``field_sources`` 的键): 多语言站带该字段目标语言的后缀."""
+    return _cache_key(site, _resolve_lang(site, field, field_language, multi_lang_sites=multi_lang_sites))
 
 
 @dataclass

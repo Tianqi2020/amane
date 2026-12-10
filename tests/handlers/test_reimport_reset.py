@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.db.repo_types import WriteMode
 from amane.enums import MetadataField
 from amane.handlers import ScrapePayload
@@ -95,7 +95,15 @@ async def _seed_review(repo: Repository, review: NfoFieldReview, **manual: objec
     """一部带一条审核行的片; ``manual`` 经 MANUAL 写入 (同时加锁), 再单独补来源."""
     meta = await repo.upsert_metadata("ZZZ-001")
     assert meta.id is not None
+    sources = manual.pop("field_sources", None)
     await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, **manual)  # type: ignore[arg-type]
+    if sources is not None:
+        # MANUAL 写入会把字段来源记成手改; 这里要的是导入写下的来源, 直接改库.
+        async with repo._session() as session:
+            row = await session.get(Metadata, meta.id)
+            assert row is not None
+            row.field_sources = {**(row.field_sources or {}), **sources}  # type: ignore[dict-item]
+            await session.commit()
     await repo.replace_nfo_reviews(meta.id, [review])
     return meta.id
 

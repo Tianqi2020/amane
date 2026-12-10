@@ -221,3 +221,15 @@ async def test_chinese_target_honours_manual_rows_for_kana_free_tags(repo: Repos
     out = await TagTranslator(repo, fake).translate(["素人", "不倫", "単体作品"], Language.ZH_CN, use_cache=True)
 
     assert out.tags == ["素人系", "不伦", "单体作品"] and fake.calls == []
+
+
+async def test_without_translator_only_the_table_is_consulted(repo: Repository) -> None:
+    """不给翻译器时只查表: 表里有的照用, 没有的当作没拿到译名 (``None``), 不写表."""
+    await repo.add_tag_translation("ないしょの写法", "内绪写法", Language.ZH_CN)
+
+    out = await TagTranslator(repo, None).translate_names(
+        ["ないしょの写法", "ひみつの写法", "単体作品"], Language.ZH_CN, use_cache=True
+    )
+
+    assert out == {"ないしょの写法": "内绪写法", "ひみつの写法": None, "単体作品": "单体作品"}
+    assert await _rows(repo) == {"ないしょの写法": "内绪写法"}
