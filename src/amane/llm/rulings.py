@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import aiosqlite
 import structlog
@@ -65,16 +66,35 @@ def _sha256(text: str) -> str:
 
 @dataclass(frozen=True)
 class CallSignature:
-    """决定答复的调用身份: 模型标识 (方式/模型, 按设置原样) 与影响输出的调用参数. 不含密钥."""
+    """决定答复的调用身份: 模型标识 (方式/模型, 按设置原样) 与影响输出的调用参数.
+
+    ``params`` 会明文落库, 不得含密钥 (接口地址先经 ``redact_url``); 可能带凭据、只该进键的原值放 ``key_extra``,
+    只以摘要参与键.
+    """
 
     model: str
     params: dict[str, Any] = field(default_factory=dict)
+    key_extra: str = field(default="", repr=False)
 
     def params_json(self) -> str:
         return json.dumps(self.params, ensure_ascii=False, sort_keys=True)
 
     def key(self, system: str, user: str) -> str:
-        return _sha256(f"{self.model}\x00{self.params_json()}\x00{system}\x00{user}")
+        extra = _sha256(self.key_extra)
+        return _sha256(f"{self.model}\x00{self.params_json()}\x00{extra}\x00{system}\x00{user}")
+
+
+def redact_url(url: str) -> str:
+    """去掉地址里的用户名密码、查询串与片段, 只留 scheme://host[:port]/path, 用于明文落库."""
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 @dataclass
