@@ -10,6 +10,7 @@ import pytest
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.reconcile import FieldComparison, Verdict, compare_field, reconcile
 from amane.config import HotSettings, NfoImportConfig
+from amane.config.manager import UnmaskConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.db.models import (
     IdentityResolution,
@@ -21,7 +22,15 @@ from amane.db.models import (
 from amane.enums import ActorGender, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.legacy_nfo import apply_import, difference_summary
-from amane.llm.adjudicator import Adjudication, Choice, IdentityQuestion, IdentityRuling, Ruling, SameFilm
+from amane.llm.adjudicator import (
+    AUTO_RULE_PREFIX,
+    Adjudication,
+    Choice,
+    IdentityQuestion,
+    IdentityRuling,
+    Ruling,
+    SameFilm,
+)
 from amane.parsing import ContentType
 
 if TYPE_CHECKING:
@@ -796,3 +805,82 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
     [review] = outcome.reviews
     assert review.field is F.ACTORS and review.status is NfoReviewStatus.PENDING
     assert review.reason == "" and not review.reason.startswith("兜底规则:")
+
+
+class PlotCrawler:
+    def __init__(self, plot: str) -> None:
+        self.plot = plot
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return MediaMetadata.model_validate(
+            {"number": "ABC-123", "title": "日本語タイトル", "studio": "片商", "actors": ["演员甲"], "plot": self.plot}
+        )
+
+
+async def _masked_nfo_media(repo: Repository, tmp_path: Path) -> int:
+    media_id = await _media(repo, tmp_path)
+    nfo = tmp_path / "ABC-123" / "ABC-123.nfo"
+    nfo.write_text(NFO.replace("<plot>旧简介</plot>", "<plot>在电车上被痴●的少女。</plot>"), encoding="utf-8")
+    return media_id
+
+
+@pytest.mark.asyncio
+async def test_masked_nfo_plot_takes_online_when_japanese_restorable(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """旧 NFO 简介带打码、网上日文简介的打码都能还原: 不问大模型, 选网上 (随后还原, 有翻译器时重译)."""
+    adjudicator = FakeAdjudicator(Choice.NFO)
+    handler = _handler(repo, resource_store, PlotCrawler("痴●電車で少女が…"), adjudicator)
+
+    await handler.handle(_payload(await _masked_nfo_media(repo, tmp_path)))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    assert meta.plot == "痴漢電車で少女が…"
+    assert meta.field_sources["plot"] == "javdb"
+    assert F.PLOT not in {f for call in adjudicator.calls for f in call}
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
+    [plot] = [r.review for r in rows if r.review.field is F.PLOT]
+    assert (plot.status, plot.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
+    assert plot.reason.startswith(AUTO_RULE_PREFIX) and "重译" in plot.reason
+
+
+@pytest.mark.asyncio
+async def test_masked_nfo_plot_waits_for_review_when_japanese_ambiguous(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """网上日文简介还有定不下的打码 (J● 可以是 JK/JC/JS): 留待人工, 期间沿用 NFO, 不问大模型."""
+    adjudicator = FakeAdjudicator(Choice.ONLINE)
+    handler = _handler(repo, resource_store, PlotCrawler("J●のお姉さんが…"), adjudicator)
+
+    await handler.handle(_payload(await _masked_nfo_media(repo, tmp_path)))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.id is not None
+    assert meta.plot == "在电车上被痴●的少女。"
+    assert F.PLOT not in {f for call in adjudicator.calls for f in call}
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
+    [plot] = [r.review for r in rows if r.review.field is F.PLOT]
+    assert (plot.status, plot.choice, plot.confidence) == (NfoReviewStatus.PENDING, None, None)
+    assert "1 处打码定不下" in plot.reason
+
+
+@pytest.mark.asyncio
+async def test_masked_nfo_plot_rule_off_when_unmask_disabled(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """关闭打码还原: 不套这条规则, 简介照旧交给大模型."""
+    adjudicator = FakeAdjudicator(Choice.NFO)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(PlotCrawler("痴●電車で少女が…")),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(unmask=UnmaskConfig(enabled=False)),
+        adjudicator=adjudicator,
+    )
+
+    await handler.handle(_payload(await _masked_nfo_media(repo, tmp_path)))
+
+    assert F.PLOT in {f for call in adjudicator.calls for f in call}
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None and meta.plot == "在电车上被痴●的少女。"

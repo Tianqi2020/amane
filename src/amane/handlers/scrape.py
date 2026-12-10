@@ -28,7 +28,14 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
+from ..aggregate.unmask import (
+    FieldUnmask,
+    UnmaskOptions,
+    UnmaskStatus,
+    load_lexicon,
+    unmask_metadata,
+    unresolved_masks,
+)
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
@@ -281,6 +288,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 copy_seconds,
                 min_confidence=start_hot.nfo_import.min_confidence,
                 narrow=narrow,
+                unmask=self._unmask_options(start_hot),
             )
             if isinstance(imported, str):
                 # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
@@ -571,15 +579,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return restore
 
     @staticmethod
-    def _unmask(result: AggregateResult, hot: HotSettings) -> list[FieldUnmask]:
-        """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
+    def _unmask_options(hot: HotSettings) -> UnmaskOptions | None:
+        """打码还原的选项; 关闭时为 None."""
         if not hot.unmask.enabled:
-            return []
-        options = UnmaskOptions(
+            return None
+        return UnmaskOptions(
             lexicon_auto=hot.unmask.lexicon_auto,
             maker_masks=hot.unmask.maker_masks,
             minor_words=hot.unmask.minor_words,
         )
+
+    @classmethod
+    def _unmask(cls, result: AggregateResult, hot: HotSettings) -> list[FieldUnmask]:
+        """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
+        options = cls._unmask_options(hot)
+        if options is None:
+            return []
         unmasked = unmask_metadata(result.metadata, result.raw, options)
         if unmasked:
             spans = [span for item in unmasked for span in item.spans]
@@ -681,14 +696,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         min_confidence: float,
         *,
         primary_actors: Sequence[str] | None = None,
+        unmask: UnmaskOptions | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
-        """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果)."""
+        """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
+
+        ``unmask`` 为 None (没开打码还原) 时不套「带打码的旧 NFO 简介」规则.
+        """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
         comparisons = reconcile(nfo, metadata if online_found else None, site_results)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
-        ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(site_raw))
+        ctx = RuleContext(
+            self._repo.actor_ids_by_name,
+            self._repo.get_actor_genders,
+            genders_from_raw(site_raw),
+            plot_unresolved=unresolved_masks(metadata, site_raw, MetadataField.PLOT, unmask) if unmask else None,
+        )
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
         # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
         assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
@@ -722,6 +746,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         *,
         min_confidence: float,
         narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]] | None = None,
+        unmask: UnmaskOptions | None = None,
     ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
         """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
 
@@ -751,6 +776,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             file_duration,
             min_confidence,
             primary_actors=result.primary_actors or None,
+            unmask=unmask,
         )
         finding = outcome.identity
         if (
@@ -803,6 +829,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         file_duration,
                         min_confidence,
                         primary_actors=narrowed.primary_actors or None,
+                        unmask=unmask,
                     )
                     note = narrowed_note(consistent, others)
                     for review in outcome.reviews:
