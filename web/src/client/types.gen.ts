@@ -5,6 +5,31 @@ export type ClientOptions = {
 };
 
 /**
+ * ActionResult
+ */
+export type ActionResult = {
+    /**
+     * Ok
+     */
+    ok: boolean;
+    /**
+     * Message
+     */
+    message: string;
+    /**
+     * Already Running
+     */
+    already_running?: boolean;
+    /**
+     * Log Tail
+     *
+     * 失败时日志末尾几行
+     */
+    log_tail?: Array<string>;
+    status: ServiceStatus;
+};
+
+/**
  * ActorBatchAction
  *
  * 演员批量动作; 全部幂等. 新增动作时 ``ActorBatchResponse`` 的字段按动作解释.
@@ -4292,12 +4317,32 @@ export type LlmConfig = {
      * Timeout
      */
     timeout?: number;
+    local_service?: LocalServiceConfig;
 };
 
 /**
  * Language
  */
 export type Language = 'zh_cn' | 'zh_tw' | 'jp' | 'en';
+
+/**
+ * LastAction
+ */
+export type LastAction = {
+    action: ServiceAction;
+    /**
+     * At
+     */
+    at: string;
+    /**
+     * Ok
+     */
+    ok: boolean;
+    /**
+     * Message
+     */
+    message: string;
+};
 
 /**
  * LegacyCleanupConfig
@@ -5102,6 +5147,104 @@ export type LibraryUpdateRequest = {
  * 整理后在 link_template 位置如何指向真实视频.
  */
 export type LinkMode = 'strm' | 'symlink';
+
+/**
+ * LoadedModel
+ */
+export type LoadedModel = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Size Vram
+     *
+     * 占用的显存字节数 (``/api/ps`` 的 ``size_vram``)
+     */
+    size_vram?: number | null;
+    /**
+     * Expires At
+     *
+     * 闲置卸载时刻 (``/api/ps`` 的 ``expires_at``, 原样)
+     */
+    expires_at?: string | null;
+};
+
+/**
+ * LocalServiceConfig
+ *
+ * 本机翻译服务 (如 Ollama) 的启停配置. 只在 ``llm.base_url`` 指向本机时生效; Amane 从不自动拉起它, 只响应界面上的启停操作.
+ *
+ * 命令只能来自这里: 启停接口的请求体不接受命令或参数.
+ */
+export type LocalServiceConfig = {
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Command
+     */
+    command?: string;
+    /**
+     * Args
+     */
+    args?: Array<string>;
+    /**
+     * Env
+     */
+    env?: {
+        [key: string]: string;
+    };
+    /**
+     * Log File
+     */
+    log_file?: string;
+    /**
+     * Start Timeout
+     */
+    start_timeout?: number;
+};
+
+/**
+ * LogTail
+ */
+export type LogTail = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Exists
+     */
+    exists: boolean;
+    /**
+     * Size
+     *
+     * 日志文件总字节数
+     */
+    size: number;
+    /**
+     * Modified At
+     */
+    modified_at?: string | null;
+    /**
+     * Lines
+     */
+    lines?: Array<string>;
+    /**
+     * Truncated
+     *
+     * 文件比返回的内容长 (只读了尾部)
+     */
+    truncated?: boolean;
+    /**
+     * Error
+     *
+     * 读不到日志文件的原因 (没权限、被占用、路径是目录等)
+     */
+    error?: string | null;
+};
 
 /**
  * LoggingConfig
@@ -7792,6 +7935,22 @@ export type PosterUpscaleSubmission = {
 };
 
 /**
+ * ProcessInfo
+ */
+export type ProcessInfo = {
+    /**
+     * Pid
+     */
+    pid: number;
+    /**
+     * Exe
+     *
+     * 可执行文件完整路径; 读不到时为空
+     */
+    exe?: string | null;
+};
+
+/**
  * ProvenanceRedoRequest
  */
 export type ProvenanceRedoRequest = {
@@ -9950,6 +10109,100 @@ export type SeriesWorkItem = {
  * 清单作品相对本地库的状态; 读取时按番号现算, 不落库.
  */
 export type SeriesWorkStatus = 'owned' | 'metadata_only' | 'missing';
+
+/**
+ * ServiceAction
+ */
+export type ServiceAction = 'start' | 'stop' | 'restart';
+
+/**
+ * ServiceActionRequest
+ *
+ * 启停接口不接受命令或参数: 任何字段都是 422. 可省略请求体.
+ */
+export type ServiceActionRequest = {
+    [key: string]: never;
+};
+
+/**
+ * ServiceImpact
+ */
+export type ServiceImpact = {
+    /**
+     * Queued
+     *
+     * 排队中、会用到 LLM 的任务数
+     */
+    queued: number;
+    /**
+     * Running
+     *
+     * 运行中、会用到 LLM 的任务数
+     */
+    running: number;
+};
+
+/**
+ * ServiceStatus
+ */
+export type ServiceStatus = {
+    /**
+     * Enabled
+     *
+     * ``llm.local_service.enabled``; 关着时不显示启停卡片, 启停接口拒绝
+     */
+    enabled: boolean;
+    /**
+     * Llm Enabled
+     *
+     * ``llm.enabled`` 且配了密钥 (翻译真的会发请求)
+     */
+    llm_enabled: boolean;
+    /**
+     * Local
+     *
+     * ``llm.base_url`` 指向本机, 才允许从这里启停
+     */
+    local: boolean;
+    /**
+     * Port
+     */
+    port?: number | null;
+    /**
+     * Running
+     *
+     * ``GET /api/version`` 通
+     */
+    running: boolean;
+    /**
+     * Version
+     */
+    version?: string | null;
+    /**
+     * 占着端口的进程
+     */
+    process?: ProcessInfo | null;
+    /**
+     * Models
+     *
+     * ``/api/ps`` 里已加载的模型
+     */
+    models?: Array<LoadedModel>;
+    /**
+     * 本次运行以来最近一次启停操作; 重启 Amane 后清空
+     */
+    last_action?: LastAction | null;
+    /**
+     * 正在进行的启停操作
+     */
+    busy?: ServiceAction | null;
+    /**
+     * Warn Not Running
+     *
+     * 翻译会发请求、服务在本机且已交给 Amane 管理, 但服务没在运行: 新刮削的日文不会被翻译, 全局提示
+     */
+    warn_not_running: boolean;
+};
 
 /**
  * SiteConfig
@@ -16539,6 +16792,154 @@ export type TriggerScheduleResponses = {
 };
 
 export type TriggerScheduleResponse = TriggerScheduleResponses[keyof TriggerScheduleResponses];
+
+export type GetLlmServiceStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service';
+};
+
+export type GetLlmServiceStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceStatus;
+};
+
+export type GetLlmServiceStatusResponse = GetLlmServiceStatusResponses[keyof GetLlmServiceStatusResponses];
+
+export type GetLlmServiceImpactData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/impact';
+};
+
+export type GetLlmServiceImpactResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceImpact;
+};
+
+export type GetLlmServiceImpactResponse = GetLlmServiceImpactResponses[keyof GetLlmServiceImpactResponses];
+
+export type GetLlmServiceLogData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Lines
+         *
+         * 返回末尾多少行
+         */
+        lines?: number;
+    };
+    url: '/api/llm/service/log';
+};
+
+export type GetLlmServiceLogErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetLlmServiceLogError = GetLlmServiceLogErrors[keyof GetLlmServiceLogErrors];
+
+export type GetLlmServiceLogResponses = {
+    /**
+     * Successful Response
+     */
+    200: LogTail;
+};
+
+export type GetLlmServiceLogResponse = GetLlmServiceLogResponses[keyof GetLlmServiceLogResponses];
+
+export type StartLlmServiceData = {
+    /**
+     * Body
+     */
+    body?: ServiceActionRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/start';
+};
+
+export type StartLlmServiceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StartLlmServiceError = StartLlmServiceErrors[keyof StartLlmServiceErrors];
+
+export type StartLlmServiceResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActionResult;
+};
+
+export type StartLlmServiceResponse = StartLlmServiceResponses[keyof StartLlmServiceResponses];
+
+export type StopLlmServiceData = {
+    /**
+     * Body
+     */
+    body?: ServiceActionRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/stop';
+};
+
+export type StopLlmServiceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StopLlmServiceError = StopLlmServiceErrors[keyof StopLlmServiceErrors];
+
+export type StopLlmServiceResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActionResult;
+};
+
+export type StopLlmServiceResponse = StopLlmServiceResponses[keyof StopLlmServiceResponses];
+
+export type RestartLlmServiceData = {
+    /**
+     * Body
+     */
+    body?: ServiceActionRequest | null;
+    path?: never;
+    query?: never;
+    url: '/api/llm/service/restart';
+};
+
+export type RestartLlmServiceErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestartLlmServiceError = RestartLlmServiceErrors[keyof RestartLlmServiceErrors];
+
+export type RestartLlmServiceResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActionResult;
+};
+
+export type RestartLlmServiceResponse = RestartLlmServiceResponses[keyof RestartLlmServiceResponses];
 
 export type GetSrPendingData = {
     body?: never;
