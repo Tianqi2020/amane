@@ -210,3 +210,18 @@ def test_rotation_old_value_no_longer_masked_new_one_is() -> None:
         cfg.update({"llm": {"api_key": "NEW-KEY-bbbbbb222"}})
         assert scrub_text("x OLD-KEY-aaaaaa111") == "x OLD-KEY-aaaaaa111"
         assert scrub_text("x NEW-KEY-bbbbbb222") == "x ***"
+
+
+def test_credential_fields_register_digits_and_cjk_but_cookies_stay_conservative() -> None:
+    """L1: 凭据字段只要 >= 6 字符就登记 (纯数字 / 中文也是); 普通词检查只留给 cookie 值."""
+    hot = HotSettings()
+    hot.discard.password = "84629173"
+    hot.discard.previous_passwords = ["中文密码测试"]
+    hot.llm.api_key = "abcdefgh"
+    hot.network.proxy = "http://user:12345678@127.0.0.1:1"
+    hot.scraping.site_config["javdb"].cookie = {"theme": "dark", "n": "12345678"}
+    register_secrets(hot.model_dump(mode="json"))
+    assert scrub_text("err 84629173 / 中文密码测试 / abcdefgh / 12345678 end") == "err *** / *** / *** / *** end"
+    register_secrets(hot.model_dump(mode="json") | {"network": {"proxy": ""}, "discard": {}, "llm": {}})
+    assert scrub_text("dark 12345678") == "dark 12345678"  # cookie 里的纯数字 / 普通词不登记
+    assert scrub_text("a 5-digit 12345") == "a 5-digit 12345"

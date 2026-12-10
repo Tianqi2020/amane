@@ -42,12 +42,17 @@ def is_secret_key(key: object) -> bool:
     return _is_secret_name(str(key).lower().replace("-", "_"))
 
 
-def worth_registering(value: str) -> bool:
-    """长度 >= 12, 或 >= 6 且不是纯字母 / 纯数字、至少含两类字符."""
+def worth_registering(value: str, *, credential: bool = False) -> bool:
+    """是否登记按值替换.
+
+    ``credential=True`` (名字明确是凭据的字段: password / api_key / token / secret / dsn / proxy 里的密码与 query token):
+    只要 >= 6 个字符就登记, 不排除纯数字 / 纯字母 / 中文密码. 其余 (cookie 值) 才做普通词检查:
+    长度 >= 12, 或 >= 6 且不是纯字母 / 纯数字、至少含两类字符.
+    """
     n = len(value)
     if n < _MIN_SECRET_LEN:
         return False
-    if n >= _STRONG_SECRET_LEN:
+    if credential or n >= _STRONG_SECRET_LEN:
         return True
     if value.isalpha() or value.isdigit():
         return False
@@ -62,43 +67,51 @@ def worth_registering(value: str) -> bool:
     return classes >= 2
 
 
-def _add_value(out: set[str], value: str) -> None:
+def _add_value(out: set[str], value: str, *, credential: bool) -> None:
     if "://" in value:
         # URL 只登记其中的凭据 (密码、user:pass、密钥类 query 值), 不登记整串: 没有凭据的代理地址要在日志里原样保留.
         try:
             parts = urlsplit(value)
-            if parts.password and worth_registering(parts.password):
+            if parts.password and worth_registering(parts.password, credential=True):
                 out.add(parts.password)
-            if parts.username and parts.password and worth_registering(f"{parts.username}:{parts.password}"):
+            if (
+                parts.username
+                and parts.password
+                and worth_registering(f"{parts.username}:{parts.password}", credential=True)
+            ):
                 out.add(f"{parts.username}:{parts.password}")
             for name, qv in parse_qsl(parts.query):
-                if is_secret_key(name) and worth_registering(qv):
+                if is_secret_key(name) and worth_registering(qv, credential=True):
                     out.add(qv)
         except ValueError:
             pass
-    elif worth_registering(value):
+    elif worth_registering(value, credential=credential):
         out.add(value)
 
 
-def _collect(value: Any, out: set[str], secret_ctx: bool) -> None:
+def _collect(value: Any, out: set[str], ctx: str | None) -> None:
+    """``ctx``: None (非密钥字段) / "cookie" (cookie 值, 做普通词检查) / "credential" (明确的凭据字段)."""
     if isinstance(value, dict):
         for key, item in value.items():
             if key == "read_password" and item == value.get("read_user"):
                 continue  # 默认的只读角色密码与用户名同名, 是公开的默认值
-            _collect(item, out, secret_ctx or is_secret_key(key))
+            child = ctx
+            if ctx is None and is_secret_key(key):
+                child = "cookie" if "cookie" in str(key).lower() else "credential"
+            _collect(item, out, child)
     elif isinstance(value, list | tuple):
         for item in value:
-            _collect(item, out, secret_ctx)
+            _collect(item, out, ctx)
     elif isinstance(value, str) and value:
-        if secret_ctx:
-            _add_value(out, value)
+        if ctx is not None:
+            _add_value(out, value, credential=ctx == "credential")
         elif "://" in value and "@" in value:
-            _add_value(out, value)  # 非密钥名字段里的带凭据 URL
+            _add_value(out, value, credential=True)  # 非密钥名字段里的带凭据 URL
 
 
 def collect_secret_values(dump: dict[str, Any]) -> set[str]:
     out: set[str] = set()
-    _collect(dump, out, False)
+    _collect(dump, out, None)
     return out
 
 
