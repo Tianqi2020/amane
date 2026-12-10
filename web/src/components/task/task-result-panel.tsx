@@ -1204,6 +1204,14 @@ function rescueFieldName(t: TFunction<"tasks">, field: string): string {
 }
 
 function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string {
+  const text = rescueReportBase(t, item);
+  // 在存档门前排队的时间不计入取回时限, 单独列出.
+  return item.queue_seconds
+    ? `${text}${t("result.rescueReport.queued", { seconds: item.queue_seconds })}`
+    : text;
+}
+
+function rescueReportBase(t: TFunction<"tasks">, item: RescueSiteReport): string {
   const site = item.site;
   switch (item.status) {
     case "accepted":
@@ -1225,6 +1233,15 @@ function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string
           defaultValue: item.reason ?? "",
         }),
       });
+    case "timeout":
+      return t(
+        item.reason === "queue_timeout"
+          ? "result.rescueReport.queueTimeout"
+          : item.reason === "fetch_timeout"
+            ? "result.rescueReport.fetchTimeout"
+            : "result.rescueReport.timeout",
+        { site },
+      );
     default:
       return t(`result.rescueReport.${item.status}`, { site });
   }
