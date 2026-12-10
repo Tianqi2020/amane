@@ -284,3 +284,31 @@ def test_ws_log_handler_scrubs_stdlib_records():
     asyncio.run(run())
     assert emitted and "FAKE-WS-KEY" not in json.dumps(emitted)
     assert emitted[0]["api_key"] == "***"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_result_error_field_is_scrubbed_before_storage(repo: Repository):
+    """handler 返回的 result.error 带密钥原值时, 入库的 task.error 与 task.result["error"] 都已遮蔽."""
+    secret = "FAKE-RESULT-KEY-9f8e7d6c"
+    register_secrets({"llm": {"api_key": secret}})
+
+    class _Failing(TaskHandler):
+        payload_type = dict
+
+        def __init__(self) -> None:
+            pass
+
+        async def handle(self, payload: dict):
+            return TaskResult(success=False, error=f"bad {secret}", result={"error": f"detail {secret}", "n": 1})
+
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: _Failing()}, poll_interval=0.05)
+    task = await repo.create_task(TaskType.SCRAPE, {})
+    worker.start()
+    try:
+        await recv(worker, 1, timeout=LOAD_TOLERANT_TIMEOUT)
+    finally:
+        await stop_worker(worker)
+    stored = await repo.get_task(task.id or 0)
+    assert stored is not None
+    assert secret not in json.dumps([stored.error, stored.result], ensure_ascii=False)
+    assert stored.result is not None and stored.result["n"] == 1 and stored.result["error"] == "detail ***"
