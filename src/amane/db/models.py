@@ -958,6 +958,16 @@ class UnmaskRecord(SQLModel, table=True):
     """
 
     __tablename__ = "unmask_records"  # type: ignore[assignment]
+    __table_args__ = (
+        # 每部每字段至多一条当前行 (部分唯一索引, 已取代的不算).
+        Index(
+            "uq_unmask_records_current",
+            "metadata_id",
+            "field",
+            unique=True,
+            sqlite_where=text("superseded_at IS NULL"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
