@@ -21,7 +21,7 @@ from ...parsing import (
 )
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under
-from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, SortOrder
+from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
 from ..repo_types import (
     _MEDIA_SORT_COLUMNS,
     MediaFileUpdates,
@@ -339,18 +339,21 @@ class MediaRepoMixin(RepositoryMixinBase):
             return MediaFilePathWrite(updated=media, occupant=None)
 
     async def delete_media_file(self, media_id: int) -> RemovedMediaFiles:
-        """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``)."""
+        """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``).
+
+        这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上."""
         async with self._write_session() as session:
             media = await session.get(MediaFile, media_id)
             if media is None:
                 return RemovedMediaFiles()
             metadata_id = media.metadata_id
             await session.delete(media)
+            await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
             await session.commit()
             return RemovedMediaFiles(1, frozenset({metadata_id}) if metadata_id is not None else frozenset())
 
     async def batch_delete_media_files(self, media_ids: Sequence[int]) -> tuple[RemovedMediaFiles, int]:
-        """按 id 批量删除记录, 返回 ``(删掉的行, 不存在的 id 数)``; 整个批次只提交一次."""
+        """按 id 批量删除记录, 返回 ``(删掉的行, 不存在的 id 数)``; 整个批次只提交一次. 整理意图记录同事务删 (同 ``delete_media_file``)."""
         ids = unique_ids(media_ids)
         if not ids:
             return RemovedMediaFiles(), 0
@@ -364,6 +367,7 @@ class MediaRepoMixin(RepositoryMixinBase):
                 rows = result.all()
                 deleted += len(rows)
                 metadata_ids.update(row[0] for row in rows if row[0] is not None)
+                await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
             await session.commit()
         return RemovedMediaFiles(deleted, frozenset(metadata_ids)), len(ids) - deleted
 

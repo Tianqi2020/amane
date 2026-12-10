@@ -30,6 +30,7 @@ jobs:
   static:
     name: just ci-static
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -58,7 +59,11 @@ jobs:
 
   test:
     name: just ci-test
+    needs: changes
+    # 只改 web/ (或 APP、CLI) 时 Python 测试无关, 跳过.
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -84,9 +89,14 @@ jobs:
             coverage_html/
             coverage.xml
 
+  # Windows 测试只在 PR 与手动触发时跑: PR 已在「PR + 当时的 main」上跑过一遍,
+  # 合入后 main 上的推送只跑 Linux 测试兜底 (合并之间的语义冲突与平台无关的居多), 省掉每次合入一轮 Windows.
   windows:
     name: just ci-windows
+    needs: changes
+    if: needs.changes.outputs.python == 'true' && github.event_name != 'push'
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
@@ -104,11 +114,13 @@ jobs:
   # APP 的编译与单测要装 JDK 与 Android SDK 再跑 Gradle (一次一两分钟, 冷缓存更久), 而 APP 的改动很少:
   # 先判断这次改动是否碰到 APP, 没碰到就整块跳过下面的 job.
   # 不能用工作流级的 `paths` 过滤: 那样整个工作流不触发, 被设为必需的门禁检查会一直停在 pending.
-  android-app-changes:
-    name: Android app changes
+  # 一个作业同时判断 APP 与 Python 两侧是否有改动, 下面的作业按结果跳过.
+  changes:
+    name: Detect changes
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.filter.outputs.changed }}
+      python: ${{ steps.python.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -136,10 +148,27 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # 改动全在 web/、androidapp/、cli/ 下时 Python 测试无关; 其余 (含拿不准的) 一律跑.
+      - name: Check for Python-side changes
+        id: python
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE_SHA...$GITHUB_SHA")
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(web|androidapp|cli)/'; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   android:
     name: Android app compile + unit test
-    needs: android-app-changes
-    if: needs.android-app-changes.outputs.changed == 'true'
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

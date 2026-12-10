@@ -398,7 +398,7 @@ export type ActorScrapingConfig = {
      *
      * 资料来源顺序 (单源字段填空优先级); 仅演员资料来源
      */
-    profile_sites?: Array<'minnano' | 'javdb' | 'wikipedia' | 'theporndb' | 'avbase'>;
+    profile_sites?: Array<'minnano' | 'javdb' | 'wikipedia' | 'theporndb' | 'avbase' | 'sougouwiki'>;
     /**
      * Image Sites
      *
@@ -2157,6 +2157,12 @@ export type FacetDedupConfig = {
      */
     sync_nfo?: boolean;
     /**
+     * Actor Name Check
+     *
+     * 演员查重时逐个到 sougouwiki 核对艺名 (改成最新艺名、并入重复的演员); 每个演员约需几秒, 演员多时较久
+     */
+    actor_name_check?: boolean;
+    /**
      * Llm Auto Merge Kinds
      *
      * 大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管
@@ -2223,6 +2229,38 @@ export type FacetDedupResult = {
      * Llm Failed
      */
     llm_failed?: boolean;
+    /**
+     * Name Checked
+     */
+    name_checked?: number;
+    /**
+     * Name Renamed
+     */
+    name_renamed?: number;
+    /**
+     * Name Merged
+     */
+    name_merged?: number;
+    /**
+     * Name Pending
+     */
+    name_pending?: number;
+    /**
+     * Name Not Found
+     */
+    name_not_found?: number;
+    /**
+     * Name Failed
+     */
+    name_failed?: number;
+    /**
+     * Name Check Stopped
+     */
+    name_check_stopped?: boolean;
+    /**
+     * Name Check Unavailable
+     */
+    name_check_unavailable?: boolean;
 };
 
 /**
@@ -2293,12 +2331,24 @@ export type FacetDedupReviewListResponse = {
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual';
+
+/**
+ * FacetDedupSourcesResponse
+ */
+export type FacetDedupSourcesResponse = {
+    /**
+     * Names
+     */
+    names: {
+        [key: string]: FacetNameSourcesItem;
+    };
+};
 
 /**
  * FacetDedupStatus
  */
-export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone';
+export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone' | 'renamed';
 
 /**
  * FacetDedupSubmission
@@ -2353,6 +2403,54 @@ export type FacetMergeRequest = {
      * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
      */
     reorganize?: boolean;
+};
+
+/**
+ * FacetNameFilmItem
+ */
+export type FacetNameFilmItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Sources
+     */
+    sources: Array<string>;
+    /**
+     * Exact
+     */
+    exact: boolean;
+};
+
+/**
+ * FacetNameSourcesItem
+ */
+export type FacetNameSourcesItem = {
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Sources
+     */
+    sources: {
+        [key: string]: number;
+    };
+    /**
+     * Inferred Sources
+     */
+    inferred_sources: {
+        [key: string]: number;
+    };
+    /**
+     * Films
+     */
+    films: Array<FacetNameFilmItem>;
 };
 
 /**
@@ -3053,6 +3151,278 @@ export type FilePhaseSummary = {
 export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'template_error';
 
 /**
+ * GenreCanonicalizeResult
+ */
+export type GenreCanonicalizeResult = {
+    /**
+     * Type
+     */
+    type?: 'genre_canonicalize';
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
+     * Tags Before
+     */
+    tags_before?: number;
+    /**
+     * Tags After
+     */
+    tags_after?: number;
+    /**
+     * Films Changed
+     */
+    films_changed?: number;
+    /**
+     * Mapped
+     */
+    mapped?: number;
+    /**
+     * Attr Dropped
+     */
+    attr_dropped?: number;
+    /**
+     * Kept
+     */
+    kept?: number;
+    /**
+     * Pending Review
+     */
+    pending_review?: number;
+    /**
+     * Llm Decided
+     */
+    llm_decided?: number;
+    /**
+     * Seeded
+     */
+    seeded?: number;
+    /**
+     * Translation Failed
+     */
+    translation_failed?: number;
+    /**
+     * Blocked
+     */
+    blocked?: number;
+    /**
+     * Split
+     */
+    split?: number;
+};
+
+/**
+ * GenreCanonicalizeSubmission
+ */
+export type GenreCanonicalizeSubmission = {
+    /**
+     * Dry Run
+     *
+     * 只预览: 按同一口径算数, 不写库、不联网
+     */
+    dry_run?: boolean;
+    /**
+     * Use Llm
+     *
+     * 把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)
+     */
+    use_llm?: boolean;
+    /**
+     * Tags
+     *
+     * 只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库
+     */
+    tags?: Array<string> | null;
+    /**
+     * Type
+     */
+    type: 'genre_canonicalize';
+};
+
+/**
+ * GenreCatalogResponse
+ */
+export type GenreCatalogResponse = {
+    /**
+     * Items
+     */
+    items: Array<GenreItem>;
+};
+
+/**
+ * GenreItem
+ */
+export type GenreItem = {
+    /**
+     * Code
+     */
+    code: string;
+    /**
+     * Group
+     */
+    group: string;
+    kind: GenreKind;
+    /**
+     * Ja
+     */
+    ja: string;
+    /**
+     * Jl Zh
+     */
+    jl_zh: string;
+    /**
+     * En
+     */
+    en: string;
+    /**
+     * Builtin Zh Cn
+     */
+    builtin_zh_cn: string;
+    /**
+     * Builtin Zh Tw
+     */
+    builtin_zh_tw: string;
+    /**
+     * Zh Cn
+     */
+    zh_cn: string;
+    /**
+     * Zh Tw
+     */
+    zh_tw: string;
+    /**
+     * Overridden
+     */
+    overridden: boolean;
+};
+
+/**
+ * GenreKind
+ */
+export type GenreKind = 'content' | 'attr';
+
+/**
+ * GenreMappingAction
+ *
+ * 标签写法落到 JavLibrary 类别表的处理方式.
+ */
+export type GenreMappingAction = 'map' | 'attr' | 'keep' | 'review';
+
+/**
+ * GenreMappingOrigin
+ */
+export type GenreMappingOrigin = 'seed' | 'rule' | 'llm' | 'manual';
+
+/**
+ * GenreMappingRequest
+ */
+export type GenreMappingRequest = {
+    /**
+     * Source Name
+     */
+    source_name: string;
+    /**
+     * map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃
+     */
+    action: GenreMappingAction;
+    /**
+     * Code
+     *
+     * action 为 map 时的类别代码
+     */
+    code?: string | null;
+    /**
+     * Keep As
+     *
+     * action 为 keep 时并入哪个已有的保留组 (组的规范名); 空表示自成一组
+     */
+    keep_as?: string | null;
+};
+
+/**
+ * GenreNameRequest
+ */
+export type GenreNameRequest = {
+    /**
+     * Zh Cn
+     *
+     * 简中显示名; 空表示不覆盖
+     */
+    zh_cn?: string | null;
+    /**
+     * Zh Tw
+     *
+     * 繁中显示名; 空表示不覆盖
+     */
+    zh_tw?: string | null;
+};
+
+/**
+ * GenreNameResponse
+ */
+export type GenreNameResponse = {
+    item: GenreItem;
+    /**
+     * Renamed Tag
+     */
+    renamed_tag?: string | null;
+    /**
+     * Changed Metadata
+     */
+    changed_metadata?: number;
+};
+
+/**
+ * GenreReviewItem
+ */
+export type GenreReviewItem = {
+    /**
+     * Source Name
+     */
+    source_name: string;
+    /**
+     * Raw Names
+     */
+    raw_names?: Array<string>;
+    /**
+     * Film Count
+     */
+    film_count: number;
+    /**
+     * Suggested Code
+     */
+    suggested_code?: string | null;
+    /**
+     * Suggested Name
+     */
+    suggested_name?: string | null;
+    /**
+     * Confidence
+     */
+    confidence: number;
+    /**
+     * Reason
+     */
+    reason: string;
+    origin: GenreMappingOrigin;
+};
+
+/**
+ * GenreReviewListResponse
+ */
+export type GenreReviewListResponse = {
+    /**
+     * Items
+     */
+    items: Array<GenreReviewItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * HTTPValidationError
  */
 export type HttpValidationError = {
@@ -3083,6 +3453,7 @@ export type HealthResponse = {
  */
 export type HotSettings = {
     scraping?: ScrapingConfig;
+    unmask?: UnmaskConfig;
     rating?: RatingConfig;
     media_server?: MediaServerConfig;
     nfo?: NfoConfig;
@@ -7623,6 +7994,18 @@ export type ScrapeResult = {
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
+    /**
+     * Skipped By Prefix
+     */
+    skipped_by_prefix?: Array<string>;
+    /**
+     * Fallback Sites
+     */
+    fallback_sites?: Array<string>;
+    /**
+     * Fallback Hits
+     */
+    fallback_hits?: Array<string>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
      * Cleared Field Reviews
@@ -7632,6 +8015,24 @@ export type ScrapeResult = {
      * Translation Failed
      */
     translation_failed?: Array<string>;
+    /**
+     * Translation Ran
+     */
+    translation_ran?: boolean;
+    /**
+     * Translation Failures
+     */
+    translation_failures?: Array<TranslationFailure>;
+    /**
+     * Actor Sources
+     */
+    actor_sources?: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Warnings
+     */
+    warnings?: Array<string>;
     /**
      * Duration Check Failed
      */
@@ -8679,6 +9080,12 @@ export type SiteConfig = {
      */
     route_by_number?: boolean;
     /**
+     * Fallback Route
+     *
+     * 兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)
+     */
+    fallback_route?: boolean;
+    /**
      * Extra Number Prefixes
      *
      * 补充前缀, 并入内置前缀表: 厂牌字母前缀 (如 ABW, 忽略大小写与开头数字段); 以 re: 开头的项按正则匹配整个番号
@@ -8701,7 +9108,7 @@ export type SiteConfig = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'iqqtv' | 'jav321' | 'javbus' | 'javdb' | 'javlibrary' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -8732,6 +9139,10 @@ export type SiteOutcomeRecord = {
      * Detail Truncated
      */
     detail_truncated?: boolean;
+    /**
+     * Fallback Route
+     */
+    fallback_route?: boolean;
 };
 
 /**
@@ -9319,7 +9730,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -9391,6 +9802,14 @@ export type TaskChildItem = {
      * Failed Descendants
      */
     failed_descendants?: number;
+    /**
+     * Translation Failed
+     */
+    translation_failed?: boolean;
+    /**
+     * Translation Failed Descendants
+     */
+    translation_failed_descendants?: number;
     /**
      * Created At
      */
@@ -9610,6 +10029,10 @@ export type TaskGroupItem = {
      */
     organize_waiting?: boolean;
     /**
+     * Translation Failed
+     */
+    translation_failed?: number;
+    /**
      * Awaiting Review
      */
     awaiting_review?: number;
@@ -9718,6 +10141,14 @@ export type TaskListItem = {
      * Failed Descendants
      */
     failed_descendants?: number;
+    /**
+     * Translation Failed
+     */
+    translation_failed?: boolean;
+    /**
+     * Translation Failed Descendants
+     */
+    translation_failed_descendants?: number;
     /**
      * Created At
      */
@@ -9873,6 +10304,14 @@ export type TaskResponse = {
      */
     failed_descendants?: number;
     /**
+     * Translation Failed
+     */
+    translation_failed?: boolean;
+    /**
+     * Translation Failed Descendants
+     */
+    translation_failed_descendants?: number;
+    /**
      * Created At
      */
     created_at?: string | null;
@@ -9936,6 +10375,8 @@ export type TaskResponse = {
     } & NfoFieldSyncResult) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairResult) | ({
+        type: 'genre_canonicalize';
+    } & GenreCanonicalizeResult) | ({
         type: 'video_info_backfill';
     } & VideoInfoBackfillResult) | ({
         type: 'tag_translation_repair';
@@ -10037,7 +10478,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'tag_translate_leftover';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover';
 
 /**
  * TaskWorkerHoldRequest
@@ -10378,6 +10819,32 @@ export type ToolSummary = {
 export type TranslatableField = 'title' | 'plot' | 'tags';
 
 /**
+ * TranslationFailure
+ *
+ * 一个字段上某类翻译请求失败的汇总 (同字段、同原因、同状态码合成一条).
+ */
+export type TranslationFailure = {
+    /**
+     * Field
+     */
+    field: string;
+    kind: TranslationFailureKind;
+    /**
+     * Status Code
+     */
+    status_code?: number | null;
+    /**
+     * Count
+     */
+    count?: number;
+};
+
+/**
+ * TranslationFailureKind
+ */
+export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 'invalid_output' | 'other';
+
+/**
  * TrashBatchKind
  */
 export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
@@ -10526,6 +10993,44 @@ export type UndoReportItem = {
      * Reason
      */
     reason: string;
+};
+
+/**
+ * UnmaskConfig
+ *
+ * 刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``.
+ */
+export type UnmaskConfig = {
+    /**
+     * Enabled
+     *
+     * 刮削时还原被打码的字词 (如「痴●」还原成「痴漢」); 每处用了什么依据记在影片上
+     */
+    enabled?: boolean;
+    /**
+     * Lexicon Auto
+     *
+     * 别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核
+     */
+    lexicon_auto?: boolean;
+    /**
+     * Maker Masks
+     *
+     * 也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)
+     */
+    maker_masks?: boolean;
+    /**
+     * Tags
+     *
+     * 补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或两个以上收录站给了才补
+     */
+    tags?: boolean;
+    /**
+     * Minor Words
+     *
+     * 涉及未成年的词 (中学生、JK、ロリ 等) 也直接还原; 关闭时这些一律留给人审核, 标题里保持打码
+     */
+    minor_words?: boolean;
 };
 
 /**
@@ -10900,6 +11405,16 @@ export type WorkerConfig = {
      * Shutdown Timeout
      */
     shutdown_timeout?: number;
+    /**
+     * Start Interval Exempt Types
+     */
+    start_interval_exempt_types?: Array<TaskType>;
+    /**
+     * Type Concurrency
+     */
+    type_concurrency?: {
+        [key in TaskType]?: number;
+    };
     /**
      * Held Types
      */
@@ -12751,6 +13266,36 @@ export type ListFacetDedupReviewsResponses = {
 
 export type ListFacetDedupReviewsResponse = ListFacetDedupReviewsResponses[keyof ListFacetDedupReviewsResponses];
 
+export type GetFacetDedupReviewSourcesData = {
+    body?: never;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/facet-dedup-reviews/{review_id}/sources';
+};
+
+export type GetFacetDedupReviewSourcesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetFacetDedupReviewSourcesError = GetFacetDedupReviewSourcesErrors[keyof GetFacetDedupReviewSourcesErrors];
+
+export type GetFacetDedupReviewSourcesResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupSourcesResponse;
+};
+
+export type GetFacetDedupReviewSourcesResponse = GetFacetDedupReviewSourcesResponses[keyof GetFacetDedupReviewSourcesResponses];
+
 export type MergeFacetDedupReviewData = {
     body: FacetDedupMergeRequest;
     path: {
@@ -14389,6 +14934,123 @@ export type BatchFeedItemsResponses = {
 
 export type BatchFeedItemsResponse = BatchFeedItemsResponses[keyof BatchFeedItemsResponses];
 
+export type ListGenresData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/genres';
+};
+
+export type ListGenresResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreCatalogResponse;
+};
+
+export type ListGenresResponse = ListGenresResponses[keyof ListGenresResponses];
+
+export type ResetGenreNameData = {
+    body?: never;
+    path: {
+        /**
+         * Code
+         */
+        code: string;
+    };
+    query?: never;
+    url: '/api/genres/{code}/name';
+};
+
+export type ResetGenreNameErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResetGenreNameError = ResetGenreNameErrors[keyof ResetGenreNameErrors];
+
+export type ResetGenreNameResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreNameResponse;
+};
+
+export type ResetGenreNameResponse = ResetGenreNameResponses[keyof ResetGenreNameResponses];
+
+export type SetGenreNameData = {
+    body: GenreNameRequest;
+    path: {
+        /**
+         * Code
+         */
+        code: string;
+    };
+    query?: never;
+    url: '/api/genres/{code}/name';
+};
+
+export type SetGenreNameErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetGenreNameError = SetGenreNameErrors[keyof SetGenreNameErrors];
+
+export type SetGenreNameResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreNameResponse;
+};
+
+export type SetGenreNameResponse = SetGenreNameResponses[keyof SetGenreNameResponses];
+
+export type ListGenreReviewsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/genres/reviews';
+};
+
+export type ListGenreReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: GenreReviewListResponse;
+};
+
+export type ListGenreReviewsResponse = ListGenreReviewsResponses[keyof ListGenreReviewsResponses];
+
+export type SetGenreMappingData = {
+    body: GenreMappingRequest;
+    path?: never;
+    query?: never;
+    url: '/api/genres/mappings';
+};
+
+export type SetGenreMappingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetGenreMappingError = SetGenreMappingErrors[keyof SetGenreMappingErrors];
+
+export type SetGenreMappingResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type SetGenreMappingResponse = SetGenreMappingResponses[keyof SetGenreMappingResponses];
+
 export type CreateCommentData = {
     body: CommentCreateRequest;
     path: {
@@ -15011,6 +15673,12 @@ export type ListTaskGroupTasksData = {
          */
         view?: 'films' | 'all';
         /**
+         * Translation Failed
+         *
+         * 只列翻译失败 (影片仍是原文) 的刮削任务
+         */
+        translation_failed?: boolean;
+        /**
          * Limit
          */
         limit?: number;
@@ -15062,6 +15730,12 @@ export type ListTasksData = {
          * Filter to a task chain (all tasks sharing the root)
          */
         root_task_id?: number | null;
+        /**
+         * Translation Failed
+         *
+         * Only chains containing a scrape whose translation failed (film kept original text)
+         */
+        translation_failed?: boolean;
         /**
          * Limit
          */
@@ -15139,6 +15813,8 @@ export type SubmitTaskData = {
     } & FacetDedupSubmission) | ({
         type: 'nfo_tag_repair';
     } & NfoTagRepairSubmission) | ({
+        type: 'genre_canonicalize';
+    } & GenreCanonicalizeSubmission) | ({
         type: 'video_info_backfill';
     } & VideoInfoBackfillSubmission) | ({
         type: 'tag_translation_repair';

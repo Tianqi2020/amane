@@ -22,16 +22,18 @@ import structlog
 from ..config import HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
 from ..db.models import FacetKind
-from ..db.repo_types import FacetChange, FacetDedupEntity
+from ..db.repo_types import FacetChange, FacetDedupEntity, MetadataFacetChange
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import Language, MetadataField
 from ..llm.protocol import Translator
 from ..parsing import is_protected_vr_spelling
 from ..parsing.generated_tags import NfoTagRules, is_generated_tag, is_promo_tag, split_glued_tag
+from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_chinese_target, to_target_glyphs
 from ..utils.language import has_kana, tag_needs_translation
 from ..utils.name_key import match_key
+from .genre_canon import GenreCanonService
 from .models import (
     TagTranslateLeftoverItem,
     TagTranslateLeftoverPayload,
@@ -93,16 +95,34 @@ class _Planned:
 
 
 @dataclass
+class _Canonical:
+    """已按类别表判定的标签: 换成规范名 (``name``), 或按属性丢弃 (``name`` 为空); 不翻译、不写译名表、不建 NFO 同步."""
+
+    entities: list[FacetDedupEntity]
+    name: str | None
+
+    @property
+    def source(self) -> str:
+        return self.entities[0].name
+
+    @property
+    def films(self) -> int:
+        return sum(e.count for e in self.entities)
+
+
+@dataclass
 class _Applied:
     pending: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
     metadata_ids: set[int] = field(default_factory=set)
 
-    def add(self, change: FacetChange) -> None:
+    def add(self, change: FacetChange, *, sync: bool = True) -> None:
+        """登记一次库内改名; ``sync`` 为假 (类别表收敛的改名) 时只计影片数, 不攒 NFO 同步."""
         pairs = [(r.old, r.new) for r in change.renames if r.old != r.new]
         for metadata_id in change.metadata_ids:
             self.metadata_ids.add(metadata_id)
-            queued = self.pending.setdefault(metadata_id, [])
-            queued.extend(pair for pair in pairs if pair not in queued)
+            if sync:
+                queued = self.pending.setdefault(metadata_id, [])
+                queued.extend(pair for pair in pairs if pair not in queued)
 
 
 class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTranslateLeftoverResult]):
@@ -135,8 +155,25 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         if not groups:
             return TaskResult(success=True, result=result)
 
+        # 先问类别表: 已映射 / 属性 / 表外分类的直接用规范名或丢弃, 待审的跳过, 都不送翻译.
+        service = GenreCanonService(self._repo, target, self._rule_sets, record_unknown=False)
+        canonical: list[_Canonical] = []
         to_translate: dict[str, list[FacetDedupEntity]] = {}
         for key, members in groups.items():
+            decision = await service.decision(members[0].name)
+            if decision.outcome in (Outcome.MAPPED, Outcome.KEPT, Outcome.ATTR):
+                canonical.append(_Canonical(members, decision.name))
+                continue
+            if decision.outcome is Outcome.REVIEW:
+                result.items.append(
+                    TagTranslateLeftoverItem(
+                        source=members[0].name,
+                        films=sum(e.count for e in members),
+                        status=Status.SKIPPED,
+                        reason="待审: 先在类别表页判定",
+                    )
+                )
+                continue
             reason = noise_reason(members[0].name, self._rule_sets)
             if reason is None:
                 to_translate[key] = members
@@ -155,15 +192,27 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
             translator = TagTranslator(self._repo, self._translator, persist=False)
             resolved = await translator.resolve([m[0].name for m in to_translate.values()], target, use_cache=True)
 
+        # 译名已有类别映射的 (译成了某个类别的显示名等) 也改用规范名, 不再另写译名表.
+        for key in list(to_translate):
+            translated = resolved.get(key)
+            if translated is None:
+                continue
+            decision = await service.decision(self._glyph(translated, target))
+            if decision.outcome in (Outcome.MAPPED, Outcome.KEPT, Outcome.ATTR):
+                canonical.append(_Canonical(to_translate.pop(key), decision.name))
+                resolved.pop(key)
+
         plan = await self._plan(to_translate, resolved, entities, target, result)
 
         if payload.dry_run:
+            for item in canonical:
+                result.items.append(self._canonical_item(item, Status.PLANNED))
             for planned in plan:
                 result.items.append(self._item(planned, Status.PLANNED))
             self._tally(result)
             return TaskResult(success=True, result=result)
 
-        if plan:
+        if plan or canonical:
             backup = await self._backup()
             if backup is None:
                 return TaskResult(success=False, error="数据库备份失败 (或没有数据目录), 未改动任何东西")
@@ -171,6 +220,8 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         await self.report_progress(2, 4, "写译名表并改库里的标签")
         applied = _Applied()
         try:
+            for item in canonical:
+                result.items.append(await self._apply_canonical(item, applied))
             for planned in plan:
                 result.items.append(await self._apply(planned, target, applied))
         finally:
@@ -278,6 +329,48 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
             status=status,
             reason=reason,
         )
+
+    @staticmethod
+    def _canonical_item(item: _Canonical, status: Status, reason: str | None = None) -> TagTranslateLeftoverItem:
+        return TagTranslateLeftoverItem(
+            source=item.source,
+            translated=item.name,
+            new_name=item.name if status in (Status.PLANNED, Status.CHANGED) else None,
+            films=item.films,
+            status=status,
+            reason=reason or ("按类别表: 属性类丢弃" if item.name is None else "按类别表: 换成规范名"),
+        )
+
+    async def _apply_canonical(self, item: _Canonical, applied: _Applied) -> TagTranslateLeftoverItem:
+        """类别表收敛的改名 / 丢弃: 只改库, 不建 NFO 同步 (整理前跑, 旧 NFO 不许改写)."""
+        try:
+            if item.name is None:
+                dropped = await self._drop_tag([e.name for e in item.entities])
+                applied.metadata_ids.update(dropped)
+                if not dropped:
+                    return self._canonical_item(item, Status.SKIPPED, "没有可改的影片 (标签已不存在)")
+                return self._canonical_item(item, Status.CHANGED)
+            change = await self._repo.move_library_tag(item.source, item.name, keep_vr=True, keep_rules=False)
+        except Exception as e:
+            logger.warning("tag translate leftover canonical failed", tag=item.source, error=str(e))
+            return self._canonical_item(item, Status.FAILED, f"改库出错: {e}")
+        if change is None:
+            return self._canonical_item(item, Status.SKIPPED, "库里没有可改的标签")
+        applied.add(change, sync=False)
+        return self._canonical_item(item, Status.CHANGED)
+
+    async def _drop_tag(self, names: Sequence[str]) -> set[int]:
+        """把这些标签从影片上摘掉; 返回改了的影片."""
+        wanted = set(names)
+        films = await self._repo.list_tag_films_by_keys({match_key(n) for n in names})
+        changes = [
+            MetadataFacetChange(
+                metadata_id=film.metadata_id, before=[t for t in film.tags if t not in wanted], after=film.tags
+            )
+            for film in films
+            if wanted & set(film.tags)
+        ]
+        return {change.metadata_id for change in await self._repo.set_film_tags(changes)} if changes else set()
 
     @staticmethod
     def _tally(result: TagTranslateLeftoverResult) -> None:

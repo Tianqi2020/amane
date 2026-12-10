@@ -11,6 +11,8 @@ from sqlmodel import JSON, Field, SQLModel, col, select
 from ..enums import (
     ActorGender,
     DownloadableResource,
+    GenreMappingAction,
+    GenreMappingOrigin,
     Language,
     LibraryAutomation,
     LibraryIngest,
@@ -793,6 +795,42 @@ class TagTranslation(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class GenreMapping(SQLModel, table=True):
+    """标签写法到 JavLibrary 类别表的映射; 同一个比对键 (先折新字体) 只有一行, 手动行优先且不被自动写入覆盖."""
+
+    __tablename__ = "genre_mappings"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    match_key: str = Field(nullable=False, unique=True, index=True)
+    """``parsing/genre_canon.py::genre_key(source_name)``."""
+    source_name: str = Field(nullable=False)
+    action: GenreMappingAction = Field(index=True)
+    code: str | None = Field(default=None)
+    """``map`` 的类别代码; ``review`` 时是建议类别 (不生效)."""
+    keep_name: str | None = Field(default=None)
+    """``keep`` 的规范名."""
+    origin: GenreMappingOrigin = Field(index=True)
+    confidence: float = Field(default=1.0)
+    reason: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    raw_names: list[str] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
+    )
+    """这个落库名字是从哪些原文翻出来的 (待审行: 影片上可能还留着原文, 改判生效时按原文一并找影片)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class GenreNameOverride(SQLModel, table=True):
+    """用户在界面改的类别中文显示名, 覆盖内置值; 删行即恢复默认."""
+
+    __tablename__ = "genre_name_overrides"  # type: ignore[assignment]
+
+    code: str = Field(primary_key=True)
+    zh_cn: str | None = Field(default=None)
+    zh_tw: str | None = Field(default=None)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class MetadataActor(SQLModel, table=True):
     __tablename__ = "metadata_actors"  # type: ignore[assignment]
     # 主键 (metadata_id, X) 只能从条目侧定位; 反向索引供按 X 筛选、计数与删 X 时的外键检查.
@@ -878,7 +916,7 @@ class NfoReviewChoice(StrEnum):
     UNION = "union"
     """仅列表字段: 两边合并去重."""
     CUSTOM = "custom"
-    """人工另填的值."""
+    """人工另填的值; 或大模型选了「多数站的值」(值由各站原值重算, 见 ``FieldComparison.majority``)."""
 
 
 RULE_REASON_PREFIX = "规则:"
@@ -908,6 +946,28 @@ class NfoFieldReview(SQLModel, table=True):
     """大模型给出的把握程度; 未经大模型时为 None."""
     reason: str = ""
     created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class UnmaskRecord(SQLModel, table=True):
+    """影片一个文本字段的打码 (和谐) 还原记录: 每处的判定、依据与待审项. 每部每字段一行, 重刮时整行替换.
+
+    形状见 ``aggregate/unmask.py::FieldUnmask``; ``original`` / ``restored`` 是日文原文还原前后 (简介入库的是译文).
+    """
+
+    __tablename__ = "unmask_records"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_unmask_records_metadata_field"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
+    field: MetadataField
+    original: str
+    restored: str
+    spans: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    pending: int = Field(default=0, index=True)
+    """待审处数."""
+    lexicon_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    """判定时用的词表版本 (词表文件摘要); 词表改了据此找出按旧词表算的记录重算."""
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -1059,6 +1119,10 @@ class IdentityReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+INTENT_MOVING = "move"
+INTENT_SIDECARS_PENDING = "sidecars_pending"
+
+
 class OrganizeIntent(SQLModel, table=True):
     """整理要挪动一个文件的意图记录: 移动前写入, 路径提交 (或确认没挪) 后清除; 每个文件只有一行.
 
@@ -1078,6 +1142,9 @@ class OrganizeIntent(SQLModel, table=True):
     dest_library_id: int | None = None
     move_mode: str | None = None
     """挪动方式 (``MoveMode`` 的值): 对账时只有「移动」才会补删源, 复制 / 链接方式两边都在是正常状态."""
+    phase: str = Field(default="move", sa_column_kwargs={"server_default": "move"})
+    """``move``: 挪动前写入, 路径提交后清除. ``sidecars_pending``: 对账已把路径补提交, 但 NFO / 链接 / 图片 / 字幕
+    还没写全, 记录保留到补排的整理成功落盘才清除 (用户在启动询问里丢弃补排的整理也不会丢掉这个标记, 下次启动再排)."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -1109,6 +1176,8 @@ class FacetDedupStatus(StrEnum):
     """人工判定不是同一个."""
     AUTO_MERGED = "auto_merged"
     UNDONE = "undone"
+    RENAMED = "renamed"
+    """用户手动改过演员展示名的记录 (``source=manual``): 不进审核页, 只让 sougouwiki 之后不再改动这个展示名."""
 
 
 class FacetDedupSource(StrEnum):
@@ -1117,6 +1186,10 @@ class FacetDedupSource(StrEnum):
     RULE = "rule"
     """规则候选 (括号拆分、前后缀), 没有大模型判定."""
     LLM = "llm"
+    SOUGOUWIKI = "sougouwiki"
+    """演员刮削 / 存量核对时, sougouwiki 页面标题里同一人的其它艺名与最新艺名."""
+    MANUAL = "manual"
+    """用户的手动操作留下的记录 (目前只有改演员展示名)."""
 
 
 class FacetDedupReview(SQLModel, table=True):

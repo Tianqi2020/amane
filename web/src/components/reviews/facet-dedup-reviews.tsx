@@ -18,6 +18,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getConfigOptions,
+  getFacetDedupReviewSourcesOptions,
   listFacetDedupReviewsOptions,
   listFacetDedupReviewsQueryKey,
   mergeFacetDedupReviewMutation,
@@ -30,6 +31,7 @@ import type {
   FacetDedupStatus,
   FacetKind,
 } from "@/client/types.gen";
+import { FacetNameSources } from "@/components/reviews/facet-name-sources";
 import { ListPagination } from "@/components/common/list-pagination";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
@@ -59,6 +61,8 @@ const SOURCE_I18N_KEY = exhaustiveRecord<FacetDedupSource>()({
   key: "facetDedup.source.key",
   rule: "facetDedup.source.rule",
   llm: "facetDedup.source.llm",
+  sougouwiki: "facetDedup.source.sougouwiki",
+  manual: "facetDedup.source.manual",
 } as const satisfies Record<FacetDedupSource, ParseKeys<"nfoReviews">>);
 
 const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
@@ -67,6 +71,7 @@ const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
   rejected: "facetDedup.status.rejected",
   auto_merged: "facetDedup.status.auto_merged",
   undone: "facetDedup.status.undone",
+  renamed: "facetDedup.status.renamed",
 } as const satisfies Record<FacetDedupStatus, ParseKeys<"nfoReviews">>);
 
 /** 默认标准名: 大模型或规则给的建议, 没有就取影片数最多的写法. */
@@ -303,6 +308,16 @@ function PendingRow({
   const { t } = useTranslation("nfoReviews");
   const [picked, setPicked] = useState(() => defaultCanonical(item));
   const [custom, setCustom] = useState("");
+  // 来源要全量读各站快照, 点开才请求.
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const {
+    data: sources,
+    isLoading: sourcesLoading,
+    error: sourcesError,
+  } = useQuery({
+    ...getFacetDedupReviewSourcesOptions({ path: { review_id: item.id } }),
+    enabled: sourcesOpen,
+  });
   const [included, setIncluded] = useState<ReadonlySet<string>>(() => new Set(item.names));
 
   const names = item.names.filter((n) => included.has(n));
@@ -327,27 +342,34 @@ function PendingRow({
         <Radio.Group value={effective} onChange={setPicked}>
           <Stack gap={6}>
             {item.names.map((name) => (
-              <Group key={name} gap="xs" wrap="nowrap">
-                <Checkbox
-                  size="xs"
-                  aria-label={t("facetDedup.includeName", { name })}
-                  checked={included.has(name)}
-                  onChange={(e) => toggle(name, e.currentTarget.checked)}
-                />
-                <Radio
-                  size="xs"
-                  value={name}
-                  disabled={!included.has(name)}
-                  label={
-                    <Text size="sm" span style={{ wordBreak: "break-word" }}>
-                      {name}{" "}
-                      <Text span size="xs" c="dimmed">
-                        {t("facetDedup.count", { num: item.counts[name] ?? 0 })}
+              <Stack key={name} gap={2}>
+                <Group gap="xs" wrap="nowrap">
+                  <Checkbox
+                    size="xs"
+                    aria-label={t("facetDedup.includeName", { name })}
+                    checked={included.has(name)}
+                    onChange={(e) => toggle(name, e.currentTarget.checked)}
+                  />
+                  <Radio
+                    size="xs"
+                    value={name}
+                    disabled={!included.has(name)}
+                    label={
+                      <Text size="sm" span style={{ wordBreak: "break-word" }}>
+                        {name}{" "}
+                        <Text span size="xs" c="dimmed">
+                          {t("facetDedup.count", { num: item.counts[name] ?? 0 })}
+                        </Text>
                       </Text>
-                    </Text>
-                  }
-                />
-              </Group>
+                    }
+                  />
+                </Group>
+                {sourcesOpen && (
+                  <Box ml={44}>
+                    <FacetNameSources info={sources?.names[name]} />
+                  </Box>
+                )}
+              </Stack>
             ))}
             <Group gap="xs" wrap="nowrap">
               <Radio size="xs" value={CUSTOM} label={t("facetDedup.custom")} />
@@ -363,6 +385,21 @@ function PendingRow({
             </Group>
           </Stack>
         </Radio.Group>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          mt={4}
+          loading={sourcesOpen && sourcesLoading}
+          aria-expanded={sourcesOpen}
+          onClick={() => setSourcesOpen((v) => !v)}
+        >
+          {t(sourcesOpen ? "facetDedup.sources.hide" : "facetDedup.sources.show")}
+        </Button>
+        {sourcesOpen && sourcesError != null && (
+          <Text size="xs" c="red">
+            {extractErrorMessage(sourcesError, t("facetDedup.sources.loadFailed"))}
+          </Text>
+        )}
         {names.length < 2 && (
           <Text size="xs" c="orange" mt={4}>
             {t("facetDedup.needTwo")}

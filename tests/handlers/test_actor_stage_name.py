@@ -1,0 +1,713 @@
+"""演员刮削里 sougouwiki 的采信门槛与最新艺名: 番号无交集丢弃, 切换展示名, 并入或待审同一人的其它艺名."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
+from amane.crawlers.actor import ActorFetcher, ActorMetadata
+from amane.crawlers.block import FailureReason
+from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, MetadataActor, TaskType
+from amane.enums import ActorField, ActorGender, SiteName
+from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.actor_stage_name import common_film_count
+from amane.handlers.models import ActorScrapePayload, ActorScrapeResult, FacetDedupResult
+from amane.handlers.protocol import TaskResult
+from amane.net.errors import SourceError
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+class _Crawler:
+    def __init__(self, meta: ActorMetadata | None) -> None:
+        self._meta = meta
+        self.calls: list[str] = []
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.calls.append(name)
+        return self._meta
+
+
+class _Factory:
+    def __init__(self, crawlers: dict[str, ActorFetcher]) -> None:
+        self._crawlers = crawlers
+
+    async def get_actor_crawlers(self, names: Iterable[str]) -> dict[str, ActorFetcher]:
+        return {n: self._crawlers[n] for n in names if n in self._crawlers}
+
+
+def _hot(*, sync_nfo: bool = True, push: bool = False) -> HotSettings:
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.SOUGOUWIKI], image_sites=[], download_images=False, auto_push=push
+        )
+    )
+    hot.facet_dedup = FacetDedupConfig(sync_nfo=sync_nfo)
+    return hot
+
+
+def _meta(*, names: list[str], current: str | None, films: list[str], page_name: str | None = None) -> ActorMetadata:
+    return ActorMetadata(name=page_name or names[0], aliases=names, current_name=current, film_numbers=films)
+
+
+async def _actor(repo: Repository, name: str, numbers: list[str]) -> int:
+    """演员各出演 ``numbers`` 里的影片 (每部影片只有这一位演员); 返回演员 id."""
+    for number in numbers:
+        await repo.upsert_metadata(number, actors=[name])
+    return await _female(repo, name)
+
+
+async def _female(repo: Repository, name: str) -> int:
+    [actor] = await repo.get_actors_by_names([name])
+    assert actor.id is not None
+    actor.gender = ActorGender.FEMALE
+    await repo.save_actor(actor)
+    return actor.id
+
+
+async def _scrape(
+    repo: Repository, hot: HotSettings, actor_id: int, meta: ActorMetadata | None
+) -> TaskResult[ActorScrapeResult]:
+    handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), hot, web_client=None)
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+    assert result.success, result.error
+    return result
+
+
+async def _name(repo: Repository, actor_id: int) -> str | None:
+    actor = await repo.get_actor(actor_id)
+    return None if actor is None else actor.name
+
+
+@pytest.mark.parametrize(
+    ("library", "listed", "expected"),
+    [
+        (["SSIS-834"], ["SSIS-834"], 1),
+        (["ssis834"], ["SSIS-834"], 1),
+        (["SSIS-834", "ABP-1"], ["IPX-1", "ABP-001", "abp-1", "SSIS-834"], 2),
+        (["SSIS-834", "ssis834"], ["SSIS-834"], 1),
+        (["SSIS-834"], ["SSIS-835"], 0),
+        (["SSIS-834"], [], 0),
+        ([], ["SSIS-834"], 0),
+    ],
+)
+def test_common_film_count(library: list[str], listed: list[str], expected: int) -> None:
+    assert common_film_count(library, listed) == expected
+
+
+@pytest.mark.asyncio
+async def test_gate_drops_result_without_common_films(repo: Repository) -> None:
+    actor_id = await _actor(repo, "同名人", ["MY-1"])
+    meta = _meta(names=["同名人", "别的艺名"], current="别的艺名", films=["OTHER-1", "OTHER-2"])
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "同名人"
+    assert await repo.get_actor_aliases(actor_id) == []
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and "sougouwiki" not in actor.raw
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
+
+
+@pytest.mark.parametrize(
+    ("case", "films"),
+    [("番号写法不同仍算交集", ["my1", "X-9"]), ("来源没有番号不设门槛", [])],
+)
+@pytest.mark.asyncio
+async def test_gate_accepts_matching_or_unlisted(repo: Repository, case: str, films: list[str]) -> None:
+    actor_id = await _actor(repo, "甲", ["MY-1"])
+    meta = _meta(names=["甲", "乙"], current=None, films=films)
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await repo.get_actor_aliases(actor_id) == ["乙"], case
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw["sougouwiki"]["film_numbers"] == films
+
+
+@pytest.mark.asyncio
+async def test_gate_skipped_when_actor_has_no_films(repo: Repository) -> None:
+    # 没有影片的演员无从核对.
+    async with repo._write_session() as session:
+        session.add(Actor(name="甲", gender=ActorGender.FEMALE))
+        await session.commit()
+    actor_id = await _female(repo, "甲")
+    meta = _meta(names=["甲", "乙"], current=None, films=["OTHER-1"])
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await repo.get_actor_aliases(actor_id) == ["乙"]
+
+
+@pytest.mark.asyncio
+async def test_latest_name_switches_display_name_and_syncs_nfo(repo: Repository) -> None:
+    actor_id = await _actor(repo, "河北彩伽", ["SNOS-1", "SNOS-2"])
+    await repo.upsert_metadata("SNOS-3", actors=["河北彩伽", "共演者"])
+    meta = _meta(
+        names=["河北彩伽", "河北彩花"], current="河北彩花", films=["SNOS-1", "SNOS-2", "SNOS-3"], page_name="河北彩花"
+    )
+
+    result = await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "河北彩花"
+    assert await repo.get_actor_aliases(actor_id) == ["河北彩伽"]
+    film = await repo.get_metadata_by_number("SNOS-3")
+    assert film is not None and film.actors == ["河北彩花", "共演者"]
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1
+    review = rows[0]
+    assert (review.kind, review.source, review.status, review.names) == (
+        FacetKind.ACTOR,
+        FacetDedupSource.SOUGOUWIKI,
+        FacetDedupStatus.AUTO_MERGED,
+        ["河北彩伽", "河北彩花"],
+    )
+    tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    [sync] = [NfoFieldSyncPayload.model_validate(t.payload) for t in tasks]
+    assert [(r.kind, r.old, r.new) for r in sync.renames] == [(FacetKind.ACTOR, "河北彩伽", "河北彩花")]
+    assert len(sync.metadata_ids) == 3
+    assert result.result is not None and result.result.actor_id == actor_id
+
+    # 撤销把展示名换回去.
+    assert review.id is not None
+    await repo.undo_facet_group(review.id)
+    assert await _name(repo, actor_id) == "河北彩伽"
+
+
+@pytest.mark.asyncio
+async def test_undone_rename_is_not_applied_again(repo: Repository) -> None:
+    actor_id = await _actor(repo, "河北彩伽", ["SNOS-1", "SNOS-2"])
+    meta = _meta(names=["河北彩伽", "河北彩花"], current="河北彩花", films=["SNOS-1", "SNOS-2"], page_name="河北彩花")
+    await _scrape(repo, _hot(), actor_id, meta)
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.id is not None
+    await repo.undo_facet_group(review.id)
+    assert await _name(repo, actor_id) == "河北彩伽"
+    # 撤销后新名挂回别名 (改名前的状态).
+    assert await repo.get_actor_aliases(actor_id) == ["河北彩花"]
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "河北彩伽"
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1 and rows[0].status is FacetDedupStatus.UNDONE
+    assert await repo.get_actor_aliases(actor_id) == ["河北彩花"]
+    # 存量核对同样不再改回去.
+    await repo.update_actor(actor_id, raw={})
+    result = await _check(_dedup(repo, _ScriptedCrawler({"河北彩伽": meta, "河北彩花": meta})))
+    assert (result.name_renamed, result.name_merged, result.name_pending) == (0, 0, 0)
+    assert await _name(repo, actor_id) == "河北彩伽"
+
+
+@pytest.mark.asyncio
+async def test_undone_merge_is_not_redone(repo: Repository) -> None:
+    await repo.upsert_metadata("SNOS-0", actors=["河北彩伽"])
+    await repo.upsert_metadata("SNOS-2", actors=["彩花"])
+    await repo.upsert_metadata("SNOS-3", actors=["彩花"])
+    actor_id = await _female(repo, "河北彩伽")
+    await _female(repo, "彩花")
+    meta = _meta(names=["河北彩伽", "彩花"], current=None, films=["SNOS-0", "SNOS-2", "SNOS-3"])
+    await _scrape(repo, _hot(), actor_id, meta)
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.status is FacetDedupStatus.AUTO_MERGED and review.id is not None
+    await repo.undo_facet_group(review.id)
+    assert sorted(a.name for a in await repo.list_actors()) == ["彩花", "河北彩伽"]
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert sorted(a.name for a in await repo.list_actors()) == ["彩花", "河北彩伽"]
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1 and rows[0].status is FacetDedupStatus.UNDONE
+
+
+@pytest.mark.asyncio
+async def test_manual_display_name_is_not_overridden(repo: Repository) -> None:
+    actor_id = await _actor(repo, "旧名", ["MY-1"])
+    await repo.rename_facet_change(FacetKind.ACTOR, actor_id, "我定的名字")
+    meta = _meta(names=["旧名", "新名"], current="新名", films=["MY-1"], page_name="旧名")
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "我定的名字"
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED]))[1] == 0
+    assert await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC]) == []
+
+
+@pytest.mark.parametrize(
+    ("case", "hot", "current", "locked", "expected_name", "sync_tasks"),
+    [
+        ("最新艺名与现名相同", _hot(), "甲", False, "甲", 0),
+        ("最新艺名只差全半角", _hot(), "ＡＢＣ", False, "ABC", 0),
+        ("没有最新艺名", _hot(), None, False, "甲", 0),
+        ("别名被锁不改名", _hot(), "乙", True, "甲", 0),
+        ("关了 NFO 同步只改库", _hot(sync_nfo=False), "乙", False, "乙", 0),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stage_name_not_applied_or_unsynced(
+    repo: Repository,
+    case: str,
+    hot: HotSettings,
+    current: str | None,
+    locked: bool,
+    expected_name: str,
+    sync_tasks: int,
+) -> None:
+    start = "ABC" if current == "ＡＢＣ" else "甲"
+    actor_id = await _actor(repo, start, ["MY-1"])
+    if locked:
+        await repo.set_actor_locks(actor_id, [ActorField.ALIASES])
+    meta = _meta(names=[start, "乙"], current=current, films=["MY-1"])
+
+    await _scrape(repo, hot, actor_id, meta)
+
+    assert await _name(repo, actor_id) == expected_name, case
+    assert len(await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])) == sync_tasks, case
+
+
+@pytest.mark.asyncio
+async def test_other_title_name_with_solo_films_is_merged(repo: Repository) -> None:
+    await repo.upsert_metadata("SNOS-0", actors=["河北彩伽"])
+    await repo.upsert_metadata("SNOS-1", actors=["河北彩伽", "彩花"])
+    await repo.upsert_metadata("SNOS-2", actors=["彩花"])
+    await repo.upsert_metadata("SNOS-3", actors=["彩花"])
+    actor_id = await _female(repo, "河北彩伽")
+    other_id = await _female(repo, "彩花")
+    meta = _meta(
+        names=["河北彩伽", "河北彩花", "彩花"], current="河北彩花", films=["SNOS-0", "SNOS-1", "SNOS-2", "SNOS-3"]
+    )
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "河北彩花"
+    assert await repo.get_actor(other_id) is None
+    film = await repo.get_metadata_by_number("SNOS-2")
+    assert film is not None and film.actors == ["河北彩花"]
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert sorted((r.names[1], r.status) for r in rows) == sorted(
+        [("河北彩花", FacetDedupStatus.AUTO_MERGED), ("彩花", FacetDedupStatus.AUTO_MERGED)]
+    )
+    assert {r.source for r in rows} == {FacetDedupSource.SOUGOUWIKI}
+
+
+@pytest.mark.asyncio
+async def test_other_title_name_without_listed_films_goes_pending(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", ["MY-1"])
+    other_id = await _actor(repo, "乙", ["ELSE-1"])
+    meta = _meta(names=["甲", "乙"], current=None, films=["MY-1"])
+
+    await _scrape(repo, _hot(), actor_id, meta)
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, other_id) == "乙"
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1
+    assert (rows[0].status, rows[0].source, rows[0].names) == (
+        FacetDedupStatus.PENDING,
+        FacetDedupSource.SOUGOUWIKI,
+        ["甲", "乙"],
+    )
+    assert await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC]) == []
+
+
+@pytest.mark.parametrize(
+    ("case", "other_solo", "merged"),
+    [
+        ("只共演过一部不并入", [], False),
+        ("独立作品只有一部仍待审", ["B-1"], False),
+        ("独立作品两部并入", ["B-1", "B-2"], True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_costar_films_are_not_evidence_for_merging(
+    repo: Repository, case: str, other_solo: list[str], merged: bool
+) -> None:
+    await repo.upsert_metadata("A-1", actors=["つぼみ"])
+    await repo.upsert_metadata("XXX-001", actors=["つぼみ", "のぞみ"])
+    for number in other_solo:
+        await repo.upsert_metadata(number, actors=["のぞみ"])
+    actor_id = await _female(repo, "つぼみ")
+    other_id = await _female(repo, "のぞみ")
+    meta = _meta(names=["つぼみ", "のぞみ"], current=None, films=["A-1", "XXX-001", *other_solo])
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert (await repo.get_actor(other_id) is None) is merged, case
+    assert await _name(repo, actor_id) == "つぼみ"
+    rows, _ = await repo.list_facet_dedup_reviews()
+    expected = FacetDedupStatus.AUTO_MERGED if merged else FacetDedupStatus.PENDING
+    assert [(r.status, r.names) for r in rows] == [(expected, ["つぼみ", "のぞみ"])], case
+
+
+@pytest.mark.asyncio
+async def test_holder_of_latest_name_needs_solo_films_too(repo: Repository) -> None:
+    await repo.upsert_metadata("OLD-1", actors=["旧名"])
+    await repo.upsert_metadata("BOTH-1", actors=["旧名", "新名"])
+    actor_id = await _female(repo, "旧名")
+    holder_id = await _female(repo, "新名")
+    meta = _meta(names=["旧名", "新名"], current="新名", films=["OLD-1", "BOTH-1"], page_name="旧名")
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "旧名" and await _name(repo, holder_id) == "新名"
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [(r.status, r.names) for r in rows] == [(FacetDedupStatus.PENDING, ["旧名", "新名"])]
+
+
+@pytest.mark.parametrize(
+    ("case", "second_actor_films", "dropped"),
+    [("只有与另一个标题艺名共演的作品", [], True), ("还有独立作品", ["SOLO-1"], False)],
+)
+@pytest.mark.asyncio
+async def test_gate_ignores_films_shared_with_another_title_name(
+    repo: Repository, case: str, second_actor_films: list[str], dropped: bool
+) -> None:
+    await repo.upsert_metadata("SHARED-1", actors=["甲", "乙"])
+    for number in second_actor_films:
+        await repo.upsert_metadata(number, actors=["甲"])
+    actor_id = await _female(repo, "甲")
+    await _female(repo, "乙")
+    meta = _meta(names=["甲", "乙"], current=None, films=["SHARED-1", *second_actor_films])
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    assert ("sougouwiki" not in actor.raw) is dropped, case
+
+
+@pytest.mark.parametrize(
+    ("case", "holder_name", "holder_alias", "films", "outcome"),
+    [
+        ("展示名写法不同的占有者并入", "河北 彩伽", None, 2, "merged"),
+        ("别名占有者并入", "别人名", "河北彩伽", 2, "merged"),
+        ("写法不同的占有者独立作品不足则待审", "河北 彩伽", None, 1, "pending"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_latest_name_holder_is_found_by_key_or_alias(
+    repo: Repository, case: str, holder_name: str, holder_alias: str | None, films: int, outcome: str
+) -> None:
+    await repo.upsert_metadata("OLD-1", actors=["旧名"])
+    solo = [f"H-{index}" for index in range(films)]
+    for number in solo:
+        await repo.upsert_metadata(number, actors=[holder_name])
+    actor_id = await _female(repo, "旧名")
+    holder_id = await _female(repo, holder_name)
+    if holder_alias:
+        await repo.add_actor_alias(holder_id, holder_alias)
+    meta = _meta(names=["旧名", "河北彩伽"], current="河北彩伽", films=["OLD-1", *solo], page_name="旧名")
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    rows, _ = await repo.list_facet_dedup_reviews()
+    if outcome == "merged":
+        assert await _name(repo, actor_id) == "河北彩伽" or await _name(repo, holder_id) == "河北彩伽", case
+        assert len(await repo.list_actors()) == 1, case
+        assert [r.status for r in rows] == [FacetDedupStatus.AUTO_MERGED], case
+    else:
+        assert len(await repo.list_actors()) == 2, case
+        assert [r.status for r in rows] == [FacetDedupStatus.PENDING], case
+
+
+async def _same_key_actor(repo: Repository, name: str, numbers: list[str]) -> int:
+    """直接建实体 (经 ``upsert_metadata`` 会按比对键并进已有的同写法演员); 返回演员 id."""
+    film_ids: list[int] = []
+    for number in numbers:
+        await repo.upsert_metadata(number, actors=[])
+        film = await repo.get_metadata_by_number(number)
+        assert film is not None and film.id is not None
+        film_ids.append(film.id)
+    async with repo._write_session() as session:
+        actor = Actor(name=name, gender=ActorGender.FEMALE)
+        session.add(actor)
+        await session.flush()
+        assert actor.id is not None
+        session.add_all(MetadataActor(metadata_id=film_id, actor_id=actor.id) for film_id in film_ids)
+        await session.commit()
+        return actor.id
+
+
+@pytest.mark.asyncio
+async def test_duplicate_with_same_key_as_own_name_is_not_skipped(repo: Repository) -> None:
+    actor_id = await _same_key_actor(repo, "河北彩伽", ["OWN-1"])
+    await _same_key_actor(repo, "河北 彩伽", ["DUP-1", "DUP-2"])
+    meta = _meta(names=["河北彩伽"], current="河北彩伽", films=["OWN-1", "DUP-1", "DUP-2"])
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert [a.name for a in await repo.list_actors()] == ["河北彩伽"]
+
+
+@pytest.mark.asyncio
+async def test_latest_name_held_by_other_actor_merges_into_it(repo: Repository) -> None:
+    await repo.upsert_metadata("SNOS-0", actors=["河北彩伽"])
+    await repo.upsert_metadata("SNOS-1", actors=["河北彩伽", "河北彩花"])
+    await repo.upsert_metadata("SNOS-8", actors=["河北彩花"])
+    await repo.upsert_metadata("SNOS-9", actors=["河北彩花"])
+    actor_id = await _female(repo, "河北彩伽")
+    holder_id = await _female(repo, "河北彩花")
+    meta = _meta(
+        names=["河北彩伽", "河北彩花"],
+        current="河北彩花",
+        films=["SNOS-0", "SNOS-1", "SNOS-8", "SNOS-9"],
+        page_name="河北彩花",
+    )
+
+    result = await _scrape(repo, _hot(push=False), actor_id, meta)
+
+    assert await repo.get_actor(actor_id) is None
+    assert await _name(repo, holder_id) == "河北彩花"
+    assert result.followups == []
+    film = await repo.get_metadata_by_number("SNOS-1")
+    assert film is not None and film.actors == ["河北彩花"]
+
+
+@pytest.mark.asyncio
+async def test_latest_name_held_by_unrelated_actor_goes_pending(repo: Repository) -> None:
+    actor_id = await _actor(repo, "旧名", ["MY-1"])
+    await _actor(repo, "新名", ["ELSE-1"])
+    meta = _meta(names=["旧名", "新名"], current="新名", films=["MY-1"], page_name="旧名")
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "旧名"
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [(r.status, r.names) for r in rows] == [(FacetDedupStatus.PENDING, ["旧名", "新名"])]
+
+
+@pytest.mark.asyncio
+async def test_name_conflict_does_not_fail_the_scrape(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    actor_id = await _actor(repo, "旧名", ["MY-1"])
+    meta = _meta(names=["旧名", "新名"], current="新名", films=["MY-1"], page_name="旧名")
+
+    async def conflict(*_: object, **__: object) -> None:
+        raise ValueError("名称已存在, 请使用合并")
+
+    monkeypatch.setattr(repo, "rename_actor_with_review", conflict)
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await _name(repo, actor_id) == "旧名"
+
+
+class _ScriptedCrawler:
+    """按查找名给结果: ``ActorMetadata`` 命中, ``None`` 未命中, 异常 (含取消) 则抛出."""
+
+    def __init__(self, answers: dict[str, ActorMetadata | BaseException | None]) -> None:
+        self._answers = answers
+        self.calls: list[str] = []
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.calls.append(name)
+        answer = self._answers.get(name)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def _dedup(
+    repo: Repository, crawler: _ScriptedCrawler | None, *, name_check: bool = True, sync_nfo: bool = True
+) -> FacetDedupHandler:
+    hot = HotSettings()
+    hot.facet_dedup = FacetDedupConfig(actor_name_check=name_check, sync_nfo=sync_nfo)
+    factory = None if crawler is None else _Factory({"sougouwiki": crawler})
+    return FacetDedupHandler(repo, hot, actor_factory=factory)
+
+
+async def _check(handler: FacetDedupHandler) -> FacetDedupResult:
+    result = await handler.handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+    assert result.success and result.result is not None
+    return result.result
+
+
+@pytest.mark.asyncio
+async def test_name_check_renames_merges_and_remembers_the_answer(repo: Repository) -> None:
+    await repo.upsert_metadata("SNOS-0", actors=["河北彩伽"])
+    await repo.upsert_metadata("SNOS-1", actors=["河北彩伽", "彩花"])
+    await repo.upsert_metadata("SNOS-2", actors=["彩花"])
+    await repo.upsert_metadata("SNOS-3", actors=["彩花"])
+    await repo.upsert_metadata("ELSE-1", actors=["路人"])
+    actor_id = await _female(repo, "河北彩伽")
+    await _female(repo, "彩花")
+    await _female(repo, "路人")
+    answer = _meta(
+        names=["河北彩伽", "河北彩花", "彩花"],
+        current="河北彩花",
+        films=["SNOS-0", "SNOS-1", "SNOS-2", "SNOS-3"],
+        page_name="河北彩伽",
+    )
+    crawler = _ScriptedCrawler({"河北彩伽": answer, "彩花": answer, "路人": None})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert (
+        result.name_checked,
+        result.name_renamed,
+        result.name_merged,
+        result.name_pending,
+        result.name_not_found,
+        result.name_failed,
+    ) == (2, 1, 1, 0, 1, 0)
+    assert await _name(repo, actor_id) == "河北彩花"
+    names = sorted(a.name for a in await repo.list_actors())
+    assert names == ["河北彩花", "路人"]
+    sources = {r.source for r in (await repo.list_facet_dedup_reviews())[0]}
+    assert sources == {FacetDedupSource.SOUGOUWIKI}
+    survivor = await repo.get_actor(actor_id)
+    assert survivor is not None and survivor.raw["sougouwiki"]["current_name"] == "河北彩花"
+
+    # 快照还新: 再查一次不再请求, 也不重复改动.
+    calls = len(crawler.calls)
+    again = await _check(_dedup(repo, crawler))
+    assert len(crawler.calls) == calls
+    assert (again.name_checked, again.name_renamed, again.name_merged) == (0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_name_check_not_found_is_remembered_and_stale_snapshot_is_rechecked(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", ["MY-1"])
+    crawler = _ScriptedCrawler({"甲": None})
+    handler = _dedup(repo, crawler)
+
+    first = await _check(handler)
+    assert (first.name_checked, first.name_not_found) == (1, 1)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw["sougouwiki"]["fetched_at"] is not None
+    assert (await _check(handler)).name_checked == 0
+    assert crawler.calls == ["甲"]
+
+    old = (datetime.now(UTC) - timedelta(days=45)).isoformat()
+    await repo.update_actor(actor_id, raw={"sougouwiki": {"fetched_at": old}})
+    assert (await _check(handler)).name_checked == 1
+    assert crawler.calls == ["甲", "甲"]
+
+
+@pytest.mark.asyncio
+async def test_name_check_gate_and_lookup_names(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    await _actor(repo, "乙", ["MY-2"])
+    alias_actor = await _actor(repo, "丙", ["MY-3"])
+    await repo.add_actor_alias(alias_actor, "丙别名")
+    foreign = _meta(names=["甲", "甲甲"], current="甲甲", films=["OTHER-1"])
+    crawler = _ScriptedCrawler(
+        {
+            "甲": foreign,
+            "乙": SourceError(FailureReason.NOT_FOUND, detail="404"),
+            "丙": None,
+            "丙别名": _meta(names=["丙", "丙别名"], current="丙", films=["MY-3"]),
+        }
+    )
+
+    result = await _check(_dedup(repo, crawler))
+
+    # 乙在站点上被答复「没有」: 与未命中同样计未找到.
+    # 甲: 番号对不上不采信; 乙: 站点答复「没有」按未命中; 丙: 展示名未命中后换别名查到.
+    assert (result.name_checked, result.name_not_found, result.name_renamed) == (3, 2, 0)
+    assert crawler.calls == ["甲", "乙", "丙", "丙别名"]
+
+
+@pytest.mark.asyncio
+async def test_name_check_only_asks_eligible_actors(repo: Repository) -> None:
+    await _actor(repo, "女优", ["MY-1"])
+    male_id = await _actor(repo, "男优", ["MY-2"])
+    await repo.batch_set_actor_gender([male_id], ActorGender.MALE)
+    async with repo._write_session() as session:
+        session.add(Actor(name="没有影片", gender=ActorGender.FEMALE))
+        await session.commit()
+    crawler = _ScriptedCrawler({})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert crawler.calls == ["女优"]
+    assert result.name_checked == 1
+
+
+@pytest.mark.asyncio
+async def test_name_check_stops_after_consecutive_failures(repo: Repository) -> None:
+    for index in range(7):
+        await _actor(repo, f"演员{index}", [f"MY-{index}"])
+    boom = SourceError(FailureReason.NETWORK, detail="down")
+    crawler = _ScriptedCrawler({f"演员{index}": boom for index in range(7)})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert (result.name_failed, result.name_checked, result.name_check_stopped) == (5, 0, True)
+    assert len(crawler.calls) == 5
+    # 失败的不写快照, 下次还会核对.
+    assert len(await repo.list_actors_for_name_check(stale_before=datetime.now(UTC), site="sougouwiki")) == 7
+
+
+@pytest.mark.asyncio
+async def test_pending_rows_are_written_before_the_name_check_so_cancelling_keeps_them(repo: Repository) -> None:
+    # 纯拉丁字母的写法只差大小写: 第一步交人工, 进待审.
+    await repo.upsert_metadata("MY-1", actors=["AIKA"])
+    await repo.upsert_metadata("MY-2", actors=["Aika"])
+    crawler = _ScriptedCrawler({"AIKA": asyncio.CancelledError()})
+
+    with pytest.raises(asyncio.CancelledError):
+        await _check(_dedup(repo, crawler))
+
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [(r.source, sorted(r.names)) for r in rows] == [(FacetDedupSource.KEY, ["AIKA", "Aika"])]
+
+
+@pytest.mark.parametrize(
+    ("case", "name_check", "has_factory"),
+    [("配置关了", False, True), ("没有演员来源工厂", True, False)],
+)
+@pytest.mark.asyncio
+async def test_name_check_skipped(repo: Repository, case: str, name_check: bool, has_factory: bool) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    crawler = _ScriptedCrawler({})
+
+    result = await _check(_dedup(repo, crawler if has_factory else None, name_check=name_check))
+
+    assert crawler.calls == [] and result.name_checked == 0, case
+
+
+@pytest.mark.asyncio
+async def test_name_check_follows_actor_name_check_setting(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    off = _ScriptedCrawler({"甲": None})
+    on = _ScriptedCrawler({"甲": None})
+
+    off_result = await _check(_dedup(repo, off, name_check=False))
+    on_result = await _check(_dedup(repo, on, name_check=True))
+
+    assert (off.calls, off_result.name_checked) == ([], 0)
+    assert (on.calls, on_result.name_checked) == (["甲"], 1)
+
+
+@pytest.mark.asyncio
+async def test_name_check_unavailable_source(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    hot = HotSettings()
+    result = await _check(FacetDedupHandler(repo, hot, actor_factory=_Factory({})))
+    assert result.name_check_unavailable and result.name_checked == 0
+
+
+@pytest.mark.asyncio
+async def test_name_check_counts_pending(repo: Repository) -> None:
+    await _actor(repo, "甲", ["MY-1"])
+    await _actor(repo, "乙", ["ELSE-1"])
+    crawler = _ScriptedCrawler({"甲": _meta(names=["甲", "乙"], current=None, films=["MY-1"]), "乙": None})
+
+    result = await _check(_dedup(repo, crawler))
+
+    assert (result.name_pending, result.name_merged, result.name_renamed) == (1, 0, 0)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [r.names for r in rows] == [["甲", "乙"]]
+    # 再查重不会清掉 sougouwiki 的待审行.
+    await repo.update_actor(1, raw={})
+    again = await _check(_dedup(repo, crawler))
+    assert again.pending == 0
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[1] == 1
