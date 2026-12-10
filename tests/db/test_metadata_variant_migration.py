@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from tests.helpers import alembic_config
 
-_PREVIOUS = "7192fb1c478c"
+_PREVIOUS = "8c353bc6807f"
 _TARGET = "d0a4b621e0f5"
 
 
