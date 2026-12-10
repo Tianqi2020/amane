@@ -3344,6 +3344,19 @@ export const DuplicateResolveRequestSchema = {
     properties: {
         action: {
             $ref: '#/components/schemas/DuplicateAction'
+        },
+        year: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 2100,
+                    minimum: 1900
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Year'
         }
     },
     type: 'object',

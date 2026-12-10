@@ -366,7 +366,9 @@ class TestSiblingFootprint:
     async def test_product_in_other_films_directory_is_dropped(self, repo: Repository, tmp_path: Path) -> None:
         """模板把附属文件指到别的影片的视频目录 (绝对写法) 时, 那些文件不进清单."""
         lib, metas, files, root = await self._seed(repo, tmp_path)
-        lib = await repo.update_library(lib.id, nfo_template=str(root / "S1" / "ABC-123" / "shared.nfo"))  # type: ignore[arg-type]
+        updated = await repo.update_library(lib.id or 0, nfo_template=str(root / "S1" / "ABC-123" / "shared.nfo"))
+        assert updated is not None
+        lib = updated
         (root / "S1" / "ABC-123" / "shared.nfo").write_bytes(b"x")
         outcome = build_footprint.sync(
             library=lib,

@@ -1950,6 +1950,10 @@ export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source
  */
 export type DuplicateResolveRequest = {
     action: DuplicateAction;
+    /**
+     * Year
+     */
+    year?: number | null;
 };
 
 /**
@@ -13462,7 +13466,7 @@ export type ResolveDuplicateReviewData = {
 
 export type ResolveDuplicateReviewErrors = {
     /**
-     * 待确认项已过期, 或已无重复
+     * 待确认项已过期, 已无重复, 或需要指定年份
      */
     409: DuplicateMismatchResponse;
     /**

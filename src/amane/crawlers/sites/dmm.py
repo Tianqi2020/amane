@@ -282,6 +282,8 @@ class DmmCrawler(Crawler):
         picked = await self._pick_by_hint(urls, query.hint, options, cache) if query.hint is not None else None
         if picked is not None:
             # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
+            assert query.hint is not None
+            hint = query.hint
             primary, primary_page = picked
             self.logger.info("search hit by hint", number=query.number, url=primary)
             partner_url: str | None = None
@@ -297,7 +299,7 @@ class DmmCrawler(Crawler):
                 if (
                     isinstance(fetched_page, MediaMetadata)
                     and _same_film(primary_page, fetched_page)
-                    and hint_conflict(fetched_page, query.hint) is None
+                    and hint_conflict(fetched_page, hint) is None
                 ):
                     partner_url, partner_page = candidate, fetched_page
                     break
