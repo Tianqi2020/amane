@@ -67,7 +67,7 @@ _BRIEF_CACHES: WeakKeyDictionary[object, dict[tuple[FacetKind, str, int], tuple[
     WeakKeyDictionary()
 )
 """每个仓库一份: (分类, 写法, 审核行记的影片数) → (取得时间, 概要). 大标签的计数要扫快照, 不必每次打开页面都重算;
-合并、改名都会改变影片数而换键, 其余变化 5 分钟后过期."""
+审核行记的 counts 不会变, 键不随合并而变, 所以合并 / 驳回 / 撤销接口会主动清掉这个仓库的缓存; 其余变化 5 分钟后过期."""
 
 
 async def _name_brief(repo: RepoDep, kind: FacetKind, name: str, count: int) -> FacetNameBrief:
@@ -198,10 +198,12 @@ async def merge_facet_dedup_review(
         if has_kana(canonical) and any(not has_kana(name) for name in names):
             raise HTTPException(status_code=400, detail="这一组里有不含假名的写法, 标准名不能是含假名的写法")
         canonical = to_target_glyphs(canonical, glyph_target)
+    _BRIEF_CACHES.pop(repo, None)
     try:
         merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    _BRIEF_CACHES.pop(repo, None)
     if merged is None:
         raise HTTPException(status_code=409, detail="这一组的名字已经变了, 请重新查找重复")
     await follow_tag_translations(repo, review.kind, merged.change, review_id=review_id, mark_manual=False)
@@ -213,6 +215,7 @@ async def merge_facet_dedup_review(
 @router.post("/{review_id}/reject")
 async def reject_facet_dedup_review(review_id: int, repo: RepoDep) -> FacetDedupActionResponse:
     """记为「不是同一个」: 以后查重不再提出这一组 (及其子集). 已处理的项返回 409."""
+    _BRIEF_CACHES.pop(repo, None)
     try:
         review = await repo.reject_facet_dedup(review_id)
     except ValueError as e:
@@ -232,6 +235,7 @@ async def undo_facet_dedup_review(review_id: int, repo: RepoDep, config: ConfigD
     existing = await repo.get_facet_dedup_review(review_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
+    _BRIEF_CACHES.pop(repo, None)
     try:
         undone = await repo.undo_facet_group(review_id)
     except ValueError as e:
