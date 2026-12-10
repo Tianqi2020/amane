@@ -13,7 +13,7 @@ from amane.plugins.models import SourceCapability
 
 from ...base import CrawlerProfile
 from ...parsing import extract_text, is_same_name, normalize_name
-from ...sites.javdb import reject_login_page
+from ...sites.javdb import JAVDB_LOGIN_PROBE, reject_login_page
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
@@ -42,6 +42,8 @@ class JavDBActorCrawler(ActorCrawler):
             base_url="https://javdb.com",
             capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
             genders=frozenset({ActorGender.FEMALE, ActorGender.MALE}),
+            # 与影片来源同一份登录探测: 配了 cookie 却见未登录标记时 HttpClient 警告一次.
+            login_probe=JAVDB_LOGIN_PROBE,
         )
 
     async def _search(self, name: str) -> str | None:
