@@ -238,10 +238,49 @@
       "sourceUrl": "来源链接",
       "images": "头像",
       "cm": "{{value}} cm",
-      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日"
+      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日",
+      "overviewEditHint": "保存会替换原文并锁定简介（译文随之作废，锁定的手写简介不再翻译）。"
     },
     "tagFilms": "影片",
-    "tagActors": "演员"
+    "tagActors": "演员",
+    "overviewTranslation": {
+      "filterLabel": "简介翻译",
+      "filter": {
+        "failed": "翻译失败",
+        "pending": "未翻译",
+        "ok": "已翻译",
+        "skipped": "无需翻译"
+      },
+      "queued": "已提交简介翻译任务",
+      "batch": "补译简介",
+      "batchPending": "翻译未处理和失败的简介",
+      "batchPendingDesc": "只翻译、不重新抓取; 已翻译的不动",
+      "batchAll": "全部重新翻译",
+      "batchAllDesc": "忽略已有译文, 跳过缓存重新请求模型, 耗时较长",
+      "failedTitle": "简介翻译失败",
+      "failedBody": "没有拿到译文, 当前显示的是原文 (原因: {{reason}}).",
+      "failedShort": "翻译失败",
+      "retranslate": "重新翻译",
+      "original": "原文",
+      "translated": "译文",
+      "showOriginal": "查看原文",
+      "showTranslated": "查看译文",
+      "modelLine": "模型 {{model}}",
+      "failureKind": {
+        "unreachable": "连不上翻译服务",
+        "timeout": "请求超时",
+        "http_error": "翻译服务返回错误",
+        "invalid_output": "模型输出不可用 (空、与原文相同或仍是原文语言)",
+        "other": "未知错误"
+      },
+      "sourceSite": "来源 {{site}}",
+      "sourceManual": "手写",
+      "sourceFetched": "抓取于 {{fetched}}",
+      "convertedLine": "简繁转换",
+      "translatedAt": "翻译于 {{at}}",
+      "confirmAllTitle": "全部重新翻译简介",
+      "confirmAllMessage": "将对约 {{count}} 位有简介的演员 (锁定简介的除外) 重新翻译, 跳过缓存逐个请求模型, 耗时较长 (每位约 5-8 秒). 继续?"
+    }
   },
   "view": {
     "grid": "海报",

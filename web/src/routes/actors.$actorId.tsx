@@ -58,6 +58,7 @@ import { LockChip, LockToggle, type LockProps } from "@/components/media/field-l
 import { PosterGrid } from "@/components/media/poster-grid";
 import { ACTOR_FIELD_LABEL_KEY, LOCKABLE_ACTOR_FIELDS } from "@/lib/actors/fields";
 import { extractErrorMessage } from "@/lib/api-error";
+import { ActorOverviewBody } from "@/components/media/actor-overview-body";
 import { confirm } from "@/lib/confirm";
 import { metaSearchForFacet } from "@/lib/facets";
 import { ageFromBirthday } from "@/lib/format-birthday";
@@ -405,6 +406,7 @@ function ActorDetailPage() {
               body: { submissions: [{ type: "actor_scrape", actor_id: id, use_cache: useCache }] },
             })
           }
+          onOverviewQueued={invalidate}
           onEdit={() => setEditOpen(true)}
           onCrop={() => setCropOpen(true)}
           onClear={() => void handleClear()}
@@ -490,6 +492,7 @@ function ActorHero({
   onToggleLock,
   onApplyLocks,
   onScrape,
+  onOverviewQueued,
   onEdit,
   onCrop,
   onClear,
@@ -510,6 +513,7 @@ function ActorHero({
   onToggleLock: (field: ActorField) => void;
   onApplyLocks: (fields: readonly ActorField[]) => void;
   onScrape: (useCache: CacheKind[]) => void;
+  onOverviewQueued: () => void;
   onEdit: () => void;
   onCrop: () => void;
   onClear: () => void;
@@ -727,9 +731,7 @@ function ActorHero({
         {(actor.overview || lockedFields.has("overview")) && (
           <FieldBlock label={t("browse.person.overview")} lock={lockProps("overview")}>
             {actor.overview ? (
-              <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
-                {actor.overview}
-              </Text>
+              <ActorOverviewBody actor={actor} onQueued={onOverviewQueued} />
             ) : (
               <EmptyValue />
             )}

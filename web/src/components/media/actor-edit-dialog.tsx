@@ -48,7 +48,8 @@ function draftFromActor(actor: ActorResponse): ActorDraft {
     hip: actor.hip ?? "",
     cup: actor.cup ?? "",
     tagline: actor.tagline ?? "",
-    overview: actor.overview ?? "",
+    // 编辑的是第一层原文: actor.overview 是显示值 (译文生效时是译文), 原文在 overview_source.
+    overview: actor.overview_source?.text ?? actor.overview ?? "",
     aliases: [...(actor.aliases ?? [])],
     imageUrls: [...(actor.image_urls ?? [])],
   };
@@ -215,6 +216,7 @@ export function ActorEditDialog({
         />
         <Textarea
           label={t("browse.person.overview")}
+          description={t("browse.person.overviewEditHint")}
           value={draft.overview}
           onChange={(e) => patchDraft({ overview: e.currentTarget.value })}
           minRows={3}
