@@ -653,6 +653,10 @@ export const resolveDuplicateReview = <ThrowOnError extends boolean = false>(opt
  * List Facet Dedup Reviews
  *
  * 按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
+ *
+ * ``with_sources`` 开着时, 待审项带上每个写法的文字 / 语言判断和各站来源计数 (``name_info``): 一个请求带齐整页,
+ * 不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 语言用的站点集合另用
+ * ``SELECT DISTINCT`` 只扫前 200 部影片; 结果在内存里缓存 5 分钟. 这时 ``limit`` 最大 50.
  */
 export const listFacetDedupReviews = <ThrowOnError extends boolean = false>(options?: Options<ListFacetDedupReviewsData, ThrowOnError>): RequestResult<ListFacetDedupReviewsResponses, ListFacetDedupReviewsErrors, ThrowOnError> => (options?.client ?? client).get<ListFacetDedupReviewsResponses, ListFacetDedupReviewsErrors, ThrowOnError>({ url: '/api/facet-dedup-reviews', ...options });
 
@@ -1549,7 +1553,7 @@ export const getTaskLog = <ThrowOnError extends boolean = false>(options: Option
 /**
  * Get Task Record
  *
- * 导出任务记录 (zip). 默认脱敏; include_secrets=true 需本地存在 .secrets.hot.json.
+ * 导出任务记录 (zip). 永远是脱敏记录: 任务目录不保存密钥原值 (Q116), 没有带密钥导出.
  */
 export const getTaskRecord = <ThrowOnError extends boolean = false>(options: Options<GetTaskRecordData, ThrowOnError>): RequestResult<GetTaskRecordResponses, GetTaskRecordErrors, ThrowOnError> => (options.client ?? client).get<GetTaskRecordResponses, GetTaskRecordErrors, ThrowOnError>({ url: '/api/tasks/{task_id}/record', ...options });
 
