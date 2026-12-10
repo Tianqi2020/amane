@@ -161,10 +161,13 @@ class RescueSiteReport(BaseModel):
     key: str
     status: Literal["accepted", "unused", "discarded", "not_found", "failed", "skipped", "timeout"]
     """``accepted`` 采用了它的字段 / ``unused`` 通过身份核对但字段都没被采用 / ``discarded`` 身份核对没过 (``reason``) /
-    ``not_found`` 没查到 / ``failed`` 请求出错 / ``skipped`` 没请求 (``reason``) / ``timeout`` 总时限到了还没轮到."""
+    ``not_found`` 没查到 / ``failed`` 请求出错 / ``skipped`` 没请求 (``reason``) /
+    ``timeout`` 超时 (``reason``: ``fetch_timeout`` 取回超过时限 / ``queue_timeout`` 在存档门前排队超过上限)."""
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     fields: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """这个站被采用 (含佐证) 的字段."""
+    queue_seconds: float | None = Field(default=None, exclude_if=lambda v: v is None)
+    """在共享主机门 (存档门) 前排队的秒数 (不计入每站 180 秒取回时限); 没排过队时不出现."""
 
 
 class RescueNote(BaseModel):
