@@ -6329,12 +6329,10 @@ export const HotSettingsSchema = {
                         'mgstage',
                         'dmm',
                         'javdb',
-                        'javbus'
+                        'javbus',
+                        'local_nfo'
                     ],
                     censored: [
-                        'dmm',
-                        'javdb',
-                        'javbus',
                         'official',
                         'faleno',
                         'dahlia',
@@ -6343,7 +6341,16 @@ export const HotSettingsSchema = {
                         'nagae',
                         'waap',
                         'mousouzoku',
-                        'aurora'
+                        'aurora',
+                        'giga',
+                        'prestige',
+                        'dmm',
+                        'mgstage',
+                        'r18dev',
+                        'javlibrary',
+                        'javbus',
+                        'javdb',
+                        'local_nfo'
                     ],
                     chinese: [
                         'iqqtv',
@@ -6352,11 +6359,12 @@ export const HotSettingsSchema = {
                         'freejavbt'
                     ],
                     fc2: [
-                        'javdb',
-                        'fc2ppvdb',
                         'fc2',
+                        'fc2ppvdb',
+                        'javdb',
                         'freejavbt',
-                        'airav'
+                        'airav',
+                        'local_nfo'
                     ],
                     hentai: [
                         'getchu',
@@ -6364,10 +6372,6 @@ export const HotSettingsSchema = {
                         'javdb'
                     ],
                     uncensored: [
-                        'javdb',
-                        'javbus',
-                        'avsox',
-                        'freejavbt',
                         '1pondo',
                         'caribbeancom',
                         '10musume',
@@ -6376,13 +6380,29 @@ export const HotSettingsSchema = {
                         'h4610',
                         'c0930',
                         'h0930',
-                        'heyzo'
+                        'heyzo',
+                        'javdb',
+                        'javbus',
+                        'avsox',
+                        'freejavbt',
+                        'local_nfo'
                     ],
                     western: [
                         'theporndb',
                         'javdb',
                         'freejavbt'
                     ]
+                },
+                text_anchor_sites: {
+                    amateur: [],
+                    censored: [
+                        'dmm'
+                    ],
+                    chinese: [],
+                    fc2: [],
+                    hentai: [],
+                    uncensored: [],
+                    western: []
                 },
                 field_priority: {},
                 field_blacklist: {},
@@ -7227,6 +7247,16 @@ export const HotSettingsSchema = {
                 model: 'claude-opus-5-5',
                 rate_limit: 2,
                 min_confidence: 0.8,
+                order_fields: [
+                    'title',
+                    'plot',
+                    'tags',
+                    'series',
+                    'directors',
+                    'studio',
+                    'publisher',
+                    'runtime'
+                ],
                 cli_max_concurrency: 5,
                 cli_timeout: 180
             }
@@ -12155,6 +12185,14 @@ export const NfoImportConfigSchema = {
             title: 'Min Confidence',
             default: 0.8
         },
+        order_fields: {
+            items: {
+                $ref: '#/components/schemas/MetadataField'
+            },
+            type: 'array',
+            title: 'Order Fields',
+            description: '旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)'
+        },
         cli_path: {
             anyOf: [
                 {
@@ -15967,6 +16005,63 @@ export const ScrapingConfigSchema = {
             },
             type: 'object',
             title: 'Content Routes',
+            'x-frozen-keys': true
+        },
+        text_anchor_sites: {
+            additionalProperties: {
+                items: {
+                    type: 'string',
+                    enum: [
+                        '10musume',
+                        '1pondo',
+                        'airav',
+                        'aurora',
+                        'avbase',
+                        'avsox',
+                        'c0930',
+                        'caribbeancom',
+                        'dahlia',
+                        'deeps',
+                        'dmm',
+                        'faleno',
+                        'fc2',
+                        'fc2club',
+                        'fc2ppvdb',
+                        'freejavbt',
+                        'getchu',
+                        'giga',
+                        'gloryquest',
+                        'h0930',
+                        'h4610',
+                        'heyzo',
+                        'iqqtv',
+                        'jav321',
+                        'javbus',
+                        'javdb',
+                        'javlibrary',
+                        'kin8',
+                        'local_nfo',
+                        'mgstage',
+                        'mousouzoku',
+                        'muramura',
+                        'nagae',
+                        'official',
+                        'pacopacomama',
+                        'prestige',
+                        'r18dev',
+                        'theporndb',
+                        'waap',
+                        'xcity'
+                    ]
+                },
+                type: 'array',
+                'x-ordered': true
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/ContentType'
+            },
+            type: 'object',
+            title: 'Text Anchor Sites',
             'x-frozen-keys': true
         },
         field_priority: {
