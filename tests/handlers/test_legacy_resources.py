@@ -301,6 +301,19 @@ def test_source_library_templates_are_honored(tmp_path: Path):
     assert find_legacy_assets(src, Metadata(number="STARS-160"), None).poster is None
 
 
+def test_actress_template_uses_actor_genders(tmp_path: Path):
+    """源库模板里的 {actress} 按传入的性别表跳过男优."""
+    from amane.enums import ActorGender
+
+    src = _source(tmp_path)
+    _img(src.parent / "FemaleName.jpg")
+    lib = Library(name="s", path=str(tmp_path / "src"), poster_template="{video_dir}/{actress}.jpg")
+    meta = Metadata(number="STARS-160", actors=["MaleName", "FemaleName"])
+    assert find_legacy_assets(src, meta, lib).poster is None
+    genders = {"MaleName": ActorGender.MALE}
+    assert find_legacy_assets(src, meta, lib, actor_genders=genders).poster == src.parent / "FemaleName.jpg"
+
+
 def test_empty_files_are_not_legacy(tmp_path: Path):
     src = _source(tmp_path)
     (src.parent / "poster.jpg").write_bytes(b"")
