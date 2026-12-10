@@ -1048,6 +1048,13 @@ export const ActorScrapeResultSchema = {
             type: 'array',
             title: 'Failed Sites'
         },
+        stale_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Stale Sites'
+        },
         image_count: {
             type: 'integer',
             title: 'Image Count'
@@ -16974,6 +16981,13 @@ export const ScrapeResultSchema = {
             },
             type: 'array',
             title: 'Failed Sites'
+        },
+        stale_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Stale Sites'
         },
         outcomes: {
             items: {
