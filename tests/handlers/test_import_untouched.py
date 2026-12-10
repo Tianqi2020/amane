@@ -173,13 +173,14 @@ async def test_tags_translated_through_the_table_match_stored_tags(repo: Reposit
     scraping = GenreCanonService(repo, Language.ZH_CN, rules, translator=translator, record_unknown=False)
     stored = (await scraping.canonicalize(raw)).tags
     assert "秘密写法" in stored and translator.calls == ["ひみつの写法"]
-    meta = await repo.upsert_metadata("ABC-123", tags=stored, field_sources={"tags": "dmm"})
-    assert meta.id is not None
-    await repo.set_metadata_locks(meta.id, {F.TAGS})
-    meta = await repo.get_metadata(meta.id)
+    created = await repo.upsert_metadata("ABC-123", tags=stored, field_sources={"tags": "dmm"})
+    assert created.id is not None
+    meta_id = created.id
+    await repo.set_metadata_locks(meta_id, {F.TAGS})
+    meta = await repo.get_metadata(meta_id)
     assert meta is not None
     review = _row(F.TAGS, ["巨乳"], raw, NfoReviewChoice.ONLINE)
-    review.metadata_id = meta.id
+    review.metadata_id = meta_id
     mappings_before = len(await repo.list_genre_mappings())
 
     ctx = await build_untouched_context(repo, meta, [review], rules, Language.ZH_CN)
