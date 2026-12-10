@@ -28,7 +28,8 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, unmask_metadata
+from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
+from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
@@ -307,6 +308,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出.
         unmasked = self._unmask(result, start_hot)
+        restored_tags = await self._restore_tags(result, start_hot)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
@@ -428,7 +430,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         assert meta.id is not None
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
-        await self._repo.replace_unmask_records(meta.id, [item for item in unmasked if item.field not in locked])
+        await self._repo.replace_unmask_records(
+            meta.id,
+            [item for item in unmasked if item.field not in locked],
+            tags=None if str(MetadataField.TAGS) in locked else restored_tags,
+        )
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
         site_finding = source_identity_finding(result.identity_disputes, file.duration if file else None)
         unverified_sites = _unverified_sites(result.sites_queried, result.failed_sites, current().site_outcomes())
@@ -539,12 +545,41 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             followups=[*actor_followups, *organize_followups],
         )
 
+    async def _restore_tags(self, result: AggregateResult, hot: HotSettings) -> TagRestore | None:
+        """按设置补回来源站整词删掉的敏感类别 (见 ``aggregate/unmask_tags.py``), 在类别收敛之前. 出错只记警告, 标签不动."""
+        if not (hot.unmask.enabled and hot.unmask.tags):
+            return None
+        others = source_tags(result.raw, result.field_sources.get(MetadataField.TAGS))
+        if not others:
+            return None
+        target = hot.scraping.field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
+        names = [*result.metadata.tags, *(name for tags in others.values() for name in tags)]
+        try:
+            codes = await GenreCanonService(self._repo, target, [hot.nfo.tags, NfoConfig().tags]).codes(names)
+        except Exception as e:
+            current().warning("censored tag restore failed, tags unchanged", error=str(e))
+            return None
+        restore = restore_censored_tags(result.metadata.tags, others, codes, load_lexicon())
+        if restore is None:
+            return None
+        result.metadata.tags = restore.tags
+        current().info(
+            "censored tags restored",
+            added=[item.tag for item in restore.items if item.status is UnmaskStatus.APPLIED],
+            review=restore.pending,
+        )
+        return restore
+
     @staticmethod
     def _unmask(result: AggregateResult, hot: HotSettings) -> list[FieldUnmask]:
         """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
         if not hot.unmask.enabled:
             return []
-        options = UnmaskOptions(lexicon_auto=hot.unmask.lexicon_auto, maker_masks=hot.unmask.maker_masks)
+        options = UnmaskOptions(
+            lexicon_auto=hot.unmask.lexicon_auto,
+            maker_masks=hot.unmask.maker_masks,
+            minor_words=hot.unmask.minor_words,
+        )
         unmasked = unmask_metadata(result.metadata, result.raw, options)
         if unmasked:
             spans = [span for item in unmasked for span in item.spans]
