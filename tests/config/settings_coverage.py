@@ -92,6 +92,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
     ),
     "scraping.verify_cover": (f"{_PIPELINE}::test_cover_verified_before_crop",),
+    "scraping.trailer_keep_days": ("tests/media/test_trailer_retention.py::TestSettings::test_keep_days",),
+    "scraping.trailer_offload_video_threshold": (
+        "tests/media/test_trailer_retention.py::TestSettings::test_video_threshold",
+    ),
     "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
     "scraping.poster_crop_skip_ratio": (
         f"{_BEHAVIOR_NEW}::test_poster_crop_skip_ratio_decides_whether_candidate_is_used",
