@@ -3687,7 +3687,8 @@ export const DuplicateActionSchema = {
     enum: [
         'replace',
         'keep_old',
-        'keep_both'
+        'keep_both',
+        'different_films'
     ],
     title: 'DuplicateAction'
 } as const;
@@ -3856,7 +3857,8 @@ export const DuplicateResolutionSchema = {
         'replace',
         'keep_old',
         'keep_both',
-        'source_changed'
+        'source_changed',
+        'different_films'
     ],
     title: 'DuplicateResolution'
 } as const;
@@ -3865,6 +3867,19 @@ export const DuplicateResolveRequestSchema = {
     properties: {
         action: {
             $ref: '#/components/schemas/DuplicateAction'
+        },
+        year: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 2100,
+                    minimum: 1900
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Year'
         }
     },
     type: 'object',
@@ -3885,6 +3900,14 @@ export const DuplicateResolveResponseSchema = {
             },
             type: 'array',
             title: 'Organize Task Ids'
+        },
+        scrape_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Scrape Task Ids',
+            default: []
         }
     },
     type: 'object',
@@ -6045,6 +6068,7 @@ export const FootprintNoticeKindSchema = {
         'outside_root',
         'work_dir_is_root',
         'work_dir_multiple',
+        'work_dir_shared',
         'template_error'
     ],
     title: 'FootprintNoticeKind',
@@ -11686,6 +11710,11 @@ export const MetadataListItemSchema = {
             type: 'string',
             title: 'Number'
         },
+        variant: {
+            type: 'string',
+            title: 'Variant',
+            default: ''
+        },
         content_type: {
             $ref: '#/components/schemas/ContentType'
         },
@@ -12373,6 +12402,11 @@ export const MetadataResponseSchema = {
         number: {
             type: 'string',
             title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant',
+            default: ''
         },
         content_type: {
             $ref: '#/components/schemas/ContentType'

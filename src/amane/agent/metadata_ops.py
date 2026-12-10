@@ -140,6 +140,7 @@ def build_metadata_ops_capability() -> Capability[AgentDeps]:
                 number=metadata.number,
                 content_type=content_type if content_type is not None else metadata.content_type,
                 use_cache=cache_kinds,
+                variant=metadata.variant,
             )
             await ctx.deps.repo.create_task(task_type=TaskType.SCRAPE, payload=payload)
             submitted += 1

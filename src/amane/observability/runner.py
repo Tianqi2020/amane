@@ -75,7 +75,7 @@ async def run_record(record_path: Path, *, online: bool = False) -> int:
             raw_path = root / "raw_cache.json"
             if raw_path.is_file() and CacheKind.metadata in payload.use_cache:
                 raw = json.loads(raw_path.read_text(encoding="utf-8"))
-                await repo.upsert_metadata(payload.number, raw=raw)
+                await repo.upsert_metadata(payload.number, variant=payload.variant, raw=raw)
 
             r18_db = build_r18_db(hot.r18) if not use_offline else None
             browser: BrowserPool | None = None
