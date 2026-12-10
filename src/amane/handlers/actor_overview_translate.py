@@ -19,7 +19,7 @@ import structlog
 
 from ..db.actor_overview import OverviewSource, display_overview, overview_source, source_hash
 from ..db.models import ActorOverviewTranslation, OverviewTranslationStatus, TaskType
-from ..enums import ActorField, Language, MetadataField
+from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
 from ..llm.protocol import OverviewTranslator
 from ..utils import zhconv
@@ -107,16 +107,27 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
 
     async def handle(self, payload: ActorOverviewTranslatePayload) -> TaskResult[ActorOverviewTranslateResult]:
         hot, translator = self._settings()
+        unavailable: str | None = None
         if hot.scraping.field_language.get(MetadataField.PLOT) is None:
-            return TaskResult(success=False, error="没有设置简介的目标语言 (scraping.field_language)")
-        if translator is None:
-            return TaskResult(success=False, error="翻译器不可用: 大模型翻译未启用或没有配置密钥")
-        if not isinstance(translator, OverviewTranslator):
-            return TaskResult(success=False, error="当前翻译器不支持演员简介")
+            unavailable = "没有设置简介的目标语言 (scraping.field_language)"
+        elif translator is None:
+            unavailable = "翻译器不可用: 大模型翻译未启用或没有配置密钥"
+        elif not isinstance(translator, OverviewTranslator):
+            unavailable = "当前翻译器不支持演员简介"
+        if unavailable is not None:
+            if payload.push_after and payload.actor_ids:
+                # 演员刮削的后继: 翻译做不了也要把原文推上去 (推送本来排在翻译之后), 失败原因记在结果里.
+                failed = ActorOverviewTranslateResult(requested=len(payload.actor_ids), failed=len(payload.actor_ids))
+                failed.failures.append(unavailable)
+                return TaskResult(
+                    success=True, result=failed, followups=self._push_followups(hot, sorted(set(payload.actor_ids)))
+                )
+            return TaskResult(success=False, error=unavailable)
+        assert translator is not None
 
         force = payload.force or payload.force_lang is not None
         ids = await self._repo.list_overview_translate_candidates(
-            actor_ids=payload.actor_ids or None, include_done=force
+            actor_ids=payload.actor_ids or None, include_done=force, include_manual=not force
         )
         result = ActorOverviewTranslateResult(requested=len(ids))
         changed: list[int] = []
@@ -172,7 +183,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         """处理一个演员, 返回显示值是否变了."""
         actor = await self._repo.get_actor(actor_id)
         source = overview_source(actor) if actor is not None else None
-        if actor is None or source is None or ActorField.OVERVIEW in {str(f) for f in actor.locked_fields or []}:
+        if actor is None or source is None:
             result.unchanged += 1
             return False
         before = display_overview(actor, (await self._repo.live_overview_translations([actor])).get(actor_id))
@@ -186,7 +197,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             translated_at=datetime.now(UTC),
             attempts=0,
         )
-        if lang is None or lang == "zh" or _TARGET_LANG_CODE.get(target) == lang:
+        if source.kind == "manual":
+            # 用户手写并加锁的文字不翻译 (锁只防重刮覆盖原文, 不挡翻译; 手写的是例外), 记为 skipped 不再算待翻译.
+            record.source_lang = source.lang
+        elif lang is None or lang == "zh" or _TARGET_LANG_CODE.get(target) == lang:
             self._finish_without_llm(record, source.text, lang, target)
         else:
             await self._translate(

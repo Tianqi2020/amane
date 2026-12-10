@@ -597,3 +597,85 @@ async def test_push_without_mark_replaces_only_server_copy_of_original(
     await handler.handle(ActorPushPayload(actor_ids=[a, b]))
 
     assert [(pid, u["Overview"]) for pid, u in client.updates] == [("p-TrA", "译文A")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_edit_in_media_server_is_not_overwritten_after_mark(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """有推送记录后, 有人在媒体服务器里手改了简介: 之后译文或资料块再变化也不覆盖 (除非 force)."""
+    actor_id = await _actor(repo, "Hand", overview="日本語の原文")
+    first = _FakeClient([_person("Hand")])
+    await ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: first).handle(
+        ActorPushPayload(actor_ids=[actor_id])
+    )
+    assert first.updates[0][1]["Overview"] == "日本語の原文"
+
+    await _save_translation(repo, actor_id, "日本語の原文", "中文译文")
+    edited = _FakeClient([_person("Hand", overview="用户在 Emby 里手改的简介")])
+    handler = ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: edited)
+    await handler.handle(ActorPushPayload(actor_ids=[actor_id]))
+    assert edited.updates == []  # 译文变了也不盖掉手改
+
+    await repo.update_actor(actor_id, mode=WriteMode.MANUAL, height=170)  # 资料块变了
+    await handler.handle(ActorPushPayload(actor_ids=[actor_id]))
+    assert edited.updates == []
+
+    forced = _FakeClient([_person("Hand", overview="用户在 Emby 里手改的简介")])
+    await ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: forced).handle(
+        ActorPushPayload(actor_ids=[actor_id], force=True)
+    )
+    assert forced.updates[0][1]["Overview"].startswith("中文译文")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mark_still_matches_after_server_rewrites_line_endings(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """服务器把换行存成 CRLF 不算手改: 记录一致时译文生效仍会覆盖."""
+    actor_id = await _actor(repo, "Crlf", overview="原文", height=168)
+    first = _FakeClient([_person("Crlf")])
+    await ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: first).handle(
+        ActorPushPayload(actor_ids=[actor_id])
+    )
+    written = str(first.updates[0][1]["Overview"])
+    await _save_translation(repo, actor_id, "原文", "译文")
+
+    second = _FakeClient([_person("Crlf", overview=written.replace(chr(10), chr(13) + chr(10)))])
+    await ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: second).handle(
+        ActorPushPayload(actor_ids=[actor_id])
+    )
+
+    assert str(second.updates[0][1]["Overview"]).startswith("译文")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_mark_matches_old_push_with_crlf_and_old_profile_block(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """没有推送记录: 服务器文本以原文开头、其余只是资料块 (CRLF、旧版本资料块) 就认作旧版推送, 换成译文."""
+    actor_id = await _actor(repo, "OldBlock", overview="原文", height=168)
+    await _save_translation(repo, actor_id, "原文", "译文")
+    old_text = chr(13).join(["原文", "", "身高 160cm", "别名 旧名"]).replace(chr(13), chr(13) + chr(10))
+    client = _FakeClient([_person("OldBlock", overview=old_text)])
+
+    await ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: client).handle(
+        ActorPushPayload(actor_ids=[actor_id])
+    )
+
+    assert str(client.updates[0][1]["Overview"]).startswith("译文")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_mark_keeps_text_that_only_starts_with_original(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    actor_id = await _actor(repo, "Extra", overview="原文")
+    await _save_translation(repo, actor_id, "原文", "译文")
+    client = _FakeClient([_person("Extra", overview="原文" + chr(10) + "我自己补的一段话")])
+
+    await ActorPushHandler(repo, resource_store, _hot(), client_factory=lambda _: client).handle(
+        ActorPushPayload(actor_ids=[actor_id])
+    )
+
+    assert client.updates == []

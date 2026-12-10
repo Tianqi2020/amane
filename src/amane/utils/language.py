@@ -86,7 +86,7 @@ def is_garbled(s: str) -> bool:
     return REPLACEMENT_CHAR in s
 
 
-def _is_cp932_encodable(ch: str) -> bool:
+def is_cp932_encodable(ch: str) -> bool:
     try:
         ch.encode("cp932")
     except UnicodeEncodeError:
@@ -101,4 +101,4 @@ def looks_chinese_not_japanese(s: str) -> bool:
     """
     if has_kana(s):
         return False
-    return any(HAN.match(ch) and not _is_cp932_encodable(ch) for ch in s)
+    return any(HAN.match(ch) and not is_cp932_encodable(ch) for ch in s)

@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.actor_overview import display_overview, overview_source, source_hash, wiki_language
-from amane.db.models import FacetKind, OverviewTranslationStatus, TaskType
+from amane.db.models import ActorOverviewFilter, FacetKind, OverviewTranslationStatus, TaskType
+from amane.db.repo_types import ActorBrowseParams
 from amane.enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from amane.handlers import ActorOverviewTranslateHandler, ActorOverviewTranslatePayload, ActorScrapeHandler
 from amane.handlers.actor_overview_translate import (
@@ -23,6 +24,7 @@ from amane.handlers.actor_overview_translate import (
 )
 from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
+from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -297,7 +299,8 @@ async def test_failure_keeps_original_and_marks_failed(repo: Repository) -> None
     assert row is not None
     assert row.status is OverviewTranslationStatus.FAILED
     assert row.error_kind == "timeout" and row.translated_text is None
-    assert await repo.overview_ids_by_filter("failed") == [actor_id]
+    failed, total = await repo.browse_actors(ActorBrowseParams(overview_translation=ActorOverviewFilter.FAILED))
+    assert [i.id for i in failed] == [actor_id] and total == 1
 
 
 @pytest.mark.asyncio
@@ -389,17 +392,38 @@ async def test_force_retranslates_bypassing_cache(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio
-async def test_locked_overview_is_never_touched_and_not_pending(repo: Repository) -> None:
-    actor_id = await _actor(repo, "Locked", JA)
+async def test_locked_site_overview_is_still_translated(repo: Repository) -> None:
+    """锁只防重刮覆盖原文, 不挡翻译: 站点来源的简介即使被锁也照常翻译."""
+    actor_id = await _actor(repo, "LockedSite", JA)
+    await repo.set_actor_locks(actor_id, [ActorField.OVERVIEW])
+
+    res = await _run(repo, FakeTranslator(), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and res.result.translated == 1
+    assert await _stored(repo, actor_id) == JA and await _shown(repo, actor_id) == ZH
+
+
+@pytest.mark.asyncio
+async def test_manual_overview_is_skipped_and_leaves_pending(repo: Repository) -> None:
+    """用户手写并加锁的文字 (快照里没有) 不翻译, 记为 skipped; 全部重译的候选里不含它."""
+    actor_id = await _actor(repo, "Manual", JA)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.overview = "手写的日文简介。ひらがなも含む。"
+    await repo.save_actor(actor)
     await repo.set_actor_locks(actor_id, [ActorField.OVERVIEW])
     translator = FakeTranslator()
+    assert actor_id not in await repo.list_overview_translate_candidates(include_done=True)
 
-    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    forced = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
 
-    assert res.result is not None and res.result.requested == 0
-    assert translator.calls == [] and await _stored(repo, actor_id) == JA
-    assert await repo.overview_ids_by_filter("pending") == []  # 锁定的不算待翻译
-    assert actor_id not in await repo.list_overview_translate_candidates()
+    assert res.result is not None and res.result.skipped == 1 and translator.calls == []
+    assert forced.result is not None and forced.result.requested == 0
+    row = await _row(repo, actor_id)
+    assert row is not None and row.status is OverviewTranslationStatus.SKIPPED
+    pending, _ = await repo.browse_actors(ActorBrowseParams(overview_translation=ActorOverviewFilter.PENDING))
+    assert actor_id not in [i.id for i in pending]
 
 
 @pytest.mark.asyncio
@@ -561,4 +585,28 @@ async def test_followup_gating() -> None:
 
 
 def test_default_type_concurrency_limits_overview_translation() -> None:
-    assert HotSettings().worker.type_concurrency == {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
+    # 内置默认只在 worker 一处; 配置模型默认为空, 用户列出同一类型则以用户为准
+    assert DEFAULT_TYPE_CONCURRENCY == {TaskType.ACTOR_OVERVIEW_TRANSLATE: 1}
+    assert HotSettings().worker.type_concurrency == {}
+
+
+@pytest.mark.asyncio
+async def test_translator_unavailable_still_pushes_for_scrape_followup(repo: Repository) -> None:
+    actor_id = await _actor(repo, "NoTr", JA)
+    hot = _hot(push=True)
+
+    res = await ActorOverviewTranslateHandler(repo, hot, None).handle(
+        ActorOverviewTranslatePayload(actor_ids=[actor_id], push_after=True)
+    )
+
+    assert res.success and res.result is not None and res.result.failed == 1
+    assert [f.task_type for f in res.followups] == [TaskType.ACTOR_PUSH]  # 翻译做不了也把原文推上去
+
+
+def test_text_language_prefers_chinese_only_hanzi_over_kana() -> None:
+    from amane.db.actor_overview import text_language
+
+    assert text_language("皋月惠奈是日本AV女优，出道后拍摄了许多作品，代表作《さつき》系列。") == "zh"  # 夹假名的中文
+    assert text_language(JA) == "ja"
+    assert text_language("日本女優") is None
+    assert text_language("単独の异体字は髙") == "ja"  # 日文里偶有的异体字不足 2 个, 不算中文证据
