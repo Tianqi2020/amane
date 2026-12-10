@@ -6,6 +6,7 @@ from ..agent import AgentService
 from ..app.runtime import AppRuntime
 from ..config import ConfigManager
 from ..db.repository import Repository
+from ..llm.local_service import LocalServiceManager
 from ..plugins.manager import PluginManager
 
 
@@ -35,8 +36,16 @@ def get_plugin_manager(request: Request) -> PluginManager:
     return manager
 
 
+def get_llm_service(request: Request) -> LocalServiceManager:
+    service = request.app.state.runtime.llm_service
+    if service is None:
+        raise HTTPException(503, detail="Amane 未初始化")
+    return service
+
+
 ConfigDep = Annotated[ConfigManager, Depends(get_config_manager)]
 RepoDep = Annotated[Repository, Depends(get_repository)]
 RuntimeDep = Annotated[AppRuntime, Depends(get_runtime)]
 AgentDep = Annotated[AgentService, Depends(get_agent_service)]
 PluginManagerDep = Annotated[PluginManager, Depends(get_plugin_manager)]
+LlmServiceDep = Annotated[LocalServiceManager, Depends(get_llm_service)]
