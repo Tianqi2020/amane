@@ -1,7 +1,9 @@
 """/tasks 端点测试"""
 
 import asyncio
+import io
 import json
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
@@ -374,6 +376,8 @@ class TestTaskResult:
                     "failed": 0,
                     "already_organized": 0,
                     "pruned_dirs": 0,
+                    "legacy_cleaned": 0,
+                    "legacy_cleanup_problems": 0,
                     "conflicts": [
                         {
                             "path": "/lib/incoming/NSFS-039.mp4",
@@ -605,6 +609,27 @@ class TestTaskRecord:
         assert resp.status_code == 200
         assert resp.headers.get("content-type") == "application/zip"
         assert resp.content[:2] == b"PK"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_record_include_secrets_param_is_ignored(self, client: AsyncClient, safe_path: Path):
+        """Q116: include_secrets 已移除; 传了照常 200, 导出包仍是脱敏记录, 不含 .secrets 文件."""
+        scan_dir = safe_path / "record_videos2"
+        scan_dir.mkdir()
+        lib = (await client.post("libraries", json={"path": str(scan_dir)})).json()
+        resp = await client.post("tasks", json={"type": "refresh", "library_id": lib["id"], "scan": ["add"]})
+        task_id = resp.json()["id"]
+        for _ in range(50):
+            if (await client.get(f"tasks/{task_id}")).json()["status"] in ("done", "failed"):
+                break
+            await asyncio.sleep(0.1)
+
+        resp = await client.get(f"tasks/{task_id}/record?include_secrets=true")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+            names = zf.namelist()
+            assert not any(".secrets" in n for n in names)
+            manifest = json.loads(zf.read(f"task-{task_id}/manifest.json"))
+            assert manifest["redacted"] is True
 
     @requires_symlink
     @pytest.mark.asyncio(loop_scope="function")

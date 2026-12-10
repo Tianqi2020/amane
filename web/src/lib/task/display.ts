@@ -48,6 +48,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   rescrape: IconRepeat,
   scan_invalid: IconZoomExclamation,
   delete: IconTrashX,
+  legacy_cleanup: IconEraser,
   discard: IconArchive,
   discard_restore: IconArchiveOff,
   semantic_index: IconSparkles,
@@ -63,6 +64,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   poster_upscale: IconArrowsDiagonal,
   tag_translation_repair: IconLanguage,
   tag_translate_leftover: IconLanguage,
+  actor_overview_translate: IconLanguage,
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {

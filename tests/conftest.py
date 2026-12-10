@@ -23,12 +23,20 @@ from amane.db.repository import Repository
 from amane.library.journal import ChangeJournal, set_journal
 from amane.library.watch_suspension import get_watch_suspension
 from amane.media import ResourceStore
+from amane.secret_scrub import register_secrets
 from tests.schema_template import copy_schema
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncEngine
+
+
+@pytest.fixture(autouse=True)
+def _reset_known_secrets():
+    """已知密钥登记是进程级状态: 每个测试后清空, 避免假密钥串到别的测试 (Q116)."""
+    yield
+    register_secrets({})
 
 
 @pytest.fixture(autouse=True)

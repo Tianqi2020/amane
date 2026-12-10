@@ -1,4 +1,4 @@
-import { Alert, Badge, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Alert, Badge, Button, Group, ScrollArea, Stack, Text, ThemeIcon } from "@mantine/core";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -9,7 +9,8 @@ import {
   IconUser,
 } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type {
@@ -21,6 +22,9 @@ import type {
   SiteOutcomeRecord,
   TranslationFailure,
 } from "@/client/types.gen";
+import { formatFileSize } from "@/lib/utils";
+import { getLibraryOptions } from "@/client/@tanstack/react-query.gen";
+import { ImageTrashPanel } from "@/components/library/image-trash-panel";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -102,6 +106,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           <EmptyHint visible={!failed} />
         </>
       );
+    case "legacy_cleanup":
+      return <LegacyCleanupCounts result={result} />;
     case "semantic_benchmark":
       return <BenchmarkFigures result={result} />;
     case "actor_push":
@@ -130,6 +136,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
       return <TagTranslateLeftoverCounts result={result} />;
+    case "actor_overview_translate":
+      return <ActorOverviewTranslateCounts result={result} />;
     case "test_mode_undo":
       return <TestModeUndoSummary result={result} />;
     case "series_refresh":
@@ -532,6 +540,38 @@ function TagTranslationRepairCounts({
   );
 }
 
+function ActorOverviewTranslateCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "actor_overview_translate" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const badges = [
+    ["requested", result.requested ?? 0, "gray"],
+    ["translated", result.translated ?? 0, "teal"],
+    ["skipped", result.skipped ?? 0, "gray"],
+    ["unchanged", result.unchanged ?? 0, "gray"],
+    ["failed", result.failed ?? 0, "yellow"],
+  ] as const;
+  const failures = result.failures ?? [];
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        {badges.map(([key, value, color]) => (
+          <Badge key={key} variant="light" color={color}>
+            {t(`result.actorOverview.${key}`, { value })}
+          </Badge>
+        ))}
+      </Group>
+      {failures.map((line) => (
+        <Text key={line} size="xs" c="yellow">
+          {line}
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
 function TagTranslateLeftoverCounts({
   result,
 }: {
@@ -870,6 +910,91 @@ function EmptyHint({ visible }: { visible: boolean }) {
   );
 }
 
+function LegacyCleanupCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "legacy_cleanup" }>;
+}) {
+  const { t } = useTranslation(["tasks", "library"]);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const libraryId = result.library_id ?? 0;
+  const libraryQuery = useQuery({
+    ...getLibraryOptions({ path: { library_id: libraryId } }),
+    enabled: libraryId > 0 && (result.moved ?? 0) > 0,
+  });
+  const skips = result.skips ?? [];
+  const batches = result.batches ?? [];
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        <Badge color="teal" variant="light">
+          {t("result.legacyCleanup.moved", {
+            count: result.moved ?? 0,
+            size: formatFileSize(result.moved_bytes ?? 0),
+          })}
+        </Badge>
+        {(result.films ?? 0) > 0 ? (
+          <Badge color="blue" variant="light">
+            {t("result.legacyCleanup.films", { count: result.films })}
+          </Badge>
+        ) : null}
+        {(result.dirs_removed ?? 0) > 0 ? (
+          <Badge color="gray" variant="light">
+            {t("result.legacyCleanup.dirsRemoved", { count: result.dirs_removed })}
+          </Badge>
+        ) : null}
+        {(result.excluded ?? 0) > 0 ? (
+          <Badge color="gray" variant="light">
+            {t("result.legacyCleanup.excluded", { count: result.excluded })}
+          </Badge>
+        ) : null}
+        {(result.skipped ?? 0) > 0 ? (
+          <Badge color="yellow" variant="light">
+            {t("result.legacyCleanup.skipped", { count: result.skipped })}
+          </Badge>
+        ) : null}
+        {(result.failed ?? 0) > 0 ? (
+          <Badge color="red" variant="light">
+            {t("result.legacyCleanup.failed", { count: result.failed })}
+          </Badge>
+        ) : null}
+      </Group>
+      {batches.length > 0 ? (
+        <Group gap="xs">
+          <Text size="xs" c="dimmed">
+            {t("result.legacyCleanup.batches", { batches: batches.join(", ") })}
+          </Text>
+          {libraryQuery.data ? (
+            <>
+              <Button size="compact-xs" variant="light" onClick={() => setTrashOpen(true)}>
+                {t("result.legacyCleanup.openTrash")}
+              </Button>
+              <ImageTrashPanel
+                library={libraryQuery.data}
+                opened={trashOpen}
+                onClose={() => setTrashOpen(false)}
+              />
+            </>
+          ) : null}
+        </Group>
+      ) : null}
+      {skips.length > 0 ? (
+        <ScrollArea.Autosize mah={200}>
+          <Stack gap={2}>
+            {skips.map((skip) => (
+              <Text key={`${skip.reason}:${skip.number}:${skip.path}`} size="xs" c="orange">
+                {skip.number ?? ""} {skip.path ?? ""} -{" "}
+                {t(`library:legacyCleanup.reasons.${skip.reason}`)}
+                {skip.detail ? ` (${skip.detail})` : ""}
+              </Text>
+            ))}
+          </Stack>
+        </ScrollArea.Autosize>
+      ) : null}
+    </Stack>
+  );
+}
+
 function OrganizeCounts({ result }: { result: OrganizeResult }) {
   const { t } = useTranslation("tasks");
 
@@ -901,6 +1026,16 @@ function OrganizeCounts({ result }: { result: OrganizeResult }) {
       {result.pruned_dirs > 0 ? (
         <Badge color="gray" variant="light">
           {t("result.organize.prunedDirs", { count: result.pruned_dirs })}
+        </Badge>
+      ) : null}
+      {(result.legacy_cleaned ?? 0) > 0 ? (
+        <Badge color="teal" variant="light">
+          {t("result.organize.legacyCleaned", { count: result.legacy_cleaned })}
+        </Badge>
+      ) : null}
+      {(result.legacy_cleanup_problems ?? 0) > 0 ? (
+        <Badge color="yellow" variant="light">
+          {t("result.organize.legacyProblems", { count: result.legacy_cleanup_problems })}
         </Badge>
       ) : null}
     </Group>

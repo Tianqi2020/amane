@@ -87,6 +87,7 @@
     "rescrape": "Rescrape",
     "scan_invalid": "Scan unwanted",
     "delete": "Delete",
+    "legacy_cleanup": "Clear legacy files",
     "discard": "Discard film",
     "discard_restore": "Undo discard",
     "semantic_index": "Semantic index",
@@ -101,7 +102,8 @@
     "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations",
     "tag_translate_leftover": "Translate leftover tags",
-    "nfo_tag_repair": "Clean legacy NFO tags"
+    "nfo_tag_repair": "Clean legacy NFO tags",
+    "actor_overview_translate": "Translate actor bios"
   },
   "loadMoreChildren": "Load more ({{count}})",
   "loadMoreChildren_one": "Load more ({{count}})",
@@ -203,6 +205,28 @@
     "detail": {
       "unknown": "Unknown reason"
     },
+    "legacyCleanup": {
+      "moved": "Moved {{count}} files to the recycle folder ({{size}})",
+      "films": "{{count}} films",
+      "dirsRemoved": "{{count}} empty folders removed",
+      "excluded": "{{count}} not selected",
+      "skipped": "{{count}} skipped",
+      "failed": "{{count}} failed",
+      "batches": "Moved into recycle batches: {{batches}}",
+      "moved_one": "Moved {{count}} file to the recycle folder ({{size}})",
+      "moved_other": "Moved {{count}} files to the recycle folder ({{size}})",
+      "films_one": "{{count}} film",
+      "films_other": "{{count}} films",
+      "dirsRemoved_one": "{{count}} empty folder removed",
+      "dirsRemoved_other": "{{count}} empty folders removed",
+      "excluded_one": "{{count}} film not selected",
+      "excluded_other": "{{count}} films not selected",
+      "skipped_one": "{{count}} skipped",
+      "skipped_other": "{{count}} skipped",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "openTrash": "Restore in Replaced images trash"
+    },
     "organize": {
       "organized": "Organized {{count}}",
       "misfit": "Misfit moved out {{count}}",
@@ -232,7 +256,13 @@
         "segments_pending": "Other parts of this multi-part copy are not scraped yet; auto organize waits and resumes once they are (manual organize is not held)"
       },
       "conflictsTruncated_one": "{{count}} more not listed — see the task log",
-      "conflictsTruncated_other": "{{count}} more not listed — see the task log"
+      "conflictsTruncated_other": "{{count}} more not listed — see the task log",
+      "legacyCleaned": "Legacy files cleared {{count}}",
+      "legacyProblems": "Legacy cleanup incomplete {{count}} films",
+      "legacyCleaned_one": "Legacy files cleared {{count}}",
+      "legacyCleaned_other": "Legacy files cleared {{count}}",
+      "legacyProblems_one": "Legacy cleanup incomplete for {{count}} film",
+      "legacyProblems_other": "Legacy cleanup incomplete for {{count}} films"
     },
     "detailTruncated": "Truncated",
     "loadFailed": "Failed to load details",
@@ -407,6 +437,13 @@
       },
       "times_one": ", {{count}} time",
       "times_other": ", {{count}} times"
+    },
+    "actorOverview": {
+      "requested": "Selected {{value}}",
+      "translated": "Translated {{value}}",
+      "skipped": "Not needed {{value}}",
+      "unchanged": "Unchanged {{value}}",
+      "failed": "Failed {{value}}"
     }
   },
   "status": {
@@ -435,6 +472,7 @@
       "rescrape": "Rescrape",
       "scan_invalid": "Scan unwanted",
       "delete": "Delete",
+      "legacy_cleanup": "Clear legacy files",
       "discard": "Discard film",
       "discard_restore": "Undo discard",
       "semantic_index": "Semantic index",
@@ -449,7 +487,8 @@
       "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations",
       "tag_translate_leftover": "Translate leftover tags",
-      "nfo_tag_repair": "Clean legacy NFO tags"
+      "nfo_tag_repair": "Clean legacy NFO tags",
+      "actor_overview_translate": "Translate actor bios"
     },
     "cleanup": {
       "remove_missing_files": {
@@ -662,6 +701,20 @@
         "description": "Overrides library setting"
       }
     },
+    "legacy_cleanup": {
+      "library_id": {
+        "label": "Library",
+        "description": "Source library to clear legacy files from"
+      },
+      "preview_id": {
+        "label": "Preview ID",
+        "description": "Produced by the library page preview; a hand-typed value matches no preview and the task fails"
+      },
+      "include": {
+        "label": "Films to clear",
+        "description": "Films checked in the preview (media file IDs); only listed films that are in the preview are processed"
+      }
+    },
     "delete": {
       "library_id": {
         "label": "Library",
@@ -798,6 +851,32 @@
       "dry_run": {
         "label": "Dry run",
         "description": "Only translate and list; do not write the table, change the library or back up"
+      }
+    },
+    "actor_overview_translate": {
+      "actor_ids": {
+        "label": "Actor IDs",
+        "description": "Empty means all actors with a bio"
+      },
+      "force": {
+        "label": "Re-translate",
+        "description": "Ignore records and the cache and redo everything; off handles only untranslated or failed bios"
+      },
+      "force_lang": {
+        "label": "Source language",
+        "description": "Force the source language (ja / en), overriding detection; implies re-translate and requires actor IDs",
+        "options": {
+          "ja": "Japanese",
+          "en": "English"
+        }
+      },
+      "confirm_all": {
+        "label": "Confirm all",
+        "description": "Required when actor IDs are empty and re-translate is on: confirms redoing every actor with an overview (slow)"
+      },
+      "push_after": {
+        "label": "Push afterwards",
+        "description": "Push to the media server when done whether or not the displayed text changed (used by actor scrape follow-ups)"
       }
     }
   },

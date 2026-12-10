@@ -1,4 +1,5 @@
 from ._common import LibraryTaskLocks
+from .actor_overview_translate import *
 from .actor_push import *
 from .actor_scrape import *
 from .delete import *
@@ -6,6 +7,7 @@ from .discard import *
 from .facet_dedup import *
 from .file import *
 from .genre_canon import *
+from .legacy_cleanup import *
 from .models import *
 from .nfo_field_sync import *
 from .nfo_tag_repair import *

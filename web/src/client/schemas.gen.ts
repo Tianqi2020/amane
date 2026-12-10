@@ -186,6 +186,299 @@ export const ActorLocksRequestSchema = {
     description: '整体替换锁定字段集合.'
 } as const;
 
+export const ActorOverviewFilterSchema = {
+    type: 'string',
+    enum: [
+        'ok',
+        'failed',
+        'skipped',
+        'pending'
+    ],
+    title: 'ActorOverviewFilter',
+    description: '演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介、没锁、还没有对应当前原文的记录」.'
+} as const;
+
+export const ActorOverviewSourceResponseSchema = {
+    properties: {
+        text: {
+            type: 'string',
+            title: 'Text'
+        },
+        kind: {
+            type: 'string',
+            enum: [
+                'site',
+                'manual',
+                'unknown'
+            ],
+            title: 'Kind',
+            description: 'site 站点抓取; manual 用户手写并加锁; unknown 来源对不上'
+        },
+        site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Site'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        lang: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'ja',
+                        'en',
+                        'zh'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Lang',
+            description: '来源语言; 判不出为空'
+        },
+        fetched_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fetched At',
+            description: '抓取时间; 没有记录时为空 (界面不显示)'
+        }
+    },
+    type: 'object',
+    required: [
+        'text',
+        'kind'
+    ],
+    title: 'ActorOverviewSourceResponse',
+    description: '简介原文 (第一层数据) 及其来源; 来源只在快照里的简介与当前简介一致时才填, 手写 / 合并带来的没有来源站.'
+} as const;
+
+export const ActorOverviewTranslateResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'actor_overview_translate',
+            title: 'Type',
+            default: 'actor_overview_translate'
+        },
+        requested: {
+            type: 'integer',
+            title: 'Requested',
+            default: 0
+        },
+        translated: {
+            type: 'integer',
+            title: 'Translated',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        unchanged: {
+            type: 'integer',
+            title: 'Unchanged',
+            default: 0
+        },
+        failures: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Failures'
+        }
+    },
+    type: 'object',
+    title: 'ActorOverviewTranslateResult'
+} as const;
+
+export const ActorOverviewTranslateSubmissionSchema = {
+    properties: {
+        actor_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 1000,
+            title: 'Actor Ids',
+            description: '要处理的演员 ID (至多 1000 个); 空表示全部有简介的演员'
+        },
+        force: {
+            type: 'boolean',
+            title: 'Force',
+            description: '重新翻译: 不看翻译记录、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员',
+            default: false
+        },
+        force_lang: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'ja',
+                        'en'
+                    ]
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Force Lang',
+            description: '手动指定来源语言 (按日文 / 英文翻译), 覆盖来源语言判定; 隐含 force, 必须指定演员'
+        },
+        confirm_all: {
+            type: 'boolean',
+            title: 'Confirm All',
+            description: '演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)',
+            default: false
+        },
+        push_after: {
+            type: 'boolean',
+            title: 'Push After',
+            description: '处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)',
+            default: false
+        },
+        type: {
+            type: 'string',
+            const: 'actor_overview_translate',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'ActorOverviewTranslateSubmission'
+} as const;
+
+export const ActorOverviewTranslationResponseSchema = {
+    properties: {
+        status: {
+            $ref: '#/components/schemas/OverviewTranslationStatus'
+        },
+        source_lang: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Lang'
+        },
+        target_lang: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/Language'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        model: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Model',
+            description: '翻译用的模型; 简繁转换为空'
+        },
+        prompt_digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Prompt Digest',
+            description: '翻译提示词摘要; 提示词变了摘要就变'
+        },
+        translated_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Translated At',
+            description: '最近一次翻译尝试的时间 (成功或失败, UTC)'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Kind',
+            description: '失败原因, 仅 failed'
+        },
+        error_status_code: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error Status Code'
+        },
+        attempts: {
+            type: 'integer',
+            title: 'Attempts',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'status'
+    ],
+    title: 'ActorOverviewTranslationResponse',
+    description: '对应当前原文的译文记录 (第二层数据): 译文本身是 ``overview`` 显示值, 这里是复现信息.'
+} as const;
+
 export const ActorPushResultSchema = {
     properties: {
         type: {
@@ -404,7 +697,41 @@ export const ActorResponseSchema = {
                     type: 'null'
                 }
             ],
-            title: 'Overview'
+            title: 'Overview',
+            description: '简介显示值: 翻译成功时是译文, 否则是原文'
+        },
+        overview_translation_status: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewFilter'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介翻译状态 (列表与详情同口径: 记录是否仍对应当前原文): ok / failed / skipped, pending 为有简介但还没有对应记录; 没有简介或简介被锁定且无记录为空'
+        },
+        overview_source: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewSourceResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介原文及来源 (第一层), 仅详情; 译文生效时 overview 与它不同'
+        },
+        overview_translation: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorOverviewTranslationResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '简介译文记录 (第二层), 仅详情'
         },
         tagline: {
             anyOf: [
@@ -775,6 +1102,17 @@ export const ActorUpdateRequestSchema = {
                 }
             ],
             title: 'Overview'
+        },
+        overview_hash: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Overview Hash'
         },
         tagline: {
             anyOf: [
@@ -3809,6 +4147,12 @@ export const FacetDedupMergeRequestSchema = {
             title: 'Reorganize',
             description: '同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)',
             default: false
+        },
+        confirm_unverified: {
+            type: 'boolean',
+            title: 'Confirm Unverified',
+            description: '待审项的 ``unverified_site`` 不为空 (建议没有别的来源核实) 时必须为 true, 否则 409',
+            default: false
         }
     },
     type: 'object',
@@ -3996,6 +4340,24 @@ export const FacetDedupReviewItemSchema = {
                 }
             ],
             title: 'Decided At'
+        },
+        name_info: {
+            additionalProperties: {
+                $ref: '#/components/schemas/FacetNameBrief'
+            },
+            type: 'object',
+            title: 'Name Info'
+        },
+        unverified_site: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Unverified Site'
         }
     },
     type: 'object',
@@ -4166,6 +4528,46 @@ export const FacetMergeRequestSchema = {
         'source_ids'
     ],
     title: 'FacetMergeRequest'
+} as const;
+
+export const FacetNameBriefSchema = {
+    properties: {
+        script: {
+            $ref: '#/components/schemas/NameScript'
+        },
+        script_basis: {
+            type: 'string',
+            title: 'Script Basis'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Sources'
+        },
+        inferred_sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Inferred Sources'
+        }
+    },
+    type: 'object',
+    required: [
+        'script',
+        'script_basis',
+        'total',
+        'sources',
+        'inferred_sources'
+    ],
+    title: 'FacetNameBrief',
+    description: '列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读).'
 } as const;
 
 export const FacetNameFilmItemSchema = {
@@ -7139,6 +7541,9 @@ export const HotSettingsSchema = {
         discard: {
             $ref: '#/components/schemas/DiscardConfig'
         },
+        legacy_cleanup: {
+            $ref: '#/components/schemas/LegacyCleanupConfig'
+        },
         plugins: {
             additionalProperties: {
                 $ref: '#/components/schemas/PluginConfig'
@@ -7963,6 +8368,434 @@ export const LanguageSchema = {
     title: 'Language'
 } as const;
 
+export const LegacyCleanupConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. 清除只把文件挪进源库的回收目录, 可以还原',
+            default: false
+        },
+        after_organize: {
+            type: 'boolean',
+            title: 'After Organize',
+            description: '整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理',
+            default: false
+        },
+        remove_empty_dirs: {
+            type: 'boolean',
+            title: 'Remove Empty Dirs',
+            description: '清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). 库根与回收目录永远不删',
+            default: true
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'LegacyCleanupConfig',
+    description: '清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).\n\n默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录\n(可还原), 旧 NFO 另在数据目录留一份底.'
+} as const;
+
+export const LegacyCleanupFileResponseSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        kind: {
+            $ref: '#/components/schemas/LegacyKind'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'name',
+        'kind',
+        'size'
+    ],
+    title: 'LegacyCleanupFileResponse'
+} as const;
+
+export const LegacyCleanupFilmResponseSchema = {
+    properties: {
+        media_file_id: {
+            type: 'integer',
+            title: 'Media File Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        source_dir: {
+            type: 'string',
+            title: 'Source Dir'
+        },
+        files: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupFileResponse'
+            },
+            type: 'array',
+            title: 'Files'
+        },
+        skips: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupSkipResponse'
+            },
+            type: 'array',
+            title: 'Skips'
+        },
+        total_size: {
+            type: 'integer',
+            title: 'Total Size'
+        },
+        film_skip: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/LegacySkipReason'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        film_skip_detail: {
+            type: 'string',
+            title: 'Film Skip Detail',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'media_file_id',
+        'source_dir',
+        'files',
+        'skips',
+        'total_size'
+    ],
+    title: 'LegacyCleanupFilmResponse'
+} as const;
+
+export const LegacyCleanupFilmsPageSchema = {
+    properties: {
+        section: {
+            type: 'string',
+            enum: [
+                'cleanable',
+                'reported'
+            ],
+            title: 'Section'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupFilmResponse'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        offset: {
+            type: 'integer',
+            title: 'Offset'
+        },
+        limit: {
+            type: 'integer',
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'section',
+        'items',
+        'total',
+        'offset',
+        'limit'
+    ],
+    title: 'LegacyCleanupFilmsPage'
+} as const;
+
+export const LegacyCleanupPreviewResponseSchema = {
+    properties: {
+        preview_id: {
+            type: 'string',
+            title: 'Preview Id'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        films: {
+            type: 'integer',
+            title: 'Films'
+        },
+        files: {
+            type: 'integer',
+            title: 'Files'
+        },
+        total_size: {
+            type: 'integer',
+            title: 'Total Size'
+        },
+        by_kind: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/LegacyKind'
+            },
+            type: 'object',
+            title: 'By Kind'
+        },
+        reported_films: {
+            type: 'integer',
+            title: 'Reported Films',
+            default: 0
+        },
+        skipped_files: {
+            type: 'integer',
+            title: 'Skipped Files',
+            default: 0
+        },
+        skip_reasons: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/LegacySkipReason'
+            },
+            type: 'object',
+            title: 'Skip Reasons'
+        },
+        already_clean: {
+            type: 'integer',
+            title: 'Already Clean',
+            default: 0
+        }
+    },
+    type: 'object',
+    required: [
+        'preview_id',
+        'created_at',
+        'films',
+        'files',
+        'total_size'
+    ],
+    title: 'LegacyCleanupPreviewResponse'
+} as const;
+
+export const LegacyCleanupResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'legacy_cleanup',
+            title: 'Type',
+            default: 'legacy_cleanup'
+        },
+        library_id: {
+            type: 'integer',
+            title: 'Library Id',
+            default: 0
+        },
+        films: {
+            type: 'integer',
+            title: 'Films',
+            default: 0
+        },
+        moved: {
+            type: 'integer',
+            title: 'Moved',
+            default: 0
+        },
+        moved_bytes: {
+            type: 'integer',
+            title: 'Moved Bytes',
+            default: 0
+        },
+        dirs_removed: {
+            type: 'integer',
+            title: 'Dirs Removed',
+            default: 0
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        excluded: {
+            type: 'integer',
+            title: 'Excluded',
+            default: 0
+        },
+        batches: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Batches'
+        },
+        skips: {
+            items: {
+                $ref: '#/components/schemas/LegacyCleanupSkip'
+            },
+            type: 'array',
+            title: 'Skips'
+        }
+    },
+    type: 'object',
+    title: 'LegacyCleanupResult'
+} as const;
+
+export const LegacyCleanupSkipSchema = {
+    properties: {
+        reason: {
+            $ref: '#/components/schemas/LegacySkipReason'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Path'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'reason'
+    ],
+    title: 'LegacyCleanupSkip'
+} as const;
+
+export const LegacyCleanupSkipResponseSchema = {
+    properties: {
+        reason: {
+            $ref: '#/components/schemas/LegacySkipReason'
+        },
+        path: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Path'
+        },
+        name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Name'
+        },
+        detail: {
+            type: 'string',
+            title: 'Detail',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'reason'
+    ],
+    title: 'LegacyCleanupSkipResponse'
+} as const;
+
+export const LegacyCleanupSubmissionSchema = {
+    properties: {
+        library_id: {
+            type: 'integer',
+            title: 'Library Id',
+            description: '预览所属的源媒体库 ID'
+        },
+        preview_id: {
+            type: 'string',
+            title: 'Preview Id',
+            description: '后端生成的预览标识; 不存在或已过期则失败'
+        },
+        include: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Include',
+            description: '要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动'
+        },
+        type: {
+            type: 'string',
+            const: 'legacy_cleanup',
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    required: [
+        'library_id',
+        'preview_id',
+        'include',
+        'type'
+    ],
+    title: 'LegacyCleanupSubmission'
+} as const;
+
+export const LegacyKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo',
+        'image',
+        'trailer',
+        'emby',
+        'extrafanart',
+        'actors'
+    ],
+    title: 'LegacyKind'
+} as const;
+
 export const LegacyNfoSummarySchema = {
     properties: {
         nfo_path: {
@@ -8010,6 +8843,34 @@ export const LegacyNfoSummarySchema = {
     },
     type: 'object',
     title: 'LegacyNfoSummary'
+} as const;
+
+export const LegacySkipReasonSchema = {
+    type: 'string',
+    enum: [
+        'media_missing',
+        'not_current',
+        'video_missing',
+        'nfo_missing',
+        'source_video_present',
+        'source_dir_missing',
+        'outside_library',
+        'neighbour_unresolved',
+        'link_in_path',
+        'other_version_present',
+        'library_missing',
+        'subtitle_left',
+        'newer_than_organize',
+        'shared_directory',
+        'library_root',
+        'link',
+        'not_image',
+        'nfo_retain_failed',
+        'changed',
+        'move_failed'
+    ],
+    title: 'LegacySkipReason',
+    description: '跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项.'
 } as const;
 
 export const LibraryAutomationSchema = {
@@ -11622,6 +12483,21 @@ export const MoveModeSchema = {
     description: '整理时将源文件写入模板路径的方式.'
 } as const;
 
+export const NameScriptSchema = {
+    type: 'string',
+    enum: [
+        'ja',
+        'zh_hans',
+        'zh_hant',
+        'zh',
+        'en',
+        'han',
+        'mixed',
+        'other'
+    ],
+    title: 'NameScript'
+} as const;
+
 export const NetworkConfigSchema = {
     properties: {
         proxy: {
@@ -12910,6 +13786,16 @@ export const OrganizeResultSchema = {
             },
             type: 'array',
             title: 'Conflicts'
+        },
+        legacy_cleaned: {
+            type: 'integer',
+            title: 'Legacy Cleaned',
+            default: 0
+        },
+        legacy_cleanup_problems: {
+            type: 'integer',
+            title: 'Legacy Cleanup Problems',
+            default: 0
         }
     },
     type: 'object',
@@ -13146,6 +14032,31 @@ export const OrphanKindReportSchema = {
         'protected'
     ],
     title: 'OrphanKindReport'
+} as const;
+
+export const OverviewTranslateCountResponseSchema = {
+    properties: {
+        count: {
+            type: 'integer',
+            title: 'Count',
+            description: '「全部重新翻译」会处理的演员数 (有简介、不含手写的)'
+        }
+    },
+    type: 'object',
+    required: [
+        'count'
+    ],
+    title: 'OverviewTranslateCountResponse'
+} as const;
+
+export const OverviewTranslationStatusSchema = {
+    type: 'string',
+    enum: [
+        'ok',
+        'failed',
+        'skipped'
+    ],
+    title: 'OverviewTranslationStatus'
 } as const;
 
 export const PathTemplatePlaceholderSchema = {
@@ -18743,6 +19654,9 @@ export const TaskBatchSubmitRequestSchema = {
                         $ref: '#/components/schemas/DeleteSubmission'
                     },
                     {
+                        $ref: '#/components/schemas/LegacyCleanupSubmission'
+                    },
+                    {
                         $ref: '#/components/schemas/ScrapeSubmission'
                     },
                     {
@@ -18759,6 +19673,9 @@ export const TaskBatchSubmitRequestSchema = {
                     },
                     {
                         $ref: '#/components/schemas/ActorPushSubmission'
+                    },
+                    {
+                        $ref: '#/components/schemas/ActorOverviewTranslateSubmission'
                     },
                     {
                         $ref: '#/components/schemas/RescrapeSubmission'
@@ -18797,12 +19714,14 @@ export const TaskBatchSubmitRequestSchema = {
                 discriminator: {
                     propertyName: 'type',
                     mapping: {
+                        actor_overview_translate: '#/components/schemas/ActorOverviewTranslateSubmission',
                         actor_push: '#/components/schemas/ActorPushSubmission',
                         actor_scrape: '#/components/schemas/ActorScrapeSubmission',
                         cleanup: '#/components/schemas/CleanupSubmission',
                         delete: '#/components/schemas/DeleteSubmission',
                         facet_dedup: '#/components/schemas/FacetDedupSubmission',
                         genre_canonicalize: '#/components/schemas/GenreCanonicalizeSubmission',
+                        legacy_cleanup: '#/components/schemas/LegacyCleanupSubmission',
                         nfo_tag_repair: '#/components/schemas/NfoTagRepairSubmission',
                         organize: '#/components/schemas/OrganizeSubmission',
                         poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
@@ -19791,6 +20710,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/DeleteResult'
                         },
                         {
+                            $ref: '#/components/schemas/LegacyCleanupResult'
+                        },
+                        {
                             $ref: '#/components/schemas/ScrapeResult'
                         },
                         {
@@ -19807,6 +20729,9 @@ export const TaskResponseSchema = {
                         },
                         {
                             $ref: '#/components/schemas/ActorPushResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/ActorOverviewTranslateResult'
                         },
                         {
                             $ref: '#/components/schemas/RescrapeResult'
@@ -19857,6 +20782,7 @@ export const TaskResponseSchema = {
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
+                            actor_overview_translate: '#/components/schemas/ActorOverviewTranslateResult',
                             actor_push: '#/components/schemas/ActorPushResult',
                             actor_scrape: '#/components/schemas/ActorScrapeResult',
                             cleanup: '#/components/schemas/CleanupResult',
@@ -19865,6 +20791,7 @@ export const TaskResponseSchema = {
                             discard_restore: '#/components/schemas/DiscardRestoreResult',
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
+                            legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
@@ -20062,7 +20989,9 @@ export const TaskTypeSchema = {
         'tag_translation_repair',
         'nfo_tag_repair',
         'genre_canonicalize',
-        'tag_translate_leftover'
+        'tag_translate_leftover',
+        'actor_overview_translate',
+        'legacy_cleanup'
     ],
     title: 'TaskType'
 } as const;
@@ -20617,6 +21546,7 @@ export const TrashBatchKindSchema = {
         'duplicate',
         'restore',
         'poster_upscale',
+        'legacy_cleanup',
         'unknown'
     ],
     title: 'TrashBatchKind'

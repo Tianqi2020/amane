@@ -1,5 +1,6 @@
 """包外从 ``amane.db`` 导入 ``Repository`` / ``FacetItem``. ``facet_helpers`` 不在本包导出面."""
 
+from .actor_overview import ActorOverviewRepoMixin
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
@@ -12,6 +13,7 @@ from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
+from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
@@ -34,6 +36,7 @@ from .unmask import UnmaskRepoMixin
 __all__ = [
     "DEDUP_KINDS",
     "ORPHAN_KINDS",
+    "ActorOverviewRepoMixin",
     "AgentRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
@@ -48,6 +51,7 @@ __all__ = [
     "MetadataRepoMixin",
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
+    "OrganizeHistoryRepoMixin",
     "OrganizeIntentsRepoMixin",
     "OrphanCleanupBusy",
     "OrphanEntity",

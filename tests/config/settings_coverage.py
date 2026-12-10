@@ -271,6 +271,17 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
     # --- 弃置 ---
+    "legacy_cleanup.enabled": (
+        "tests/handlers/test_legacy_cleanup.py::test_disabled_setting_blocks_the_task_and_touches_nothing",
+        "tests/api/test_legacy_cleanup.py::test_enabled_preview_of_empty_library_and_paging",
+    ),
+    "legacy_cleanup.after_organize": (
+        "tests/handlers/test_legacy_cleanup.py::test_auto_cleanup_only_runs_when_both_switches_are_on",
+    ),
+    "legacy_cleanup.remove_empty_dirs": (
+        "tests/organize/test_legacy_cleanup.py::test_execute_moves_into_trash_keeps_nfo_copy_and_removes_empty_dirs",
+        "tests/organize/test_legacy_cleanup.py::test_execute_without_dir_removal_keeps_empty_directories",
+    ),
     "discard.rar_path": (f"{_DISCARD}::test_discard_refuses_missing_rar_program",),
     "discard.archive_root": (f"{_DISCARD}::test_discard_refuses_bad_archive_root",),
     "discard.password": (f"{_DISCARD}::test_restore_after_password_change_uses_old_password",),

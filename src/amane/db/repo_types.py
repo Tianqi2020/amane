@@ -22,6 +22,7 @@ from ..enums import (
 from ..parsing import ContentType, CopyFile, Mosaic, StereoFormat
 from ..utils.dates import normalize_calendar_date
 from .models import (
+    ActorOverviewFilter,
     ActorSortField,
     FacetDedupReview,
     FacetDedupSource,
@@ -462,6 +463,10 @@ class ActorBrowseParams(BaseModel):
     ids: list[int] | None = Field(default=None, description="限制为这些演员主键")
     user_tag_ids: list[int] | None = Field(default=None, description="按用户标签筛选")
     user_tag_match: Literal["all", "any"] = Field(default="all", description="用户标签组内匹配方式")
+    overview_translation: ActorOverviewFilter | None = Field(
+        default=None,
+        description="按简介翻译状态筛选: ok 已翻译, failed 翻译失败, skipped 无需翻译, pending 有简介但还没处理过",
+    )
     saved_query_id: int | None = Field(
         default=None, description="Saved query preset id; AND with other filters via SQL subquery"
     )

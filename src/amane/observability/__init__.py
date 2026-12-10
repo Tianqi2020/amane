@@ -23,7 +23,7 @@ from .recorder import (
     remove_task_dir,
     task_dir_for,
 )
-from .redact import hot_slice_for_task, needs_secrets_file, redact_dsn, redact_hot, redact_proxy
+from .redact import hot_slice_for_task, redact_dsn, redact_hot, redact_proxy
 from .source import invoke_source
 from .task_log import read_task_log
 
@@ -49,7 +49,6 @@ __all__ = [
     "hot_slice_for_task",
     "invoke_source",
     "load_http_index",
-    "needs_secrets_file",
     "read_task_log",
     "redact_dsn",
     "redact_hot",
