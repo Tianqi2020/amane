@@ -2267,7 +2267,7 @@ export type DownloadableResource = 'thumb' | 'poster' | 'extrafanart' | 'trailer
 /**
  * DuplicateAction
  */
-export type DuplicateAction = 'replace' | 'keep_old' | 'keep_both';
+export type DuplicateAction = 'replace' | 'keep_old' | 'keep_both' | 'different_films';
 
 /**
  * DuplicateFileInfo
@@ -2344,13 +2344,17 @@ export type DuplicateMismatchResponse = {
 /**
  * DuplicateResolution
  */
-export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source_changed';
+export type DuplicateResolution = 'replace' | 'keep_old' | 'keep_both' | 'source_changed' | 'different_films';
 
 /**
  * DuplicateResolveRequest
  */
 export type DuplicateResolveRequest = {
     action: DuplicateAction;
+    /**
+     * Year
+     */
+    year?: number | null;
 };
 
 /**
@@ -2362,6 +2366,10 @@ export type DuplicateResolveResponse = {
      * Organize Task Ids
      */
     organize_task_ids: Array<number>;
+    /**
+     * Scrape Task Ids
+     */
+    scrape_task_ids?: Array<number>;
 };
 
 /**
@@ -3641,7 +3649,7 @@ export type FilePhaseSummary = {
  *
  * 未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.
  */
-export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'template_error';
+export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'work_dir_shared' | 'template_error';
 
 /**
  * GenreCanonicalizeResult
@@ -6131,6 +6139,10 @@ export type MetadataListItem = {
      * Number
      */
     number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
     content_type: ContentType;
     /**
      * Title
@@ -6444,6 +6456,10 @@ export type MetadataResponse = {
      * Number
      */
     number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
     content_type: ContentType;
     /**
      * Title
@@ -14642,7 +14658,7 @@ export type ResolveDuplicateReviewData = {
 
 export type ResolveDuplicateReviewErrors = {
     /**
-     * 待确认项已过期, 或已无重复
+     * 待确认项已过期, 已无重复, 或需要指定年份
      */
     409: DuplicateMismatchResponse;
     /**

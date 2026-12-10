@@ -263,11 +263,11 @@ async def test_locked_fields_are_subtracted_and_a_fully_locked_entry_skips_the_r
     meta = await repo.upsert_metadata(NUMBER, title=TITLE)
     assert meta.id is not None
     handler = _handler(repo, resource_store, _gone_dmm(_Crawler(_film(plot="x"))))
-    fields = await handler._rescue_fields(NUMBER, ["wayback_dmm", "avbase"], HotSettings(), None)
+    fields = await handler._rescue_fields(NUMBER, "", ["wayback_dmm", "avbase"], HotSettings(), None)
     assert MetadataField.PLOT in fields["wayback_dmm"] and fields["avbase"] == {MetadataField.ACTORS}
 
     await repo.set_metadata_locks(meta.id, {MetadataField.PLOT, MetadataField.ACTORS})
-    fields = await handler._rescue_fields(NUMBER, ["wayback_dmm", "avbase"], HotSettings(), None)
+    fields = await handler._rescue_fields(NUMBER, "", ["wayback_dmm", "avbase"], HotSettings(), None)
     assert MetadataField.PLOT not in fields["wayback_dmm"] and MetadataField.ACTORS not in fields["wayback_dmm"]
     # avbase 只能补演员, 演员锁了就一个字段都不剩: 不请求.
     assert "avbase" not in fields
