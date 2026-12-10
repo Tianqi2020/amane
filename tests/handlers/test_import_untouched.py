@@ -10,6 +10,7 @@ from amane.config import NfoConfig
 from amane.db.models import Metadata, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.db.repo_types import MANUAL_FIELD_SOURCE, WriteMode
 from amane.enums import Language, MetadataField
+from amane.handlers.genre_canon import GenreCanonService
 from amane.handlers.legacy_nfo import UntouchedContext, import_untouched
 from amane.handlers.untouched_context import build_untouched_context, plan_lock_release
 
@@ -103,8 +104,6 @@ async def test_upsert_does_not_release_a_lock_changed_since_planning(repo: Repos
 @pytest.mark.asyncio
 async def test_real_tag_canonicalization_matches_stored_tags(repo: Repository) -> None:
     """用真实的标签收敛管线: 库里存收敛后的写法, 判定行存旧 NFO 原写法, 规划解锁时认作同一份."""
-    from amane.handlers.genre_canon import GenreCanonService
-
     rules = [NfoConfig().tags]
     stored = (await GenreCanonService(repo, Language.ZH_CN, rules, record_unknown=False).canonicalize(NFO_TAGS)).tags
     meta = await repo.upsert_metadata("ABC-123", tags=stored, field_sources={"tags": NFO})
@@ -128,3 +127,41 @@ async def test_real_tag_canonicalization_matches_stored_tags(repo: Repository) -
     ctx2 = await build_untouched_context(repo, edited, [review], rules, Language.ZH_CN)
     released2, kept2 = plan_lock_release(edited, [review], {F.TAGS}, ctx2)
     assert not released2 and kept2 == {F.TAGS}
+
+
+class _TableTranslator:
+    """翻译器替身: 按字典翻, 记下调用."""
+
+    def __init__(self, table: dict[str, str]) -> None:
+        self.table = table
+        self.calls: list[str] = []
+
+    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+        self.calls.append(text)
+        return self.table[text]
+
+
+@pytest.mark.asyncio
+async def test_tags_translated_through_the_table_match_stored_tags(repo: Repository) -> None:
+    """刮削时含假名的标签经翻译器译成中文落库并记进译名表; 复算不问翻译器但要查表, 否则译过的标签都被当成手改."""
+    rules = [NfoConfig().tags]
+    raw = ["ひみつの写法", "巨乳"]
+    translator = _TableTranslator({"ひみつの写法": "秘密写法"})
+    scraping = GenreCanonService(repo, Language.ZH_CN, rules, translator=translator, record_unknown=False)
+    stored = (await scraping.canonicalize(raw)).tags
+    assert "秘密写法" in stored and translator.calls == ["ひみつの写法"]
+    meta = await repo.upsert_metadata("ABC-123", tags=stored, field_sources={"tags": "dmm"})
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, {F.TAGS})
+    meta = await repo.get_metadata(meta.id)
+    assert meta is not None
+    review = _row(F.TAGS, ["巨乳"], raw, NfoReviewChoice.ONLINE)
+    review.metadata_id = meta.id
+    mappings_before = len(await repo.list_genre_mappings())
+
+    ctx = await build_untouched_context(repo, meta, [review], rules, Language.ZH_CN)
+    released, kept = plan_lock_release(meta, [review], {F.TAGS}, ctx)
+
+    assert set(released) == {F.TAGS} and not kept
+    assert translator.calls == ["ひみつの写法"]  # 复算没有再问翻译器
+    assert len(await repo.list_genre_mappings()) == mappings_before  # 也不记未识别标签
