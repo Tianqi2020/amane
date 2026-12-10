@@ -19,7 +19,7 @@ CrawlerFactory (缓存实例)
 
 - 演员站与影片站共用 HttpClient / 限速; 实现位于 `crawlers/actor/`, 只注册 `actor_registry` (可以不在影片 `registry`). **双料站**指同一 `SiteName` 在影片 / 演员注册表各有一个类并共用 `site_config`; 不允许在 `site_roles` 中手写双料名单. 两个类的入口主机可以不同 (theporndb 影片走 REST 主机、演员走 GraphQL 主机), 两边的入口主机都必须限速.
 - gFriends 额外依赖 `data_dir` (Filetree 索引缓存与 ETag 记录) 与 `actor_scraping.gfriends_repo`. 校验或下载失败时沿用旧索引并在退避间隔内不重发请求, 上游不可达时不允许每个演员各触发一次超时; ETag 必须随索引一起写, 索引没写成却更新 ETag, 下一次比对会误判为未变化.
-- **能力声明**位于 `CrawlerProfile`: 演员爬虫必须显式给出 `capabilities` (`ACTOR_PROFILE` / `ACTOR_IMAGE`) 与 `genders`; 影片爬虫空 `capabilities` 视为 `film_metadata`. 行为开关一律写在 `traits` (取值见 `SourceTrait`), 与「来源提供什么」分开: `needs_partial` 表示依赖前序聚合结果, 排在第二段执行; `multi_language` 表示消费 `FetchOptions.language`; `uses_file_hash` 表示刮削前需要文件指纹 (扫描不读取文件内容); `fallback` 表示兜底来源, 不进字段链, 只在聚合第三段按需请求 (见「兜底来源」). `site_roles` 只从两个注册表推导配置 schema 用的站点列表 (档案序 = 注册序); 聚合引擎只对声明 `multi_language` 的站点展开 `(site, lang)` 节点. Handler 按 `Actor.gender` 对 `profile().genders` 裁站, 见 [task-system.md](task-system.md). 影片来源的这些声明经 `CrawlerProfile.to_descriptor()` 进入来源目录, 刮削只读目录, 不读实例的 profile; 演员来源不进入目录.
+- **能力声明**位于 `CrawlerProfile`: 演员爬虫必须显式给出 `capabilities` (`ACTOR_PROFILE` / `ACTOR_IMAGE`) 与 `genders`; 影片爬虫空 `capabilities` 视为 `film_metadata`. 行为开关一律写在 `traits` (取值见 `SourceTrait`), 与「来源提供什么」分开: `needs_partial` 表示依赖前序聚合结果, 排在第二段执行; `multi_language` 表示消费 `FetchOptions.language`; `uses_file_hash` 表示刮削前需要文件指纹 (扫描不读取文件内容); `rescue` 表示兜底来源, 不进字段链, 只在聚合第三段按需请求 (见「兜底来源」). `site_roles` 只从两个注册表推导配置 schema 用的站点列表 (档案序 = 注册序); 聚合引擎只对声明 `multi_language` 的站点展开 `(site, lang)` 节点. Handler 按 `Actor.gender` 对 `profile().genders` 裁站, 见 [task-system.md](task-system.md). 影片来源的这些声明经 `CrawlerProfile.to_descriptor()` 进入来源目录, 刮削只读目录, 不读实例的 profile; 演员来源不进入目录.
 
 ## 影片出演者
 
@@ -48,7 +48,7 @@ CrawlerFactory (缓存实例)
 
 ## 兜底来源 (第三段)
 
-下架片 (DMM 搜不到) 与缺关键字段的片, 靠网页存档里的官方页面兜底. 来源声明 `SourceTrait.FALLBACK`, 由 `aggregate/engine.py` 在前两段与字段装配结束后作为**第三段**执行 (`_run_fallback`); 它们不在字段链上 (`aggregate()` 建图前把 `fallback_sites` 从各字段的站点顺序里去掉, 链上没有未处理节点, 不会中断任何字段), 但仍写在类型路由里 (有码默认路由末尾), 以便沿用站点设置、快照缓存与站点开关. 触发、身份核对与补值规则见 [task-system.md](task-system.md); 纯函数在 `aggregate/fallback.py`.
+下架片 (DMM 搜不到) 与缺关键字段的片, 靠网页存档里的官方页面兜底. 来源声明 `SourceTrait.RESCUE`, 由 `aggregate/engine.py` 在前两段与字段装配结束后作为**第三段**执行 (`_run_rescue`); 它们不在字段链上 (`aggregate()` 建图前把 `rescue_sites` 从各字段的站点顺序里去掉, 链上没有未处理节点, 不会中断任何字段), 但仍写在类型路由里 (有码默认路由末尾), 以便沿用站点设置、快照缓存与站点开关. 触发、身份核对与补值规则见 [task-system.md](task-system.md); 纯函数在 `aggregate/rescue.py`.
 
 - **`wayback_dmm`** (`sites/wayback_dmm.py`): 现行 DMM 页面是 dt / dd 与 GraphQL, 存档里的 2017-2020 年旧页是服务端渲染的表格 (`td.nw` 标签 + 值单元格), 单独解析: 标题、简介、配信開始日 (`release_digital`) 与商品発売日 (`release_physical`)、収録時間、出演者、監督、シリーズ、メーカー、レーベル、ジャンル、封面 / 剧照地址 (指向 `pics.dmm.co.jp`, 可能已撤, 撤掉的由图片下载的占位图识别过滤). 网址由 `DmmCrawler.archive_urls` 按检索同一口径的 cid 规则拼出: 配信页 (数字五位零填充) 在前, 通販 DVD 页 (三位) 在后; 每部最多 2 次可用性查询 + 1 次取页. 页面品番必须与网址里的 cid 一致 (存档的 200 也可能是年龄确认页).
 - **`wayback_official`** (`sites/wayback_official.py`): 网址映射复用 `official` 的番号前缀与片商别名表 (别名取前序聚合的片商), 解析复用 `OfficialCrawler.parse_detail_page`; 另加 KMP (km-produce.com, 站方目前打不开): `https://www.km-produce.com/works/<前缀小写>-<数字>`, 前缀表 `crawlers/kmp_prefix_data.py` (本机 r18dev, KMP 占比 >= 80% 且 >= 3 部, <= 3 个字母且 < 95% 的不收; 用户可经站点设置 `extra_number_prefixes` 补充). 每部 1 次可用性查询 + 1 次取页; MARRION / unfinished 的网址带系列目录, 要 CDX 前缀查询, 暂不做.

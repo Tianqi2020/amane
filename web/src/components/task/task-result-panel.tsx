@@ -945,12 +945,12 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
 
 function excludedKey(item: ExcludedSource, disputed: boolean) {
   switch (item.reason) {
-    case "fallback_conflict":
-      return "result.fallback.fallback_conflict";
-    case "fallback_unsure":
-      return "result.fallback.fallback_unsure";
-    case "fallback_no_reference":
-      return "result.fallback.fallback_no_reference";
+    case "rescue_conflict":
+      return "result.rescue.rescue_conflict";
+    case "rescue_unsure":
+      return "result.rescue.rescue_unsure";
+    case "rescue_no_reference":
+      return "result.rescue.rescue_no_reference";
     default:
       return disputed ? "result.disputed" : "result.excluded";
   }

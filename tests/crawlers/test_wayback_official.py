@@ -86,7 +86,7 @@ class TestKmp:
 class TestRouting:
     def test_profile(self) -> None:
         profile = WaybackOfficialCrawler.profile()
-        assert SourceTrait.FALLBACK in profile.traits
+        assert SourceTrait.RESCUE in profile.traits
         assert profile.base_url == "https://web.archive.org"
 
     def test_will_series_resolves_through_the_official_mapping(self) -> None:

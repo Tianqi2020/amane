@@ -121,7 +121,7 @@ class WaybackDmmCrawler(Crawler):
             name=SiteName.WAYBACK_DMM,
             base_url="https://web.archive.org",
             urls=["https://archive.org"],
-            traits=frozenset({SourceTrait.FALLBACK}),
+            traits=frozenset({SourceTrait.RESCUE}),
         )
 
     @override

@@ -119,9 +119,9 @@ class TestParse:
 
 
 class TestCrawler:
-    def test_profile_is_a_fallback_source_on_archive_hosts(self) -> None:
+    def test_profile_is_a_rescue_source_on_archive_hosts(self) -> None:
         profile = WaybackDmmCrawler.profile()
-        assert SourceTrait.FALLBACK in profile.traits
+        assert SourceTrait.RESCUE in profile.traits
         assert profile.base_url == "https://web.archive.org"
         assert "https://archive.org" in profile.urls
 
