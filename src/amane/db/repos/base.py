@@ -3,9 +3,18 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
+import structlog
+
+from ..shielded import PRE_COMMIT_KEY
+
+#: 写会话 ``info`` 里本事务入队任务所属分组 (``set[int]``) 的键, 提交后据此通知分组计数.
+ENQUEUED_GROUPS_KEY = "enqueued_group_ids"
+
+logger = structlog.get_logger()
+
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import AsyncGenerator, Callable, Iterator
+    from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
 
     from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -48,6 +57,8 @@ class RepositoryMixinBase:
     _rating_config: Callable[[], RatingConfig] | None
     # 请求分组计数变化的通知钩子 (运行时挂接到推送节流); None 时不通知.
     _group_notifier: Callable[[list[int]], None] | None
+    # 「新建演员时是否自动排 ACTOR_SCRAPE」的开关读取 (运行时挂接到 ``actor_scraping.auto_scrape``); None 时不排.
+    _actor_scrape_gate: Callable[[], bool] | None
 
     def _session(self) -> AsyncSession:
         raise NotImplementedError
@@ -55,7 +66,18 @@ class RepositoryMixinBase:
     @asynccontextmanager
     async def _write_session(self) -> AsyncGenerator[AsyncSession]:
         async with self._write_lock, self._session() as session:
+            # 本事务新建的演员在 commit 前、同一事务里排上 ACTOR_SCRAPE: 回滚时入队一起撤销, 取消也不丢任务.
+            session.info[PRE_COMMIT_KEY] = self._enqueue_created_actors
             yield session
+            groups = session.info.pop(ENQUEUED_GROUPS_KEY, None)
+        if groups:
+            self._notify_groups(groups)
+
+    async def _enqueue_created_actors(self, session: AsyncSession) -> None:
+        raise NotImplementedError
+
+    def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
+        raise NotImplementedError
 
     async def notify_media_changed(self, metadata_id: int) -> None:
         raise NotImplementedError
