@@ -1,16 +1,19 @@
 """分类重名审核: 查重没有把握的组等人确认, 以及已合并的组可以撤销."""
 
+import time
 from typing import Annotated
+from weakref import WeakKeyDictionary
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import FacetDedupReview, FacetDedupStatus, FacetKind
+from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
 from ...parsing import is_vr_tag
 from ...utils.glyphs import to_target_glyphs
 from ...utils.language import has_kana
+from ...utils.script_lang import guess_name_script
 from ..deps import ConfigDep, RepoDep
 from ..models.facet_dedup_reviews import (
     FacetDedupActionResponse,
@@ -18,6 +21,7 @@ from ..models.facet_dedup_reviews import (
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
     FacetDedupSourcesResponse,
+    FacetNameBrief,
     FacetNameFilmItem,
     FacetNameSourcesItem,
 )
@@ -28,7 +32,11 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/facet-dedup-reviews", tags=["facet-dedup-reviews"])
 
 
-def _item(review: FacetDedupReview) -> FacetDedupReviewItem:
+_UNVERIFIED_SITE: dict[FacetDedupSource, str] = {FacetDedupSource.SOUGOUWIKI: "sougouwiki"}
+"""建议只靠单个站点的别名 / 另一艺名得出的来源 → 站点名. 演员别名来源核对修好之前, 这类待审建议都按「未核实」提示."""
+
+
+def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None = None) -> FacetDedupReviewItem:
     assert review.id is not None
     sources = review.affected.get("sources", [])
     return FacetDedupReviewItem(
@@ -45,7 +53,62 @@ def _item(review: FacetDedupReview) -> FacetDedupReviewItem:
         merged_names=[str(name) for name in sources] if review.status is not FacetDedupStatus.PENDING else [],
         created_at=review.created_at,
         decided_at=review.decided_at,
+        name_info=name_info or {},
+        unverified_site=(_UNVERIFIED_SITE.get(review.source) if review.status is FacetDedupStatus.PENDING else None),
     )
+
+
+BRIEF_TTL_SECONDS = 300.0
+BRIEF_CACHE_MAX = 4096
+WITH_SOURCES_MAX_LIMIT = 50
+"""带来源概要的列表一页最多这么多项."""
+
+_BRIEF_CACHES: WeakKeyDictionary[object, dict[tuple[FacetKind, str, int], tuple[float, FacetNameBrief]]] = (
+    WeakKeyDictionary()
+)
+"""每个仓库一份: (分类, 写法, 审核行记的影片数) → (取得时间, 概要). 大标签的计数要扫快照, 不必每次打开页面都重算;
+审核行记的 counts 不会变, 键不随合并而变, 所以合并 / 驳回 / 撤销接口会主动清掉这个仓库的缓存; 其余变化 5 分钟后过期."""
+
+
+async def _name_brief(repo: RepoDep, kind: FacetKind, name: str, count: int) -> FacetNameBrief:
+    cache = _BRIEF_CACHES.setdefault(repo, {})
+    key = (kind, name, count)
+    now = time.monotonic()
+    hit = cache.get(key)
+    if hit is not None and now - hit[0] < BRIEF_TTL_SECONDS:
+        return hit[1]
+    found = await repo.facet_name_sources(kind, name, limit=0)
+    # 语言只要站点集合 (带语言后缀的快照键), 单独用 DISTINCT 取, 不从计数里反推.
+    guess = guess_name_script(name, await repo.facet_name_sites(kind, name), kind.value)
+    brief = FacetNameBrief(
+        script=guess.script,
+        script_basis=guess.basis,
+        total=found.total,
+        sources=found.sources,
+        inferred_sources=found.inferred_sources,
+    )
+    if len(cache) >= BRIEF_CACHE_MAX:
+        cache.clear()
+    cache[key] = (now, brief)
+    return brief
+
+
+async def _name_info(repo: RepoDep, review: FacetDedupReview, *, with_sources: bool) -> dict[str, FacetNameBrief]:
+    """待审项里每个写法的文字判断和站点计数 (不含影片明细); 不带来源时只按字形判断, 计数取审核行当时记的."""
+    result: dict[str, FacetNameBrief] = {}
+    for name in review.names:
+        if with_sources:
+            result[name] = await _name_brief(repo, review.kind, name, review.counts.get(name, 0))
+            continue
+        guess = guess_name_script(name, (), review.kind.value)
+        result[name] = FacetNameBrief(
+            script=guess.script,
+            script_basis=guess.basis,
+            total=review.counts.get(name, 0),
+            sources={},
+            inferred_sources={},
+        )
+    return result
 
 
 @router.get("")
@@ -55,10 +118,25 @@ async def list_facet_dedup_reviews(
     kind: FacetKind | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    with_sources: Annotated[bool, Query()] = False,
 ) -> FacetDedupReviewListResponse:
-    """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并."""
+    """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
+
+    ``with_sources`` 开着时, 待审项带上每个写法的文字 / 语言判断和各站来源计数 (``name_info``): 一个请求带齐整页,
+    不让界面逐行再请求; 影片明细仍走 ``/{id}/sources``. 计数在 SQL 里只取各站快照的这一个字段, 语言用的站点集合另用
+    ``SELECT DISTINCT`` 只扫前 200 部影片; 结果在内存里缓存 5 分钟. 这时 ``limit`` 最大 50.
+    """
+    if with_sources and limit > WITH_SOURCES_MAX_LIMIT:
+        raise HTTPException(status_code=422, detail=f"带来源概要时每页最多 {WITH_SOURCES_MAX_LIMIT} 项")
     rows, total = await repo.list_facet_dedup_reviews(statuses=status, kind=kind, offset=offset, limit=limit)
-    return FacetDedupReviewListResponse(items=[_item(row) for row in rows], total=total)
+    items = [
+        _item(
+            row,
+            await _name_info(repo, row, with_sources=with_sources) if row.status is FacetDedupStatus.PENDING else None,
+        )
+        for row in rows
+    ]
+    return FacetDedupReviewListResponse(items=items, total=total)
 
 
 @router.get("/{review_id}/sources")
@@ -101,6 +179,12 @@ async def merge_facet_dedup_review(
         raise HTTPException(status_code=404, detail="待确认项不存在")
     if review.status is not FacetDedupStatus.PENDING:
         raise HTTPException(status_code=409, detail="该项已处理")
+    unverified = _UNVERIFIED_SITE.get(review.source)
+    if unverified is not None and not req.confirm_unverified:
+        raise HTTPException(
+            status_code=409,
+            detail=f"这条建议来自 {unverified} 别名, 未经其他来源核实; 确认后带 confirm_unverified 再合并",
+        )
     canonical = req.canonical.strip()
     if not canonical:
         raise HTTPException(status_code=422, detail="标准名不能为空")
@@ -114,10 +198,12 @@ async def merge_facet_dedup_review(
         if has_kana(canonical) and any(not has_kana(name) for name in names):
             raise HTTPException(status_code=400, detail="这一组里有不含假名的写法, 标准名不能是含假名的写法")
         canonical = to_target_glyphs(canonical, glyph_target)
+    _BRIEF_CACHES.pop(repo, None)
     try:
         merged = await repo.merge_facet_group(review.kind, names, canonical, review=review_id)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    _BRIEF_CACHES.pop(repo, None)
     if merged is None:
         raise HTTPException(status_code=409, detail="这一组的名字已经变了, 请重新查找重复")
     await follow_tag_translations(repo, review.kind, merged.change, review_id=review_id, mark_manual=False)
@@ -129,6 +215,7 @@ async def merge_facet_dedup_review(
 @router.post("/{review_id}/reject")
 async def reject_facet_dedup_review(review_id: int, repo: RepoDep) -> FacetDedupActionResponse:
     """记为「不是同一个」: 以后查重不再提出这一组 (及其子集). 已处理的项返回 409."""
+    _BRIEF_CACHES.pop(repo, None)
     try:
         review = await repo.reject_facet_dedup(review_id)
     except ValueError as e:
@@ -148,6 +235,7 @@ async def undo_facet_dedup_review(review_id: int, repo: RepoDep, config: ConfigD
     existing = await repo.get_facet_dedup_review(review_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")
+    _BRIEF_CACHES.pop(repo, None)
     try:
         undone = await repo.undo_facet_group(review_id)
     except ValueError as e:

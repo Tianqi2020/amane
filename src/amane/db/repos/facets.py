@@ -64,6 +64,7 @@ from ..repo_types import (
     _utcnow,
 )
 from .actor_browse import browse_actors
+from .actor_overview import delete_overview_records
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     LINK_FACETS,
@@ -194,6 +195,7 @@ async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
     actor.hip = None
     actor.cup = None
     actor.overview = None
+    await delete_overview_records(session, [actor.id] if actor.id is not None else [])
     actor.tagline = None
     actor.image_urls = []
     actor.provider_ids = {}

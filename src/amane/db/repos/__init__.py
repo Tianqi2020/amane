@@ -7,6 +7,7 @@ from .actor_field_reviews import (
     ActorFieldReviewsRepoMixin,
     ActorIdentityDraft,
 )
+from .actor_overview import ActorOverviewRepoMixin
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
@@ -46,6 +47,7 @@ __all__ = [
     "ActorFieldReviewDraft",
     "ActorFieldReviewsRepoMixin",
     "ActorIdentityDraft",
+    "ActorOverviewRepoMixin",
     "AgentRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",

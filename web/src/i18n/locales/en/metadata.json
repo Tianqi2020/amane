@@ -241,10 +241,51 @@
       "sourceUrl": "Source link",
       "images": "Photos",
       "cm": "{{value}} cm",
-      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日"
+      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日",
+      "overviewEditHint": "Saving replaces the original text and locks the overview (the translation is discarded; locked hand-written text is not translated)."
     },
     "tagFilms": "Titles",
-    "tagActors": "Actors"
+    "tagActors": "Actors",
+    "overviewTranslation": {
+      "filterLabel": "Bio translation",
+      "filter": {
+        "failed": "Failed",
+        "pending": "Not translated",
+        "ok": "Translated",
+        "skipped": "Not needed"
+      },
+      "queued": "Bio translation task queued",
+      "batch": "Translate bios",
+      "batchPending": "Translate pending and failed bios",
+      "batchPendingDesc": "Translate only, no re-scrape; translated bios are left alone",
+      "batchAll": "Re-translate all",
+      "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
+      "failedTitle": "Bio translation failed",
+      "failedBody": "No translation was produced; the original text is shown (reason: {{reason}}).",
+      "failedShort": "Translation failed",
+      "retranslate": "Re-translate",
+      "original": "Original",
+      "translated": "Translated",
+      "showOriginal": "Show original",
+      "showTranslated": "Show translation",
+      "modelLine": "Model {{model}}",
+      "failureKind": {
+        "unreachable": "Translation service unreachable",
+        "timeout": "Request timed out",
+        "http_error": "Translation service returned an error",
+        "invalid_output": "Unusable model output (empty, same as source, or still in the source language)",
+        "other": "Unknown error"
+      },
+      "sourceSite": "Source {{site}}",
+      "sourceManual": "Written by hand",
+      "sourceFetched": "fetched {{fetched}}",
+      "convertedLine": "Chinese variant conversion",
+      "translatedAt": "translated {{at}}",
+      "confirmAllTitle": "Re-translate all overviews",
+      "confirmAllMessage": "About {{count}} actors with an overview (excluding locked ones) will be re-translated one by one, bypassing the cache. This takes a while (about 5-8 s each). Continue?",
+      "confirmAllMessage_one": "browse.overviewTranslation.confirmAllMessage",
+      "confirmAllMessage_other": "browse.overviewTranslation.confirmAllMessage"
+    }
   },
   "view": {
     "grid": "Grid",

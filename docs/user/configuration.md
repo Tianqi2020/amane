@@ -71,7 +71,7 @@
 | 自定义字符串 | 使用该值; 不写入 `token` 文件 |
 | `off` | 关闭鉴权 |
 
-- **查看 Token**: 启动日志 `api token auth enabled` 一行、数据目录的 `token` 文件, 或桌面菜单「复制 API Token」.
+- **查看 Token**: 数据目录的 `token` 文件, 或桌面菜单「复制 API Token」. 启动日志 `api token auth enabled` 一行只记来源、文件路径和 sha256 前 8 位指纹, 不含 Token 原值.
 - **更换 Token**: 停止服务, 删除 `token` 文件后启动, 即生成新 Token; 或设置自定义值. 已登录的浏览器与 Android 客户端需要重新登录.
 - **登录状态**: 浏览器 Cookie 为 HttpOnly, 有效期 30 天, 只发往本站的 `/api` 路径.
 
@@ -85,7 +85,7 @@ Emby / Jellyfin 等程序从 Amane 获取图片时无法附加请求头, 也没�
 | 项目 | 规则 |
 |------|------|
 | 取值 | 与 `AMANE_TOKEN` 相同: 未设置时自动生成并写入数据目录的 `image_token` 文件, 自定义值直接使用, `off` 关闭. `AMANE_TOKEN=off` 时不生成 |
-| 查看 | 启动日志 `image token auth enabled` 一行, 或 `image_token` 文件 |
+| 查看 | 数据目录的 `image_token` 文件 (启动日志 `image token auth enabled` 一行只记来源、路径和指纹, 不含原值) |
 | 传递 | 资源地址的查询参数 `token`, 如 `/api/resources/...?token=<图片 Token>`; 或 `Authorization: Bearer` 请求头 |
 | 范围 | 只对 `/api/resources/*` 的 GET 请求生效, 不能调用其它接口 |
 | 远程图片 | 经由图片 Token 访问代理地址时, 只返回已缓存的图片; 未缓存时返回 404, 不会代为请求外部站点 |

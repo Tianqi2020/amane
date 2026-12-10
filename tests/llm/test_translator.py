@@ -686,3 +686,33 @@ class TestCachePurgeAndOutputs:
         assert await translator.is_cached_output("译文", MetadataField.TITLE) is True
         assert await translator.is_cached_output("别的", MetadataField.TITLE) is False
         await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_translate_overview_uses_actor_hint_and_shared_cache(cache):
+    """演员简介: 用演员简介的字段说明 (不是影片简介的); 译文缓存与影片简介互不命中, 同一简介再译命中缓存."""
+    model, calls = _recording_model("译文")
+    t = _translator(model, cache, field_prompts={MetadataField.PLOT: "影片简介自定义"})
+    text = "さつき恵奈は日本の女優。"
+
+    assert await t.translate_overview(text, Language.ZH_CN) == "译文"
+    assert await t.translate_overview(text, Language.ZH_CN) == "译文"  # 命中缓存
+    assert len(calls) == 1
+    system, user = calls[0]
+    assert "演员的个人简介" in system and "影片简介自定义" not in system
+    assert user == text
+    # 强制重译: 跳过读取, 仍请求模型
+    await t.translate_overview(text, Language.ZH_CN, use_cache=False)
+    assert len(calls) == 2
+    # 与影片简介不共用缓存键
+    await t.translate(text, Language.ZH_CN, MetadataField.PLOT)
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_overview_prompt_digest_changes_with_custom_prompt():
+    plain = _translator(_recording_model()[0])
+    custom = _translator(_recording_model()[0], system_prompt="自定义 {target_lang}")
+    assert plain.overview_prompt_digest(Language.ZH_CN) == plain.overview_prompt_digest(Language.ZH_CN)
+    assert plain.overview_prompt_digest(Language.ZH_CN) != custom.overview_prompt_digest(Language.ZH_CN)
+    assert len(plain.overview_prompt_digest(Language.ZH_CN)) == 12
