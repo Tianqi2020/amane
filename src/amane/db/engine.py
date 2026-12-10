@@ -7,6 +7,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from .profiling import DbLogPolicy, install_profiling
+from .shielded import new_session
 from .sqlite_migrate import upgrade_sqlite_database
 
 if TYPE_CHECKING:
@@ -53,5 +54,5 @@ async def create_async_engine_from_path(db_path: Path | str, *, policy: DbLogPol
 @asynccontextmanager
 async def get_session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession]:
     """``expire_on_commit=False``, 提交后仍可读取实例属性."""
-    async with AsyncSession(engine, expire_on_commit=False) as session:
+    async with new_session(engine) as session:
         yield session

@@ -18,8 +18,9 @@ from amane.db.models import (
     TaskType,
 )
 from amane.enums import ActorGender, MetadataField
+from amane.handlers.conflict_rules import genders_from_raw
 from amane.handlers.legacy_nfo import judge_identity
-from amane.handlers.review_retry import _genders_from_raw, identity_inputs
+from amane.handlers.review_retry import identity_inputs
 from amane.llm.adjudicator import (
     Adjudication,
     Choice,
@@ -53,10 +54,13 @@ class FakeAdjudicator:
         self.gate: asyncio.Event | None = None
         self.fail = False
         self.boom = False
+        # 请求已进到裁决 (快照已取) 时置位; 测试等它而不是睡固定时长, 满负载下也不抢跑.
+        self.entered = asyncio.Event()
 
     async def _enter(self) -> bool:
         if self.boom:
             raise RuntimeError("boom")
+        self.entered.set()
         if self.gate is not None:
             await self.gate.wait()
         return not self.fail
@@ -91,7 +95,7 @@ def install(app: FastAPI, adjudicator: FakeAdjudicator | None, *, translate: dic
     """``translate`` 给出时, 选定的字符串取值按它翻译 (查不到的算翻译失败); 缺省原样写入."""
     app.state.runtime.current_adjudicator = lambda: adjudicator
 
-    async def translate_value(field: MetadataField, value: Any) -> tuple[Any, bool]:
+    async def translate_value(field: MetadataField, value: Any, number: str = "") -> tuple[Any, bool]:
         if translate is None:
             return value, False
         items = value if isinstance(value, list) else [value]
@@ -302,7 +306,7 @@ async def test_retry_all_pending_runs_in_background_without_duplicates(
 
     first = (await client.post("nfo-reviews/retry", json={"all_pending": True})).json()
     assert first["background"] is True and first["accepted_fields"] == 4 and first["items"] == []
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(fake.entered.wait(), 10)
     status = (await client.get("nfo-reviews/retry/status")).json()
     # 进度按条目计数.
     assert status["running"] is True and status["total"] == 4 and status["done"] == 0
@@ -333,7 +337,7 @@ async def test_retry_skips_items_changed_after_submission(
     fake.gate = asyncio.Event()
     install(app, fake)
     await client.post("nfo-reviews/retry", json={"all_pending": True})
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(fake.entered.wait(), 10)
 
     path = f"nfo-reviews/{ids_a[F.TITLE]}/resolve"
     resolved = await client.post(path, json={"choice": "custom", "value": "人工标题"})
@@ -360,13 +364,69 @@ async def test_retry_cancel_stops_batch(client: AsyncClient, repo: Repository, a
     fake.gate = asyncio.Event()
     install(app, fake)
     await client.post("nfo-reviews/retry", json={"all_pending": True})
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(fake.entered.wait(), 10)
 
     status = (await client.post("nfo-reviews/retry/cancel")).json()
     assert status["running"] is False and status["busy_field_review_ids"] == []
     assert status["done"] == status["total"] == 4 and status["skipped"] == 4
     row = await repo.get_nfo_review(ids[F.TITLE])
     assert row is not None and row.status is P
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_cancel_before_units_start_releases_busy(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """提交后立刻取消 (单元还没开始执行): 忙碌标记照样释放, 条目都记为跳过 (Q96)."""
+    await seed_fields(repo, "AAA-001")
+    await seed_fields(repo, "BBB-002")
+    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
+    install(app, fake)
+    from amane.api.routes.nfo_reviews import _retry_service
+
+    service = _retry_service(app.state.runtime)
+    submission = await service.submit(all_pending=True)
+    assert submission.background
+    await service.cancel()
+    assert service.busy_field_ids == [] and service.busy_identity_ids == []
+    progress = service.progress
+    assert progress.running is False and progress.done == progress.total == 4 and progress.skipped == 4
+    assert fake.calls == []
+
+
+class _SlowCleanupAdjudicator(FakeAdjudicator):
+    """第二个请求被取消后要多花一会儿才收尾 (模拟清理慢), 第一个请求立刻响应取消."""
+
+    async def _enter(self) -> bool:
+        index = len(self.calls) + len(self.questions)
+        try:
+            return await super()._enter()
+        except asyncio.CancelledError:
+            if index >= 2:
+                await asyncio.sleep(0.2)
+            raise
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_cancel_waits_for_all_units_to_release_busy(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """取消后 cancel() 返回时所有单元都已收尾: 一个单元先被取消, 另一个收尾慢, 忙碌标记也不能残留 (Q96 复发)."""
+    await seed_fields(repo, "AAA-001")
+    await seed_fields(repo, "BBB-002")
+    fake = _SlowCleanupAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
+    fake.gate = asyncio.Event()
+    install(app, fake)
+    from amane.api.routes.nfo_reviews import _retry_service
+
+    service = _retry_service(app.state.runtime)
+    await service.submit(all_pending=True)
+    while len(fake.calls) < 2:
+        await asyncio.sleep(0)
+    await service.cancel()
+    assert service.progress.running is False
+    assert service.busy_field_ids == [] and service.busy_identity_ids == []
+    assert service.progress.done == service.progress.total == 4
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -380,7 +440,13 @@ async def test_retry_batch_stops_when_adjudicator_disappears(
     fake.gate = asyncio.Event()
     install(app, fake)
     await client.post("nfo-reviews/retry", json={"all_pending": True})
-    await asyncio.sleep(0.05)
+
+    async def four_in_flight() -> None:
+        while len(fake.calls) < 4:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(four_in_flight(), 10)
+    await asyncio.sleep(0.05)  # 给第 5 部一个抢跑的机会: 它应排在并发上限之外
     assert len(fake.calls) == 4  # 并发上限 4, 第 5 部在排队
     install(app, None)
     fake.gate.set()
@@ -489,7 +555,7 @@ async def test_retry_identity_snapshot_changed_is_skipped(
     fake.gate = asyncio.Event()
     install(app, fake)
     task = asyncio.create_task(client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]}))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(fake.entered.wait(), 10)
     # 请求挂起期间重刮刷新了这条待审 (更新时间变了).
     await repo.hold_identity(
         media_id,
@@ -617,7 +683,7 @@ def test_genders_from_raw_snapshots() -> None:
         "mgs": {"actors": [{"name": "甲", "gender": "male"}, {"name": "丙", "gender": "male"}]},
         "local_nfo": {"actors": [{"name": "丁"}]},
     }
-    assert _genders_from_raw(raw) == {"甲": ActorGender.FEMALE, "丙": ActorGender.MALE}
+    assert genders_from_raw(raw) == {"甲": ActorGender.FEMALE, "丙": ActorGender.MALE}
 
 
 @pytest.mark.asyncio(loop_scope="function")

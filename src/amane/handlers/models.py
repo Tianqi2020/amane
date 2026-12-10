@@ -13,6 +13,7 @@ from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource
+from ..llm.failures import TranslationFailureKind
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
 from ..parsing import ContentType, infer_content_type
 from ..utils.path import is_descendant, is_resolved_path, resolved_path
@@ -163,6 +164,18 @@ class FieldDisagreement(BaseModel):
     """各站原值 (含取值站), 按站点名."""
 
 
+class TranslationFailure(BaseModel):
+    """一个字段上某类翻译请求失败的汇总 (同字段、同原因、同状态码合成一条)."""
+
+    field: str
+    """没翻成的字段名 (``title`` / ``plot`` / ``tags``)."""
+    kind: TranslationFailureKind
+    status_code: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    """``kind`` 为 ``http_error`` 时的 HTTP 状态码."""
+    count: int = 1
+    """失败的请求次数 (标签按条各请求一次)."""
+
+
 class ScrapeResult(BaseModel):
     type: Literal[TaskType.SCRAPE] = TaskType.SCRAPE
     metadata_id: int | None = None
@@ -171,12 +184,28 @@ class ScrapeResult(BaseModel):
     failed_sites: list[str]
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
+    skipped_by_prefix: list[str] = Field(default_factory=list)
+    """按番号前缀路由判定「不查」的专属站, 不论之后有没有被兜底放行; 统计前缀表漏覆盖用."""
+    fallback_sites: list[str] = Field(default_factory=list)
+    """兜底放行而实际发了请求的专属站 (outcomes 里对应项 ``fallback_route`` 为真)."""
+    fallback_hits: list[str] = Field(default_factory=list)
+    """兜底放行且取到结果 (番号核对通过) 的专属站."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    translation_ran: bool = Field(default=True, exclude_if=lambda v: v)
+    """这次刮削是否跑了翻译 (有翻译器). 没跑 (翻译器未启用) 才写进载荷为 ``false``; 旧结果没有此键, 按「跑了」处理.
+    没跑翻译的刮削不算补译, 不会清掉同一影片之前的翻译失败标记."""
+    translation_failures: list[TranslationFailure] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """``translation_failed`` 里每个字段的失败原因与次数 (连不上 / HTTP 状态 / 超时 ...); 无失败时不出现在载荷里.
+    翻译没开启 (LLM 翻译关闭) 不算失败, 两者都为空."""
+    actor_sources: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """多源合并时补进演员名单的人 → 给出他 (含佐证) 的来源; 没有补入时不出现在载荷里."""
+    warnings: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """聚合期的数据质量提示 (如「演员可能不全」: javlibrary 每部最多只列 10 人); 没有时不出现在载荷里."""
     duration_check_failed: bool = Field(default=False, exclude_if=lambda v: not v)
     """片长核对出错, 这次没排自动整理 (片长不符的文件不能在审核记录建出来之前被整理走); 无此情况时不出现在载荷里. 重刮或下次核对会补上."""
     excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -796,6 +825,22 @@ class FacetDedupResult(BaseModel):
     """没有配置大模型, 只做了确定性合并, 规则候选全部进了审核."""
     llm_failed: bool = False
     """至少有一批大模型没有返回可用结果, 其中的规则候选交给了人工确认."""
+    name_checked: int = 0
+    """向 sougouwiki 核对过艺名的演员数 (演员查重)."""
+    name_renamed: int = 0
+    """改成最新艺名的演员数."""
+    name_merged: int = 0
+    """核对时并入的重复演员数."""
+    name_pending: int = 0
+    """核对时新增的待审行数."""
+    name_not_found: int = 0
+    """sougouwiki 没有该演员, 或页面作品与库里的影片对不上而没有采信的演员数."""
+    name_failed: int = 0
+    """请求 sougouwiki 失败 (超时、拦截、站点错误) 的演员数, 下次查重再核对."""
+    name_check_stopped: bool = False
+    """连续失败过多, 提前结束了艺名核对."""
+    name_check_unavailable: bool = False
+    """sougouwiki 来源不可用, 没有核对艺名."""
 
 
 # --- NFO TAG REPAIR ---
@@ -829,6 +874,49 @@ class NfoTagRepairResult(BaseModel):
     """删除的译名行数: 自动译名 (``manual`` 为假), 原文是生成型标签 (如「帧率:60FPS」)."""
     nfo_sync_tasks: int = 0
     """提交的 NFO 同步任务数."""
+
+
+# --- GENRE CANONICALIZE ---
+
+
+class GenreCanonicalizePayload(BaseModel):
+    """按 JavLibrary 类别表收敛库里的标签 (只改库, 不写 NFO)."""
+
+    dry_run: bool = Field(default=False, description="只预览: 按同一口径算数, 不写库、不联网")
+    use_llm: bool = Field(
+        default=True, description="把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)"
+    )
+    tags: list[str] | None = Field(
+        default=None, description="只处理挂有这些标签的影片 (待审标签改判后按标签生效); 空表示全库"
+    )
+
+
+class GenreCanonicalizeResult(BaseModel):
+    type: Literal[TaskType.GENRE_CANONICALIZE] = TaskType.GENRE_CANONICALIZE
+    dry_run: bool = False
+    tags_before: int = 0
+    """处理范围内影片在用的不同标签数 (收敛前)."""
+    tags_after: int = 0
+    """收敛后在用的不同标签数."""
+    films_changed: int = 0
+    mapped: int = 0
+    """换成类别表显示名的标签数 (影片与标签的关联数, 名字确有改变的)."""
+    attr_dropped: int = 0
+    """丢掉的属性类标签数 (关联数)."""
+    kept: int = 0
+    """换成规范名的表外分类数 (关联数, 名字确有改变的)."""
+    pending_review: int = 0
+    """仍待人工判定的不同标签数 (含新发现的未知标签)."""
+    llm_decided: int = 0
+    """大模型判定后生效的标签数."""
+    seeded: int = 0
+    """这次灌入的内置种子行数."""
+    translation_failed: int = 0
+    """翻译器没有拿到译名的标签数."""
+    blocked: int = 0
+    """被治理规则屏蔽而没写的标签数 (关联数); 不算属性丢弃."""
+    split: int = 0
+    """拼坏的 ``X·4P`` 拆开的标签数 (关联数): 不算丢弃, 拆出的 ``X`` 与 ``3P・4P`` 照常判定."""
 
 
 # --- TAG TRANSLATION REPAIR ---

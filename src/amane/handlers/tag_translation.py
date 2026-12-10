@@ -7,6 +7,7 @@
 import asyncio
 import unicodedata
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import structlog
@@ -82,6 +83,15 @@ class TagTranslator:
         """假则只翻译不写译名表 (维护任务的试跑; 写表由调用方在确认译名可用后自己做)."""
 
     async def translate(self, tags: list[str], target: Language, *, use_cache: bool) -> TagTranslationOutcome:
+        mapping = await self.translate_names(tags, target, use_cache=use_cache)
+        out = [mapping[tag] or tag for tag in tags]
+        return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=any(mapping[tag] is None for tag in tags))
+
+    async def translate_names(self, tags: Sequence[str], target: Language, *, use_cache: bool) -> dict[str, str | None]:
+        """一批标签一次译完 (查表优先, 剩下的并发问翻译器): 标签 → 译名; 翻译失败的为 ``None``, 不需要翻译的是转成目标字形后的名字.
+
+        与 ``translate`` 同一套规则, 区别是按名字返回, 调用方可逐个标签取用 (不必为每个标签各跑一遍查表).
+        """
         # 比对键会把繁体转简体, 日文「時間停止」与译名「时间停止」同键: 先按标签自己的键查表 (命中就用表里的译名),
         # 没命中才看它是不是已经就是表里的某个译名 (精确写法比较, 不转简体), 是则原样保留.
         defined = {_exact(name) for name in await self._repo.tag_translated_names(target)}
@@ -100,19 +110,13 @@ class TagTranslator:
                 rows = await self._repo.get_tag_translations(others, target)
                 manual = {key: row.translated for key, row in rows.items() if row.manual}
 
-        failed = False
-        out: list[str] = []
+        out: dict[str, str | None] = {}
         for tag in tags:
             if tag not in wanted:
-                out.append((manual.get(match_key(tag)) or self._glyphs(tag, target, defined)) if glyph_only else tag)
-                continue
-            translated = resolved.get(match_key(tag))
-            if translated is None:
-                failed = True
-                out.append(tag)
+                out[tag] = (manual.get(match_key(tag)) or self._glyphs(tag, target, defined)) if glyph_only else tag
             else:
-                out.append(translated)
-        return TagTranslationOutcome(tags=list(dict.fromkeys(out)), failed=failed)
+                out[tag] = resolved.get(match_key(tag))
+        return out
 
     async def resolve(self, tags: list[str], target: Language, *, use_cache: bool) -> dict[str, str | None]:
         """需要翻译的标签 (规则同 ``translate``) → 译名: 键为 ``match_key(标签)``; 翻译失败的为 ``None``.

@@ -50,9 +50,21 @@ class AggregateResult:
     sites_queried: list[str]
     raw: dict[str, dict]
     log: str
+    warnings: list[str] = field(default_factory=list)
+    """聚合期发现的数据质量提示 (如演员可能不全); 随刮削任务结果返回与写日志, 不入库."""
+    primary_actors: list[str] = field(default_factory=list)
+    """演员合并前主选来源的原始名单; 旧 NFO 身份审核用它判断「演员有没有交集」."""
+    actor_sources: dict[str, list[str]] = field(default_factory=dict)
+    """合并时补入的演员 → 给出他的来源 (不入库, 随返回值与 debug 日志)."""
     excluded_sources: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对排除的站 (JSON 可序列化): ``site`` / ``conflicts_with`` / ``dimensions`` / ``differences`` / ``needs_review`` 等."""
     identity_disputes: list[dict[str, Any]] = field(default_factory=list)
     """站级身份核对里存疑却没有排除的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 取值与 raw 照旧, 只记身份待审."""
     field_disagreements: list[dict[str, Any]] = field(default_factory=list)
     """字段级比对记录 (只记录, 不改值): ``field`` / ``chosen_site`` / ``chosen`` / ``majority`` / ``values``."""
+    skipped_by_prefix: list[str] = field(default_factory=list)
+    """按番号前缀路由判定「不查」的专属站 (站名), 不论之后有没有被兜底放行; 统计「前缀表没覆盖到」用."""
+    fallback_sites: list[str] = field(default_factory=list)
+    """兜底放行而实际发了请求的站 (站名): 其它来源全无可用结果时对被前缀跳过的专属站补查的那一轮."""
+    fallback_hits: list[str] = field(default_factory=list)
+    """兜底放行且取到结果 (番号核对通过) 的站 (站名)."""

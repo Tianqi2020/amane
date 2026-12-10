@@ -25,6 +25,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db.models import Resource
 from ..db.repos.base import acquire_write_lock
+from ..db.shielded import new_session
 from ..net.egress import EgressPolicy
 from ..net.http import _replace_with_retry
 from .file_type import detect_media_type, is_image_mime
@@ -196,7 +197,7 @@ class ResourceStore:
         base_dir.mkdir(parents=True, exist_ok=True)
 
     def _session(self) -> AsyncSession:
-        return AsyncSession(self._engine, expire_on_commit=False)
+        return new_session(self._engine)
 
     @asynccontextmanager
     async def _write_session(self) -> AsyncGenerator[AsyncSession]:

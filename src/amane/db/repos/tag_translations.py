@@ -217,7 +217,12 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                         if isinstance(tag, str)
                     ]
                     films.append(
-                        TagFilmRaw(metadata_id=meta.id, tags=list(meta.tags), raw_tags=raw_tags, number=meta.number)
+                        TagFilmRaw(
+                            metadata_id=meta.id,
+                            tags=list(meta.tags),
+                            raw_tags=raw_tags,
+                            number=meta.number,
+                        )
                     )
             return films
 

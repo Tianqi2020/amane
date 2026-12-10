@@ -19,6 +19,7 @@
 """
 
 import asyncio
+import dataclasses
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -26,9 +27,19 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..aggregate.models import AggregatedMetadata
-from ..aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, FieldValue, Verdict
-from ..db.models import IdentityReview, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
-from ..enums import ActorGender, MetadataField, NfoRetryItemKind, NfoRetryOutcome
+from ..aggregate.reconcile import (
+    CONSISTENT_MIN_SITES,
+    DifferenceAssessment,
+    DifferenceReason,
+    FieldComparison,
+    FieldValue,
+    Verdict,
+    majority_site,
+    snapshot_actor_names,
+    split_sites_by_nfo,
+)
+from ..db.models import IdentityReview, IdentityVerdict, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
+from ..enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
     CheckedAdjudicator,
@@ -39,9 +50,11 @@ from ..llm.adjudicator import (
 )
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
+from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
 from .identity import merge_identity_findings, site_part_of
 from .legacy_nfo import (
     IDENTITY_QUESTION_FIELDS,
+    NARROWED_NOTE_PREFIX,
     NFO_SOURCE,
     apply_import,
     chosen_value,
@@ -143,6 +156,24 @@ def comparison_from_review(review: NfoFieldReview) -> FieldComparison:
     )
 
 
+_NOT_RETRYABLE_REASONS = frozenset({DifferenceReason.SOURCE_CONFLICT, DifferenceReason.NARROWED})
+"""不是「旧 NFO 与网上差别」本身的原因: 重建身份问题时滤掉."""
+
+NARROWED_HELD_NOTE = "已按与 NFO 一致的站点重新聚合过, 仍无法确认, 不再自动重刮, 留待人工确认"
+NARROW_REQUESTED_NOTE = "已提交按与 NFO 一致的站点重刮"
+NARROW_UNFINISHED_HELD_NOTE = (
+    "已提交过按与 NFO 一致的站点重刮, 但没见重新聚合完成 (重刮失败或未重做), 不再自动重刮, 留待人工确认"
+)
+
+
+def _narrowed_reason(model_reason: str, previous: str) -> str:
+    """带 NARROWED 的身份待审重判后的理由: 保留上次「已改用… 丢弃…」那一行, 并按是否真的重新聚合过写明为何不再重刮."""
+    carried = [line for line in previous.splitlines() if line.startswith(NARROWED_NOTE_PREFIX)]
+    done = bool(carried) or NARROWED_HELD_NOTE in previous
+    note = NARROWED_HELD_NOTE if done else NARROW_UNFINISHED_HELD_NOTE
+    return "\n".join(part for part in (model_reason, *carried, note) if part)
+
+
 def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[FieldComparison]] | None:
     """从身份审核存下的比对重建判定输入; 没有完整比对 (老记录) 或没有差别规则时返回 None.
 
@@ -150,7 +181,7 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
     """
     try:
         # 站级存疑的部分 (带 site 的行与 source_conflict 原因) 不是大模型能重判的问题: 滤掉, 按旧 NFO 部分重建.
-        reasons = tuple(DifferenceReason(r) for r in review.difference_reasons if r != DifferenceReason.SOURCE_CONFLICT)
+        reasons = tuple(DifferenceReason(r) for r in review.difference_reasons if r not in _NOT_RETRYABLE_REASONS)
         comparisons = [
             FieldComparison(
                 field=MetadataField(item["field"]),
@@ -168,6 +199,18 @@ def identity_inputs(review: IdentityReview) -> tuple[DifferenceAssessment, list[
     return DifferenceAssessment(reasons=reasons), comparisons
 
 
+async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_duration: float | None) -> bool:
+    """条目的站点快照里, 是否有至少 ``CONSISTENT_MIN_SITES`` 个站点与旧 NFO 快照一致且另有不一致的站点."""
+    nfo = raw.get(NFO_SOURCE)
+    if not isinstance(nfo, dict):
+        return False
+    online = {key: value for key, value in raw.items() if key != NFO_SOURCE and isinstance(value, dict)}
+    names = snapshot_actor_names(nfo).union(*(snapshot_actor_names(v) for v in online.values()))
+    ids = await repo.actor_ids_by_name(names)
+    consistent, others = split_sites_by_nfo(nfo, online, actor_ids=ids, file_duration=file_duration)
+    return len(consistent) >= CONSISTENT_MIN_SITES and bool(others)
+
+
 def _online_source(review: NfoFieldReview, raw: Mapping[str, Any]) -> str | None:
     """选网上值时记的来源站点: 原值与网上值相同的第一个站点; 没有证据时取提供过数据的第一个站点."""
     for site, value in review.evidence.items():
@@ -178,31 +221,13 @@ def _online_source(review: NfoFieldReview, raw: Mapping[str, Any]) -> str | None
     return next((site for site in raw if site != NFO_SOURCE), None)
 
 
-def _genders_from_raw(raw: Mapping[str, Any]) -> dict[str, ActorGender]:
-    """各站快照里演员的性别, 供写入时填 ``Actor.gender`` 的空位 (与刮削同一来源)."""
-    genders: dict[str, ActorGender] = {}
-    for snapshot in raw.values():
-        actors = snapshot.get("actors") if isinstance(snapshot, dict) else None
-        for actor in actors or []:
-            if not isinstance(actor, dict):
-                continue
-            try:
-                gender = ActorGender(actor.get("gender"))
-            except ValueError:
-                continue
-            name = actor.get("name")
-            if isinstance(name, str) and gender != ActorGender.UNKNOWN:
-                genders.setdefault(name, gender)
-    return genders
-
-
 class ReviewRetryService:
     def __init__(
         self,
         repo: Repository,
         get_adjudicator: Callable[[], ConflictAdjudicator | None],
         get_min_confidence: Callable[[], float],
-        translate: Callable[[MetadataField, FieldValue], Awaitable[tuple[FieldValue, bool]]] | None = None,
+        translate: Callable[[MetadataField, FieldValue, str], Awaitable[tuple[FieldValue, bool]]] | None = None,
         *,
         get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
         concurrency: int = DEFAULT_CONCURRENCY,
@@ -326,13 +351,30 @@ class ReviewRetryService:
             self._progress = RetryProgress()
             self._stopped = False
         self._progress.total += sum(len(unit.ids) for unit in units)
-        task = asyncio.create_task(self._run_batch(units, sink))
+        # 还没开始执行的单元: 批量在它们开始前就被取消时, 协程不会运行, finally 释放不了忙碌标记.
+        unstarted = {id(unit): unit for unit in units}
+        task = asyncio.create_task(self._run_batch(units, sink, unstarted))
         self._tasks.add(task)
+        # 先结算没开始的单元, 再移出任务集合: cancel() / 状态查询看到的总是结算后的进度.
+        task.add_done_callback(lambda _: self._settle_unstarted(unstarted))
         task.add_done_callback(self._tasks.discard)
         return submission(background=True, results=[])
 
-    async def _run_batch(self, units: Sequence[_Unit], sink: _Sink) -> None:
-        await asyncio.gather(*(self._execute(unit, sink, limited=True) for unit in units))
+    async def _run_batch(self, units: Sequence[_Unit], sink: _Sink, unstarted: dict[int, _Unit]) -> None:
+        # return_exceptions=True: 批量被取消时 gather 要等所有单元都收尾. 缺省 (False) 下第一个被取消的单元一结束,
+        # gather 就立刻抛出 CancelledError, 批量任务随之结束 (running=False), 其余单元的 finally 还没跑,
+        # 忙碌标记会短暂残留 (Q96 复发). 单元的异常已在 _execute / _run_unit 里转成结果, 不会丢.
+        await asyncio.gather(
+            *(self._execute(unit, sink, limited=True, unstarted=unstarted) for unit in units),
+            return_exceptions=True,
+        )
+
+    def _settle_unstarted(self, unstarted: dict[int, _Unit]) -> None:
+        """批量结束时仍没开始的单元 (开始前就被取消): 释放忙碌标记, 条目记为跳过."""
+        for unit in unstarted.values():
+            self._release(unit)
+            self._account(unit, unit.results(NfoRetryOutcome.SKIPPED))
+        unstarted.clear()
 
     def _release(self, unit: _Unit) -> None:
         busy = self._busy_fields if unit.kind is NfoRetryItemKind.FIELD else self._busy_identities
@@ -354,8 +396,12 @@ class ReviewRetryService:
                     p.failed += 1
         p.done += len(unit.ids)
 
-    async def _execute(self, unit: _Unit, sink: _Sink, *, limited: bool) -> list[RetryItemResult]:
+    async def _execute(
+        self, unit: _Unit, sink: _Sink, *, limited: bool, unstarted: dict[int, _Unit] | None = None
+    ) -> list[RetryItemResult]:
         """执行一个单元: 开始前重新取裁决器 (配置变更后可能已不可用), 异常转成失败结果, 总是释放忙碌标记."""
+        if unstarted is not None:
+            unstarted.pop(id(unit), None)
         results = unit.results(NfoRetryOutcome.SKIPPED)
         try:
             if limited:
@@ -427,23 +473,38 @@ class ReviewRetryService:
             return items(reviews, NfoRetryOutcome.SKIPPED)
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
         comparisons = [comparison_from_review(r) for r in usable]
-        rulings: dict[MetadataField, Ruling] | None
-        if isinstance(adjudicator, CheckedAdjudicator):
-            rulings = await adjudicator.try_adjudicate(meta.number, comparisons)
-        else:
-            rulings = await adjudicator.adjudicate(meta.number, comparisons)
-        if rulings is None:
+        raw: Mapping[str, Any] = meta.raw or {}
+        # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
+        ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(raw))
+        rule_rulings, asked = await apply_conflict_rules(comparisons, ctx)
+        asked_rulings: dict[MetadataField, Ruling] | None = {}
+        if asked:
+            if isinstance(adjudicator, CheckedAdjudicator):
+                asked_rulings = await adjudicator.try_adjudicate(meta.number, asked)
+            else:
+                asked_rulings = await adjudicator.adjudicate(meta.number, asked)
+        if asked_rulings is None:
             # 请求失败不是「没把握」: 不动记录.
             results.extend(items(usable, NfoRetryOutcome.FAILED))
             return results
+        min_confidence = self._get_min_confidence()
+        rulings = {
+            **rule_rulings,
+            **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence),
+        }
+        # 失败组 (请求失败 / 答复无法解析) 的字段不动记录, 计入失败.
+        failed_fields = {f for f, r in rulings.items() if r.failed}
+        results.extend(items([r for r in usable if r.field in failed_fields], NfoRetryOutcome.FAILED))
+        keep = [i for i, r in enumerate(usable) if r.field not in failed_fields]
+        usable = [usable[i] for i in keep]
+        comparisons = [comparisons[i] for i in keep]
         # 与刮削同一套规则: apply_import 按把握度门槛定状态与选择, 值再按选择取.
         outcome = apply_import(
-            AggregatedMetadata(number=meta.number), comparisons, rulings, min_confidence=self._get_min_confidence()
+            AggregatedMetadata(number=meta.number), comparisons, rulings, min_confidence=min_confidence
         )
-        raw: Mapping[str, Any] = meta.raw or {}
-        genders = _genders_from_raw(raw)
+        genders = genders_from_raw(raw)
         changed_value = False
-        for review, new in zip(usable, outcome.reviews, strict=True):
+        for review, comparison, new in zip(usable, comparisons, outcome.reviews, strict=True):
             assert review.id is not None
             updates = None
             source = None
@@ -451,16 +512,21 @@ class ReviewRetryService:
             if value_changes:
                 assert new.choice is not None
                 assert review.nfo_value is not None and review.online_value is not None
-                value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value)
+                value: FieldValue = chosen_value(new.choice, review.nfo_value, review.online_value, comparison.majority)
                 value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
                 if self._translate is not None:
                     # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
-                    value, translation_failed = await self._translate(review.field, value)
+                    value, translation_failed = await self._translate(review.field, value, meta.number)
                     if translation_failed:
                         results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.FAILED))
                         continue
                 updates = metadata_update(review.field, value)
-                site = NFO_SOURCE if new.choice is NfoReviewChoice.UNION else _online_source(review, raw)
+                if new.choice is NfoReviewChoice.UNION:
+                    site: str | None = NFO_SOURCE
+                elif new.choice is NfoReviewChoice.CUSTOM:
+                    site = majority_site(review.evidence, value) or _online_source(review, raw)
+                else:
+                    site = _online_source(review, raw)
                 source = (str(review.field), site)
             settled = await self._repo.settle_nfo_review(
                 review.id,
@@ -520,17 +586,49 @@ class ReviewRetryService:
             answer = await adjudicator.adjudicate_identity(meta.number, [], question)
         if answer is None:
             return result(NfoRetryOutcome.FAILED)
-        # 站级存疑的部分原样保留: 大模型只重判旧 NFO 那部分, 结算时与它合并.
-        finding = merge_identity_findings(
-            judge_identity(
-                assessment,
-                comparisons,
-                answer.identity,
-                file_duration=review.file_duration,
-                min_confidence=self._get_min_confidence(),
-            ),
-            site_part_of(review),
+        nfo_finding = judge_identity(
+            assessment,
+            comparisons,
+            answer.identity,
+            file_duration=review.file_duration,
+            min_confidence=self._get_min_confidence(),
         )
+        narrowed = DifferenceReason.NARROWED in review.difference_reasons
+        if narrowed and nfo_finding is not None:
+            # 已经按一致站点重新聚合过: 标记随结论保留, 不再重刮, 理由写明原因.
+            nfo_finding = dataclasses.replace(
+                nfo_finding,
+                reason=_narrowed_reason(nfo_finding.reason, review.reason),
+                difference_reasons=[*nfo_finding.difference_reasons, str(DifferenceReason.NARROWED)],
+            )
+        # 站级存疑的部分原样保留: 大模型只重判旧 NFO 那部分, 结算时与它合并.
+        finding = merge_identity_findings(nfo_finding, site_part_of(review))
+        if (
+            not narrowed
+            and finding is not None
+            and finding.verdict is IdentityVerdict.NO
+            and (finding.confidence or 0) >= self._get_min_confidence()
+            and await _nfo_consistent_sites(self._repo, meta.raw or {}, review.file_duration)
+        ):
+            # 判「不是这部」且把握够高, 而网上有多个站点仍与 NFO 一致: 记录不动 (仍待审), 提交带旧 NFO 的重刮,
+            # 刮削会只用与 NFO 一致的站点重新聚合并再比对 (``ScrapeHandler._import_legacy_nfo``).
+            # 提交前先在这条待审上记 NARROWED: 不管那次重刮成不成, 再点重试都不会重复重刮.
+            marked = await self._repo.settle_identity_review(
+                review_id,
+                snapshot_updated_at=review.updated_at,
+                snapshot_metadata_id=review.metadata_id,
+                finding=dataclasses.replace(
+                    finding,
+                    reason="\n".join(part for part in (finding.reason, NARROW_REQUESTED_NOTE) if part),
+                    difference_reasons=[*finding.difference_reasons, str(DifferenceReason.NARROWED)],
+                ),
+            )
+            if marked is None:
+                return result(NfoRetryOutcome.SKIPPED)
+            task_id = await self._submit_rescrape(meta.number, meta.content_type, media.id, sink)
+            if task_id is not None:
+                sink.rescrape.append(task_id)
+            return result(NfoRetryOutcome.RESCRAPE)
         settled = await self._repo.settle_identity_review(
             review_id,
             snapshot_updated_at=review.updated_at,

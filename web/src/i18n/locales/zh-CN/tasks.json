@@ -80,6 +80,7 @@
     "series_refresh": "系列作品",
     "facet_dedup": "查找重复",
     "nfo_field_sync": "同步 NFO 名称",
+    "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
     "tag_translation_repair": "修复标签译名",
@@ -131,6 +132,8 @@
       "fallback_unsure": "兜底来源 {{site}} 的结果已丢弃: 与前两段结果一致的维度不足两个, 比不出是不是同一部, 未补任何字段",
       "fallback_no_reference": "兜底来源 {{site}} 的结果已丢弃: 前两段没有可比的日期 / 时长 / 演员 / 标题, 未补任何字段"
     },
+    "warningsTitle": "提示",
+    "actorAdded": "演员由多个来源合并补入: {{name}} (来自 {{sources}})",
     "excludedSeparator": "、",
     "disputed": "存疑 (未排除, 已记身份待审): {{site}} 与 {{main}} 等不是同一部 ({{dimensions}})",
     "excluded": "已排除: {{site}} (与 {{main}} 等不是同一部: {{dimensions}})",
@@ -211,7 +214,15 @@
       "pending": "待审 {{value}} 组",
       "skipped": "跳过 {{value}} 组",
       "llmUnconfigured": "未配置大模型, 只做了确定性合并",
-      "llmFailed": "大模型没有返回可用结果, 部分候选只能交给人工确认"
+      "llmFailed": "大模型没有返回可用结果, 部分候选只能交给人工确认",
+      "nameChecked": "核对艺名 {{value}} 个",
+      "nameRenamed": "改成最新艺名 {{value}} 个",
+      "nameMerged": "并入重复演员 {{value}} 个",
+      "namePending": "艺名待审 {{value}} 组",
+      "nameNotFound": "没找到 {{value}} 个",
+      "nameFailed": "请求失败 {{value}} 个",
+      "nameCheckStopped": "连续请求失败, 已提前结束艺名核对; 失败的下次查重会再核对",
+      "nameCheckUnavailable": "sougouwiki 来源不可用, 没有核对艺名"
     },
     "nfoSync": {
       "patched": "已改写 {{value}}",
@@ -220,6 +231,21 @@
       "failed": "失败 {{value}}",
       "reorganize": "已提交整理 {{value}} 个",
       "skippedUnorganized": "跳过 (源库未整理) {{value}}"
+    },
+    "genreCanonicalize": {
+      "filmsChanged": "改动影片 {{value}}",
+      "tagsBefore": "在用标签 {{value}}",
+      "tagsAfter": "收敛后 {{value}}",
+      "mapped": "换成类别名 {{value}}",
+      "attrDropped": "丢掉属性类 {{value}}",
+      "kept": "换成规范名 {{value}}",
+      "pendingReview": "待审 {{value}}",
+      "llmDecided": "大模型判定 {{value}}",
+      "seeded": "灌入种子 {{value}}",
+      "translationFailed": "翻译失败 {{value}}",
+      "split": "拆开拼坏标签 {{value}}",
+      "blocked": "治理规则屏蔽 {{value}}",
+      "preview": "预览 (未写库)"
     },
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
@@ -274,6 +300,26 @@
       "reviewsCleaned": "清洗审核记录 {{value}}",
       "gluedBlocked": "拆出名被规则屏蔽 {{value}}",
       "gluedUnknownSkipped": "无依据未拆 {{value}}"
+    },
+    "translationFailed": {
+      "title": "当时翻译失败，影片保留了原文",
+      "summary": "翻译失败：{{fields}}（{{reasons}}）",
+      "separator": "、",
+      "item": "{{field}}：{{reason}}",
+      "times": "，{{count}} 次",
+      "hint": "翻译服务恢复后，可重新刮削这部影片补上译文；重刮成功后，这条旧任务上的标记不会消失。",
+      "field": {
+        "title": "标题",
+        "plot": "简介",
+        "tags": "标签"
+      },
+      "kind": {
+        "unreachable": "连不上翻译服务",
+        "timeout": "翻译服务超时",
+        "http_error": "翻译服务返回错误 {{status}}",
+        "invalid_output": "没有得到可用译文",
+        "other": "翻译出错"
+      }
     }
   },
   "status": {
@@ -306,6 +352,7 @@
       "series_refresh": "系列作品",
       "facet_dedup": "查找重复",
       "nfo_field_sync": "同步 NFO 名称",
+      "genre_canonicalize": "按类别表收敛标签",
       "video_info_backfill": "补读视频信息",
       "poster_upscale": "补做海报超分",
       "tag_translation_repair": "修复标签译名",
@@ -623,6 +670,20 @@
         "description": "把该系列的清单设为已订阅; 只能与系列同用"
       }
     },
+    "genre_canonicalize": {
+      "dry_run": {
+        "label": "只预览",
+        "description": "只按同一口径算数, 不写库、不联网"
+      },
+      "use_llm": {
+        "label": "大模型判定未知标签",
+        "description": "把类别表与种子都没收录的标签交给大模型判定 (需启用 NFO 导入的大模型)"
+      },
+      "tags": {
+        "label": "标签",
+        "description": "只处理挂有这些标签的影片; 留空表示全库"
+      }
+    },
     "video_info_backfill": {
       "library_id": {
         "label": "媒体库",
@@ -742,7 +803,9 @@
     "cancelled": "已取消 {{count}}",
     "awaitingReview": "等审核 {{count}}",
     "clearIncludeFailed": "含失败",
-    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}"
+    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}",
+    "translationFailed": "翻译失败 {{count}}",
+    "translationFailedFilter": "只看翻译失败"
   },
   "held": {
     "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
@@ -750,5 +813,13 @@
     "confirmTitle": "放行被挡住的任务？",
     "confirmOrganize": "将开始整理 {{count}} 个排队任务，会移动/改名库内的文件。",
     "confirmCounts": "排队任务数：{{lines}}。"
+  },
+  "translationFailed": {
+    "badge": "翻译失败",
+    "badgeTooltip": "这次刮削时翻译失败，影片当时保留了原文；展开查看字段与原因。重刮成功后，这条旧任务的标记不会消失",
+    "descendants": "翻译失败 {{count}}",
+    "descendantsTooltip": "后续刮削里有 {{count}} 部当时翻译失败；重刮成功后，旧任务的标记不会消失",
+    "filter": "有翻译失败",
+    "filterHint": "已叠加状态 / 类型条件（须同时满足）。标记按刮削当时的结果，重刮成功后旧任务仍会留着。"
   }
 }
