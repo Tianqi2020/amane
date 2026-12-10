@@ -8,7 +8,7 @@ import hmac
 import json
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -803,3 +803,51 @@ async def test_movie_nfo_is_undoable_in_test_mode(
     for entry in created:
         undo_fs_entry(entry, plan.get(entry.seq))
     assert not (case.folder / "movie.nfo").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("name", ["movie.nfo", "Movie.nfo"])
+async def test_sole_movie_nfo_survives_discard_and_restore(
+    repo: Repository, tmp_path: Path, fake_rar: str, name: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar, nfo=False)
+    sole = case.folder / name
+    sole.write_text('<?xml version="1.0" encoding="utf-8"?>\n<movie><title>T</title></movie>\n', encoding="utf-8")
+
+    discarded = await case.discard().handle(case.payload())
+    assert discarded.success is True, discarded.error
+    assert discarded.result is not None and discarded.result.movie_nfo == "skipped_source"
+    assert "弃置" in sole.read_text(encoding="utf-8")  # NFO 照常加标签, 但没有被当成副本
+
+    restored = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id or 0))
+
+    assert restored.success is True, restored.error
+    assert restored.result is not None and restored.result.movie_nfo == "not_mirror"
+    assert sole.is_file() and "弃置" not in sole.read_text(encoding="utf-8")
+    assert [p.name for p in case.folder.glob("*.nfo")] == [name]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_in_flat_library_root_writes_no_movie_nfo(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    lib = case.library_root
+    for child in list(case.folder.iterdir()):
+        child.rename(lib / child.name)  # 平铺: 影片直接放在库根
+    case.folder.rmdir()
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.id is not None
+    await repo.update_media_file_path(media.id, str(lib / case.videos[0].name))
+    flat = replace(
+        case,
+        folder=lib,
+        videos=[lib / v.name for v in case.videos],
+        subs=[lib / sub.name for sub in case.subs],
+    )
+
+    result = await flat.discard().handle(flat.payload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.movie_nfo == "skipped_multi"
+    assert not (lib / "movie.nfo").exists()

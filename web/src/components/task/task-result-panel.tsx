@@ -25,6 +25,10 @@ import type {
 import { formatFileSize } from "@/lib/utils";
 import { getLibraryOptions } from "@/client/@tanstack/react-query.gen";
 import { ImageTrashPanel } from "@/components/library/image-trash-panel";
+import {
+  DiscardMovieNfoNote,
+  DiscardMovieNfoResultView,
+} from "@/components/task/discard-movie-nfo-result";
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
@@ -119,9 +123,17 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "rescrape":
     case "scan_invalid":
     case "delete":
+      return <EmptyHint visible={!failed} />;
     case "discard":
     case "discard_restore":
-      return <EmptyHint visible={!failed} />;
+      return (
+        <>
+          <DiscardMovieNfoNote movieNfo={result.movie_nfo} notes={result.notes} />
+          <EmptyHint visible={!failed && !result.movie_nfo && (result.notes ?? []).length === 0} />
+        </>
+      );
+    case "discard_movie_nfo":
+      return <DiscardMovieNfoResultView result={result} />;
     case "facet_dedup":
       return <FacetDedupCounts result={result} />;
     case "nfo_field_sync":
