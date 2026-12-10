@@ -6,6 +6,10 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from sqlalchemy import event
+from sqlalchemy.orm import Mapper, object_session
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -14,9 +18,21 @@ from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
 from .models import Actor, ActorAlias
 
-#: 写会话 ``info`` 里记录本事务新建的演员 id (``set[int]``) 的键. ``Repository._write_session`` 在事务提交、释放写锁之后
-#: 取走它交给「新演员」钩子 (入队 ACTOR_SCRAPE), 所以所有经 ``resolve_actor_by_name`` 新建演员的入口都被覆盖.
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+
+#: 写会话 ``info`` 里记录本事务新建的演员 id (``set[int]``) 的键.
+#: 记录挂在 Actor 的 ORM ``after_insert`` 事件上, 不依赖调用方走哪个函数: ``resolve_actor_by_name``、批量 get-or-create
+#: (``_ensure_named_entities``)、合并撤销重建 (``_restore_source_actors``) 等只要插入了 Actor 行就会记上.
+#: ``Repository._write_session`` 的提交前钩子取走它, 在同一事务里为新演员入队 ACTOR_SCRAPE (回滚时一起撤销).
 CREATED_ACTORS_KEY = "created_actor_ids"
+
+
+@event.listens_for(Actor, "after_insert")
+def _record_created_actor(_mapper: Mapper[Actor], _connection: Connection, target: Actor) -> None:
+    session = object_session(target)
+    if session is not None and target.id is not None:
+        session.info.setdefault(CREATED_ACTORS_KEY, set()).add(target.id)
 
 
 async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
@@ -77,8 +93,6 @@ async def resolve_actor_by_name(session: AsyncSession, name: str, *, by_key: boo
     actor = Actor(name=name)
     session.add(actor)
     await session.flush()
-    if actor.id is not None:
-        session.info.setdefault(CREATED_ACTORS_KEY, set()).add(actor.id)
     return actor
 
 
