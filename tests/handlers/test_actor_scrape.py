@@ -378,7 +378,9 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     assert saved.image_urls == ["https://img.example/new.jpg"]
     assert saved.raw["minnano"]["birthday"] == "2001-01-01"
     assert saved.raw["minnano"]["overview"] == "fresh"
-    assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept"}
+    # 本次没查的站: 旧快照原样保留, 只多一个「旧数据」标记.
+    assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept", "_stale": saved.raw["wikipedia"]["_stale"]}
+    assert saved.raw["wikipedia"]["_stale"]["reason"] == "not_fetched"
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -405,7 +407,7 @@ async def test_actor_scrape_keeps_stored_values_when_all_sites_miss(repo: Reposi
     assert saved.image_urls == ["https://img.example/old.jpg"]
     # 旧快照原样保留, 只多一个「最近失败」标记 (数据三层: 外部原始数据不因这次没取到而丢).
     snap = dict(saved.raw["minnano"])
-    assert snap.pop("_last_failure")["at"]
+    assert snap.pop("_stale")["at"]
     assert snap == {"name": "Missed", "overview": "旧快照"}
 
 
@@ -493,8 +495,10 @@ async def test_actor_scrape_learned_male_keeps_gated_sites_unqueried(repo: Repos
     assert saved.birthday is None
     assert saved.image_urls == []
     # 未参与站点的快照原样保留, 但其中的字段不进本次结果.
-    assert saved.raw["minnano"] == {"name": "Unk", "birthday": "1990-01-01"}
-    assert saved.raw["gfriends"] == {"name": "Unk", "image_urls": ["https://x/y.jpg"]}
+    minnano_raw = {k: v for k, v in saved.raw["minnano"].items() if k != "_stale"}
+    assert minnano_raw == {"name": "Unk", "birthday": "1990-01-01"}
+    gfriends_raw = {k: v for k, v in saved.raw["gfriends"].items() if k != "_stale"}
+    assert gfriends_raw == {"name": "Unk", "image_urls": ["https://x/y.jpg"]}
 
 
 @pytest.mark.asyncio(loop_scope="function")

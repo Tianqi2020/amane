@@ -32,7 +32,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
-from ..aggregate.stale import failure_marks, stale_sites
+from ..aggregate.stale import REASON_AMBIGUOUS, StalePlan, stale_marks, stale_sites
 from ..aggregate.unmask import FieldUnmask, UnmaskOptions, UnmaskStatus, load_lexicon, unmask_metadata
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
@@ -210,6 +210,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         content_type = payload.content_type
         progress_total = len(SCALAR_FIELDS) + _PROGRESS_POST_STEPS
         rec = current()
+        failure_stamp = datetime.now(UTC)
 
         file = None
         if payload.media_file_id:
@@ -372,6 +373,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 标量可以全空: 只要有来源返回结果, 海报 / 评分 / external_id 仍可入库.
         if not result.raw:
             current().warning("no data found from any source", failed_sites=result.failed_sites)
+            # 全部失败也不能让库里的旧快照没有交代: 条目已存在时给它们标 _stale (只写 raw 一列).
+            await self._repo.mark_raw_stale(
+                payload.number, variant=variant, plan=self._stale_plan(result, route, rescue, ambiguous, failure_stamp)
+            )
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
             return TaskResult(
                 success=False,
@@ -483,8 +488,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 写库并关联 MediaFile. Metadata.actors 仍是展示名; 性别写入 Actor 空位.
         cast = result.metadata.actors
-        failure_stamp = datetime.now(UTC)
-        site_failures = failure_marks(result.failed_sites, current().site_outcomes(), at=failure_stamp)
+        stale_plan = self._stale_plan(result, route, rescue, ambiguous, failure_stamp)
         meta = await self._repo.upsert_metadata(
             number=payload.number,
             variant=variant,
@@ -514,7 +518,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
             # 失败的站在旧快照里记「最近失败」. 只有身份核对排除的站才删 (下一行).
             merge_raw=True,
-            site_failures=site_failures,
+            stale=stale_plan,
             # 被排除站的快照不留在库里: 旧库里已存的错片快照也在这次重刮时清掉.
             drop_raw_sites=[item["site"] for item in result.excluded_sources],
             tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
@@ -969,6 +973,30 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
         return comparisons, conflicts, outcome
+
+    @staticmethod
+    def _stale_plan(
+        result: AggregateResult,
+        route: Sequence[Any],
+        rescue: Sequence[Any],
+        ambiguous: bool,
+        stamp: datetime,
+    ) -> StalePlan:
+        """本次没带来新快照的站怎么处理: 失败 / 前缀跳过 / 线索对不上标明确原因; 缓存命中的原样保留; 其余按没查记."""
+        outcomes = current().site_outcomes()
+        return StalePlan(
+            at=stamp.isoformat(),
+            marks=stale_marks(
+                result.failed_sites,
+                outcomes,
+                skipped_by_prefix=result.skipped_by_prefix,
+                clue_mismatch=result.clue_mismatch_sites,
+                at=stamp,
+            ),
+            default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
+            routed_sites=None if ambiguous else {str(site).split(":", 1)[0] for site in (*route, *rescue)},
+            untouched_sites={row.site for row in outcomes if row.outcome is SiteOutcomeKind.CACHE_HIT},
+        )
 
     async def _import_legacy_nfo(
         self,

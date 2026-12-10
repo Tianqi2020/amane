@@ -13,6 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, listed_apart
 from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, GenderEvidence, film_gender_labels, name_keys
+from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
@@ -565,6 +566,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         titles = (
             select(func.json_group_array(func.json_extract(snapshots.c.value, "$.title")))
             .select_from(snapshots)
+            .where(func.json_extract(snapshots.c.value, "$._stale").is_(None))  # 旧快照不当证据
             .scalar_subquery()
         )
         async with self._session() as session:
@@ -617,7 +619,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         for film_id, raw in (
             await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(candidates)))
         ).all():
-            if film_id is not None and listed_apart(cast_list_keys(raw or {}), mine, theirs):
+            if film_id is not None and listed_apart(cast_list_keys(current_sources(raw)), mine, theirs):
                 found.add(film_id)
         return found
 

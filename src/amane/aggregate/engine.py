@@ -231,6 +231,7 @@ async def aggregate(
             raw={},
             log="",
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
+            clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
             fallback_hits=_site_names_of_keys(state, state.fallback_hits),
             rescue_sources=list(state.rescue_requested),
@@ -272,6 +273,7 @@ async def aggregate(
         field_disagreements=state.disagreements,
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
+        clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
         fallback_hits=_site_names_of_keys(state, state.fallback_hits),
         rescue_sources=list(state.rescue_requested),
@@ -372,6 +374,8 @@ class ExecutionState:
     disputed: dict[str, SiteExclusion] = _f(default_factory=dict)
     """存疑而没有排除的站 (按站名): 取值与 raw 照旧, 只记身份待审."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
+    clue_mismatch: set[SourceKey] = _f(default_factory=set)
+    """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
     skipped_by_prefix: list[FetchNode] = _f(default_factory=list)
     """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
     fallback_sites: list[SourceKey] = _f(default_factory=list)
@@ -802,7 +806,12 @@ async def _fetch_phase(
         nodes = _drop_unrouted(state, nodes, query, crawlers, snapshots, partial_result)
     if not nodes:
         return
-    results = await asyncio.gather(*(_fetch_one(node, query, crawlers, snapshots, partial_result) for node in nodes))
+    results = await asyncio.gather(
+        *(
+            _fetch_one(node, query, crawlers, snapshots, partial_result, clue_mismatch=state.clue_mismatch)
+            for node in nodes
+        )
+    )
     for node, data in results:
         cache_key = node.cache_key
         state.fetched[cache_key] = data
@@ -1311,6 +1320,7 @@ async def _fetch_one(
     db_cache: Mapping[SourceKey, dict],
     partial_result: AggregatedMetadata | None,
     failures: dict[SourceKey, FailureReason] | None = None,
+    clue_mismatch: set[SourceKey] | None = None,
 ) -> tuple[FetchNode, MediaMetadata | None]:
     """取一个节点. ``failures`` 给出时, 来源抛 ``SourceError`` 的原因记进它 (键为节点缓存键); 异常照旧由 ``invoke_source`` 吞掉."""
     site, lang = node.site, node.lang
@@ -1335,6 +1345,8 @@ async def _fetch_one(
             meta = MediaMetadata(**cached)
             current().note_cache_hit(node.cache_key)
             if _contradicts_hint(site, meta, query):
+                if clue_mismatch is not None:
+                    clue_mismatch.add(node.cache_key)
                 return node, None
             return node, _normalize_source_text(meta)
         except TypeError:
@@ -1353,6 +1365,8 @@ async def _fetch_one(
             raise
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
         if found is not None and _contradicts_hint(site, found, query):
+            if clue_mismatch is not None:
+                clue_mismatch.add(node.cache_key)
             return None
         return found
 
@@ -1502,7 +1516,9 @@ async def _collect_rescue(
         # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
         with bind_queue_clock(clocks[node.cache_key]):
             tasks[node.cache_key] = asyncio.create_task(
-                _fetch_one(node, query, crawlers, snapshots, partial, failures=failures)
+                _fetch_one(
+                    node, query, crawlers, snapshots, partial, failures=failures, clue_mismatch=state.clue_mismatch
+                )
             )
     timed_out: list[SourceKey] = []
     try:
