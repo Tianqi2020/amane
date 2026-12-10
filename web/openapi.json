@@ -11590,6 +11590,13 @@
             "type": "array",
             "title": "Stale Sites"
           },
+          "stale_fallback_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Fallback Sites"
+          },
           "image_count": {
             "type": "integer",
             "title": "Image Count"
@@ -27162,6 +27169,13 @@
             },
             "type": "array",
             "title": "Stale Sites"
+          },
+          "stale_fallback_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Fallback Sites"
           },
           "outcomes": {
             "items": {
