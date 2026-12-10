@@ -327,13 +327,13 @@ async def test_start_appends_to_existing_log(manager: LocalServiceManager, tmp_p
 async def test_start_timeout_reports_log_and_leaves_process(tmp_path: Path, port: int, cleanup_port: None) -> None:
     pidfile = tmp_path / "pid"
     config = make_config(
-        tmp_path, port, args=[str(FAKE), str(port), "--no-listen", "--pidfile", str(pidfile)], start_timeout=1.5
+        tmp_path, port, args=[str(FAKE), str(port), "--no-listen", "--pidfile", str(pidfile)], start_timeout=5
     )
     manager = make_manager(config)
     result = await manager.start()
     try:
         assert not result.ok
-        assert "1.5 秒" in result.message and "没有被强行结束" in result.message
+        assert "5 秒" in result.message and "没有被强行结束" in result.message
         assert any("fake ollama booting" in line for line in result.log_tail)
         assert not result.status.running
         assert result.status.last_action is not None and not result.status.last_action.ok
@@ -616,11 +616,41 @@ def test_windows_spawn_with_curly_quotes_in_paths_and_injection_payload(tmp_path
     assert "INJECTED" not in log.read_text(encoding="utf-8", errors="replace") if log.exists() else True
 
 
-@pytest.mark.skipif(not WINDOWS, reason="Windows 才有 PowerShell 报错路径")
-def test_windows_spawn_failure_message_is_readable(tmp_path: Path) -> None:
+@pytest.mark.skipif(not WINDOWS, reason="Windows 才有 PowerShell 与 WMI")
+def test_windows_spawn_bad_cwd_gives_readable_message(tmp_path: Path) -> None:
     with pytest.raises(SpawnError) as err:
         spawn_detached([sys.executable], env={}, log_path=tmp_path / "svc.log", cwd=tmp_path / "no-such-dir")
-    assert "�" not in str(err.value)
+    text = str(err.value)
+    assert "�" not in text and "Win32_Process.Create" in text
+    assert "返回码" in text  # 实测目录不存在时 WMI 回 8 (未知失败)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [
+        (
+            json.dumps({"error": "找不到路径 “X”"}, ensure_ascii=False),
+            "找不到路径",
+        ),  # catch 分支: 异常信息以 UTF-8 JSON 送出
+        (json.dumps({"rc": 2, "pid": 0}), "拒绝访问"),
+        (json.dumps({"rc": 3, "pid": 0}), "权限不足"),
+        (json.dumps({"rc": 9, "pid": 0}), "路径不存在"),
+        (json.dumps({"rc": 21, "pid": 0}), "参数无效"),
+        (json.dumps({"rc": 77, "pid": 0}), "返回码 77"),
+    ],
+)
+def test_windows_spawn_reports_wmi_failures_in_chinese(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stdout: str, expected: str
+) -> None:
+    from amane.llm import service_process
+
+    def fake_run(*_a: object, **_k: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess([], 0, stdout=("﻿" + stdout).encode("utf-8"), stderr=b"")
+
+    monkeypatch.setattr(service_process.subprocess, "run", fake_run)
+    with pytest.raises(SpawnError) as err:
+        service_process._spawn_windows([sys.executable], {}, tmp_path / "svc.log", None)
+    assert expected in str(err.value)
 
 
 @pytest.mark.asyncio

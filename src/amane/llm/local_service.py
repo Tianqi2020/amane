@@ -10,6 +10,7 @@
 
 import asyncio
 import contextlib
+import ipaddress
 import os
 import shutil
 import socket
@@ -200,7 +201,7 @@ def read_log_tail(path: Path, lines: int, *, max_bytes: int = LOG_TAIL_MAX_BYTES
         with path.open("rb") as fh:
             fh.seek(offset)
             raw = fh.read(max_bytes)
-    except OSError as exc:  # 被占用、没权限、是目录等
+    except (OSError, ValueError) as exc:  # 被占用、没权限、是目录等
         return LogTail(path=str(path), exists=True, size=stat.st_size, error=f"读不到日志文件: {exc}")
     text = raw.decode("utf-8", errors="replace")
     all_lines = text.splitlines()
@@ -479,7 +480,11 @@ class LocalServiceManager:
         hosts: list[str] = []
         for info in infos:
             addr = str(info[4][0])
-            if addr not in hosts:
+            try:
+                loopback = ipaddress.ip_address(addr.split("%", 1)[0]).is_loopback
+            except ValueError:
+                loopback = False
+            if loopback and addr not in hosts:
                 hosts.append(addr)
         return hosts or ["127.0.0.1", "::1"]
 
@@ -522,7 +527,7 @@ def _is_within(path: Path, root: Path) -> bool:
             os.path.normcase(os.path.realpath(root)).rstrip("\\/") + os.sep
         )
     except OSError, ValueError:
-        return False
+        return True  # 判不出来就按「在目录内」处理 (拒绝), 不放行
 
 
 def _resolve_command(command: str) -> str:

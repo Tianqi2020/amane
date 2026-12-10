@@ -1146,8 +1146,7 @@ class LocalServiceConfig(SettingsModel):
     env: dict[str, str] = Field(default_factory=dict)
     """追加 / 覆盖的环境变量 (如 ``OLLAMA_MODELS``); 变量名只许字母数字下划线.
 
-    Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由系统的 WMI 服务创建, 拿到的是系统环境
-    (不含 Amane 进程里设置的变量, 例如代理), 要的变量都写在这里.
+    Linux / macOS 上服务继承 Amane 的环境再叠加它; Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的变量都写在这里.
     """
     log_file: str = ""
     """服务输出追加写到哪里; 空 = 日志目录下的 ``translation-service.log``; 相对路径相对日志目录.
@@ -1161,6 +1160,13 @@ class LocalServiceConfig(SettingsModel):
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("command", "log_file")
+    @classmethod
+    def _no_nul_text(cls, value: str) -> str:
+        if chr(0) in value:
+            raise ValueError("路径不能含空字符")
+        return value
 
     @field_validator("log_file")
     @classmethod
