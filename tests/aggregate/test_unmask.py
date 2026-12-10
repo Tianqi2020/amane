@@ -9,7 +9,9 @@ from amane.aggregate.unmask import (
     UnmaskMethod,
     UnmaskOptions,
     UnmaskStatus,
+    count_attested,
     has_mask,
+    load_lexicon,
     mask_runs,
     unmask_metadata,
     unmask_text,
@@ -237,6 +239,7 @@ def test_unmask_metadata_fields_and_sources() -> None:
     assert results[0].spans[0].sources == {"javbus": "辱"}
     assert results[2].spans[0].method is M.RULE
     assert [r.pending for r in results] == [0, 0, 0]
+    assert {r.lexicon_version for r in results} == {load_lexicon().version}
 
 
 def test_unmask_metadata_skips_chinese_and_clean_values() -> None:
@@ -295,3 +298,64 @@ def test_legacy_nfo_guess_uses_plain_source() -> None:
     assert meta.title == "強姦された人妻"
     [span] = result.spans
     assert (span.method, span.sources, span.reason) == (M.SOURCE, {"official": "姦"}, "旧 NFO 补的是「制」")
+
+
+@pytest.mark.parametrize(
+    ("options", "value", "others", "restored", "status", "suggestion"),
+    [
+        # 涉及未成年的词: 词表与来源明文都不自动填, 默认留给人定.
+        (DEFAULT, "中●生の娘", {}, "中●生の娘", S.REVIEW, "学"),
+        (DEFAULT, "J●制服", {"javbus": "JK制服"}, "J●制服", S.REVIEW, "K"),
+        (UnmaskOptions(minor_words=True), "中●生の娘", {}, "中学生の娘", S.APPLIED, None),
+        (UnmaskOptions(minor_words=True), "J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED, None),
+        # 不涉及的词照常.
+        (DEFAULT, "痴●電車", {}, "痴漢電車", S.APPLIED, None),
+    ],
+)
+def test_minor_words(
+    options: UnmaskOptions,
+    value: str,
+    others: dict[str, str],
+    restored: str,
+    status: UnmaskStatus,
+    suggestion: str | None,
+) -> None:
+    got, [span] = unmask_text(value, others, options)
+    assert (got, span.status, span.suggestion) == (restored, status, suggestion)
+    if status is S.REVIEW:
+        assert "未成年" in span.reason
+
+
+def test_unattested_pattern_goes_to_review() -> None:
+    """词表补字只认 r18dev 全库标题里出现够 ``MIN_ATTESTED`` 部的打码样式: 「●馴染」只出现过一部, 留给人定."""
+    got, [span] = unmask_text("近所に住む○馴染みのお兄ちゃん", {}, DEFAULT)
+    assert got == "近所に住む○馴染みのお兄ちゃん"
+    assert (span.status, span.options) == (S.REVIEW, ["幼"])
+    assert "没见过" in span.reason
+
+
+def test_orphaned_kanji_neighbor_goes_to_review() -> None:
+    """「妖●な人妻」: 妖精 的样式「妖●」全库没出现过; 剩下的幼な只露一个字、盖不住紧挨的「妖」, 多半是妖艶."""
+    got, [span] = unmask_text("妖●な人妻", {}, DEFAULT)
+    assert got == "妖●な人妻"
+    assert span.status is S.REVIEW
+    assert "别的词" in span.reason
+
+
+def test_seen_count_recorded() -> None:
+    _, [span] = unmask_text("痴●電車", {}, DEFAULT)
+    assert span.seen == load_lexicon().attested["痴●"]
+    _, [span] = unmask_text("凌●された人妻", {"javbus": "凌辱された人妻"}, DEFAULT)
+    assert span.seen is None
+
+
+def test_count_attested() -> None:
+    titles = ["痴●電車と痴○", "痴漢", "人妻×ギャル", "3×4", "輪 ●"]
+    assert count_attested(titles, load_lexicon()) == {"痴●": 1}
+
+
+def test_kyou_left_context_blocks_punctuation_rule() -> None:
+    """「強●」右侧只是标点时按強姦定, 但左边是「アクメ」这类常接強制的词时两头不一, 留给人定."""
+    got, [span] = unmask_text("バイブでアクメ強●！膣粘膜", {}, DEFAULT)
+    assert (got, span.status) == ("バイブでアクメ強●！膣粘膜", S.REVIEW)
+    assert unmask_text("バイトの人妻を強●！", {}, DEFAULT)[0] == "バイトの人妻を強姦！"
