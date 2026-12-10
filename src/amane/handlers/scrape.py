@@ -544,7 +544,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
         if not hot.unmask.enabled:
             return []
-        options = UnmaskOptions(lexicon_auto=hot.unmask.lexicon_auto, maker_masks=hot.unmask.maker_masks)
+        options = UnmaskOptions(
+            lexicon_auto=hot.unmask.lexicon_auto,
+            maker_masks=hot.unmask.maker_masks,
+            minor_words=hot.unmask.minor_words,
+        )
         unmasked = unmask_metadata(result.metadata, result.raw, options)
         if unmasked:
             spans = [span for item in unmasked for span in item.spans]
