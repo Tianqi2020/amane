@@ -1,8 +1,11 @@
-"""影片简介翻译的专名保护 (Q139): 演员名 / 片商 / 系列换占位符送翻译, 译后还原; 改了名字重试一次, 仍不合格保留原文."""
+"""影片简介翻译的人名保护 (Q139): 演员名换占位符送翻译, 译后还原; 改了名字重试一次, 仍不合格保留原文 / 库里已有的中文简介.
+
+片商 / 系列名不做占位符, 只进提示词参考表 (``glossary``).
+"""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -11,6 +14,7 @@ from amane.config import HotSettings
 from amane.crawlers.models import FilmActor
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
+from amane.handlers.translate_terms import film_terms, split_parenthetical
 from amane.llm.failures import TranslationFailureKind, collect_failures
 
 if TYPE_CHECKING:
@@ -24,9 +28,19 @@ class Replay:
     def __init__(self, outputs: list[str]) -> None:
         self.outputs = outputs
         self.calls: list[tuple[str, bool]] = []
+        self.glossaries: list[list[str]] = []
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True) -> str:
+    async def translate(
+        self,
+        text: str,
+        target: Language,
+        field: MetadataField,
+        *,
+        use_cache: bool = True,
+        glossary: list[str] | None = None,
+    ) -> str:
         self.calls.append((text, use_cache))
+        self.glossaries.append(glossary or [])
         return self.outputs[min(len(self.calls), len(self.outputs)) - 1]
 
 
@@ -37,61 +51,96 @@ def _hot() -> HotSettings:
     return hot
 
 
-def _meta() -> AggregatedMetadata:
+def _meta(plot: str = PLOT) -> AggregatedMetadata:
     return AggregatedMetadata(
         number="XVSR-807",
-        plot=PLOT,
+        plot=plot,
         studio="マドンナ",
         actors=[FilmActor(name="木下ひまり"), FilmActor(name="春陽モカ")],
     )
 
 
+def _handler(repo: Repository, resource_store: ResourceStore) -> ScrapeHandler:
+    return ScrapeHandler(repo=repo, factory=None, resource_store=resource_store, pipeline_config=_hot())  # type: ignore[arg-type]
+
+
 async def _run(
-    repo: Repository, resource_store: ResourceStore, translator: Replay
+    repo: Repository, resource_store: ResourceStore, translator: Replay, *, existing_plot: str | None = None
 ) -> tuple[AggregatedMetadata, list[str], list]:
     hot = _hot()
-    handler = ScrapeHandler(repo=repo, factory=None, resource_store=resource_store, pipeline_config=hot)  # type: ignore[arg-type]
     meta = _meta()
     with collect_failures() as recorder:
-        failed = await handler._translate_metadata(
-            meta, hot.scraping.field_language, True, translator=translator, hot=hot
+        failed = await _handler(repo, resource_store)._translate_metadata(
+            meta, hot.scraping.field_language, True, translator=translator, hot=hot, existing_plot=existing_plot
         )
     return meta, failed, recorder.failures
 
 
 @pytest.mark.asyncio
-async def test_plot_names_protected_and_restored(repo: Repository, resource_store: ResourceStore) -> None:
-    translator = Replay(["⟦T1⟧与⟦T2⟧共演。⟦T3⟧作品。"])
+async def test_plot_names_protected_and_restored_studio_goes_to_glossary(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    translator = Replay(["⟦T1⟧与⟦T2⟧共演。Madonna作品。"])
 
     meta, failed, _ = await _run(repo, resource_store, translator)
 
     sent = translator.calls[0][0]
-    assert "木下ひまり" not in sent and "春陽モカ" not in sent and "マドンナ" not in sent
-    assert meta.plot == "木下ひまり与春陽モカ共演。マドンナ作品。" and failed == []
+    assert "木下ひまり" not in sent and "春陽モカ" not in sent
+    assert "マドンナ" in sent  # 片商不做占位符
+    assert translator.glossaries == [["マドンナ"]]
+    assert meta.plot == "木下ひまり与春陽モカ共演。Madonna作品。" and failed == []
 
 
 @pytest.mark.asyncio
 async def test_plot_altered_names_retry_without_cache_then_ok(repo: Repository, resource_store: ResourceStore) -> None:
-    translator = Replay(["木下阳葵与春阳茉香共演。玛当劳作品。", "⟦T1⟧与⟦T2⟧共演。⟦T3⟧作品。"])
+    translator = Replay(["木下阳葵与春阳茉香共演。Madonna作品。", "⟦T1⟧与⟦T2⟧共演。Madonna作品。"])
 
     meta, failed, _ = await _run(repo, resource_store, translator)
 
     assert [use_cache for _, use_cache in translator.calls] == [True, False]
-    assert meta.plot == "木下ひまり与春陽モカ共演。マドンナ作品。" and failed == []
+    assert meta.plot == "木下ひまり与春陽モカ共演。Madonna作品。" and failed == []
 
 
 @pytest.mark.asyncio
 async def test_plot_altered_names_twice_keeps_original_and_flags(
     repo: Repository, resource_store: ResourceStore
 ) -> None:
-    translator = Replay(["木下阳葵与春阳茉香共演。玛当劳作品。"])
+    translator = Replay(["木下阳葵与春阳茉香共演。Madonna作品。"])
 
     meta, failed, failures = await _run(repo, resource_store, translator)
 
-    assert meta.plot == PLOT  # 不入库: 保留原文
+    assert meta.plot == PLOT  # 没有旧中文简介: 保留原文, 记翻译失败
     assert failed == [str(MetadataField.PLOT)]
     assert failures[-1].kind is TranslationFailureKind.NAMES_ALTERED
     assert len(translator.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_plot_altered_names_keeps_existing_chinese_plot(repo: Repository, resource_store: ResourceStore) -> None:
+    translator = Replay(["木下阳葵与春阳茉香共演。"])
+
+    meta, failed, _ = await _run(repo, resource_store, translator, existing_plot="库里已有的中文简介。")
+
+    assert meta.plot == "库里已有的中文简介。" and failed == []  # 不用日文原文覆盖
+    # 旧简介不是中文 (仍是日文) 时不算数
+    meta, failed, _ = await _run(repo, resource_store, Replay(["木下阳葵"]), existing_plot="日本語の簡介です。")
+    assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
+
+
+@pytest.mark.asyncio
+async def test_plot_other_failure_does_not_use_existing_plot(repo: Repository, resource_store: ResourceStore) -> None:
+    """只有改名失败才留旧简介; 服务失败等照旧记失败并保留原文 (由重刮重试)."""
+
+    class Down:
+        async def translate(self, *a: object, **k: object) -> None:
+            return None
+
+    hot = _hot()
+    meta = _meta()
+    failed = await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=Down(), hot=hot, existing_plot="库里已有的中文简介。"
+    )
+    assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
 
 
 @pytest.mark.asyncio
@@ -100,35 +149,88 @@ async def test_plot_with_kana_only_inside_names_sends_original_and_still_verifie
 ) -> None:
     """假名只出现在名字里: 占位符化后会被当成中文跳过翻译, 此时送原文, 只靠译后核对把关."""
     hot = _hot()
-    handler = ScrapeHandler(repo=repo, factory=None, resource_store=resource_store, pipeline_config=hot)  # type: ignore[arg-type]
+    handler = _handler(repo, resource_store)
     plot = "木下ひまり是OL。"
     ok = Replay(["木下ひまり是上班族。"])
     meta = AggregatedMetadata(number="X-1", plot=plot, actors=[FilmActor(name="木下ひまり")])
+    terms = (["木下ひまり"], [], [])
 
-    out = await handler._translate_plot(ok, meta, hot.scraping.field_language, True, (["木下ひまり"], []))
+    out = await handler._translate_plot(ok, meta, hot.scraping.field_language, True, terms)
 
     assert ok.calls[0][0] == plot  # 送的是原文, 不是占位符文本
-    assert out == "木下ひまり是上班族。"
+    assert out == ("木下ひまり是上班族。", False)
     bad = Replay(["木下阳葵是上班族。"])
     with collect_failures() as recorder:
-        out = await handler._translate_plot(bad, meta, hot.scraping.field_language, True, (["木下ひまり"], []))
-    assert out is None and len(bad.calls) == 2
+        out = await handler._translate_plot(bad, meta, hot.scraping.field_language, True, terms)
+    assert out == (None, True) and len(bad.calls) == 2
     assert recorder.failures[-1].kind is TranslationFailureKind.NAMES_ALTERED
 
 
-def test_split_parenthetical_name() -> None:
-    from amane.handlers.translate_terms import split_parenthetical
+@pytest.mark.asyncio
+async def test_plot_containing_placeholder_brackets_is_checked_not_substituted(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    hot = _hot()
+    plot = "原文带⟦T1⟧符号。木下ひまりは女優。"
+    meta = AggregatedMetadata(number="X-3", plot=plot, actors=[FilmActor(name="木下ひまり")])
+    ok = Replay(["原文带⟦T1⟧符号。木下ひまり是女优。"])
+    out = await _handler(repo, resource_store)._translate_plot(
+        ok, meta, hot.scraping.field_language, True, (["木下ひまり"], [], [])
+    )
+    assert ok.calls[0][0] == plot and out[1] is False and out[0] is not None
+    bad = Replay(["原文带符号。木下阳葵是女优。"])
+    out = await _handler(repo, resource_store)._translate_plot(
+        bad, meta, hot.scraping.field_language, True, (["木下ひまり"], [], [])
+    )
+    assert out == (None, True)
 
+
+def test_split_parenthetical_name() -> None:
     assert split_parenthetical("木下ひまり（花沢ひまり）") == ("木下ひまり", "花沢ひまり")
     assert split_parenthetical("木下ひまり (花沢ひまり)") == ("木下ひまり", "花沢ひまり")
     assert split_parenthetical("木下ひまり") == ("木下ひまり", None)
 
 
+def test_film_terms_use_global_alias_rules_and_org_glossary() -> None:
+    required, optional, glossary = film_terms(
+        ["木下ひまり（花沢ひまり）", "春陽モカ"],
+        ["監督太郎"],
+        ["りさ", "ニック", "あおい", "田中"],  # 2 字假名、3 字内纯片假名别名不参与; 2 个汉字的可以
+        ["マドンナ", "未出现"],
+        "木下ひまりとうっかりさんのマドンナ作品。",
+    )
+    assert required == ["木下ひまり", "春陽モカ", "監督太郎"]
+    assert optional == ["花沢ひまり", "あおい", "田中"]
+    assert glossary == ["マドンナ"]
+
+
 @pytest.mark.asyncio
 async def test_plot_terms_split_parenthetical_actor_names(repo: Repository, resource_store: ResourceStore) -> None:
-    handler = ScrapeHandler(repo=repo, factory=None, resource_store=resource_store, pipeline_config=_hot())  # type: ignore[arg-type]
     meta = AggregatedMetadata(
         number="X-2", plot=PLOT, studio="マドンナ", actors=[FilmActor(name="木下ひまり（花沢ひまり）")]
     )
-    required, aliases = await handler._plot_terms(meta)
-    assert required == ["木下ひまり", "マドンナ"] and aliases == ["花沢ひまり"]
+    required, optional, glossary = await _handler(repo, resource_store)._plot_terms(meta)
+    assert required == ["木下ひまり"] and optional == ["花沢ひまり"] and glossary == ["マドンナ"]
+
+
+@pytest.mark.asyncio
+async def test_review_page_translation_builds_terms_from_the_number(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """审核页「翻译此取值」只有一段简介文字: 按番号取出本片的演员和片商再建术语表."""
+    await repo.upsert_metadata(number="REV-001", actors=["木下ひまり"], studio="マドンナ")
+    hot = _hot()
+    translator = Replay(["⟦T1⟧是Madonna的演员。"])
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=cast("Any", None),
+        resource_store=resource_store,
+        pipeline_config=hot,
+        translator=translator,
+    )
+
+    value, failed = await handler.translate_value(MetadataField.PLOT, "木下ひまりはマドンナの女優。", "REV-001")
+
+    assert "木下ひまり" not in translator.calls[0][0] and "⟦T1⟧" in translator.calls[0][0]
+    assert translator.glossaries == [["マドンナ"]]
+    assert (value, failed) == ("木下ひまり是Madonna的演员。", False)
