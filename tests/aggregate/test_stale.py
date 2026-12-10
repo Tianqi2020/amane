@@ -59,3 +59,19 @@ def test_retry_decision_by_reason() -> None:
     assert retry_decision(snap("timeout", timedelta(minutes=59)), now) == "cooling"
     assert retry_decision(snap("network", timedelta(hours=2)), now) == "retry"
     assert retry_decision(snap("timeout", None), now) == "retry"
+
+
+def test_persistent_failure_reasons_cool_down_a_day() -> None:
+    """IP 被封、地区限制、年龄验证、解析错误都是持续性的: 冷却 24 小时, 不按默认 1 小时反复碰."""
+    from datetime import UTC, datetime, timedelta
+
+    from amane.aggregate.stale import STALE_MARK, retry_decision
+
+    now = datetime.now(UTC)
+    for reason in ("ip_banned", "geo_restricted", "age_verification", "parse_error"):
+        tried = (now - timedelta(hours=2)).isoformat()
+        snap = {"title": "x", STALE_MARK: {"at": tried, "tried_at": tried, "reason": reason}}
+        assert retry_decision(snap, now) == "cooling", reason
+        tried = (now - timedelta(hours=25)).isoformat()
+        snap = {"title": "x", STALE_MARK: {"at": tried, "tried_at": tried, "reason": reason}}
+        assert retry_decision(snap, now) == "retry", reason
