@@ -93,6 +93,7 @@
     "title": "编辑影片"
   },
   "detail": {
+    "variantHint": "同号的另一部片, 以年份或序号区分",
     "fields": {
       "title": "标题",
       "studio": "制作商",

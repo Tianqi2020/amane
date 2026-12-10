@@ -284,8 +284,9 @@ class _VrProperty(property):
 class Metadata(SQLModel, table=True):
     __tablename__ = "metadata"  # type: ignore[assignment]
     __table_args__ = (
-        # number 唯一性大小写不敏感 (COLLATE NOCASE); 存库保留首次写入的原始大小写.
-        Index("ix_metadata_number", text("number COLLATE NOCASE"), unique=True),
+        # (number, variant) 唯一, number 大小写不敏感 (COLLATE NOCASE); 存库保留首次写入的原始大小写.
+        # 只按 number 查询仍能用这个索引的前缀.
+        Index("ix_metadata_number", text("number COLLATE NOCASE"), "variant", unique=True),
         # 列表默认排序 ORDER BY updated_at DESC, id ASC; 方向写进索引定义才不必临时排序:
         # 反向扫描升序索引得到的是 updated_at DESC, id DESC, 兜底列方向相反.
         Index("ix_metadata_updated_at_id", text("updated_at DESC"), "id"),
@@ -293,6 +294,9 @@ class Metadata(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     number: str = Field(nullable=False)
+    #: 同号不同片的区分值, 只在内部使用: 空串是主条目 (现有全部条目), 拆出的条目填年份 (如 "2009") 或序号 ("2");
+    #: 不进对外 PATCH, 不写入 NFO 与文件名. 同号的多个条目称兄弟条目 (契约见 docs/dev/data-model.md).
+    variant: str = Field(default="", sa_column=Column(String, nullable=False, server_default=text("''")))
     #: 番号类型; 只在条目创建时落定 (契约见 docs/dev/data-model.md), 不随挂载文件或后续刮削变化, 也不进对外 PATCH.
     content_type: ContentType = Field(default=ContentType.WESTERN, index=True)
 
@@ -1194,6 +1198,8 @@ class DuplicateResolution(StrEnum):
     """两份都保留, 被拦下的文件继续整理."""
     SOURCE_CHANGED = "source_changed"
     """已无重复 (已有文件被删除或换了条目)."""
+    DIFFERENT_FILMS = "different_films"
+    """两个文件是同号的两部不同的片: 被拦下的文件重新绑定兄弟条目, 两个文件都重新刮削."""
 
 
 class DuplicateReview(SQLModel, table=True):
