@@ -10,6 +10,7 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.dmm import DmmCrawler
 from amane.crawlers.sites.wayback_dmm import WaybackDmmCrawler, parse_archived_dmm
+from amane.net.errors import FailureReason, SourceError
 from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
 
@@ -143,6 +144,15 @@ class TestCrawler:
         assert web.get_json.await_count == 1
         assert web.get_bytes.await_count == 1
         assert web.get_bytes.call_args.args[0] == f"https://web.archive.org/web/20190608123456id_/{DIGITAL}"
+        # 存档页网址 (原站已下架, 点原网址打不开) 与存档时间随结果一起记下; 原网址在 archive.original_url.
+        assert meta.source_url == f"https://web.archive.org/web/20190608123456/{DIGITAL}"
+        assert meta.archive is not None
+        assert meta.archive.model_dump() == {
+            "service": "wayback",
+            "url": f"https://web.archive.org/web/20190608123456/{DIGITAL}",
+            "original_url": DIGITAL,
+            "archived_at": "2019-06-08T12:34:56Z",
+        }
 
     @pytest.mark.asyncio
     async def test_falls_back_to_mono_page_after_two_lookups(self) -> None:
@@ -159,7 +169,10 @@ class TestCrawler:
     async def test_no_snapshot_means_no_page_request(self) -> None:
         web = AsyncMock()
         web.get_json.return_value = {"archived_snapshots": {}}
-        assert await _crawler(web).fetch(SearchQuery("TST-123")) is None
+        # 存档里没有快照 = 站内查无此片: NOT_FOUND (引擎不把它记成失败站).
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(SearchQuery("TST-123"))
+        assert info.value.reason is FailureReason.NOT_FOUND
         assert web.get_json.await_count == 2  # 每部最多两次可用性查询
         web.get_bytes.assert_not_awaited()
 

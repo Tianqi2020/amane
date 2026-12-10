@@ -60,3 +60,15 @@ def test_build_images_edges(
 def test_no_image_fields_returns_empty() -> None:
     products = [{"sample_image_urls": [{"l": "https://pic.duga.jp/u/sample/1/cap/1.jpg"}]}]
     assert _build_images(products) == ([], [], [])
+
+
+def test_avbase_is_an_actors_only_rescue_source() -> None:
+    from amane.crawlers.sites.avbase import AvbaseCrawler
+    from amane.enums import MetadataField
+    from amane.plugins.models import SourceTrait
+
+    profile = AvbaseCrawler.profile()
+    assert SourceTrait.RESCUE in profile.traits
+    assert profile.rescue_fields == frozenset({MetadataField.ACTORS})
+    descriptor = profile.to_descriptor()
+    assert descriptor.rescue_fields == frozenset({"actors"}) and "rescue" in descriptor.traits

@@ -85,9 +85,13 @@
 
 **prestige / giga** — 单厂牌, 对每个候选 SKU 都发 API 请求, 不纳入默认表; prestige / giga / mgstage 按番号前缀路由, 只对前缀表内的番号发请求, 见 [crawlers.md](crawlers.md) 的「番号路由」; prestige 的商品常只有同捆特典版 SKU (番号前带 `TKT` / `GOOE` 等前缀), 裸番号直连会落空, 因此先用站点全量 SKU 索引查同番号再挑裸番号版, 索引不可用时退回直连与站点检索, 见 [crawlers.md](crawlers.md) 的「来源自建索引」; **giga** 的检索与商品页要求年龄确认会话 (经 `/cookie_set.php` 领取) 与站内 Referer, 缺任一项都只回年龄确认页; 确认态是出站通道 cookie 罐里的一份会话, 未确认的请求会覆盖它, 因此该来源同一时刻只允许一个请求在途 (领取与取页都在内). **xcity.jp** 与 DMM 重叠且年龄墙严格, 同样不纳入; 检索与详情要求站内 Referer, 检索结果行没有品番, 只能按详情页确认.
 
-## 兜底来源 (网页存档)
+## 兜底来源 (第三段, `rescue_routes`)
 
-**wayback_dmm / wayback_official** — 网页存档 (web.archive.org) 里的 DMM 旧详情页与片商官网旧页, 兜底下架片. 在有码默认路由末尾, 但不是普通路由成员: 不进字段链, 只在前两段缺关键字段 (或权威站无结果) 时作为第三段请求, 结果与主群判为同一片才只补空字段, 字段来源显示「存档：DMM」「存档：官网」. 直连、每 4 秒一次; 能补的主要是简介、剧照张数、标签、レーベル、日期, 补不了系列 (存档快照里本来就没有). 已保存过有码路由的用户不会自动带上它们, 要在设置里加进有码路由. 机制与限速见 [crawlers.md](crawlers.md) 的「兜底来源」.
+兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认只有有码: `wayback_dmm → wayback_official → avbase`.
+
+- scrape handler: 兜底列表 = `rescue_routes[类型]` + 路由里带 `RESCUE` 特性的站 (去重保序); 主路由去掉后者再 `compile_priority`; 兜底站的爬虫另用 `get_crawlers` 取. 旧 NFO 窄化重聚合不跑第三段.
+- `field_priority` 里出现兜底站: 忽略. `field_blacklist[字段]` 里列了某兜底站: 它不能补该字段. 条目锁定字段同样不补.
+- **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.
 
 ## 官网与 FANZA
 

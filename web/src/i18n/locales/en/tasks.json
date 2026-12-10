@@ -151,6 +151,8 @@
       "rescue_no_reference": "Fallback source {{site}} discarded: the earlier phases had no comparable date / runtime / actors / title; nothing was filled in"
     },
     "warningsTitle": "Notes",
+    "rescueSummary": "Rescue sources (third phase): requested {{requested}}; used {{accepted}}",
+    "rescueNone": "none",
     "actorAdded": "Actor added from multiple sources: {{name}} (from {{sources}})",
     "excludedSeparator": ", ",
     "disputed": "Disputed (not excluded, identity review recorded): {{site}} is not the same film as {{main}} etc. ({{dimensions}})",

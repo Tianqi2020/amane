@@ -139,7 +139,7 @@
 
 giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录或离线片商库), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
 
-**兜底来源** wayback_dmm / wayback_official 不参与普通的取值顺序: 只在前两段结束后, DMM 没有查到、或简介 / 封面 / 剧照 / 演员仍有空缺时才发请求 (每部最多几次存档查询与一次取页, 直连、每 4 秒一次). 取回的页面要先与其它站的日期、时长、演员、标题核对, 至少两项一致且没有冲突才算同一部影片, 否则丢弃并在任务结果里写明原因 (不进审核); 通过的只补空着的字段, 字段来源显示「存档：DMM」「存档：官网」, 不覆盖已有的值. 存档里的 DMM 页只到 2020 年前后, 官网页要看存档有没有留着. 已经保存过有码路由的设置不会自动带上它们, 需要时在类型路由里加到有码路由的末尾.
+**兜底来源** wayback_dmm / wayback_official 不参与普通的取值顺序: 只在前两段结束后, DMM 没有查到、或简介 / 封面 / 剧照 / 演员仍有空缺时才发请求 (每部最多几次存档查询与一次取页, 直连、每 4 秒一次). 取回的页面要先与其它站的日期、时长、演员、标题核对, 至少两项一致且没有冲突才算同一部影片, 否则丢弃并在任务结果里写明原因 (不进审核); 通过的只补空着的字段, 字段来源显示「存档：DMM」「存档：官网」, 不覆盖已有的值. 存档里的 DMM 页只到 2020 年前后, 官网页要看存档有没有留着. 兜底来源在设置里单独一项「兜底来源（第三段）」(`rescue_routes`), 默认有码 wayback_dmm → wayback_official → avbase, 已保存过类型路由的设置也照样生效. 兜底来源只补空字段, 要与其它站至少两项 (日期 / 时长 / 演员 / 标题) 一致且没有冲突才采用; **avbase 只补演员** (名单里没有一个非男优时才请求, 男优不补). 存档来源在原始数据里记存档页网址与存档时间. 字段黑名单里列了某兜底站, 它就不能补该字段.
 
 ### 演员站点
 
@@ -164,7 +164,7 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 
 | 类型 | 默认路由 |
 |------|----------|
-| 有码 | dmm → javdb → javbus → official → wayback_dmm → wayback_official |
+| 有码 | dmm → javdb → javbus → official |
 | 无码 | javdb → javbus → avsox → freejavbt → 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo |
 | FC2 | javdb → fc2ppvdb → fc2 → freejavbt → airav |
 | 国产 | iqqtv → javdb → airav → freejavbt |

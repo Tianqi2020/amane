@@ -89,6 +89,8 @@ class SourceDescriptor(BaseModel):
     urls: tuple[str, ...] = ()
     traits: frozenset[str] = frozenset()
     """行为开关, 取值见 ``SourceTrait``; 未知取值被忽略, 允许插件先声明宿主后续新增的值."""
+    rescue_fields: frozenset[str] = frozenset()
+    """兜底来源 (``rescue`` 特性) 只补这些字段 (``MetadataField`` 取值); 空 = 全部字段. 非兜底来源忽略."""
     rate_limit: float | None = Field(default=None, ge=0.1, le=100)
 
     @field_validator("id")

@@ -56,7 +56,12 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           <OutcomeGroups outcomes={outcomes} />
           <ExcludedSources items={result.excluded_sources ?? []} />
           <ExcludedSources items={result.disputed_sources ?? []} disputed />
-          <ScrapeNotes warnings={result.warnings ?? []} actorSources={result.actor_sources ?? {}} />
+          <ScrapeNotes
+            warnings={result.warnings ?? []}
+            actorSources={result.actor_sources ?? {}}
+            rescueRequested={result.rescue_sources ?? []}
+            rescueAccepted={result.rescue_accepted ?? []}
+          />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
       );
@@ -1040,19 +1045,32 @@ function TranslationFailedAlert({
   );
 }
 
-/** 聚合期的数据质量提示 (如「演员可能不全」) 与多源合并补入的演员及其来源. */
+/** 聚合期的数据质量提示 (如「演员可能不全」)、多源合并补入的演员及其来源, 以及第三段兜底来源的请求与采用情况. */
 function ScrapeNotes({
   warnings,
   actorSources,
+  rescueRequested,
+  rescueAccepted,
 }: {
   warnings: string[];
   actorSources: Record<string, string[]>;
+  rescueRequested: string[];
+  rescueAccepted: string[];
 }) {
   const { t } = useTranslation("tasks");
   const added = Object.entries(actorSources);
-  if (warnings.length === 0 && added.length === 0) return null;
+  if (warnings.length === 0 && added.length === 0 && rescueRequested.length === 0) return null;
   return (
     <Stack gap={4}>
+      {rescueRequested.length > 0 ? (
+        <Text size="sm" c="dimmed">
+          {t("result.rescueSummary", {
+            requested: rescueRequested.join(", "),
+            accepted:
+              rescueAccepted.length > 0 ? rescueAccepted.join(", ") : t("result.rescueNone"),
+          })}
+        </Text>
+      ) : null}
       {warnings.length > 0 ? (
         <Text size="sm" fw={500}>
           {t("result.warningsTitle")}

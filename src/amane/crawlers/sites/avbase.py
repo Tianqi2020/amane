@@ -15,7 +15,8 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from amane.enums import ActorGender, SiteName
+from amane.enums import ActorGender, MetadataField, SiteName
+from amane.plugins.models import SourceTrait
 
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -50,7 +51,13 @@ _MALE_NOTE = "男優"
 class AvbaseCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.AVBASE, base_url="https://www.avbase.net")
+        # 兜底来源 (第三段): 只补演员. 站点的标题 / 简介是聚合站的二手改写, 不拿来补主链上已有的缺口.
+        return CrawlerProfile(
+            name=SiteName.AVBASE,
+            base_url="https://www.avbase.net",
+            traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=frozenset({MetadataField.ACTORS}),
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         number = query.number.strip()
