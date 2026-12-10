@@ -32,8 +32,8 @@ import { useConfig } from "@/hooks/use-config";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatFileSize } from "@/lib/utils";
 
-/** 预览里每次取的影片数; 超出部分只显示总数, 执行仍作用于预览的全部影片. */
-const PAGE_LIMIT = 200;
+/** 每次多列出的影片数: 只有列出来、看过并勾选的影片才会被清除. */
+const PAGE_STEP = 200;
 
 interface LegacyCleanupDialogProps {
   library: LibraryResponse;
@@ -90,17 +90,18 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
     if (enabled) buildPreview({ path: { library_id: library.id } });
   }, [enabled, library.id, buildPreview]);
 
+  const [limit, setLimit] = useState(PAGE_STEP);
   const cleanable = useQuery({
     ...listLegacyCleanupFilmsOptions({
       path: { library_id: library.id, preview_id: preview?.preview_id ?? "" },
-      query: { section: "cleanable", limit: PAGE_LIMIT },
+      query: { section: "cleanable", limit },
     }),
     enabled: preview !== null,
   });
   const reported = useQuery({
     ...listLegacyCleanupFilmsOptions({
       path: { library_id: library.id, preview_id: preview?.preview_id ?? "" },
-      query: { section: "reported", limit: PAGE_LIMIT },
+      query: { section: "reported", limit: 500 },
     }),
     enabled: preview !== null && (preview.reported_films ?? 0) > 0,
   });
@@ -112,13 +113,11 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
       else next.add(id);
       return next;
     });
-  // 取消勾选只能针对已列出的影片; 超出一页的部分不可取消, 随预览一起执行.
+  // 只清除列出来并勾选的影片: 没列出的 (「加载更多」之前) 不会被执行.
   const films = cleanable.data?.items ?? [];
-  const keptFilms = (preview?.films ?? 0) - excluded.size;
-  const keptSize = films.reduce(
-    (sum, film) => (excluded.has(film.media_file_id) ? sum - film.total_size : sum),
-    preview?.total_size ?? 0,
-  );
+  const selectedFilms = films.filter((film) => !excluded.has(film.media_file_id));
+  const keptFilms = selectedFilms.length;
+  const keptSize = selectedFilms.reduce((sum, film) => sum + film.total_size, 0);
 
   function confirmCleanup() {
     if (preview === null) return;
@@ -127,7 +126,7 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
         type: "legacy_cleanup",
         library_id: library.id,
         preview_id: preview.preview_id,
-        exclude: [...excluded],
+        include: selectedFilms.map((film) => film.media_file_id),
       },
     });
   }
@@ -202,9 +201,19 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
                 ))}
               </Accordion>
               {preview.films > films.length ? (
-                <Text size="xs" c="dimmed" mt="xs">
-                  {t("legacyCleanup.moreFilms", { count: preview.films - films.length })}
-                </Text>
+                <Group gap="xs" mt="xs">
+                  <Text size="xs" c="dimmed">
+                    {t("legacyCleanup.moreFilms", { count: preview.films - films.length })}
+                  </Text>
+                  <Button
+                    size="compact-xs"
+                    variant="light"
+                    loading={cleanable.isFetching}
+                    onClick={() => setLimit((prev) => prev + PAGE_STEP)}
+                  >
+                    {t("legacyCleanup.loadMore")}
+                  </Button>
+                </Group>
               ) : null}
             </ScrollArea.Autosize>
           )}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import os
 from datetime import UTC, datetime, timedelta
@@ -155,9 +156,13 @@ class _Env:
     async def preview(self, hot: HotSettings):
         return await build_preview(self.repo, self.src, hot, store=self.previews)
 
-    async def run(self, hot: HotSettings, preview_id: str, **kw) -> LegacyCleanupResult:
+    async def run(self, hot: HotSettings, preview_id: str, include: list[int] | None = None) -> LegacyCleanupResult:
+        """``include`` 缺省时选中预览里的全部影片."""
+        if include is None:
+            preview = self.previews.get(preview_id)
+            include = [plan.inputs.media_file_id for plan in preview.plans] if preview is not None else []
         result = await self.handler(hot).handle(
-            LegacyCleanupPayload(library_id=self.src.id or 0, preview_id=preview_id, **kw)
+            LegacyCleanupPayload(library_id=self.src.id or 0, preview_id=preview_id, include=include)
         )
         assert result.success is True, result.error
         assert result.result is not None
@@ -260,7 +265,7 @@ async def test_disabled_setting_blocks_the_task_and_touches_nothing(env: _Env) -
     preview = await env.preview(_hot())
 
     result = await env.handler(_hot(enabled=False)).handle(
-        LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id)
+        LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id, include=[])
     )
     assert result.success is False and result.error == DISABLED_MESSAGE
     assert (directory / "AARM-165.nfo").exists()
@@ -283,28 +288,32 @@ async def test_task_is_limited_to_the_preview_and_single_use(env: _Env) -> None:
     preview = await env.preview(hot)
     handler = env.handler(hot)
 
-    unknown = await handler.handle(LegacyCleanupPayload(library_id=env.src.id or 0, preview_id="nope"))
+    unknown = await handler.handle(LegacyCleanupPayload(library_id=env.src.id or 0, preview_id="nope", include=[]))
     assert unknown.success is False and "预览不存在" in (unknown.error or "")
-    other = await handler.handle(LegacyCleanupPayload(library_id=env.done.id or 0, preview_id=preview.preview_id))
+    other = await handler.handle(
+        LegacyCleanupPayload(library_id=env.done.id or 0, preview_id=preview.preview_id, include=[])
+    )
     assert other.success is False and "不一致" in (other.error or "")
     expired = LegacyCleanupStore(now=lambda: datetime.now(UTC) + timedelta(hours=2))
     expired.put(preview)
     gone = await LegacyCleanupHandler(env.repo, expired, hot).handle(
-        LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id)
+        LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id, include=[])
     )
     assert gone.success is False and "过期" in (gone.error or "")
 
     await env.run(hot, preview.preview_id)
-    twice = await handler.handle(LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id))
+    twice = await handler.handle(
+        LegacyCleanupPayload(library_id=env.src.id or 0, preview_id=preview.preview_id, include=[])
+    )
     assert twice.success is False and "已经执行过" in (twice.error or "")
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_excluded_films_are_left_alone(env: _Env) -> None:
     await env.build()
-    keep_id = await env.add_film("AARM-165", "AARM-165")
+    await env.add_film("AARM-165", "AARM-165")
     keep_dir = env.leave_legacy("AARM-165")
-    await env.add_film("BBBB-001", "BBBB-001")
+    go_id = await env.add_film("BBBB-001", "BBBB-001")
     go_dir = env.src_root / "BBBB-001"
     for name in ("BBBB-001.nfo", "BBBB-001-poster.jpg"):
         _old(go_dir / name)
@@ -313,7 +322,7 @@ async def test_excluded_films_are_left_alone(env: _Env) -> None:
     preview = await env.preview(hot)
     assert [p.inputs.number for p in preview.plans] == ["AARM-165", "BBBB-001"]
 
-    result = await env.run(hot, preview.preview_id, exclude=[keep_id])
+    result = await env.run(hot, preview.preview_id, include=[go_id])
     assert (result.films, result.excluded) == (1, 1)
     assert (keep_dir / "AARM-165.nfo").exists()
     assert not go_dir.exists()
@@ -534,3 +543,159 @@ async def test_backfill_from_worklog_is_tolerant(env: _Env) -> None:
     preview = await env.preview(_hot())
     assert [p.inputs.number for p in preview.plans] == [NUMBER]
     assert directory.exists()
+
+
+# --- 复核后的修正 ---
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_other_version_in_the_source_directory_blocks_preview_and_execution(env: _Env) -> None:
+    """同一部片的另一个版本还没整理: 它的旧文件不能被挪走; 预览之后才出现也一样 (持锁后重新判定)."""
+    await env.build()
+    await env.add_film("AARM-165", NUMBER, stem="AARM-165-C")
+    directory = env.leave_legacy(names=("AARM-165-C.nfo", "AARM-165-C-poster.jpg", "poster.jpg"))
+    hot = _hot()
+    await env.organize(hot)
+
+    # 预览时就在: 整部片报告, 不清除
+    _old(directory / "AARM-165.mp4", b"another version")
+    blocked = await env.preview(hot)
+    assert blocked.plans == []
+    (reported,) = blocked.reported
+    assert reported.film_skip is LegacySkipReason.OTHER_VERSION_PRESENT
+
+    # 预览时没有, 执行前才出现: 重新判定拦下, 一个文件也不动
+    (directory / "AARM-165.mp4").unlink()
+    preview = await env.preview(hot)
+    assert len(preview.plans) == 1
+    _old(directory / "AARM-165.mp4", b"another version")
+    result = await env.run(hot, preview.preview_id)
+    assert result.moved == 0
+    assert [skip.reason for skip in result.skips] == [LegacySkipReason.OTHER_VERSION_PRESENT.value]
+    assert (directory / "AARM-165-C.nfo").exists() and (directory / "poster.jpg").exists()
+    rows = await env.repo.list_organize_history_by_source_library(env.src.id or 0)
+    assert all(row.cleaned_at is None for row in rows)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_included_films_run_and_files_changed_since_preview_are_dropped_by_the_replan(env: _Env) -> None:
+    await env.build()
+    await env.add_film()
+    directory = env.leave_legacy(names=("AARM-165.nfo", "AARM-165-poster.jpg"))
+    hot = _hot()
+    await env.organize(hot)
+    preview = await env.preview(hot)
+
+    nothing = await env.run(hot, preview.preview_id, include=[])
+    assert nothing.moved == 0 and nothing.excluded == 1
+    assert (directory / "AARM-165.nfo").exists()
+
+    preview = await env.preview(hot)
+    (directory / "AARM-165-poster.jpg").write_bytes(b"rewritten after the preview, longer")
+    result = await env.run(hot, preview.preview_id)
+    assert (directory / "AARM-165-poster.jpg").exists() and not (directory / "AARM-165.nfo").exists()
+    assert result.moved == 2 and result.skipped == 1  # NFO 与剧照挪走, 改写过的海报留下
+    rows = await env.repo.list_organize_history_by_source_library(env.src.id or 0)
+    assert rows[0].cleaned_at is None  # 有文件没清掉, 不记为已清除
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_files_that_come_back_after_a_cleanup_can_be_cleaned_again(env: _Env) -> None:
+    await env.build()
+    await env.add_film()
+    directory = env.leave_legacy(names=("AARM-165.nfo",))
+    hot = _hot()
+    await env.organize(hot)
+    preview = await env.preview(hot)
+    await env.run(hot, preview.preview_id)
+    rows = await env.repo.list_organize_history_by_source_library(env.src.id or 0)
+    assert rows[0].cleaned_at is not None
+
+    # 从回收目录还原 / 撤回: 文件回到源目录
+    _old(directory / "AARM-165.nfo")
+    again = await env.preview(hot)
+    assert [p.inputs.number for p in again.plans] == [NUMBER]
+    result = await env.run(hot, again.preview_id)
+    assert result.moved == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_vanished_source_directory_counts_as_clean_and_is_not_reported(env: _Env) -> None:
+    await env.build()
+    await env.add_film()
+    directory = env.leave_legacy(names=("AARM-165.nfo",))
+    hot = _hot()
+    await env.organize(hot)
+    for child in directory.iterdir():
+        if child.is_dir():
+            for sub in child.iterdir():
+                sub.unlink()
+            child.rmdir()
+        else:
+            child.unlink()
+    directory.rmdir()
+    preview = await env.preview(hot)
+    assert preview.plans == [] and preview.reported == [] and len(preview.clean_history_ids) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancelled_auto_cleanup_still_writes_the_worklog_row(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    await env.build()
+    await env.add_film()
+    env.leave_legacy(names=("AARM-165.nfo",))
+
+    async def cancelled(*_args: object, **_kwargs: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(OrganizeHandler, "_auto_clean", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await env.organize(_hot(after_organize=True))
+    (record,) = _records(env.done_root)
+    assert record["结果"] == "已整理"
+    assert "取消" in record["说明"]
+    assert (env.done_root / NUMBER / f"{NUMBER}.mp4").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_ignores_bad_rows_and_mismatched_numbers(env: _Env) -> None:
+    await env.build()
+    media_id = await env.add_film()
+    env.leave_legacy(names=("AARM-165.nfo",))
+    source_video = (await env.repo.get_media_file(media_id)).path  # type: ignore[union-attr]
+    await env.organize(_hot(enabled=False))
+    row = (await env.repo.list_organize_history(media_file_id=media_id))[0]
+    from sqlalchemy import delete as sql_delete
+
+    from amane.db.models import OrganizeHistory
+
+    async def forget() -> None:
+        async with env.repo._write_session() as session:
+            await session.exec(sql_delete(OrganizeHistory))
+            await session.commit()
+
+    worklog = env.done_root / WORK_LOG_FILENAME
+    original = worklog.read_text(encoding="utf-8-sig")
+    header = original.splitlines()[0]
+    await forget()
+
+    def write(*lines: str) -> None:
+        worklog.write_text("\n".join([header, *lines]) + "\n", encoding="utf-8-sig")
+
+    # 只有时间解析不了的行: 不收 (不能拿当前时间顶替整理时刻)
+    write(f"not-a-time,源库,{NUMBER},{source_video},已整理,{row.dest_path},")
+    assert await backfill_history_from_worklog(env.repo, env.src) == 0
+    # 番号和影片对不上: 不收
+    write(f"2026-01-01 00:00:00,源库,OTHER-1,{source_video},已整理,{row.dest_path},")
+    assert await backfill_history_from_worklog(env.repo, env.src) == 0
+    # 好行在前、坏行在后: 坏行盖不掉好行
+    write(
+        f"2026-01-01 00:00:00,源库,{NUMBER},{source_video},已整理,{row.dest_path},",
+        f"not-a-time,源库,{NUMBER},{tmp_other(source_video)},已整理,{row.dest_path},",
+    )
+    assert await backfill_history_from_worklog(env.repo, env.src) == 1
+    (restored,) = await env.repo.list_organize_history(media_file_id=media_id)
+    assert restored.source_path == source_video and restored.organized_at.year == 2026
+
+
+def tmp_other(path: str) -> str:
+    return str(Path(path).with_name("other.mp4"))
