@@ -593,7 +593,7 @@ def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorC
 
 class CostarStatus(StrEnum):
     ADOPTED = "adopted"
-    """至少两个独立来源 (站点组) 列了, 已补进名单."""
+    """至少两个独立来源 (站点组) 列了 (或用户采纳了), 已补进名单."""
     PENDING = "pending"
     """没补, 等人看 (``CostarReason`` 说明为什么定不下)."""
 
@@ -602,17 +602,38 @@ class CostarReason(StrEnum):
     SINGLE_SOURCE = "single_source"
     """只有一个独立来源列了他."""
     IDENTITY_AMBIGUOUS = "identity_ambiguous"
-    """名字在演员库里对应多个实体 (同名异人), 身份核对定不下是谁."""
+    """名字在演员库里对应多个互不相干的实体 (同名异人), 定不下是谁."""
+    IDENTITY_SUSPECT = "identity_suspect"
+    """演员库里这个人的站点结果身份核对 (Q108) 都不通过 (suspect / foreign), 不能当作是这个人."""
+    APPROVED = "approved"
+    """``ADOPTED`` 的原因: 用户在待审里采纳的."""
+
+
+class CostarIdentity(StrEnum):
+    """候选共演的身份核对结果 (``db.repos.costars.costar_identity_check``)."""
+
+    CONFIRMED = "confirmed"
+    SUSPECT = "suspect"
+    UNKNOWN = "unknown"
 
 
 MIN_COSTAR_GROUPS = 2
 """补进名单所需的独立来源 (站点组) 数."""
 
 
-def judge_costar(extra: ExtraCostar) -> tuple[CostarStatus, CostarReason | None]:
-    """一个主名单之外的非男共演: 身份对得上且至少两个站点组都列了才补, 其余进待审 (身份定不下优先于来源数)."""
+def judge_costar(
+    extra: ExtraCostar, identity: CostarIdentity = CostarIdentity.UNKNOWN, *, approved: bool = False
+) -> tuple[CostarStatus, CostarReason | None]:
+    """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补, 其余进待审.
+
+    身份定不下 (同名多人、或站点结果身份核对不通过) 优先于来源数.
+    """
+    if approved:
+        return CostarStatus.ADOPTED, CostarReason.APPROVED
     if extra.ambiguous:
         return CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS
+    if identity is CostarIdentity.SUSPECT:
+        return CostarStatus.PENDING, CostarReason.IDENTITY_SUSPECT
     if len(extra.groups) < MIN_COSTAR_GROUPS:
         return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
     return CostarStatus.ADOPTED, None

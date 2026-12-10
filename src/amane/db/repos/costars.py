@@ -1,38 +1,45 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from sqlmodel import col, delete, select
+from sqlmodel import col, delete, func, select
 
+from ...crawlers.parsing import fold_number
 from ...version import get_version
-from ..models import CostarRecord, CostarStatus
+from ..models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata
 from ..repo_types import _utcnow
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+APPROVED = "approved"
+"""``ADOPTED`` 行的 ``reason``: 用户在待审里采纳的 (之后重刮必补, 不随整组替换删掉); 机器按规则补入的 ``reason`` 为空."""
+
+
+def _protected(row: CostarRecord) -> bool:
+    """用户的决定 (撤回 / 采纳): 整组替换时保留."""
+    return row.status is CostarStatus.REVOKED or (row.status is CostarStatus.ADOPTED and row.reason == APPROVED)
+
+
+@dataclass(frozen=True)
+class CostarRow:
+    record: CostarRecord
+    number: str
+    title: str | None
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
     async def replace_costar_records(self, metadata_id: int, entries: Sequence[Mapping[str, Any]]) -> None:
-        """这部的共演处置记录整组替换 (``ScrapeHandler`` 写库之后调用): 每次刮削按当时的 raw 重算; 用户撤回过的行保留, 同名的新行不再写."""
+        """这部的共演处置记录整组替换 (``ScrapeHandler`` 写库之后调用): 每次刮削按当时的 raw 重算; 用户决定过的行 (撤回 / 采纳) 保留, 同名的新行不再写."""
         version = get_version()
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            revoked = set(
-                (
-                    await session.exec(
-                        select(col(CostarRecord.name)).where(
-                            col(CostarRecord.metadata_id) == metadata_id,
-                            col(CostarRecord.status) == CostarStatus.REVOKED,
-                        )
-                    )
-                ).all()
-            )
-            await session.exec(
-                delete(CostarRecord).where(
-                    col(CostarRecord.metadata_id) == metadata_id, col(CostarRecord.status) != CostarStatus.REVOKED
-                )
-            )
+            rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
+            kept = {r.name for r in rows if _protected(r)}
+            drop = [r.id for r in rows if not _protected(r) and r.id is not None]
+            if drop:
+                await session.exec(delete(CostarRecord).where(col(CostarRecord.id).in_(drop)))
             now = _utcnow()
             for entry in entries:
-                if entry["name"] in revoked:
+                if entry["name"] in kept:
                     continue
                 session.add(
                     CostarRecord(
@@ -60,18 +67,72 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 rows.all(), key=lambda r: (r.status is CostarStatus.REVOKED, r.status is CostarStatus.ADOPTED)
             )
 
+    async def list_costar_rows(
+        self, *, status: CostarStatus | None, offset: int, limit: int
+    ) -> tuple[list[CostarRow], int]:
+        """跨片的共演处置记录 (待审列表用), 按影片番号与记录 id 排; 返回 (本页, 总数)."""
+        base = select(CostarRecord, Metadata.number, Metadata.title).join(
+            Metadata, col(Metadata.id) == col(CostarRecord.metadata_id)
+        )
+        count = select(func.count()).select_from(CostarRecord)
+        if status is not None:
+            base = base.where(col(CostarRecord.status) == status)
+            count = count.where(col(CostarRecord.status) == status)
+        async with self._session() as session:
+            total = (await session.exec(count)).one()
+            rows = await session.exec(
+                base.order_by(col(Metadata.number), col(CostarRecord.id)).offset(offset).limit(limit)
+            )
+            return [CostarRow(r, number, title) for r, number, title in rows.all()], total
+
+    async def get_costar_record(self, record_id: int) -> CostarRecord | None:
+        async with self._session() as session:
+            return await session.get(CostarRecord, record_id)
+
     async def revoked_costar_names(self, metadata_id: int) -> list[str]:
         """用户撤回过的补入共演 (重刮不再补)."""
+        return await self._costar_names(metadata_id, CostarStatus.REVOKED)
+
+    async def approved_costar_names(self, metadata_id: int) -> list[str]:
+        """用户在待审里采纳的共演 (重刮时来源里有他就补进名单)."""
         async with self._session() as session:
             rows = await session.exec(
                 select(col(CostarRecord.name)).where(
-                    col(CostarRecord.metadata_id) == metadata_id, col(CostarRecord.status) == CostarStatus.REVOKED
+                    col(CostarRecord.metadata_id) == metadata_id,
+                    col(CostarRecord.status) == CostarStatus.ADOPTED,
+                    col(CostarRecord.reason) == APPROVED,
                 )
             )
             return list(rows.all())
 
+    async def _costar_names(self, metadata_id: int, status: CostarStatus) -> list[str]:
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(CostarRecord.name)).where(
+                    col(CostarRecord.metadata_id) == metadata_id, col(CostarRecord.status) == status
+                )
+            )
+            return list(rows.all())
+
+    async def set_costar_decision(self, record_id: int, decision: CostarStatus) -> CostarRecord | None:
+        """用户对一条记录的决定: ``REVOKED`` 撤回 / ``ADOPTED`` 采纳 (记 ``reason=approved``, 下次重刮补进名单). 记录不存在返回空."""
+        if decision is CostarStatus.PENDING:
+            raise ValueError("pending is not a decision")
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(CostarRecord, record_id)
+            if row is None:
+                return None
+            row.status = decision
+            row.reason = APPROVED if decision is CostarStatus.ADOPTED else None
+            row.updated_at = _utcnow()
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
     async def revoke_costar(self, metadata_id: int, name: str) -> bool:
-        """撤回一条共演记录 (已补入或待审): 置为 ``REVOKED``; 下次重刮不再补这个人. 记录不存在返回假."""
+        """按名字撤回一条共演记录 (已补入或待审): 置为 ``REVOKED``; 下次重刮不再补这个人. 记录不存在返回假."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = (
@@ -84,7 +145,61 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if row is None:
                 return False
             row.status = CostarStatus.REVOKED
+            row.reason = None
             row.updated_at = _utcnow()
             session.add(row)
             await session.commit()
             return True
+
+    async def unrevoke_costar(self, record_id: int) -> bool:
+        """撤销撤回: 删掉这条撤回记录, 下次重刮按规则重新判定. 不是撤回状态的记录不动, 返回假."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(CostarRecord, record_id)
+            if row is None or row.status is not CostarStatus.REVOKED:
+                return False
+            await session.delete(row)
+            await session.commit()
+            return True
+
+    async def costar_identity_check(self, names: Collection[str], number: str) -> dict[str, str]:
+        """候选共演在演员库里的身份核对结果 (Q108 的 ``actor_identity_records`` 与演员页作品列表), 每个名字一项:
+
+        - ``confirmed``: 命中的演员有 ``accepted`` 的站点结果, 且那个站的作品列表里有这个番号;
+        - ``suspect``: 命中的演员有判定记录, 却没有一条是 ``accepted`` (都是 suspect / foreign / held 等);
+        - ``unknown``: 演员库里没有这个人 / 没有判定记录 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
+        同名多人 (命中互不相干的实体) 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
+        """
+        entities = await self.actor_entities_with_ambiguity(names)
+        ids = sorted({i for found, _, _ in entities.values() for i in found})
+        folded = fold_number(number)
+        records: dict[int, list[ActorIdentityRecord]] = {}
+        raws: dict[int, dict[str, Any]] = {}
+        async with self._session() as session:
+            for batch in chunks(ids):
+                for rec in (
+                    await session.exec(select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(batch)))
+                ).all():
+                    records.setdefault(rec.actor_id, []).append(rec)
+                for actor_id, raw in (
+                    await session.exec(select(col(Actor.id), col(Actor.raw)).where(col(Actor.id).in_(batch)))
+                ).all():
+                    if actor_id is not None:
+                        raws[actor_id] = raw or {}
+        out: dict[str, str] = {}
+        for name in names:
+            found = entities.get(name)
+            verdict = "unknown"
+            if found is not None:
+                recs = [r for i in found[0] for r in records.get(i, ())]
+                accepted = [r for r in recs if r.status == "accepted"]
+                if any(
+                    folded
+                    in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
+                    for r in accepted
+                ):
+                    verdict = "confirmed"
+                elif recs and not accepted:
+                    verdict = "suspect"
+            out[name] = verdict
+        return out

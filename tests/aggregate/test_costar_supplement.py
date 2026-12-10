@@ -257,3 +257,128 @@ class TestEngine:
         result = await _run(crawlers)
         assert _names(result) == [A, B]
         assert result.costars == []
+
+
+def _fa(*names: str) -> list[FilmActor]:
+    return [FilmActor(name=n) for n in names]
+
+
+class TestSamePersonAndRenames:
+    """Opus 复核 C1 / C2 / H1: 新旧艺名一一配对、括号别名、两个实体、繁简都不是「多出来的人」."""
+
+    def test_renamed_pair_is_not_an_extra(self) -> None:
+        # dmm 写 木下ひまり, javlibrary 与 javbus 都写 花沢ひまり: 一对一改名, 不投票.
+        sources = [("javlibrary", _fa("花沢ひまり")), ("javbus", _fa("花沢ひまり"))]
+        assert find_extra_costars(_fa("木下ひまり", "共演甲"), [(k, [*a, *_fa("共演甲")]) for k, a in sources]) == []
+
+    def test_bracket_alias_in_any_source_links_the_names(self) -> None:
+        # local_nfo 写 Nia, dmm 写 Nia（伊東める）, javlibrary / javbus 写 伊東める.
+        sources = [("dmm", _fa("Nia（伊東める）")), ("javlibrary", _fa("伊東める")), ("javbus", _fa("伊東める"))]
+        assert find_extra_costars(_fa("Nia"), sources) == []
+
+    def test_two_entities_linked_by_display_and_alias_are_one_person(self) -> None:
+        identity = {"Nia": ActorEntity(ids=frozenset({1, 2})), "伊東める": ActorEntity(ids=frozenset({2}))}
+        sources = [("javlibrary", _fa("伊東める")), ("javbus", _fa("伊東める"))]
+        assert find_extra_costars(_fa("Nia"), sources, identity) == []
+
+    def test_traditional_and_simplified_forms_are_one_person(self) -> None:
+        sources = [("javlibrary", _fa("波多野結衣")), ("javbus", _fa("竹內真琴"))]
+        assert find_extra_costars(_fa("波多野结衣", "竹内真琴"), sources) == []
+
+    def test_ignore_uses_the_same_person_comparison(self) -> None:
+        identity = {"Nia": ActorEntity(ids=frozenset({1, 2})), "伊東める": ActorEntity(ids=frozenset({2}))}
+        sources = [("javlibrary", _fa(A, "伊東める")), ("javbus", _fa(A, "伊東める"))]
+        assert find_extra_costars(_fa(A), sources, identity, ignore=["Nia"]) == []
+        assert len(find_extra_costars(_fa(A), sources, identity)) == 1
+
+    def test_eligibility_only_looks_at_the_primary_list(self) -> None:
+        # 第二个来源与名单零交集 (误配): 即使它与第一个来源共享被补的人, 也不计票.
+        sources = [("javlibrary", _fa(A, C)), ("javbus", _fa("別人甲", C))]
+        found = find_extra_costars(_fa(A), sources)
+        assert [(e.actor.name, e.groups) for e in found] == [(C, ("javlibrary",))]
+
+    @pytest.mark.asyncio
+    async def test_engine_does_not_list_a_rename_as_a_costar(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm("木下ひまり", B)),
+            DB: MockCrawler(_film(actors=["花沢ひまり", B])),
+            BUS: MockCrawler(_film(actors=["花沢ひまり", B])),
+            AVB: MockCrawler(_film(actors=_f("木下ひまり", B))),
+        }
+        result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=[AVB])
+        assert _names(result) == ["木下ひまり", B]
+        assert result.costars == []
+
+
+class TestGatingAndSettings:
+    @pytest.mark.asyncio
+    async def test_actors_blacklist_removes_a_site_from_the_vote(self) -> None:
+        from collections import defaultdict
+
+        priority = defaultdict(lambda: [DMM, DB, BUS])
+        priority[MetadataField.ACTORS] = [DMM, BUS]  # javdb 被 field_blacklist[actors] 排除
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            BUS: MockCrawler(_film(actors=[A, B])),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+        result = await aggregate(SearchQuery(NUMBER), crawlers, priority, rescue_sites=[AVB])
+        assert _names(result) == [A, B]
+        assert result.costars == []  # javdb 不投票: 只有 avbase 一个来源时没有缺口, 也不触发
+
+    @pytest.mark.asyncio
+    async def test_front_line_alone_never_adds_and_needs_the_third_phase(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            BUS: MockCrawler(_film(actors=[A, B, C])),
+        }
+        result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=[])
+        assert result.costars == [] and result.rescue_sources == []
+
+    @pytest.mark.asyncio
+    async def test_archive_sites_are_skipped_when_only_the_costar_gap_triggers(self) -> None:
+        wb = MockCrawler(_film(actors=_f(A, B, C)))
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            "wayback_dmm": wb,
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+        result = await _run(crawlers, ["wayback_dmm", AVB])
+        assert wb.fetch_calls == []
+        report = {r["site"]: (r["status"], r["reason"]) for r in result.rescue_report}
+        assert report["wayback_dmm"] == ("skipped", "costar_archive")
+        assert _names(result) == [A, B, C]
+
+    @pytest.mark.asyncio
+    async def test_suspect_identity_goes_pending_and_confirmed_adds(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+
+        async def suspect(names):
+            return dict.fromkeys(names, "suspect")
+
+        async def confirmed(names):
+            return dict.fromkeys(names, "confirmed")
+
+        pending = await _run(crawlers, check_costar_identity=suspect)
+        assert _names(pending) == [A, B]
+        assert _costars(pending) == {C: ("pending", "identity_suspect")}
+        added = await _run(crawlers, check_costar_identity=confirmed)
+        assert _names(added) == [A, B, C]
+
+    @pytest.mark.asyncio
+    async def test_user_approved_name_is_added_with_a_single_source(self) -> None:
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            AVB: MockCrawler(_film(actors=_f(A, B))),
+        }
+        result = await _run(crawlers, approved_costars=[C])
+        assert _names(result) == [A, B, C]
+        assert _costars(result) == {C: ("adopted", "approved")}

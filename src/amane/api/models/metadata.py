@@ -15,6 +15,7 @@ from ...library.discard import ArchiveState, UnreachableCause
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
 from .comments import CommentResponse
+from .costars import CostarItem
 from .crop import CropBoxRequest
 from .media import MediaFileResponse
 from .user_tags import UserTagLinksResponse, UserTagResponse
@@ -424,21 +425,8 @@ class MetadataDiscardArchivesResponse(BaseModel):
     archives: list[DiscardArchiveStatus]
 
 
-class MetadataCostarResponse(BaseModel):
-    """名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``)."""
-
-    name: str
-    status: Literal["adopted", "pending", "revoked"]
-    """``adopted`` 已补进名单 / ``pending`` 没补 (等人看) / ``revoked`` 用户撤回, 重刮不再补."""
-    reason: Literal["single_source", "identity_ambiguous"] | None = None
-    sources: list[str] = []
-    groups: list[str] = []
-    written: dict[str, str] = {}
-    updated_at: datetime
-
-
 class MetadataCostarsResponse(BaseModel):
-    items: list[MetadataCostarResponse]
+    items: list[CostarItem]
 
 
 class MetadataCostarRevokeRequest(BaseModel):

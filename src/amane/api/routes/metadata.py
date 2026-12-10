@@ -52,7 +52,6 @@ from ..models import (
     MetadataBatchResponse,
     MetadataBatchScrapeRequest,
     MetadataBatchScrapeResponse,
-    MetadataCostarResponse,
     MetadataCostarRevokeRequest,
     MetadataCostarsResponse,
     MetadataDetailResponse,
@@ -77,6 +76,7 @@ from ..models import (
     UserTagResponse,
     to_media_file_response,
 )
+from ..support.costars import costar_item
 from ..support.feature_tags import favorited_ids
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from .saved_queries import resolve_saved_query_id_subquery
@@ -818,21 +818,10 @@ async def discard_metadata_batch(
 
 @router.get("/{metadata_id}/costars")
 async def list_costars(metadata_id: int, repo: RepoDep) -> MetadataCostarsResponse:
-    """名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了)、待审 (只有一个来源 / 身份定不下)、已撤回."""
+    """名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了, 或用户采纳)、待审 (只有一个来源 / 身份定不下)、已撤回."""
     if await repo.get_metadata(metadata_id) is None:
         raise HTTPException(status_code=404, detail="影片不存在")
-    rows = await repo.list_costar_records(metadata_id)
-    return MetadataCostarsResponse(
-        items=[
-            MetadataCostarResponse.model_validate(
-                {
-                    **row.model_dump(include={"name", "reason", "sources", "groups", "written", "updated_at"}),
-                    "status": row.status,
-                }
-            )
-            for row in rows
-        ]
-    )
+    return MetadataCostarsResponse(items=[costar_item(row) for row in await repo.list_costar_records(metadata_id)])
 
 
 @router.post("/{metadata_id}/costars/revoke")
