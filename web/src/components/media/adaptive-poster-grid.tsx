@@ -26,6 +26,13 @@ function cachedContainerWidth(): number {
 export interface PosterGridBodyProps extends PosterEntriesSource {
   /** 传入时海报显示演员出演时年龄. */
   actorBirthday?: string | null;
+  /** 传入时进入选择模式 (片库批量操作). */
+  selection?: PosterSelection;
+}
+
+export interface PosterSelection {
+  selected: ReadonlySet<number>;
+  onToggle: (id: number) => void;
 }
 
 /**
@@ -35,7 +42,7 @@ export interface PosterGridBodyProps extends PosterEntriesSource {
  * 图片比例要等加载完才知道, 首屏先按竖版比例排, 图片陆续到达后重排 (按帧合并, 见 `useRatioRefresh`).
  * 容器宽度未知时沿用上一次的测量结果 (见 `lastContainerSize`).
  */
-export function AdaptivePosterGrid({ actorBirthday, ...source }: PosterGridBodyProps) {
+export function AdaptivePosterGrid({ actorBirthday, selection, ...source }: PosterGridBodyProps) {
   const { ref, width } = useElementSize<HTMLDivElement>();
   const requestLayout = useRatioRefresh();
 
@@ -76,6 +83,9 @@ export function AdaptivePosterGrid({ actorBirthday, ...source }: PosterGridBodyP
                   imageUrl={url}
                   imageRatio={ratio}
                   onImageRatioChange={requestLayout}
+                  selectable={selection != null}
+                  selected={selection?.selected.has(item.id)}
+                  onToggleSelect={selection?.onToggle}
                 />
               </Box>
             ))}
