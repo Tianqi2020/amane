@@ -1232,7 +1232,10 @@ class NfoConfig(SettingsModel):
     )
     male_actors: bool = Field(
         default=False,
-        description="NFO 里也写男演员; 关闭时只写女演员与性别未知者 (性别以演员库为准, 路径模板的 {actress} 同此规则)",
+        description=(
+            "NFO 里也写男演员; 关闭时只写女演员与性别未知者: 演员库标男, 或演员库未定而站点 / 演员资料明确标男且没有女性证据的人不写"
+            " (路径模板的 {actress} 同此规则)"
+        ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     series_folder_check: bool = Field(

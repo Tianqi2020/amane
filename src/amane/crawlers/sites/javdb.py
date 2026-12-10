@@ -14,8 +14,9 @@ from ..parsing import extract_all_texts, extract_text, parse_western_number, sel
 def _parse_actors(html: Selector) -> list[FilmActor]:
     """演員栏: ``a.actor-female`` 为女优; 同栏无该 class 的 ``a`` 为男优.
 
-    风险: 没有 ``actor-female`` 就一律记为男. 站点改版换了 class 名时, 整批演员会被标成男,
-    而「只收女演员」的过滤会据此把她们从 NFO 与路径模板里去掉 (见 ``aggregate/actor_merge.py::infer_unlisted_males``).
+    风险: 没有 ``actor-female`` 就一律记为男. 站点改版换了 class 名时, 整批演员会被标成男; 这里的男性标注是
+    「只收女演员」判男的证据 (见 ``Repository.actor_gender_evidence``). 一个女性都没标的快照, 其男性标注不作数
+    (``aggregate/actor_merge.py::film_gender_labels``), 女性证据也一票否决, 但部分改版 (如只改了男优的标记) 仍会误判.
     """
     container = html.xpath('//strong[contains(text(),"演員")]/following-sibling::span[contains(@class,"value")][1]')
     if not container:
