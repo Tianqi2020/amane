@@ -501,8 +501,9 @@ async def test_retry_cancel_waits_for_all_units_to_release_busy(
 
     service = _retry_service(app.state.runtime)
     await service.submit(all_pending=True)
-    while len(fake.calls) < 2:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(10):
+        while len(fake.calls) < 2:
+            await asyncio.sleep(0)
     await service.cancel()
     assert service.progress.running is False
     assert service.busy_field_ids == [] and service.busy_identity_ids == []

@@ -59,7 +59,7 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 ### `field_sources`
 
-`{field_name: site_name}`, 仅记录**单源字段**的来源; 多源字段自带来源结构, 不写入. 只有非空取值才记来源, 因此为空不代表刮削失败 (判据见 [task-system.md](task-system.md)). 用途是调试多源不一致与前端展示来源, 不参与业务逻辑; 未锁定字段重新刮削后被覆盖, 锁定字段保留原来源 (见「字段锁定」).
+`{field_name: site_name}`, 仅记录**单源字段**的来源; 多源字段自带来源结构, 不写入. 只有非空取值才记来源, 因此为空不代表刮削失败 (判据见 [task-system.md](task-system.md)). 手动写入 (`WriteMode.MANUAL`: 编辑接口、助理、人工审核) 的字段记 `manual` (`MANUAL_FIELD_SOURCE`), 旧 NFO 导入的锁解开判定据此认出人工改动; 字段解锁后的自动写入改回站点. 用途是调试多源不一致与前端展示来源, 除此之外不参与业务逻辑; 未锁定字段重新刮削后被覆盖, 锁定字段保留原来源 (见「字段锁定」).
 
 `raw` 的字段名 / 类型必须与当前 `MediaMetadata` 一致 — 站点级复用会把它直接反序列化. 模型改名或改类型时, 结果列与 raw 是两份数据, 需单独的 data migration (见 [database.md](database.md) Autogenerate 盲区).
 

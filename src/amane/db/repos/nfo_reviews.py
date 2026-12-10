@@ -24,7 +24,7 @@ from ..models import (
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
-def _is_rule_decided(review: NfoFieldReview) -> bool:
+def is_rule_decided(review: NfoFieldReview) -> bool:
     """规则定值的行 (``legacy_nfo.apply_import`` 的 ``RULED`` 分支): 导入时没有加锁, 清行时也不解锁."""
     return (
         review.status is NfoReviewStatus.LLM
@@ -137,44 +137,6 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 out.update({alias: next(iter(ids)) for alias, ids in hits.items() if len(ids) == 1})
         return out
 
-    async def plan_import_lock_release(
-        self,
-        metadata_id: int,
-        fields: Collection[MetadataField],
-        *,
-        may_unlock: Callable[[Metadata, NfoFieldReview], bool],
-    ) -> tuple[set[MetadataField], set[MetadataField]]:
-        """本次由规则定值的字段 ``fields`` 里, 库里仍锁着的: 锁来自旧导入的可解开, 其余要保持; 返回 (可解开, 仍锁着). 只读.
-
-        可解开的条件: 该字段没有 ``MANUAL`` 行, 有 ``PENDING`` / ``LLM`` 行, 这些行都不是规则定值的行 (规则行当初没加锁,
-        锁是用户加的), 且 ``may_unlock`` (``legacy_nfo.import_untouched``) 对每一行为真. 没有行 / 拿不准一律保持锁定.
-        解锁本身由 ``upsert_metadata(release_locks=...)`` 与写值同一个事务完成.
-        """
-        released: set[MetadataField] = set()
-        kept: set[MetadataField] = set()
-        async with self._session() as session:
-            meta = await session.get(Metadata, metadata_id)
-            if meta is None:
-                return released, kept
-            locked = set(meta.locked_fields or [])
-            rows = (
-                await session.exec(select(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == metadata_id))
-            ).all()
-            for field in fields:
-                if str(field) not in locked:
-                    continue
-                mine = [row for row in rows if row.field == field]
-                if (
-                    mine
-                    and all(row.status is not NfoReviewStatus.MANUAL for row in mine)
-                    and not any(_is_rule_decided(row) for row in mine)
-                    and all(may_unlock(meta, row) for row in mine)
-                ):
-                    released.add(field)
-                else:
-                    kept.add(field)
-        return released, kept
-
     async def replace_nfo_reviews(
         self, metadata_id: int, reviews: Sequence[NfoFieldReview], *, keep: Collection[MetadataField] = ()
     ) -> None:
@@ -231,7 +193,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         - 只删 ``PENDING`` / ``LLM`` (大模型的判定也可能是错的); ``MANUAL`` 行保留.
         - 解锁: 旧 NFO 导入会给冲突字段加锁, 不解锁新一轮判定就写不进去. 被清行的字段, 在该片同字段没有 ``MANUAL`` 行、
           且 ``may_unlock`` (``legacy_nfo.import_untouched``: 值与来源仍是导入写下的样子) 为真时从 ``locked_fields`` 去掉; 拿不准的保持锁定.
-          规则定值的行 (``_is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
+          规则定值的行 (``is_rule_decided``) 当初没加锁, 只删行不解锁 (用户后来加的锁保留).
         - 身份审核不动: 暂扣保持到重刮经 ``record_identity`` 重新判定.
         不动条目字段值、``raw`` 旧 NFO 快照、评分 / 标签 / 译文缓存.
         """
@@ -273,7 +235,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         meta is not None
                         and (row.metadata_id, row.field) not in manual
                         and str(row.field) in (meta.locked_fields or [])
-                        and not _is_rule_decided(row)
+                        and not is_rule_decided(row)
                         and may_unlock(meta, row)
                     ):
                         meta.locked_fields = [f for f in meta.locked_fields if f != str(row.field)]

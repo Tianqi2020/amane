@@ -49,7 +49,7 @@ from ..db.models import (
     NfoReviewStatus,
     TaskGroupKind,
 )
-from ..enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
+from ..enums import Language, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     Adjudication,
     CheckedAdjudicator,
@@ -62,6 +62,7 @@ from ..llm.rulings import ruling_scope
 from ..parsing import ContentType
 from ..parsing.generated_tags import NfoTagRules
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
+from .genre_canon import DEFAULT_TAG_TARGET
 from .identity import merge_identity_findings, site_part_of
 from .legacy_nfo import (
     IDENTITY_QUESTION_FIELDS,
@@ -75,6 +76,7 @@ from .legacy_nfo import (
     metadata_update,
 )
 from .models import CacheKind, OrganizePayload, ScrapePayload
+from .untouched_context import build_untouched_context
 
 if TYPE_CHECKING:
     from ..db.models import MediaFile
@@ -244,12 +246,14 @@ class ReviewRetryService:
         *,
         get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
         get_order_rule: Callable[[ContentType], OrderRule | None] = lambda content_type: None,
+        get_tag_target: Callable[[], Language] = lambda: DEFAULT_TAG_TARGET,
         concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._repo = repo
         self._translate = translate
         self._get_tag_rules = get_tag_rules
         self._get_order_rule = get_order_rule
+        self._get_tag_target = get_tag_target
         self._get_adjudicator = get_adjudicator
         self._get_min_confidence = get_min_confidence
         self._semaphore = asyncio.Semaphore(concurrency)
@@ -511,7 +515,8 @@ class ReviewRetryService:
         order = self._get_order_rule(meta.content_type)
         if order is not None:
             # 值或来源已不是导入写下的样子 (用户手改过): 不按规则重定也不解锁, 留待人工.
-            touched = [r for r in usable if r.field in order.fields and not import_untouched(meta, r)]
+            ctx = await build_untouched_context(self._repo, meta, usable, self._get_tag_rules(), self._get_tag_target())
+            touched = [r for r in usable if r.field in order.fields and not import_untouched(meta, r, ctx)]
             for r in touched:
                 assert r.id is not None
                 await self._repo.settle_nfo_review(

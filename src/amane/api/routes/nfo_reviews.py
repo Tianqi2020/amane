@@ -10,6 +10,7 @@ from ...config import NfoConfig
 from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
 from ...db.repos import NfoReviewRow
 from ...enums import MetadataField
+from ...handlers.genre_canon import tag_target
 from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...handlers.review_retry import AdjudicatorUnavailable, ReviewRetryService
@@ -179,6 +180,7 @@ def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
             lambda field, value, number: runtime.translate_value(field, value, number),
             get_tag_rules=lambda: [runtime.config.hot.nfo.tags, NfoConfig().tags],
             get_order_rule=lambda content_type: _order_rule(runtime, content_type),
+            get_tag_target=lambda: tag_target(runtime.config.hot),
         )
     return runtime.review_retry
 
