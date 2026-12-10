@@ -74,9 +74,12 @@ def _exact(text: str) -> str:
 
 
 class TagTranslator:
-    """查表优先, 未命中才翻译并写表. 全程不抛: 失败的标签保留原文并在结果里标出."""
+    """查表优先, 未命中才翻译并写表. 全程不抛: 失败的标签保留原文并在结果里标出.
 
-    def __init__(self, repo: Repository, translator: Translator, *, persist: bool = True) -> None:
+    ``translator`` 为 ``None`` 时只查表: 表里没有的当作没拿到译名, 不问翻译器、不写表.
+    """
+
+    def __init__(self, repo: Repository, translator: Translator | None, *, persist: bool = True) -> None:
         self._repo = repo
         self._translator = translator
         self._persist = persist
@@ -144,11 +147,15 @@ class TagTranslator:
         resolved: dict[str, str | None] = {key: row.translated for key, row in known.items()}
         resolved.update({key: tag for key, tag in pending.items() if key not in known and _exact(tag) in defined})
         todo = {key: source for key, source in pending.items() if key not in resolved}
+        if self._translator is None:
+            resolved.update(dict.fromkeys(todo))
+            return resolved
         results = await asyncio.gather(*(self._ask(source, target, use_cache=use_cache) for source in todo.values()))
         resolved.update(zip(todo, results, strict=True))
         return resolved
 
     async def _ask(self, source: str, target: Language, *, use_cache: bool) -> str | None:
+        assert self._translator is not None
         try:
             raw = await self._translator.translate(source, target, MetadataField.TAGS, use_cache=use_cache)
         except Exception as e:

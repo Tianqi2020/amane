@@ -63,6 +63,7 @@ _ENGINE = "tests/aggregate/test_engine.py"
 _BEHAVIOR_NEW = "tests/config/test_settings_behavior.py"
 _SETTINGS_SOURCE = "tests/handlers/test_organize_settings_source.py"
 _LEGACY_NFO = "tests/handlers/test_legacy_nfo_import.py"
+_SOURCE_ORDER = "tests/handlers/test_source_order.py"
 _FACET_DEDUP = "tests/handlers/test_facet_dedup.py"
 _ACTOR_SCRAPE = "tests/handlers/test_actor_scrape.py"
 _WORKER = "tests/scheduler/test_worker.py"
@@ -100,6 +101,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_SCRAPER}::TestContentRoutesFiltering::test_only_routed_sites_requested",
         f"{_SCRAPER}::TestContentRoutesFiltering::test_empty_route_returns_error",
     ),
+    "scraping.preferred_sites": (f"{_SOURCE_ORDER}::test_text_anchor_prefers_configured_site",),
+    "scraping.preferred_fields": (f"{_SOURCE_ORDER}::test_preferred_fields_limit_where_anchor_applies",),
     "scraping.rescue_routes": (
         "tests/handlers/test_scrape_rescue.py::test_rescue_still_runs_after_the_user_saved_content_routes",
         "tests/handlers/test_scrape_rescue.py::test_rescue_list_is_rescue_routes_then_route_members_without_duplicates",
@@ -188,6 +191,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "nfo_import.llm_enabled": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
     "nfo_import.provider": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
+    "nfo_import.order_fields": (f"{_SOURCE_ORDER}::test_fields_outside_order_fields_still_go_to_adjudicator",),
     "nfo_import.min_confidence": (f"{_BEHAVIOR_NEW}::test_nfo_import_min_confidence_gates_llm_ruling",),
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
