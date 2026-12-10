@@ -284,8 +284,9 @@ class _VrProperty(property):
 class Metadata(SQLModel, table=True):
     __tablename__ = "metadata"  # type: ignore[assignment]
     __table_args__ = (
-        # number 唯一性大小写不敏感 (COLLATE NOCASE); 存库保留首次写入的原始大小写.
-        Index("ix_metadata_number", text("number COLLATE NOCASE"), unique=True),
+        # (number, variant) 唯一, number 大小写不敏感 (COLLATE NOCASE); 存库保留首次写入的原始大小写.
+        # 只按 number 查询仍能用这个索引的前缀.
+        Index("ix_metadata_number", text("number COLLATE NOCASE"), "variant", unique=True),
         # 列表默认排序 ORDER BY updated_at DESC, id ASC; 方向写进索引定义才不必临时排序:
         # 反向扫描升序索引得到的是 updated_at DESC, id DESC, 兜底列方向相反.
         Index("ix_metadata_updated_at_id", text("updated_at DESC"), "id"),
@@ -293,6 +294,9 @@ class Metadata(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     number: str = Field(nullable=False)
+    #: 同号不同片的区分值, 只在内部使用: 空串是主条目 (现有全部条目), 拆出的条目填年份 (如 "2009") 或序号 ("2");
+    #: 不进对外 PATCH, 不写入 NFO 与文件名. 同号的多个条目称兄弟条目 (契约见 docs/dev/data-model.md).
+    variant: str = Field(default="", sa_column=Column(String, nullable=False, server_default=text("''")))
     #: 番号类型; 只在条目创建时落定 (契约见 docs/dev/data-model.md), 不随挂载文件或后续刮削变化, 也不进对外 PATCH.
     content_type: ContentType = Field(default=ContentType.WESTERN, index=True)
 
@@ -747,6 +751,94 @@ class ActorAlias(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class ActorFieldReviewStatus(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+
+
+class ActorFieldReviewKind(StrEnum):
+    CONFLICT = "conflict"
+    """独立来源各执一词且没有作品佐证, 刮削保留库内原值."""
+    SUSPECT = "suspect"
+    """某个站点结果无作品佐证、与别的独立来源冲突、页面名字孤立, 刮削整条没用."""
+    UNVERIFIED = "unverified"
+    """采用了某个站点结果, 但页面主名不是这个演员、身份只靠页面别名撑着, 没有作品证据, 未核实."""
+
+
+class ActorFieldReview(SQLModel, table=True):
+    """演员刮削合并时多来源取值无法定论 (或有站点结果被判疑似错人) 的待审记录; 同一演员同一字段只有一行, 每次刮削整组替换待审行.
+
+    ``field`` 是 ``ActorField`` 的取值 (冲突) 或 ``source:<站点>`` (疑似错人); 审核入口尚未接入, 行只记事实.
+    """
+
+    __tablename__ = "actor_field_reviews"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("actor_id", "field", name="uq_actor_field_reviews_actor_field"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
+    field: str
+    kind: ActorFieldReviewKind
+    status: ActorFieldReviewStatus = Field(index=True)
+    candidates: dict[str, list[str]] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """取值 -> 给出它的站点."""
+    kept_value: str | int | None = Field(default=None, sa_column=Column(JSON))
+    """刮削之后库里留着的值."""
+    reason: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorIdentityRecord(SQLModel, table=True):
+    """第二层数据: 演员刮削时对每个站点结果做身份核对的判定与依据 (原始结果仍在 ``Actor.raw``, 不因判定改动).
+
+    ``(actor_id, site)`` 唯一, 每次刮削按当时的 ``raw`` 与库里影片重算并整组替换; 判定可复现、可调整规则后重算.
+    """
+
+    __tablename__ = "actor_identity_records"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("actor_id", "site", name="uq_actor_identity_records_actor_site"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
+    site: str
+    evidence: str
+    """作品证据: ``confirmed`` / ``none`` / ``foreign``."""
+    status: str
+    """合并处置: ``accepted`` / ``foreign`` / ``suspect``."""
+    common_films: int = 0
+    listed_films: int = 0
+    reason: str = ""
+    detail: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """其它依据: 页面是否列全、最早日期等."""
+    snapshot_fetched_at: str | None = None
+    """被判定的原始结果的取得时间 (``Actor.raw[site].fetched_at``)."""
+    assessed_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorCorrection(SQLModel, table=True):
+    """第二层数据: 对演员别名与字段的纠正记录 (存量核对脚本的 ``--apply``); 记下原值与依据, 可按这条记录还原."""
+
+    __tablename__ = "actor_corrections"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    batch_id: str = Field(index=True)
+    """同一次执行的批次号 (``--revert --batch`` 按它还原)."""
+    actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
+    kind: str
+    """``alias`` (别名行移出) / ``field`` (字段回退)."""
+    target: str
+    """别名, 或字段名."""
+    old_value: Any = Field(default=None, sa_column=Column(JSON))
+    """别名: 名字; 字段: ``{\"value\": 原值, \"source\": 原来源}``."""
+    new_value: Any = Field(default=None, sa_column=Column(JSON))
+    old_position: int | None = None
+    """别名原来的位置."""
+    reason: str = ""
+    evidence: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    applied_by: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
+    reverted_at: datetime | None = None
+
+
 class Director(SQLModel, table=True):
     """无影片关联时不自动删除 (孤儿清理只删没收藏的; 见 ``db/repos/orphans.py``)."""
 
@@ -1109,6 +1201,8 @@ class DuplicateResolution(StrEnum):
     """两份都保留, 被拦下的文件继续整理."""
     SOURCE_CHANGED = "source_changed"
     """已无重复 (已有文件被删除或换了条目)."""
+    DIFFERENT_FILMS = "different_films"
+    """两个文件是同号的两部不同的片: 被拦下的文件重新绑定兄弟条目, 两个文件都重新刮削."""
 
 
 class DuplicateReview(SQLModel, table=True):
@@ -1232,6 +1326,36 @@ class OrganizeIntent(SQLModel, table=True):
     """``move``: 挪动前写入, 路径提交后清除. ``sidecars_pending``: 对账已把路径补提交, 但 NFO / 链接 / 图片 / 字幕
     还没写全, 记录保留到补排的整理成功落盘才清除 (用户在启动询问里丢弃补排的整理也不会丢掉这个标记, 下次启动再排)."""
     created_at: datetime = Field(default_factory=_utcnow)
+
+
+class OrganizeHistory(SQLModel, table=True):
+    """一次成功的整理 (视频已挪到新路径并提交) 留下的持久记录: 视频从哪里来.
+
+    ``OrganizeIntent`` 提交后即清除, 没有「从哪来」的记录; 清除整理后留下的旧文件需要知道源目录, 因此另记一行.
+    只追加, 不随影片行删除而删除 (无外键): 影片行被刷新删掉后记录仍说明当时的来源. 同一文件被再次整理产生新的一行,
+    清除只认每个文件最近的一行.
+    """
+
+    __tablename__ = "organize_history"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    media_file_id: int = Field(index=True)
+    metadata_id: int | None = None
+    number: str | None = None
+    source_library_id: int = Field(index=True)
+    source_path: str
+    """整理前视频所在的路径."""
+    dest_path: str
+    """整理后视频的路径."""
+    dest_library_id: int | None = None
+    organized_at: datetime = Field(default_factory=_utcnow)
+    """整理提交的时刻; 源目录里修改时间晚于它的文件不是旧资源, 清除时跳过."""
+    cleaned_at: datetime | None = None
+    """旧文件清除完成的时刻; 空表示还没清除."""
+    cleanup_batch: str | None = None
+    """清除时挪进回收目录的批次目录名."""
+    backfilled: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    """由整理工作记录 (CSV) 补读而来, 不是整理时写下的."""
 
 
 class ScrapeProvenance(SQLModel, table=True):

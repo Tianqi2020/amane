@@ -1,0 +1,652 @@
+"""第三段的三个 wiki 类兜底来源: AV-wiki / 素人系総合 wiki (按作品) / みんなのAV (作品页).
+
+夹具是手作的最小页面, 标题等换成中性占位文字; 结构依据下列样本 (只读参考, 不在仓库里):
+- AV-wiki: ``Temp\\NAS-Emby\\q64probe\\avw_huntc024.html`` / ``avw_real923.html``
+- 素人系総合 wiki: ``Temp\\NAS-Emby\\mk-stats\\fallback\\sougou2\\{s1,s1_21}.html`` (厂牌页与号段子页)、``mk-stats\\retest\\wiki\\12.html`` (出演順)
+- みんなのAV: ``Temp\\NAS-Emby\\mk-stats\\retest\\mn\\actress25624.html`` / ``work_av323498.html``
+网络一律用假的 WebClient, 不联网.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.aggregate.models import AggregatedMetadata
+from amane.config import SiteConfig
+from amane.crawlers import host_gate
+from amane.crawlers.actor.sites.sougouwiki import SougouWikiActorCrawler, page_url
+from amane.crawlers.factory import CrawlerFactory
+from amane.crawlers.http import HttpClient
+from amane.crawlers.models import FilmActor, SearchQuery
+from amane.crawlers.sites import avwiki, sougouwiki_film
+from amane.crawlers.sites.avwiki import AvWikiCrawler, parse_work_page
+from amane.crawlers.sites.minnano_film import (
+    MinnanoFilmCrawler,
+    find_listed,
+    parse_actress_page,
+)
+from amane.crawlers.sites.minnano_film import parse_work_page as parse_minnano_work
+from amane.crawlers.sites.sougouwiki_film import (
+    SougouWikiFilmCrawler,
+    parse_table_page,
+    pick_range,
+)
+from amane.enums import ActorGender, MetadataField, SiteName
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
+from amane.parsing.file_info import ContentType
+from amane.plugins.models import SourceTrait
+
+NUMBER = "TSTA-123"
+BASE_SOUGOU = "https://seesaawiki.jp"
+
+
+def _web(pages: Mapping[str, str | RequestError]) -> tuple[AsyncMock, list[tuple[str, dict]]]:
+    """假 WebClient: 按地址给页面或抛错, 记下实际请求的 (地址, 参数)."""
+    requested: list[tuple[str, dict]] = []
+
+    async def get_text(url: str, **kwargs: object) -> str:
+        requested.append((url, kwargs))
+        answer = pages[url]
+        if isinstance(answer, RequestError):
+            raise answer
+        return answer
+
+    web = AsyncMock()
+    web.get_text.side_effect = get_text
+    return web, requested
+
+
+def _not_found(url: str) -> RequestError:
+    return RequestError(url, RequestFailure(kind=FailureKind.HTTP_STATUS, message="404", status=404))
+
+
+def _query(
+    number: str = NUMBER,
+    *,
+    actors: list[FilmActor] | None = None,
+    publisher: str | None = None,
+    studio: str | None = None,
+    content_type: ContentType | None = ContentType.CENSORED,
+) -> SearchQuery:
+    partial = AggregatedMetadata(number=number, actors=actors or [], publisher=publisher, studio=studio)
+    return SearchQuery(number, content_type=content_type, partial_result=partial)
+
+
+def _female(name: str) -> FilmActor:
+    return FilmActor(name=name, gender=ActorGender.FEMALE)
+
+
+@pytest.fixture(autouse=True)
+def _clear_sougou_cache() -> None:
+    sougouwiki_film.clear_cache()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# AV-wiki
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _avwiki_page(number: str = "TSTA-123", *, actors: tuple[str, ...] = ("試験花子", "試験二郎子")) -> str:
+    links = "".join(f'<a href="https://av-wiki.net/av-actress/x{i}/" rel="tag">{n}</a>' for i, n in enumerate(actors))
+    return (
+        '<html><body><article><header><div class="article-thumbnail text-center"><a href="x">'
+        '<img src="https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/tsta00123/tsta00123pl.jpg?f=webp" alt="t"/></a></div></header>'
+        f'<section class="article-body"><div class="blockquote-like"><p>【{number}】テスト作品の標題</p></div>'
+        '<h2>作品の概要</h2><dl class="dltable"><dt>メーカー</dt><dd>テストメーカー</dd><dt>レーベル</dt><dd>テストレーベル</dd>'
+        f"<dt>AV女優名</dt><dd>{links}</dd><dt>メーカー品番</dt><dd>{number}</dd>"
+        "<dt>FANZA品番</dt><dd>tsta00123</dd><dt>配信開始日</dt><dd>2024-01-19</dd></dl></section></article></body></html>"
+    )
+
+
+class TestAvWiki:
+    def test_traits_and_defaults(self) -> None:
+        profile = AvWikiCrawler.profile()
+        assert profile.name == SiteName.AVWIKI == "avwiki"
+        assert SourceTrait.RESCUE in profile.traits
+        assert MetadataField.ACTORS in (profile.rescue_fields or ())  # 按解析得出的字段声明
+        assert MetadataField.PLOT not in (profile.rescue_fields or ())
+
+    def test_parse_fields(self) -> None:
+        meta = parse_work_page(_avwiki_page(), "https://av-wiki.net/tsta-123/")
+        assert meta is not None
+        assert meta.number == "TSTA-123"
+        assert meta.title == "テスト作品の標題"  # 「【番号】」前缀去掉
+        assert meta.studio == "テストメーカー" and meta.publisher == "テストレーベル"
+        assert [(a.name, a.gender) for a in meta.actors] == [
+            ("試験花子", ActorGender.FEMALE),
+            ("試験二郎子", ActorGender.FEMALE),
+        ]
+        assert meta.release == "2024-01-19" and meta.release_digital == "2024-01-19"
+        assert meta.external_id == "tsta00123"
+        assert meta.source_url == "https://av-wiki.net/tsta-123/"
+        assert meta.plot is None and meta.runtime is None
+        # 封面去掉 ?f=webp, 经 DMM 图床规则给候选.
+        assert meta.thumb_urls[-1] == "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/tsta00123/tsta00123pl.jpg"
+        assert meta.poster_urls and meta.poster_urls[0].endswith("tsta00123ps.jpg")
+
+    def test_page_without_summary_table_is_none(self) -> None:
+        assert parse_work_page("<html><body>nope</body></html>", "u") is None
+
+    @pytest.mark.parametrize(
+        ("number", "url"),
+        [
+            ("TSTA-123", "https://av-wiki.net/tsta-123/"),
+            ("tsta123", "https://av-wiki.net/tsta-123/"),
+            ("300MIUM-123", "https://av-wiki.net/300mium-123/"),
+            ("not a number", None),
+        ],
+    )
+    def test_page_url(self, number: str, url: str | None) -> None:
+        assert avwiki.page_url("https://av-wiki.net", number) == url
+
+    @pytest.mark.asyncio
+    async def test_fetch_hits(self) -> None:
+        web, requested = _web({"https://av-wiki.net/tsta-123/": _avwiki_page()})
+        meta = await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert meta is not None and meta.title == "テスト作品の標題"
+        assert [url for url, _ in requested] == ["https://av-wiki.net/tsta-123/"]
+
+    @pytest.mark.asyncio
+    async def test_404_is_not_found(self) -> None:
+        url = "https://av-wiki.net/tsta-123/"
+        web, _ = _web({url: _not_found(url)})
+        with pytest.raises(SourceError) as info:
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert info.value.reason is FailureReason.NOT_FOUND
+
+    @pytest.mark.asyncio
+    async def test_page_number_must_match_the_query(self) -> None:
+        web, _ = _web({"https://av-wiki.net/tsta-123/": _avwiki_page(number="TSTA-124")})
+        with pytest.raises(SourceError) as info:
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert info.value.reason is FailureReason.NOT_FOUND
+
+    def test_only_censored_content(self) -> None:
+        crawler = AvWikiCrawler(HttpClient(web=AsyncMock()))
+        assert crawler.accepts(_query())
+        assert not crawler.accepts(_query(content_type=ContentType.UNCENSORED))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 素人系総合 wiki (按作品)
+# ---------------------------------------------------------------------------------------------------------------------
+
+LABEL = "テストレーベル"
+SUB_URL = f"{BASE_SOUGOU}/w/sougouwiki/d/%a5%b5%a5%d6%201"  # 号段子页 (任意地址, 只要是 /d/ 页)
+INDEX_URL = f"{BASE_SOUGOU}/w/sougouwiki/d/%a5%c8%a5%c3%a5%d7"
+
+
+def _label_page(*, with_ranges: bool = True, index: bool = False) -> str:
+    """厂牌页: 号段表 (前缀格 rowspan 只写在第一行)."""
+    ranges = (
+        "<table><tr><th>前缀</th><th>号段</th><th>页面</th><th>期间</th></tr>"
+        f'<tr><td rowspan="2">TSTA</td><td>001〜200</td><td><a href="{SUB_URL}">テスト 1</a></td><td>2021/02〜2021/10</td></tr>'
+        f'<tr><td>201〜400</td><td><a href="{SUB_URL}2">テスト 2</a></td><td>2021/10〜2022/05</td></tr>'
+        f'<tr><td rowspan="1">TSTB</td><td>001〜200</td><td><a href="{SUB_URL}3">テスト 3</a></td><td>2022/05〜</td></tr></table>'
+        if with_ranges
+        else ""
+    )
+    link = f'<a href="{INDEX_URL}#MAIN">テスト 作品一覧</a>' if index else ""
+    return f'<html><body><div class="user-area">{link}{ranges}</div></body></html>'
+
+
+def _sub_page(*, cast_cell: str = "<a>試験花子</a>／<a>試験二郎子</a>", number_cell: str = "TSTA-123") -> str:
+    return (
+        '<html><body><table class="edit"><thead><tr><th>NO</th><th>PHOTO</th><th>TITLE</th><th>ACTRESS</th><th>RELEASE</th>'
+        "<th>NOTE</th></tr></thead><tbody>"
+        f"<tr><td><a>{number_cell}</a></td><td></td><td>テスト作品の標題 試験花子 試験二郎子</td><td>{cast_cell}</td>"
+        "<td>2021/02/19</td><td></td></tr>"
+        "<tr><td><a>TSTA-124</a></td><td></td><td>別の作品</td><td><a>別人</a></td><td>2021/03/07</td><td></td></tr>"
+        "</tbody></table></body></html>"
+    )
+
+
+def _actor_page(
+    *,
+    names: str = "試験花子（てすとはなこ）",
+    entries: str = "2021/02/19 TSTA-123<br />テスト作品の標題<br />出演者：試験花子／試験二郎子<br />",
+) -> str:
+    return (
+        '<html><body><div class="user-area"><h3>' + names + "</h3>"
+        f'<div class="wiki-section-body-1">{entries}2020/01/01 TSTA-001<br />古い作品<br /></div></div></body></html>'
+    )
+
+
+def _redirect_page(target: str) -> str:
+    return f'<html><body><div class="user-area">リダイレクト：<a href="x">{target}</a></div></body></html>'
+
+
+def _sougou(pages: Mapping[str, str | RequestError]) -> tuple[SougouWikiFilmCrawler, list[tuple[str, dict]]]:
+    web, requested = _web(pages)
+    return SougouWikiFilmCrawler(HttpClient(web=web)), requested
+
+
+def _label_url(label: str = LABEL) -> str:
+    url = page_url(BASE_SOUGOU, label)
+    assert url is not None
+    return url
+
+
+class TestSougouWikiFilmParsing:
+    def test_traits_and_name_are_separate_from_the_actor_source(self) -> None:
+        profile = SougouWikiFilmCrawler.profile()
+        assert profile.name == SiteName.SOUGOUWIKI_FILM != SiteName.SOUGOUWIKI
+        assert SourceTrait.RESCUE in profile.traits
+
+    def test_table_rows(self) -> None:
+        page = parse_table_page(_sub_page())
+        row = page.rows[0]
+        assert row.number == "TSTA-123"
+        assert row.title == "テスト作品の標題"  # 末尾附着的演员名去掉
+        assert row.cast == ("試験花子", "試験二郎子")
+        assert row.release == "2021-02-19"
+        assert not row.ordered
+
+    @pytest.mark.parametrize("mark", ["?", "？", ""])
+    def test_question_mark_cast_means_no_actors(self, mark: str) -> None:
+        assert parse_table_page(_sub_page(cast_cell=mark)).rows[0].cast == ()
+
+    def test_ordered_mark(self) -> None:
+        page = parse_table_page(_sub_page(number_cell="TSTA-123 ※出演順"))
+        assert page.rows[0].number == "TSTA-123" and page.rows[0].ordered
+
+    def test_range_links_follow_the_rowspan_prefix(self) -> None:
+        page = parse_table_page(_label_page(index=True))
+        assert [(r.prefix, r.low, r.high) for r in page.ranges] == [
+            ("TSTA", 1, 200),
+            ("TSTA", 201, 400),
+            ("TSTB", 1, 200),
+        ]
+        assert page.index_url == INDEX_URL  # 去掉锚点
+        assert pick_range(page.ranges, "TSTA-123").url == SUB_URL  # type: ignore[union-attr]
+        assert pick_range(page.ranges, "TSTA-250").url == f"{SUB_URL}2"  # type: ignore[union-attr]
+        assert pick_range(page.ranges, "TSTB-050").url == f"{SUB_URL}3"  # type: ignore[union-attr]
+        assert pick_range(page.ranges, "TSTA-999") is None
+        assert pick_range(page.ranges, "TSTC-001") is None
+
+
+class TestSougouWikiFilmByLabel:
+    @pytest.mark.asyncio
+    async def test_label_page_then_range_page(self) -> None:
+        crawler, requested = _sougou({_label_url(): _label_page(), SUB_URL: _sub_page()})
+        meta = await crawler.fetch(_query(publisher=LABEL))
+        assert meta is not None
+        assert meta.number == "TSTA-123" and meta.title == "テスト作品の標題"
+        assert meta.release == "2021-02-19"
+        assert [(a.name, a.gender) for a in meta.actors] == [
+            ("試験花子", ActorGender.UNKNOWN),
+            ("試験二郎子", ActorGender.UNKNOWN),
+        ]
+        assert meta.source_url == SUB_URL
+        # 页名按 EUC-JP 编码取页, 并告诉客户端按 EUC-JP 解码.
+        assert [url for url, _ in requested] == [_label_url(), SUB_URL]
+        assert all(kwargs["encoding"] == "euc_jis_2004" for _, kwargs in requested)
+        assert "%a4" in _label_url().lower() or "%b" in _label_url().lower()
+
+    @pytest.mark.asyncio
+    async def test_question_mark_cast_gives_no_actors(self) -> None:
+        crawler, _ = _sougou({_label_url(): _label_page(), SUB_URL: _sub_page(cast_cell="?")})
+        meta = await crawler.fetch(_query(publisher=LABEL))
+        assert meta is not None and meta.actors == []
+
+    @pytest.mark.asyncio
+    async def test_studio_is_the_fallback_page_name(self) -> None:
+        studio = "テストメーカー"
+        crawler, requested = _sougou(
+            {_label_url(LABEL): _not_found(_label_url(LABEL)), _label_url(studio): _label_page(), SUB_URL: _sub_page()}
+        )
+        meta = await crawler.fetch(_query(publisher=LABEL, studio=studio))
+        assert meta is not None
+        assert [url for url, _ in requested] == [_label_url(LABEL), _label_url(studio), SUB_URL]
+
+    @pytest.mark.asyncio
+    async def test_at_most_three_requests(self) -> None:
+        # 厂牌页没有号段表、只有总览页链接 -> 总览页 -> 号段子页 -> 第 4 次不会发.
+        deeper = f"{SUB_URL}9"
+        index = _label_page().replace("</div>", f'<a href="{deeper}">x</a></div>')
+        pages = {
+            _label_url(): _label_page(with_ranges=False, index=True),
+            INDEX_URL: index,
+            SUB_URL: _sub_page(number_cell="TSTA-999"),
+        }
+        crawler, requested = _sougou(pages)
+        with pytest.raises(SourceError) as info:
+            await crawler.fetch(_query(publisher=LABEL))
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert len(requested) == 3
+
+    @pytest.mark.asyncio
+    async def test_no_range_table_gives_up_without_guessing_page_names(self) -> None:
+        crawler, requested = _sougou({_label_url(): _label_page(with_ranges=False)})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query(publisher=LABEL))
+        assert len(requested) == 1
+
+    @pytest.mark.asyncio
+    async def test_unencodable_label_is_skipped_without_a_request(self) -> None:
+        crawler, requested = _sougou({})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query(publisher="😀"))
+        assert requested == []
+
+    @pytest.mark.asyncio
+    async def test_label_and_range_pages_are_cached(self) -> None:
+        crawler, requested = _sougou({_label_url(): _label_page(), SUB_URL: _sub_page()})
+        await crawler.fetch(_query(publisher=LABEL))
+        again = await crawler.fetch(_query("TSTA-124", publisher=LABEL))
+        assert again is not None and again.title == "別の作品"
+        assert len(requested) == 2  # 第二部全走缓存
+
+    @pytest.mark.asyncio
+    async def test_page_row_number_must_match(self) -> None:
+        crawler, _ = _sougou({_label_url(): _label_page(), SUB_URL: _sub_page(number_cell="TSTA-122")})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query(publisher=LABEL))
+
+
+class TestSougouWikiFilmByActor:
+    @pytest.mark.asyncio
+    async def test_actor_page_listing_the_number_is_a_hit(self) -> None:
+        url = _label_url("試験花子")
+        crawler, requested = _sougou({url: _actor_page()})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None
+        assert meta.title == "テスト作品の標題" and meta.release == "2021-02-19"
+        assert [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
+        assert meta.source_url == url
+        assert len(requested) == 1
+
+    @pytest.mark.asyncio
+    async def test_redirect_page_is_followed_once(self) -> None:
+        old, new = _label_url("旧名"), _label_url("試験花子")
+        crawler, requested = _sougou({old: _redirect_page("試験花子"), new: _actor_page(names="試験花子／旧名")})
+        meta = await crawler.fetch(_query(actors=[_female("旧名")]))
+        assert meta is not None and meta.source_url == new
+        assert [u for u, _ in requested] == [old, new]
+
+    @pytest.mark.asyncio
+    async def test_double_redirect_is_not_followed(self) -> None:
+        a, b = _label_url("旧名"), _label_url("中間名")
+        crawler, requested = _sougou({a: _redirect_page("中間名"), b: _redirect_page("試験花子")})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query(actors=[_female("旧名")]))
+        assert len(requested) == 2
+
+    @pytest.mark.asyncio
+    async def test_same_name_page_without_the_number_is_not_used(self) -> None:
+        # 同名的另一个人: 演员页存在、名字一致, 但作品列表里没有本次番号 -> 不采用页上任何信息.
+        url = _label_url("試験花子")
+        crawler, _ = _sougou({url: _actor_page(entries="2019/05/05 TSTA-050<br />別人の作品<br />")})
+        with pytest.raises(SourceError) as info:
+            await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert info.value.reason is FailureReason.NOT_FOUND
+
+    @pytest.mark.asyncio
+    async def test_page_title_must_carry_the_actor_name(self) -> None:
+        url = _label_url("試験花子")
+        crawler, _ = _sougou({url: _actor_page(names="全然違う人")})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query(actors=[_female("試験花子")]))
+
+    @pytest.mark.asyncio
+    async def test_second_actor_is_tried_when_the_first_page_does_not_list_the_number(self) -> None:
+        first, second = _label_url("甲子"), _label_url("試験花子")
+        crawler, requested = _sougou(
+            {first: _actor_page(names="甲子", entries="2019/05/05 TSTA-050<br />別<br />"), second: _actor_page()}
+        )
+        meta = await crawler.fetch(_query(actors=[_female("甲子"), _female("試験花子")]))
+        assert meta is not None and meta.source_url == second
+        assert len(requested) == 2
+
+    @pytest.mark.asyncio
+    async def test_male_only_reference_uses_the_label_path(self) -> None:
+        crawler, requested = _sougou({_label_url(): _label_page(), SUB_URL: _sub_page()})
+        male = FilmActor(name="男優甲", gender=ActorGender.MALE)
+        meta = await crawler.fetch(_query(actors=[male], publisher=LABEL))
+        assert meta is not None
+        assert _label_url("男優甲") not in [u for u, _ in requested]
+
+    def test_actor_source_and_film_source_share_the_host_gate(self) -> None:
+        client = HttpClient(web=AsyncMock())
+        film = host_gate.gate_for(client, host_gate.SEESAAWIKI_HOST)
+        assert host_gate.gate_for(client, sougouwiki_film.HOST) is film
+        assert SougouWikiActorCrawler(client) is not None  # 演员来源与作品来源取的是同一个主机键
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# みんなのAV (作品页)
+# ---------------------------------------------------------------------------------------------------------------------
+
+MN = "https://www.minnano-av.com"
+SEARCH = f"{MN}/search_result.php?search_scope=actress&search_word=%E8%A9%A6%E9%A8%93%E8%8A%B1%E5%AD%90&search=Go"
+
+
+def _cid_card(href: str, cid: str, title: str) -> str:
+    link = f"https://al.dmm.co.jp/?lurl=https%3A%2F%2Fwww.dmm.co.jp%2Fdigital%2Fvideoa%2F-%2Fdetail%2F%3D%2Fcid%3D{cid}%2F&af_id=x"
+    return (
+        f'<div class="video-item"><div class="video-jacket"><a href="{href}"><img src="x.jpg"/></a>'
+        f'<a href="{link}" class="single-affiliate-link">FANZAで見る</a></div>'
+        f'<div class="video-info"><h4 class="video-title"><a href="{href}">{title}</a></h4></div></div>'
+    )
+
+
+def _actress_page(
+    *, listed: tuple[tuple[str, str, str], ...] = (("av100.html", "tsta00123", "テスト作品の標題"),)
+) -> str:
+    cards = "".join(_cid_card(*item) for item in listed)
+    rows = "".join(
+        f'<tr><td class="jacket"><a href="{href}"></a></td><td><h3 class="ttl"><a href="{href}">{title}</a></h3>'
+        '<p class="cast"><a href="actress1.html">試験花子</a> , <a href="actress2.html">試験二郎子</a></p>'
+        '<p class="cast">テストメーカー / テストレーベル</p></td><td align="center">2021/02/19</td><td>30歳</td></tr>'
+        for href, _, title in listed
+    )
+    return (
+        '<html><body><div class="act-profile"><h2>試験花子</h2></div>'
+        f'<div class="recommended-videos"><section>{cards}</section></div>'
+        f'<table class="tbllist av"><tr><th></th><th>作品タイトル</th><th>発売日</th><th>年齢</th></tr>{rows}</table></body></html>'
+    )
+
+
+def _search_page(*hrefs: tuple[str, str]) -> str:
+    rows = "".join(f'<tr><td><h2 class="ttl"><a href="{href}">{name}</a></h2></td></tr>' for href, name in hrefs)
+    return f'<html><body><table class="tbllist actress">{rows}</table></body></html>'
+
+
+def _work_page(number: str = "TSTA-123") -> str:
+    return (
+        '<html><body><p class="wiki">テスト作品の紹介文。品番TSTA-123で楽しむ。</p>'
+        '<table class="prof-table"><tr><td>作品名</td><td><h2>テスト作品の標題</h2></td></tr>'
+        f'<tr><td>品番</td><td><span class="product-code-copy"> {number} <span>📋</span></span> '
+        '<span class="copy-feedback">Copied!</span></td></tr>'
+        "<tr><td>発売日</td><td>2021年02月 19日</td></tr>"
+        '<tr><td>メーカー/レーベル</td><td><a href="/av_list.php?maker=x">テストメーカー</a> / '
+        '<a href="/av_list.php?label=y">テストレーベル</a></td></tr>'
+        "<tr><td>収録時間</td><td>150分</td></tr>"
+        '<tr><td>監督</td><td><a href="d.html">監督太郎</a></td></tr>'
+        "<tr><td>出演者</td><td><a href=../actress1.html>試験花子</a> , <a href=../actress2.html>試験二郎子</a> , "
+        "<a href=../actor9.html>男優甲</a></td></tr></table></body></html>"
+    )
+
+
+def _minnano(pages: Mapping[str, str | RequestError]) -> tuple[MinnanoFilmCrawler, list[tuple[str, dict]]]:
+    web, requested = _web(pages)
+    return MinnanoFilmCrawler(HttpClient(web=web)), requested
+
+
+def _urls(requested: list[tuple[str, dict]]) -> list[str]:
+    return [url for url, _ in requested]
+
+
+class TestMinnanoFilm:
+    def test_profile_uses_the_standard_client_policy(self) -> None:
+        profile = MinnanoFilmCrawler.profile()
+        assert profile.name == SiteName.MINNANO_FILM == "minnano_film"
+        assert SourceTrait.RESCUE in profile.traits
+        assert profile.needs_browser is False
+
+    @pytest.mark.asyncio
+    async def test_factory_builds_it_with_the_standard_client(self) -> None:
+        # 不另写熔断: 工厂照常给 auto 抓取方式的客户端 (遇盾升级到已有浏览器后端), 不预置「必须过盾」.
+        factory = CrawlerFactory(HttpClient(web=AsyncMock()))
+        crawler = await factory.get(SiteName.MINNANO_FILM)
+        assert isinstance(crawler, MinnanoFilmCrawler)
+        assert crawler.client._needs_browser is False
+        assert crawler.client._policy.mode.value == "auto"
+
+    def test_parse_actress_page_lists_cids(self) -> None:
+        works = parse_actress_page(
+            _actress_page(listed=(("av100.html", "tsta00123", "甲"), ("av101.html", "tsta00124", "乙")))
+        )
+        assert [w.href for w in works] == ["av100.html", "av101.html"]
+        assert works[0].numbers == frozenset({"TSTA-123"})
+        assert (
+            works[0].release == "2021-02-19"
+            and works[0].maker == "テストメーカー"
+            and works[0].label == "テストレーベル"
+        )
+        assert works[0].cast == ("試験花子", "試験二郎子")
+        assert find_listed(works, "TSTA-124") is works[1]
+        assert find_listed(works, "TSTA-125") is None
+
+    def test_parse_work_page(self) -> None:
+        meta = parse_minnano_work(_work_page(), f"{MN}/av100.html")
+        assert meta is not None
+        assert meta.number == "TSTA-123" and meta.title == "テスト作品の標題"
+        assert meta.release == "2021-02-19"
+        assert meta.studio == "テストメーカー" and meta.publisher == "テストレーベル"
+        assert meta.runtime == 150 and meta.directors == ["監督太郎"]
+        assert [(a.name, a.gender) for a in meta.actors] == [
+            ("試験花子", ActorGender.UNKNOWN),
+            ("試験二郎子", ActorGender.UNKNOWN),
+        ]  # 男優页 (actor<数字>.html) 的链接丢掉, 只留 actress<数字>.html
+        assert meta.plot == "テスト作品の紹介文。"  # 站点自动生成的结尾句去掉
+
+    @pytest.mark.asyncio
+    async def test_search_actress_page_work_page(self) -> None:
+        pages = {
+            SEARCH: _search_page(("actress1.html", "試験花子")),
+            f"{MN}/actress1.html": _actress_page(),
+            f"{MN}/av100.html": _work_page(),
+        }
+        crawler, requested = _minnano(pages)
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None and meta.runtime == 150
+        assert meta.source_url == f"{MN}/av100.html"
+        assert _urls(requested) == [SEARCH, f"{MN}/actress1.html", f"{MN}/av100.html"]
+
+    @pytest.mark.asyncio
+    async def test_same_name_page_that_does_not_list_the_number_is_not_used(self) -> None:
+        pages = {
+            SEARCH: _search_page(("actress1.html", "試験花子")),
+            f"{MN}/actress1.html": _actress_page(listed=(("av101.html", "tsta00999", "別の作品"),)),
+        }
+        crawler, requested = _minnano(pages)
+        with pytest.raises(SourceError) as info:
+            await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert f"{MN}/av101.html" not in _urls(requested)
+
+    @pytest.mark.asyncio
+    async def test_two_same_name_candidates_only_the_one_listing_the_number_counts(self) -> None:
+        pages = {
+            SEARCH: _search_page(("actress1.html", "試験花子"), ("actress2.html", "試験花子")),
+            f"{MN}/actress1.html": _actress_page(listed=(("av101.html", "tsta00999", "別人の作品"),)),
+            f"{MN}/actress2.html": _actress_page(),
+            f"{MN}/av100.html": _work_page(),
+        }
+        crawler, requested = _minnano(pages)
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None and meta.source_url == f"{MN}/av100.html"
+        assert f"{MN}/av101.html" not in _urls(requested)
+
+    @pytest.mark.asyncio
+    async def test_budget_exhausted_uses_the_listing_row(self) -> None:
+        # 搜索 + 两个同名候选页 = 3 次请求: 第二页列出了番号, 但没有额度取作品页, 用女优页上的列表信息 (已由外链品番核对).
+        pages = {
+            SEARCH: _search_page(("actress1.html", "試験花子"), ("actress2.html", "試験花子")),
+            f"{MN}/actress1.html": _actress_page(listed=(("av101.html", "tsta00999", "別人の作品"),)),
+            f"{MN}/actress2.html": _actress_page(),
+        }
+        crawler, requested = _minnano(pages)
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None and meta.title == "テスト作品の標題" and meta.release == "2021-02-19"
+        assert len(requested) == 3
+
+    @pytest.mark.asyncio
+    async def test_work_page_number_is_checked_again(self) -> None:
+        pages = {
+            SEARCH: _search_page(("actress1.html", "試験花子")),
+            f"{MN}/actress1.html": _actress_page(),
+            f"{MN}/av100.html": _work_page(number="TSTA-999"),
+        }
+        crawler, _ = _minnano(pages)
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query(actors=[_female("試験花子")]))
+
+    @pytest.mark.asyncio
+    async def test_exact_hit_search_that_redirects_to_the_actress_page(self) -> None:
+        direct = _actress_page().replace(
+            "<body>", f'<head><link rel="canonical" href="{MN}/actress1.html"/></head><body>'
+        )
+        pages = {SEARCH: direct, f"{MN}/av100.html": _work_page()}
+        crawler, requested = _minnano(pages)
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None
+        assert _urls(requested) == [SEARCH, f"{MN}/av100.html"]
+
+    def test_only_requested_with_actor_names(self) -> None:
+        crawler = MinnanoFilmCrawler(HttpClient(web=AsyncMock()))
+        assert crawler.accepts(_query(actors=[_female("試験花子")]))
+        assert not crawler.accepts(_query())
+        assert not crawler.accepts(SearchQuery(NUMBER))  # 没有参照
+        assert not crawler.accepts(_query(actors=[_female("試験花子")], content_type=ContentType.UNCENSORED))
+
+    @pytest.mark.asyncio
+    async def test_challenge_failures_are_not_swallowed(self) -> None:
+        # 遇盾 / 限流等「没问成」的失败照原样抛给引擎 (记成失败站), 不当作「查无此片」.
+        boom = RequestError(SEARCH, RequestFailure(kind=FailureKind.HTTP_STATUS, message="403", status=403))
+        crawler, _ = _minnano({SEARCH: boom})
+        with pytest.raises(RequestError):
+            await crawler.fetch(_query(actors=[_female("試験花子")]))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 主机门
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_host_gate_spaces_requests_of_one_host_across_users(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 1.0)
+    client = HttpClient(web=AsyncMock())
+    stamps: list[float] = []
+
+    async def call() -> None:
+        stamps.append(time.monotonic())
+
+    await host_gate.paced(client, "h.example", 0.05, call)
+    await host_gate.paced(client, "h.example", 0.05, call)
+    await host_gate.paced(client, "other.example", 0.05, call)
+    assert stamps[1] - stamps[0] >= 0.045
+    assert stamps[2] - stamps[1] < 0.045  # 另一个主机不排队
+
+
+def test_site_defaults() -> None:
+    config = SiteConfig()
+    assert config.use_proxy is True or config.use_proxy is False  # 默认值存在即可; 下面看站点默认覆盖
+    from amane.config.manager import _SITE_CONFIG_DEFAULTS
+
+    assert _SITE_CONFIG_DEFAULTS[SiteName.AVWIKI] == {"use_proxy": False, "rate_limit": 0.2}
+    assert _SITE_CONFIG_DEFAULTS[SiteName.SOUGOUWIKI_FILM] == {"use_proxy": False, "rate_limit": 0.2}
+    assert _SITE_CONFIG_DEFAULTS[SiteName.MINNANO_FILM]["rate_limit"] == pytest.approx(1 / 6)
+
+
+def test_minnano_searches_only_with_non_male_names() -> None:
+    male = FilmActor(name="男優甲", gender=ActorGender.MALE)
+    crawler = MinnanoFilmCrawler(HttpClient(web=AsyncMock()))
+    assert crawler._names(_query(actors=[male, _female("試験花子")])) == ["試験花子"]
+    assert not crawler.accepts(_query(actors=[male]))

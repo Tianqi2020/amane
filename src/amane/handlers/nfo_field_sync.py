@@ -123,7 +123,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         video = Path(media.path)
         file_info = parse_file_info(media.path, has_external_subtitle=media.has_external_subtitle)
         try:
-            genders = await self._repo.get_actor_genders(metadata.actors)
+            genders = await self._repo.get_film_actor_genders(metadata)
             return resolve_companion_paths(
                 library, metadata, video, file_info=file_info, safe_dirs=self._safe_dirs, actor_genders=genders
             ).nfo

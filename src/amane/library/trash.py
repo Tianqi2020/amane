@@ -40,6 +40,8 @@ class TrashBatchKind(StrEnum):
     DUPLICATE = "duplicate"
     RESTORE = "restore"
     POSTER_UPSCALE = "poster_upscale"
+    LEGACY_CLEANUP = "legacy_cleanup"
+    DISCARD = "discard"
     UNKNOWN = "unknown"
 
 

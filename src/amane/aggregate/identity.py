@@ -16,7 +16,7 @@ from enum import StrEnum
 from typing import Any
 
 from ..crawlers.models import MediaMetadata
-from ..enums import SiteName
+from ..enums import ActorGender, SiteName
 from .reconcile import norm_text
 
 DATE_AGREE_DAYS = 60
@@ -164,6 +164,8 @@ class SiteView:
     dates: tuple[date, ...] = ()
     runtime: int | None = None
     actors: frozenset[str] = frozenset()
+    male_actors: frozenset[str] = frozenset()
+    """``actors`` 里被标成男优的名字 (比对键); 兜底来源核对时男优不参与演员维度."""
     title_core: str = ""
     title_comparable: bool = False
     # 展示用原值 (身份待审的差异行).
@@ -186,7 +188,9 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
     for site, meta in items:
         if meta is None or site == LOCAL_NFO:
             continue
-        acc = merged.setdefault(site, {"dates": [], "runtime": None, "actors": {}, "titles": [], "release_text": None})
+        acc = merged.setdefault(
+            site, {"dates": [], "runtime": None, "actors": {}, "males": set(), "titles": [], "release_text": None}
+        )
         for value in (meta.release_physical, meta.release_digital, meta.release):
             parsed = parse_date(value)
             if parsed is not None and parsed not in acc["dates"]:
@@ -197,7 +201,10 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             acc["runtime"] = meta.runtime
         for actor in meta.actors:
             if actor.name:
-                acc["actors"].setdefault(norm_person_name(actor.name), actor.name)
+                key = norm_person_name(actor.name)
+                acc["actors"].setdefault(key, actor.name)
+                if actor.gender == ActorGender.MALE:
+                    acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
     views: list[SiteView] = []
@@ -211,6 +218,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                 dates=tuple(acc["dates"]),
                 runtime=acc["runtime"],
                 actors=frozenset(key for key in acc["actors"] if key),
+                male_actors=frozenset(key for key in acc["males"] if key),
                 title_core=core,
                 title_comparable=ok,
                 release_text=acc["release_text"],

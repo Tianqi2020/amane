@@ -40,6 +40,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
+from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     IdentityReview,
@@ -218,7 +219,12 @@ async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_d
     nfo = raw.get(NFO_SOURCE)
     if not isinstance(nfo, dict):
         return False
-    online = {key: value for key, value in raw.items() if key != NFO_SOURCE and isinstance(value, dict)}
+    # 兜底来源 (第三段) 不计票: 否则它们能凑够「几个站与 NFO 一致」而触发窄化重刮.
+    online = {
+        key: value
+        for key, value in raw.items()
+        if key != NFO_SOURCE and isinstance(value, dict) and not is_rescue_snapshot(key, value)
+    }
     names = snapshot_actor_names(nfo).union(*(snapshot_actor_names(v) for v in online.values()))
     ids = await repo.actor_ids_by_name(names)
     consistent, others = split_sites_by_nfo(nfo, online, actor_ids=ids, file_duration=file_duration)
@@ -510,7 +516,8 @@ class ReviewRetryService:
         if meta is None or not usable:
             return items(reviews, NfoRetryOutcome.SKIPPED)
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
-        raw: Mapping[str, Any] = meta.raw or {}
+        # 兜底站没被采用的字段不当证据 (借性别也一样).
+        raw: Mapping[str, Any] = evidence_raw(meta.raw or {}, meta.field_sources or {}, final_actors=meta.actors or [])
         # 与刮削同口径: order_fields 里的字段按该片类型当前来源顺序定值 (规则行), 不再问大模型.
         order = self._get_order_rule(meta.content_type)
         if order is not None:
