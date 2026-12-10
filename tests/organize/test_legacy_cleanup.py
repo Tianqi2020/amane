@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,13 +27,14 @@ from amane.organize.legacy_cleanup import (
     LegacyFile,
     LegacyKind,
     LegacySkipReason,
+    _prune_dir,
     classify_name,
     execute_film,
     plan_film,
     retain_nfo,
 )
 from amane.utils.path import path_key
-from tests.helpers import requires_symlink
+from tests.helpers import make_junction, requires_symlink
 
 ORGANIZED_AT = datetime.now(UTC)
 OLD = (ORGANIZED_AT - timedelta(days=30)).timestamp()
@@ -200,7 +202,6 @@ def test_plan_uses_snapshot_so_a_later_film_does_not_claim_shared_files(tmp_path
 def test_plan_never_touches_videos_other_films_or_work_files(tmp_path: Path) -> None:
     root = tmp_path / "lib"
     d = root / "src" / "AARM-165"
-    _write(d / "AARM-165-CD2.mp4", b"another segment")
     _write(d / "AARM-165-C.nfo")  # 别的版本 (名字不同) 的 NFO
     _write(d / "ZZZZ-999.nfo")
     _write(d / "ZZZZ-999-poster.jpg")
@@ -548,3 +549,141 @@ def test_execute_detects_same_size_rewrite_by_mtime(tmp_path: Path) -> None:
     outcome = _run(plan, tmp_path)
     assert outcome.moved == [] and path.exists()
     assert [s.reason for s in outcome.skipped] == [LegacySkipReason.CHANGED]
+
+
+# --- 同一部片的其他版本 / 分段还在源目录 ---
+
+
+@pytest.mark.parametrize("sibling", ["AARM-165.mp4", "AARM-165-CD2.mp4", "AARM-165-C.mp4"])
+def test_other_version_still_in_the_directory_blocks_the_whole_film(tmp_path: Path, sibling: str) -> None:
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    stem = "AARM-165-CD1" if sibling == "AARM-165-C.mp4" else "AARM-165-C"
+    _write(d / sibling, b"still here")
+    plan = plan_film(_inputs(root, d, stem=stem))
+    assert plan.film_skip is LegacySkipReason.OTHER_VERSION_PRESENT
+    assert plan.files == [] and plan.film_skip_detail == sibling
+
+
+def test_trailer_video_and_the_destination_video_do_not_count_as_other_versions(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)  # 里面有 AARM-165-trailer.mp4
+    inputs = _inputs(root, d, stem="AARM-165-C", dest_video=d / "AARM-165.mp4")
+    inputs.dest_video.write_bytes(b"in place")
+    plan = plan_film(inputs)
+    assert plan.film_skip is None
+    assert "AARM-165.mp4" not in _names(plan.files)
+
+
+def test_execute_refuses_when_another_version_appears_after_the_plan(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    plan = plan_film(_inputs(root, d, stem="AARM-165-C"))
+    assert plan.files
+    _write(d / "AARM-165.mp4", b"came back")
+    outcome = _run(plan, tmp_path)
+    assert outcome.moved == []
+    assert {item.reason for item in outcome.skipped} == {LegacySkipReason.OTHER_VERSION_PRESENT}
+    assert (d / "AARM-165.nfo").exists() and (d / "extrafanart" / "fanart1.jpg").exists()
+
+
+# --- 剧照 / 演员头像目录里只认图片 ---
+
+
+def test_extrafanart_only_claims_images_and_keeps_the_directory(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    d = root / "src" / "AARM-165"
+    _write(d / "AARM-165.nfo")
+    _write(d / "extrafanart" / "fanart1.jpg")
+    _write(d / "extrafanart" / "Thumbs.db")
+    for name in ("clip.mp4", "AARM-165.srt", "notes.txt"):
+        _write(d / "extrafanart" / name)
+    plan = plan_film(_inputs(root, d))
+    assert _names(plan.files) == ["AARM-165.nfo", "Thumbs.db", "fanart1.jpg"]
+    assert sorted(
+        item.path.name for item in plan.skips if item.path is not None and item.reason is LegacySkipReason.NOT_IMAGE
+    ) == [
+        "AARM-165.srt",
+        "clip.mp4",
+        "notes.txt",
+    ]
+    outcome = _run(plan, tmp_path)
+    assert outcome.failed == []
+    for name in ("clip.mp4", "AARM-165.srt", "notes.txt"):
+        assert (d / "extrafanart" / name).read_bytes() == b"old"
+    assert not (d / "extrafanart" / "fanart1.jpg").exists()
+
+
+# --- 目录链接不越界 ---
+
+
+@requires_symlink
+def test_source_directory_linking_outside_the_library_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    outside = tmp_path / "elsewhere" / "AARM-165"
+    _write(outside / "AARM-165.nfo")
+    _write(outside / "AARM-165-poster.jpg")
+    (root / "src").mkdir(parents=True)
+    link = root / "src" / "AARM-165"
+    link.symlink_to(outside, target_is_directory=True)
+    plan = plan_film(_inputs(root, link))
+    assert plan.files == []
+    assert plan.film_skip in (LegacySkipReason.OUTSIDE_LIBRARY, LegacySkipReason.LINK_IN_PATH)
+    assert (outside / "AARM-165.nfo").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 只有 Windows 有")
+def test_junction_in_the_source_path_is_refused_and_never_pruned(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    outside = tmp_path / "elsewhere" / "AARM-165"
+    _write(outside / "AARM-165.nfo")
+    (root / "src").mkdir(parents=True)
+    junction = root / "src" / "AARM-165"
+    make_junction(junction, outside)
+    plan = plan_film(_inputs(root, junction))
+    assert plan.files == []
+    assert plan.film_skip in (LegacySkipReason.OUTSIDE_LIBRARY, LegacySkipReason.LINK_IN_PATH)
+
+    # 指向库外的空目录: 目录交接点不是「空目录」, 不能被当成空文件夹删掉.
+    empty_target = tmp_path / "elsewhere" / "empty"
+    empty_target.mkdir(parents=True)
+    empty_link = root / "src" / "EMPTY"
+    make_junction(empty_link, empty_target)
+    assert _prune_dir(empty_link, TrashBatch.start(TrashBatchKind.LEGACY_CLEANUP), root) is False
+    assert empty_link.exists() and empty_target.exists()
+    assert (outside / "AARM-165.nfo").exists()
+
+
+@requires_symlink
+def test_link_to_directory_named_like_stills_is_reported_on_every_platform(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    d = root / "src" / "AARM-165"
+    d.mkdir(parents=True)
+    real = tmp_path / "elsewhere" / "stills"
+    _write(real / "a.jpg")
+    (d / "extrafanart").symlink_to(real, target_is_directory=True)
+    (d / ".actors").symlink_to(real, target_is_directory=True)
+    plan = plan_film(_inputs(root, d))
+    assert plan.files == []
+    assert [item.reason for item in plan.skips] == [LegacySkipReason.LINK, LegacySkipReason.LINK]
+
+
+# --- 原地改名整理: 新字幕不是残留 ---
+
+
+def test_in_place_rename_does_not_report_the_new_subtitle_as_leftover(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    d = root / "src" / "AARM-165"
+    _write(d / "AARM-165.nfo")
+    _write(d / "AARM-165-old.chs.srt")  # 真正的残留
+    _write(d / "AARM-165.chs.srt")  # 随去向视频新放的成品
+    dest = _write(d / "AARM-165.mp4", b"video")
+    plan = plan_film(
+        _inputs(
+            root, d, stem="AARM-165-old", dest_video=dest, protected_files=frozenset({path_key(d / "AARM-165.nfo")})
+        )
+    )
+    left = [
+        item.path.name for item in plan.skips if item.path is not None and item.reason is LegacySkipReason.SUBTITLE_LEFT
+    ]
+    assert left == ["AARM-165-old.chs.srt"]

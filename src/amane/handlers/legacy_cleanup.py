@@ -31,6 +31,7 @@ from ..organize.legacy_assets import title_key
 from ..organize.legacy_cleanup import (
     FilmInputs,
     FilmPlan,
+    LegacyFile,
     LegacySkipReason,
     SkippedItem,
     execute_film,
@@ -164,10 +165,11 @@ def _skipped_plan(inputs: FilmInputs, reason: LegacySkipReason, detail: str = ""
 
 async def _neighbour_products(
     lookup: _Lookup, directory: Path, library_ids: Sequence[int]
-) -> tuple[frozenset[str], frozenset[str]]:
+) -> tuple[frozenset[str], frozenset[str]] | None:
     """``directory`` 里每个影片按其所在库的模板算出的成品路径: (文件, 剧照目录).
 
-    原地整理时源目录就是去向目录, 这些成品绝不能被当成旧文件. 模板渲染不出的影片不贡献路径.
+    原地整理时源目录就是去向目录, 这些成品绝不能被当成旧文件. 有影片的模板渲染不出时返回 ``None``: 它的成品路径
+    未知, 无法排除, 这部片整个不清除.
     """
     files: set[str] = set()
     dirs: set[str] = set()
@@ -188,7 +190,7 @@ async def _neighbour_products(
                 paths = resolve_companion_paths(library, metadata, Path(media.path), safe_dirs=None)
             except ValueError as exc:
                 logger.warning("legacy cleanup: companion paths not resolvable", path=media.path, error=str(exc))
-                continue
+                return None
             files.update(path_key(p) for p in (paths.nfo, paths.thumb, paths.poster, paths.fanart, paths.trailer))
             dirs.add(path_key(paths.extrafanart_dir))
     return frozenset(files), frozenset(dirs)
@@ -260,9 +262,13 @@ async def plan_history_rows(
             plans.append(_skipped_plan(inputs, *failure))
             continue
         directory = source_video.parent
-        protected_files, protected_dirs = await _neighbour_products(
+        products = await _neighbour_products(
             lookup, directory, [source_library.id or row.source_library_id, media.library_id]
         )
+        if products is None:
+            plans.append(_skipped_plan(inputs, LegacySkipReason.NEIGHBOUR_UNRESOLVED, str(directory)))
+            continue
+        protected_files, protected_dirs = products
         known = set(known_by_dir.get(path_key(directory), frozenset()))
         known.add(title_key(source_video.stem))
         plans.append(
@@ -292,6 +298,11 @@ async def _media_problem(
     if await lookup.library(media.library_id) is None:
         return LegacySkipReason.LIBRARY_MISSING, ""
     return None
+
+
+def is_vanished_source(plan: FilmPlan) -> bool:
+    """源目录已经不存在 (无读取错误): 没有旧文件可清, 不属于要报告的「不清除」."""
+    return plan.film_skip is LegacySkipReason.SOURCE_DIR_MISSING and not plan.film_skip_detail
 
 
 def known_titles_by_dir(rows: Sequence[OrganizeHistory]) -> dict[str, frozenset[str]]:
@@ -335,17 +346,22 @@ async def backfill_history_from_worklog(repo: Repository, source_library: Librar
         if target is None:
             continue
         rows = await _read_worklog(Path(target.path) / WORK_LOG_FILENAME)
-        latest: dict[str, list[str]] = {}
+        latest: dict[str, tuple[list[str], datetime]] = {}
         for row in rows[1:]:
             if len(row) < 6 or row[1] != source_library.name or row[4] not in ("已整理", "纠错移出"):
                 continue
-            if not row[3] or not row[5] or not is_descendant(row[3], source_root):
+            organized_at = _local_time(row[0])
+            # 坏行 (时间解析不了、路径缺失、不在源库内) 一律不收, 也就不会盖掉同一去向路径上的好行.
+            if organized_at is None or not row[3] or not row[5] or not is_descendant(row[3], source_root):
                 continue
-            latest[path_key(row[5])] = row
-        for row in latest.values():
+            latest[path_key(row[5])] = (row, organized_at)
+        for row, organized_at in latest.values():
             try:
                 media = await repo.get_media_file_by_path(row[5])
                 if media is None or media.id is None or await repo.list_organize_history(media_file_id=media.id):
+                    continue
+                if media.number and row[2] and media.number.casefold() != row[2].casefold():
+                    logger.warning("legacy cleanup: worklog number differs", row=row, number=media.number)
                     continue
                 await repo.add_organize_history(
                     media_file_id=media.id,
@@ -355,7 +371,7 @@ async def backfill_history_from_worklog(repo: Repository, source_library: Librar
                     source_path=row[3],
                     dest_path=media.path,
                     dest_library_id=media.library_id,
-                    organized_at=_local_time(row[0]) or datetime.now(UTC),
+                    organized_at=organized_at,
                     backfilled=True,
                 )
                 added += 1
@@ -372,7 +388,8 @@ async def build_preview(
     await backfill_history_from_worklog(repo, library)
     rows = await repo.list_organize_history_by_source_library(library.id)
     latest = {row.media_file_id: row for row in rows}
-    pending = [row for row in latest.values() if row.cleaned_at is None]
+    pending = list(latest.values())  # 已清除过的也重新判定: 还原或撤回后文件又回来了, 仍可清除
+    was_cleaned = {row.id or 0 for row in pending if row.cleaned_at is not None}
     plans = await plan_history_rows(
         repo,
         pending,
@@ -389,6 +406,10 @@ async def build_preview(
     for plan in plans:
         if plan.files:
             preview.plans.append(plan)
+        elif is_vanished_source(plan):
+            preview.clean_history_ids.append(plan.inputs.history_id)  # 源目录已不在: 没有旧文件, 算清干净
+        elif plan.inputs.history_id in was_cleaned and not plan.skips:
+            continue  # 早先清除过, 现在只是影片后来变动 (被删、再挪走等): 不再每次报告
         elif plan.film_skip is not None or plan.skips:
             preview.reported.append(plan)
         else:
@@ -465,7 +486,7 @@ async def run_plans(
         summary.skips.extend((inputs.number, item) for item in (*outcome.skipped, *outcome.failed))
         if outcome.batch:
             batches[outcome.batch] = None
-        if len(outcome.moved) == len(plan.files) and not outcome.skipped and not outcome.failed:
+        if len(outcome.moved) == len(plan.files) and not outcome.skipped and not outcome.failed and not plan.incomplete:
             try:
                 await repo.mark_organize_history_cleaned([inputs.history_id], batch=outcome.batch)
             except Exception as exc:
@@ -503,6 +524,50 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
     def _hot(self) -> HotSettings:
         return self._hot_source.hot() if self._hot_source is not None else self._config
 
+    async def _replan(
+        self, library: Library, chosen: Sequence[FilmPlan], hot: HotSettings
+    ) -> tuple[list[FilmPlan], list[tuple[str | None, SkippedItem]]]:
+        """持锁后对选中的影片重新判定 (预览之后数据库与磁盘都可能变), 与预览列出的文件取交集.
+
+        重新判定不通过的影片整部跳过并报告; 文件不在预览里、或大小 / 修改时间与预览不同的一律不动.
+        """
+        skips: list[tuple[str | None, SkippedItem]] = []
+        if not chosen:
+            return [], skips
+        assert library.id is not None
+        rows = await self._repo.list_organize_history_by_ids([plan.inputs.history_id for plan in chosen])
+        all_rows = await self._repo.list_organize_history_by_source_library(library.id)
+        fresh_plans = await plan_history_rows(
+            self._repo,
+            rows,
+            source_library=library,
+            video_extensions=frozenset(hot.watcher.media_extensions),
+            known_by_dir=known_titles_by_dir(all_rows),
+        )
+        fresh = {plan.inputs.history_id: plan for plan in fresh_plans}
+        plans: list[FilmPlan] = []
+        for old in chosen:
+            new = fresh.get(old.inputs.history_id)
+            if new is None or new.film_skip is not None:
+                reason = (
+                    new.film_skip if new is not None and new.film_skip is not None else LegacySkipReason.MEDIA_MISSING
+                )
+                detail = new.film_skip_detail if new is not None else ""
+                skips.append((old.inputs.number, SkippedItem(reason, None, detail)))
+                continue
+            seen = {path_key(item.path): item for item in new.files}
+            keep: list[LegacyFile] = []
+            for item in old.files:
+                current = seen.get(path_key(item.path))
+                if current is not None and (current.size, current.mtime_ns) == (item.size, item.mtime_ns):
+                    keep.append(item)
+                else:
+                    skips.append(
+                        (old.inputs.number, SkippedItem(LegacySkipReason.CHANGED, item.path, "重新判定时与预览不一致"))
+                    )
+            plans.append(replace(new, files=keep, incomplete=len(keep) != len(old.files)))
+        return plans, skips
+
     async def handle(self, payload: LegacyCleanupPayload) -> TaskResult[LegacyCleanupResult]:
         hot = self._hot()
         if not hot.legacy_cleanup.enabled:
@@ -527,9 +592,10 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             if preview.executed:
                 return TaskResult(success=False, error="该预览已经执行过, 请重新生成预览后再确认")
             preview.executed = True
-            excluded_ids = set(payload.exclude)
-            plans = [plan for plan in preview.plans if plan.inputs.media_file_id not in excluded_ids]
-            excluded = len(preview.plans) - len(plans)
+            included_ids = set(payload.include)
+            chosen = [plan for plan in preview.plans if plan.inputs.media_file_id in included_ids]
+            excluded = len(preview.plans) - len(chosen)
+            plans, replan_skips = await self._replan(library, chosen, hot)
             batch = TrashBatch.start(TrashBatchKind.LEGACY_CLEANUP)
             await self.report_progress(0, len(plans), "legacy_cleanup")
             summary = await run_plans(
@@ -540,13 +606,14 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
                 remove_empty_dirs=hot.legacy_cleanup.remove_empty_dirs,
                 progress=self.report_progress,
             )
+            summary.skips.extend(replan_skips)
             if preview.clean_history_ids:
                 await self._repo.mark_organize_history_cleaned(preview.clean_history_ids, batch=None)
             await self.report_progress(len(plans), len(plans), "done")
 
         skips = [
             LegacyCleanupSkip(
-                reason=item.reason.value,
+                reason=item.reason,
                 number=number,
                 path=str(item.path) if item.path is not None else None,
                 detail=item.detail,
@@ -569,6 +636,7 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
         return TaskResult(
             True,
             result=LegacyCleanupResult(
+                library_id=library.id,
                 films=summary.films,
                 moved=summary.moved,
                 moved_bytes=summary.moved_bytes,
@@ -612,7 +680,10 @@ async def clean_after_organize(
     )
     summary = RunSummary()
     for plan in plans:
-        if plan.film_skip is not None:
+        if is_vanished_source(plan):
+            await repo.mark_organize_history_cleaned([plan.inputs.history_id], batch=None)
+            plan.film_skip = None
+        elif plan.film_skip is not None:
             summary.skips.append((plan.inputs.number, SkippedItem(plan.film_skip, None, plan.film_skip_detail)))
     runnable = [plan for plan in plans if plan.film_skip is None]
     if runnable:

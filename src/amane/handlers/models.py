@@ -15,6 +15,7 @@ from ..db.repo_types import FacetRename
 from ..enums import DownloadableResource
 from ..llm.failures import TranslationFailureKind
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
+from ..organize.legacy_cleanup import LegacySkipReason
 from ..parsing import ContentType, infer_content_type
 from ..utils.path import is_descendant, is_resolved_path, resolved_path
 
@@ -368,14 +369,11 @@ class LegacyCleanupPayload(BaseModel):
 
     library_id: int = Field(description="预览所属的源媒体库 ID")
     preview_id: str = Field(description="后端生成的预览标识; 不存在或已过期则失败")
-    exclude: list[int] = Field(
-        default_factory=list, description="不清除的影片 (媒体文件 ID); 其余预览里列出的影片全部清除"
-    )
+    include: list[int] = Field(description="要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动")
 
 
 class LegacyCleanupSkip(BaseModel):
-    reason: str
-    """``organize.legacy_cleanup.LegacySkipReason`` 的值."""
+    reason: LegacySkipReason
     number: str | None = None
     path: str | None = None
     detail: str = ""
@@ -387,6 +385,8 @@ LEGACY_CLEANUP_SKIP_LIMIT = 200
 
 class LegacyCleanupResult(BaseModel):
     type: Literal[TaskType.LEGACY_CLEANUP] = TaskType.LEGACY_CLEANUP
+    library_id: int = 0
+    """源媒体库; 挪走的文件到这个库的旧图片回收站还原."""
     films: int = 0
     """挪走了文件的影片数."""
     moved: int = 0
@@ -398,7 +398,7 @@ class LegacyCleanupResult(BaseModel):
     """复验没通过 / 留底失败而没挪的文件数 (逐条见 ``skips``)."""
     failed: int = 0
     excluded: int = 0
-    """用户取消勾选的影片数."""
+    """预览里有、但没有被选中的影片数."""
     batches: list[str] = Field(default_factory=list)
     """文件挪进的回收批次目录名 (源库 ``.amane_trash`` 下); 到回收目录面板还原."""
     skips: list[LegacyCleanupSkip] = Field(default_factory=list)

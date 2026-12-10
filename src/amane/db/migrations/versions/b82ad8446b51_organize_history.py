@@ -1,7 +1,7 @@
 """organize_history: 整理成功后持久留下「视频从哪来」, 供清除源目录里的旧文件
 
 Revision ID: b82ad8446b51
-Revises: 88252ef6b046
+Revises: 7192fb1c478c
 Create Date: 2026-12-09 21:48:02.772057
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b82ad8446b51"
-down_revision: str | None = "88252ef6b046"
+down_revision: str | None = "7192fb1c478c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

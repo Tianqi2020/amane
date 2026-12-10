@@ -165,22 +165,23 @@
       "moved": "Moved {{count}} files to the recycle folder ({{size}})",
       "films": "{{count}} films",
       "dirsRemoved": "{{count}} empty folders removed",
-      "excluded": "{{count}} unchecked",
+      "excluded": "{{count}} not selected",
       "skipped": "{{count}} skipped",
       "failed": "{{count}} failed",
-      "batches": "Recycle batches (restore under library Cleanup, recycle folder): {{batches}}",
-      "moved_one": "result.legacyCleanup.moved",
-      "moved_other": "result.legacyCleanup.moved",
-      "films_one": "result.legacyCleanup.films",
-      "films_other": "result.legacyCleanup.films",
-      "dirsRemoved_one": "result.legacyCleanup.dirsRemoved",
-      "dirsRemoved_other": "result.legacyCleanup.dirsRemoved",
-      "excluded_one": "result.legacyCleanup.excluded",
-      "excluded_other": "result.legacyCleanup.excluded",
-      "skipped_one": "result.legacyCleanup.skipped",
-      "skipped_other": "result.legacyCleanup.skipped",
-      "failed_one": "result.legacyCleanup.failed",
-      "failed_other": "result.legacyCleanup.failed"
+      "batches": "Moved into recycle batches: {{batches}}",
+      "moved_one": "Moved {{count}} file to the recycle folder ({{size}})",
+      "moved_other": "Moved {{count}} files to the recycle folder ({{size}})",
+      "films_one": "{{count}} film",
+      "films_other": "{{count}} films",
+      "dirsRemoved_one": "{{count}} empty folder removed",
+      "dirsRemoved_other": "{{count}} empty folders removed",
+      "excluded_one": "{{count}} film not selected",
+      "excluded_other": "{{count}} films not selected",
+      "skipped_one": "{{count}} skipped",
+      "skipped_other": "{{count}} skipped",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "openTrash": "Restore in Old image trash"
     },
     "organize": {
       "organized": "Organized {{count}}",
@@ -211,7 +212,13 @@
         "segments_pending": "Other parts of this multi-part copy are not scraped yet; auto organize waits and resumes once they are (manual organize is not held)"
       },
       "conflictsTruncated_one": "{{count}} more not listed — see the task log",
-      "conflictsTruncated_other": "{{count}} more not listed — see the task log"
+      "conflictsTruncated_other": "{{count}} more not listed — see the task log",
+      "legacyCleaned": "Legacy files cleared {{count}}",
+      "legacyProblems": "Legacy cleanup incomplete {{count}} films",
+      "legacyCleaned_one": "Legacy files cleared {{count}}",
+      "legacyCleaned_other": "Legacy files cleared {{count}}",
+      "legacyProblems_one": "Legacy cleanup incomplete for {{count}} film",
+      "legacyProblems_other": "Legacy cleanup incomplete for {{count}} films"
     },
     "detailTruncated": "Truncated",
     "loadFailed": "Failed to load details",
@@ -659,9 +666,9 @@
         "label": "Preview ID",
         "description": "Produced by the library page preview; a hand-typed value matches no preview and the task fails"
       },
-      "exclude": {
-        "label": "Films to keep",
-        "description": "Films unchecked in the preview (media file IDs)"
+      "include": {
+        "label": "Films to clear",
+        "description": "Films checked in the preview (media file IDs); only listed films that are in the preview are processed"
       }
     },
     "delete": {

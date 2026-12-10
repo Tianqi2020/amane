@@ -147,10 +147,11 @@
       "moved": "已挪进回收目录 {{count}} 个文件 ({{size}})",
       "films": "{{count}} 部片",
       "dirsRemoved": "删除空目录 {{count}} 个",
-      "excluded": "取消勾选 {{count}} 部",
+      "excluded": "未选中 {{count}} 部",
       "skipped": "跳过 {{count}} 个",
       "failed": "失败 {{count}} 个",
-      "batches": "回收批次 (到媒体库的清理 → 回收目录还原): {{batches}}"
+      "batches": "已挪进回收批次: {{batches}}",
+      "openTrash": "到旧图片回收站还原"
     },
     "organize": {
       "organized": "已整理 {{count}}",
@@ -168,7 +169,9 @@
         "identity_unconfirmed": "视频是不是这部片待确认 (旧 NFO 与网上数据差别很大, 或片长与标称不符)",
         "segments_pending": "这份多段副本还有分段没刮削, 自动整理暂缓, 刮完后自动补排 (手动整理不受限)"
       },
-      "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志"
+      "conflictsTruncated": "另有 {{count}} 条未列出, 见任务日志",
+      "legacyCleaned": "清除旧文件 {{count}} 个",
+      "legacyProblems": "旧文件清除未做完 {{count}} 部"
     },
     "detailTruncated": "已截断",
     "loadFailed": "详情加载失败",
@@ -595,9 +598,9 @@
         "label": "预览标识",
         "description": "媒体库页面的预览产出; 手动填写不会命中任何预览, 任务会失败"
       },
-      "exclude": {
-        "label": "不清除的影片",
-        "description": "预览里取消勾选的影片 (媒体文件 ID)"
+      "include": {
+        "label": "要清除的影片",
+        "description": "预览里勾选的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片"
       }
     },
     "delete": {

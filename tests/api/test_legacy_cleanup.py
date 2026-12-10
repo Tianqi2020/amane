@@ -37,7 +37,7 @@ async def _library(client: AsyncClient, root: Path) -> int:
 
 
 def _submission(library_id: int) -> dict[str, object]:
-    return {"type": "legacy_cleanup", "library_id": library_id, "preview_id": "nope"}
+    return {"type": "legacy_cleanup", "library_id": library_id, "preview_id": "nope", "include": []}
 
 
 def test_defaults_are_all_off_except_empty_dir_removal() -> None:
