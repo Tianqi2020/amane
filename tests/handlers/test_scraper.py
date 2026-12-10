@@ -1688,7 +1688,7 @@ class TestScrapeUnmask:
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):
-        """重刮整部替换记录; 锁定字段库里仍是旧值, 不留它的记录."""
+        """重刮后当前记录换成这次的判定; 锁定字段库里仍是旧值, 不留它的记录; 关闭后当前记录全部取代."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
         payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
         await _unmask_handler(repo, resource_store).handle(payload)

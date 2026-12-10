@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -436,6 +437,33 @@ async def test_restore_with_missing_archive_requires_clear_only(
     assert cleared.success is True and cleared.result is not None and cleared.result.cleared_only is True
     assert (await case.refreshed()).discarded_at is None
     assert not case.videos[0].exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_only_rechecks_archives_at_execution(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None
+    payload = DiscardRestorePayload(metadata_id=case.metadata.id, clear_only=True)
+
+    # 提交时包不在, 执行时包还在 (或回来了): 不清状态
+    refused = await case.restore().handle(payload)
+    assert refused.success is False and "仍在原位置" in (refused.error or "")
+    assert (await case.refreshed()).discarded_at is not None
+    assert case.archives() != []
+
+    # 盘不可达 (等待上传文件夹访问不了): 判不了的不当成缺失, 不清状态
+    for archive in case.archives():
+        archive.unlink()
+    shutil.rmtree(case.root)
+    unreachable = await case.restore().handle(payload)
+    assert unreachable.success is False and "等待上传文件夹不存在" in (unreachable.error or "")
+    assert (await case.refreshed()).discarded_at is not None
+
+    # 恢复可达且包确实不在: 才清状态
+    case.root.mkdir()
+    cleared = await case.restore().handle(payload)
+    assert cleared.success is True and (await case.refreshed()).discarded_at is None
 
 
 @pytest.mark.asyncio(loop_scope="function")

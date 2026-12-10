@@ -47,6 +47,7 @@ from ..llm.failures import (
     collect_failures,
 )
 from ..llm.protocol import TranslationOutputs
+from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..media import materialize_images
 from ..net.errors import FailureReason
 from ..observability import current
@@ -56,7 +57,7 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import strip_promo_boilerplate
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
-from .actor_stage_name import is_actor_scraped
+from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .conflict_rules import RuleContext, apply_conflict_rules, apply_fallback_rules, genders_from_raw
 from .duration_review import check_durations, release_completed_copy
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
@@ -178,6 +179,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return self._adjudicator
 
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
+        # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
+        with ruling_scope(media_file_id=payload.media_file_id, force=payload.readjudicate):
+            return await self._handle(payload)
+
+    async def _handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
 
         # 聚合 (站点路由、字段语言、旧 NFO 门槛) 与旧 NFO 裁决器同站点工厂一样是处理器构造时那一代, 用 ``_config`` 而不经
@@ -470,9 +476,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
         assert meta.id is not None
+        await attach_scope_metadata(meta.id)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
-        await self._repo.replace_unmask_records(
+        await self._repo.record_unmask(
             meta.id,
             [item for item in unmasked if item.field not in locked],
             tags=None if str(MetadataField.TAGS) in locked else restored_tags,
@@ -998,19 +1005,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         跳过已有站点快照者 (快照可复用); 只有 sougouwiki 的艺名核对快照不算.
         ``priority=-1``: 批量产生的演员任务不能抢占影片任务.
         """
-        if not self._hot().actor_scraping.auto_scrape or not actor_names:
+        if not actor_names:
             return []
         try:
             actors = await self._repo.get_actors_by_names(actor_names)
             return [
                 FollowupTask(
-                    key=f"actor-scrape:{actor.id}",
+                    key=f"actor-scrape:{actor_id}",
                     task_type=TaskType.ACTOR_SCRAPE,
-                    payload=ActorScrapePayload(actor_id=actor.id).model_dump(mode="json"),
-                    priority=-1,
+                    payload=ActorScrapePayload(actor_id=actor_id).model_dump(mode="json"),
+                    priority=ACTOR_FOLLOWUP_PRIORITY,
                 )
-                for actor in actors
-                if actor.id is not None and not is_actor_scraped(actor.raw)
+                for actor_id in actors_needing_scrape(self._hot(), actors)
             ]
         except Exception:
             current().warning("failed to build actor scrape followups", actors=actor_names)

@@ -111,6 +111,8 @@ class ScrapePayload(BaseModel):
     legacy_nfo: bool = Field(default=False, exclude_if=lambda v: not v)
     """未开启时不序列化, 普通刮削的任务载荷保持原样. 同时读取视频旁的旧 NFO, 与网上结果逐字段比对; 冲突经大模型裁决, 不能裁决的转人工审核."""
     reimport_reset: bool = Field(default=False, exclude_if=lambda v: not v)
+    readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
+    """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
     """「重新开始」重提的刮削带上: 旧 NFO 导入成功之后、写库之前, 清掉该片上一轮的字段审核 (待审 / 大模型判定的) 并给来自导入的锁解锁, 让新一轮判定写得进去.
     旧 NFO 找不到或解析失败 (退回普通刮削) 时什么也不动. 默认关, 旧载荷照常加载."""
 
@@ -395,7 +397,7 @@ TEST_MODE_UNDO_REPORT_LIMIT = 200
 
 
 class DiscardPayload(BaseModel):
-    """弃置一部影片: 其全部挂载文件打成 rar 放进等待上传文件夹, 再从媒体库移走. 只经 `POST /metadata/{id}/discard` 提交."""
+    """弃置一部影片: 其全部挂载文件打成 rar 放进等待上传文件夹, 再从媒体库移走. 只经 `POST /metadata/{id}/discard` 与 `POST /metadata/discard/batch` 提交 (批量归入同一个任务组)."""
 
     metadata_id: int = Field(description="要弃置的影片条目 ID")
     reasons: list[str] = Field(default_factory=list, description="弃置原因 (预设与自填)")
@@ -418,7 +420,12 @@ class DiscardResult(BaseModel):
 
 
 class DiscardRestorePayload(BaseModel):
-    """撤销弃置. ``clear_only`` 为真时不解压, 只清除弃置状态 (压缩包已不在时由用户确认). 只经 `POST /metadata/{id}/discard/restore` 提交."""
+    """撤销弃置. ``clear_only`` 为真时不解压, 只清除弃置状态.
+
+    只经 `POST /metadata/{id}/discard/restore` 与 `POST /metadata/discard/restore/batch` 提交. 入口按压缩包现状判断过,
+    执行时处理器在清状态前用同一套判断再核对一次: 只要还有压缩包在原位置, 或者判不了 (盘符 / 共享无法访问、等待上传文件夹没了、路径不在当前设置的等待上传文件夹下面),
+    任务就以失败结束、不清状态 (清掉记录会让压缩包没人指向). 记录已损坏或没有压缩包时照常清除.
+    """
 
     metadata_id: int = Field(description="要撤销弃置的影片条目 ID")
     clear_only: bool = Field(default=False, description="只清除弃置状态, 不解压放回")
