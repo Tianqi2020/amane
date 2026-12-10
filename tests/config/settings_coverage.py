@@ -68,6 +68,7 @@ _ACTOR_SCRAPE = "tests/handlers/test_actor_scrape.py"
 _WORKER = "tests/scheduler/test_worker.py"
 _WORKER_SWAP = "tests/api/test_worker_swap.py"
 _TRANSLATOR = "tests/llm/test_translator.py"
+_UNMASK = "tests/aggregate/test_unmask.py"
 _DISCARD = "tests/handlers/test_discard.py"
 _SCAN = "tests/library/test_scan.py"
 _CRON = "tests/scheduler/test_cron.py"
@@ -121,6 +122,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.route_by_number": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_route_off_means_unrestricted",
     ),
+    "scraping.site_config.*.fallback_route": ("tests/aggregate/test_prefix_fallback.py::test_fallback_switch_off",),
     "scraping.site_config.*.extra_number_prefixes": (
         f"{_NUMBER_ROUTING}::TestCrawlerAccepts::test_extra_prefix_extends_table",
     ),
@@ -330,6 +332,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "schedule.payload.rescrape": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.semantic_index": (f"{_CRON}::test_due_semantic_schedule_enqueues_index_task",),
     "schedule.payload.series_refresh": (f"{_CRON}::test_due_series_refresh_schedule_enqueues_task",),
+    "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
+    "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
+    "unmask.maker_masks": (f"{_UNMASK}::test_options",),
 }
 
 EXEMPT: dict[str, str] = {
