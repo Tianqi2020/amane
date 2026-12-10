@@ -736,6 +736,14 @@ export type ApprovalsRow = {
 };
 
 /**
+ * ArchiveState
+ *
+ * 压缩包现在的状态. 判不出来的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失:
+ * 缺失会让用户只清状态, 记录一丢压缩包就没人指向了.
+ */
+export type ArchiveState = 'present' | 'missing' | 'unreachable' | 'relocated';
+
+/**
  * Body_install_plugin
  */
 export type BodyInstallPlugin = {
@@ -1636,6 +1644,31 @@ export type DiscardArchiveStatus = {
      * Exists
      */
     exists: boolean;
+    /**
+     * present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 (原因见 cause); relocated 路径不在当前等待上传文件夹下面 (设置改过), 判不了
+     */
+    state: ArchiveState;
+    /**
+     * state 为 unreachable 时: root_unset 没设置等待上传文件夹; root_missing 它不存在; disk_offline 盘符或共享未连接
+     */
+    cause?: UnreachableCause | null;
+};
+
+/**
+ * DiscardBatchSkipped
+ */
+export type DiscardBatchSkipped = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    reason: DiscardSkipReason;
+    /**
+     * Detail
+     *
+     * 人读的说明 (与单部端点的错误文字一致)
+     */
+    detail?: string;
 };
 
 /**
@@ -1703,6 +1736,13 @@ export type DiscardRecord = {
 };
 
 /**
+ * DiscardRestoreMode
+ *
+ * 批量撤销弃置时压缩包缺失怎么办, 由后端逐部判断.
+ */
+export type DiscardRestoreMode = 'restore' | 'auto' | 'clear_only';
+
+/**
  * DiscardRestoreResult
  */
 export type DiscardRestoreResult = {
@@ -1767,6 +1807,13 @@ export type DiscardResult = {
      */
     leftovers?: Array<string>;
 };
+
+/**
+ * DiscardSkipReason
+ *
+ * 批量弃置 / 撤销里单部影片被跳过的原因; 与单部端点的拒绝条件一一对应.
+ */
+export type DiscardSkipReason = 'duplicate' | 'not_found' | 'already_discarded' | 'not_discarded' | 'no_media' | 'task_active' | 'archive_missing' | 'archive_present' | 'archive_partial' | 'archive_unreachable' | 'archive_relocated' | 'plan_changed' | 'record_corrupt';
 
 /**
  * DiscardedArchive
@@ -5024,6 +5071,72 @@ export type MetadataDiscardArchivesResponse = {
 };
 
 /**
+ * MetadataDiscardBatchItem
+ */
+export type MetadataDiscardBatchItem = {
+    /**
+     * Reasons
+     *
+     * 弃置原因; 去首尾空白、去空、去重
+     */
+    reasons?: Array<string>;
+    /**
+     * Comment
+     *
+     * 文字评价, 可空
+     */
+    comment?: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+};
+
+/**
+ * MetadataDiscardBatchRequest
+ *
+ * 批量弃置: 每部影片各带原因与评价, 校验与单部端点一致; 设置不全时整批拒绝 (409).
+ */
+export type MetadataDiscardBatchRequest = {
+    /**
+     * Items
+     *
+     * 待弃置的影片; 重复 id 只取第一条
+     */
+    items: Array<MetadataDiscardBatchItem>;
+};
+
+/**
+ * MetadataDiscardBatchResponse
+ */
+export type MetadataDiscardBatchResponse = {
+    /**
+     * Submitted
+     *
+     * 成功入队的任务数
+     */
+    submitted: number;
+    /**
+     * Skipped
+     *
+     * 被跳过的影片及原因
+     */
+    skipped: Array<DiscardBatchSkipped>;
+    /**
+     * Task Ids
+     *
+     * 入队的任务 id 列表
+     */
+    task_ids: Array<number>;
+    /**
+     * Group Id
+     *
+     * 这一批任务所在的任务组; 没有入队时为空
+     */
+    group_id?: number | null;
+};
+
+/**
  * MetadataDiscardRequest
  *
  * 弃置一部影片: 原因 (预设与自填) 与文字评价. 新原因会自动加进设置里的预设.
@@ -5041,6 +5154,88 @@ export type MetadataDiscardRequest = {
      * 文字评价, 可空
      */
     comment?: string;
+};
+
+/**
+ * MetadataDiscardRestoreBatchRequest
+ */
+export type MetadataDiscardRestoreBatchRequest = {
+    /**
+     * Ids
+     *
+     * Metadata ID 列表
+     */
+    ids: Array<number>;
+    /**
+     * 压缩包缺失时的处理, 见枚举说明
+     */
+    mode?: DiscardRestoreMode;
+    /**
+     * Dry Run
+     *
+     * 只判断不入队: 返回会放回 / 只清状态的影片与跳过清单
+     */
+    dry_run?: boolean;
+    /**
+     * Expected Clear Only Ids
+     *
+     * 试算 (dry_run) 得到的「只清状态」影片 id. 真提交时带上: 后端现算的结果和它不一致的影片 (压缩包回来了、盘掉线了) 跳过并记 plan_changed, 不会按过期的计划清状态
+     */
+    expected_clear_only_ids?: Array<number> | null;
+};
+
+/**
+ * MetadataDiscardRestoreBatchResponse
+ */
+export type MetadataDiscardRestoreBatchResponse = {
+    /**
+     * Submitted
+     *
+     * 成功入队的任务数
+     */
+    submitted: number;
+    /**
+     * Skipped
+     *
+     * 被跳过的影片及原因
+     */
+    skipped: Array<DiscardBatchSkipped>;
+    /**
+     * Task Ids
+     *
+     * 入队的任务 id 列表
+     */
+    task_ids: Array<number>;
+    /**
+     * Group Id
+     *
+     * 这一批任务所在的任务组; 没有入队时为空
+     */
+    group_id?: number | null;
+    /**
+     * Restore Count
+     *
+     * 放回 (解压) 的影片数; dry_run 时是将要放回的数
+     */
+    restore_count?: number;
+    /**
+     * Clear Only Count
+     *
+     * 只清除弃置状态的影片数; dry_run 时是将要清除的数
+     */
+    clear_only_count?: number;
+    /**
+     * Restore Ids
+     *
+     * 放回的影片 id (dry_run 时是将要放回的)
+     */
+    restore_ids?: Array<number>;
+    /**
+     * Clear Only Ids
+     *
+     * 只清状态的影片 id (dry_run 时是将要清除的)
+     */
+    clear_only_ids?: Array<number>;
 };
 
 /**
@@ -11052,6 +11247,11 @@ export type UnmaskConfig = {
 };
 
 /**
+ * UnreachableCause
+ */
+export type UnreachableCause = 'root_unset' | 'root_missing' | 'disk_offline';
+
+/**
  * UnresolvedSeriesItem
  *
  * 名下有影片、却未找到 DMM 系列 ID 的本地系列.
@@ -12808,6 +13008,31 @@ export type DiscardMetadataResponses = {
 
 export type DiscardMetadataResponse = DiscardMetadataResponses[keyof DiscardMetadataResponses];
 
+export type DiscardMetadataBatchData = {
+    body: MetadataDiscardBatchRequest;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/discard/batch';
+};
+
+export type DiscardMetadataBatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DiscardMetadataBatchError = DiscardMetadataBatchErrors[keyof DiscardMetadataBatchErrors];
+
+export type DiscardMetadataBatchResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardBatchResponse;
+};
+
+export type DiscardMetadataBatchResponse = DiscardMetadataBatchResponses[keyof DiscardMetadataBatchResponses];
+
 export type GetDiscardArchivesData = {
     body?: never;
     path: {
@@ -12867,6 +13092,31 @@ export type RestoreDiscardResponses = {
 };
 
 export type RestoreDiscardResponse = RestoreDiscardResponses[keyof RestoreDiscardResponses];
+
+export type RestoreDiscardBatchData = {
+    body: MetadataDiscardRestoreBatchRequest;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/discard/restore/batch';
+};
+
+export type RestoreDiscardBatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestoreDiscardBatchError = RestoreDiscardBatchErrors[keyof RestoreDiscardBatchErrors];
+
+export type RestoreDiscardBatchResponses = {
+    /**
+     * Successful Response
+     */
+    202: MetadataDiscardRestoreBatchResponse;
+};
+
+export type RestoreDiscardBatchResponse = RestoreDiscardBatchResponses[keyof RestoreDiscardBatchResponses];
 
 export type ListNfoReviewsData = {
     body?: never;
