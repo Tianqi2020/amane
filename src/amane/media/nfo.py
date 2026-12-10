@@ -198,7 +198,8 @@ async def write_nfo(
     以及调用方算好的显示值 ``definition_label`` (分辨率档位)、``frame_rate_label`` (如 "60fps") 与 ``has_subtitle``.
     同一元素内文本相同的只写一次. ``format3d`` 有值且不是 "NONE" 时写 Emby 认的 ``<fileinfo>`` 3D 标记.
 
-    ``options.male_actors`` 为假 (默认) 时按 ``actor_genders`` 去掉明确为男的演员; 未入表或性别未知的保留.
+    ``options.male_actors`` 为假 (默认) 时按 ``actor_genders`` 去掉明确为男的演员; 调用方传入的是演员库性别, 加上演员库未定、
+    但有正面男性证据且没有女性证据的人 (``Repository.get_film_actor_genders``); 未入表或性别未知且没被判为男的保留.
 
     测试模式开启时, 已有的 NFO 先挪进存放处再新建 (见 ``library/fsops.py``); 关闭时原地覆盖.
     """
