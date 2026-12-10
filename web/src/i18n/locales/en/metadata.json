@@ -275,6 +275,7 @@
         "timeout": "Request timed out",
         "http_error": "Translation service returned an error",
         "invalid_output": "Unusable model output (empty, same as source, or still in the source language)",
+        "names_altered": "Translation altered names or proper nouns (still failed after one retry)",
         "other": "Unknown error"
       },
       "sourceSite": "Source {{site}}",

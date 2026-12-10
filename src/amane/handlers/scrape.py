@@ -50,9 +50,11 @@ from ..llm.failures import (
     FailureEvent,
     TranslationFailureKind,
     collect_failures,
+    record_failure,
 )
 from ..llm.protocol import TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
+from ..llm.term_guard import missing_terms, protect
 from ..media import materialize_images
 from ..net.errors import FailureReason
 from ..observability import current
@@ -84,6 +86,7 @@ from .models import (
     TranslationFailure,
 )
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .translate_terms import usable_term
 
 logger = structlog.get_logger()
 
@@ -1303,8 +1306,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             elif self._translation_missed(metadata.title, field_language, MetadataField.TITLE):
                 failed.append(str(MetadataField.TITLE))
         if MetadataField.PLOT in fields and metadata.plot:
-            translated = await self._translate_field(
-                translator, metadata.plot, field_language, MetadataField.PLOT, use_cache
+            translated = await self._translate_plot(
+                translator, metadata, field_language, use_cache, await self._plot_terms(metadata)
             )
             # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
             translated = strip_promo_boilerplate(translated)
@@ -1334,6 +1337,55 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return True
         metadata.tags = outcome.tags
         return outcome.failed
+
+    async def _plot_terms(self, metadata: AggregatedMetadata) -> tuple[list[str], list[str]]:
+        """影片简介里要原样保留的名字 ``(必需, 别名)``: 必需 = 该片演员、导演、片商、发行商、系列;
+        别名 = 这些演员在库里的别名 (译文可省略). 查库失败时只用片内取值."""
+        required = [a.name for a in metadata.actors]
+        required += [*metadata.directors, *(v for v in (metadata.studio, metadata.publisher, metadata.series) if v)]
+        aliases: list[str] = []
+        try:
+            actors = await self._repo.get_actors_by_names([a.name for a in metadata.actors])
+            ids = [a.id for a in actors if a.id is not None]
+            if ids:
+                for names in (await self._repo.get_actor_aliases_map(ids)).values():
+                    aliases += names
+        except Exception as e:
+            current().warning("actor aliases lookup for plot translation failed", error=str(e))
+        keep = [*dict.fromkeys(t.strip() for t in required if usable_term(t, own=True))]
+        return keep, [a.strip() for a in dict.fromkeys(aliases) if usable_term(a, own=True) and a.strip() not in keep]
+
+    async def _translate_plot(
+        self,
+        translator: Translator,
+        metadata: AggregatedMetadata,
+        field_language: FieldLanguage,
+        use_cache: bool,
+        terms: tuple[Sequence[str], Sequence[str]],
+    ) -> str | None:
+        """翻译影片简介并保护专名: 演员名等换成占位符送翻译, 译后还原并核对 (见 ``llm/term_guard.py``).
+        占位符丢失或名字没有原样出现在译文里时跳过缓存重试一次, 仍不合格记 ``names_altered`` 返回 ``None`` (保留原文)."""
+        plot = metadata.plot or ""
+        required, aliases = terms
+        guarded = protect(plot, required, aliases)
+        target = field_language.get(MetadataField.PLOT)
+        if not guarded.terms or target is None:
+            return await self._translate_field(translator, plot, field_language, MetadataField.PLOT, use_cache)
+        if needs_llm_translation(plot, target) and not needs_llm_translation(guarded.text, target):
+            # 假名只出现在名字里: 换成占位符后会被当成中文跳过翻译. 此时送原文, 只靠译后核对把关.
+            guarded = protect(plot, ())
+        for attempt in (1, 2):
+            raw = await self._translate_field(
+                translator, guarded.text, field_language, MetadataField.PLOT, use_cache and attempt == 1
+            )
+            if raw is None:
+                return None
+            restored = guarded.restore(raw)
+            if restored is not None and not missing_terms(plot, restored, required):
+                return restored
+            current().info("plot translation altered names", number=metadata.number, attempt=attempt)
+        record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)
+        return None
 
     @staticmethod
     def _translation_missed(value: str, field_language: FieldLanguage, field: MetadataField) -> bool:

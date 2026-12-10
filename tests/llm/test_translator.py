@@ -716,3 +716,17 @@ async def test_overview_prompt_digest_changes_with_custom_prompt():
     assert plain.overview_prompt_digest(Language.ZH_CN) == plain.overview_prompt_digest(Language.ZH_CN)
     assert plain.overview_prompt_digest(Language.ZH_CN) != custom.overview_prompt_digest(Language.ZH_CN)
     assert len(plain.overview_prompt_digest(Language.ZH_CN)) == 12
+
+
+@pytest.mark.asyncio
+async def test_placeholder_note_added_only_when_text_has_placeholders(cache):
+    """带占位符的文本才追加占位符说明 (影片字段); 演员简介的提示词总带说明, 摘要随之可追溯."""
+    model, calls = _recording_model("译文")
+    t = _translator(model, cache)
+
+    await t.translate("⟦T1⟧は日本の女優。", Language.ZH_CN, MetadataField.PLOT)
+    await t.translate("さつきは日本の女優。", Language.ZH_CN, MetadataField.PLOT)
+    await t.translate_overview("さつきは日本の女優。", Language.ZH_CN)
+
+    assert "占位符" in calls[0][0] and "占位符" not in calls[1][0] and "占位符" in calls[2][0]
+    assert "占位符" in t.overview_prompt(Language.ZH_CN)

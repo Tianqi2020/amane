@@ -12158,7 +12158,7 @@ export type TranslationFailure = {
 /**
  * TranslationFailureKind
  */
-export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 'invalid_output' | 'other';
+export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 'invalid_output' | 'names_altered' | 'other';
 
 /**
  * TrashBatchKind

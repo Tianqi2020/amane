@@ -8,7 +8,14 @@ import { translateActorOverviewMutation } from "@/client/@tanstack/react-query.g
 import type { ActorResponse } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
-const FAILURE_KINDS = ["unreachable", "timeout", "http_error", "invalid_output", "other"] as const;
+const FAILURE_KINDS = [
+  "unreachable",
+  "timeout",
+  "http_error",
+  "invalid_output",
+  "names_altered",
+  "other",
+] as const;
 
 function formatTime(value: string | null | undefined): string | null {
   if (!value) return null;
