@@ -95,6 +95,8 @@
     "confirmReplace": "The existing file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder (NFO, images and all) goes with it. The new file will be organized. Continue?",
     "confirmKeepOld": "The new file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder goes with it. Continue?",
     "confirmDifferentFilms": "\"{{number}}\" will be split into two entries: the file being organized is moved to the other entry (created if missing; the displayed number stays the same), and both files are scraped again, each identified by the old NFO beside it. Continue?",
+    "yearLabel": "Year of this film",
+    "yearHint": "Required when the old NFO beside the held file has no year; when filled, it takes precedence and distinguishes the new entry.",
     "scrapeQueued": "Queued {{num}} scrape tasks",
     "gone": "No longer in the library",
     "yes": "Yes",

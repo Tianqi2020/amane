@@ -1,4 +1,14 @@
-import { Alert, Badge, Button, Card, Group, SegmentedControl, Stack, Text } from "@mantine/core";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Group,
+  SegmentedControl,
+  Stack,
+  Text,
+  TextInput,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -28,6 +38,27 @@ import { formatFileSize } from "@/lib/utils";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 
 const PAGE_SIZE = 50;
+
+/** 「分别录入」确认框里的年份输入: 状态由调用方在确认后读取. */
+function YearField({ initial, onChange }: { initial: string; onChange: (value: string) => void }) {
+  const { t } = useTranslation("nfoReviews");
+  const [value, setValue] = useState(initial);
+  return (
+    <TextInput
+      label={t("duplicates.yearLabel")}
+      description={t("duplicates.yearHint")}
+      inputMode="numeric"
+      maxLength={4}
+      w={160}
+      value={value}
+      onChange={(event) => {
+        const next = event.currentTarget.value.replace(/\D/g, "");
+        setValue(next);
+        onChange(next);
+      }}
+    />
+  );
+}
 const STATUSES = ["pending", "resolved"] as const satisfies readonly DuplicateReviewStatus[];
 
 const STATUS_I18N_KEY = exhaustiveRecord<DuplicateReviewStatus>()({
@@ -135,21 +166,34 @@ export function DuplicateReviews() {
     },
   });
 
-  function decide(item: DuplicateReviewItem, action: DuplicateAction) {
-    resolve.mutate({ path: { review_id: item.id }, body: { action } });
+  function decide(item: DuplicateReviewItem, action: DuplicateAction, year?: number) {
+    resolve.mutate({ path: { review_id: item.id }, body: { action, year } });
   }
 
   async function decideWithConfirm(
     item: DuplicateReviewItem,
     action: "replace" | "keep_old" | "different_films",
   ) {
+    if (action === "different_films") {
+      // 年份可留空 (被拦下的文件旁的旧 NFO 有年份时用它); 都没有时后端返回 409 要求补上.
+      const typed = { value: item.file?.nfo?.year != null ? String(item.file.nfo.year) : "" };
+      const ok = await confirm({
+        message: (
+          <Stack gap="sm">
+            <Text size="sm">{t("duplicates.confirmDifferentFilms", { number: item.number })}</Text>
+            <YearField initial={typed.value} onChange={(value) => (typed.value = value)} />
+          </Stack>
+        ),
+      });
+      if (!ok) return;
+      const year = Number.parseInt(typed.value, 10);
+      decide(item, action, Number.isFinite(year) ? year : undefined);
+      return;
+    }
     const ok = await confirm({
-      message:
-        action === "different_films"
-          ? t("duplicates.confirmDifferentFilms", { number: item.number })
-          : t(action === "replace" ? "duplicates.confirmReplace" : "duplicates.confirmKeepOld", {
-              path: action === "replace" ? item.other_path : item.path,
-            }),
+      message: t(action === "replace" ? "duplicates.confirmReplace" : "duplicates.confirmKeepOld", {
+        path: action === "replace" ? item.other_path : item.path,
+      }),
     });
     if (ok) decide(item, action);
   }
