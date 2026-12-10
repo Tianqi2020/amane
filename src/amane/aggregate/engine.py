@@ -50,6 +50,7 @@ from .identity import (
     exclusions_by_key,
     judge_new_sites,
     judge_sites,
+    protected_first_site,
 )
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
 
@@ -383,7 +384,7 @@ async def execute_graph(
 
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
-    _check_identity(graph, state, first)
+    _check_identity(graph, state, first, crawlers)
     rules = await _load_rules(load_rules, graph, state, queried)
     await _load_actor_identity(load_actor_identity, graph, state)
     _resolve_scalars(graph, state, rules)
@@ -395,7 +396,7 @@ async def execute_graph(
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
         _assemble_url_fields(graph, state.usable, partial, cache_keys={node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
-        if _check_identity(graph, state, second):
+        if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
             state.result = AggregatedMetadata(number=state.number)
         # 第二段新增的名字单独补查; 第一段已定值的字段不再取值, 不重复查.
@@ -526,7 +527,7 @@ async def _fallback_round(
         partial = copy.deepcopy(state.result) if index else None
         await _fetch_phase(state, group, query, crawlers, snapshots, partial, routed=False)
         _discard_mismatched(state, group, query)
-        _check_identity(graph, state, group)
+        _check_identity(graph, state, group, crawlers)
     for node in nodes:
         current().note_fallback_route(node.cache_key)
     state.fallback_hits = [node.cache_key for node in nodes if state.fetched.get(node.cache_key) is not None]
@@ -582,7 +583,14 @@ def _mark_fallback_disputes(state: ExecutionState, nodes: Sequence[FetchNode], n
         )
 
 
-def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode]) -> bool:
+def _prefix_routed(crawler: object) -> bool:
+    by_prefix = getattr(crawler, "routes_by_prefix", None)
+    return by_prefix is not None and bool(by_prefix())
+
+
+def _check_identity(
+    graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode], crawlers: Mapping[str, CrawlerLike]
+) -> bool:
     """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比."""
     views = build_views((node.site, state.fetched.get(node.cache_key)) for node in phase_nodes)
     if not views:
@@ -599,10 +607,10 @@ def _check_identity(graph: FetchGraph, state: ExecutionState, phase_nodes: Seque
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
         found, disputed = judge_new_sites(views, main_views, state.first_site)
     else:
-        judgement = judge_sites(views)
+        judgement = judge_sites(views, protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site))))
         state.main_sites = judgement.main
         state.identity_frozen = not judgement.settled
-        state.first_site = views[0].site
+        state.first_site = protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site)))
         state.deferred = dict(judgement.deferred)
         found, disputed = judgement.excluded, judgement.disputed
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
