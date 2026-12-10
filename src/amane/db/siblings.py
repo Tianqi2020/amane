@@ -58,3 +58,20 @@ def new_variant_label(existing: Iterable[str], year: int | None) -> str:
     while str(index) in taken:
         index += 1
     return str(index)
+
+
+def _label_year(meta: Metadata) -> int | None:
+    """条目用来区分文件夹的年份: variant 是四位年份就用它, 否则取发行年份."""
+    if meta.variant.isdigit() and len(meta.variant) == 4:
+        return int(meta.variant)
+    return year_of(meta.release)
+
+
+def folder_label(meta: Metadata, siblings: Iterable[Metadata]) -> str | None:
+    """同号撞名时给这部片的番号文件夹加的「(区分)」: 条目的年份 (见 ``_label_year``) 没被同号别的条目占用就用年份,
+    否则用 variant 序号; 两者都没有 (主条目既无年份又无 variant) 为 None, 无从区分. variant 不写进文件名."""
+    year = _label_year(meta)
+    taken = {y for other in siblings if other.id != meta.id and (y := _label_year(other)) is not None}
+    if year is not None and year not in taken:
+        return str(year)
+    return meta.variant or None

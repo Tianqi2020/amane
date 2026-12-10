@@ -317,3 +317,62 @@ class TestFootprint:
         paths = {entry.path for entry in outcome.inventory.entries}
         assert video in paths
         assert not any(path.name == "secret.nfo" for path in paths)
+
+
+class TestSiblingFootprint:
+    """同号两部片各在各的目录: 删哪一部, 清单只含它自己的视频、NFO 与图片."""
+
+    async def _seed(self, repo: Repository, tmp_path: Path):
+        from amane.db.models import MediaFileStatus
+
+        root = tmp_path / "lib"
+        lib = await repo.create_library(name="t", path=str(root), write_nfo=True)
+        assert lib.id is not None
+        main = await repo.upsert_metadata(number="ABC-123", studio="S1")
+        other = await repo.upsert_metadata(number="ABC-123", variant="2009", studio="S1")
+        assert main.id is not None and other.id is not None
+        files = {}
+        for key, meta, folder in (("main", main, "S1/ABC-123"), ("other", other, "S1/ABC-123 (2009)")):
+            directory = root / folder
+            directory.mkdir(parents=True)
+            video = directory / "ABC-123.mp4"
+            video.write_bytes(b"v")
+            for name in ("ABC-123.nfo", "poster.jpg", "fanart.jpg"):
+                (directory / name).write_bytes(b"x")
+            files[key] = await repo.create_media_file(
+                lib.id, path=str(video), number="ABC-123", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+            )
+        return lib, {main.id: main, other.id: other}, files, root
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize("target", ["main", "other"])
+    async def test_only_own_directory_files(self, repo: Repository, tmp_path: Path, target: str) -> None:
+        lib, metas, files, root = await self._seed(repo, tmp_path)
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[files[target]],
+            indexed=[files["main"], files["other"]],
+            metas=metas,
+            include_work_dir=False,
+        )
+        folder = "ABC-123" if target == "main" else "ABC-123 (2009)"
+        listed = sorted(entry.path.relative_to(root).as_posix() for entry in outcome.inventory.entries)
+        assert listed == sorted(
+            f"S1/{folder}/{name}" for name in ("ABC-123.mp4", "ABC-123.nfo", "fanart.jpg", "poster.jpg")
+        )
+        assert outcome.notices == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_product_in_other_films_directory_is_dropped(self, repo: Repository, tmp_path: Path) -> None:
+        """模板把附属文件指到别的影片的视频目录 (绝对写法) 时, 那些文件不进清单."""
+        lib, metas, files, root = await self._seed(repo, tmp_path)
+        lib = await repo.update_library(lib.id, nfo_template=str(root / "S1" / "ABC-123" / "shared.nfo"))  # type: ignore[arg-type]
+        (root / "S1" / "ABC-123" / "shared.nfo").write_bytes(b"x")
+        outcome = build_footprint.sync(
+            library=lib,
+            items=[files["other"]],
+            indexed=[files["main"], files["other"]],
+            metas=metas,
+            include_work_dir=False,
+        )
+        assert all("shared.nfo" not in entry.path.name for entry in outcome.inventory.entries)

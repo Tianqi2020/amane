@@ -4,7 +4,7 @@ import pytest
 
 from amane.db.models import Metadata
 from amane.db.repository import Repository
-from amane.db.siblings import match_sibling, new_variant_label, year_of, years_of
+from amane.db.siblings import folder_label, match_sibling, new_variant_label, year_of, years_of
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -69,3 +69,23 @@ def test_new_variant_label() -> None:
     assert new_variant_label(["", "2009"], 2009) == "2"
     assert new_variant_label(["", "2009", "2"], None) == "3"
     assert new_variant_label([""], None) == "2"
+
+
+def test_folder_label_prefers_variant_year_then_release_year_then_serial() -> None:
+    main = Metadata(id=1, number="ABC-123", release="2015-01-01")
+    by_year = Metadata(id=2, number="ABC-123", variant="2009", release="2011-03-03")
+    serial = Metadata(id=3, number="ABC-123", variant="2", release="2012-04-04")
+    no_year = Metadata(id=4, number="ABC-123", variant="3")
+    everyone = [main, by_year, serial, no_year]
+    assert folder_label(by_year, everyone) == "2009"  # variant 是年份: 用它, 不用发行年份
+    assert folder_label(serial, everyone) == "2012"  # variant 是序号: 用发行年份
+    assert folder_label(main, everyone) == "2015"
+    assert folder_label(no_year, everyone) == "3"  # 没有年份: 用 variant 序号
+    assert folder_label(Metadata(id=5, number="ABC-123"), everyone) is None  # 主条目没年份也没 variant: 无从区分
+
+
+def test_folder_label_falls_back_to_serial_when_year_taken() -> None:
+    main = Metadata(id=1, number="ABC-123", release="2015-01-01")
+    twin = Metadata(id=2, number="ABC-123", variant="2", release="2015-06-06")
+    assert folder_label(twin, [main, twin]) == "2"
+    assert folder_label(main, [main, twin]) is None
