@@ -297,6 +297,28 @@ class TagFilmRaw:
     number: str = ""
 
 
+@dataclass(frozen=True)
+class GenreReviewDraft:
+    """一个待记成待判映射的名字: 落库后的名字, 它的原文 (名字经翻译才不同), 建议的类别."""
+
+    name: str
+    raw: str | None = None
+    code: str | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class GenreEvidence:
+    """判定一个未知标签用的证据."""
+
+    originals: list[str]
+    """译名表里以它为译名的原文."""
+    sample_films: list[str]
+    """挂这个标签的影片样本: 番号与标题."""
+    co_tags: list[str]
+    """同片常见的其它标签."""
+
+
 class FacetDedupEntity(BaseModel):
     """查重要比较的一个实体: 名字、比对键、影片数与常见番号前缀."""
 
@@ -305,6 +327,26 @@ class FacetDedupEntity(BaseModel):
     match_key: str
     count: int
     prefixes: list[str] = Field(default_factory=list)
+
+
+class FacetNameFilm(BaseModel):
+    """某个写法出现的一部影片, 以及这个写法的来源."""
+
+    id: int
+    number: str
+    sources: list[str]
+    """给出该写法的站点 (去掉语言后缀, 旧 NFO 为 ``local_nfo``)."""
+    exact: bool
+    """True: 来源是各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文) 的站点; False: 快照里没找到, 退回该字段的主取值站."""
+
+
+class FacetNameSources(BaseModel):
+    """某个写法的信息来源: 各站点涉及的影片数, 以及前若干部影片."""
+
+    total: int
+    sources: dict[str, int]
+    inferred_sources: dict[str, int]
+    films: list[FacetNameFilm]
 
 
 class FacetGroupDraft(BaseModel):

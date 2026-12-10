@@ -468,3 +468,67 @@ def test_identity_inputs_rebuilds_nfo_part_and_site_part_is_preserved() -> None:
         differences=[{"field": "runtime", "nfo": 123, "online": 89, "site": "javbus"}],
     )
     assert identity_inputs(only_site) is None
+
+
+class _DeepsLike:
+    """按前缀路由的专属站假身: ``routed`` 为真时 accepts 返回假 (前缀不在表内), 只有兜底才会被查."""
+
+    def __init__(self, result: MediaMetadata, *, routed: bool) -> None:
+        self._result = result
+        self._routed = routed
+
+    def accepts(self, query) -> bool:
+        return not self._routed
+
+    def routes_by_prefix(self) -> bool:
+        return True
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return self._result
+
+
+class _MissCrawler:
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        return None
+
+
+class _RawFactory:
+    def __init__(self, crawlers: dict) -> None:
+        self._crawlers = crawlers
+
+    async def get_crawlers(self, names: Iterable[str]) -> dict:
+        return dict(self._crawlers)
+
+
+def _raw_handler(repo: Repository, resource_store: ResourceStore, crawlers: dict) -> ScrapeHandler:
+    return ScrapeHandler(
+        repo=repo,
+        factory=_RawFactory(crawlers),
+        resource_store=resource_store,
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False)),
+        adjudicator=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_fallback_review_is_pending_then_cleared_by_clean_rescrape(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """兜底放行取得的结果记待审 (专用理由); 之后通用站取到结果的重刮不再有存疑, 待审自动清掉."""
+    media_id = await _media(repo, tmp_path)
+
+    first = _raw_handler(repo, resource_store, {"dmm": _MissCrawler(), "deeps": _DeepsLike(right(), routed=True)})
+    result = await first.handle(_payload(media_id))
+    assert result.success is True and result.result is not None
+    assert result.result.fallback_hits == ["deeps"]
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+    assert review.reason.startswith("只有兜底放行的 deeps 给出结果, 没有别的来源印证")
+    assert "网上来源之间认成了不同的片" not in review.reason
+    assert [(d["site"], d["field"], d["online"]) for d in review.differences] == [("deeps", "fallback_route", NUMBER)]
+
+    second = _raw_handler(repo, resource_store, {"dmm": Crawler(right()), "deeps": _DeepsLike(right(), routed=True)})
+    await second.handle(_payload(media_id))
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None
+    assert (review.status, review.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.RECHECKED)

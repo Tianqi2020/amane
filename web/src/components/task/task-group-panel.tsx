@@ -10,6 +10,7 @@ import {
   Progress,
   SegmentedControl,
   Stack,
+  Switch,
   Text,
   UnstyledButton,
 } from "@mantine/core";
@@ -75,12 +76,18 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const progressByTask = useProgressStore((s) => s.byTask);
   const [page, setPage] = useState(1);
   const [view, setView] = useState<"films" | "all">("films");
+  const [translationFailedOnly, setTranslationFailedOnly] = useState(false);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
   const { data, isLoading } = useQuery(
     listTaskGroupTasksOptions({
       path: { group_id: group.id },
-      query: { view, limit: TASK_PAGE_SIZE, offset: (page - 1) * TASK_PAGE_SIZE },
+      query: {
+        view,
+        translation_failed: translationFailedOnly || undefined,
+        limit: TASK_PAGE_SIZE,
+        offset: (page - 1) * TASK_PAGE_SIZE,
+      },
     }),
   );
   const batchMutation = useMutation({
@@ -115,6 +122,17 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             { value: "all", label: t("groups.view.all") },
           ]}
         />
+        {((group.translation_failed ?? 0) > 0 || translationFailedOnly) && (
+          <Switch
+            size="xs"
+            label={t("groups.translationFailedFilter")}
+            checked={translationFailedOnly}
+            onChange={(event) => {
+              setTranslationFailedOnly(event.currentTarget.checked);
+              setPage(1);
+            }}
+          />
+        )}
         <Text size="xs" c="dimmed">
           {t("groups.taskTotal", { count: total })}
         </Text>
@@ -193,6 +211,11 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
                 {(group.awaiting_review ?? 0) > 0 && (
                   <Badge size="sm" color="orange" variant="filled">
                     {t("groups.awaitingReview", { count: group.awaiting_review })}
+                  </Badge>
+                )}
+                {(group.translation_failed ?? 0) > 0 && (
+                  <Badge size="sm" color="orange" variant="filled">
+                    {t("groups.translationFailed", { count: group.translation_failed })}
                   </Badge>
                 )}
                 {group.organize_waiting && (

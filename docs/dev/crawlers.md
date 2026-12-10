@@ -25,6 +25,10 @@ CrawlerFactory (缓存实例)
 
 `MediaMetadata.actors` 是 `list[FilmActor]` (`name` + `gender`); 站点级 raw 快照与旧形态经 validator 收成 `gender=unknown`. 名字在 `FilmActor` 与 `ActorMetadata` 构造时收成落库取值 (`parsing/actor_name.py::normalize_actor_name`): 去掉尾部无码注记, 再按空白切段, 只在拼音文字姓名的名与姓之间保留空格 (前一段是拼音文字且后一段以字母开头; 东亚姓名与「Miu Aikawa 2世」这类后接东亚后缀的拼音文字姓名按段各自判定). 两个模型同一口径, 影片出演名与演员档案名才落到同一个实体上. 名单语义能判定性别时爬虫必须写出 `female` / `male`, 栏位无法判定则保持 `unknown`. 聚合锁定与落库填空见 [data-model.md](data-model.md).
 
+## 演员来源的身份线索
+
+`ActorMetadata` 的 `current_name` (来源认为的最新艺名)、`film_numbers` (来源页面列出的作品番号)、`fetched_at` 只进 `Actor.raw` 快照, 不参与聚合标量; 演员刮削处理 (`handlers/actor_scrape.py`) 读它们: 某站结果带非空 `film_numbers`、而该演员在库里有影片、两边番号 (`fold_number` 规范化后) 的独立作品交集为空 (共演作品不算, 见 task-system.md), 就丢弃该站结果并记日志 (查到的是同名的另一个人). 采信之后的改名与并入见 [task-system.md](task-system.md) ACTOR_SCRAPE. 只提供名字的来源 (sougouwiki) 注册在演员来源最后, 默认限速约每 3 秒一次, 地址里的名字按 `euc_jis_2004` 编码 (编不出的异体字先换常用字再试), 页面同样按它解码, 且不使用站内搜索.
+
 ## 片商与发行商
 
 `studio` 是片商 (メーカー), `publisher` 是发行商 (レーベル); DMM 侧即 メーカー 与 レーベル 两栏. 集团旗下的多个厂牌站必须按作品写出真实发行商 (faleno.jp 兼发 maryGOLD / JimmyScandal), 不允许用站点名或集团名顶替.
@@ -40,6 +44,7 @@ CrawlerFactory (缓存实例)
 - **前缀表**: `CrawlerProfile.number_prefixes` 是内置表 (`None` = 通用站, 不路由); 数据在 `crawlers/number_prefix_data.py`, 是离线导出的数据文件, 不手改. 来源: mgstage = 站点商品目录三份 sitemap (去掉开头数字段 `200GANA-` 后取字母部分); prestige = `/api/sku/sitemap` 的 `deliveryItemId` (剥离同捆特典前缀后); giga = 本机 r18dev 库里 maker=GIGA 的 dvd_id / content_id 前缀; faleno / dahlia = 站点 WP REST `/wp-json/wp/v2/works?per_page=100&_fields=slug` 分页导出的全部 slug 前缀 (导出日期 2026-12-09; faleno 1443 条含 JimmyScandal / FLN* 系列, dahlia 536 条; 只在对方站出现 1 次的前缀不收); deeps / gloryquest / nagae / waap / mousouzoku / aurora = 同一份 r18dev 库 (导出日期 2026-12-09) 里片商归属该站的 dvd_id 字母前缀, 只收「该前缀 80% 以上属于该片商且不少于 3 部」的前缀, 其中 3 字母及以下的前缀 (两字母与泛用短前缀如 AA / TT / HIT / GOD) 须 95% 以上属于该集团才收, 多片商共用的前缀 (KK / SS / MAD / AVOP 等) 不收; 被这条移出的前缀 (gloryquest 14 个, waap 26 个, mousouzoku 8 个) 用户可经站点设置 `extra_number_prefixes` 补; r18dev 只收 DMM, 看不到 mgstage 独卖的素人系, 与这些系列同名的前缀即使在 r18dev 里 100% 属于该集团也不收 (mousouzoku 去掉 GANA: 省略 `200` 的 `GANA-xxxx` 会被识别成有码片, 收进表就会去妄想族取同号的另一部); waap = ワープエンタテインメント / ドリームチケット / NON / 光夜蝶 / WAAPサロン 五个片商, mousouzoku = 片商名含「/妄想族」「/エマニエル」及 AVS collector’s、素人ホイホイ 系的片商, aurora = オーロラプロジェクト・アネックス; 更新表要重新导出整份, 并用开发库影片与任务结果回放核对「片商归属该站的影片, 其番号前缀仍被路由到该站」(漏掉数须为 0), 同时统计「前缀落在该站表内的影片数」估算新增请求量.
 - **判定**: `Crawler.accepts(query)` (默认恒真). 前缀 = 番号去掉开头数字段后的整段字母 (`MI` 不匹配 `MIDE`), 在内置表 ∪ 站点设置 `extra_number_prefixes` 内为真; `extra_number_prefixes` 的 `re:` 项对整个大写番号 `re.search`. 站点设置 `route_by_number=False` 恒真 (旧行为). prestige 先剥离同捆特典前缀 (`TKTABW-125` 按 `ABW`). official 本就按系列前缀 / 前序 studio 路由, 其 `accepts` = 能解析出厂商官网, 只为在引擎处跳过时省掉每部一条的 search miss 日志.
 - **执行**: 引擎在每段发请求前 (`_drop_unrouted`) 对有 `accepts` 的来源判定, 返回假的节点记成已处理的空结果, 与「来源不可用」同一语义: 不进 `failed` / `sites_queried`, 不调用 `invoke_source`, 不写站点结果. 已有该来源快照的节点照常复用, 不受路由影响. 插件来源没有 `accepts` 时一律参与. 没有「手动指定单站」的入口 (来源只由类型路由决定), 要无视路由就关掉该站的 `route_by_number`.
+- **兜底放行** (Q103): 前缀表是离线导出的, 新厂牌不在表内会静默漏刮. 所有来源都没有可用结果、番号取得出前缀、且已查询的站至少有一个给出确定的「没有」(含 r18dev 这类本地库, 它断网时也会答没有, 所以这只排除「全是网络类错误」, 不证明网络通)(`not_found` / `no_usable_metadata`, 全是网络 / 过盾 / 年龄验证类错误时不放行) 时, 引擎对被前缀跳过的专属站 (`routes_by_prefix()` 为真, 站点设置 `fallback_route` 默认开) 再试一轮 (只一轮, 各站限流照旧). 放行结果必须用 `number_match` 核对番号, 不是同一部的丢弃并记 warning; 只来自兜底站的结果记成身份存疑 (`identity_disputes`, 维度 `fallback_route`), 进待审. 统计字段: `skipped_by_prefix` / `fallback_sites` / `fallback_hits`, 站点结果 `fallback_route`. 前缀表可用 `scripts/refresh_number_prefixes.py` 重新生成.
 
 ## 兜底来源 (第三段)
 

@@ -168,7 +168,7 @@ def _retry_service(runtime: RuntimeDep) -> ReviewRetryService:
             runtime.repo,
             lambda: runtime.current_adjudicator(),
             lambda: runtime.config.hot.nfo_import.min_confidence,
-            lambda field, value: runtime.translate_value(field, value),
+            lambda field, value, number: runtime.translate_value(field, value, number),
             get_tag_rules=lambda: [runtime.config.hot.nfo.tags, NfoConfig().tags],
         )
     return runtime.review_retry

@@ -4,8 +4,10 @@ from datetime import datetime
 from typing import NamedTuple
 
 from pydantic import BaseModel
-from sqlalchemy import asc, bindparam, func, insert, text, update
+from sqlalchemy import and_, asc, bindparam, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.functions import coalesce, count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -39,12 +41,51 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
 }
 
 
+def _latest_scrape_ids() -> SelectOfScalar[int | None]:
+    """每部影片 (``result.metadata_id``) 最近一次完成且跑过翻译的刮削任务 id (不相关子查询, 整条语句只算一次).
+
+    必须用别名: 同一张 ``tasks`` 表若不别名, SQLAlchemy 会把内层自动关联到外层, 变成逐行执行的相关子查询.
+    先后按任务 id 判断 (id 单调递增, 与创建顺序一致; 重新翻译 / 重刮总是新建任务, 不会倒序完成后再改旧行).
+    没跑翻译 (``translation_ran`` 为假: 翻译器未启用) 的刮削不算补译, 不参与覆盖.
+    """
+    later = aliased(Task)
+    metadata_id = func.json_extract(col(later.result), "$.metadata_id")
+    return (
+        select(func.max(col(later.id)))
+        .where(
+            col(later.type) == TaskType.SCRAPE,
+            col(later.status) == TaskStatus.DONE,
+            metadata_id.is_not(None),
+            coalesce(func.json_extract(col(later.result), "$.translation_ran"), 1) != 0,
+        )
+        .group_by(metadata_id)
+    )
+
+
+def translation_failed_clause() -> ColumnElement[bool]:
+    """刮削任务的结果里记了翻译失败字段, 且这是该影片最近一次完成的刮削.
+
+    ``translation_failed`` 为空时载荷里没有这个键. 同一影片之后若又有完成且跑过翻译的刮削 (重新翻译 / 重刮),
+    以后一次为准: 补译成功则不再计; 仍失败则由后一次计, 多次失败只算一次. 结果里没有 ``metadata_id`` 的照旧计.
+    """
+    return and_(
+        col(Task.type) == TaskType.SCRAPE,
+        col(Task.status) == TaskStatus.DONE,
+        func.json_extract(col(Task.result), "$.translation_failed").is_not(None),
+        or_(
+            func.json_extract(col(Task.result), "$.metadata_id").is_(None),
+            col(Task.id).in_(_latest_scrape_ids()),
+        ),
+    )
+
+
 def _scope_tasks[T](
     stmt: SelectOfScalar[T],
     *,
     task_ids: Iterable[int] | None = None,
     statuses: Iterable[TaskStatus] | None = None,
     task_types: Iterable[TaskType] | None = None,
+    translation_failed: bool = False,
 ) -> SelectOfScalar[T]:
     if task_ids is not None:
         stmt = stmt.where(col(Task.id).in_(list(task_ids)))
@@ -52,6 +93,8 @@ def _scope_tasks[T](
         stmt = stmt.where(col(Task.status).in_(list(statuses)))
     if task_types:
         stmt = stmt.where(col(Task.type).in_(list(task_types)))
+    if translation_failed:
+        stmt = stmt.where(translation_failed_clause())
     return stmt
 
 
@@ -330,11 +373,13 @@ _IS_CHAIN_ROOT = (col(Task.root_task_id).is_(None)) | (col(Task.root_task_id) ==
 
 
 def _matching_root_ids(
-    statuses: Iterable[TaskStatus] | None, task_types: Iterable[TaskType] | None
+    statuses: Iterable[TaskStatus] | None, task_types: Iterable[TaskType] | None, translation_failed: bool = False
 ) -> SelectOfScalar[int]:
     """有 root 用 root, 裸任务用自身 id."""
     stmt = select(coalesce(col(Task.root_task_id), col(Task.id)))
-    return _scope_tasks(stmt, statuses=statuses, task_types=task_types).distinct()
+    return _scope_tasks(
+        stmt, statuses=statuses, task_types=task_types, translation_failed=translation_failed
+    ).distinct()
 
 
 async def _ids_with_external_descendants(session: AsyncSession, ids: Sequence[int]) -> set[int]:
@@ -840,13 +885,19 @@ class TasksRepoMixin(RepositoryMixinBase):
         order: SortOrder = SortOrder.DESC,
         *,
         roots_only: bool = False,
+        translation_failed: bool = False,
     ) -> list[Task]:
+        """``translation_failed``: 只要结果里记了翻译失败的刮削任务 (``roots_only`` 时返回含它们的链根)."""
         async with self._session() as session:
-            if roots_only and (statuses or task_types):
+            if roots_only and (statuses or task_types or translation_failed):
                 # roots_only 只约束列表显示哪一层: 筛选仍匹配全部任务, 再还原链根.
-                stmt = select(Task).where(col(Task.id).in_(_matching_root_ids(statuses, task_types)), _IS_CHAIN_ROOT)
+                stmt = select(Task).where(
+                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed)), _IS_CHAIN_ROOT
+                )
             else:
-                stmt = _scope_tasks(select(Task), statuses=statuses, task_types=task_types)
+                stmt = _scope_tasks(
+                    select(Task), statuses=statuses, task_types=task_types, translation_failed=translation_failed
+                )
                 if roots_only:
                     stmt = stmt.where(_IS_CHAIN_ROOT)
             stmt = (
@@ -863,12 +914,17 @@ class TasksRepoMixin(RepositoryMixinBase):
         task_types: Iterable[TaskType] | None = None,
         *,
         roots_only: bool = False,
+        translation_failed: bool = False,
     ) -> int:
         async with self._session() as session:
-            if roots_only and (statuses or task_types):
-                stmt = select(count()).where(col(Task.id).in_(_matching_root_ids(statuses, task_types)), _IS_CHAIN_ROOT)
+            if roots_only and (statuses or task_types or translation_failed):
+                stmt = select(count()).where(
+                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed)), _IS_CHAIN_ROOT
+                )
             else:
-                base = _scope_tasks(select(Task), statuses=statuses, task_types=task_types)
+                base = _scope_tasks(
+                    select(Task), statuses=statuses, task_types=task_types, translation_failed=translation_failed
+                )
                 if roots_only:
                     base = base.where(_IS_CHAIN_ROOT)
                 stmt = select(count()).select_from(base.subquery())
@@ -933,6 +989,63 @@ class TasksRepoMixin(RepositoryMixinBase):
                 st = status if isinstance(status, TaskStatus) else TaskStatus(status)
                 bucket[st] = int(n)
             return out
+
+    async def translation_failed_task_ids(self, task_ids: Iterable[int]) -> set[int]:
+        """``task_ids`` 里仍算翻译失败的刮削任务 id (与组徽标、筛选同一口径)."""
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(dict.fromkeys(task_ids))):
+                rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause()))
+                out.update(tid for tid in rows.all() if tid is not None)
+        return out
+
+    async def translation_failed_descendant_counts(self, task_ids: Iterable[int]) -> dict[int, int]:
+        """返回 {id: 翻译失败的后裔刮削任务数} (含多层, 菱形多父只算一次); 为 0 的不出现."""
+        ids = list(dict.fromkeys(task_ids))
+        if not ids:
+            return {}
+        children_of: dict[int, list[int]] = {}
+        visited = set(ids)
+        frontier = list(ids)
+        async with self._session() as session:
+            while frontier:
+                next_frontier: list[int] = []
+                for chunk in chunks(frontier):
+                    rows = await session.exec(
+                        select(TaskLink.parent_task_id, TaskLink.child_task_id).where(
+                            col(TaskLink.parent_task_id).in_(chunk)
+                        )
+                    )
+                    for parent, child in rows.all():
+                        if parent is None or child is None:
+                            continue
+                        children_of.setdefault(parent, []).append(child)
+                        if child not in visited:
+                            visited.add(child)
+                            next_frontier.append(child)
+                frontier = next_frontier
+            if not children_of:
+                return {}
+            flagged: set[int] = set()
+            for chunk in chunks(list(visited)):
+                rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause()))
+                flagged.update(tid for tid in rows.all() if tid is not None)
+        out: dict[int, int] = {}
+        for start in ids:
+            seen = {start}
+            stack = [start]
+            n = 0
+            while stack:
+                for child in children_of.get(stack.pop(), []):
+                    if child in seen:
+                        continue
+                    seen.add(child)
+                    stack.append(child)
+                    if child in flagged:
+                        n += 1
+            if n:
+                out[start] = n
+        return out
 
     async def descendant_counts(self, task_ids: Iterable[int]) -> dict[int, tuple[int, int]]:
         """返回 {id: (排队/运行中的后裔数, 失败的后裔数)} (含多层, 菱形多父只算一次); 都为 0 的不出现.

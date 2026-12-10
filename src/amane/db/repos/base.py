@@ -3,11 +3,11 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from sqlmodel.ext.asyncio.session import AsyncSession
-
 if TYPE_CHECKING:
     import asyncio
     from collections.abc import AsyncGenerator, Callable, Iterator
+
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
     from ...config.manager import RatingConfig
     from ..embeddings import EmbeddingStore

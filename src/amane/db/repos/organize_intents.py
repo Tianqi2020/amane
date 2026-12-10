@@ -1,7 +1,7 @@
 from sqlalchemy import delete as sqla_delete
 from sqlmodel import col, select
 
-from ..models import MediaFile, OrganizeIntent
+from ..models import INTENT_SIDECARS_PENDING, MediaFile, OrganizeIntent
 from ..repo_types import RemovedMediaFiles
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -35,12 +35,25 @@ class OrganizeIntentsRepoMixin(RepositoryMixinBase):
                     move_mode=move_mode,
                 )
             else:
+                # 待补附属文件的标记不随补排整理的这次「挪动」意图降级, 要等整理成功落盘由 clear 清除.
                 row.source_path = source_path
                 row.dest_path = dest_path
                 row.library_root = library_root
                 row.dest_library_id = dest_library_id
                 row.move_mode = move_mode
             session.add(row)
+            await session.commit()
+
+    async def mark_organize_intent_pending(self, media_file_id: int) -> None:
+        """路径已补提交, 附属文件待补: 记录改为 ``sidecars_pending`` 保留 (见 ``OrganizeIntent.phase``)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(select(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_file_id))
+            ).first()
+            if row is not None:
+                row.phase = INTENT_SIDECARS_PENDING
+                session.add(row)
             await session.commit()
 
     async def clear_organize_intent(self, media_file_id: int) -> None:

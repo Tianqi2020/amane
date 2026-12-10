@@ -6,6 +6,7 @@ from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
+from .genres import GenresRepoMixin
 from .identity_reviews import IdentityReviewRow, IdentityReviewsRepoMixin
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
@@ -28,6 +29,7 @@ from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRep
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
+from .unmask import UnmaskRepoMixin
 
 __all__ = [
     "DEDUP_KINDS",
@@ -38,6 +40,7 @@ __all__ = [
     "FacetDedupReviewsRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
+    "GenresRepoMixin",
     "IdentityReviewRow",
     "IdentityReviewsRepoMixin",
     "LibrariesRepoMixin",
@@ -70,5 +73,6 @@ __all__ = [
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",
     "TasksRepoMixin",
+    "UnmaskRepoMixin",
     "UnresolvedSeries",
 ]
