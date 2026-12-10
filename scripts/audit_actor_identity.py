@@ -48,6 +48,7 @@ from amane.crawlers.site_roles import ACTOR_PROFILE_SITES
 from amane.db import Repository
 from amane.db.engine import create_async_engine_from_path
 from amane.db.repos import ActorCorrectionDraft, ActorIdentityDraft
+from amane.db.sqlite_migrate import needs_upgrade
 from amane.handlers.actor_stage_name import MIN_MERGE_FILMS
 from amane.utils.name_key import has_han_or_kana, match_key
 
@@ -212,6 +213,8 @@ def _verdict_text(site: str, meta: ActorMetadata, resolution: Resolution) -> tup
     reason = resolution.reasons.get(site, assessment.reason if assessment else "")
     if status is SiteStatus.FOREIGN:
         return f"无效: {reason}", "丢弃该站资料、别名与头像"
+    if status is SiteStatus.HELD:
+        return f"仅别名对得上: {reason}", "建议重刮核对; 在此之前不采用该站资料"
     if status is SiteStatus.SUSPECT:
         return f"疑似错人: {reason}", "建议重刮核对; 在此之前不采用该站资料"
     if assessment is not None and assessment.evidence is Evidence.CONFIRMED:
@@ -262,10 +265,12 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
         report.stats[f"站点结果.{verdict.split(':')[0]}"] += 1
         if "需要重刮" in verdict:
             report.stats["需重刮的站点结果"] += 1
-        if status in (SiteStatus.FOREIGN, SiteStatus.SUSPECT) or "需要重刮" in verdict:
+        if status in (SiteStatus.FOREIGN, SiteStatus.SUSPECT, SiteStatus.HELD) or "需要重刮" in verdict:
             report.rows.append([name, f"站点结果:{site}", meta.name or "", site, verdict, advice])
 
-    bad_sites = {s for s, st in resolution.status.items() if st in (SiteStatus.FOREIGN, SiteStatus.SUSPECT)}
+    bad_sites = {
+        s for s, st in resolution.status.items() if st in (SiteStatus.FOREIGN, SiteStatus.SUSPECT, SiteStatus.HELD)
+    }
 
     # 别名: 只看有站点来源的别名行; 来源全部被丢弃 (或全在冲突里又没有佐证) 的列出.
     listed_by: dict[str, list[str]] = defaultdict(list)
@@ -281,7 +286,11 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
             continue
         if not accepted:
             only_foreign = all(resolution.status.get(s) is SiteStatus.FOREIGN for s in sites)
-            verdict = "无效别名: 来源站点结果作品零重合" if only_foreign else "疑似错误别名: 来源站点结果疑似错人"
+            verdict = (
+                "无效别名: 来源站点结果作品零重合"
+                if only_foreign
+                else "疑似错误别名: 来源站点结果疑似错人或仅别名对得上"
+            )
             report.stats["错误别名" if only_foreign else "疑似错误别名"] += 1
             report.rows.append([name, f"别名:{alias}", alias, "、".join(sites), verdict, "删除"])
             if "别名" not in locked and "aliases" not in locked:
@@ -351,7 +360,7 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
                     fname,
                     vote.winner,
                     vote.winner_site,
-                    suspect=resolution.status.get(source or "") is SiteStatus.SUSPECT,
+                    suspect=resolution.status.get(source or "") in (SiteStatus.SUSPECT, SiteStatus.HELD),
                     reason=verdict,
                     evidence={"source": source, "candidates": {k: list(v) for k, v in vote.candidates.items()}},
                 )
@@ -487,6 +496,12 @@ _APPLIED_BY = "audit_actor_identity"
 
 async def _with_repo(db: Path, work: Callable[[Repository], Awaitable[Any]]) -> Any:
     """经仓库层写库: 写锁、``updated_at`` 与应用一致; 目标库须已迁移到含 ``actor_corrections`` 的版本 (先启动新版应用)."""
+    try:
+        stale = needs_upgrade(db)
+    except RuntimeError as exc:
+        raise SystemExit(f"错误: {exc}") from exc
+    if stale:
+        raise SystemExit("错误: 数据库没有迁移到最新版本; 先启动新版应用迁移, 本脚本不替用户迁移.")
     engine = await create_async_engine_from_path(db)
     try:
         return await work(Repository(engine))

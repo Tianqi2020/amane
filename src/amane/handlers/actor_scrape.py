@@ -203,7 +203,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             image_sites=image_sites,
             known_names=[actor.name],
         )
-        if resolution.female_evidence is not None and gender == ActorGender.UNKNOWN:
+        if (
+            resolution.female_evidence is not None
+            and gender == ActorGender.UNKNOWN
+            and site_agg.gender == ActorGender.UNKNOWN
+        ):
             # 女优站命中且作品核对通过: 回填女性, 依据 (来源站) 记在 field_sources, 快照与番号留在 raw.
             site_agg.gender = ActorGender.FEMALE
             site_agg.field_sources["gender"] = resolution.female_evidence

@@ -277,13 +277,17 @@ class TestRenamedPageIsNotIsolated:
 
     def test_page_alias_equals_display_name(self):
         """優月心菜 / 桜坂恋: 库里叫 優月心菜, 页面主名 桜坂恋, 别名里有 優月心菜."""
-        page = ActorMetadata(name="桜坂恋", aliases=["優月心菜"], birthday="1993-11-11", height=150)
+        page = ActorMetadata(
+            name="桜坂恋", aliases=["優月心菜"], birthday="1993-11-11", height=150, film_numbers=["AAA-001"]
+        )
         resolution = _resolve(self._results(page, "優月心菜"), LIBRARY, name="優月心菜")
         assert resolution.status["minnano"] is SiteStatus.ACCEPTED
 
     def test_page_alias_equals_a_known_library_alias(self):
         """みおり舞 / 潤うるる: 页面别名对得上库里已有的别名 (手工或旧 NFO 带来的, 没有站点记录过)."""
-        page = ActorMetadata(name="潤うるる", aliases=["みおり舞"], birthday="1993-11-11", height=150)
+        page = ActorMetadata(
+            name="潤うるる", aliases=["みおり舞"], birthday="1993-11-11", height=150, film_numbers=["AAA-002"]
+        )
         known = known_name_origins(["みおり舞"], {})
         resolution = resolve_site_results(
             self._results(page, "別の展示名"), LIBRARY, display_name="別の展示名", order=ORDER, known_names=known
@@ -315,6 +319,86 @@ class TestRenamedPageIsNotIsolated:
             self._results(page), LIBRARY, display_name="つぼみ", order=ORDER, known_names=known
         )
         assert resolution.status["minnano"] is SiteStatus.SUSPECT
+
+
+class TestTsubomiMismatchedPage:
+    """Q108 原案例: 库里叫 つぼみ, minnano 错配页主名 真希瀬るな, 别名里有 つぼみ, 只给标题且与库里零重合."""
+
+    LIB = _refs(
+        [f"TTT-{i:03d}" for i in range(1, 8)],
+        titles={f"TTT-{i:03d}": f"つぼみの作品その{i}" for i in range(1, 8)},
+        release="2015-01-01",
+    )
+
+    @staticmethod
+    def _page(**kw) -> ActorMetadata:
+        base = {
+            "name": "真希瀬るな",
+            "aliases": ["まきせるな", "Makise Runa", "つぼみ", "Tsubomi"],
+            "birthday": "1993-11-11",
+            "height": 150,
+            "waist": 54,
+            "birthplace": "東京都",
+            "cup": "C",
+            "film_titles": ["別の人の作品A", "別の人の作品B", "別の人の作品C"],
+            "films_oldest": "2010-01-01",
+        }
+        return ActorMetadata(**{**base, **kw})
+
+    def _results(self, page: ActorMetadata) -> dict[str, ActorMetadata | None]:
+        good = {"birthday": "1987-12-25", "height": 160, "waist": 58}
+        return {
+            "minnano": page,
+            "avbase": ActorMetadata(name="つぼみ", **good),
+            "wikipedia": ActorMetadata(name="つぼみ", **good),
+        }
+
+    def test_counter_evidence_recorded(self):
+        a = assess_film_overlap(self._page(), self.LIB)
+        assert a.evidence is Evidence.NONE
+        assert a.counter
+
+    def test_few_films_is_not_counter_evidence(self):
+        a = assess_film_overlap(self._page(), _refs(["TTT-001", "TTT-002"], release="2015-01-01"))
+        assert not a.counter
+
+    def test_page_is_held_and_gives_no_field(self):
+        results = self._results(self._page())
+        resolution = resolve_site_results(
+            results, self.LIB, display_name="つぼみ", order=[*ORDER, "avbase", "wikipedia"]
+        )
+        assert resolution.status["minnano"] is SiteStatus.HELD
+        merged = merge_actor_checked(
+            results, resolution, profile_sites=["minnano", "avbase", "wikipedia"], image_sites=[], known_names=[]
+        )
+        assert (merged.birthday, merged.height, merged.waist) == ("1987-12-25", 160, 58)
+        assert merged.birthplace is None
+        assert merged.cup is None
+        assert "Makise Runa" not in merged.aliases
+        assert "minnano" in merged.raw
+        assert merged.raw["minnano"]["name"] == "真希瀬るな"
+
+    def test_renamed_with_works_confirmed_is_accepted(self):
+        page = self._page(film_numbers=["TTT-003"], film_titles=[])
+        resolution = resolve_site_results(
+            self._results(page), self.LIB, display_name="つぼみ", order=[*ORDER, "avbase", "wikipedia"]
+        )
+        assert resolution.status["minnano"] is SiteStatus.ACCEPTED
+
+    def test_plain_rename_without_conflict_or_counter_evidence_is_accepted(self):
+        results = {"minnano": ActorMetadata(name="筧純", aliases=["鷲尾めい"], birthplace="東京都")}
+        resolution = resolve_site_results(results, LIBRARY, display_name="鷲尾めい", order=ORDER)
+        assert resolution.status["minnano"] is SiteStatus.ACCEPTED
+
+    def test_tie_prefers_page_named_as_display_name(self):
+        results = {
+            "minnano": ActorMetadata(name="つぼみ", birthday="1987-12-25"),
+            "javdb": ActorMetadata(name="別の人", birthday="1993-11-11"),
+        }
+        resolution = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=["minnano", "javdb"])
+        vote = resolution.votes["birthday"]
+        assert not vote.conflict
+        assert vote.winner == "1987-12-25"
 
 
 class TestPageEntityNames:
