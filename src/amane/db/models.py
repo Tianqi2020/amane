@@ -1231,6 +1231,36 @@ class OrganizeIntent(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+class OrganizeHistory(SQLModel, table=True):
+    """一次成功的整理 (视频已挪到新路径并提交) 留下的持久记录: 视频从哪里来.
+
+    ``OrganizeIntent`` 提交后即清除, 没有「从哪来」的记录; 清除整理后留下的旧文件需要知道源目录, 因此另记一行.
+    只追加, 不随影片行删除而删除 (无外键): 影片行被刷新删掉后记录仍说明当时的来源. 同一文件被再次整理产生新的一行,
+    清除只认每个文件最近的一行.
+    """
+
+    __tablename__ = "organize_history"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    media_file_id: int = Field(index=True)
+    metadata_id: int | None = None
+    number: str | None = None
+    source_library_id: int = Field(index=True)
+    source_path: str
+    """整理前视频所在的路径."""
+    dest_path: str
+    """整理后视频的路径."""
+    dest_library_id: int | None = None
+    organized_at: datetime = Field(default_factory=_utcnow)
+    """整理提交的时刻; 源目录里修改时间晚于它的文件不是旧资源, 清除时跳过."""
+    cleaned_at: datetime | None = None
+    """旧文件清除完成的时刻; 空表示还没清除."""
+    cleanup_batch: str | None = None
+    """清除时挪进回收目录的批次目录名."""
+    backfilled: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    """由整理工作记录 (CSV) 补读而来, 不是整理时写下的."""
+
+
 class ScrapeProvenance(SQLModel, table=True):
     """影片的刮削来历: 各步骤最近一次执行时的设置指纹与代码版本; 每部影片一行.
 
