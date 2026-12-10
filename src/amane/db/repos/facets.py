@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor_merge import infer_unlisted_males
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
 from ...utils.text import normalize_long_text
@@ -400,6 +401,16 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 elif all(actor.gender == ActorGender.MALE for actor in found):
                     out[name] = ActorGender.MALE
         return out
+
+    async def get_film_actor_genders(self, metadata: Metadata) -> dict[str, ActorGender]:
+        """写 NFO 与渲染路径模板用的性别表: 演员库的性别, 再加上按站点名单推断的男优 (见 ``infer_unlisted_males``).
+
+        推断只给演员库里性别未知的人, 且不写回演员库.
+        """
+        genders = await self.get_actor_genders(metadata.actors)
+        for name in infer_unlisted_males(metadata.actors, metadata.raw or {}, genders):
+            genders[name] = ActorGender.MALE
+        return genders
 
     async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
         """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""

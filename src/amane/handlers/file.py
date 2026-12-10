@@ -286,7 +286,7 @@ async def _carry_over_subtitles(
         # 与正常整理同口径: 按源路径解析文件信息, 分辨率取有效值; 模板里的 {def?} 等依赖它.
         file_info = parse_file_info(str(source), has_external_subtitle=media.has_external_subtitle)
         file_info = replace(file_info, definition=await sync_effective_definition(repo, media, is_vr=metadata.vr))
-        actor_genders = await repo.get_actor_genders(metadata.actors)
+        actor_genders = await repo.get_film_actor_genders(metadata)
         paths = resolve_paths(
             target,
             metadata,
@@ -830,7 +830,7 @@ async def apply_file_operations(
     file_info = replace(
         parse_file_info(media_file.path, has_external_subtitle=media_file.has_external_subtitle), definition=definition
     )
-    actor_genders = await repo.get_actor_genders(metadata.actors)
+    actor_genders = await repo.get_film_actor_genders(metadata)
     paths = resolve_paths(
         target_library,
         metadata,
