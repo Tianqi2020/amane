@@ -358,7 +358,7 @@ def infer_unlisted_males(
     raw: Mapping[str, object],
     known: Mapping[str, ActorGender],
     identity: Mapping[str, ActorEntity] | None = None,
-    female_evidence: Collection[str] = (),
+    exempt: Collection[str] = (),
 ) -> set[str]:
     """影片名单里被判为男优的人 (NFO 与路径模板的「只收女演员」用), 只作写出判断, 不写回演员库.
 
@@ -369,15 +369,16 @@ def infer_unlisted_males(
        - 这些名单与被十人上限截断的 javlibrary 名单里的人都能在影片名单里对上 (对上用 ``identity`` 的实体 id 加名字写法,
          别名、全半角、新旧艺名都算同一人); 对不上多半是改名, 整部不推断;
        - 此人不在任何来源 (含官网、mgstage、截断名单) 列出的非男名单里.
-    女优证据 (一票否决): 名字对到演员库的女性实体, 或实体有三围 / 罩杯资料, 或 ``female_evidence`` (调用方给出的
-    有只收女优站快照的名字) 里有同一人. 对到多个实体而分不清的名字也不推断.
+    一票否决 (不推断): 名字对到演员库的女性实体, 或 ``exempt`` 里有同一人 (调用方给出的: 实体有三围 / 罩杯资料、
+    有只收女优站的快照, 或演员资料还没抓过, 此时性别没有依据, 先照写). 对到多个实体而分不清的名字也不推断.
+    同一人按 ``identity`` 的实体 id 集合与名字写法判断; 调用方只应传入本片名单与本片各站名单里的名字.
     """
     ident = identity or {}
     matcher = _Matcher(ident)
     pieces_of = matcher.keys
 
     out: set[str] = set()
-    raw_male: set[str] = set()
+    male_keys: set[str] = set()
     complete: dict[str, list[frozenset[str]]] = {}
     capped: list[frozenset[str]] = []
     listed: list[frozenset[str]] = []
@@ -387,7 +388,7 @@ def infer_unlisted_males(
         items = _raw_items(snapshot)
         for name, gender in items:
             if gender == ActorGender.MALE:
-                raw_male.add(name)
+                male_keys |= pieces_of(name)
         females = [pieces_of(name) for name, gender in items if gender != ActorGender.MALE]
         listed.extend(females)
         group = site_group(key)
@@ -396,22 +397,24 @@ def infer_unlisted_males(
         elif group in _COMPLETE_GROUPS and females:
             complete.setdefault(group, []).extend(females)
 
-    female_names = [
-        *female_evidence,
+    veto_keys: set[str] = set()
+    for name in (
+        *exempt,
         *(name for name in actors if known.get(name) is ActorGender.FEMALE),
         *(name for name, entity in ident.items() if entity.gender == ActorGender.FEMALE),
-    ]
+    ):
+        veto_keys |= pieces_of(name)
 
     def vetoed(name: str) -> bool:
         entity = ident.get(name)
         if entity is not None and not entity.ids and entity.gender != ActorGender.MALE:
             return True  # 对到多个实体, 分不清
-        return any(matcher.same(name, other) for other in female_names)
+        return bool(pieces_of(name) & veto_keys)
 
     for name in actors:
         if known.get(name, ActorGender.UNKNOWN) is ActorGender.MALE:
             continue
-        if any(matcher.same(name, other) for other in raw_male) and not vetoed(name):
+        if male_keys & pieces_of(name) and not vetoed(name):
             out.add(name)
 
     if not complete:

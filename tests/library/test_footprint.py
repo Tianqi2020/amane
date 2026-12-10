@@ -56,6 +56,44 @@ class TestFootprint:
         assert video.exists()
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_actress_template_uses_actor_genders(self, repo: Repository, tmp_path: Path) -> None:
+        """模板里的 {actress} 按传入的性别表跳过男优; 不传时第一位演员就是男优, 找不到产物."""
+        from amane.db.models import MediaFileStatus
+        from amane.enums import ActorGender
+
+        root = tmp_path / "lib"
+        video_dir = root / "NSFS-039"
+        video_dir.mkdir(parents=True)
+        video = video_dir / "NSFS-039.mp4"
+        video.write_bytes(b"v")
+        # 产物位置由模板决定 (默认视频模板落在 Unknown\番号 下), 与视频当前位置无关.
+        (root / "Unknown" / "NSFS-039").mkdir(parents=True)
+        (root / "Unknown" / "NSFS-039" / "FemaleName.jpg").write_bytes(b"p")
+        lib = await repo.create_library(name="t", path=str(root), poster_template="{video_dir}/{actress}.jpg")
+        assert lib.id is not None
+        meta = await repo.upsert_metadata(number="NSFS-039", actors=["MaleName", "FemaleName"])
+        assert meta.id is not None
+        item = await repo.create_media_file(
+            lib.id, path=str(video), number="NSFS-039", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+        )
+
+        meta_id = meta.id
+
+        def names(genders: dict[int, dict[str, ActorGender]] | None = None) -> list[str]:
+            outcome = build_footprint.sync(
+                library=lib,
+                items=[item],
+                indexed=[item],
+                metas={meta_id: meta},
+                include_work_dir=False,
+                actor_genders=genders,
+            )
+            return sorted(entry.path.name for entry in outcome.inventory.entries)
+
+        assert "FemaleName.jpg" not in names()
+        assert "FemaleName.jpg" in names({meta_id: {"MaleName": ActorGender.MALE}})
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_work_dir_lists_everything_inside(self, repo: Repository, tmp_path: Path) -> None:
         """整目录删除按内容展开: 未被索引的同目录文件也在清单里, 用户看得到."""
         lib, metas, item, _video = await self._seed(repo, tmp_path)
