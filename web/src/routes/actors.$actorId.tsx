@@ -50,6 +50,7 @@ import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sent
 import { SortMenu } from "@/components/common/sort-menu";
 import { ActorAvatarCropDialog } from "@/components/media/actor-avatar-crop-dialog";
 import { ActorEditDialog } from "@/components/media/actor-edit-dialog";
+import { ActorIdentityPanel } from "@/components/media/actor-identity-panel";
 import { ActorUserTags } from "@/components/media/actor-user-tags";
 import { ClearPersonNotice } from "@/components/media/clear-person-notice";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
@@ -420,6 +421,8 @@ function ActorDetailPage() {
           }
         />
       ) : null}
+
+      {actor && <ActorIdentityPanel actorId={id} />}
 
       <Group gap="sm" align="center" wrap="wrap" style={{ minWidth: 0 }}>
         <Divider
