@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from amane.db.models import FacetKind
 from amane.handlers import models as handler_models
 from amane.handlers.models import (
+    ActorOverviewTranslateResult,
     ActorPushResult,
     ActorScrapeResult,
     CleanupResult,
@@ -23,6 +24,7 @@ from amane.handlers.models import (
     DiscardResult,
     FacetDedupResult,
     GenreCanonicalizeResult,
+    LegacyCleanupResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
@@ -148,6 +150,10 @@ RESULT_CASES = [
         id="delete",
     ),
     pytest.param(
+        LegacyCleanupResult(films=2, moved=5, moved_bytes=2048, dirs_removed=1, skipped=1, batches=["b1"]),
+        id="legacy_cleanup",
+    ),
+    pytest.param(
         DiscardResult(metadata_id=1, archives=["/up/lib/A/a.rar"], moved_files=2, bytes_moved=10, nfo="changed"),
         id="discard",
     ),
@@ -164,6 +170,9 @@ RESULT_CASES = [
     pytest.param(NfoTagRepairResult(films_changed=3, marks_removed=5, glued_split=2), id="nfo_tag_repair"),
     pytest.param(TagTranslationRepairResult(translations_deleted=3, tags_changed=2), id="tag_translation_repair"),
     pytest.param(TagTranslateLeftoverResult(candidates=2, translated=1, failed=1), id="tag_translate_leftover"),
+    pytest.param(
+        ActorOverviewTranslateResult(requested=3, translated=1, skipped=1, failed=1), id="actor_overview_translate"
+    ),
     pytest.param(
         VideoInfoBackfillResult(total=10, skipped=2, probed=6, unreadable=2, duration_checked=5, duration_flagged=1),
         id="video_info_backfill",

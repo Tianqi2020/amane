@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_valid
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
 from ...handlers import (
+    ActorOverviewTranslatePayload,
+    ActorOverviewTranslateResult,
     ActorPushPayload,
     ActorPushResult,
     ActorScrapeResult,
@@ -22,6 +24,8 @@ from ...handlers import (
     FacetDedupResult,
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
+    LegacyCleanupPayload,
+    LegacyCleanupResult,
     NfoFieldSyncResult,
     NfoTagRepairPayload,
     NfoTagRepairResult,
@@ -70,12 +74,14 @@ TaskResultPayload = Annotated[
     | OrganizeResult
     | ScanInvalidResult
     | DeleteResult
+    | LegacyCleanupResult
     | ScrapeResult
     | CleanupResult
     | UpscaleResult
     | R18ImportResult
     | ActorScrapeResult
     | ActorPushResult
+    | ActorOverviewTranslateResult
     | RescrapeResult
     | SemanticIndexResult
     | SemanticBenchmarkResult
@@ -320,6 +326,10 @@ class DeleteSubmission(DeletePayload):
     type: Literal["delete"]
 
 
+class LegacyCleanupSubmission(LegacyCleanupPayload):
+    type: Literal["legacy_cleanup"]
+
+
 class ScrapeSubmission(ScrapeRequest):
     type: Literal["scrape"]
 
@@ -395,6 +405,10 @@ class ActorScrapeSubmission(BaseModel):
     )
 
 
+class ActorOverviewTranslateSubmission(ActorOverviewTranslatePayload):
+    type: Literal["actor_overview_translate"]
+
+
 class ActorPushSubmission(ActorPushPayload):
     type: Literal["actor_push"]
 
@@ -404,12 +418,14 @@ TaskSubmission = Annotated[
     | OrganizeSubmission
     | ScanInvalidSubmission
     | DeleteSubmission
+    | LegacyCleanupSubmission
     | ScrapeSubmission
     | CleanupSubmission
     | UpscaleSubmission
     | R18ImportSubmission
     | ActorScrapeSubmission
     | ActorPushSubmission
+    | ActorOverviewTranslateSubmission
     | RescrapeSubmission
     | SemanticIndexSubmission
     | SemanticBenchmarkSubmission

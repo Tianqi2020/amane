@@ -9,13 +9,14 @@ from pydantic import BaseModel, TypeAdapter
 from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summarize_unfinished
 from ...db import MediaFile, Repository
 from ...db.models import SortOrder, Task, TaskGroupKind, TaskSortField, TaskStatus, TaskType
-from ...handlers import ActorScrapePayload, RefreshPayload, ScrapePayload
+from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind
 from ...observability import TaskLogPage, build_record_zip, read_task_log
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     ActorScrapeSubmission,
+    LegacyCleanupSubmission,
     RetranslateRequest,
     RetranslateResponse,
     ScrapeSubmission,
@@ -49,7 +50,13 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 _METADATA_TASK_TYPES = (TaskType.DISCARD, TaskType.DISCARD_RESTORE)
 
 # 标题取库名的任务类型: payload 带 `library_id` 的库内任务.
-_LIBRARY_TASK_TYPES = (TaskType.REFRESH, TaskType.ORGANIZE, TaskType.SCAN_INVALID, TaskType.DELETE)
+_LIBRARY_TASK_TYPES = (
+    TaskType.REFRESH,
+    TaskType.ORGANIZE,
+    TaskType.SCAN_INVALID,
+    TaskType.DELETE,
+    TaskType.LEGACY_CLEANUP,
+)
 
 
 async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | None]:
@@ -58,6 +65,15 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         int(p["actor_id"])
         for t in tasks
         if t.type == TaskType.ACTOR_SCRAPE and isinstance((p := t.payload or {}).get("actor_id"), int)
+    }
+    # 演员简介翻译: 只指定了一个演员时标题是演员名, 多个 / 全部演员不设标题.
+    translate_actor_ids = {
+        ids[0]
+        for t in tasks
+        if t.type == TaskType.ACTOR_OVERVIEW_TRANSLATE
+        and isinstance(ids := (t.payload or {}).get("actor_ids"), list)
+        and len(ids) == 1
+        and isinstance(ids[0], int)
     }
     library_ids = {
         int(p["library_id"])
@@ -70,7 +86,7 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         if t.type in _METADATA_TASK_TYPES and isinstance((p := t.payload or {}).get("metadata_id"), int)
     }
     numbers = {m.id: m.number for m in await repo.get_metadata_by_ids(list(metadata_ids))}
-    actor_names = await repo.get_actor_names(list(actor_ids))
+    actor_names = await repo.get_actor_names(list(actor_ids | translate_actor_ids))
     library_names = await repo.get_library_names(list(library_ids))
     out: dict[int, str | None] = {}
     for t in tasks:
@@ -84,6 +100,10 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
         elif t.type == TaskType.ACTOR_SCRAPE:
             actor_id = payload.get("actor_id")
             title = actor_names.get(int(actor_id)) if isinstance(actor_id, int) else None
+        elif t.type == TaskType.ACTOR_OVERVIEW_TRANSLATE:
+            ids = payload.get("actor_ids")
+            if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], int):
+                title = actor_names.get(ids[0])
         elif t.type in _METADATA_TASK_TYPES:
             metadata_id = payload.get("metadata_id")
             title = numbers.get(int(metadata_id)) if isinstance(metadata_id, int) else None
@@ -223,7 +243,9 @@ async def get_task_children(
 
 
 @router.post("", status_code=202)
-async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep) -> TaskResponse:
+async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, config: ConfigDep) -> TaskResponse:
+    if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
+        raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
     if task_type is TaskType.SCRAPE:
         # 同一文件已有排队中的刮削任务时覆盖其载荷而不新建. 单部手动刮削归「零散任务」组.
@@ -408,6 +430,8 @@ async def _resolve_batch_submission(
     known_actors: set[int],
 ) -> tuple[TaskType, BaseModel] | None:
     """解析单条提交; 目标实体不存在返回 None (计入 missing), 参数级错误照常抛出."""
+    if isinstance(submission, LegacyCleanupSubmission):
+        raise HTTPException(status_code=422, detail="清除旧文件需要先预览再确认, 不支持批量提交")
     if isinstance(submission, ScrapeSubmission):
         media = files_by_id.get(submission.media_id) if submission.media_id is not None else None
         payload = submission.build_payload(media)
@@ -540,11 +564,8 @@ async def get_task_record(
     task_id: int,
     repo: RepoDep,
     config: ConfigDep,
-    include_secrets: Annotated[
-        bool, Query(description="Include plaintext cookies/tokens from local secrets snapshot")
-    ] = False,
 ):
-    """导出任务记录 (zip). 默认脱敏; include_secrets=true 需本地存在 .secrets.hot.json."""
+    """导出任务记录 (zip). 永远是脱敏记录: 任务目录不保存密钥原值 (Q116), 没有带密钥导出."""
     task = await repo.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -552,11 +573,9 @@ async def get_task_record(
         raise HTTPException(status_code=409, detail="只有已结束的任务才能导出任务记录")
 
     try:
-        data = build_record_zip(config.cold.log_dir, task_id, include_secrets=include_secrets)
+        data = build_record_zip(config.cold.log_dir, task_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="该任务没有任务记录") from None
-    except PermissionError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
 
     return StreamingResponse(
         iter([data]),

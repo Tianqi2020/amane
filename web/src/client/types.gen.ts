@@ -139,6 +139,171 @@ export type ActorLocksRequest = {
 };
 
 /**
+ * ActorOverviewFilter
+ *
+ * 演员列表按简介翻译状态筛选: 记录里的三种状态, 外加「有简介、没锁、还没有对应当前原文的记录」.
+ */
+export type ActorOverviewFilter = 'ok' | 'failed' | 'skipped' | 'pending';
+
+/**
+ * ActorOverviewSourceResponse
+ *
+ * 简介原文 (第一层数据) 及其来源; 来源只在快照里的简介与当前简介一致时才填, 手写 / 合并带来的没有来源站.
+ */
+export type ActorOverviewSourceResponse = {
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Kind
+     *
+     * site 站点抓取; manual 用户手写并加锁; unknown 来源对不上
+     */
+    kind: 'site' | 'manual' | 'unknown';
+    /**
+     * Site
+     */
+    site?: string | null;
+    /**
+     * Url
+     */
+    url?: string | null;
+    /**
+     * Lang
+     *
+     * 来源语言; 判不出为空
+     */
+    lang?: 'ja' | 'en' | 'zh' | null;
+    /**
+     * Fetched At
+     *
+     * 抓取时间; 没有记录时为空 (界面不显示)
+     */
+    fetched_at?: string | null;
+};
+
+/**
+ * ActorOverviewTranslateResult
+ */
+export type ActorOverviewTranslateResult = {
+    /**
+     * Type
+     */
+    type?: 'actor_overview_translate';
+    /**
+     * Requested
+     */
+    requested?: number;
+    /**
+     * Translated
+     */
+    translated?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Unchanged
+     */
+    unchanged?: number;
+    /**
+     * Failures
+     */
+    failures?: Array<string>;
+};
+
+/**
+ * ActorOverviewTranslateSubmission
+ */
+export type ActorOverviewTranslateSubmission = {
+    /**
+     * Actor Ids
+     *
+     * 要处理的演员 ID (至多 1000 个); 空表示全部有简介的演员
+     */
+    actor_ids?: Array<number>;
+    /**
+     * Force
+     *
+     * 重新翻译: 不看翻译记录、跳过译文缓存重做. 默认只处理没翻译过或上次失败的演员
+     */
+    force?: boolean;
+    /**
+     * Force Lang
+     *
+     * 手动指定来源语言 (按日文 / 英文翻译), 覆盖来源语言判定; 隐含 force, 必须指定演员
+     */
+    force_lang?: 'ja' | 'en' | null;
+    /**
+     * Confirm All
+     *
+     * 演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)
+     */
+    confirm_all?: boolean;
+    /**
+     * Push After
+     *
+     * 处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)
+     */
+    push_after?: boolean;
+    /**
+     * Type
+     */
+    type: 'actor_overview_translate';
+};
+
+/**
+ * ActorOverviewTranslationResponse
+ *
+ * 对应当前原文的译文记录 (第二层数据): 译文本身是 ``overview`` 显示值, 这里是复现信息.
+ */
+export type ActorOverviewTranslationResponse = {
+    status: OverviewTranslationStatus;
+    /**
+     * Source Lang
+     */
+    source_lang?: string | null;
+    target_lang?: Language | null;
+    /**
+     * Model
+     *
+     * 翻译用的模型; 简繁转换为空
+     */
+    model?: string | null;
+    /**
+     * Prompt Digest
+     *
+     * 翻译提示词摘要; 提示词变了摘要就变
+     */
+    prompt_digest?: string | null;
+    /**
+     * Translated At
+     *
+     * 最近一次翻译尝试的时间 (成功或失败, UTC)
+     */
+    translated_at?: string | null;
+    /**
+     * Error Kind
+     *
+     * 失败原因, 仅 failed
+     */
+    error_kind?: string | null;
+    /**
+     * Error Status Code
+     */
+    error_status_code?: number | null;
+    /**
+     * Attempts
+     */
+    attempts?: number;
+};
+
+/**
  * ActorPushResult
  */
 export type ActorPushResult = {
@@ -271,8 +436,22 @@ export type ActorResponse = {
     cup?: string | null;
     /**
      * Overview
+     *
+     * 简介显示值: 翻译成功时是译文, 否则是原文
      */
     overview?: string | null;
+    /**
+     * 简介翻译状态 (列表与详情同口径: 记录是否仍对应当前原文): ok / failed / skipped, pending 为有简介但还没有对应记录; 没有简介或简介被锁定且无记录为空
+     */
+    overview_translation_status?: ActorOverviewFilter | null;
+    /**
+     * 简介原文及来源 (第一层), 仅详情; 译文生效时 overview 与它不同
+     */
+    overview_source?: ActorOverviewSourceResponse | null;
+    /**
+     * 简介译文记录 (第二层), 仅详情
+     */
+    overview_translation?: ActorOverviewTranslationResponse | null;
     /**
      * Tagline
      */
@@ -473,6 +652,10 @@ export type ActorUpdateRequest = {
      * Overview
      */
     overview?: string | null;
+    /**
+     * Overview Hash
+     */
+    overview_hash?: string | null;
     /**
      * Tagline
      */
@@ -2241,6 +2424,12 @@ export type FacetDedupMergeRequest = {
      * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
      */
     reorganize?: boolean;
+    /**
+     * Confirm Unverified
+     *
+     * 待审项的 ``unverified_site`` 不为空 (建议没有别的来源核实) 时必须为 true, 否则 409
+     */
+    confirm_unverified?: boolean;
 };
 
 /**
@@ -2359,6 +2548,16 @@ export type FacetDedupReviewItem = {
      * Decided At
      */
     decided_at: string | null;
+    /**
+     * Name Info
+     */
+    name_info?: {
+        [key: string]: FacetNameBrief;
+    };
+    /**
+     * Unverified Site
+     */
+    unverified_site?: string | null;
 };
 
 /**
@@ -2450,6 +2649,35 @@ export type FacetMergeRequest = {
      * 同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)
      */
     reorganize?: boolean;
+};
+
+/**
+ * FacetNameBrief
+ *
+ * 列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读).
+ */
+export type FacetNameBrief = {
+    script: NameScript;
+    /**
+     * Script Basis
+     */
+    script_basis: string;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Sources
+     */
+    sources: {
+        [key: string]: number;
+    };
+    /**
+     * Inferred Sources
+     */
+    inferred_sources: {
+        [key: string]: number;
+    };
 };
 
 /**
@@ -3523,6 +3751,7 @@ export type HotSettings = {
     logging?: LoggingConfig;
     test_mode?: TestModeConfig;
     discard?: DiscardConfig;
+    legacy_cleanup?: LegacyCleanupConfig;
     /**
      * Plugins
      */
@@ -3973,6 +4202,286 @@ export type LlmConfig = {
 export type Language = 'zh_cn' | 'zh_tw' | 'jp' | 'en';
 
 /**
+ * LegacyCleanupConfig
+ *
+ * 清除整理后留在源目录里的旧文件 (旧刮削器与媒体服务器留下的 NFO、图片、预告片等).
+ *
+ * 默认全部关闭: 关着时清除任务与预览一律拒绝, 整理也不会顺带清除. 清除只是把文件挪进源库的回收目录
+ * (可还原), 旧 NFO 另在数据目录留一份底.
+ */
+export type LegacyCleanupConfig = {
+    /**
+     * Enabled
+     *
+     * 允许清除旧文件. 关闭时媒体库页面的「清除旧文件」不可用, 任务也会被拒绝. 清除只把文件挪进源库的回收目录, 可以还原
+     */
+    enabled?: boolean;
+    /**
+     * After Organize
+     *
+     * 整理成功后自动清除这部片留在源目录里的旧文件; 只在「允许清除旧文件」也打开时生效. 清除失败不影响整理
+     */
+    after_organize?: boolean;
+    /**
+     * Remove Empty Dirs
+     *
+     * 清除后删掉因此变空的番号文件夹 (只剩 Thumbs.db / desktop.ini / .DS_Store 也算空, 一并挪进回收目录). 库根与回收目录永远不删
+     */
+    remove_empty_dirs?: boolean;
+};
+
+/**
+ * LegacyCleanupFileResponse
+ */
+export type LegacyCleanupFileResponse = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Name
+     */
+    name: string;
+    kind: LegacyKind;
+    /**
+     * Size
+     */
+    size: number;
+};
+
+/**
+ * LegacyCleanupFilmResponse
+ */
+export type LegacyCleanupFilmResponse = {
+    /**
+     * Media File Id
+     */
+    media_file_id: number;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Source Dir
+     */
+    source_dir: string;
+    /**
+     * Files
+     */
+    files: Array<LegacyCleanupFileResponse>;
+    /**
+     * Skips
+     */
+    skips: Array<LegacyCleanupSkipResponse>;
+    /**
+     * Total Size
+     */
+    total_size: number;
+    film_skip?: LegacySkipReason | null;
+    /**
+     * Film Skip Detail
+     */
+    film_skip_detail?: string;
+};
+
+/**
+ * LegacyCleanupFilmsPage
+ */
+export type LegacyCleanupFilmsPage = {
+    /**
+     * Section
+     */
+    section: 'cleanable' | 'reported';
+    /**
+     * Items
+     */
+    items: Array<LegacyCleanupFilmResponse>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Limit
+     */
+    limit: number;
+};
+
+/**
+ * LegacyCleanupPreviewResponse
+ */
+export type LegacyCleanupPreviewResponse = {
+    /**
+     * Preview Id
+     */
+    preview_id: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Films
+     */
+    films: number;
+    /**
+     * Files
+     */
+    files: number;
+    /**
+     * Total Size
+     */
+    total_size: number;
+    /**
+     * By Kind
+     */
+    by_kind?: {
+        [key in LegacyKind]?: number;
+    };
+    /**
+     * Reported Films
+     */
+    reported_films?: number;
+    /**
+     * Skipped Files
+     */
+    skipped_files?: number;
+    /**
+     * Skip Reasons
+     */
+    skip_reasons?: {
+        [key in LegacySkipReason]?: number;
+    };
+    /**
+     * Already Clean
+     */
+    already_clean?: number;
+};
+
+/**
+ * LegacyCleanupResult
+ */
+export type LegacyCleanupResult = {
+    /**
+     * Type
+     */
+    type?: 'legacy_cleanup';
+    /**
+     * Library Id
+     */
+    library_id?: number;
+    /**
+     * Films
+     */
+    films?: number;
+    /**
+     * Moved
+     */
+    moved?: number;
+    /**
+     * Moved Bytes
+     */
+    moved_bytes?: number;
+    /**
+     * Dirs Removed
+     */
+    dirs_removed?: number;
+    /**
+     * Skipped
+     */
+    skipped?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * Excluded
+     */
+    excluded?: number;
+    /**
+     * Batches
+     */
+    batches?: Array<string>;
+    /**
+     * Skips
+     */
+    skips?: Array<LegacyCleanupSkip>;
+};
+
+/**
+ * LegacyCleanupSkip
+ */
+export type LegacyCleanupSkip = {
+    reason: LegacySkipReason;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Path
+     */
+    path?: string | null;
+    /**
+     * Detail
+     */
+    detail?: string;
+};
+
+/**
+ * LegacyCleanupSkipResponse
+ */
+export type LegacyCleanupSkipResponse = {
+    reason: LegacySkipReason;
+    /**
+     * Path
+     */
+    path?: string | null;
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Detail
+     */
+    detail?: string;
+};
+
+/**
+ * LegacyCleanupSubmission
+ */
+export type LegacyCleanupSubmission = {
+    /**
+     * Library Id
+     *
+     * 预览所属的源媒体库 ID
+     */
+    library_id: number;
+    /**
+     * Preview Id
+     *
+     * 后端生成的预览标识; 不存在或已过期则失败
+     */
+    preview_id: string;
+    /**
+     * Include
+     *
+     * 要清除的影片 (媒体文件 ID); 只执行这里列出且在预览里的影片, 其余一律不动
+     */
+    include: Array<number>;
+    /**
+     * Type
+     */
+    type: 'legacy_cleanup';
+};
+
+/**
+ * LegacyKind
+ */
+export type LegacyKind = 'nfo' | 'image' | 'trailer' | 'emby' | 'extrafanart' | 'actors';
+
+/**
  * LegacyNfoSummary
  */
 export type LegacyNfoSummary = {
@@ -4001,6 +4510,13 @@ export type LegacyNfoSummary = {
      */
     identity_held?: boolean;
 };
+
+/**
+ * LegacySkipReason
+ *
+ * 跳过的原因. 影片级原因让整部片不参与清除, 文件级原因只跳过那一项.
+ */
+export type LegacySkipReason = 'media_missing' | 'not_current' | 'video_missing' | 'nfo_missing' | 'source_video_present' | 'source_dir_missing' | 'outside_library' | 'neighbour_unresolved' | 'link_in_path' | 'other_version_present' | 'library_missing' | 'subtitle_left' | 'newer_than_organize' | 'shared_directory' | 'library_root' | 'link' | 'not_image' | 'nfo_retain_failed' | 'changed' | 'move_failed';
 
 /**
  * LibraryAutomation
@@ -5833,6 +6349,11 @@ export type Mosaic = 'uncensored' | 'cracked' | 'leaked';
 export type MoveMode = 'move' | 'copy' | 'hardlink' | 'symlink';
 
 /**
+ * NameScript
+ */
+export type NameScript = 'ja' | 'zh_hans' | 'zh_hant' | 'zh' | 'en' | 'han' | 'mixed' | 'other';
+
+/**
  * NetworkConfig
  */
 export type NetworkConfig = {
@@ -6629,6 +7150,14 @@ export type OrganizeResult = {
      * Conflicts
      */
     conflicts: Array<OrganizeConflict>;
+    /**
+     * Legacy Cleaned
+     */
+    legacy_cleaned?: number;
+    /**
+     * Legacy Cleanup Problems
+     */
+    legacy_cleanup_problems?: number;
 };
 
 /**
@@ -6781,6 +7310,23 @@ export type OrphanKindReport = {
      */
     deleted?: number;
 };
+
+/**
+ * OverviewTranslateCountResponse
+ */
+export type OverviewTranslateCountResponse = {
+    /**
+     * Count
+     *
+     * 「全部重新翻译」会处理的演员数 (有简介、不含手写的)
+     */
+    count: number;
+};
+
+/**
+ * OverviewTranslationStatus
+ */
+export type OverviewTranslationStatus = 'ok' | 'failed' | 'skipped';
 
 /**
  * PathTemplatePlaceholder
@@ -10015,7 +10561,7 @@ export type TaskBatchSubmitRequest = {
     /**
      * Submissions
      */
-    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
+    submissions: Array<RefreshSubmission | OrganizeSubmission | ScanInvalidSubmission | DeleteSubmission | LegacyCleanupSubmission | ScrapeSubmission | CleanupSubmission | UpscaleSubmission | R18ImportSubmission | ActorScrapeSubmission | ActorPushSubmission | ActorOverviewTranslateSubmission | RescrapeSubmission | SemanticIndexSubmission | SemanticBenchmarkSubmission | SeriesRefreshSubmission | PosterUpscaleSubmission | FacetDedupSubmission | NfoTagRepairSubmission | GenreCanonicalizeSubmission | VideoInfoBackfillSubmission | TagTranslationRepairSubmission | TagTranslateLeftoverSubmission>;
 };
 
 /**
@@ -10626,6 +11172,8 @@ export type TaskResponse = {
     } & ScanInvalidResult) | ({
         type: 'delete';
     } & DeleteResult) | ({
+        type: 'legacy_cleanup';
+    } & LegacyCleanupResult) | ({
         type: 'scrape';
     } & ScrapeResult) | ({
         type: 'cleanup';
@@ -10638,6 +11186,8 @@ export type TaskResponse = {
     } & ActorScrapeResult) | ({
         type: 'actor_push';
     } & ActorPushResult) | ({
+        type: 'actor_overview_translate';
+    } & ActorOverviewTranslateResult) | ({
         type: 'rescrape';
     } & RescrapeResult) | ({
         type: 'semantic_index';
@@ -10763,7 +11313,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup';
 
 /**
  * TaskWorkerHoldRequest
@@ -11132,7 +11682,7 @@ export type TranslationFailureKind = 'unreachable' | 'timeout' | 'http_error' | 
 /**
  * TrashBatchKind
  */
-export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'unknown';
+export type TrashBatchKind = 'organize' | 'file_marks' | 'duplicate' | 'restore' | 'poster_upscale' | 'legacy_cleanup' | 'unknown';
 
 /**
  * TrashBatchListing
@@ -12109,6 +12659,85 @@ export type RestoreImageTrashResponses = {
 };
 
 export type RestoreImageTrashResponse = RestoreImageTrashResponses[keyof RestoreImageTrashResponses];
+
+export type CreateLegacyCleanupPreviewData = {
+    body?: never;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+    };
+    query?: never;
+    url: '/api/libraries/{library_id}/legacy-cleanup/preview';
+};
+
+export type CreateLegacyCleanupPreviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateLegacyCleanupPreviewError = CreateLegacyCleanupPreviewErrors[keyof CreateLegacyCleanupPreviewErrors];
+
+export type CreateLegacyCleanupPreviewResponses = {
+    /**
+     * Successful Response
+     */
+    200: LegacyCleanupPreviewResponse;
+};
+
+export type CreateLegacyCleanupPreviewResponse = CreateLegacyCleanupPreviewResponses[keyof CreateLegacyCleanupPreviewResponses];
+
+export type ListLegacyCleanupFilmsData = {
+    body?: never;
+    path: {
+        /**
+         * Library Id
+         */
+        library_id: number;
+        /**
+         * Preview Id
+         */
+        preview_id: string;
+    };
+    query?: {
+        /**
+         * Section
+         *
+         * 可清除的影片 / 只报告不清除的影片
+         */
+        section?: 'cleanable' | 'reported';
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/libraries/{library_id}/legacy-cleanup/preview/{preview_id}/films';
+};
+
+export type ListLegacyCleanupFilmsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListLegacyCleanupFilmsError = ListLegacyCleanupFilmsErrors[keyof ListLegacyCleanupFilmsErrors];
+
+export type ListLegacyCleanupFilmsResponses = {
+    /**
+     * Successful Response
+     */
+    200: LegacyCleanupFilmsPage;
+};
+
+export type ListLegacyCleanupFilmsResponse = ListLegacyCleanupFilmsResponses[keyof ListLegacyCleanupFilmsResponses];
 
 export type GetDataUsageData = {
     body?: never;
@@ -13584,6 +14213,10 @@ export type ListFacetDedupReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * With Sources
+         */
+        with_sources?: boolean;
     };
     url: '/api/facet-dedup-reviews';
 };
@@ -14456,6 +15089,12 @@ export type ListActorsData = {
          */
         user_tag_match?: 'all' | 'any';
         /**
+         * Overview Translation
+         *
+         * 按简介翻译状态筛选: ok 已翻译, failed 翻译失败, skipped 无需翻译, pending 有简介但还没处理过
+         */
+        overview_translation?: ActorOverviewFilter | null;
+        /**
          * Saved Query Id
          *
          * Saved query preset id; AND with other filters via SQL subquery
@@ -14482,6 +15121,22 @@ export type ListActorsResponses = {
 };
 
 export type ListActorsResponse = ListActorsResponses[keyof ListActorsResponses];
+
+export type OverviewTranslateCountData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/actors/overview-translate-count';
+};
+
+export type OverviewTranslateCountResponses = {
+    /**
+     * Successful Response
+     */
+    200: OverviewTranslateCountResponse;
+};
+
+export type OverviewTranslateCountResponse2 = OverviewTranslateCountResponses[keyof OverviewTranslateCountResponses];
 
 export type BatchActorUserTagsData = {
     body: ActorUserTagsRequest;
@@ -14740,6 +15395,43 @@ export type ScrapeActorResponses = {
 };
 
 export type ScrapeActorResponse = ScrapeActorResponses[keyof ScrapeActorResponses];
+
+export type TranslateActorOverviewData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: {
+        /**
+         * Force Lang
+         *
+         * 按日文 / 英文翻译, 覆盖来源语言判定
+         */
+        force_lang?: 'ja' | 'en' | null;
+    };
+    url: '/api/actors/{actor_id}/translate-overview';
+};
+
+export type TranslateActorOverviewErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TranslateActorOverviewError = TranslateActorOverviewErrors[keyof TranslateActorOverviewErrors];
+
+export type TranslateActorOverviewResponses = {
+    /**
+     * Successful Response
+     */
+    202: TaskResponse;
+};
+
+export type TranslateActorOverviewResponse = TranslateActorOverviewResponses[keyof TranslateActorOverviewResponses];
 
 export type CreateUserTagsData = {
     body: UserTagsCreateRequest;
@@ -16127,6 +16819,8 @@ export type SubmitTaskData = {
     } & ScanInvalidSubmission) | ({
         type: 'delete';
     } & DeleteSubmission) | ({
+        type: 'legacy_cleanup';
+    } & LegacyCleanupSubmission) | ({
         type: 'scrape';
     } & ScrapeSubmission) | ({
         type: 'cleanup';
@@ -16139,6 +16833,8 @@ export type SubmitTaskData = {
     } & ActorScrapeSubmission) | ({
         type: 'actor_push';
     } & ActorPushSubmission) | ({
+        type: 'actor_overview_translate';
+    } & ActorOverviewTranslateSubmission) | ({
         type: 'rescrape';
     } & RescrapeSubmission) | ({
         type: 'semantic_index';
@@ -16532,14 +17228,7 @@ export type GetTaskRecordData = {
          */
         task_id: number;
     };
-    query?: {
-        /**
-         * Include Secrets
-         *
-         * Include plaintext cookies/tokens from local secrets snapshot
-         */
-        include_secrets?: boolean;
-    };
+    query?: never;
     url: '/api/tasks/{task_id}/record';
 };
 
