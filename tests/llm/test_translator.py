@@ -730,3 +730,13 @@ async def test_placeholder_note_added_only_when_text_has_placeholders(cache):
 
     assert "占位符" in calls[0][0] and "占位符" not in calls[1][0] and "占位符" in calls[2][0]
     assert "占位符" in t.overview_prompt(Language.ZH_CN)
+
+
+@pytest.mark.asyncio
+async def test_overview_prompt_digest_includes_glossary():
+    t = _translator(_recording_model()[0])
+    base = t.overview_prompt_digest(Language.ZH_CN)
+    with_glossary = t.overview_prompt_digest(Language.ZH_CN, ["マドンナ"])
+    assert with_glossary != base
+    assert with_glossary == t.overview_prompt_digest(Language.ZH_CN, ["マドンナ", "マドンナ"])
+    assert t.overview_prompt_digest(Language.ZH_CN, ["b", "a"]) == t.overview_prompt_digest(Language.ZH_CN, ["a", "b"])

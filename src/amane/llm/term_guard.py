@@ -19,6 +19,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 __all__ = [
     "PLACEHOLDER_NOTE",
@@ -27,7 +28,9 @@ __all__ = [
     "has_placeholders",
     "is_katakana_name",
     "protect",
+    "squash",
     "term_pattern",
+    "unromanized_glossary",
 ]
 
 _OPEN = "⟦"
@@ -36,6 +39,8 @@ _KATA = "ァ-ヺーｦ-ﾟ"
 _ALNUM = "A-Za-z0-9"
 _HIRA = "ぁ-ゟ"
 _SHORT_HIRAGANA = 3
+_PARTICLE_BEFORE = "のとたるにく"
+"""前面紧挨这些平假名时, 短平假名名字仍认作名字 (「…と」「…の」是助词或动词词尾, 「うっか|りさん」「嫌が|りな」不在其内)."""
 _CANONICAL = re.compile(rf"{_OPEN}\s*T(\d+)\s*{_CLOSE}")
 # 模型常见的写法偏差: 方括号 / 黑括号、全角字母与数字. 只在编号落在本次范围内时才认.
 _VARIANT = re.compile(r"([⟦\[［【])\s*[TＴ]\s*([0-9０-９]+)\s*([⟧\]］】])")
@@ -53,9 +58,17 @@ def glossary_note(names: Sequence[str]) -> str:
     if not names:
         return ""
     return (
-        "文中出现的片商、系列、厂牌名: " + "、".join(names) + ". 译文是中文, 这些名字不要音译成汉字 "
+        "文中出现的片商、系列、厂牌名: " + "、".join(sorted(set(names))) + ". 译文是中文, 这些名字不要音译成汉字 "
         "(例如不要把マドンナ写成玛当劳), 写成官方的拉丁字母写法或通行写法, 没有通行写法时保持原文."
     )
+
+
+def unromanized_glossary(translated: str, glossary: Sequence[str]) -> list[str]:
+    """参考表里的片假名名字在译文里既没有原样出现、译文也没有任何拉丁字母单词 (≥3 个字母) 的: 很可能被音译成了汉字
+    或被丢掉. 只供记警告, 不判失败 (无法区分「音译」与「省略」, 译文里有拉丁单词时也无法确认是不是这个名字)."""
+    if re.search(r"[A-Za-z]{3,}", translated):
+        return []
+    return [n for n in glossary if is_katakana_name(n) and n not in translated]
 
 
 def has_placeholders(text: str) -> bool:
@@ -77,16 +90,27 @@ def _guard(char: str) -> str | None:
     return None
 
 
+@lru_cache(maxsize=8192)
 def term_pattern(term: str) -> str:
     """名字的匹配式 (不带命名组): 字间允许一个空格, 两端按文字种类加词边界."""
     body = "[ 　]?".join(re.escape(ch) for ch in term)
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and len(term) <= _SHORT_HIRAGANA and re.fullmatch(f"[{_HIRA}]+", term):
-        head = _HIRA  # 3 字以内的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん)
-    return (f"(?<![{head}])" if head else "") + body + (f"(?![{tail}])" if tail else "")
+        # 3 字以内的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外.
+        prefix = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}]))"
+    else:
+        prefix = f"(?<![{head}])" if head else ""
+    return prefix + body + (f"(?![{tail}])" if tail else "")
 
 
-def _squash(text: str) -> str:
+@lru_cache(maxsize=8192)
+def compiled_term(term: str) -> re.Pattern[str]:
+    """``term_pattern`` 编译后的正则 (缓存; 全库几千个名字不能每次现编)."""
+    return re.compile(term_pattern(term))
+
+
+def squash(text: str) -> str:
+    """去掉空格, 用来做名字的子串预筛 (名字字间可能带一个空格)."""
     return re.sub(r"[ 　]", "", text)
 
 
@@ -161,9 +185,9 @@ def protect(
     if not order:
         return GuardedText(text)
     surfaces = tuple(sorted(order, key=order.__getitem__))
-    squashed = [_squash(t) for t in required_set]
+    squashed = [squash(t) for t in required_set]
     for surface in surfaces:
         # 必需名字落在更长的可省略名字里 (被它吞掉): 长名一并按必需处理, 两条路径的判法一致.
-        if is_optional[surface] and any(r and r in _squash(surface) for r in squashed):
+        if is_optional[surface] and any(r and r in squash(surface) for r in squashed):
             is_optional[surface] = False
     return GuardedText(guarded, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))

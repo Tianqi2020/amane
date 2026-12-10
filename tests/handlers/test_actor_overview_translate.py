@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -48,13 +48,17 @@ class FakeTranslator:
         self.calls: list[tuple[str, bool]] = []
         self.raises: Exception | None = None
 
-    async def translate(self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True):
+    async def translate(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ):
         raise AssertionError("演员简介不走影片字段")
 
-    def overview_prompt_digest(self, target: Language) -> str:
+    def overview_prompt_digest(self, target: Language, glossary: Sequence[str] = ()) -> str:
         return self.digest
 
-    async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+    async def translate_overview(
+        self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+    ) -> str | None:
         self.calls.append((text, use_cache))
         if self.raises is not None:
             raise self.raises
@@ -452,7 +456,9 @@ async def test_overview_changed_during_translation_discards_result(repo: Reposit
     other = "みずきは別の女優。大阪府出身で人気がある。"
 
     class Racing(FakeTranslator):
-        async def translate_overview(self, text: str, target: Language, *, use_cache: bool = True) -> str | None:
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
             result = await super().translate_overview(text, target, use_cache=use_cache)
             actor = await repo.get_actor(actor_id)
             assert actor is not None
@@ -752,6 +758,7 @@ async def test_force_retranslate_names_altered_keeps_previous_ok_translation(rep
     good = GuardTranslator(["⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"])
     await _run(repo, good, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
     shown_before = await _shown(repo, actor_id)
+    stamp_before = (await _row(repo, actor_id)).translated_at  # type: ignore[union-attr]
     bad = "水谷蔚是玛当劳专属女优。千叶县出身。"
 
     res = await _run(repo, GuardTranslator([bad, bad]), ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
@@ -761,6 +768,7 @@ async def test_force_retranslate_names_altered_keeps_previous_ok_translation(rep
     row = await _row(repo, actor_id)
     assert row is not None and row.status is OverviewTranslationStatus.OK and row.translated_text == shown_before
     assert row.error_kind == "names_altered" and row.attempts == 2  # 失败尝试记在原记录上
+    assert row.translated_at == stamp_before  # 重译失败不改 translated_at (仍是现有译文的生成时间)
     # 之后强制重译成功才更新
     await _run(repo, good, ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
     row = await _row(repo, actor_id)
