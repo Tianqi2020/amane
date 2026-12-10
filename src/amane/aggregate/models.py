@@ -62,3 +62,9 @@ class AggregateResult:
     """站级身份核对里存疑却没有排除的站 (平票 / 权威来源之间冲突 / 会排掉路由第一站): 取值与 raw 照旧, 只记身份待审."""
     field_disagreements: list[dict[str, Any]] = field(default_factory=list)
     """字段级比对记录 (只记录, 不改值): ``field`` / ``chosen_site`` / ``chosen`` / ``majority`` / ``values``."""
+    skipped_by_prefix: list[str] = field(default_factory=list)
+    """按番号前缀路由判定「不查」的专属站 (站名), 不论之后有没有被兜底放行; 统计「前缀表没覆盖到」用."""
+    fallback_sites: list[str] = field(default_factory=list)
+    """兜底放行而实际发了请求的站 (站名): 其它来源全无可用结果时对被前缀跳过的专属站补查的那一轮."""
+    fallback_hits: list[str] = field(default_factory=list)
+    """兜底放行且取到结果 (番号核对通过) 的站 (站名)."""
