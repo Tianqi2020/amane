@@ -687,3 +687,14 @@ def test_in_place_rename_does_not_report_the_new_subtitle_as_leftover(tmp_path: 
         item.path.name for item in plan.skips if item.path is not None and item.reason is LegacySkipReason.SUBTITLE_LEFT
     ]
     assert left == ["AARM-165-old.chs.srt"]
+
+
+@pytest.mark.parametrize("sibling", ["abc-123.MKV", "ABC-123.rmvb", "ABC-123.M2TS", "ABC-123.mpeg", "ABC-123.3gp"])
+def test_other_version_with_an_extension_missing_from_the_settings_still_blocks(tmp_path: Path, sibling: str) -> None:
+    """设置里的视频扩展名只有 mp4: 别的格式 / 大写扩展名的另一个版本同样让整部片跳过."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    _write(d / sibling, b"still here")
+    plan = plan_film(_inputs(root, d, stem="ABC-123-C", number="ABC-123", video_extensions=frozenset({".mp4"})))
+    assert plan.film_skip is LegacySkipReason.OTHER_VERSION_PRESENT
+    assert plan.files == []

@@ -14,7 +14,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle } from "@tabler/icons-react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -34,6 +34,8 @@ import { formatFileSize } from "@/lib/utils";
 
 /** 每次多列出的影片数: 只有列出来、看过并勾选的影片才会被清除. */
 const PAGE_STEP = 200;
+/** 接口单次返回的上限; 封顶后不能再加载更多. */
+const MAX_LIMIT = 5000;
 
 interface LegacyCleanupDialogProps {
   library: LibraryResponse;
@@ -97,6 +99,7 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
       query: { section: "cleanable", limit },
     }),
     enabled: preview !== null,
+    placeholderData: keepPreviousData,
   });
   const reported = useQuery({
     ...listLegacyCleanupFilmsOptions({
@@ -209,7 +212,8 @@ function DialogBody({ library, onClose }: { library: LibraryResponse; onClose: (
                     size="compact-xs"
                     variant="light"
                     loading={cleanable.isFetching}
-                    onClick={() => setLimit((prev) => prev + PAGE_STEP)}
+                    disabled={limit >= MAX_LIMIT}
+                    onClick={() => setLimit((prev) => Math.min(prev + PAGE_STEP, MAX_LIMIT))}
                   >
                     {t("legacyCleanup.loadMore")}
                   </Button>

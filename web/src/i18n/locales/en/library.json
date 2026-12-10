@@ -70,7 +70,7 @@
     "moreFilms": "{{count}} more films are not listed and will not be cleared; click Load more to review them first",
     "filmFiles": "{{count}} files",
     "reportedTitle": "Films and files not cleared",
-    "confirmNote": "Only the listed, checked films' files are moved into the source library's recycle folder (restorable in the Old image trash); old NFOs are copied into the data directory first. Each file is re-checked before moving, and anything changed since the preview is skipped.",
+    "confirmNote": "Only the listed, checked films' files are moved into the source library's recycle folder (restorable in the Replaced images trash); old NFOs are copied into the data directory first. Each file is re-checked before moving, and anything changed since the preview is skipped.",
     "selected": "{{count}} films selected, about {{size}}",
     "confirm": "Move to recycle folder",
     "started": "Cleanup task submitted",

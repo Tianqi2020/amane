@@ -38,6 +38,7 @@ from .legacy_assets import (
     sole_title,
     subtitle_title_key,
     title_key,
+    video_extension_set,
 )
 
 logger = structlog.get_logger()
@@ -282,15 +283,8 @@ def _chain_problem(path: Path, root: Path) -> LegacySkipReason | None:
     return None
 
 
-_DEFAULT_VIDEO_EXTENSIONS = frozenset(
-    {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".rmvb", ".flv", ".webm", ".mpg"}
-)
-
-
 def _video_exts(inputs: FilmInputs) -> frozenset[str]:
-    if not inputs.video_extensions:
-        return _DEFAULT_VIDEO_EXTENSIONS
-    return frozenset(ext.lower() if ext.startswith(".") else f".{ext.lower()}" for ext in inputs.video_extensions)
+    return video_extension_set(inputs.video_extensions)
 
 
 def other_version_present(inputs: FilmInputs) -> Path | None:
