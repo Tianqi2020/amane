@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.actor_overview import display_overview
 from ..enums import ActorGender
 from ..media.file_type import IMAGE_MIME_PREFIX, detect_media_type_bytes
 from ..media_server import (
@@ -34,7 +36,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..config import HotSettings, MediaServerConfig
-    from ..db.models import Actor
+    from ..db.models import Actor, ActorOverviewTranslation
     from ..db.repository import Repository
     from ..media import ResourceStore
 
@@ -130,6 +132,17 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         actor_ids = [actor.id for actor in actors if actor.id is not None]
         aliases = await self._repo.get_actor_aliases_map(None if not payload.actor_ids else actor_ids)
 
+        # 简介取显示值 (译文对应当前原文且 ok 时是译文); 记录上次推送的摘要, 摘要变了就覆盖服务器上的简介.
+        translations = await self._repo.live_overview_translations(actors)
+        digests = await self._repo.get_overview_push_digests(actor_ids)
+        overviews = {
+            actor.id: _OverviewPush.build(
+                actor, aliases.get(actor.id or 0, []), translations.get(actor.id or 0), digests.get(actor.id or 0)
+            )
+            for actor in actors
+            if actor.id is not None
+        }
+
         index = None
         seen_persons: set[str] = set()
         async with self._client_factory(cfg) as client:
@@ -153,6 +166,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
                     seen_persons=seen_persons,
                     force=payload.force,
                     counts=counts,
+                    overview=overviews.get(actor.id or 0),
                 )
                 await self.report_progress(done, len(actors), actor.name)
 
@@ -191,6 +205,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         seen_persons: set[str],
         force: bool,
         counts: _Counts,
+        overview: _OverviewPush | None = None,
     ) -> None:
         names = [actor.name, *aliases]
         try:
@@ -212,7 +227,9 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
                 continue
             seen_persons.add(person.id)
             counts.matched += 1
-            await self._sync_person(actor, person, portrait, client, aliases=aliases, force=force, counts=counts)
+            await self._sync_person(
+                actor, person, portrait, client, aliases=aliases, force=force, counts=counts, overview=overview
+            )
 
     async def _find_persons(
         self,
@@ -266,8 +283,9 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         aliases: Sequence[str],
         force: bool,
         counts: _Counts,
+        overview: _OverviewPush | None = None,
     ) -> None:
-        updates = _profile_updates(actor, person, aliases, force=force)
+        updates = _profile_updates(actor, person, aliases, force=force, overview=overview)
         needs_image = portrait is not None and (force or not person.has_primary_image)
         if not updates and not needs_image:
             counts.skipped += 1
@@ -283,6 +301,8 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
                 counts.failure(f"{actor.name} / {person.name}", f"字段写入失败: {exc}")
             else:
                 counts.updated += 1
+                if overview is not None and "Overview" in updates and actor.id is not None:
+                    await self._repo.set_overview_push_digest(actor.id, overview.digest)
 
         if needs_image:
             assert portrait is not None
@@ -317,12 +337,52 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         )
 
 
-def _profile_updates(actor: Actor, person: MediaPerson, aliases: Sequence[str], *, force: bool) -> dict[str, object]:
+@dataclass(frozen=True)
+class _OverviewPush:
+    """一个演员要推送的简介文本 (取显示值) 及覆盖判据."""
+
+    text: str | None
+    digest: str
+    original: str | None
+    """不经翻译的写法 (原文); 服务器上的文本等于它说明是旧版本推送的, 可以直接换成译文."""
+    last_digest: str | None
+
+    @classmethod
+    def build(
+        cls, actor: Actor, aliases: Sequence[str], translation: ActorOverviewTranslation | None, last_digest: str | None
+    ) -> _OverviewPush:
+        text = _overview_text(actor, aliases, translation)
+        return cls(
+            text=text,
+            digest=hashlib.sha256((text or "").encode()).hexdigest()[:16],
+            original=_compose_overview(actor, aliases, actor.overview),
+            last_digest=last_digest,
+        )
+
+    def should_replace(self, server_text: str | None) -> bool:
+        """服务器上已有简介时是否覆盖: 上次推送的摘要变了, 或服务器文本就是旧版 (原文) 推送的."""
+        if self.text is None:
+            return False
+        if self.last_digest is not None:
+            return self.last_digest != self.digest
+        return self.original is not None and self.original != self.text and (server_text or "").strip() == self.original
+
+
+def _profile_updates(
+    actor: Actor,
+    person: MediaPerson,
+    aliases: Sequence[str],
+    *,
+    force: bool,
+    overview: _OverviewPush | None = None,
+) -> dict[str, object]:
     """按覆盖规则给出目标字段; 不把空值写成清空动作."""
     updates: dict[str, object] = {}
-    overview = _overview_text(actor, aliases)
-    if overview is not None and (force or not _has_text(person.overview)):
-        updates["Overview"] = overview
+    text = overview.text if overview is not None else _overview_text(actor, aliases)
+    if text is not None and (
+        force or not _has_text(person.overview) or (overview is not None and overview.should_replace(person.overview))
+    ):
+        updates["Overview"] = text
 
     if actor.birthday and _ISO_DATE.fullmatch(actor.birthday):
         if force or not person.premiere_date:
@@ -335,14 +395,22 @@ def _profile_updates(actor: Actor, person: MediaPerson, aliases: Sequence[str], 
     return updates
 
 
-def _overview_text(actor: Actor, aliases: Sequence[str]) -> str | None:
+def _overview_text(
+    actor: Actor, aliases: Sequence[str], translation: ActorOverviewTranslation | None = None
+) -> str | None:
     """简介与资料块合成的写入文本; 两者皆空时为 ``None``.
 
     人物条目没有身高 / 三围 / 别名对应的字段, 服务器上只有简介是自由文本, 因此这些值并入简介.
     排版只用换行与斜杠: 每项字段一行, 不假定服务器解析 Markdown 或 HTML.
+    简介取显示值 (``display_overview``): 译文对应当前原文且 ok 时是译文.
     每次由 Amane 的数据重建, 不读取服务器上的现有文本, 重复推送不会累积.
     """
-    overview = actor.overview.strip() if actor.overview else ""
+    return _compose_overview(actor, aliases, display_overview(actor, translation))
+
+
+def _compose_overview(actor: Actor, aliases: Sequence[str], shown: str | None) -> str | None:
+    """``shown`` 是要写的简介文本 (显示值); 与资料块合成, 两者皆空时为 ``None``."""
+    overview = shown.strip() if shown else ""
     block = "\n".join(_profile_lines(actor, aliases))
     if overview and block:
         return f"{overview}\n\n{block}"
