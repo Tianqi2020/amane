@@ -15,6 +15,8 @@ import { useTranslation } from "react-i18next";
 import type {
   ExcludedSource,
   OrganizeResult,
+  RescueNote,
+  RescueSiteReport,
   SiteOutcomeKind,
   SiteOutcomeRecord,
   TranslationFailure,
@@ -61,6 +63,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
             actorSources={result.actor_sources ?? {}}
             rescueRequested={result.rescue_sources ?? []}
             rescueAccepted={result.rescue_accepted ?? []}
+            rescueReport={result.rescue_report ?? []}
+            rescueNotes={result.rescue_notes ?? []}
           />
           <EmptyHint visible={!failed && metadataId == null && outcomes.length === 0} />
         </>
@@ -1045,21 +1049,77 @@ function TranslationFailedAlert({
   );
 }
 
+function rescueFieldName(t: TFunction<"tasks">, field: string): string {
+  return t(`result.rescueField.${field}`, { defaultValue: field });
+}
+
+function rescueReportText(t: TFunction<"tasks">, item: RescueSiteReport): string {
+  const site = item.site;
+  switch (item.status) {
+    case "accepted":
+      return t("result.rescueReport.accepted", {
+        site,
+        fields: (item.fields ?? []).map((field) => rescueFieldName(t, field)).join("、"),
+      });
+    case "skipped":
+      return t("result.rescueReport.skipped", {
+        site,
+        reason: t(`result.rescueReport.skipReason.${item.reason ?? "nothing_to_fill"}`, {
+          defaultValue: item.reason ?? "",
+        }),
+      });
+    default:
+      return t(`result.rescueReport.${item.status}`, { site });
+  }
+}
+
+function rescueNoteText(t: TFunction<"tasks">, note: RescueNote): string {
+  const field = rescueFieldName(t, note.field);
+  const chosen = note.chosen ?? (note.sites ?? [])[0] ?? "";
+  const values = (note.sites ?? [])
+    .map((site) => `${site}: ${JSON.stringify(note.values?.[site] ?? null)}`)
+    .join("; ");
+  switch (note.kind) {
+    case "single_source":
+      return t("result.rescueNote.single_source", { field, site: chosen });
+    case "actors_contradict":
+      return t("result.rescueNote.actors_contradict", { values });
+    case "field_disagreement":
+      return t("result.rescueNote.field_disagreement", { field, site: chosen, values });
+    default:
+      return assertNever(note.kind);
+  }
+}
+
 /** 聚合期的数据质量提示 (如「演员可能不全」)、多源合并补入的演员及其来源, 以及第三段兜底来源的请求与采用情况. */
 function ScrapeNotes({
   warnings,
   actorSources,
   rescueRequested,
   rescueAccepted,
+  rescueReport,
+  rescueNotes,
 }: {
   warnings: string[];
   actorSources: Record<string, string[]>;
   rescueRequested: string[];
   rescueAccepted: string[];
+  rescueReport: RescueSiteReport[];
+  rescueNotes: RescueNote[];
 }) {
   const { t } = useTranslation("tasks");
   const added = Object.entries(actorSources);
-  if (warnings.length === 0 && added.length === 0 && rescueRequested.length === 0) return null;
+  // 身份核对没过的站已在「排除的来源」里逐条说明, 这里只列其余结果.
+  const reports = rescueReport.filter((item) => item.status !== "discarded");
+  if (
+    warnings.length === 0 &&
+    added.length === 0 &&
+    rescueRequested.length === 0 &&
+    reports.length === 0 &&
+    rescueNotes.length === 0
+  ) {
+    return null;
+  }
   return (
     <Stack gap={4}>
       {rescueRequested.length > 0 ? (
@@ -1071,6 +1131,16 @@ function ScrapeNotes({
           })}
         </Text>
       ) : null}
+      {reports.map((item) => (
+        <Text key={item.key} size="sm" c="dimmed">
+          {rescueReportText(t, item)}
+        </Text>
+      ))}
+      {rescueNotes.map((note) => (
+        <Text key={`${note.kind}:${note.field}`} size="sm" c="orange">
+          {rescueNoteText(t, note)}
+        </Text>
+      ))}
       {warnings.length > 0 ? (
         <Text size="sm" fw={500}>
           {t("result.warningsTitle")}
