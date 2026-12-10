@@ -2074,6 +2074,10 @@ export type DiscardRestoreResult = {
      * Nfo
      */
     nfo?: string;
+    /**
+     * Movie Nfo
+     */
+    movie_nfo?: string;
 };
 
 /**
@@ -2106,6 +2110,16 @@ export type DiscardResult = {
      * Nfo
      */
     nfo?: string;
+    /**
+     * Movie Nfo
+     */
+    movie_nfo?: string;
+    /**
+     * Notes
+     *
+     * 需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因
+     */
+    notes?: Array<string>;
     /**
      * Leftovers
      *
@@ -6588,6 +6602,84 @@ export type Mosaic = 'uncensored' | 'cracked' | 'leaked';
  * 整理时将源文件写入模板路径的方式.
  */
 export type MoveMode = 'move' | 'copy' | 'hardlink' | 'symlink';
+
+/**
+ * MovieNfoBackfillItem
+ */
+export type MovieNfoBackfillItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Folder
+     *
+     * 影片文件夹 (原视频所在目录); 弃置记录损坏或没有视频时为空
+     */
+    folder: string;
+    /**
+     * Outcome
+     *
+     * written 补写 / unchanged 已是最新 / skipped_multi 文件夹里还有别的影片 / skipped_foreign 已有别人写的 movie.nfo / skipped_source 来源 NFO 不能用 / no_nfo 找不到 NFO 或文件夹 / failed 失败
+     */
+    outcome: string;
+    /**
+     * Reason
+     */
+    reason?: string | null;
+    /**
+     * Notes
+     *
+     * 提示, 如检测到 Emby 自建 NFO 会挡住 movie.nfo
+     */
+    notes?: Array<string>;
+};
+
+/**
+ * MovieNfoBackfillResponse
+ *
+ * 给已弃置的影片补写 movie.nfo 的结果.
+ */
+export type MovieNfoBackfillResponse = {
+    /**
+     * Written
+     *
+     * 补写 (或改写) 的文件夹数
+     */
+    written: number;
+    /**
+     * Unchanged
+     *
+     * 已经是最新、不用动的文件夹数
+     */
+    unchanged: number;
+    /**
+     * Skipped
+     *
+     * 跳过的文件夹数 (原因见各条)
+     */
+    skipped: number;
+    /**
+     * Failed
+     *
+     * 失败的文件夹数
+     */
+    failed: number;
+    /**
+     * Emby Nfo Warnings
+     *
+     * 检测到 Emby 自建 NFO 的文件夹数: 请关掉 Emby 的 NFO 保存器并删除它们
+     */
+    emby_nfo_warnings: number;
+    /**
+     * Items
+     */
+    items: Array<MovieNfoBackfillItem>;
+};
 
 /**
  * NameScript
@@ -14114,6 +14206,22 @@ export type GetDiscardArchivesResponses = {
 };
 
 export type GetDiscardArchivesResponse = GetDiscardArchivesResponses[keyof GetDiscardArchivesResponses];
+
+export type BackfillDiscardMovieNfoData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/metadata/discard/movie-nfo/backfill';
+};
+
+export type BackfillDiscardMovieNfoResponses = {
+    /**
+     * Successful Response
+     */
+    200: MovieNfoBackfillResponse;
+};
+
+export type BackfillDiscardMovieNfoResponse = BackfillDiscardMovieNfoResponses[keyof BackfillDiscardMovieNfoResponses];
 
 export type RestoreDiscardData = {
     body: MetadataDiscardRestoreRequest;

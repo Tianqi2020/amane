@@ -497,6 +497,11 @@ class DiscardResult(BaseModel):
     bytes_moved: int = 0
     nfo: str = "no_nfo"
     """NFO 里加「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+    movie_nfo: str = "no_nfo"
+    """文件夹里补写 ``movie.nfo`` 的结果 (``MirrorOutcome`` 的取值; 多个文件夹时有失败报失败, 其次有写入报写入)."""
+    notes: list[str] = Field(
+        default_factory=list, description="需要用户注意的提示, 如检测到 Emby 自建 NFO、movie.nfo 没写的原因"
+    )
     leftovers: list[str] = Field(default_factory=list, description="已打包但没能删掉的暂存文件")
 
 
@@ -522,6 +527,8 @@ class DiscardRestoreResult(BaseModel):
     cleared_only: bool = False
     nfo: str = "no_nfo"
     """NFO 里去掉「弃置」标签的结果 (``FileMarksNfoOutcome`` 的取值)."""
+    movie_nfo: str = "not_found"
+    """删除 Amane 写的 ``movie.nfo`` 的结果 (``MirrorOutcome`` 的取值)."""
 
 
 # --- CLEANUP ---
