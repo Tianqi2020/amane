@@ -25,6 +25,7 @@ from ..handlers.file import reconcile_organize_intents
 from ..library import InventoryStore
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..llm import TranslationCache, TranslationCoalescer
+from ..llm.rulings import RulingStore
 from ..media import ResourceStore
 from ..observability import get_task_id, setup_logging
 from ..playback import PlaybackFactory, PlaybackState
@@ -101,6 +102,8 @@ class AppSession:
         await self.runtime.web_client.close()
         if self.runtime.translation_cache is not None:
             await self.runtime.translation_cache.close()
+        if self.runtime.ruling_store is not None:
+            await self.runtime.ruling_store.close()
         if self.runtime.semantic is not None:
             self.runtime.semantic.close()
         embeddings = self.runtime.embeddings
@@ -172,6 +175,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     translation_cache = TranslationCache(cold.data_dir / "translations.db")
     # 同一文本的并发翻译合并为一个请求; 与缓存同属会话级, 热重载时复用.
     translation_coalescer = TranslationCoalescer()
+    # 大模型裁决答复的留存: 独立 SQLite, 不经 Alembic, 数据管理页归「其他数据」不可清. 惰性建连.
+    ruling_store = RulingStore(cold.data_dir / "llm_rulings.db")
 
     # 会话级 ResultCache; rebuild 只换工厂, 不清除缓存
     agent_service = AgentService(
@@ -220,6 +225,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         inventory_store=inventory_store,
         semantic=semantic_service,
         hot_source=hot_source,
+        ruling_store=ruling_store,
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -328,6 +334,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         image_token=image_token,
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
+        ruling_store=ruling_store,
         hot_source=hot_source,
         r18_db=r18_db,
         agent_service=agent_service,
