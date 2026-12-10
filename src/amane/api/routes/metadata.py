@@ -24,7 +24,7 @@ from ...db.repo_types import WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem
 from ...handlers import DiscardPayload, DiscardRestorePayload, ScrapePayload
-from ...library.discard import ArchiveState, DiscardError, archive_state, check_archive_root
+from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
 from ...parsing import FilePhaseSummary as ParsedFilePhase
@@ -649,11 +649,12 @@ async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, presets:
         await runtime.apply_rebuild()
 
 
-async def _archive_states(record: DiscardRecord, archive_root: str) -> list[ArchiveState]:
-    return [await asyncio.to_thread(archive_state, a.archive_path, archive_root) for a in record.archives]
+async def _archive_checks(record: DiscardRecord, archive_root: str, probe: RootProbe) -> list[ArchiveCheck]:
+    """逐个压缩包判断状态; ``probe`` 在一个请求内共用, 盘符 / 共享根 / 等待上传文件夹的可达性只判一次."""
+    return [await asyncio.to_thread(check_archive, a.archive_path, archive_root, probe) for a in record.archives]
 
 
-async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode, archive_root: str) -> bool:
+async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode, archive_root: str, probe: RootProbe) -> bool:
     """单部与批量撤销共用的逐部判断, 返回 ``clear_only`` (真 = 只清除弃置状态, 假 = 解压放回); 不能办的抛 ``_Refusal``.
 
     单部端点的两种请求就是 ``RESTORE`` 与 ``CLEAR_ONLY``; ``AUTO`` 只给批量用.
@@ -663,19 +664,21 @@ async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode, archive_ro
     try:
         record = DiscardRecord.model_validate(metadata.discard or {})
     except ValueError as exc:
-        if mode is DiscardRestoreMode.RESTORE:
+        if mode is not DiscardRestoreMode.CLEAR_ONLY:
+            # 记录坏了就不知道压缩包在哪, 不替用户决定清除; 要清除须显式只清状态 (单部请求 clear_only).
             raise _Refusal(DiscardSkipReason.RECORD_CORRUPT, 409, "弃置记录已损坏, 只能清除弃置状态") from exc
-        return True  # 记录已不可用, 只能清除状态
-    states = await _archive_states(record, archive_root)
-    # 判不了的 (盘符不在、共享断开) 不能当成缺失: 缺失会引到「只清状态」, 记录一丢压缩包就没人指向了.
-    for archive, state in zip(record.archives, states, strict=True):
-        if state is ArchiveState.UNREACHABLE:
+        return True
+    checks = await _archive_checks(record, archive_root, probe)
+    # 判不了的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失: 缺失会引到「只清状态」,
+    # 记录一丢压缩包就没人指向了.
+    for archive, check in zip(record.archives, checks, strict=True):
+        if check.state is ArchiveState.UNREACHABLE:
             raise _Refusal(
-                DiscardSkipReason.ARCHIVE_UNREACHABLE,
-                409,
-                f"无法访问压缩包所在位置 (盘符或共享未连接?): {archive.archive_path}",
+                DiscardSkipReason.ARCHIVE_UNREACHABLE, 409, check.describe(archive.archive_path, archive_root)
             )
-    present = [state is ArchiveState.PRESENT for state in states]
+        if check.state is ArchiveState.RELOCATED:
+            raise _Refusal(DiscardSkipReason.ARCHIVE_RELOCATED, 409, check.describe(archive.archive_path, archive_root))
+    present = [check.state is ArchiveState.PRESENT for check in checks]
     if mode is DiscardRestoreMode.RESTORE:
         for archive, found in zip(record.archives, present, strict=True):
             if not found:
@@ -820,13 +823,17 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
         record = DiscardRecord.model_validate(metadata.discard or {})
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
-    states = await _archive_states(record, config.hot.discard.archive_root)
+    checks = await _archive_checks(record, config.hot.discard.archive_root, RootProbe())
     return MetadataDiscardArchivesResponse(
         archives=[
             DiscardArchiveStatus(
-                archive_path=a.archive_path, video_path=a.video.path, exists=state is ArchiveState.PRESENT, state=state
+                archive_path=a.archive_path,
+                video_path=a.video.path,
+                exists=check.state is ArchiveState.PRESENT,
+                state=check.state,
+                cause=check.cause,
             )
-            for a, state in zip(record.archives, states, strict=True)
+            for a, check in zip(record.archives, checks, strict=True)
         ]
     )
 
@@ -848,6 +855,7 @@ async def restore_discard(
             metadata,
             DiscardRestoreMode.CLEAR_ONLY if req.clear_only else DiscardRestoreMode.RESTORE,
             config.hot.discard.archive_root,
+            RootProbe(),
         )
         _require_not_active(metadata_id, await _active_discard_ids(repo, [metadata_id]))
     except _Refusal as exc:
@@ -877,6 +885,7 @@ async def restore_discard_batch(
         for mid in _repeated(req.ids)
     ]
     archive_root = config.hot.discard.archive_root
+    probe = RootProbe()  # 一个请求内各根部的可达性只判一次
     expected_clear = None if req.expected_clear_only_ids is None else set(req.expected_clear_only_ids)
     plans: dict[int, bool] = {}
     for mid in ids:
@@ -884,7 +893,7 @@ async def restore_discard_batch(
         try:
             if metadata is None:
                 raise _NOT_FOUND
-            clear_only = await _plan_restore(metadata, req.mode, archive_root)
+            clear_only = await _plan_restore(metadata, req.mode, archive_root, probe)
             if expected_clear is not None and clear_only != (mid in expected_clear):
                 raise _Refusal(
                     DiscardSkipReason.PLAN_CHANGED,
