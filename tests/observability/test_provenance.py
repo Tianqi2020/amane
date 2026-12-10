@@ -135,6 +135,7 @@ def test_every_rule_resolves_against_defaults() -> None:
         "scraping.site_config.*.base_url": "scraping.site_config.javdb.base_url",
         "scraping.site_config.*.official_routes": "scraping.site_config.official.official_routes",
         "scraping.site_config.*.route_by_number": "scraping.site_config.mgstage.route_by_number",
+        "scraping.site_config.*.fallback_route": "scraping.site_config.mgstage.fallback_route",
         "scraping.site_config.*.extra_number_prefixes": "scraping.site_config.mgstage.extra_number_prefixes",
     }
     for stage, rules in STAGE_RULES.items():

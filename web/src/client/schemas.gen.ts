@@ -5916,6 +5916,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -5932,6 +5933,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -5948,6 +5950,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -5964,6 +5967,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -5980,6 +5984,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -5996,6 +6001,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6012,6 +6018,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6028,6 +6035,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6044,6 +6052,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6060,6 +6069,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6076,6 +6086,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6092,6 +6103,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6108,6 +6120,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6124,6 +6137,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6140,6 +6154,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6156,6 +6171,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6172,6 +6188,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6188,6 +6205,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6204,6 +6222,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6220,6 +6239,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6236,6 +6256,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6252,6 +6273,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6268,6 +6290,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6284,6 +6307,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6300,6 +6324,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6316,6 +6341,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6332,6 +6358,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6348,6 +6375,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6364,6 +6392,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6380,6 +6409,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6396,6 +6426,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6412,6 +6443,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6428,6 +6460,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6444,6 +6477,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6460,6 +6494,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6476,6 +6511,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6492,6 +6528,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6508,6 +6545,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6524,6 +6562,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6540,6 +6579,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6556,6 +6596,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6572,6 +6613,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6588,6 +6630,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -6604,6 +6647,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         extra_number_prefixes: [],
+                        fallback_route: true,
                         languages: [
                             'zh',
                             'ja',
@@ -14902,6 +14946,27 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Outcomes'
         },
+        skipped_by_prefix: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped By Prefix'
+        },
+        fallback_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fallback Sites'
+        },
+        fallback_hits: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fallback Hits'
+        },
         legacy_nfo: {
             anyOf: [
                 {
@@ -16857,6 +16922,25 @@ export const SiteConfigSchema = {
                 'aurora'
             ]
         },
+        fallback_route: {
+            type: 'boolean',
+            title: 'Fallback Route',
+            description: '兜底放行: 其它来源都没有结果时, 即使番号前缀不在前缀表内也再试一次该专属站 (结果须核对番号, 并记为待审)',
+            default: true,
+            'x-visible-keys': [
+                'giga',
+                'prestige',
+                'mgstage',
+                'faleno',
+                'dahlia',
+                'deeps',
+                'gloryquest',
+                'nagae',
+                'waap',
+                'mousouzoku',
+                'aurora'
+            ]
+        },
         extra_number_prefixes: {
             items: {
                 type: 'string'
@@ -17021,6 +17105,11 @@ export const SiteOutcomeRecordSchema = {
         detail_truncated: {
             type: 'boolean',
             title: 'Detail Truncated',
+            default: false
+        },
+        fallback_route: {
+            type: 'boolean',
+            title: 'Fallback Route',
             default: false
         }
     },

@@ -127,6 +127,9 @@ class _LogOnly:
     def note_cache_hit(self, cache_key: str) -> None:
         return None
 
+    def note_fallback_route(self, cache_key: str) -> None:
+        return None
+
     def write_raw_cache(self, raw: dict[str, Any]) -> None:
         return None
 
@@ -289,6 +292,15 @@ class Recorder:
                 record = record.model_copy(update={"detail": detail[:OUTCOME_DETAIL_LIMIT], "detail_truncated": True})
             out.append(record)
         return out
+
+    def note_fallback_route(self, cache_key: str) -> None:
+        """把该站的结果标成「兜底放行」; 站没有结果记录 (如被限流前就被取消) 时不凭空造一条."""
+        existing = self.summary.outcomes.get(cache_key)
+        if existing is None:
+            return
+        record = existing.model_copy(update={"fallback_route": True})
+        self.summary = self.summary.model_copy(update={"outcomes": {**self.summary.outcomes, cache_key: record}})
+        self.info("site retried by fallback route", cache_key=cache_key)
 
     def note_cache_hit(self, cache_key: str) -> None:
         self.record_site_outcome(site=cache_key, outcome=SiteOutcomeKind.CACHE_HIT)

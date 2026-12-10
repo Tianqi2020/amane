@@ -75,6 +75,8 @@ class SiteOutcomeRecord(BaseModel):
     """展示用, 不解析."""
     detail_truncated: bool = False
     """结果里的 detail 是否被截断; 记录文件里始终是完整文本."""
+    fallback_route: bool = False
+    """兜底放行: 该站按番号前缀本应跳过, 因其它来源都没有可用结果才补查的."""
 
 
 class OrganizeConflictReason(StrEnum):
