@@ -81,13 +81,16 @@ def _handler(
     routes: list[str] | None = None,
     order_fields: list[MetadataField] | None = None,
     anchors: dict[ContentType, list[str]] | None = None,
+    preferred_fields: list[MetadataField] | None = None,
     unmask: bool = True,
 ) -> ScrapeHandler:
     scraping: dict[str, object] = {}
     if routes is not None:
         scraping["content_routes"] = {"censored": routes}
     if anchors is not None:
-        scraping["text_anchor_sites"] = anchors
+        scraping["preferred_sites"] = anchors
+    if preferred_fields is not None:
+        scraping["preferred_fields"] = preferred_fields
     nfo_import = {} if order_fields is None else {"order_fields": order_fields}
     hot = HotSettings(
         scraping=ScrapingConfig.model_validate(scraping),
@@ -288,6 +291,39 @@ async def test_text_anchor_prefers_configured_site(
     assert meta is not None
     assert meta.title == title
     assert meta.field_sources["title"] == source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "studio", "title"),
+    [
+        # 只列片商: 片商取 DMM, 标题仍按路由顺序取官网.
+        ([F.STUDIO], "DMM 片商", "官网标题"),
+        ([F.TITLE], "官网片商", "DMM 标题"),
+        ([], "官网片商", "官网标题"),
+    ],
+)
+async def test_preferred_fields_limit_where_anchor_applies(
+    repo: Repository, resource_store: ResourceStore, fields: list[MetadataField], studio: str, title: str
+) -> None:
+    crawlers = {
+        OFFICIAL: _Crawler(title="官网标题", studio="官网片商"),
+        DMM: _Crawler(title="DMM 标题", studio="DMM 片商"),
+    }
+    handler = _handler(
+        repo,
+        resource_store,
+        crawlers,
+        routes=[OFFICIAL, DMM],
+        anchors={ContentType.CENSORED: [DMM]},
+        preferred_fields=fields,
+    )
+
+    await handler.handle(_payload(None, legacy=False))
+
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert (meta.studio, meta.title) == (studio, title)
 
 
 @pytest.mark.asyncio

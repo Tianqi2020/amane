@@ -248,11 +248,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             else None,
         )
 
-        # 标题与简介: 本类型的首选来源排在全局 field_priority 之前 (与 route 求交、受黑名单剔除都在 compile_priority 里).
+        # 首选来源适用的字段: 本类型的首选来源排在全局 field_priority 之前 (与 route 求交、受黑名单剔除都在 compile_priority 里).
         field_priority = compile_priority(
             route,
             anchor_priority(
-                start_hot.scraping.field_priority, start_hot.scraping.text_anchor_sites.get(content_type, [])
+                start_hot.scraping.field_priority,
+                start_hot.scraping.preferred_sites.get(content_type, []),
+                start_hot.scraping.preferred_fields,
             ),
             start_hot.scraping.field_blacklist,
         )

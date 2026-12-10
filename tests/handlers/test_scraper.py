@@ -511,6 +511,7 @@ def _config_with(routes, field_priority=None, field_blacklist=None):
         content_routes=routes,
         field_priority=field_priority or {},
         field_blacklist=field_blacklist or {},
+        preferred_fields=[],
     )
     return HotSettings(scraping=scraping)
 

@@ -631,9 +631,9 @@
           }
         }
       },
-      "text_anchor_sites": {
-        "label": "Preferred title and plot sources (by type)",
-        "description": "When these sites have a usable title or plot they are used first, which keeps the wording consistent; when a site has no entry, matched the wrong film, returns garbled text, or its masked words cannot be restored, the source order applies",
+      "preferred_sites": {
+        "label": "Preferred sources (by type)",
+        "description": "When these sites have a value they are used first, which keeps the wording consistent across similar films (censored defaults to DMM); when a site has no entry, matched the wrong film, returns garbled text, or its masked words cannot be restored, the source order applies",
         "options": {
           "censored": "Censored",
           "uncensored": "Uncensored",
@@ -737,6 +737,46 @@
               "nagae": "nagae",
               "heyzo": "heyzo"
             }
+          }
+        }
+      },
+      "preferred_fields": {
+        "label": "Fields that use preferred sources",
+        "description": "Which fields take the preferred sources' value first; other fields follow the source order. Actors and release date do not apply",
+        "options": {
+          "title": "Title",
+          "actors": "Actors",
+          "tags": "Tags",
+          "release": "Release Date",
+          "runtime": "Runtime",
+          "directors": "Directors",
+          "series": "Series",
+          "studio": "Studio",
+          "publisher": "Publisher",
+          "plot": "Plot",
+          "poster_urls": "Poster",
+          "thumb_urls": "Cover",
+          "trailer_urls": "Trailer",
+          "extrafanart": "Stills",
+          "score": "Score"
+        },
+        "$": {
+          "options": {
+            "title": "Title",
+            "actors": "Actors",
+            "tags": "Tags",
+            "release": "Release Date",
+            "runtime": "Runtime",
+            "directors": "Directors",
+            "series": "Series",
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "plot": "Plot",
+            "poster_urls": "Poster",
+            "thumb_urls": "Cover",
+            "trailer_urls": "Trailer",
+            "extrafanart": "Stills",
+            "score": "Score"
           }
         }
       }

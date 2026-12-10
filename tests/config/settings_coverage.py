@@ -101,7 +101,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_SCRAPER}::TestContentRoutesFiltering::test_only_routed_sites_requested",
         f"{_SCRAPER}::TestContentRoutesFiltering::test_empty_route_returns_error",
     ),
-    "scraping.text_anchor_sites": (f"{_SOURCE_ORDER}::test_text_anchor_prefers_configured_site",),
+    "scraping.preferred_sites": (f"{_SOURCE_ORDER}::test_text_anchor_prefers_configured_site",),
+    "scraping.preferred_fields": (f"{_SOURCE_ORDER}::test_preferred_fields_limit_where_anchor_applies",),
     "scraping.field_priority": (f"{_ENGINE}::TestComplexScenarios::test_per_field_priority_overrides",),
     "scraping.field_blacklist": (f"{_ENGINE}::TestComplexScenarios::test_per_field_blacklist_skips_site",),
     "scraping.site_config.*.cookie": (
