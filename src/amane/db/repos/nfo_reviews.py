@@ -136,8 +136,54 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 out.update({alias: next(iter(ids)) for alias, ids in hits.items() if len(ids) == 1})
         return out
 
-    async def replace_nfo_reviews(self, metadata_id: int, reviews: Sequence[NfoFieldReview]) -> None:
+    async def release_import_locks(
+        self,
+        metadata_id: int,
+        fields: Collection[MetadataField],
+        *,
+        may_unlock: Callable[[Metadata, NfoFieldReview], bool],
+    ) -> tuple[set[MetadataField], set[MetadataField]]:
+        """本次由规则定值的字段 ``fields`` 里, 库里仍锁着的: 锁来自旧导入的解开, 其余保持; 返回 (已解开, 仍锁着).
+
+        解开的条件: 该字段没有 ``MANUAL`` 行, 有 ``PENDING`` / ``LLM`` 行, 这些行都不是规则定值的行 (规则行当初没加锁,
+        锁是用户加的), 且 ``may_unlock`` (``legacy_nfo.import_untouched``) 对每一行为真. 没有行 / 拿不准一律保持锁定.
+        """
+        released: set[MetadataField] = set()
+        kept: set[MetadataField] = set()
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            meta = await session.get(Metadata, metadata_id)
+            if meta is None:
+                return released, kept
+            locked = set(meta.locked_fields or [])
+            rows = (
+                await session.exec(select(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == metadata_id))
+            ).all()
+            for field in fields:
+                if str(field) not in locked:
+                    continue
+                mine = [row for row in rows if row.field == field]
+                if (
+                    mine
+                    and all(row.status is not NfoReviewStatus.MANUAL for row in mine)
+                    and not any(_is_rule_decided(row) for row in mine)
+                    and all(may_unlock(meta, row) for row in mine)
+                ):
+                    released.add(field)
+                else:
+                    kept.add(field)
+            if released:
+                meta.locked_fields = [f for f in meta.locked_fields if f not in {str(x) for x in released}]
+                session.add(meta)
+                await session.commit()
+        return released, kept
+
+    async def replace_nfo_reviews(
+        self, metadata_id: int, reviews: Sequence[NfoFieldReview], *, keep: Collection[MetadataField] = ()
+    ) -> None:
         """替换该条目的判定记录: 重新导入后, 上次判过而这次不再冲突的字段不留旧行.
+
+        ``keep`` 里的字段 (本次规则要定值、但锁保持着的字段) 的旧行原样保留, 同字段的新行不再插入.
 
         人工处理过的行 (``MANUAL``, 含已不再冲突的字段) 原样保留, 同字段的新行不再插入: 用户选定的取值不被重刮改写.
         用户事后手动解锁该字段时, 重刮会写入新值, 但不再出待审行.
@@ -154,14 +200,16 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     )
                 ).all()
             )
-            await session.exec(
-                delete(NfoFieldReview).where(
-                    col(NfoFieldReview.metadata_id) == metadata_id,
-                    col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
-                )
+            kept = set(keep)
+            stmt = delete(NfoFieldReview).where(
+                col(NfoFieldReview.metadata_id) == metadata_id,
+                col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
             )
+            if kept:
+                stmt = stmt.where(col(NfoFieldReview.field).not_in(kept))
+            await session.exec(stmt)
             for review in reviews:
-                if review.field in manual:
+                if review.field in manual or review.field in kept:
                     continue
                 review.metadata_id = metadata_id
                 session.add(review)

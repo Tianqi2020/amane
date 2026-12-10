@@ -91,9 +91,19 @@ class FakeAdjudicator:
         raise AssertionError("重试应走 try_adjudicate_identity")
 
 
-def install(app: FastAPI, adjudicator: FakeAdjudicator | None, *, translate: dict[str, str] | None = None) -> None:
-    """``translate`` 给出时, 选定的字符串取值按它翻译 (查不到的算翻译失败); 缺省原样写入."""
+def install(
+    app: FastAPI,
+    adjudicator: FakeAdjudicator | None,
+    *,
+    translate: dict[str, str] | None = None,
+    order_fields: list[MetadataField] | None = None,
+) -> None:
+    """``translate`` 给出时, 选定的字符串取值按它翻译 (查不到的算翻译失败); 缺省原样写入.
+
+    ``order_fields`` 默认置空: 这些测试验证交给大模型的流程; 按来源顺序定值的流程见 ``test_retry_ordered_fields_*``.
+    """
     app.state.runtime.current_adjudicator = lambda: adjudicator
+    app.state.runtime.config.hot.nfo_import.order_fields = [] if order_fields is None else order_fields
 
     async def translate_value(field: MetadataField, value: Any, number: str = "") -> tuple[Any, bool]:
         if translate is None:
@@ -198,6 +208,31 @@ async def test_retry_fields_rebuilds_and_applies_like_scrape(
     media = (await repo.get_media_by_metadata_id(metadata_id))[0]
     assert task is not None and task.type is TaskType.ORGANIZE
     assert task.payload["media_file_ids"] == [media.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_ordered_fields_follow_route_rule_not_the_model(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """order_fields 里的字段按该片类型当前来源顺序定值 (与刮削同口径), 不交大模型, 写库后解锁; 其余字段照旧问大模型."""
+    metadata_id, ids = await seed_fields(repo)
+    fake = FakeAdjudicator({F.TAGS: Ruling(choice=Choice.NFO, confidence=0.9, reason="保留")})
+    install(app, fake, order_fields=[F.TITLE])
+
+    resp = await client.post("nfo-reviews/retry", json={"field_review_ids": [ids[F.TITLE], ids[F.TAGS]]})
+
+    assert resp.status_code == 200
+    assert len(fake.calls) == 1 and {c.field for c in fake.calls[0][1]} == {F.TAGS}
+    title_row = await repo.get_nfo_review(ids[F.TITLE])
+    assert title_row is not None
+    # 网上来源 (dmm) 不在路由里 (排在路由之后), 旧 NFO 也不在 (排在最后): 网上的值胜.
+    assert (title_row.status, title_row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
+    assert title_row.reason.startswith("规则:") and title_row.confidence is None
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.title == "日本語" and "title" not in meta.locked_fields
+    assert meta.field_sources["title"] == "dmm"
+    # 问了大模型的字段 (选 NFO) 仍锁着.
+    assert "tags" in meta.locked_fields
 
 
 @pytest.mark.asyncio(loop_scope="function")

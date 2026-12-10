@@ -33,8 +33,10 @@ from ..aggregate.reconcile import (
     DifferenceReason,
     FieldComparison,
     FieldValue,
+    OrderRule,
     Verdict,
     majority_site,
+    rule_by_order,
     snapshot_actor_names,
     split_sites_by_nfo,
 )
@@ -231,11 +233,13 @@ class ReviewRetryService:
         translate: Callable[[MetadataField, FieldValue, str], Awaitable[tuple[FieldValue, bool]]] | None = None,
         *,
         get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
+        get_order_rule: Callable[[ContentType], OrderRule | None] = lambda content_type: None,
         concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._repo = repo
         self._translate = translate
         self._get_tag_rules = get_tag_rules
+        self._get_order_rule = get_order_rule
         self._get_adjudicator = get_adjudicator
         self._get_min_confidence = get_min_confidence
         self._semaphore = asyncio.Semaphore(concurrency)
@@ -476,11 +480,19 @@ class ReviewRetryService:
         if meta is None or not usable:
             return items(reviews, NfoRetryOutcome.SKIPPED)
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
-        comparisons = [comparison_from_review(r) for r in usable]
         raw: Mapping[str, Any] = meta.raw or {}
+        # 与刮削同口径: order_fields 里的字段按该片类型当前来源顺序定值 (规则行), 不再问大模型.
+        order = self._get_order_rule(meta.content_type)
+        comparisons = [
+            rule_by_order(comparison_from_review(r), order, _online_source(r, raw))
+            if order is not None and r.field in order.fields
+            else comparison_from_review(r)
+            for r in usable
+        ]
+        ruled_fields = {c.field for c in comparisons if c.verdict is Verdict.RULED}
         # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
         ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(raw))
-        rule_rulings, asked = await apply_conflict_rules(comparisons, ctx)
+        rule_rulings, asked = await apply_conflict_rules([c for c in comparisons if c.verdict is Verdict.CONFLICT], ctx)
         asked_rulings: dict[MetadataField, Ruling] | None = {}
         if asked:
             if isinstance(adjudicator, CheckedAdjudicator):
@@ -542,6 +554,7 @@ class ReviewRetryService:
                 updates=updates,
                 source=source,
                 actor_genders=genders,
+                unlock=review.field in ruled_fields,
             )
             if settled is None:
                 results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.SKIPPED))

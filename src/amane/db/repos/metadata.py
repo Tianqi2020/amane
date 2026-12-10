@@ -768,10 +768,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updates: MetadataFields | None = None,
         source: tuple[str, str | None] | None = None,
         actor_genders: Mapping[str, ActorGender] | None = None,
+        unlock: bool = False,
     ) -> NfoFieldReview | None:
         """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
 
         写值与刮削的 ``upsert_metadata`` 一致 (名字按比对键对齐, 演员带性别), 但不跳过该字段的锁, 写入后仍锁定;
+        ``unlock`` 为真 (按来源顺序规则定值的字段, 规则行不加锁) 时写入后解开该字段的锁;
         ``field_sources`` 只改 ``source`` 给出的那一个键 (站点为 None 时删除该键). 记录已不是待审 (被人工处理或重刮替换)
         或条目不存在时什么都不改, 返回 None; 任何一步失败整体回滚.
         """
@@ -802,6 +804,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     actor_genders=actor_genders,
                     bypass_locks=True,
                 )
+            if unlock and str(review.field) in (metadata.locked_fields or []):
+                metadata.locked_fields = [f for f in metadata.locked_fields if f != str(review.field)]
+                session.add(metadata)
             review.status = status
             review.choice = choice
             review.confidence = confidence

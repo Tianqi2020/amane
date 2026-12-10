@@ -277,7 +277,7 @@ class OrderRule:
         return self.route.index(site) if site in self.route else len(self.route)
 
 
-def _rule_by_order(c: FieldComparison, order: OrderRule, source: str | None) -> FieldComparison:
+def rule_by_order(c: FieldComparison, order: OrderRule, source: str | None) -> FieldComparison:
     """冲突字段按来源顺序定值: 整份取一方 (列表字段不合并)."""
     site = base_site(source) if source else "网上来源"
     if order.online_rank(source) < order.nfo_rank:
@@ -318,7 +318,7 @@ def reconcile(
             evidence,
         )
         if order is not None and compared.verdict is Verdict.CONFLICT and name in order.fields:
-            compared = _rule_by_order(compared, order, online.field_sources.get(str(name)) if online else None)
+            compared = rule_by_order(compared, order, online.field_sources.get(str(name)) if online else None)
         out.append(compared)
     return out
 
