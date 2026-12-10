@@ -211,6 +211,9 @@ function inferScoreSource(metadata: MetadataResponse, entries: FieldEntry[]): st
   return match?.source;
 }
 
+/** 快照里的内部键: 本次没取到、库里沿用的旧快照带它 (后端 `aggregate/stale.py`). */
+const STALE_KEY = "_stale";
+
 interface FieldEntry {
   source: string;
   value: unknown;
@@ -237,57 +240,75 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
   );
   const [loadAll, setLoadAll] = useResettingState(() => false, opened ? metadata.id : "closed");
 
-  const { textFields, mediaFields, scoreEntries, fieldData, originalSources, mediaSources } =
-    useMemo(() => {
-      const raw: Record<string, Record<string, unknown>> = {};
-      for (const [site, data] of Object.entries(metadata.raw ?? {})) {
-        if (isRecord(data)) raw[site] = data;
-      }
-      const byField: Record<string, FieldEntry[]> = {};
+  const {
+    textFields,
+    mediaFields,
+    scoreEntries,
+    fieldData,
+    originalSources,
+    mediaSources,
+    staleSources,
+  } = useMemo(() => {
+    const raw: Record<string, Record<string, unknown>> = {};
+    for (const [site, data] of Object.entries(metadata.raw ?? {})) {
+      if (isRecord(data)) raw[site] = data;
+    }
+    const byField: Record<string, FieldEntry[]> = {};
+    // 带 `_stale` 的快照是本次没取到、沿用的旧数据: 来源名后标「旧数据」, 不会被默认选中.
+    const stale = new Set<string>();
+    for (const [src, srcData] of Object.entries(raw)) {
+      if (isRecord(srcData[STALE_KEY])) stale.add(src);
+    }
 
-      for (const [src, srcData] of Object.entries(raw)) {
-        for (const [field, val] of Object.entries(srcData)) {
-          if (isTextField(field)) {
-            if (val == null || val === "") continue;
-            if (!byField[field]) byField[field] = [];
-            byField[field].push({ source: src, value: val });
-          } else if (isMediaField(field)) {
-            if (urlsFromRaw(val).length === 0) continue;
-            if (!byField[field]) byField[field] = [];
-            byField[field].push({ source: src, value: val });
-          } else if (field === SCORE_FIELD) {
-            if (typeof val !== "number") continue;
-            if (!byField[field]) byField[field] = [];
-            byField[field].push({ source: src, value: val, scoreMax: srcData.score_max });
-          }
+    for (const [src, srcData] of Object.entries(raw)) {
+      for (const [field, val] of Object.entries(srcData)) {
+        if (isTextField(field)) {
+          if (val == null || val === "") continue;
+          if (!byField[field]) byField[field] = [];
+          byField[field].push({ source: src, value: val });
+        } else if (isMediaField(field)) {
+          if (urlsFromRaw(val).length === 0) continue;
+          if (!byField[field]) byField[field] = [];
+          byField[field].push({ source: src, value: val });
+        } else if (field === SCORE_FIELD) {
+          if (typeof val !== "number") continue;
+          if (!byField[field]) byField[field] = [];
+          byField[field].push({ source: src, value: val, scoreMax: srcData.score_max });
         }
       }
+    }
 
-      const media = MEDIA_FIELDS.filter((f) => (byField[f]?.length ?? 0) > 0);
-      const inferred: Partial<Record<MediaField, string>> = {};
-      for (const f of media) {
-        const src = inferMediaSource(metadata, f, byField[f] ?? []);
-        if (src != null) inferred[f] = src;
-      }
+    const media = MEDIA_FIELDS.filter((f) => (byField[f]?.length ?? 0) > 0);
+    const inferred: Partial<Record<MediaField, string>> = {};
+    const live = (entries: FieldEntry[]) => entries.filter((e) => !stale.has(e.source));
+    for (const f of media) {
+      const src = inferMediaSource(metadata, f, live(byField[f] ?? []));
+      if (src != null) inferred[f] = src;
+    }
 
-      const sources: Record<string, string> = {};
-      for (const [k, v] of Object.entries(metadata.field_sources ?? {})) {
-        if (typeof v === "string") sources[k] = v;
-      }
+    const sources: Record<string, string> = {};
+    for (const [k, v] of Object.entries(metadata.field_sources ?? {})) {
+      if (typeof v === "string") sources[k] = v;
+    }
 
-      return {
-        textFields: TEXT_FIELDS.filter((f) => (byField[f]?.length ?? 0) > 0),
-        mediaFields: media,
-        scoreEntries: byField[SCORE_FIELD] ?? [],
-        fieldData: byField,
-        originalSources: sources,
-        mediaSources: inferred,
-      };
-    }, [metadata]);
+    return {
+      textFields: TEXT_FIELDS.filter((f) => (byField[f]?.length ?? 0) > 0),
+      mediaFields: media,
+      scoreEntries: byField[SCORE_FIELD] ?? [],
+      fieldData: byField,
+      originalSources: sources,
+      mediaSources: inferred,
+      staleSources: stale,
+    };
+  }, [metadata]);
 
   const scoreSource = useMemo(
-    () => inferScoreSource(metadata, scoreEntries),
-    [metadata, scoreEntries],
+    () =>
+      inferScoreSource(
+        metadata,
+        scoreEntries.filter((e) => !staleSources.has(e.source)),
+      ),
+    [metadata, scoreEntries, staleSources],
   );
 
   const mergeMutation = useMutation({
@@ -341,6 +362,9 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
       setSelections((prev) => ({ ...prev, [field]: source }));
     }
   }
+
+  const sourceName = (src: string) =>
+    staleSources.has(src) ? `${src} (${t("merge.staleSource")})` : src;
 
   const allSources = useMemo(() => {
     const names = new Set<string>();
@@ -496,7 +520,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
                         size="compact-xs"
                         onClick={() => adoptAllFrom(source)}
                       >
-                        {t("merge.useAll", { source })}
+                        {t("merge.useAll", { source: sourceName(source) })}
                       </Button>
                     ))}
                   </Group>
@@ -526,7 +550,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
                             >
                               <Group gap="sm" wrap="nowrap">
                                 <Text size="xs" c="dimmed" w={100} style={{ flexShrink: 0 }}>
-                                  {g.sources.join(", ")}
+                                  {g.sources.map(sourceName).join(", ")}
                                 </Text>
                                 {field === "actors" ? (
                                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -570,7 +594,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
                           >
                             <Group gap="sm" wrap="nowrap">
                               <Text size="xs" c="dimmed" w={100} style={{ flexShrink: 0 }}>
-                                {g.sources.join(", ")}
+                                {g.sources.map(sourceName).join(", ")}
                               </Text>
                               <Text size="sm" style={{ flex: 1, minWidth: 0 }}>
                                 {scoreLabel(g.value, g.scoreMax)}
@@ -624,7 +648,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
                               <Stack gap={6}>
                                 <Group justify="space-between">
                                   <Text size="xs" c="dimmed">
-                                    {entry.source}
+                                    {sourceName(entry.source)}
                                     <Text span ml={6}>
                                       ({urls.length})
                                     </Text>

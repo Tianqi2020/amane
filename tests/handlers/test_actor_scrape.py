@@ -378,7 +378,9 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     assert saved.image_urls == ["https://img.example/new.jpg"]
     assert saved.raw["minnano"]["birthday"] == "2001-01-01"
     assert saved.raw["minnano"]["overview"] == "fresh"
-    assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept"}
+    # 本次没查的站: 旧快照原样保留, 只多一个「旧数据」标记.
+    assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept", "_stale": saved.raw["wikipedia"]["_stale"]}
+    assert saved.raw["wikipedia"]["_stale"]["reason"] == "not_fetched"
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -403,7 +405,10 @@ async def test_actor_scrape_keeps_stored_values_when_all_sites_miss(repo: Reposi
     assert saved is not None
     assert saved.overview == "库内简介"
     assert saved.image_urls == ["https://img.example/old.jpg"]
-    assert saved.raw == {"minnano": {"name": "Missed", "overview": "旧快照"}}
+    # 旧快照原样保留, 只多一个「最近失败」标记 (数据三层: 外部原始数据不因这次没取到而丢).
+    snap = dict(saved.raw["minnano"])
+    assert snap.pop("_stale")["at"]
+    assert snap == {"name": "Missed", "overview": "旧快照"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -490,8 +495,10 @@ async def test_actor_scrape_learned_male_keeps_gated_sites_unqueried(repo: Repos
     assert saved.birthday is None
     assert saved.image_urls == []
     # 未参与站点的快照原样保留, 但其中的字段不进本次结果.
-    assert saved.raw["minnano"] == {"name": "Unk", "birthday": "1990-01-01"}
-    assert saved.raw["gfriends"] == {"name": "Unk", "image_urls": ["https://x/y.jpg"]}
+    minnano_raw = {k: v for k, v in saved.raw["minnano"].items() if k != "_stale"}
+    assert minnano_raw == {"name": "Unk", "birthday": "1990-01-01"}
+    gfriends_raw = {k: v for k, v in saved.raw["gfriends"].items() if k != "_stale"}
+    assert gfriends_raw == {"name": "Unk", "image_urls": ["https://x/y.jpg"]}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -986,3 +993,35 @@ async def test_actor_scrape_blind_release_without_library_films_is_held(repo: Re
     assert saved is not None
     assert saved.gender == ActorGender.UNKNOWN
     assert saved.raw["sougouwiki"]["identity_unchecked"] is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_stale_failure_snapshot_is_retried_in_cache_mode(repo: Repository, hot: HotSettings) -> None:
+    """因失败标旧的快照, 缓存模式也先重新请求一次: 请求不到退回旧快照 (保留内容、更新标记时间); 请求到了取代并清掉标记."""
+    actor_id = await _actor_id(repo, "Retry")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    old_at = "2026-01-01T00:00:00+00:00"
+    actor.raw = {"minnano": {"name": "Retry", "overview": "旧", "_stale": {"at": old_at, "reason": "login_required"}}}
+    await repo.save_actor(actor)
+
+    minnano = _FakeActorCrawler({})
+    handler = ActorScrapeHandler(repo, _FakeFactory({"minnano": minnano}), AsyncMock(), hot, web_client=None)
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))
+    assert result.success
+    assert minnano.calls == ["Retry"]  # 缓存模式也重新请求了
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    snap = saved.raw["minnano"]
+    assert snap["overview"] == "旧"
+    assert snap["_stale"]["at"] > old_at
+    assert result.result is not None
+    assert "minnano" in result.result.stale_sites
+
+    minnano._hits = {"Retry": ActorMetadata(name="Retry", overview="新")}
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata}))
+    assert result.success
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.raw["minnano"]["overview"] == "新"
+    assert "_stale" not in saved.raw["minnano"]

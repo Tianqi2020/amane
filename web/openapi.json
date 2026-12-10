@@ -11583,6 +11583,13 @@
             "type": "array",
             "title": "Failed Sites"
           },
+          "stale_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Sites"
+          },
           "image_count": {
             "type": "integer",
             "title": "Image Count"
@@ -27202,6 +27209,13 @@
             },
             "type": "array",
             "title": "Failed Sites"
+          },
+          "stale_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Sites"
           },
           "outcomes": {
             "items": {
