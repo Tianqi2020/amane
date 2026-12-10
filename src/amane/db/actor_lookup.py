@@ -9,11 +9,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sqlalchemy import event
-from sqlalchemy.orm import Mapper, object_session
+from sqlalchemy.orm import Mapper, Session, SessionTransaction, object_session
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, lookup_variants
+from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
 from .models import Actor, ActorAlias
@@ -26,6 +26,19 @@ if TYPE_CHECKING:
 #: (``_ensure_named_entities``)、合并撤销重建 (``_restore_source_actors``) 等只要插入了 Actor 行就会记上.
 #: ``Repository._write_session`` 的提交前钩子取走它, 在同一事务里为新演员入队 ACTOR_SCRAPE (回滚时一起撤销).
 CREATED_ACTORS_KEY = "created_actor_ids"
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _forget_created_actors(session: Session, previous_transaction: SessionTransaction) -> None:
+    """整个事务回滚后, 本事务里记下的新演员 id 作废 (行已不在, 不能入队); SAVEPOINT 的回滚不清, 外层事务仍有效."""
+    if not previous_transaction.nested:
+        session.info.pop(CREATED_ACTORS_KEY, None)
+
+
+@event.listens_for(Session, "after_rollback")
+def _forget_created_actors_on_db_rollback(session: Session) -> None:
+    """真正的数据库回滚之后同样作废 (与 ``after_soft_rollback`` 互为保险)."""
+    session.info.pop(CREATED_ACTORS_KEY, None)
 
 
 @event.listens_for(Actor, "after_insert")
@@ -53,11 +66,13 @@ async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[
     names = [actor.name, *await list_actor_aliases(session, actor.id or 0)]
     seen = set(names)
     variants: list[str] = []
-    for name in names:
-        for variant in lookup_variants(name)[1:]:
-            if variant not in seen and len(variants) < MAX_VARIANTS_PER_ACTOR:
-                seen.add(variant)
-                variants.append(variant)
+    # 名额先给所有名字的「异体字 -> 标准字」, 再给标准字 -> 旧字体: 前者命中率高, 不被前面名字的旧字体挤掉.
+    for pick in (standard_variants, old_form_variants):
+        for name in names:
+            for variant in pick(name):
+                if variant not in seen and len(variants) < MAX_VARIANTS_PER_ACTOR:
+                    seen.add(variant)
+                    variants.append(variant)
     return [*names, *variants]
 
 

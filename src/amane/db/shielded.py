@@ -140,11 +140,17 @@ class ShieldedSession(AsyncSession):
     """语句与事务操作不被取消打断的会话, 取消改在操作之间生效 (见 ``run_uncancellable``)."""
 
     async def commit(self) -> None:
-        hook = self.info.pop(PRE_COMMIT_KEY, None)
-        if hook is not None:
-            await self.flush()
-            await hook(self)
-        await run_uncancellable(AsyncSession.commit(self))
+        """flush、提交前钩子、真提交三段写进一个协程, 整体放进一次 ``run_uncancellable``: 取消只能落在整个提交之前或之后,
+        不会停在中间 (Q85). 钩子每次提交都跑 (``get`` 不 ``pop``): 同一会话提交两次, 两次新建的演员都要入队."""
+
+        async def run() -> None:
+            hook = self.info.get(PRE_COMMIT_KEY)
+            if hook is not None:
+                await AsyncSession.flush(self)
+                await hook(self)
+            await AsyncSession.commit(self)
+
+        await run_uncancellable(run())
 
     async def connection(self, *args: Any, **kwargs: Any) -> AsyncConnection:  # pyright: ignore[reportIncompatibleMethodOverride]
         inner = await run_uncancellable(super().connection(*args, **kwargs))

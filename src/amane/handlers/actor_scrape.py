@@ -179,7 +179,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             meta = results.get(site)
             if meta is None:
                 continue
-            if not meta.film_numbers:
+            # 没番号, 或库里该演员没有影片可对 (核对不了): 都按未经身份核对处理.
+            if not meta.film_numbers or not has_films:
                 held[site] = meta.model_copy(update={"identity_unchecked": True})
                 results[site] = None
             elif has_films and female_evidence is None:
