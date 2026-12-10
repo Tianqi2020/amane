@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, override
 
 from parsel import Selector
 
-from ...enums import SiteName
+from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
@@ -123,6 +123,24 @@ class WaybackDmmCrawler(Crawler):
             base_url="https://web.archive.org",
             urls=["https://archive.org"],
             traits=frozenset({SourceTrait.RESCUE}),
+            # 存档里的旧详情页解析得出的字段 (没有预告片 / 评分).
+            rescue_fields=frozenset(
+                {
+                    MetadataField.TITLE,
+                    MetadataField.PLOT,
+                    MetadataField.ACTORS,
+                    MetadataField.DIRECTORS,
+                    MetadataField.TAGS,
+                    MetadataField.SERIES,
+                    MetadataField.RELEASE,
+                    MetadataField.RUNTIME,
+                    MetadataField.PUBLISHER,
+                    MetadataField.STUDIO,
+                    MetadataField.POSTER_URLS,
+                    MetadataField.THUMB_URLS,
+                    MetadataField.EXTRAFANART,
+                }
+            ),
         )
 
     @override
@@ -148,8 +166,11 @@ class WaybackDmmCrawler(Crawler):
         original = url.split("id_/", 1)[-1]
         timestamp = re.search(r"/web/(\d{14})id_/", url)
         if timestamp is None:
-            return None
+            raise SourceError(FailureReason.NOT_FOUND, detail="不是存档地址")
         snapshot = Snapshot(original, timestamp.group(1))
         text = await fetch_snapshot_html(self.client, snapshot)
         parsed = parse_archived_dmm(text, original)
-        return attach_snapshot(parsed, snapshot) if parsed is not None else None
+        if parsed is None:
+            # 快照取到了却不是这部片的详情页 (年龄确认页 / 品番对不上): 站内查无此片, 不是请求出错.
+            raise SourceError(FailureReason.NOT_FOUND, detail="存档页不是该作品的详情页")
+        return attach_snapshot(parsed, snapshot)

@@ -274,9 +274,11 @@ class DmmCrawler(Crawler):
         prefix, digits = match.group(1), match.group(2)
         if len(digits) >= 5 and digits.startswith("00"):
             digits = digits[2:]
+        # 补零写法 (SSIS-0834) 的真实 cid 是 ssis00834 / ssis834: 先去掉前导零再按各页的位数补.
+        core = digits.lstrip("0") or "0"
         return [
-            f"https://www.dmm.co.jp/digital/videoa/-/detail/=/cid={prefix}{digits:0>5}/",
-            f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={prefix}{digits:0>3}/",
+            f"https://www.dmm.co.jp/digital/videoa/-/detail/=/cid={prefix}{core:0>5}/",
+            f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={prefix}{core:0>3}/",
         ]
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:

@@ -34,13 +34,11 @@ from ..aggregate.reconcile import (
     FieldComparison,
     FieldValue,
     Verdict,
-    base_site,
     majority_site,
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.rescue import evidence_raw
-from ..crawlers.site_roles import RESCUE_SOURCE_IDS
+from ..aggregate.rescue import evidence_raw, is_rescue_snapshot
 from ..db.models import IdentityReview, IdentityVerdict, NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
 from ..enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
@@ -212,7 +210,7 @@ async def _nfo_consistent_sites(repo: Repository, raw: Mapping[str, Any], file_d
     online = {
         key: value
         for key, value in raw.items()
-        if key != NFO_SOURCE and isinstance(value, dict) and base_site(key) not in RESCUE_SOURCE_IDS
+        if key != NFO_SOURCE and isinstance(value, dict) and not is_rescue_snapshot(key, value)
     }
     names = snapshot_actor_names(nfo).union(*(snapshot_actor_names(v) for v in online.values()))
     ids = await repo.actor_ids_by_name(names)
@@ -486,7 +484,7 @@ class ReviewRetryService:
         results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
         comparisons = [comparison_from_review(r) for r in usable]
         # 兜底站没被采用的字段不当证据 (借性别也一样).
-        raw: Mapping[str, Any] = evidence_raw(meta.raw or {}, meta.field_sources or {})
+        raw: Mapping[str, Any] = evidence_raw(meta.raw or {}, meta.field_sources or {}, final_actors=meta.actors or [])
         # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
         ctx = RuleContext(self._repo.actor_ids_by_name, self._repo.get_actor_genders, genders_from_raw(raw))
         rule_rulings, asked = await apply_conflict_rules(comparisons, ctx)

@@ -57,6 +57,13 @@ class TestUrls:
                     "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=tst12345/",
                 ],
             ),
+            (
+                "SSIS-0834",
+                [
+                    "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=ssis00834/",
+                    "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=ssis834/",
+                ],
+            ),
             ("没有番号", []),
         ],
     )

@@ -22,7 +22,7 @@ from typing import override
 
 from parsel import Selector
 
-from ...enums import ActorGender, SiteName
+from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
@@ -273,6 +273,7 @@ class SougouWikiFilmCrawler(Crawler):
             name=SiteName.SOUGOUWIKI_FILM,
             base_url="https://seesaawiki.jp",
             traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=frozenset({MetadataField.TITLE, MetadataField.RELEASE, MetadataField.ACTORS}),
         )
 
     @override

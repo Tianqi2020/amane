@@ -18,9 +18,9 @@ from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel
 
-from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..enums import SiteName
 from .reconcile import base_site
+from .rescue import is_rescue_snapshot
 from .unmask import Lexicon, SourceGrade, UnmaskStatus, site_kind
 
 __all__ = ["TagRestore", "TagRestoreItem", "restore_censored_tags", "source_tags"]
@@ -61,7 +61,7 @@ def source_tags(raw: Mapping[str, Mapping[str, object]], own: str | None) -> dic
     """``raw`` 快照里可以当证据的标签: 去掉标签自己的来源、旧 NFO 与兜底来源 (第三段的结果不当证据)."""
     out: dict[str, list[str]] = {}
     for key, snapshot in raw.items():
-        if key == own or base_site(key) in _NOT_EVIDENCE or base_site(key) in RESCUE_SOURCE_IDS:
+        if key == own or base_site(key) in _NOT_EVIDENCE or is_rescue_snapshot(key, snapshot):
             continue
         tags = snapshot.get("tags")
         if isinstance(tags, list):

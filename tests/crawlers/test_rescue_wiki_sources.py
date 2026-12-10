@@ -35,7 +35,7 @@ from amane.crawlers.sites.sougouwiki_film import (
     parse_table_page,
     pick_range,
 )
-from amane.enums import ActorGender, SiteName
+from amane.enums import ActorGender, MetadataField, SiteName
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
@@ -107,7 +107,8 @@ class TestAvWiki:
         profile = AvWikiCrawler.profile()
         assert profile.name == SiteName.AVWIKI == "avwiki"
         assert SourceTrait.RESCUE in profile.traits
-        assert profile.rescue_fields is None  # 不限字段
+        assert MetadataField.ACTORS in (profile.rescue_fields or ())  # 按解析得出的字段声明
+        assert MetadataField.PLOT not in (profile.rescue_fields or ())
 
     def test_parse_fields(self) -> None:
         meta = parse_work_page(_avwiki_page(), "https://av-wiki.net/tsta-123/")
@@ -521,8 +522,7 @@ class TestMinnanoFilm:
         assert [(a.name, a.gender) for a in meta.actors] == [
             ("試験花子", ActorGender.UNKNOWN),
             ("試験二郎子", ActorGender.UNKNOWN),
-            ("男優甲", ActorGender.MALE),
-        ]
+        ]  # 男優页 (actor<数字>.html) 的链接丢掉, 只留 actress<数字>.html
         assert meta.plot == "テスト作品の紹介文。"  # 站点自动生成的结尾句去掉
 
     @pytest.mark.asyncio
@@ -643,3 +643,10 @@ def test_site_defaults() -> None:
     assert _SITE_CONFIG_DEFAULTS[SiteName.AVWIKI] == {"use_proxy": False, "rate_limit": 0.2}
     assert _SITE_CONFIG_DEFAULTS[SiteName.SOUGOUWIKI_FILM] == {"use_proxy": False, "rate_limit": 0.2}
     assert _SITE_CONFIG_DEFAULTS[SiteName.MINNANO_FILM]["rate_limit"] == pytest.approx(1 / 6)
+
+
+def test_minnano_searches_only_with_non_male_names() -> None:
+    male = FilmActor(name="男優甲", gender=ActorGender.MALE)
+    crawler = MinnanoFilmCrawler(HttpClient(web=AsyncMock()))
+    assert crawler._names(_query(actors=[male, _female("試験花子")])) == ["試験花子"]
+    assert not crawler.accepts(_query(actors=[male]))

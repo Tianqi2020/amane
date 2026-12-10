@@ -87,8 +87,9 @@
 
 ## 兜底来源 (第三段, `rescue_routes`)
 
-兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认只有有码: `wayback_dmm → wayback_official → avbase`.
+兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认只有有码: `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase`.
 
+- **avbase 在 `content_routes` 里也会被挪走**: avbase 声明了 `RESCUE` (且只补演员), 路由里写了它与写了其它带 `RESCUE` 特性的站一样, 被挪到第三段 (去重保序), 不再作为主路由的一员参与字段链.
 - scrape handler: 兜底列表 = `rescue_routes[类型]` + 路由里带 `RESCUE` 特性的站 (去重保序); 主路由去掉后者再 `compile_priority`; 兜底站的爬虫另用 `get_crawlers` 取. 旧 NFO 窄化重聚合不跑第三段.
 - `field_priority` 里出现兜底站: 忽略. `field_blacklist[字段]` 里列了某兜底站: 它不能补该字段. 条目锁定字段同样不补.
 - **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). **avwiki / sougouwiki_film / minnano_film** 不限字段, 主要补标题、日期、演员、片商 / 发行商、时长; 默认顺序见 [crawlers.md](crawlers.md); 全部请求并互证后才采用. 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.

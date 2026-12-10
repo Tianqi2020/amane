@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, override
 
 from parsel import Selector
 
-from ...enums import SiteName
+from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
@@ -97,6 +97,17 @@ class AvWikiCrawler(Crawler):
             name=SiteName.AVWIKI,
             base_url="https://av-wiki.net",
             traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=frozenset(
+                {
+                    MetadataField.TITLE,
+                    MetadataField.RELEASE,
+                    MetadataField.ACTORS,
+                    MetadataField.STUDIO,
+                    MetadataField.PUBLISHER,
+                    MetadataField.POSTER_URLS,
+                    MetadataField.THUMB_URLS,
+                }
+            ),
         )
 
     @override
