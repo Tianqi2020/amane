@@ -304,7 +304,8 @@
       "missing": "已不在磁盘上: {{path}}",
       "outside_root": "文件不在库根内, 请重新保存媒体库路径: {{path}}",
       "work_dir_is_root": "作品目录就是库根, 不提供整目录删除",
-      "work_dir_multiple": "目录内有 {{count}} 条媒体索引, 不提供整目录删除: {{path}}",
+      "work_dir_multiple": "目录 (含子目录) 内有 {{count}} 条媒体索引, 不提供整目录删除: {{path}}",
+      "work_dir_shared": "目录或其子目录里还有别的影片、目录链接或读不到的子目录, 不提供整目录删除: {{path}}",
       "template_error": "模板无法解析, 产物未纳入: {{path}} ({{detail}})"
     },
     "tabRules": "可清理项",

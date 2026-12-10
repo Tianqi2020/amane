@@ -1,7 +1,7 @@
 """metadata_variant
 
 Revision ID: d0a4b621e0f5
-Revises: 7192fb1c478c
+Revises: 8c353bc6807f
 Create Date: 2026-12-08 21:10:00.000000
 
 同号可以是两部不同的片: 条目加 ``variant`` 列 (空串是主条目, 即现有全部条目), 唯一索引改为
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d0a4b621e0f5"
-down_revision: str | None = "7192fb1c478c"
+down_revision: str | None = "8c353bc6807f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
