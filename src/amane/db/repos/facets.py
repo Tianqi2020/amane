@@ -477,7 +477,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 male.append(f"{tag}:gender")
             if any(v is not None for v in (actor.cup, actor.bust, actor.waist, actor.hip)):
                 female.append(f"{tag}:body")
-            for site, snapshot in (actor.raw or {}).items():
+            for site, snapshot in current_sources(actor.raw).items():  # 旧快照不当性别证据
                 gender = snapshot.get("gender") if isinstance(snapshot, Mapping) else None
                 if site in FEMALE_ONLY_ACTOR_SITES or gender == ActorGender.FEMALE.value:
                     female.append(f"{tag}:{site}")
@@ -657,7 +657,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
             )
             rows = (await session.exec(stmt)).all()
         return [
-            int(actor_id) for actor_id, raw in rows if actor_id is not None and _snapshot_stale(raw, site, stale_before)
+            int(actor_id)
+            for actor_id, raw in rows
+            if actor_id is not None and _snapshot_stale(current_sources(raw), site, stale_before)  # 旧快照要重新核对
         ]
 
     async def find_actors_like_name(self, name: str, *, exclude_id: int | None = None) -> list[Actor]:

@@ -52,7 +52,14 @@ class _Site:
     async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
         if self.mode == "ok":
             return MediaMetadata.model_validate(
-                {"number": "MIDV-123", "title": self.title, "actors": ["Actor A"], "studio": "S"}
+                {
+                    "number": "MIDV-123",
+                    "title": self.title,
+                    "actors": ["Actor A"],
+                    "studio": "S",
+                    "score": 8.0,
+                    "score_count": 100,
+                }
             )
         if self.mode == "none":
             return None
@@ -140,32 +147,32 @@ async def test_excluded_site_snapshot_is_dropped(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_cache_hit_keeps_stale_mark_in_db(repo: Repository, resource_store: ResourceStore) -> None:
-    """强制刮削失败 -> 库里旧快照标 _stale; 之后按缓存刮削命中它, 标记不被 model_dump 的副本冲掉."""
-    javdb, dmm = _Site("javdb title"), _Site("dmm title")
-    handler = ScrapeHandler(
-        repo=repo,
-        factory=_Factory({"javdb": javdb, "dmm": dmm}),
-        resource_store=resource_store,
-        pipeline_config=HotSettings(),
-    )
+async def test_cache_hit_keeps_internal_keys_and_refreshes_non_failure_stale(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """H2: 缓存命中的快照整份保留 (含 _ 开头的内部键); 非失败类的旧数据标记 (没查) 缓存复用时只更新时间, 原因不变."""
+    javdb, dmm = _Counting("javdb title"), _Counting("dmm title")
+    handler = _handler(repo, resource_store, javdb=javdb, dmm=dmm)
     await _run(handler)
-    javdb.mode = FailureReason.LOGIN_REQUIRED
-    await _run(handler, use_cache={CacheKind.trans})
-    first = await repo.get_metadata_by_number("MIDV-123")
-    assert first is not None
-    stale = dict(first.raw["javdb"][STALE_MARK])
-    assert stale["reason"] == "login_required"
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    raw = {
+        **meta.raw,
+        "javdb": {**meta.raw["javdb"], STALE_MARK: {"at": "2026-01-01T00:00:00+00:00", "reason": "not_fetched"}},
+    }
+    raw["dmm"] = {**raw["dmm"], "_restored_from": {"backup": "x.bak"}}
+    await repo.upsert_metadata(number="MIDV-123", raw=raw)
 
-    # 缓存刮削: javdb 取自库里的旧快照 (缓存命中), 站点这次其实可用也不会被请求.
-    javdb.mode = "ok"
-    javdb.title = "should not be fetched"
-    await _run(handler, use_cache={CacheKind.metadata})
+    javdb.calls = dmm.calls = 0
+    result = await _run(handler, use_cache={CacheKind.metadata})
+    assert javdb.calls == 0 and dmm.calls == 0  # 都是缓存命中
     after = await repo.get_metadata_by_number("MIDV-123")
     assert after is not None
-    assert after.raw["javdb"][STALE_MARK] == stale
-    assert after.raw["javdb"]["title"] == "javdb title"
-    assert "javdb" not in current_sources(after.raw)
+    assert after.raw["dmm"]["_restored_from"] == {"backup": "x.bak"}  # 内部键没被 model_dump 的副本冲掉
+    mark = after.raw["javdb"][STALE_MARK]
+    assert mark["reason"] == "not_fetched"
+    assert mark["at"] > "2026-01-01"
+    assert "javdb" in result.stale_sites
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -233,3 +240,116 @@ async def test_add_raw_snapshots_touches_only_raw(repo: Repository) -> None:
         before.title,
         before.scores,
     )
+
+
+class _Counting(_Site):
+    def __init__(self, title: str) -> None:
+        super().__init__(title)
+        self.calls = 0
+
+    async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+        self.calls += 1
+        return await super().fetch(query, options)
+
+
+def _handler(repo: Repository, store: ResourceStore, **sites: _Site) -> ScrapeHandler:
+    return ScrapeHandler(repo=repo, factory=_Factory(sites), resource_store=store, pipeline_config=HotSettings())
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cache_mode_clue_mismatch_marks_stale_and_is_not_reused(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H-A: 缓存模式下线索判定先于「命中不动」: 对不上的快照标 clue_mismatch 并进 stale_sites;
+    H-C 前半: 这种旧快照下次不当缓存复用, 重新请求."""
+    javdb, dmm = _Counting("javdb title"), _Counting("dmm title")
+    handler = _handler(repo, resource_store, javdb=javdb, dmm=dmm)
+    await _run(handler)
+
+    import amane.aggregate.engine as engine
+
+    real = engine._contradicts_hint
+    monkeypatch.setattr(
+        engine, "_contradicts_hint", lambda site, meta, query: site == "javdb" or real(site, meta, query)
+    )
+    result = await _run(handler, use_cache={CacheKind.metadata})
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    assert meta.raw["javdb"][STALE_MARK]["reason"] == "clue_mismatch"
+    assert meta.raw["javdb"]["title"] == "javdb title"  # 旧快照没删
+    assert "javdb" in result.stale_sites
+    assert "javdb" not in current_sources(meta.raw)
+
+    monkeypatch.setattr(engine, "_contradicts_hint", real)
+    javdb.calls = 0
+    javdb.title = "javdb v2"
+    await _run(handler, use_cache={CacheKind.metadata})
+    after = await repo.get_metadata_by_number("MIDV-123")
+    assert after is not None
+    assert javdb.calls == 1  # 没当缓存复用
+    assert after.raw["javdb"]["title"] == "javdb v2"
+    assert STALE_MARK not in after.raw["javdb"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cache_mode_retries_failure_stale_snapshot(repo: Repository, resource_store: ResourceStore) -> None:
+    """H-C 后半: 因失败标旧的快照, 缓存模式先重新请求: 仍失败则退回旧快照 (标记保留、时间更新、进 stale_sites), 成功则取代."""
+    javdb, dmm = _Counting("javdb title"), _Counting("dmm title")
+    handler = _handler(repo, resource_store, javdb=javdb, dmm=dmm)
+    await _run(handler)
+    javdb.mode = FailureReason.LOGIN_REQUIRED
+    await _run(handler, use_cache={CacheKind.trans})
+    first = await repo.get_metadata_by_number("MIDV-123")
+    assert first is not None
+    at1 = first.raw["javdb"][STALE_MARK]["at"]
+
+    javdb.calls = 0
+    result = await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})
+    second = await repo.get_metadata_by_number("MIDV-123")
+    assert second is not None
+    assert javdb.calls == 1  # 缓存模式也重试了
+    mark = second.raw["javdb"][STALE_MARK]
+    assert mark["reason"] == "login_required"
+    assert mark["at"] > at1
+    assert second.raw["javdb"]["title"] == "javdb title"
+    assert "javdb" in result.stale_sites
+    assert "javdb" in second.scores  # 退回的旧快照进了聚合
+
+    javdb.mode = "ok"
+    javdb.title = "javdb fresh"
+    await _run(handler, use_cache={CacheKind.metadata, CacheKind.trans})
+    third = await repo.get_metadata_by_number("MIDV-123")
+    assert third is not None
+    assert third.raw["javdb"]["title"] == "javdb fresh"
+    assert STALE_MARK not in third.raw["javdb"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_local_nfo_snapshot_is_not_marked_without_file(repo: Repository, resource_store: ResourceStore) -> None:
+    """H-B: 不带文件的缓存刮削没去读 NFO: local_nfo 快照保持原样, 不按路由标 not_in_route."""
+    javdb = _Counting("javdb title")
+    handler = _handler(repo, resource_store, javdb=javdb)
+    await _run(handler)
+    await repo.upsert_metadata(
+        number="MIDV-123",
+        raw={
+            "javdb": {"number": "MIDV-123", "title": "javdb title"},
+            "local_nfo": {"number": "MIDV-123", "title": "nfo"},
+        },
+        merge_raw=True,
+    )
+    await _run(handler, use_cache={CacheKind.metadata})
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None
+    assert STALE_MARK not in meta.raw["local_nfo"]
+    assert "local_nfo" in current_sources(meta.raw)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rating_counts_come_from_stale_snapshot_used_in_aggregate(repo: Repository) -> None:
+    """退回使用的旧快照进了聚合 (scores 里有它), 评分人数必须取自这份快照, 不能按假定人数."""
+    base = {"a": {"score": 9.0, "score_count": 5000}, "b": {"score": 5.0, "score_count": 50}}
+    plain = await repo.upsert_metadata(number="AAA-001", scores={"a": 9.0, "b": 5.0}, raw=base)
+    stale_raw = {**base, "a": {**base["a"], STALE_MARK: {"at": "t", "reason": "timeout"}}}
+    marked = await repo.upsert_metadata(number="AAA-002", scores={"a": 9.0, "b": 5.0}, raw=stale_raw)
+    assert marked.rating == plain.rating
