@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
+from ..utils.name_key import match_key
 from .models import MediaMetadata, SearchHint
 
 _YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
@@ -20,11 +21,11 @@ def _norm(value: str | None) -> str:
 
 
 def _name_keys(names: Iterable[str]) -> set[str]:
-    """演员名的比对键: 去掉括号里的别名, 规范化后非空者; 不含汉字或假名的名字不参与."""
+    """演员名的比对键: 去掉括号里的别名, 繁简与新旧字形归一后非空者; 不含汉字或假名的名字 (罗马音) 不参与."""
     keys: set[str] = set()
     for name in names:
         main = re.split(r"[(（]", name, maxsplit=1)[0]
-        if _CJK_RE.search(main) and (key := _norm(main)):
+        if _CJK_RE.search(main) and (key := match_key(main)):
             keys.add(key)
     return keys
 

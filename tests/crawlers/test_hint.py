@@ -38,6 +38,21 @@ def test_actor_conflict_only_compares_cjk_names() -> None:
     assert hint_conflict(_meta(), hint) is None
 
 
+def test_actor_names_compare_across_script_forms() -> None:
+    """繁简字形不同的同一个名字视为同名: 不冲突, 且算演员相符的正向证据."""
+    hint = SearchHint(actors=("波多野结衣",))
+    assert hint_conflict(_meta(actors=["波多野結衣"]), hint) is None
+    assert hint_matches(_meta(actors=["波多野結衣"]), hint)
+    assert hint_conflict(_meta(actors=["三上悠亜"]), hint) == "actors disjoint"
+
+
+def test_romaji_only_actors_are_not_verified() -> None:
+    hint = SearchHint(actors=("Yua Mikami",))
+    assert hint_conflict(_meta(actors=["Yua Mikami"]), hint) is None
+    assert not hint_matches(_meta(actors=["Yua Mikami"]), hint)
+    assert not hint_matches(_meta(actors=["三上悠亜"]), hint)
+
+
 def test_matches_needs_positive_evidence() -> None:
     hint = SearchHint(year=2009, studio="S1")
     assert hint_matches(_meta(release="2009-01-01"), hint)

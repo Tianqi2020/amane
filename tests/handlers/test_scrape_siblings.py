@@ -194,3 +194,74 @@ async def test_stale_lock_released_on_scraped_sibling_only(repo: Repository, res
     assert sibling is not None and sibling.title == "二〇〇九年のテスト作品"
     kept = await repo.get_metadata_by_number(NUMBER)
     assert kept is not None and kept.title == zh_title and str(MetadataField.TITLE) in kept.locked_fields
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_main_rescrape_without_file_uses_own_hint(repo: Repository, resource_store: ResourceStore) -> None:
+    """没有文件的按条目重刮主条目 (variant 为空): 也用主条目自己的年份作 hint, 站点给另一部片时不写进主条目."""
+    await _siblings(repo)
+    site = FilmSite(2009, "2009 年的片")
+    result = await _handler(repo, resource_store, site).handle(_payload())
+    assert not result.success
+    assert site.queries[0].hint == SearchHint(year=2015, title="主条目")
+    main = await repo.get_metadata_by_number(NUMBER)
+    assert main is not None and main.title == "主条目"
+    other = await repo.get_metadata_by_number(NUMBER, "2009")
+    assert other is not None and other.title == "拆出的条目"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_ambiguous_without_hint_uses_legacy_nfo_only(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """同号有兄弟条目、条目没有任何可比信息 (variant 是序号, 无 NFO 年份): 不采用站点结果, 只用旧 NFO."""
+    await repo.upsert_metadata(NUMBER)
+    other = await repo.upsert_metadata(NUMBER, variant="2")
+    media_id = await _video(repo, tmp_path, "a", None, meta_id=other.id)
+    video = Path((await repo.get_media_file(media_id)).path)  # type: ignore[union-attr]
+    video.with_suffix(".nfo").write_text("<movie><title>只有标题的 NFO</title></movie>", encoding="utf-8")
+    site = FilmSite(2015, "主条目那部片")
+    result = await _handler(repo, resource_store, site).handle(_payload(media_id))
+    assert site.queries == []
+    saved = await repo.get_metadata_by_number(NUMBER, "2")
+    assert result.success and saved is not None and saved.title == "只有标题的 NFO"
+    assert set(saved.raw) == {"local_nfo"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_ambiguous_without_nfo_fails_asking_for_year(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    await repo.upsert_metadata(NUMBER)
+    other = await repo.upsert_metadata(NUMBER, variant="2")
+    media_id = await _video(repo, tmp_path, "a", None, meta_id=other.id)
+    site = FilmSite(2015, "主条目那部片")
+    result = await _handler(repo, resource_store, site).handle(_payload(media_id))
+    assert not result.success and result.error is not None and "年份" in result.error
+    assert site.queries == []
+    saved = await repo.get_metadata_by_number(NUMBER, "2")
+    assert saved is not None and saved.title is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_new_file_goes_to_only_remaining_sibling(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """主条目已被删或合并掉, 同号只剩一个非主条目: 新文件归到它, 不新建主条目."""
+    other = await repo.upsert_metadata(NUMBER, variant="2009", title="拆出的条目")
+    media_id = await _video(repo, tmp_path, "a", None)
+    result = await _handler(repo, resource_store, FilmSite(2009, "2009 年的片")).handle(_payload(media_id))
+    assert result.success, result.error
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["2009"]
+    media = await repo.get_media_file(media_id)
+    assert media is not None and media.metadata_id == other.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_missing_named_variant_fails_without_creating(repo: Repository, resource_store: ResourceStore) -> None:
+    await repo.upsert_metadata(NUMBER, title="主条目")
+    site = FilmSite(2009, "2009 年的片")
+    result = await _handler(repo, resource_store, site).handle(_payload(variant="2009"))
+    assert not result.success and result.error is not None and "2009" in result.error
+    assert site.queries == []
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]

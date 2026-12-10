@@ -652,29 +652,36 @@ class TasksRepoMixin(RepositoryMixinBase):
         if not payloads:
             return []
         dumped = [_payload_dict(payload) for payload in payloads]
-        numbers = sorted({str(d["number"]) for d in dumped})
+        numbers = sorted({str(d["number"]).casefold() for d in dumped})
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             group = await _resolve_group_id(session, group_id)
-            active: dict[str, list[dict[str, object]]] = {}
+            # 同号的两部片 (variant 不同) 是两个条目, 各自的重做互不覆盖; 番号忽略大小写.
+            active: dict[tuple[str, str], list[dict[str, object]]] = {}
             extracted = func.json_extract(col(Task.payload), "$.number")
             for chunk in chunks(numbers):
                 rows = await session.exec(
                     select(extracted, col(Task.payload)).where(
                         col(Task.type) == TaskType.SCRAPE,
                         col(Task.status).in_(_ACTIVE_STATUSES),
-                        extracted.in_(chunk),
+                        func.lower(extracted).in_(chunk),
                     )
                 )
                 for number, payload in rows.all():
-                    active.setdefault(str(number), []).append(payload or {})
+                    data = payload or {}
+                    active.setdefault((str(number).casefold(), str(data.get("variant") or "")), []).append(data)
             fresh: list[int] = []
+            seen_in_batch: set[tuple[str, str, object]] = set()
             for index, data in enumerate(dumped):
-                if any(covers(old) for old in active.get(str(data["number"]), ())):
+                film = (str(data["number"]).casefold(), str(data.get("variant") or ""))
+                if any(covers(old) for old in active.get(film, ())):
                     continue
-                # 同一批里同番号的重复请求只留第一条, 也把它当作已有任务.
-                active.setdefault(str(data["number"]), []).append(data)
+                # 同一批里同一部片 (同文件) 的重复请求只留第一条, 也把它当作已有任务.
+                batch_key = (*film, data.get("media_file_id"))
+                if batch_key in seen_in_batch:
+                    continue
+                seen_in_batch.add(batch_key)
                 fresh.append(index)
             created = await _insert_tasks(
                 session, [_PendingTask(TaskType.SCRAPE, dumped[i], 0, None, group) for i in fresh]
