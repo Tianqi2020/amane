@@ -430,7 +430,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         assert meta.id is not None
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
-        await self._repo.replace_unmask_records(
+        await self._repo.record_unmask(
             meta.id,
             [item for item in unmasked if item.field not in locked],
             tags=None if str(MetadataField.TAGS) in locked else restored_tags,
