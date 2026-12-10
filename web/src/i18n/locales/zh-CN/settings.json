@@ -745,38 +745,24 @@
         "description": "哪些字段先取首选来源的值; 其余字段仍按来源顺序. 演员与发行日期不适用",
         "options": {
           "title": "标题",
-          "actors": "演员",
           "tags": "标签",
-          "release": "发行日期",
           "runtime": "时长",
           "directors": "导演",
           "series": "系列",
           "studio": "制作商",
           "publisher": "发行商",
-          "plot": "剧情",
-          "poster_urls": "海报",
-          "thumb_urls": "封面",
-          "trailer_urls": "预告片",
-          "extrafanart": "剧照",
-          "score": "评分"
+          "plot": "剧情"
         },
         "$": {
           "options": {
             "title": "标题",
-            "actors": "演员",
             "tags": "标签",
-            "release": "发行日期",
             "runtime": "时长",
             "directors": "导演",
             "series": "系列",
             "studio": "制作商",
             "publisher": "发行商",
-            "plot": "剧情",
-            "poster_urls": "海报",
-            "thumb_urls": "封面",
-            "trailer_urls": "预告片",
-            "extrafanart": "剧照",
-            "score": "评分"
+            "plot": "剧情"
           }
         }
       }
@@ -906,41 +892,27 @@
       },
       "order_fields": {
         "label": "按来源顺序定的字段",
-        "description": "旧 NFO 与网上不一致时, 这些字段按「来源顺序」直接定, 不问大模型; 演员默认不在内 (有专门规则)",
+        "description": "旧 NFO 与网上不一致时, 这些字段按「来源顺序」直接定, 不问大模型; 演员与发行日期有专门规则, 不在可选范围内",
         "options": {
           "title": "标题",
-          "actors": "演员",
           "tags": "标签",
-          "release": "发行日期",
           "runtime": "时长",
           "directors": "导演",
           "series": "系列",
           "studio": "制作商",
           "publisher": "发行商",
-          "plot": "剧情",
-          "poster_urls": "海报",
-          "thumb_urls": "封面",
-          "trailer_urls": "预告片",
-          "extrafanart": "剧照",
-          "score": "评分"
+          "plot": "剧情"
         },
         "$": {
           "options": {
             "title": "标题",
-            "actors": "演员",
             "tags": "标签",
-            "release": "发行日期",
             "runtime": "时长",
             "directors": "导演",
             "series": "系列",
             "studio": "制作商",
             "publisher": "发行商",
-            "plot": "剧情",
-            "poster_urls": "海报",
-            "thumb_urls": "封面",
-            "trailer_urls": "预告片",
-            "extrafanart": "剧照",
-            "score": "评分"
+            "plot": "剧情"
           }
         }
       },

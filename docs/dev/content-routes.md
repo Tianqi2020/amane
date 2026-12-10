@@ -6,7 +6,8 @@
 
 ## 原则
 
-- 厂商官网靠前, 其后是 DMM / MGS 等权威图文, 再是 JavLibrary、综合索引, `local_nfo` (旧 NFO) 排在链尾. 取值顺序即来源顺序, 同时决定旧 NFO 与网上不一致时谁的值生效.
+- 厂商官网靠前, 其后是 DMM / MGS 等权威图文, 再是 JavLibrary、综合索引. 取值顺序即来源顺序, 同时决定旧 NFO 与网上不一致时谁的值生效.
+- 默认表不含 `local_nfo` (视频旁的 NFO 可能是 amane 自己写的, 不当来源回灌); 用户可把它拖进列表, 不在列表里时旧 NFO 排在最后.
 - 厂牌站若对不匹配的番号仍发 HTTP, 不纳入默认表 (用户可按前缀自行加); giga / prestige / mgstage 与片商官网按番号前缀路由, 前缀不符不发请求, 因此在默认表内.
 - 未配置即立即返回 `None` 的源 (theporndb 无 token、r18dev 无 PG、official 前缀未命中) 可以排在链尾.
 - 会把无关番号拼成「看起来像详情页」的站不纳入默认表.
@@ -17,11 +18,11 @@
 
 | 类型 | 意图 | 不纳入默认表 |
 |------|------|----------|
-| censored | 片商官网与按前缀路由的专属站 → FANZA / MGS → r18dev → JavLibrary → JavBus / JavDB → 旧 NFO; 默认首选 DMM (`preferred_sites`) | iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前); kin8 等对任意番号发 HTTP 的单厂牌站 |
-| uncensored | 有独立无碼区的索引 + 无碼专站 | — |
-| fc2 | javdb 分类 + 专用索引 + 官方电子市场 + BT 与在线看索引排在链尾 | fc2club (跳转镜像不稳定) |
+| censored | 片商官网与按前缀路由的专属站 → FANZA / MGS → r18dev → JavLibrary → JavBus / JavDB; 默认首选 DMM (`preferred_sites`) | iqqtv (每部有碼片都会请求中文站; 需要时加入本路由再把 `field_priority.title` 提前); kin8 等对任意番号发 HTTP 的单厂牌站 |
+| uncensored | 无碼专站在前, 有独立无碼区的索引在后 | — |
+| fc2 | 官方电子市场 → 专用索引 → javdb 分类 → BT 与在线看索引 | fc2club (跳转镜像不稳定) |
 | chinese | 有國產区的中文站第一, 综合 / BT 兜底 | javdb 当第一源 |
-| amateur | MGS 第一; FANZA 有素人频道; javbus 首页能见到 `300MIUM-*` | MGS 不纳入有碼默认, 否则 MIDV 会请求 MGS |
+| amateur | MGS 第一; FANZA 有素人频道; javbus 首页能见到 `300MIUM-*` | — |
 | western | TPDB 第一 (需 token 才真正请求); 有歐美分类的索引排在链尾 | javbus 欧美域 (目录空); 不实现该域爬虫 |
 | hentai | getchu 对路径关键词分类的里番第一; DMM 动画 / 同人; javdb 兜底 | getchu 商品是数字 id 不是 JAV 番号, 仅因路径分类而纳入此链 |
 
@@ -53,7 +54,7 @@
 
 **dmm.co.jp / FANZA** — 有碼权威源, 高清图, 字段齐全 (含 plot), 覆盖几乎全部有碼厂; 也是素人第二源, 动漫可排在链尾. 不是 FC2 / 欧美 / 国产站. 站点设置 `base_url` 只决定检索页 (`/search/`) 与连通性探测的主机; GraphQL 接口主机固定, 详情页主机取自检索结果.
 
-**adult.contents.fc2.com** — 官方 FC2 电子市场, 商品 ID 纯数字; 元数据偏卖家自填, 但属第一方, 置于 javdb / fc2ppvdb 之后.
+**adult.contents.fc2.com** — 官方 FC2 电子市场, 商品 ID 纯数字; 元数据偏卖家自填, 但属第一方, 是 fc2 路由第一源.
 
 **fc2ppvdb.com** — FC2 专用索引, 可能被 Cloudflare Access denied; 拦截后回退后续源.
 

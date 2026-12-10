@@ -6329,8 +6329,7 @@ export const HotSettingsSchema = {
                         'mgstage',
                         'dmm',
                         'javdb',
-                        'javbus',
-                        'local_nfo'
+                        'javbus'
                     ],
                     censored: [
                         'official',
@@ -6349,8 +6348,7 @@ export const HotSettingsSchema = {
                         'r18dev',
                         'javlibrary',
                         'javbus',
-                        'javdb',
-                        'local_nfo'
+                        'javdb'
                     ],
                     chinese: [
                         'iqqtv',
@@ -6363,8 +6361,7 @@ export const HotSettingsSchema = {
                         'fc2ppvdb',
                         'javdb',
                         'freejavbt',
-                        'airav',
-                        'local_nfo'
+                        'airav'
                     ],
                     hentai: [
                         'getchu',
@@ -6384,8 +6381,7 @@ export const HotSettingsSchema = {
                         'javdb',
                         'javbus',
                         'avsox',
-                        'freejavbt',
-                        'local_nfo'
+                        'freejavbt'
                     ],
                     western: [
                         'theporndb',
@@ -12197,7 +12193,17 @@ export const NfoImportConfigSchema = {
         },
         order_fields: {
             items: {
-                $ref: '#/components/schemas/MetadataField'
+                type: 'string',
+                enum: [
+                    'title',
+                    'tags',
+                    'runtime',
+                    'directors',
+                    'series',
+                    'studio',
+                    'publisher',
+                    'plot'
+                ]
             },
             type: 'array',
             title: 'Order Fields',
@@ -16076,7 +16082,17 @@ export const ScrapingConfigSchema = {
         },
         preferred_fields: {
             items: {
-                $ref: '#/components/schemas/MetadataField'
+                type: 'string',
+                enum: [
+                    'title',
+                    'tags',
+                    'runtime',
+                    'directors',
+                    'series',
+                    'studio',
+                    'publisher',
+                    'plot'
+                ]
             },
             type: 'array',
             title: 'Preferred Fields',
