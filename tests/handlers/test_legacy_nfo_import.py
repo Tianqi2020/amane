@@ -144,7 +144,7 @@ def _handler(
         repo=repo,
         factory=Factory(crawler),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=auto_on_scrape)),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=auto_on_scrape, order_fields=[])),
         adjudicator=adjudicator,
     )
 
@@ -602,7 +602,7 @@ async def test_identity_no_reaggregates_with_nfo_consistent_sites(
         repo=repo,
         factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler(), "javbus": SameFilmCrawler()}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -634,7 +634,7 @@ async def test_identity_no_with_single_consistent_site_still_holds(
         repo=repo,
         factory=MultiFactory({"dmm": BundleCrawler(), "javdb": SameFilmCrawler()}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -660,7 +660,7 @@ async def test_narrow_merges_exclusions_uses_narrowed_raw_and_keeps_empty_reason
         repo=repo,
         factory=MultiFactory({}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -727,7 +727,7 @@ async def test_narrow_still_held_identity_with_empty_reason_names_dropped_sites(
         repo=repo,
         factory=MultiFactory({}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _big_media(repo, tmp_path)
@@ -784,7 +784,7 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
         repo=repo,
         factory=MultiFactory({}),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=Failing(),
     )
     nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "乙"]})
@@ -826,7 +826,7 @@ async def test_rescrape_reuses_kept_ruling_and_readjudicate_asks_again(
         repo=repo,
         factory=Factory(OnlineCrawler()),
         resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig()),
+        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=adjudicator,
     )
     media_id = await _media(repo, tmp_path)
