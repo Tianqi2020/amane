@@ -22,7 +22,8 @@ async def build_untouched_context(
     rule_sets: Sequence[NfoTagRules],
     tag_target: Language,
 ) -> UntouchedContext:
-    """备好比对用的上下文. 标签收敛不带翻译器、不记未识别标签: 只判映射与清洗, 失败时退回原始集合 (比不上就算动过)."""
+    """备好比对用的上下文. 标签按刮削的口径收敛 (映射、清洗、查译名表), 但不问翻译器、不记未识别标签;
+    译名表里没有的保留原名, 失败时退回原始集合 (比不上就算动过)."""
     tag_sets: dict[tuple[str, ...], frozenset[str]] = {}
     tag_rows = [r for r in reviews if r.field is MetadataField.TAGS]
     if tag_rows and meta.id is not None:
@@ -33,7 +34,7 @@ async def build_untouched_context(
             if isinstance(nfo, list) and isinstance(online, list):
                 lists.append(union_values(online, nfo))
         try:
-            service = GenreCanonService(repo, tag_target, rule_sets, record_unknown=False)
+            service = GenreCanonService(repo, tag_target, rule_sets, record_unknown=False, lookup_only=True)
             for tags in lists:
                 key = tuple(tags)
                 if key not in tag_sets:
