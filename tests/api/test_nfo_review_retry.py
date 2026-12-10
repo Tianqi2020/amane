@@ -394,6 +394,41 @@ async def test_retry_cancel_before_units_start_releases_busy(
     assert fake.calls == []
 
 
+class _SlowCleanupAdjudicator(FakeAdjudicator):
+    """第二个请求被取消后要多花一会儿才收尾 (模拟清理慢), 第一个请求立刻响应取消."""
+
+    async def _enter(self) -> bool:
+        index = len(self.calls) + len(self.questions)
+        try:
+            return await super()._enter()
+        except asyncio.CancelledError:
+            if index >= 2:
+                await asyncio.sleep(0.2)
+            raise
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_cancel_waits_for_all_units_to_release_busy(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """取消后 cancel() 返回时所有单元都已收尾: 一个单元先被取消, 另一个收尾慢, 忙碌标记也不能残留 (Q96 复发)."""
+    await seed_fields(repo, "AAA-001")
+    await seed_fields(repo, "BBB-002")
+    fake = _SlowCleanupAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
+    fake.gate = asyncio.Event()
+    install(app, fake)
+    from amane.api.routes.nfo_reviews import _retry_service
+
+    service = _retry_service(app.state.runtime)
+    await service.submit(all_pending=True)
+    while len(fake.calls) < 2:
+        await asyncio.sleep(0)
+    await service.cancel()
+    assert service.progress.running is False
+    assert service.busy_field_ids == [] and service.busy_identity_ids == []
+    assert service.progress.done == service.progress.total == 4
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_retry_batch_stops_when_adjudicator_disappears(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
