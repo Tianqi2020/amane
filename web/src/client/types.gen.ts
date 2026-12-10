@@ -6234,7 +6234,7 @@ export type NfoImportConfig = {
      *
      * 旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)
      */
-    order_fields?: Array<MetadataField>;
+    order_fields?: Array<'title' | 'tags' | 'runtime' | 'directors' | 'series' | 'studio' | 'publisher' | 'plot'>;
     /**
      * Cli Path
      *
@@ -8587,7 +8587,7 @@ export type ScrapingConfig = {
      *
      * 首选来源适用的字段
      */
-    preferred_fields?: Array<MetadataField>;
+    preferred_fields?: Array<'title' | 'tags' | 'runtime' | 'directors' | 'series' | 'studio' | 'publisher' | 'plot'>;
     /**
      * Field Priority
      */
