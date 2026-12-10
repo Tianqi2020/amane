@@ -1,5 +1,7 @@
 """预告片本机缓存: 落盘后记位置, 到期 / 超门槛只删本机文件; 文件丢失保留记录, 重下更新原行."""
 
+import asyncio
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -8,9 +10,16 @@ import pytest
 
 from amane.config.manager import HotSettings, ScrapingConfig
 from amane.db.models import MediaFileStatus
-from amane.media import ResourceStore
-from amane.media.resource_store import LOCAL_MISSING, LOCAL_OFFLOADED, LOCAL_PRESENT
-from amane.media.trailer_retention import sweep_placed_trailers, sweep_placed_trailers_for
+from amane.library.journal import ChangeJournal, JournalOp, set_journal
+from amane.media import ResourceStore, trailer_retention
+from amane.media.resource_store import LOCAL_MISSING, LOCAL_OFFLOADED, LOCAL_PRESENT, UpscaleOutcome
+from amane.media.trailer_retention import (
+    count_existing_films,
+    reset_sweep_throttle,
+    schedule_trailer_sweep,
+    sweep_placed_trailers,
+    sweep_placed_trailers_for,
+)
 from amane.net.http import WebClient
 
 if TYPE_CHECKING:
@@ -255,7 +264,9 @@ class TestSettings:
     async def test_video_threshold(self, resource_store: ResourceStore, repo: Repository, tmp_path: Path) -> None:
         await _place(resource_store, tmp_path)
         for i in range(2):
-            await repo.create_media_file(library_id=1, path=f"/video/THR-{i}.mp4", number=f"THR-{i}")
+            video = tmp_path / f"THR-{i}.mp4"
+            video.write_bytes(b"v")  # 只数盘上存在的
+            await repo.create_media_file(library_id=1, path=str(video), number=f"THR-{i}")
 
         hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=3, trailer_offload_video_threshold=2))
         await sweep_placed_trailers_for(resource_store, repo, hot, test_mode=False)
@@ -270,9 +281,290 @@ class TestSettings:
         self, resource_store: ResourceStore, repo: Repository, tmp_path: Path
     ) -> None:
         await _place(resource_store, tmp_path)
-        media = await repo.create_media_file(library_id=1, path="/video/SKP-1.mp4", number="SKP-1")
+        video = tmp_path / "SKP-1.mp4"
+        video.write_bytes(b"v")
+        media = await repo.create_media_file(library_id=1, path=str(video), number="SKP-1")
         assert media.id is not None
         await repo.update_media_file(media.id, status=MediaFileStatus.SKIP)
         hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=3, trailer_offload_video_threshold=0))
         await sweep_placed_trailers_for(resource_store, repo, hot, test_mode=False)
         assert not await self._offloaded(resource_store)
+
+
+def _due_hot() -> HotSettings:
+    return HotSettings(scraping=ScrapingConfig(trailer_keep_days=0))
+
+
+async def _offloaded(store: ResourceStore) -> bool:
+    record = await store.get_by_url(URL)
+    assert record is not None
+    return not store.full_path(record).exists()
+
+
+@pytest.fixture
+def idle_journal(tmp_path: Path) -> Iterator[ChangeJournal]:
+    """测试模式已关 (未启用) 的账本; 用例里往账本里写条目来模拟「关了开关但还有可撤回记录」."""
+    journal = ChangeJournal(tmp_path / "_journal" / "journal.jsonl")
+    previous = set_journal(journal)
+    yield journal
+    set_journal(previous)
+
+
+class TestTestModeLedger:
+    """测试模式的判断看账本: 撤回不看开关, 开关关了账本里仍有可撤回记录时清理也不能动."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_ledger_entries_block_sweep_even_when_switch_is_off(
+        self, resource_store: ResourceStore, repo: Repository, tmp_path: Path, idle_journal: ChangeJournal
+    ) -> None:
+        await _place(resource_store, tmp_path)
+        idle_journal.begin(JournalOp.MOVE, path=tmp_path / "a", dest=tmp_path / "b")
+        assert not idle_journal.active  # 开关是关的
+
+        result = await sweep_placed_trailers_for(resource_store, repo, _due_hot())
+        assert result is not None and result.skipped_reason == "test_mode"
+        assert not await _offloaded(resource_store)
+
+        idle_journal.clear()  # 提交 / 撤回完毕, 账本空了
+        result = await sweep_placed_trailers_for(resource_store, repo, _due_hot())
+        assert result is not None and result.offloaded == 1
+        assert await _offloaded(resource_store)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_switch_on_blocks_without_entries(
+        self, resource_store: ResourceStore, repo: Repository, tmp_path: Path, idle_journal: ChangeJournal
+    ) -> None:
+        await _place(resource_store, tmp_path)
+        idle_journal.set_active(True)
+        result = await sweep_placed_trailers_for(resource_store, repo, _due_hot())
+        assert result is not None and result.skipped_reason == "test_mode"
+        assert not await _offloaded(resource_store)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_hot_setting_blocks_even_with_inactive_journal(
+        self, resource_store: ResourceStore, repo: Repository, tmp_path: Path, idle_journal: ChangeJournal
+    ) -> None:
+        await _place(resource_store, tmp_path)
+        hot = HotSettings(scraping=ScrapingConfig(trailer_keep_days=0))
+        hot.test_mode.enabled = True
+        result = await sweep_placed_trailers_for(resource_store, repo, hot)
+        assert result is not None and result.skipped_reason == "test_mode"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_placed_in_test_mode_is_recorded_and_kept_while_ledger_open(
+        self, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        client = _Client()
+        assert await resource_store.acquire(URL, cast("WebClient", client)) is not None
+        lib = tmp_path / "lib" / "trailer.mp4"
+        lib.parent.mkdir(parents=True)
+        lib.write_bytes(b"video-bytes")
+        assert await resource_store.mark_placed(URL, lib, test_mode=True)
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.meta["placed"][0]["test_mode"] is True
+
+        kwargs = {"keep_days": 0, "video_threshold": 0, "count_videos": _counter(0), "test_mode": False}
+        kept = await sweep_placed_trailers(resource_store, ledger_open=True, **kwargs)  # type: ignore[arg-type]
+        assert kept.offloaded == 0 and kept.kept == 1
+        done = await sweep_placed_trailers(resource_store, ledger_open=False, **kwargs)  # type: ignore[arg-type]
+        assert done.offloaded == 1
+
+
+class TestBackgroundSchedule:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_runs_in_background_and_is_throttled(
+        self, resource_store: ResourceStore, repo: Repository, tmp_path: Path, idle_journal: ChangeJournal
+    ) -> None:
+        reset_sweep_throttle()
+        await _place(resource_store, tmp_path)
+        task = schedule_trailer_sweep(resource_store, repo, _due_hot)
+        assert task is not None
+        assert schedule_trailer_sweep(resource_store, repo, _due_hot) is None  # 节流 / 上一次还没跑完
+        await task
+        assert await _offloaded(resource_store)
+        assert schedule_trailer_sweep(resource_store, repo, _due_hot) is None  # 一小时内不再安排
+        reset_sweep_throttle()
+        assert schedule_trailer_sweep(resource_store, repo, _due_hot) is not None
+        await asyncio.gather(*trailer_retention._background)
+        reset_sweep_throttle()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_failure_is_logged_not_raised(
+        self, resource_store: ResourceStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reset_sweep_throttle()
+
+        async def boom() -> list:
+            raise RuntimeError("db gone")
+
+        monkeypatch.setattr(resource_store, "list_placed", boom)
+        task = schedule_trailer_sweep(resource_store, repo, _due_hot)
+        assert task is not None
+        assert await task is None
+        reset_sweep_throttle()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_organize_end_schedules_sweep_and_respects_ledger(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path, idle_journal: ChangeJournal
+    ) -> None:
+        """整理任务结束 -> 后台清理: 账本空时清掉到期的本机预告片, 账本里还有记录时不碰."""
+        from amane.handlers import OrganizeHandler, OrganizePayload
+
+        lib_root = tmp_path / "libroot"
+        lib_root.mkdir()
+        lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False)
+        assert lib.id is not None
+        await _place(resource_store, tmp_path)
+        handler = OrganizeHandler(repo, _due_hot(), resource_store)
+
+        idle_journal.begin(JournalOp.MOVE, path=tmp_path / "a", dest=tmp_path / "b")
+        reset_sweep_throttle()
+        result = await handler.handle(OrganizePayload(library_id=lib.id, media_file_ids=[]))
+        assert result.success is True
+        await asyncio.gather(*trailer_retention._background)
+        assert not await _offloaded(resource_store)
+
+        idle_journal.clear()
+        reset_sweep_throttle()
+        result = await handler.handle(OrganizePayload(library_id=lib.id, media_file_ids=[]))
+        assert result.success is True
+        await asyncio.gather(*trailer_retention._background)
+        assert await _offloaded(resource_store)
+        reset_sweep_throttle()
+
+
+class TestCandidatesAndLibraryCopy:
+    @pytest.mark.asyncio
+    async def test_list_placed_filters_in_sql(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await resource_store.acquire("https://s/plain.mp4", cast("WebClient", _Client()))
+        await _place(resource_store, tmp_path)
+        assert [r.url for r in await resource_store.list_placed()] == [URL]
+        await resource_store.offload_local(URL, "test")
+        assert await resource_store.list_placed() == []
+
+    @pytest.mark.asyncio
+    async def test_symlink_to_local_cache_is_not_a_library_copy(
+        self, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        assert await resource_store.acquire(URL, cast("WebClient", _Client())) is not None
+        record = await resource_store.get_by_url(URL)
+        assert record is not None
+        link = tmp_path / "lib" / "trailer.mp4"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(resource_store.full_path(record))
+        except OSError:
+            pytest.skip("symlink not permitted")
+        assert await resource_store.mark_placed(URL, link)
+        result = await sweep_placed_trailers(
+            resource_store, keep_days=0, video_threshold=0, count_videos=_counter(0), test_mode=False
+        )
+        assert result.offloaded == 0 and result.kept == 1
+        assert resource_store.full_path(record).exists()
+
+
+class TestFilmCount:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_counts_distinct_existing_films_only(self, repo: Repository, tmp_path: Path) -> None:
+        def touch(name: str) -> str:
+            path = tmp_path / name
+            path.write_bytes(b"v")
+            return str(path)
+
+        meta = await repo.upsert_metadata(number="CNT-001")
+        assert meta.id is not None
+        # 同一影片的两个分段文件只算一次
+        await repo.create_media_file(library_id=1, path=touch("a-cd1.mp4"), number="CNT-001", metadata_id=meta.id)
+        await repo.create_media_file(library_id=1, path=touch("a-cd2.mp4"), number="CNT-001", metadata_id=meta.id)
+        await repo.create_media_file(library_id=1, path=touch("b.mp4"), number="CNT-002")
+        # 弃置的、盘上已不存在 (行还没被清理) 的都不算
+        skipped = await repo.create_media_file(library_id=1, path=touch("c.mp4"), number="CNT-003")
+        assert skipped.id is not None
+        await repo.update_media_file(skipped.id, status=MediaFileStatus.SKIP)
+        await repo.create_media_file(library_id=1, path=str(tmp_path / "gone.mp4"), number="CNT-004")
+
+        assert await count_existing_films(repo) == 2
+        assert await count_existing_films(repo, stop_after=1) >= 2  # 超过门槛即可提前返回
+
+
+class TestPurgeUnreferenced:
+    @pytest.mark.asyncio
+    async def test_placed_row_keeps_record_and_drops_only_local_file(
+        self, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        lib = await _place(resource_store, tmp_path)
+        before = await resource_store.get_by_url(URL)
+        assert before is not None
+        assert await resource_store.purge_unreferenced(set(), set()) == 1
+        after = await resource_store.get_by_url(URL)
+        assert after is not None  # 记录保留
+        assert after.meta["placed"] == before.meta["placed"]
+        assert after.meta["local"]["state"] == LOCAL_OFFLOADED
+        assert not resource_store.full_path(after).exists()
+        assert lib.read_bytes() == b"video-bytes"
+        assert await resource_store.purge_unreferenced(set(), set()) == 0  # 再跑不重复处理
+
+    @pytest.mark.asyncio
+    async def test_history_and_offloaded_rows_survive(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        await resource_store.offload_local(URL, "test")
+        await resource_store.acquire(URL, cast("WebClient", _Client(b"new-bytes")))  # 重下: 有 history
+        record = await resource_store.get_by_url(URL)
+        assert record is not None and record.meta["history"]
+        await resource_store.purge_unreferenced(set(), set())
+        assert await resource_store.get_by_url(URL) is not None
+
+    @pytest.mark.asyncio
+    async def test_missing_row_survives_but_plain_row_is_deleted(self, resource_store: ResourceStore) -> None:
+        await resource_store.acquire("https://s/missing.mp4", cast("WebClient", _Client()))
+        missing = await resource_store.get_by_url("https://s/missing.mp4")
+        assert missing is not None
+        resource_store.full_path(missing).unlink()
+        await resource_store.resolve("https://s/missing.mp4")  # 记为 missing
+        await resource_store.acquire("https://s/plain.mp4", cast("WebClient", _Client()))
+
+        await resource_store.purge_unreferenced(set(), set())
+        assert await resource_store.get_by_url("https://s/missing.mp4") is not None
+        assert await resource_store.get_by_url("https://s/plain.mp4") is None
+
+    @pytest.mark.asyncio
+    async def test_live_rows_untouched(self, resource_store: ResourceStore, tmp_path: Path) -> None:
+        await _place(resource_store, tmp_path)
+        assert await resource_store.purge_unreferenced({URL}, set()) == 0
+        assert not await _offloaded(resource_store)
+
+
+class TestRedownloadKeepsMatchingUpscale:
+    IMG = "https://s/cover.jpg"
+
+    async def _upscaled_then_lost(self, store: ResourceStore) -> None:
+        assert await store.acquire(self.IMG, cast("WebClient", _Client(b"orig"))) is not None
+        record = await store.get_by_url(self.IMG)
+        assert record is not None
+
+        async def produce(_src: Path, out: Path) -> bool:
+            out.write_bytes(b"upscaled-product")
+            return True
+
+        assert await store.upscale_in_place(record, {"scale": 2}, produce) is UpscaleOutcome.UPSCALED
+        store.full_path(record).unlink()  # 本机原图丢了
+        assert await store.resolve(self.IMG) is None
+
+    @pytest.mark.asyncio
+    async def test_same_hash_keeps_sr_and_product(self, resource_store: ResourceStore) -> None:
+        await self._upscaled_then_lost(resource_store)
+        assert await resource_store.acquire(self.IMG, cast("WebClient", _Client(b"orig"))) is not None
+        row = await resource_store.get_by_url(self.IMG)
+        assert row is not None
+        assert "sr" in row.meta
+        product = resource_store.sr_path(row)
+        assert product is not None and product.read_bytes() == b"upscaled-product"
+
+    @pytest.mark.asyncio
+    async def test_different_hash_drops_sr(self, resource_store: ResourceStore) -> None:
+        await self._upscaled_then_lost(resource_store)
+        assert await resource_store.acquire(self.IMG, cast("WebClient", _Client(b"changed"))) is not None
+        row = await resource_store.get_by_url(self.IMG)
+        assert row is not None
+        assert "sr" not in row.meta
+        assert resource_store.sr_path(row) is None

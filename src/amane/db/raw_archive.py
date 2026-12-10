@@ -13,7 +13,7 @@
 import hashlib
 import json
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,8 @@ REASON_MERGE_DISCARDED = "merge_discarded"
 """合并时目标已有同站且内容不同, 来源的快照被丢弃."""
 REASON_ACTOR_CLEARED = "actor_cleared"
 """「清空人物资料」."""
+REASON_FILM_DELETED = "film_deleted"
+"""删除影片: 级联删掉整份 raw 之前."""
 
 _lock = threading.Lock()
 _archive_dir: Path | None = None
@@ -53,8 +55,13 @@ def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+def _safe_encode(text: str) -> bytes:
+    """UTF-8 编码, 孤立代理字符 (截断的表情等) 写成字面的反斜杠转义文本而不抛 ``UnicodeEncodeError``; 哈希与落盘同一口径."""
+    return text.encode("utf-8", errors="backslashreplace")
+
+
 def payload_sha256(value: object) -> str:
-    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+    return hashlib.sha256(_safe_encode(canonical_json(value))).hexdigest()
 
 
 def _current_task_id() -> int | None:
@@ -63,28 +70,37 @@ def _current_task_id() -> int | None:
     return get_task_id()
 
 
-def _append(prefix: str, row: dict[str, Any], *, now: datetime) -> bool:
+def _append_many(prefix: str, rows: Sequence[dict[str, Any]], *, now: datetime) -> bool:
+    """一次打开、一次写入全部 ``rows``. 归档是旁路, 任何异常 (含编码错误) 只记 error 并返回假, 绝不外抛."""
     directory = _archive_dir
-    if directory is None:
+    if directory is None or not rows:
         return False
-    line = json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+    first = rows[0]
     try:
+        data = b"".join(
+            _safe_encode(json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str) + "\n") for row in rows
+        )
         with _lock:
             directory.mkdir(parents=True, exist_ok=True)
-            with (directory / f"{prefix}-{now:%Y%m}.jsonl").open("a", encoding="utf-8", newline="\n") as handle:
-                handle.write(line)
-    except OSError as exc:
+            with (directory / f"{prefix}-{now:%Y%m}.jsonl").open("ab") as handle:
+                handle.write(data)
+    except Exception as exc:
         logger.error(
             "archive write failed",
             archive=prefix,
-            kind=row.get("kind"),
-            subject_id=row.get("subject_id"),
-            site=row.get("site"),
-            reason=row.get("reason") or row.get("field"),
+            kind=first.get("kind"),
+            subject_id=first.get("subject_id"),
+            site=first.get("site"),
+            reason=first.get("reason") or first.get("field"),
+            rows=len(rows),
             error=str(exc),
         )
         return False
     return True
+
+
+def _append(prefix: str, row: dict[str, Any], *, now: datetime) -> bool:
+    return _append_many(prefix, [row], now=now)
 
 
 def archive_snapshot(
@@ -100,21 +116,27 @@ def archive_snapshot(
 ) -> bool:
     """追加一份被覆盖 / 移除的快照. ``kind``: ``metadata`` / ``actor``; ``subject`` 是番号或演员名;
     ``extra`` 是补充说明 (如合并时被丢弃快照来自哪个来源条目)."""
-    now = datetime.now(UTC)
-    row = {
-        "archived_at": now.isoformat(),
-        "kind": kind,
-        "subject_id": subject_id,
-        "subject": subject,
-        "site": site,
-        "reason": reason,
-        "task_id": task_id if task_id is not None else _current_task_id(),
-        "payload": payload,
-        "payload_sha256": payload_sha256(payload),
-    }
-    if extra:
-        row["extra"] = dict(extra)
-    return _append("raw-snapshots", row, now=now)
+    try:
+        now = datetime.now(UTC)
+        row = {
+            "archived_at": now.isoformat(),
+            "kind": kind,
+            "subject_id": subject_id,
+            "subject": subject,
+            "site": site,
+            "reason": reason,
+            "task_id": task_id if task_id is not None else _current_task_id(),
+            "payload": payload,
+            "payload_sha256": payload_sha256(payload),
+        }
+        if extra:
+            row["extra"] = dict(extra)
+        return _append("raw-snapshots", row, now=now)
+    except Exception as exc:  # 归档是旁路: 哈希 / 序列化出错也不能让刮削写入失败
+        logger.error(
+            "archive snapshot failed", kind=kind, subject_id=subject_id, site=site, reason=reason, error=str(exc)
+        )
+        return False
 
 
 def archive_raw_changes(
@@ -153,6 +175,33 @@ def archive_raw_changes(
     return written
 
 
+def _field_change_row(
+    *,
+    kind: str,
+    subject_id: int | None,
+    subject: str | None,
+    field: str,
+    before: object,
+    after: object,
+    source: str,
+    task_id: int | None,
+    now: datetime,
+) -> dict[str, Any] | None:
+    if canonical_json(before) == canonical_json(after):
+        return None
+    return {
+        "changed_at": now.isoformat(),
+        "kind": kind,
+        "subject_id": subject_id,
+        "subject": subject,
+        "field": field,
+        "before": before,
+        "after": after,
+        "source": source,
+        "task_id": task_id if task_id is not None else _current_task_id(),
+    }
+
+
 def record_field_change(
     *,
     kind: str,
@@ -165,18 +214,53 @@ def record_field_change(
     task_id: int | None = None,
 ) -> bool:
     """追加一次字段改动的改前改后; 值没变不写. ``source`` 是任务类型或 ``manual``; ``subject`` 是番号 / 名字."""
-    if canonical_json(before) == canonical_json(after):
-        return False
-    now = datetime.now(UTC)
-    row = {
-        "changed_at": now.isoformat(),
-        "kind": kind,
-        "subject_id": subject_id,
-        "subject": subject,
-        "field": field,
-        "before": before,
-        "after": after,
-        "source": source,
-        "task_id": task_id if task_id is not None else _current_task_id(),
-    }
-    return _append("field-changes", row, now=now)
+    return (
+        record_field_changes(
+            kind=kind,
+            field=field,
+            source=source,
+            items=[(subject_id, subject, before, after)],
+            task_id=task_id,
+        )
+        > 0
+    )
+
+
+def record_field_changes(
+    *,
+    kind: str,
+    field: str,
+    source: str,
+    items: Sequence[tuple[int | None, str | None, object, object]],
+    task_id: int | None = None,
+) -> int:
+    """同一字段的一批改前改后, 一次打开文件写完 (调用方常在写锁里, 不为每条单独开关文件).
+
+    ``items`` 是 ``(subject_id, subject, before, after)``; 值没变的不写. 返回写入条数 (写失败为 0, 只记日志).
+    """
+    if _archive_dir is None or not items:
+        return 0
+    try:
+        now = datetime.now(UTC)
+        rows = [
+            row
+            for subject_id, subject, before, after in items
+            if (
+                row := _field_change_row(
+                    kind=kind,
+                    subject_id=subject_id,
+                    subject=subject,
+                    field=field,
+                    before=before,
+                    after=after,
+                    source=source,
+                    task_id=task_id,
+                    now=now,
+                )
+            )
+            is not None
+        ]
+    except Exception as exc:
+        logger.error("archive field change failed", kind=kind, field=field, source=source, error=str(exc))
+        return 0
+    return len(rows) if _append_many("field-changes", rows, now=now) else 0
