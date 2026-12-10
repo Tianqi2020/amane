@@ -219,7 +219,9 @@ async def test_sole_nfo_named_movie_is_never_touched(tmp_path: Path, name: str) 
         MirrorOutcome.NO_NFO,
     )
     assert removed.outcome is MirrorOutcome.NOT_MIRROR
-    assert sole.read_text(encoding="utf-8") == NFO and len(list(folder.glob("*.nfo"))) == 1
+    # Linux 上 glob 区分大小写, MOVIE.NFO 不匹配 "*.nfo": 按后缀不分大小写数
+    nfos = [f for f in folder.iterdir() if f.suffix.casefold() == ".nfo"]
+    assert sole.read_text(encoding="utf-8") == NFO and len(nfos) == 1
 
 
 @pytest.mark.asyncio
