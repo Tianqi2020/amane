@@ -165,6 +165,19 @@ def archive_snapshot(
         return False
 
 
+_STALE_MARK = "_stale"
+"""同 ``amane.aggregate.stale.STALE_MARK`` (不在此 import, 免得 db 层引入 aggregate 包); 测试守着两者一致."""
+
+
+def _same_content(new: Any, old: Any) -> bool:
+    """新旧快照内容相同: 只差 ``_stale`` 标记 (沿用旧快照、每次任务都会刷新 ``at``) 不算改动, 旧内容仍在 ``raw`` 里, 不必归档."""
+    if new == old:
+        return True
+    if isinstance(new, Mapping) and isinstance(old, Mapping):
+        return {k: v for k, v in new.items() if k != _STALE_MARK} == {k: v for k, v in old.items() if k != _STALE_MARK}
+    return False
+
+
 def archive_raw_changes(
     *,
     kind: str,
@@ -190,7 +203,7 @@ def archive_raw_changes(
         now = datetime.now(UTC)
         rows: list[dict[str, Any]] = []
         for key, payload in old.items():
-            if key in after and after[key] == payload:
+            if key in after and _same_content(after[key], payload):
                 continue
             if reason is not None:
                 why = reason
